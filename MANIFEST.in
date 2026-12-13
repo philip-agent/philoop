@@ -1,0 +1,2 @@
+include AGENTS.md TASKS.md
+include tests/__init__.py tests/test_cli.py

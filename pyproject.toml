@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roomful"
+version = "0.2.0"
+description = "Musician controls and local agent handoffs for Endpin"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["endpin>=0.2.0,<0.3"]
+
+[project.scripts]
+roomful = "roomful.__main__:main"
+
+[tool.setuptools]
+packages = ["roomful"]
