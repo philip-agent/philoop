@@ -62,4 +62,6 @@ Read [the score contract](docs/arrangement.md), [recording alignment](docs/align
 * The production API previously in Roomful is **Endpin 0.2**. Change score, calibration and take-selection imports to `import endpin as ep`. Existing v1 graphs and `metadata.arrangement` keep their meaning. Recompile with `ep.arrange` after changing the score. Check out a writable copy of a snapshot before revising it.
 * For direct use by Roomful and scripts, Endpin also exposes Airlathe's public `load`, `save`, `validate`, `inspect_project`, `preview`, `render`, `play`, `record` and `rehearse` functions. Audio storage, scheduling and device access stay in Airlathe.
 
-[Apache 2.0 license](LICENSE)
+## License
+
+You may use Endpin under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).

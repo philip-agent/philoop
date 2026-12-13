@@ -7,8 +7,8 @@ name = "endpin"
 version = "0.2.0"
 description = "Headless musical arrangements, recording alignment and take selection for Airlathe"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 dependencies = ["airlathe>=0.1.0,<0.2", "numpy>=2,<3"]
 
