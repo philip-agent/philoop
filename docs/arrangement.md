@@ -8,6 +8,12 @@ Airlathe version 1 graph. Compilation reads no files. For a [saved
 revision](revisions.md), use `revision.branch(path, score=score)` or edit
 `revision.project` and recompile. This keeps the previous decision intact.
 
+For a stereo [track mixer](mixer.md), add a `tracks` map. A clip can
+select a track by ID. A track can carry [editable notes](notes.md) through
+an instrument and an ordered effects chain. The [workspace](workspace.md)
+compiles score edits automatically. Scores without `tracks` keep their
+existing output width and generated node identities.
+
 ## Comp two performances
 
 Assume a 48 kHz project at least 192,000 frames long. Both takes start at the

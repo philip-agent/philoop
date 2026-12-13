@@ -4,6 +4,11 @@ Start with [the handoff trial](examples/production.py) and [Night Crossing](exam
 
 ## Verified workflows
 
+* [Follow arrangement edits](docs/playback.md) in a single stream. [Paper Lanterns](examples/continuous.py) changes a note and moves a phrase after it sounds. The [playback tests](tests/test_playback.py) cover delayed and failed edits, superseded work, frame boundaries and recovery.
+
+* [Share a score](docs/workspace.md) across local processes. [Concurrent edits](tests/test_workspace.py) test conflicts, rollback and undo. A [file-only performance](examples/shared.py) switches melodies at a loop boundary and checks the entire transition against independent replay.
+* [Mix tracks and inserts](docs/mixer.md), [change faders while playing](docs/live.md) and [edit notes](docs/notes.md) with stable IDs. The tests include a MIDI file round trip and a temporary fader audition superseded by another operator.
+
 * [Reopen and revise](docs/revisions.md) a recorded performance after the original workspace disappears. The [second producer](examples/reconsider.py) selects a different take using its own timing criterion. [Independent replay](tests/test_production.py) checks both decisions and the monitor in a fresh process.
 * [Inspect passes](docs/alignment.md) across gaps, seeks and incomplete capture. A [file-only rehearsal](tests/test_takes.py) changes the monitor graph, seeks, stops early and replays the exported performance.
 * [Compare a region](docs/listening.md) across alternatives and retained stems. The full song trial changes one answer and checks every sample outside it.
@@ -16,5 +21,6 @@ Start with [the handoff trial](examples/production.py) and [Night Crossing](exam
 3. **Musical time.** Try a piece with a pickup, meter changes and a tempo edit. Keep fixed recordings anchored in frames and let beat-relative events move. Determine which timing operations producers cannot express reliably with the existing score.
 4. **Collaboration.** Have two producers branch from the same revision and a listener accept parts of both. Record the chosen sources and verify a later operator can reconstruct each original and undo the combined choice. Keep the human interface and harness integration in Roomful.
 5. **Compatibility.** Keep an archival fixture from the first revision format and render it under future supported Airlathe builds. Test a project with separately installed dependencies. Document exact versions needed to replay the result.
+6. **Long playback windows.** Measure the delay from a score edit to the first changed output sample on large songs. Compare bounded loops and full remaining spans with and without a pinned baseline. Investigate rolling previews for range-capable graphs while retaining the last complete playable buffer on a missed deadline. Keep device scheduling in Airlathe or the consuming host.
 
 Airlathe owns device timing, raw capture, applied-frame logs, DSP, plugins, storage and playback. Send a minimal synthetic reproducer to its maintainer when its public mechanisms fall short.

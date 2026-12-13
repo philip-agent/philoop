@@ -16,11 +16,16 @@ dist/
 *.clap
 *.vst3
 artifacts/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 examples/trial/generated/
 *.state
 *.npy
 *.npz
 *.wav
+*.f32le
 *.flac
 *.mp3
 *.ogg

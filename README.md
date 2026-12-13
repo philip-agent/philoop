@@ -20,6 +20,8 @@ python -m pip install -e ../airlathe -e .
 python -m endpin describe --section api --pretty
 python -m unittest discover -v
 python examples/production.py
+python examples/shared.py
+python examples/continuous.py
 ~~~
 
 On Windows, the checkout launcher uses the local `.venv` if present. Set `ENDPIN_PYTHON` to select a different environment. Try `.\endpin.cmd describe --pretty` and `.\endpin.cmd script examples/production.py`.
@@ -29,6 +31,30 @@ The [first producer](examples/production.py) records three synthetic passes, est
 The command prints a directory under `artifacts/production/`, the pass levels and a render manifest path. Keep the manifest with its `.airlathe` store. The portable inputs and both revisions can move independently of the store. Listen to `first-answer.wav` and `second-answer.wav` at matched levels, then inspect `comparison.json` for the raw difference.
 
 For a full arrangement, run `python examples/song.py`. [Night Crossing](examples/song.py) branches one phrase in a 20-bar instrumental and checks sample equality everywhere else.
+
+## Share a score during playback
+
+A musician can operate the whole editing session through direct controls. An agent can join later, propose edits and leave while the music continues. Both use the same [workspace](docs/workspace.md), [track mixer](docs/mixer.md) and [editable notes](docs/notes.md).
+
+Try `.\endpin.cmd script examples/shared.py` on Windows. In [the two-client trial](examples/shared.py), a listener lowers the band while another producer changes the melody. Endpin catches a stale proposal. The producer checks the intervening edits and keeps the new balance. Open the printed `comparison.wav` to hear the switch five seconds in. The rehearsal uses files only.
+
+* Use `ep.new_song(frames=...)` for an empty stereo project. Save the starting revision and call `ep.create_workspace` beside it. Separate processes can connect with `ep.Workspace(path)` or `endpin workspace`.
+* Edit clips, notes, tracks, instruments and effects by ID. Apply an entire proposal atomically, follow ordered changes, and undo or redo a gesture. Publish selected states as ordinary playable revisions.
+* For [direct fader control](docs/live.md), prepare stems once. A running Airlathe mixer can audition gain, pan, mute and solo without rendering again. Its set of stems stays fixed.
+
+## Keep playing as the arrangement changes
+
+Use [continuous playback](docs/playback.md) to follow committed edits from any client. One output stream keeps its place while Airlathe prepares new audio for clip moves, notes, tempo, effect changes, undo and redo. The last good mix continues if an edit takes too long or fails. Use trusted workspaces only. Every writer can introduce executable processors.
+
+Run `.\endpin.cmd script examples/continuous.py` for a device-free [performance](examples/continuous.py). The listener hears a bell phrase, then someone moves it forward in the score. The phrase plays again at its new position. An independently playable revision preserves both visits.
+
+To listen through the default output with FFplay installed, open a trusted workspace in one terminal and edit it from another. Substitute the path to your own database.
+
+~~~sh
+endpin listen path/to/song.sqlite --loop
+~~~
+
+The [listen command](docs/output.md) also supplies raw stereo PCM to a host. A Python client can consume `ep.Playback` directly. The backend prepares the selected span before starting and can need full-timeline processing after an edit. The amount of audio already buffered by the host affects when you hear a change.
 
 ## Revise a phrase
 

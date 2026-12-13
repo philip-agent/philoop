@@ -1,12 +1,13 @@
-"""Compile an editable score and resolve musical visits without playing audio."""
+"""Edit, audition and publish musical arrangements."""
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
-from . import (arrange, describe, export_session, inspect_revision, load,
-               open_revision, route, save_revision)
+from . import (Conflict, Workspace, arrange, create_workspace, describe, export_session,
+               inspect_revision, load, open_revision, route, save_revision)
 from .arrangement import _is_revision
 
 
@@ -17,7 +18,29 @@ def _json(path):
     return value
 
 
+def _workspace(args):
+    if args.action == "create":
+        source = open_revision(args.revision, expected=args.expected)
+        return create_workspace(source, args.database).snapshot()
+    work = Workspace(args.database)
+    if args.action == "show":
+        return work.snapshot(verify=args.verify)
+    if args.action == "changes":
+        return work.changes(args.since, limit=args.limit)
+    if args.action == "publish":
+        decision = _json(args.decision) if args.decision else None
+        revision = work.publish(args.out, expected=args.expected, decision=decision)
+        return dict(id=revision.id, parent=revision.parent, project=str(args.out))
+    if args.action == "edit":
+        text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8-sig")
+        return work.edit(json.loads(text), expected=args.expected, actor=args.actor, gesture=args.gesture)
+    operation = work.undo if args.action == "undo" else work.redo
+    return operation(expected=args.expected, actor=args.actor)
+
+
 def _dispatch(args):
+    if args.command == "workspace":
+        return _workspace(args)
     if args.command == "describe":
         info = describe()
         return info[args.section] if args.section else info
@@ -64,7 +87,7 @@ def main():
     parser = argparse.ArgumentParser(prog="endpin", description=__doc__)
     commands = parser.add_subparsers(required=True, dest="command")
     info = commands.add_parser("describe", help="show the production API and a sample score")
-    info.add_argument("--section", choices=["api", "score_example", "revisions"])
+    info.add_argument("--section", choices=["api", "score_example", "revisions", "workspace", "playback"])
     compile_score = commands.add_parser("arrange", help="compile a score over an Airlathe project")
     compile_score.add_argument("project", type=Path)
     compile_score.add_argument("score", type=Path)
@@ -87,13 +110,58 @@ def main():
     export = commands.add_parser("export", help="copy selected revisions and their declared files")
     export.add_argument("projects", nargs="+", type=Path)
     export.add_argument("--out", type=Path, required=True, help="new session directory")
+    listen = commands.add_parser("listen", help="follow a trusted workspace through FFplay or raw PCM")
+    listen.add_argument("database", type=Path)
+    listen.add_argument("--loop", action="store_true", help="repeat until stopped")
+    listen.add_argument("--region", help="named score region instead of the whole song")
+    listen.add_argument("--start", type=int, help="first project frame, requires --stop")
+    listen.add_argument("--stop", type=int, help="exclusive project frame, requires --start")
+    listen.add_argument("--fade", type=int, default=128, help="transition length in frames")
+    listen.add_argument("--quantum", type=int, default=1, help="switch on multiples of these output frames")
+    listen.add_argument("--block", type=int, default=512, help="frames per write (default 512)")
+    listen.add_argument("--store", type=Path, default=Path(".airlathe"))
+    listen.add_argument("--stdout", action="store_true",
+                        help="write interleaved stereo f32le to stdout without opening a player")
+    workspace = commands.add_parser("workspace", help="share a local editable score")
+    actions = workspace.add_subparsers(required=True, dest="action")
+    for action in ("create", "show", "edit", "undo", "redo", "changes", "publish"):
+        p = actions.add_parser(action)
+        p.add_argument("database", type=Path)
+        p.add_argument("--pretty", action="store_true")
+        if action == "create":
+            p.add_argument("revision", type=Path)
+            p.add_argument("--expected", help="require this source revision id")
+        if action == "show":
+            p.add_argument("--verify", action="store_true", help="check declared inputs")
+        if action in ("edit", "undo", "redo", "publish"):
+            p.add_argument("--expected", required=True, help="workspace token")
+        if action in ("edit", "undo", "redo"):
+            p.add_argument("--actor", required=True)
+        if action == "edit":
+            p.add_argument("input", help="JSON edits or complete score file, use - for stdin")
+            p.add_argument("--gesture", help="group consecutive edits for undo")
+        if action == "changes":
+            p.add_argument("--since", required=True)
+            p.add_argument("--limit", type=int, default=100)
+        if action == "publish":
+            p.add_argument("--out", type=Path, required=True)
+            p.add_argument("--decision", type=Path)
     for p in [info, compile_score, visits, inspect, verify, revise, diff, export]:
         p.add_argument("--pretty", action="store_true", help="indent JSON output")
     args = parser.parse_args()
     try:
+        if args.command == "listen":
+            from .output import run_listener
+            try:
+                return run_listener(args)
+            except KeyboardInterrupt:
+                return 130
         print(json.dumps(_dispatch(args), indent=2 if args.pretty else None, allow_nan=False))
-    except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
-        print(json.dumps(dict(error=type(exc).__name__, message=str(exc))), file=sys.stderr)
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError, sqlite3.Error) as exc:
+        error = dict(error=type(exc).__name__, message=str(exc))
+        if isinstance(exc, Conflict):
+            error.update(current=exc.current, expected=exc.expected)
+        print(json.dumps(error), file=sys.stderr)
         return 1
     return 0
 

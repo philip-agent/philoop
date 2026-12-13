@@ -1,0 +1,272 @@
+"""Concurrent editing of one musical score, with durable, observable undo and redo."""
+
+import json
+import os
+import sqlite3
+import tempfile
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+import airlathe as al
+
+from .arrangement import arrange
+from .revisions import Revision, _input, _plugins, _sha, open_revision
+
+
+class Conflict(ValueError):
+    """A different edit won. Read changes since expected before making another proposal."""
+
+    def __init__(self, expected, current):
+        self.expected, self.current = expected, current
+        super().__init__(f"stale workspace token {expected!r}, current token is {current!r}")
+
+
+def new_song(*, frames, rate=48000):
+    """Create an editable stereo score over a silent backing with no external dependencies."""
+    silence = dict(nodes={"zero": dict(op="control", value=0)}, outputs=["zero", "zero"])
+    project = dict(version=1, frames=frames, rate=rate, output="silence",
+                   nodes={"silence": dict(op="patch", graph=silence)})
+    return arrange(project, dict(tracks={}, takes={}, clips={}, regions={},
+                                 instruments={}, effects={}, notes={}))
+
+
+def _encode(value):
+    return json.dumps(value, allow_nan=False, separators=(",", ":"), sort_keys=True)
+
+
+def _copy_tree(value):
+    # Each path in a JSON document owns its value. Python producers can
+    # reuse a template object for many tracks, even within one patch.
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("expected string keys in a JSON object")
+        return {key: _copy_tree(child) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_copy_tree(child) for child in value]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    raise ValueError("expected a JSON value")
+
+
+def _edits(before, after, path=()):
+    # Lists (for example the order of effects) are indivisible. Identifiers
+    # are literal object keys, so no path escaping or numeric indexing is needed.
+    for key in sorted(before.keys() | after.keys()):
+        here = [*path, key]
+        if key not in after:
+            yield {"path": here}
+        elif key not in before:
+            yield {"path": here, "value": after[key]}
+        elif isinstance(before[key], dict) and isinstance(after[key], dict):
+            yield from _edits(before[key], after[key], here)
+        elif _encode(before[key]) != _encode(after[key]):
+            yield {"path": here, "value": after[key]}
+
+
+def apply_edits(score, edits):
+    """Apply a list of {path: [keys...], value: ...} to a copy. Omit value to remove the key."""
+    if not isinstance(score, dict) or not isinstance(edits, list):
+        raise ValueError("expected a score and a list of edits")
+    result = _copy_tree(score)
+    for edit in edits:
+        if not isinstance(edit, dict) or edit.keys() not in ({"path"}, {"path", "value"}):
+            raise ValueError("expected path and optional value")
+        path = edit["path"]
+        if not isinstance(path, list) or not path or not all(isinstance(k, str) for k in path):
+            raise ValueError("expected a nonempty list of object keys")
+        parent = result
+        for key in path[:-1]:
+            parent = parent.get(key)
+            if not isinstance(parent, dict):
+                raise ValueError(f"missing object in edit path {path!r}")
+        if "value" in edit:
+            parent[path[-1]] = _copy_tree(edit["value"])
+        elif path[-1] in parent:
+            del parent[path[-1]]
+        else:
+            raise ValueError(f"cannot remove missing key at {path!r}")
+    return result
+
+
+_SCHEMA = """
+CREATE TABLE workspace (identity TEXT, origin TEXT, revision TEXT, cursor INTEGER);
+CREATE TABLE history (position INTEGER PRIMARY KEY, score TEXT NOT NULL);
+CREATE TABLE files (name TEXT PRIMARY KEY, digest TEXT NOT NULL);
+CREATE TABLE changes (sequence INTEGER PRIMARY KEY, action TEXT, actor TEXT,
+                      gesture TEXT, edits TEXT);
+PRAGMA user_version = 1;
+"""
+
+
+def create_workspace(revision, path):
+    """Start a new local editing database beside a verified revision. Never replaces a file."""
+    if isinstance(revision, Revision):
+        revision = open_revision(revision.path, expected=revision.id)
+    else:
+        revision = open_revision(revision)
+    path = Path(path)
+    if path.parent.resolve() != revision.path.parent:
+        raise ValueError("create the workspace beside its revision")
+    with tempfile.TemporaryDirectory(dir=revision.path.parent) as scratch:
+        db_path = Path(scratch) / "workspace"
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.executescript(_SCHEMA)
+            db.execute("INSERT INTO workspace VALUES (?,?,?,0)",
+                       (uuid.uuid4().hex, revision.path.name, revision.id))
+            db.execute("INSERT INTO history VALUES (0,?)", (_encode(revision.score),))
+            files = revision._graph["metadata"]["endpin"]["files"]
+            db.executemany("INSERT INTO files VALUES (?,?)", files.items())
+        os.link(db_path, path)
+    return Workspace(path)
+
+
+class Workspace:
+    """Open a trusted local score database. Each call sees a consistent transaction."""
+
+    def __init__(self, path):
+        self.path = Path(path).resolve(strict=True)
+        self._uri = self.path.as_uri() + "?mode=rw"
+        with self._transaction() as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise ValueError("expected an Endpin v1 workspace")
+            self._identity, name, revision = db.execute(
+                "SELECT identity,origin,revision FROM workspace").fetchone()
+        origin = _input(self.path.parent, name)
+        if origin.parent != self.path.parent or origin.name != name:
+            raise ValueError("expected a sibling revision")
+        self._base = open_revision(origin, expected=revision)
+
+    @contextmanager
+    def _transaction(self, *, write=False):
+        with closing(sqlite3.connect(self._uri, uri=True)) as db, db:
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
+    def _token(self, sequence):
+        return f"{self._identity}.{sequence}"
+
+    def _head(self, db, expected):
+        identity, cursor = db.execute("SELECT identity,cursor FROM workspace").fetchone()
+        if identity != self._identity:
+            raise ValueError("workspace was replaced")
+        last = db.execute("SELECT sequence,action,actor,gesture FROM changes "
+                          "ORDER BY sequence DESC LIMIT 1").fetchone()
+        token = self._token(last[0] if last else 0)
+        if expected is not None and token != expected:
+            raise Conflict(expected, token)
+        return cursor, token, last
+
+    def _project(self, score):
+        project = self._base.project
+        if not score and "arrangement" not in project["metadata"]:
+            return project
+        return arrange(project, score)
+
+    def _view(self, token, project, cursor, last):
+        score = project["metadata"].get("arrangement", {}).get("score", {})
+        return dict(token=token, origin=self._base.id, score=_copy_tree(score), project=project,
+                    can_undo=cursor > 0, can_redo=cursor < last)
+
+    def current_token(self):
+        """Read just the latest edit token without compiling a score or opening its inputs."""
+        with self._transaction() as db:
+            return self._head(db, None)[1]
+
+    def snapshot(self, *, expected=None, verify=False):
+        """Read the current token, score, compiled draft and history flags. Verify files on request."""
+        with self._transaction() as db:
+            cursor, token, _ = self._head(db, expected)
+            score = self._score(db, cursor)
+            last = db.execute("SELECT MAX(position) FROM history").fetchone()[0]
+            if verify:
+                files = dict(db.execute("SELECT name,digest FROM files"))
+        project = self._project(score)
+        if verify:
+            self._base.verify()
+            for name in al.inspect_project(project)["files"]:
+                if name not in files or _sha(_input(self.path.parent, name)) != files[name]:
+                    raise ValueError(f"workspace input changed: {name}")
+            _plugins(project)
+        return self._view(token, project, cursor, last)
+
+    @staticmethod
+    def _score(db, position):
+        row = db.execute("SELECT score FROM history WHERE position=?", (position,)).fetchone()
+        if row is None:
+            raise ValueError("nothing to undo or redo")
+        return json.loads(row[0])
+
+    def changes(self, since, *, limit=100):
+        """Read ordered changes after a snapshot or event token. Resume at the last returned token."""
+        if type(limit) is not int or limit < 1 or not isinstance(since, str):
+            raise ValueError("expected a token and a positive integer limit")
+        sequence = int(since.rsplit(".", 1)[-1])
+        with self._transaction() as db:
+            _, _, last = self._head(db, None)
+            if (since != self._token(sequence) or sequence < 0
+                    or sequence > (last[0] if last else 0)):
+                raise ValueError("unknown workspace token")
+            rows = db.execute("SELECT sequence,action,actor,gesture,edits FROM changes "
+                              "WHERE sequence > ? ORDER BY sequence LIMIT ?", (sequence, limit))
+            return [dict(token=self._token(seq), action=action, actor=actor,
+                         gesture=gesture, edits=json.loads(edits))
+                    for seq, action, actor, gesture, edits in rows]
+
+    def edit(self, edits, *, expected, actor, gesture=None):
+        """Atomically apply a list of path edits or replace the score with a complete dict."""
+        if not isinstance(edits, (list, dict)):
+            raise ValueError("expected a list of edits or a complete score")
+        return self._change("edit", expected, actor, gesture, edits)
+
+    def undo(self, *, expected, actor):
+        """Undo one global edit or continuous gesture. Returns a new token even after undo."""
+        return self._change("undo", expected, actor)
+
+    def redo(self, *, expected, actor):
+        """Reapply the last undone edit. Editing after undo clears the redo stack."""
+        return self._change("redo", expected, actor)
+
+    def _change(self, action, expected, actor, gesture=None, edits=None):
+        if (not isinstance(expected, str) or not isinstance(actor, str) or not actor.strip()
+                or gesture is not None and (not isinstance(gesture, str) or not gesture.strip())):
+            raise ValueError("provide a token, actor and optional nonempty gesture")
+        with self._transaction() as db:
+            cursor, token, last = self._head(db, expected)
+            before = self._score(db, cursor)
+            end = db.execute("SELECT MAX(position) FROM history").fetchone()[0]
+            files = dict(db.execute("SELECT name,digest FROM files"))
+            if action != "edit":
+                cursor += -1 if action == "undo" else 1
+                after = self._score(db, cursor)
+        if action == "edit":
+            after = _copy_tree(edits) if isinstance(edits, dict) else apply_edits(before, edits)
+
+        # Compilation and first-use file reads stay outside the writer lock.
+        project = self._project(after)
+        changes = list(_edits(before, after))
+        if action == "edit" and not changes:
+            return self.snapshot(expected=token)
+        new_files = {name: _sha(_input(self.path.parent, name))
+                     for name in al.inspect_project(project)["files"] if name not in files}
+        with self._transaction(write=True) as db:
+            self._head(db, token)
+            if action == "edit":
+                db.execute("DELETE FROM history WHERE position>?", (cursor,))
+                if not (gesture and last and last[1:] == ("edit", actor, gesture)):
+                    cursor += 1
+                end = cursor
+                db.execute("INSERT OR REPLACE INTO history VALUES (?,?)", (cursor, _encode(after)))
+            db.executemany("INSERT INTO files VALUES (?,?)", new_files.items())
+            db.execute("UPDATE workspace SET cursor=?", (cursor,))
+            seq = db.execute("INSERT INTO changes(action,actor,gesture,edits) VALUES (?,?,?,?)",
+                             (action, actor, gesture, _encode(changes))).lastrowid
+        return self._view(self._token(seq), project, cursor, end)
+
+    def publish(self, path, *, expected, decision=None):
+        """Freeze exactly the selected state as a child of the original revision, leaving edits open."""
+        if not isinstance(expected, str):
+            raise ValueError("expected a workspace token")
+        state = self.snapshot(expected=expected, verify=True)
+        return self._base.branch(path, project=state["project"], decision=decision)

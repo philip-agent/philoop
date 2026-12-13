@@ -1,4 +1,4 @@
-"""Compile an editable score into ordinary version 1 sample and mix nodes."""
+"""Compile an editable score into an ordinary version 1 audio graph."""
 
 import hashlib
 import json
@@ -86,7 +86,11 @@ def beat_frame(rate, beat, tempo=None):
 
 def _timeline(project, score):
     al.validate(project)
-    if _mapping(score, "score").keys() - {"tempo", "regions", "takes", "clips", "backing_gain"}:
+    fields = _mapping(score, "score").keys()
+    allowed = {"tempo", "regions", "takes", "clips", "backing_gain"}
+    if "tracks" in fields:
+        allowed.update({"tracks", "instruments", "effects", "notes"})
+    if fields - allowed:
         raise ValueError("unknown score field")
     convert = _clock(project["rate"], score.get("tempo", [[0, 120]]))
 
@@ -187,10 +191,12 @@ def arrange(project, score):
     # declarations remain outside the mix dependency closure.
     generated = {f"score/take/{name}": {"op": "sample", "files": {"audio": path}}
                  for name, path in takes.items()}
-    ports = {"backing": backing}
+    clip_fields = {"take", "span", "offset", "speed", "gain", "fade_in", "fade_out"}
+    if "tracks" in score:
+        clip_fields.add("track")
     for name, clip in _mapping(score.get("clips", {}), "clips").items():
         fields = _mapping(clip, name).keys()
-        if fields - {"take", "span", "offset", "speed", "gain", "fade_in", "fade_out"}:
+        if fields - clip_fields:
             raise ValueError(f"unknown clip field in {name!r}")
         take = clip.get("take")
         if not isinstance(take, str) or take not in takes:
@@ -201,9 +207,15 @@ def arrange(project, score):
         key = f"score/clip/{name}"
         generated[key] = {"op": "sample", "files": {"audio": takes[take]}, "params": params,
                           "automation": {"gain": curve}}
-        ports[key] = key
-    generated["score/mix"] = {"op": "mix", "inputs": ports,
-                              "params": {"backing": score.get("backing_gain", 1)}}
+    if "tracks" in score:
+        from .mixer import compile_tracks
+        generated.update(compile_tracks(score, backing, resolve, project["frames"]))
+    else:
+        # Preserve the original v1 node identities, widths and summation.
+        ports = {"backing": backing}
+        ports.update({key: key for key in generated if key.startswith("score/clip/")})
+        generated["score/mix"] = {"op": "mix", "inputs": ports,
+                                  "params": {"backing": score.get("backing_gain", 1)}}
     nodes.update(generated)
     metadata["arrangement"] = {"score": deepcopy(score), "backing": backing,
                                "digest": _digest(generated)}
