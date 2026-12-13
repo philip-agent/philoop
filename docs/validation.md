@@ -41,6 +41,23 @@ All nine previews matched. The gain plan skipped ten nodes. The note plan had to
 
 A separate 69,120,056-byte stereo WAV was reused across three metadata-only revisions. The new snapshot directories added 1,074 bytes total beyond the existing shared files, with zero fallback copies. Filesystems that lack hard links can use more storage. The benchmark uses a temporary store and 4,096 MiB per worker. Reserve several GB of free storage for the default trial.
 
+## Resuming the same note edit
+
+Run `python benchmarks/checkpoints.py` for three edits, or add `--quick` for one short trial. This [second benchmark](../benchmarks/checkpoints.py) applies an [opt-in adaptation](../examples/glass/blocks.py) of Glass Orchard to the same 180-second score. It preserves the original score and source files. The tines use bounded note history. The reverb and sidechain use three-second blocks with saved states every six seconds. The sidechain needs 192 frames of future input. Both preview modes use the same DSP implementation and can reuse unchanged signals.
+
+On a Windows x64 run with Python 3.12, NumPy 2.x and the Rust worker mixer, the initial render took 10.76 seconds. Timings below are medians through copying the five-second stereo clip. The benchmark alternates the order of the two modes. Each note velocity edit occurs at 165 seconds and the clip spans [164, 169) seconds.
+
+| Preview of the edited mix | Median | Frames computed across nodes | Frames requested from cached signals | Store growth |
+| --- | ---: | ---: | ---: | ---: |
+| Replay changed stateful processors from zero | 5.018 s | 41,952,192 | 33,120,384 | 0 |
+| Resume both effects at 162 seconds | 0.773 s | 3,160,992 | 2,016,384 | 0 |
+
+The baseline included 28,953,484 bytes of checkpoint payload. A restore read 998,396 bytes of state. Frame counts measure logical signal spans. Cache integrity checks may read additional bytes. The 6.5-fold preview speedup applies to this workload. An earlier edit, a changed source file or a different checkpoint spacing can change the result.
+
+All six edited mix previews matched fresh full renders byte for byte. For the first edit the benchmark also compared all seven affected taps in both modes, including the tines, sends, space, harmony, ducking, sum and print. Neither mode added files to the baseline store.
+
+The original whole-song FFT and the new block convolution have different rounding. On the 21.6-second reference arrangement the tines and send matched exactly. The final mixes had a peak absolute difference of 1.19 × 10⁻⁷ and an RMS difference of 3.81 × 10⁻⁹. Use the [same processor implementation](checkpoints.md) for exact replay comparisons.
+
 ## Native processing and simulated recording
 
 The [Python, Rust and C++ comparison](../benchmarks/native-comparison/README.md) measures full renders, block processing, monitor deadlines under script load and dry take integrity during disk stalls. It uses synthetic input and leaves audio devices closed.

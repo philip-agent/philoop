@@ -89,6 +89,8 @@ print(clip.manifest["stats"])
 
 Set `retain="targets"` to commit only selected signals or `retain="metrics"` to save the editable inputs, hashes and measurements without new persistent signal files. Keep the store immutable. Snapshots can share files through hard links. Use `run.checkout(directory)` before editing any sources.
 
+For effects with long memory, a [block processor](docs/checkpoints.md) can save explicit state. Pass `base=run` to `ep.plan` and `ep.preview` to find and restore a safe boundary before a late edit. The [Glass Orchard example](examples/glass/blocks.py) uses this for convolution, feedback and lookahead ducking. Try `python benchmarks/checkpoints.py --quick` to compare excerpts against fresh renders.
+
 ## Write a processor
 
 The minimal processor is a UTF-8 Python file defining `def process(c):` and returning a real NumPy array of shape `(channels, c.frames)` or `(c.frames,)`. Reference it with `{"op":"python","source":"instrument.py"}`. Every input port in `"inputs":{"key":"voice"}` points to a named node. Read it through `c.inputs["key"]`. There is no special distinction between a sidechain, modulator, instrument, effect or analysis signal.

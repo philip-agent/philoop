@@ -55,20 +55,30 @@ class Render:
         path = self._object(node) / "state.bin"
         return path.read_bytes() if path.is_file() else None
 
+    def checkpoint(self, node, frame):
+        """Read verified Python processor state immediately before a saved block boundary."""
+        from . import _checkpoints
+        if type(frame) is not int:
+            raise ValueError("checkpoint frame must be an integer")
+        return _checkpoints.restore(self._object(node), self.manifest["nodes"][node], frame)
+
     def verify(self):
         """Hash all snapshot inputs and all retained buffers and states against the manifest."""
+        from . import _checkpoints, _planning
         m = self.manifest
         project = load(self.project)
         files = {f for node in project["nodes"].values() for f in dependencies(node)}
         if files != set(m["files"]) or digest([project, m["files"]]) != m["snapshot"]:
             raise ValueError("snapshot project changed")
+        order = validate(project, m["targets"])
         if (any(m[f] != project[f] for f in ("rate", "frames", "output")) or
-                set(validate(project, m["targets"])) != set(m["nodes"])):
+                set(order) != set(m["nodes"])):
             raise ValueError("run layout differs from snapshot")
         for filename, expected in m["files"].items():
             if sha(self.project.parent / filename) != expected:
                 raise ValueError(f"snapshot input changed: {filename}")
         policy = retention(m.get("retain", "all"))
+        recipes = _planning.recipes(project, order, m["files"], m["environment"])
         for node, info in m["nodes"].items():
             kept = policy == "all" or (policy == "targets" and node in m["targets"])
             if info.get("retained", True) is not kept:
@@ -77,8 +87,11 @@ class Render:
                 continue
             base = self._object(node)
             meta = json.loads((base / "meta.json").read_bytes())
-            if any(info.get(k) != meta.get(k) for k in ("sha256", "state_sha256", "stats")):
+            if any(info.get(k) != meta.get(k) for k in ("sha256", "state_sha256", "stats",
+                                                        "checkpoints", "recipe")):
                 raise ValueError(f"object metadata changed: {node}")
+            _checkpoints.check_contract(meta, project["nodes"][node], m["frames"], recipes[node])
+            _checkpoints.verify(base, meta)
             if sha(base / "audio.npy") != info["sha256"]:
                 raise ValueError(f"buffer changed: {node}")
             if ("state_sha256" in info) != (base / "state.bin").is_file():
@@ -165,7 +178,7 @@ def describe():
     from .engine import Context
     api = [render, batch, plan, preview, open_run, probe, scan, validate, save, load,
            Render.audition, Audition.preview, Preview.audio, Preview.export,
-           Render.audio, Render.export, Render.state, Render.checkout, Render.verify, Context.curve,
+           Render.audio, Render.export, Render.state, Render.checkpoint, Render.checkout, Render.verify, Context.curve,
            Context.module, network.Node, network.run,
            audio.info, audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
            devices, play, record, rehearse, Session.running, Session.stop, Session.wait]
@@ -181,7 +194,13 @@ def describe():
                                actions=["skip", "read", "compute", "full"],
                                preview="preview(project, start=0, stop=4800) returns ephemeral targets",
                                audition="run.audition().preview(edited_dict, start=0, stop=4800) pins files",
-                               capabilities="Python opts into range=true, history/lookahead in frames, channels optional",
+                               capabilities="Python opts into range=true or a fixed block size in frames",
+                               block=dict(block="positive integer frames, last block may be shorter",
+                                          returns="(audio, state_bytes), initially b''",
+                                          checkpoint_every="optional positive block count between saved states",
+                                          lookahead="future input frames only, clipped at project end",
+                                          resume="pass base=run to preview or preview --base RUN.json",
+                                          event_causal="range processors can promise events cannot affect earlier output"),
                                fallback="Python defaults and uncached plugins require the whole timeline",
                                retain=dict(all="render default, all signals", targets="requested signals only",
                                            metrics="statistics only, no new persistent signal or plugin state")),
@@ -198,7 +217,10 @@ def describe():
                 context=dict(name="node ID", rate="sample rate, Hz", frames="stop - start",
                              start="absolute first frame", stop="exclusive end", project_frames="timeline length",
                              inputs="port to read-only float32 array [channels, frames]",
-                             events="JSON events sorted by frame with stable ties",
+                             events="sorted with stable ties, block processors see only [start, stop)",
+                             state="block processors receive previous state bytes or b'' initially",
+                             future="block processors get read-only lookahead arrays per input",
+                             memo="block-local job cache for rebuildable constants only, empty after restore",
                              rng="numpy.random.Generator derived from seed and node ID",
                              params="constant JSON values", automation="raw curves by name",
                              curve="curve(name, default=0) -> float64 per frame",
@@ -208,6 +230,7 @@ def describe():
                          manifest="run metadata, nodes keyed by ID include stats, seconds, cached, key, sha256",
                          audio="audio(node=None) maps a named output or first target",
                          state="state(node) returns captured bytes or None",
+                         checkpoint="checkpoint(node, frame) reads verified state before a saved frame",
                          default_store=".endpin", error="WorkerError or CLI exit 1 with JSON stderr"),
                 plugins={"CLAP": "effects, plain step changes",
                          "vst3_build_present": vst3.available(),

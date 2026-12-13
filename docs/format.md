@@ -41,7 +41,7 @@ def process(c):
     return c.inputs["signal"] * (1 - reduction)
 ```
 
-On each cache miss the worker executes `source` in a fresh namespace with `__file__` set to the snapshot path and `__name__` set to `"__endpin__"`. Set `function` to select a different callable in the same file. By default it receives one context for the full timeline, including during a preview. The optional [range contract](incremental.md#writing-a-range-processor) lets an implementation request only the frames it needs.
+On each cache miss the worker executes `source` in a fresh namespace with `__file__` set to the snapshot path and `__name__` set to `"__endpin__"`. Set `function` to select a different callable in the same file. By default it receives one context for the full timeline, including during a preview. Choose the [range contract](incremental.md#writing-a-range-processor) for arbitrary windows or [fixed blocks](checkpoints.md) for explicit state and resumable previews.
 
 | Context | Contract |
 | --- | --- |
@@ -50,12 +50,12 @@ On each cache miss the worker executes `source` in a fresh namespace with `__fil
 | `c.inputs[port]` | Read-only float32 NumPy array shaped `(channels, c.frames)`. Full renders use memory maps. Copy before mutating. |
 | `c.files[alias]` | Snapshot `pathlib.Path` for a declared file. |
 | `c.module(alias)` | Load a declared Python file once per processor. This captures the helper source in the snapshot and the node key. Ordinary imports resolve against the worker environment. |
-| `c.events` | Stable frame-sorted list of arbitrary JSON objects with required integer `frame`. The processor interprets payloads, including [MIDI](midi.md). |
+| `c.events` | Stable frame-sorted list of arbitrary JSON objects with required integer `frame`. Fixed blocks see only events within the block. The processor interprets payloads, including [MIDI](midi.md). |
 | `c.params`, `c.automation` | Raw mappings. Python params can be structured JSON. Treat all project data as immutable. |
 | `c.curve(name, default=0.0)` | Float64 vector of length `c.frames`. Falls back to a numeric param, then the provided default. |
 | `c.rng` | NumPy generator seeded from the project seed and node ID. Renaming the node changes the stream. |
 
-Return a finite real array shaped `(channels, frames)` or a mono vector. Results become contiguous little-endian float32 without clipping. For a new layout, stack, slice or matrix-multiply channels in Python. Each output is a single array. Split it downstream to expose separate buses.
+Return a finite real array shaped `(channels, frames)` or a mono vector. A block processor returns the pair `(array, state_bytes)`. Results become contiguous little-endian float32 without clipping. For a new layout, stack, slice or matrix-multiply channels in Python. Each output is a single array. Split it downstream to expose separate buses.
 
 ## Other nodes
 

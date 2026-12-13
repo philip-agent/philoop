@@ -72,6 +72,30 @@ FIELDS = {"python": {"source", "function", "events", "capabilities"}, "sample": 
           "plugin": {"path", "index", "binary_sha256"}}
 
 
+def _capabilities(name, value):
+    caps = _mapping(value, name + ".capabilities")
+    minimum = {"history": 0, "lookahead": 0, "channels": 1, "block": 1, "checkpoint_every": 1}
+    flags = {"range", "event_causal"}
+    if caps.keys() - minimum.keys() - flags:
+        raise ValueError(f"{name}: unknown processor capability")
+    for field in flags:
+        if field in caps and type(caps[field]) is not bool:
+            raise ValueError(f"{name}: {field} must be boolean")
+    for field, lower in minimum.items():
+        if field in caps and (type(caps[field]) is not int or caps[field] < lower):
+            raise ValueError(f"{name}: invalid {field}")
+    if "checkpoint_every" in caps and "block" not in caps:
+        raise ValueError(f"{name}: checkpoint_every requires block")
+    if caps.get("range"):
+        if "block" in caps:
+            raise ValueError(f"{name}: block and range=true are mutually exclusive")
+    else:
+        if {"history", "event_causal"} & caps.keys():
+            raise ValueError(f"{name}: history and event_causal require range=true")
+        if "lookahead" in caps and "block" not in caps:
+            raise ValueError(f"{name}: lookahead requires range=true or block")
+
+
 def validate(project, targets=None):
     """Return the requested dependency order. Check all nodes, including unused branches."""
     _mapping(project, "project")
@@ -117,16 +141,7 @@ def validate(project, targets=None):
         controls = params.keys() | curves.keys()
         if op == "python":
             relative(node.get("source"))
-            caps = _mapping(node.get("capabilities", {}), name + ".capabilities")
-            if caps.keys() - {"range", "history", "lookahead", "channels"}:
-                raise ValueError(f"{name}: unknown processor capability")
-            if type(caps.get("range", False)) is not bool:
-                raise ValueError(f"{name}: range must be boolean")
-            if not caps.get("range") and {"history", "lookahead"} & caps.keys():
-                raise ValueError(f"{name}: history and lookahead require range=true")
-            for field in ("history", "lookahead", "channels"):
-                if field in caps and (type(caps[field]) is not int or caps[field] < int(field == "channels")):
-                    raise ValueError(f"{name}: invalid {field}")
+            _capabilities(name, node.get("capabilities", {}))
             if not isinstance(node.get("function", "process"), str):
                 raise ValueError(f"{name}: expected function name")
             if not isinstance(node.get("events", []), list):

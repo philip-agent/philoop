@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import _planning
+from . import _checkpoints, _planning
 from .isolation import call
 from .project import canonical, dependencies, inspect_inputs, load, preview_inputs, sha, validate
 
@@ -30,12 +30,17 @@ def _policy(retain):
     return retain
 
 
+def _base_path(base):
+    from . import Render
+    return str(base.path if isinstance(base, Render) else Path(base).resolve())
+
+
 def plan(project, *, root=None, store=".endpin", targets=None, start=None, stop=None,
          base=None, fresh=False, retain=None):
     """Predict work without running processors or writing the store. Supply both endpoints
     for a preview plan and an optional prior Render or manifest path to explain changes.
     """
-    from . import Render, engine
+    from . import engine
 
     p, root, order, targets = _prepare(project, root, targets)
     if start is not None or stop is not None:
@@ -44,8 +49,7 @@ def plan(project, *, root=None, store=".endpin", targets=None, start=None, stop=
     else:
         retain = _planning.retention("all" if retain is None else retain)
     if base is not None:
-        prior = base if isinstance(base, Render) else Render(base)
-        base = (load(prior.project), prior.manifest)
+        base, _ = _checkpoints.baseline(_base_path(base))
     hashes = inspect_inputs(p, root)
     return _planning.build(p, order, hashes, engine.environment(), root, Path(store).resolve(),
                            targets, start=start, stop=stop, fresh=fresh, base=base, retain=retain)
@@ -73,8 +77,10 @@ class Preview:
 
 
 def preview(project, *, start, stop, root=None, store=".endpin", targets=None, fresh=False,
-            timeout=120, memory_mb=2048, retain="targets"):
-    """Render [start, stop) in an isolated worker. Never publish a snapshot, run or buffer."""
+            timeout=120, memory_mb=2048, retain="targets", base=None):
+    """Render [start, stop) in a worker without committing. Pass a baseline Render or
+    manifest path to reuse unchanged prefixes and resume checkpointed processors.
+    """
     import numpy as np
 
     begin = time.perf_counter()
@@ -83,6 +89,7 @@ def preview(project, *, start, stop, root=None, store=".endpin", targets=None, f
     with tempfile.TemporaryDirectory() as tmp:
         request = dict(action="preview", project=p, root=str(root), store=str(Path(store).resolve()),
                        targets=targets, fresh=fresh, start=start, stop=stop,
+                       base=_base_path(base) if base is not None and not fresh else None,
                        retain=_policy(retain), destination=tmp)
         manifest = call(request, timeout, memory_mb)
         arrays = {}
@@ -93,7 +100,7 @@ def preview(project, *, start, stop, root=None, store=".endpin", targets=None, f
     return Preview(manifest, arrays)
 
 
-def _worker(job, project, root, store, targets, start, stop, fresh, retain, destination):
+def _worker(job, project, root, store, targets, start, stop, fresh, retain, destination, base):
     import numpy as np
     from . import _mix, engine
 
@@ -102,11 +109,14 @@ def _worker(job, project, root, store, targets, start, stop, fresh, retain, dest
     root = Path(root)
     hashes = inspect_inputs(project, root)
     mixer = _mix.Mixer()
+    prior, prior_store = _checkpoints.baseline(base) if base is not None else (None, None)
     report = _planning.build(project, order, hashes, engine.environment(mixer), root,
-                             Path(store), targets, start=start, stop=stop, fresh=fresh, retain=retain)
+                             Path(store), targets, start=start, stop=stop, fresh=fresh, retain=retain,
+                             base=prior)
     source = job / "inputs"
     copied, waves = preview_inputs(project, root, source, report, hashes)
-    result = _evaluate(project, report, source, Path(store), mixer, job=job, wave_root=root)
+    result = _evaluate(project, report, source, Path(store), mixer, job=job, wave_root=root,
+                       prior_store=prior_store, prior_nodes=prior[1]["nodes"] if prior else {})
     for name in waves:
         if sha(root / name) != hashes[name]:
             raise ValueError(f"WAV changed during preview: {name}")
@@ -117,10 +127,11 @@ def _worker(job, project, root, store, targets, start, stop, fresh, retain, dest
     return result.manifest
 
 
-def _evaluate(project, report, root, store, mixer, *, job=None, stamps=None, wave_root=None):
+def _evaluate(project, report, root, store, mixer, *, job=None, stamps=None, wave_root=None,
+              prior_store=None, prior_nodes=None):
     """Evaluate each needed span once. Crop halo frames at the consumer boundary."""
     import numpy as np
-    from . import audio, engine
+    from . import _blocks, audio, engine
 
     start, stop = report["span"]
     nodes = report["nodes"]
@@ -138,10 +149,15 @@ def _evaluate(project, report, root, store, mixer, *, job=None, stamps=None, wav
         node = project["nodes"][name]
         a, b = row["span"]
         if row["action"] == "read":
-            folder = store / "objects" / row.get("object_key", row["key"])
+            cache = prior_store if row.get("from_base") else store
+            folder = cache / "objects" / row.get("object_key", row["key"])
             path = folder / "audio.npy"
             if stamps is None:
-                engine._verified(folder)
+                meta = engine._verified(folder, checkpoints=False)
+                _checkpoints.check_contract(meta, node, project["frames"], row.get("base_recipe", row["key"]))
+                if row.get("from_base") and (meta["sha256"] != prior_nodes[name]["sha256"] or
+                        meta.get("recipe") != prior_nodes[name].get("recipe")):
+                    raise ValueError(f"{name}: baseline signal changed")
             else:
                 _check(path, stamps)
             data = np.load(path, mmap_mode="r", allow_pickle=False)
@@ -153,14 +169,25 @@ def _evaluate(project, report, root, store, mixer, *, job=None, stamps=None, wav
             if job is None and node["op"] not in ("sample", "mix"):
                 raise ValueError("custom code requires an isolated preview")
             inputs = {}
+            input_stop = row.get("input_span", (a, b))[1]
             for port, src in node.get("inputs", {}).items():
                 offset = nodes[src]["span"][0]
-                inputs[port] = buffers[src][:, a-offset:b-offset]
+                inputs[port] = buffers[src][:, a-offset:input_stop-offset]
             source = wave_root if wave_root is not None and node["op"] == "sample" else root
-            c = engine.Context(name, node, inputs, source, project["rate"], project["frames"],
-                               project.get("seed", 0), start=a, stop=b)
-            signal, _ = engine.process(c, node, source, mixer)
-            del inputs, c
+            if "block" in node.get("capabilities", {}):
+                state, width = b"", None
+                if "resume" in row:
+                    folder = prior_store / "objects" / row["resume"]["object_key"]
+                    state = _checkpoints.restore(folder, prior_nodes[name], a)
+                    width = prior_nodes[name]["stats"]["channels"]
+                signal = _blocks.process(name, node, inputs, source, project, a, b,
+                                         state=state, width=width)
+            else:
+                c = engine.Context(name, node, inputs, source, project["rate"], project["frames"],
+                                   project.get("seed", 0), start=a, stop=b)
+                signal, _ = engine.process(c, node, source, mixer)
+                del c
+            del inputs
         row["seconds"] = time.perf_counter() - phase
         if name in report["targets"]:
             clip = signal[:, start-a:stop-a]
@@ -214,6 +241,7 @@ class Audition:
         run.verify()
         manifest = json.loads(canonical(run.manifest))
         self._root, self._store = run.project.parent, run.store
+        self._base = run.path
         self._files = manifest["files"]
         self._env = engine.environment()
         self._mixer = _mix.Mixer(reference=True)
@@ -264,5 +292,6 @@ class Audition:
                     result.manifest["wall_seconds"] = time.perf_counter() - begin
                     return result
         return preview(p, root=root, store=self._store, targets=targets, start=start, stop=stop,
+                       base=self._base,
                        timeout=120 if timeout is None else timeout,
                        memory_mb=2048 if memory_mb is None else memory_mb, retain=retain)

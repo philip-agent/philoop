@@ -9,7 +9,7 @@ python -m endpin preview examples/pulse/project.json --start 39012 --stop 60678 
 python -m endpin render examples/pulse/project.json --retain targets
 ```
 
-Each command returns JSON. Repeat `--target` to select taps. Preview WAV export uses the first target. Supply `--base RUN.json` to a plan to explain differences from a prior run. Use the same `--store` across commands for cache reuse. The store defaults to `.endpin` in the current directory.
+Each command returns JSON. Repeat `--target` to select taps. Preview WAV export uses the first target. Supply `--base RUN.json` to a plan to explain differences from a prior run and to a preview to [reuse unchanged prefixes or resume state](checkpoints.md). Use the same `--store` across commands for cache reuse. The store defaults to `.endpin` in the current directory.
 
 ## What will this edit cost?
 
@@ -24,7 +24,7 @@ report = ep.plan(project, base=run, **opts)
 print(report["totals"], report["levels"])
 for name, node in report["nodes"].items():
     print(name, node["action"], node["span"], node["reasons"])
-clip = ep.preview(project, **opts)
+clip = ep.preview(project, base=run, **opts)
 print(clip.manifest["stats"]["print"])
 ```
 
@@ -34,6 +34,7 @@ Omit both endpoints to plan a complete render. The planner validates the graph, 
 | --- | --- |
 | `action` | `read` uses a cached signal. `compute` runs a processor over its span. `full` marks a preview fallback to the entire timeline. `skip` means a cached downstream result satisfies every request through this node. |
 | `requested`, `span` | The combined demand from consumers and the actual interval after adding required context. Fan-out uses the smallest interval covering all demands. A sampler also reports a conservative `source_span` in WAV frames. |
+| `unchanged_prefix`, `resume`, `input_span` | With a compatible baseline, the exclusive end of proven identical output, selected checkpoint when available and input frames needed by a block processor including lookahead. |
 | `dependencies`, `level` | Work that must precede this step. Nodes at the same level are independent. The current worker executes in dependency order. Use `batch` to run separate projects concurrently. |
 | `key`, `reasons` | Deterministic full-object recipe or null for private identities. Miss explanations can identify definition fields, file contents, project timing, environment, or upstream changes. `uncached_inputs` lists dependencies requiring work. With a baseline, `changed_inputs` compares upstream recipes even if a different branch already cached them. |
 | `channels`, `audio_bytes` | Known output width and float32 payload size over the span. An undeclared Python output width can remain unknown. |
@@ -64,7 +65,7 @@ The processor promises that cropping its result to the requested frames gives th
 * `c.start` and `c.stop` are the expanded absolute bounds. `c.frames == c.stop - c.start`. The timeline ends at `c.project_frames`.
 * `c.curve(name)` evaluates on this absolute grid. Events retain absolute frames, including events outside the interval. The [Pulse voice](../examples/pulse/sound.py) starts each oscillation at its elapsed phase, including notes already playing at `c.start`.
 * The longest Pulse echo tap needs 13,779 previous frames. A request for [39012, 60678) therefore evaluates the source from frame 25233 on a miss. The same rule applies recursively to cascaded effects.
-* The seeded RNG restarts at the same seed on each processor call. Use position-based noise or restore the correct sequence yourself. Leave unbounded feedback, global normalization, or unknown internal state on full fallback until you have an exact method.
+* The seeded RNG restarts at the same seed on each processor call. Use position-based noise or restore the correct sequence yourself. For feedback with explicit state, consider [checkpointed blocks](checkpoints.md). Global normalization and unknown internal state can stay on full fallback.
 
 Check new implementations at edges, one-frame windows, automation boundaries and mid-note offsets. Force both paths to execute the processors.
 

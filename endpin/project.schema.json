@@ -78,7 +78,7 @@
     "cache": {"type": "boolean", "description": "Allow reuse of a deterministic result. False also invalidates downstream keys for this render."},
     "python": {
       "title": "Python processor",
-      "description": "Execute trusted source in a fresh namespace. Call function(context) once for all frames, returning real [channels, frames] or mono [frames].",
+      "description": "Execute trusted source in a fresh namespace. By default function(context) returns real [channels, frames] or mono [frames] for the whole timeline. A block processor returns (audio, next_state_bytes) per block.",
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "source"],
@@ -88,15 +88,23 @@
         "function": {"type": "string", "default": "process"},
         "capabilities": {
           "type": "object", "additionalProperties": false,
-          "description": "Optional exact window contract. A processor promises its cropped output matches full execution with the specified context.",
+          "description": "Optional exact preview contracts. A processor promises its cropped output matches full execution with the specified context or restored state.",
           "properties": {
-            "range": {"type": "boolean", "default": false},
-            "history": {"$ref": "#/$defs/nonnegative", "default": 0},
-            "lookahead": {"$ref": "#/$defs/nonnegative", "default": 0},
+            "range": {"type": "boolean", "default": false, "description": "Allow arbitrary windows with the declared context."},
+            "history": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Extra preceding frames for a range processor."},
+            "event_causal": {"type": "boolean", "default": false, "description": "A range processor promises that an event cannot affect earlier output."},
+            "block": {"type": "integer", "minimum": 1, "description": "Run fixed blocks of this many frames from frame zero, with a shorter final block if needed. Each call receives only events inside its block."},
+            "checkpoint_every": {"type": "integer", "minimum": 1, "description": "Number of blocks between saved processor states."},
+            "lookahead": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Extra following frames for a range processor or future input frames for a block processor."},
             "channels": {"type": "integer", "minimum": 1}
           },
-          "if": {"anyOf": [{"required": ["history"]}, {"required": ["lookahead"]}]},
-          "then": {"required": ["range"], "properties": {"range": {"const": true}}}
+          "dependentRequired": {"checkpoint_every": ["block"]},
+          "if": {"required": ["range"], "properties": {"range": {"const": true}}},
+          "then": {"not": {"required": ["block"]}},
+          "else": {
+            "properties": {"history": false, "event_causal": false},
+            "dependentRequired": {"lookahead": ["block"]}
+          }
         },
         "inputs": {"$ref": "#/$defs/inputs"},
         "params": {"type": "object", "propertyNames": {"$ref": "#/$defs/name"}, "description": "Arbitrary JSON values exposed through context.params."},

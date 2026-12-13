@@ -66,9 +66,9 @@ def cli():
             p.add_argument("--jobs", type=int, default=2)
         else:
             p.add_argument("project")
-        if name == "plan":
-            p.add_argument("--base", help="prior run manifest for explaining changes")
-        else:
+        if name in ("plan", "preview"):
+            p.add_argument("--base", help="prior run manifest for change analysis and checkpoint reuse")
+        if name != "plan":
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--memory-mb", type=int, default=2048)
         if name in ("render", "preview"):

@@ -13,6 +13,7 @@ include examples/glass/instruments.py examples/glass/space.py
 include examples/glass/project.json examples/glass/sparse.json examples/glass/woven.json
 include examples/trial/README.md examples/trial/study.py examples/trial/voices.py
 include benchmarks/iteration.py docs/incremental.md
+include benchmarks/checkpoints.py examples/glass/blocks.py docs/checkpoints.md
 include benchmarks/native-comparison/README.md
 include benchmarks/native-comparison/blocks.py benchmarks/native-comparison/bridge.py
 include benchmarks/native-comparison/build.py benchmarks/native-comparison/graph.py

@@ -8,11 +8,12 @@ import tempfile
 import time
 import types
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
 
-from . import _mix, _planning, _sample, audio
+from . import _blocks, _checkpoints, _mix, _planning, _sample, audio
 from .project import canonical, digest, publish, sha, snapshot, validate
 
 
@@ -37,6 +38,7 @@ class Context:
         self.automation = node.get("automation", {})
         self.rng = np.random.default_rng(int(digest([seed, name])[:32], 16))
         self._modules = {}
+        self._curves = {}
 
     def _load(self, path, name):
         if name not in self._modules:
@@ -50,16 +52,24 @@ class Context:
         """Load a Python helper declared under files, once per processor, from the snapshot."""
         return self._load(self.files[alias], "__endpin_" + digest(alias))
 
+    def _unload(self):
+        for name in self._modules:
+            sys.modules.pop(name, None)
+
     def curve(self, name, default=0.0):
         """Float64 values. Clamp to endpoint values before the first and after the last."""
         curve = self.automation.get(name)
         if curve is None:
             return np.full(self.frames, self.params.get(name, default), dtype=np.float64)
-        frames, values = zip(*curve["points"])
+        if name not in self._curves:
+            frames, values = zip(*curve["points"])
+            knots = np.asarray(frames, dtype=float if curve["mode"] == "linear" else None)
+            self._curves[name] = knots, np.asarray(values, dtype=float)
+        frames, values = self._curves[name]
         t = np.arange(self.start, self.stop)
         if curve["mode"] == "linear":
             return np.interp(t, frames, values)
-        return np.asarray(values, dtype=float)[np.maximum(0, np.searchsorted(frames, t, "right")-1)]
+        return values[np.maximum(0, np.searchsorted(frames, t, "right")-1)]
 
 
 def _process(c, node, root, mixer):
@@ -71,8 +81,7 @@ def _process(c, node, root, mixer):
             fn = getattr(module, node.get("function", "process"))
             return fn(c), None
         finally:
-            for name in c._modules:
-                sys.modules.pop(name, None)
+            c._unload()
     if op == "sample":
         return _sample.process(c), None
     if op == "mix":
@@ -102,25 +111,31 @@ def environment(mixer=None):
                 machine=platform.machine(), runtime=digest({f.name: sha(f) for f in files}))
 
 
-def _verified(folder):
+def _verified(folder, *, checkpoints=True):
     meta = _planning.object_meta(folder)
     for filename, key in [("audio.npy", "sha256"), ("state.bin", "state_sha256")]:
         if key in meta and sha(folder / filename) != meta[key]:
             raise ValueError(f"corrupt object: {folder}. Move it aside before retrying")
+    if checkpoints:
+        _checkpoints.verify(folder, meta)
     return meta
 
 
 def process(c, node, root, mixer):
     """Apply the same conversion and contract checks to full jobs and previews."""
-    frames = c.frames
+    name, frames = c.name, c.frames
     channels = node.get("capabilities", {}).get("channels")
     signal, state = _process(c, node, root, mixer)
+    return convert(signal, name, frames, channels), state
+
+
+def convert(signal, name, frames, channels):
     a = audio.planar(signal)
     if a.shape[1] != frames:
         raise ValueError(f"expected {frames} frames, got {a.shape[1]}")
     if channels is not None and a.shape[0] != channels:
-        raise ValueError(f"{c.name}: output width differs from declared channels")
-    return audio.planar(np.ascontiguousarray(a, dtype="<f4")), state
+        raise ValueError(f"{name}: output width differs from declared channels")
+    return audio.planar(np.ascontiguousarray(a, dtype="<f4"))
 
 
 def _array_hash(a):
@@ -136,20 +151,38 @@ def _array_hash(a):
     return digest.hexdigest()
 
 
-def _publish(folder, a, stats, state, storage):
-    with tempfile.TemporaryDirectory(dir=folder.parent) as directory:
-        tmp = Path(directory)
-        np.save(tmp / "audio.npy", a, allow_pickle=False)
-        meta = dict(sha256=sha(tmp / "audio.npy"), stats=stats)
-        if state is not None:
-            (tmp / "state.bin").write_bytes(state)
-            meta["state_sha256"] = sha(tmp / "state.bin")
-        (tmp / "meta.json").write_bytes(canonical(meta))
-        publish(tmp, folder)
-        if not tmp.exists():
-            storage["audio_bytes"] += a.nbytes
-            storage["state_bytes"] += len(state or b"")
-        return meta
+def _publish(tmp, folder, a, stats, state, storage, checkpoints, recipe):
+    np.save(tmp / "audio.npy", a, allow_pickle=False)
+    meta = dict(sha256=sha(tmp / "audio.npy"), stats=stats)
+    if recipe is not None and recipe != folder.name:
+        meta["recipe"] = recipe
+    if state is not None:
+        (tmp / "state.bin").write_bytes(state)
+        meta["state_sha256"] = sha(tmp / "state.bin")
+    if checkpoints is not None:
+        meta["checkpoints"] = checkpoints.index
+    (tmp / "meta.json").write_bytes(canonical(meta))
+    publish(tmp, folder)
+    if not tmp.exists():
+        storage["audio_bytes"] += a.nbytes
+        storage["state_bytes"] += len(state or b"")
+        storage["checkpoint_bytes"] += meta.get("checkpoints", {}).get("bytes", 0)
+    return meta
+
+
+def _compute(name, node, inputs, source, project, mixer, tmp, recipe):
+    frames = project["frames"]
+    caps = node.get("capabilities", {})
+    if "block" not in caps:
+        c = Context(name, node, inputs, source, project["rate"], frames, project.get("seed", 0))
+        signal, state = process(c, node, source, mixer)
+        return signal, state, None
+    interval = caps["block"] * caps.get("checkpoint_every", 0)
+    save = tmp is not None and recipe is not None and 0 < interval < frames
+    with ((tmp / "checkpoints.bin").open("wb") if save else nullcontext()) as stream:
+        writer = _checkpoints.Writer(stream, recipe) if save else None
+        signal = _blocks.process(name, node, inputs, source, project, 0, frames, writer=writer)
+        return signal, None, writer
 
 
 def execute(job, project, root, store, targets, fresh, retain="all"):
@@ -158,14 +191,15 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
     targets = targets or [project["output"]]
     store = Path(store)
     (job / "stage").write_text("snapshot", encoding="utf8")
-    storage = dict(audio_bytes=0, state_bytes=0, scratch_bytes=0, peak_scratch_bytes=0)
+    storage = dict(audio_bytes=0, state_bytes=0, scratch_bytes=0, peak_scratch_bytes=0,
+                   checkpoint_bytes=0)
     start = time.perf_counter()
     key, hashes = snapshot(project, Path(root), store, metrics=storage)
     snapshot_seconds = time.perf_counter() - start
     source = store / "projects" / key
     mixer = _mix.Mixer()
     env = environment(mixer)
-    rate, frames, seed = project["rate"], project["frames"], project.get("seed", 0)
+    rate, frames = project["rate"], project["frames"]
     objects = store / "objects"
     objects.mkdir(exist_ok=True)
     scratch = job / "scratch"
@@ -174,6 +208,9 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
     disposable = {}
     live = 0
     keys = _planning.recipes(project, order, hashes, env, fresh, issue=True)
+    need_recipes = fresh or any("checkpoint_every" in project["nodes"][n].get("capabilities", {})
+                                for n in order)
+    stable = _planning.recipes(project, order, hashes, env) if need_recipes else keys
     locations = {}
     results = {}
     for name in order:
@@ -188,17 +225,18 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
         if not hit:
             inputs = {port: np.load(locations[src], mmap_mode="r", allow_pickle=False)
                       for port, src in node.get("inputs", {}).items()}
-            c = Context(name, node, inputs, source, rate, frames, seed)
-            phase = time.perf_counter()
-            a, state = process(c, node, source, mixer)
-            dsp = time.perf_counter() - phase
-            phase = time.perf_counter()
-            stats = audio.analyze(a, rate)
-            analysis = time.perf_counter() - phase
-            phase = time.perf_counter()
-            if keep:
-                meta = _publish(folder, a, stats, state, storage)
-            else:
+            with (tempfile.TemporaryDirectory(dir=objects) if keep else nullcontext()) as directory:
+                tmp = Path(directory) if keep else None
+                phase = time.perf_counter()
+                a, state, writer = _compute(name, node, inputs, source, project, mixer, tmp, stable[name])
+                dsp = time.perf_counter() - phase
+                phase = time.perf_counter()
+                stats = audio.analyze(a, rate)
+                analysis = time.perf_counter() - phase
+                phase = time.perf_counter()
+                if keep:
+                    meta = _publish(tmp, folder, a, stats, state, storage, writer, stable[name])
+            if not keep:
                 if users[name]:
                     path = scratch / (identity + ".npy")
                     np.save(path, a, allow_pickle=False)
@@ -213,11 +251,12 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
                 meta = dict(sha256=checksum, stats=stats)
                 if state is not None:
                     meta["state_sha256"] = hashlib.sha256(state).hexdigest()
-            del inputs, c, a, state
+            del inputs, a, state
             publication = time.perf_counter() - phase
         phase = time.perf_counter()
         if hit or keep:
             recorded = _verified(folder)
+            _checkpoints.check_contract(recorded, node, frames, stable[name])
             locations[name] = folder / "audio.npy"
         else:
             recorded = meta
