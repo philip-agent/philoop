@@ -2,8 +2,8 @@
 
 Use the plugin probe and render worker to load a **trusted native module**.
 Direct calls to `endpin.clap` execute the binary in the caller's address space.
-The Python backend uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/tree/main/include/clap).
-The production path needs NumPy and the plugin. A compiler is only needed for the test fixture.
+Batch uses Rust. Plugin probes and monitor inserts use Python. Both implement the [CLAP 1.x C ABI](https://github.com/free-audio/clap/tree/main/include/clap).
+The standalone Rust CLI runs plugin jobs in a separate worker with a deadline. Use the Python interface for a memory limit. Compiling the test fixture requires a C compiler.
 
 ## Reproducible local check
 

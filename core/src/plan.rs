@@ -32,6 +32,7 @@ pub struct Request {
     pub backing_gain: f32,
     pub block: usize,
     pub slots: usize,
+    #[serde(default, deserialize_with = "crate::control::optional_graph")]
     pub graph: Option<serde_json::Value>,
     pub effects: Option<Effects>,
     #[serde(default)]

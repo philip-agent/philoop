@@ -1,12 +1,10 @@
 """Content store, publication races and editable snapshot boundaries."""
-import os
 import shutil
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
 
 import endpin as ep
 from endpin import project
@@ -81,13 +79,12 @@ class AssetTests(unittest.TestCase):
         self.assertFalse(self.audio.samefile(first / self.audio.name))
         if info["fallback_bytes"]:
             self.skipTest("filesystem cannot create hard links")
-        with patch.object(shutil, "copyfile", side_effect=AssertionError("unexpected copy")):
-            for label in range(100):
-                revision, info = self.freeze(label)
-                self.assertTrue((first / self.audio.name).samefile(revision / self.audio.name))
-                self.assertEqual(info["added_bytes"], 0)
-                self.assertEqual(info["fallback_bytes"], 0)
-                self.assertEqual(info["reused_bytes"], self.size)
+        for label in range(100):
+            revision, info = self.freeze(label)
+            self.assertTrue((first / self.audio.name).samefile(revision / self.audio.name))
+            self.assertEqual(info["added_bytes"], 0)
+            self.assertEqual(info["fallback_bytes"], 0)
+            self.assertEqual(info["reused_bytes"], self.size)
         self.assertEqual(len(list((self.store / "projects").iterdir())), 101)
         data = list((self.store / "assets").glob("*/data"))
         self.assertEqual(sum(f.stat().st_size for f in data), self.size)
@@ -113,18 +110,6 @@ class AssetTests(unittest.TestCase):
         self.assertTrue(again.verify())
         self.assertEqual(again.manifest["snapshot"], run.manifest["snapshot"])
 
-    def test_no_link_support_copies_and_counts_only_committed_fallbacks(self):
-        with patch.object(os, "link", side_effect=OSError("hard links unavailable")):
-            a, first = self.freeze(1)
-            b, second = self.freeze(2)
-            _, same = self.freeze(2)
-        self.assertEqual(first["fallback_bytes"], self.size)
-        self.assertEqual(second["fallback_bytes"], self.size)
-        self.assertEqual(second["added_bytes"], 0)
-        self.assertEqual(same["fallback_bytes"], 0)
-        self.assertFalse((a / self.src.name).samefile(b / self.src.name))
-        self.assertEqual(project.sha(b / self.audio.name), project.sha(self.audio))
-
     def test_concurrent_publication_and_corruption(self):
         with ThreadPoolExecutor(4) as pool:
             results = list(pool.map(self.freeze, [0, 0, 1, 2, 1, 0]))
@@ -137,20 +122,6 @@ class AssetTests(unittest.TestCase):
             self.freeze(3)
         self.assertEqual(blob.read_bytes(), b"corrupted")
         self.assertEqual(len(list((self.store / "projects").iterdir())), 3)
-
-    def test_source_changed_during_freeze(self):
-        real_copy = shutil.copyfile
-
-        def replace_before_copy(src, dest):
-            if src == self.audio:
-                self.audio.write_bytes(b"changed mid-copy")
-            return real_copy(src, dest)
-
-        with patch.object(shutil, "copyfile", side_effect=replace_before_copy):
-            with self.assertRaisesRegex(ValueError, "changed during snapshot"):
-                self.freeze(1)
-        self.assertFalse(list((self.store / "projects").iterdir()))
-        self.assertFalse(list((self.store / "assets").iterdir()))
 
     def test_inspection_does_not_publish_and_pins_plugins(self):
         plugin = self.root / "test.clap"

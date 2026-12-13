@@ -238,7 +238,7 @@
     },
     "graph": {
       "title": "Rust signal graph",
-      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. Live accepts 16 MiB per request. Batch accepts 64 MiB including edits.",
+      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. Live accepts 16 MiB per request. The separate endpin-audio process command accepts 64 MiB including edits.",
       "type": "object", "additionalProperties": false,
       "required": ["nodes", "outputs"],
       "properties": {

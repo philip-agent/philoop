@@ -15,9 +15,9 @@ python -m endpin devices
 
 On Windows the checkout launcher also accepts these commands, for example `.\endpin.cmd devices`. Device enumeration reports local names, IDs and default formats. Keep those details private. A listed default format is only a starting point for selection. Opening fails if the exact rate and channel count are unavailable.
 
-A headless build adds `--no-default-features` to the Cargo command. It supplies the mixer and file rehearsal and rejects physical device operations. Python looks for native artifacts in `core/target/release` relative to the checkout or extracted source archive. Use the standard Cargo target directory. The Python wheel contains the Python API and schema only. To use the Rust core, run from the built source tree or install that tree in editable mode.
+A headless build adds `--no-default-features` to the Cargo command. It supplies Batch and file rehearsal and rejects physical device operations. Python looks for the shared library and Live executable inside the installed package, then in `core/target/release` relative to the checkout. Use the standard Cargo target directory for an editable installation. Platform wheels include both artifacts. Cargo also builds the [standalone Batch CLI](../README.md#start-from-a-checkout).
 
-* `ENDPIN_MIX=auto` selects a local release library when present, otherwise NumPy. A broken library fails visibly.
+* `ENDPIN_MIX=auto` uses Rust in a built installation. The low-level mix test helper can use NumPy without a build. Project validation and execution always require the library.
 * `ENDPIN_MIX=rust` requires the library. `ENDPIN_MIX=numpy` pins the fallback. Set the variable before rendering.
 * Discovery reports `mixer_requested`, `mixer_library_present` and the selected `mixer` without loading the library. An unavailable or invalid selection gives a null mixer. Rendering still enforces the requested backend.
 * Inspect `run.manifest["environment"]["mix"]` for the choice and native SHA-256. A backend change invalidates cached graph objects. The mixer processes sorted ports in float64, then the worker stores float32. No project migration is required.

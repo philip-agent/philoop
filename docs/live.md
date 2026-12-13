@@ -78,7 +78,7 @@ The [JSON Schema](../endpin/project.schema.json) defines `$defs.graph` and `$def
 
 Signal references are names. Use a `control` node for a constant operand. Every node evaluates once per output frame, including branches used only for observation. External edges form an acyclic graph. Stateful operators keep their history across device blocks. The scalar samples are float32. Oscillator phase, control interpolation and filter memory use float64. Nonfinite node results become zero in Live and increment `nonfinite_frames` once per affected output frame. Batch rejects that render.
 
-A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,304 total delay frames and 1,000,000 control events. A Live request must fit in 16 MiB of UTF-8. Each session accepts up to 65,536 edits totaling 16 MiB of command text, including seeks and replacements. The controller rejects edits exceeding either budget before queueing them. Reads and status requests remain available. A Batch request including the patch and its edits must fit in 64 MiB. Batch patch WAVs and preloaded file inputs each have a 512 MiB decoded limit. Graph size alone cannot guarantee a device deadline.
+A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,304 total delay frames and 1,000,000 control events. A Live request must fit in 16 MiB of UTF-8. Each session accepts up to 65,536 edits totaling 16 MiB of command text, including seeks and replacements. The controller rejects edits exceeding either budget before queueing them. Reads and status requests remain available. The separate `endpin-audio process` command accepts up to 64 MiB of JSON including edits. Each Batch patch signal and each preloaded file input has a 512 MiB decoded limit. Graph size alone cannot guarantee a device deadline.
 
 ## Timing and observation
 
@@ -102,7 +102,7 @@ run = ep.render("synth.json")
 print(run.verify(), run.manifest["environment"]["patch_sha256"])
 ~~~
 
-Add `"inputs":{"input":"vocal","backing":"band"}` on the patch node to consume two upstream signals. Uncached patch previews run from frame zero through the full timeline in an isolated worker. The worker exchanges temporary float WAVs with the Rust executable. A binary change invalidates the patch and its dependents. Other branches keep their cache and checkpoint eligibility.
+Add `"inputs":{"input":"vocal","backing":"band"}` on the patch node to consume two upstream signals. Uncached patch previews run from frame zero through the full timeline. Batch passes the upstream samples directly to the Rust replay code. In the Python interface, the Live executable hash also enters patch recipes. Changing only that executable leaves other branches eligible for reuse.
 
 ### Reopen a spontaneous performance
 
@@ -148,4 +148,4 @@ For a swap send `op` equal to `replace`, the new `graph`, an optional absolute `
 
 Responses are `{"reply":{...}}` or `{"error":"..."}`. A rejected edit leaves the current graph running. Python serializes commands and disables further edits after a 15-second reply timeout. A timed-out edit may still execute. The plain line `stop` requests shutdown. EOF leaves a bounded take running. A final successful report has a top-level `mode` field. A command racing shutdown can miss its reply. Call `wait()` to retrieve the final result.
 
-For file-only processing, `endpin-audio process` accepts one object with `graph`, `rate`, `frames`, a new `output` WAV path, optional `edits` and optional `input` and `backing` WAV paths matching the rate and frame count exactly. Success returns `rate`, `frames` and `channels`. Discard partial output on error. Batch handles temporary files automatically.
+For file-only processing, `endpin-audio process` accepts one object with `graph`, `rate`, `frames`, a new `output` WAV path, optional `edits` and optional `input` and `backing` WAV paths matching the rate and frame count exactly. Success returns `rate`, `frames` and `channels`. Discard partial output on error. Batch calls the shared graph code directly.

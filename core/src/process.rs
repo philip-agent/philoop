@@ -8,6 +8,7 @@ use std::{fs::File, io::BufWriter, path::PathBuf};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(deserialize_with = "control::read_graph")]
     graph: Value,
     #[serde(default)]
     edits: Vec<control::Request>,

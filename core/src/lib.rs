@@ -1,4 +1,12 @@
-//! Offline, planar audio kernels. The caller owns all storage.
+//! Shared signal engine and Batch runtime. The audio process owns device access.
+pub mod batch;
+pub mod control;
+mod graph;
+pub mod monitor;
+pub mod plan;
+pub mod record;
+pub mod transport;
+pub const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
 use std::mem::size_of;
 use std::ops::Range;

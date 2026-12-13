@@ -13,10 +13,10 @@ from contextlib import suppress
 from pathlib import Path
 
 from .project import canonical
+from ._mix import artifact
 from .isolation import worker_environment
 
-BINARY = (Path(__file__).resolve().parents[1] / "core" / "target" / "release"
-          / ("endpin-audio.exe" if sys.platform == "win32" else "endpin-audio"))
+BINARY = artifact("endpin-audio.exe" if sys.platform == "win32" else "endpin-audio")
 _COMMAND_TIMEOUT = 15
 
 

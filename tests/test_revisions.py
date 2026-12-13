@@ -113,25 +113,6 @@ class RevisionTests(unittest.TestCase):
             ep.render(self.edit, base=base, **self.opts)
         self.assertEqual(list((self.store/"runs").iterdir()), [base.path])
 
-    def test_unsupported_posix_links_fall_back_to_npy(self):
-        import errno
-        from endpin import _chunks, engine
-        with patch.object(_chunks.os, "name", "posix"), patch.object(
-                _chunks.os, "link", side_effect=OSError(errno.EPERM, "links unavailable")):
-            with self.assertRaises(_chunks.UnsupportedLinks):
-                _chunks._install("src", "dest")
-        data = np.ones((2, 405), dtype="<f4")
-        folder = self.store/"objects"/("a"*64)
-        tmp = folder.parent/"pending"
-        tmp.mkdir(parents=True)
-        storage_info = dict(audio_bytes=0, state_bytes=0, checkpoint_bytes=0)
-        with patch.object(_chunks, "_install", side_effect=_chunks.UnsupportedLinks):
-            meta = engine._publish(tmp, folder, data, ep.audio.analyze(data,64), None,
-                                   storage_info, None, None)
-        self.assertNotIn("chunks", meta)
-        self.assertEqual(storage_info["chunk_fallbacks"], 1)
-        self.assertEqual(engine._verified(folder), meta)
-
     def test_modified_old_state_is_rejected_before_copy(self):
         base = ep.render(self.p, **self.opts)
         states = base._object("delay")/"checkpoints.bin"

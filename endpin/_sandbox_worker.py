@@ -42,7 +42,7 @@ def _preflight(memory_mb):
 
 
 def _process(packet, output, tmp):
-    from endpin.incremental import _worker
+    from endpin._native import execute
     from endpin.project import relative
 
     def size():
@@ -64,9 +64,9 @@ def _process(packet, output, tmp):
                 remaining -= len(chunk)
     targets = request["targets"]
     with contextlib.redirect_stdout(sys.stderr):
-        _worker(tmp, project=request["project"], root=source, store=tmp/"store",
+        execute(tmp, action="preview", project=request["project"], root=str(source), store=str(tmp/"store"),
                 targets=targets, start=request["start"], stop=request["stop"], fresh=True,
-                retain="targets", destination=tmp, base=None)
+                retain="targets", destination=str(tmp), base=None)
     # This process, including its IPC writes, is untrusted. The parent checks the
     # frame count, widths, total length and numeric values and recomputes all stats.
     import numpy as np

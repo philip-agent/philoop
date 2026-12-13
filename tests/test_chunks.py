@@ -8,11 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
 
 import numpy as np
 
-from endpin import _chunks
+from endpin import _chunks, _native, audio
 
 
 def npy(a):
@@ -33,25 +32,35 @@ class ChunkTests(unittest.TestCase):
         self.data[1, 2] = -0.
 
     def make(self, a, rate=7, stats=None):
-        index = _chunks.write(self.store, a, rate, stats if stats is not None else {})
-        return dict(sha256=hashlib.sha256(npy(a)).hexdigest(),
-                    stats=dict(rate=rate, channels=len(a), frames=a.shape[1]), chunks=index)
+        # Drive the Rust publisher directly. Compare its bytes to the v1 NumPy
+        # encoding and independently reopen every object with the Python reader.
+        with tempfile.TemporaryDirectory() as tmp:
+            audio.write(Path(tmp) / "input.wav", a, rate)
+            p = dict(version=1, rate=rate, frames=a.shape[1], output="x",
+                     nodes={"x":dict(op="sample", files={"audio":"input.wav"})})
+            run = _native.invoke(dict(action="render", root=tmp, store=str(self.store), job=tmp,
+                                      fresh=True, project=p, environment={}))
+        info = run["nodes"]["x"]
+        self.assertEqual(info["sha256"], hashlib.sha256(npy(a)).hexdigest())
+        if stats is not None:
+            for field in ("audio_bytes", "reused_audio_bytes"):
+                stats[field] = stats.get(field, 0) + run["storage"][field]
+        return info
 
     def test_round_trip_and_canonical_npy(self):
         for a in (self.data, self.data[:, ::-1], self.data[:1, :14], self.data[:, :1],
                   self.data[:1, :1], np.zeros((64, 17), "<f4")):
             with self.subTest(shape=a.shape):
                 meta = json.loads(json.dumps(self.make(a)))
+                if a.shape[1] <= 7:
+                    self.assertNotIn("chunks", meta)
+                    path = self.obj.parent / meta["key"] / "audio.npy"
+                    self.assertEqual(path.read_bytes(), npy(a))
+                    continue
                 _chunks.check_layout(self.obj, meta)
                 _chunks.verify(self.obj, meta)
                 self.assertEqual(_chunks.read(self.obj, meta).tobytes(), a.tobytes())
-                scratch = self.store / "scratch.npy"
-                _chunks.materialize(self.obj, meta, scratch)
-                self.assertEqual(scratch.read_bytes(), npy(a))
-                with self.assertRaises(FileExistsError):
-                    _chunks.materialize(self.obj, meta, scratch)
-                self.assertEqual(scratch.read_bytes(), npy(a))
-                scratch.unlink()
+                self.assertEqual(npy(_chunks.read(self.obj, meta)), npy(a))
 
     def test_ranges_validate_only_their_chunks(self):
         meta = self.make(self.data)
@@ -97,11 +106,9 @@ class ChunkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "chunk layout"):
                 _chunks.check_layout(self.obj, changed)
         keys[1], keys[0] = keys[0], keys[1]  # still individually valid
-        scratch = self.store / "bad.npy"
-        for method, args in [(_chunks.verify, ()), (_chunks.read, ()), (_chunks.materialize, (scratch,))]:
+        for method in (_chunks.verify, _chunks.read):
             with self.assertRaisesRegex(ValueError, "aggregate audio hash"):
-                method(self.obj, meta, *args)
-        self.assertFalse(scratch.exists())
+                method(self.obj, meta)
 
     def test_reuse_across_edits_and_repeated_blocks(self):
         stats = {}
@@ -138,10 +145,3 @@ class ChunkTests(unittest.TestCase):
         self.assertEqual(sum(c["audio_bytes"] for c in totals), self.data.nbytes)
         self.assertEqual(sum(c["reused_audio_bytes"] for c in totals), 5*self.data.nbytes)
         self.assertEqual(len(list(self.root.iterdir())), 3)
-
-    def test_publisher_failure_leaves_no_partial_chunk(self):
-        operation = "rename" if _chunks.os.name == "nt" else "link"
-        with patch.object(_chunks.os, operation, side_effect=OSError("disk unavailable")):
-            with self.assertRaisesRegex(OSError, "disk unavailable"):
-                self.make(self.data)
-        self.assertEqual(list(self.root.iterdir()), [])

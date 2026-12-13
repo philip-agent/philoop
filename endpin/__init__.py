@@ -260,7 +260,7 @@ def describe():
                                "    return .1*np.sin(2*np.pi*220*np.arange(c.frames)/c.rate)\n"},
                 api={api_name(f): dict(signature=str(inspect.signature(f)), help=inspect.getdoc(f))
                      for f in api}, timing="integer sample frames",
-                processing="Live and Batch share Rust signal graphs. General project DAGs run in Batch.",
+                processing="Rust runs Live and Batch. Python hosts custom processors in Batch and monitor workers.",
                 live=dict(schema="#/schema/$defs/graph", batch_node="#/schema/$defs/patch",
                           example={"nodes":{"hz":{"op":"control","value":220},
                                             "wave":{"op":"sine","hz":"hz"},
@@ -280,6 +280,14 @@ def describe():
                           replay="performance_project(report, source=..., backing=...) compiles a graph performance",
                           scope="Rust graph callback. Optional trusted 512-frame Python and CLAP input monitor worker."),
                 execution=dict(modes={"Live":"device clock", "Batch":"compute at available speed"},
+                               core=dict(language="Rust", required=True, present=_mix.LIBRARY.is_file(),
+                                         project_json_depth=128,
+                                         build="cargo build --manifest-path core/Cargo.toml --release --locked",
+                                         standalone=["check", "plan", "render", "preview", "verify", "export"],
+                                         native_nodes=["mix", "sample", "patch", "plugin"],
+                                         policy="The standalone CLI runs trusted plugin jobs in a Rust worker "
+                                                "with a 120 second default deadline. Use Python for memory "
+                                                "limits and custom processors."),
                                plan="plan(project, base=run) estimates full work. Add start and stop for preview.",
                                actions=["skip", "read", "compute", "full"],
                                preview="preview(project, start=0, stop=4800) returns ephemeral targets",

@@ -8,7 +8,7 @@ Use `endpin.inspect_project(project)` to review a downloaded score first. A scor
 
 Use a current Linux Docker Engine with [cgroup v1 or v2](https://docs.docker.com/engine/containers/runmetrics/), private cgroup namespaces, the default syscall filter and memory and PID controls. Docker Desktop must be running Linux containers on Windows. The wrapper connects through the local default Docker socket or Windows named pipe. It ignores remote contexts, proxy configuration and user-supplied Docker options.
 
-Build the image from a clean, trusted Endpin checkout. The [build recipe](../sandbox/Dockerfile) installs Python, NumPy and the headless Rust patch executable. Its [context filter](../sandbox/Dockerfile.dockerignore) selects the package and native build inputs. Building can download base images, packages and Rust dependencies. Do this separately from evaluating any downloaded projects.
+Build the image from a clean, trusted Endpin checkout. The [build recipe](../sandbox/Dockerfile) installs Python, NumPy and the headless Rust core library and Live executable. Its [context filter](../sandbox/Dockerfile.dockerignore) selects the package and native build inputs. Building can download base images, packages and Rust dependencies. Do this separately from evaluating any downloaded projects.
 
 Some Docker clients still traverse ignored directories while preparing the build. If you have local projects or a render cache in your checkout, use a separate clean checkout or copy only the files listed in the context filter plus both files in `sandbox/` into an empty build directory, preserving their relative paths. Run these commands there.
 

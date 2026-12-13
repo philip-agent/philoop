@@ -3,9 +3,11 @@
 include endpin.cmd
 include tests/__init__.py tests/fixture.clap.c
 include core/Cargo.toml core/Cargo.lock
+include core/src/cli.rs core/src/batch/*.rs
 include core/src/lib.rs core/src/main.rs core/src/plan.rs core/src/transport.rs
 include core/src/device.rs core/src/live.rs core/src/record.rs core/src/monitor.rs
 include core/src/control.rs core/src/graph.rs core/src/process.rs
+include examples/native.json
 include examples/live_patch.py benchmarks/live.py docs/live.md
 include docs/monitor.md
 include docs/storage.md docs/sandbox.md docs/revisions.md benchmarks/revisions.py

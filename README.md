@@ -5,7 +5,7 @@ Endpin is a programmable audio runtime for agents and musicians. Describe a sign
 Endpin has two [execution modes](docs/design.md#execution-modes). Both work without a network connection.
 
 * **Live** follows the audio device clock. Play an instrument, process a WAV or monitor a dry recording through a [Rust signal graph](docs/live.md). Schedule controls, replace the graph with a crossfade and read intermediate samples while it runs.
-* **Batch** processes audio at the pace the computer allows. Preview a few frames, render one project or compare many variations. Combine the same Rust graph with arbitrary Python processors, samples, mixes and native effects. Projects without Rust patches can run with Python and NumPy alone.
+* **Batch** processes audio at the pace the computer allows. Preview a few frames, render one project or compare many variations. Combine the same Rust graph with arbitrary Python processors, samples, mixes and native effects. Rust runs the graph and calls Python for custom processors.
 
 For example, render a backing track in Batch, loop a phrase in Live and record three passes into one dry take. Reconstruct the monitor signal from the session report and the original inputs. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
 
@@ -22,7 +22,22 @@ Read [why the runtime works this way](docs/design.md), [recording and playback](
 
 ## Start from a checkout
 
-Use Python 3.11+ in a virtual environment. The Python package and CLI are named `endpin`. Run the following from the checkout root to install with NumPy 2.x and synthesize the example locally.
+Build once with a current stable Rust toolchain and a platform linker. On Linux install the ALSA development files for devices, or add `--no-default-features` for a headless build.
+
+```sh
+cargo build --manifest-path core/Cargo.toml --release --locked
+core/target/release/endpin check examples/native.json
+core/target/release/endpin plan examples/native.json --start 12000 --stop 24000 --pretty
+core/target/release/endpin render examples/native.json --wav tone.wav
+```
+
+This standalone binary (Windows `.\core\target\release\endpin.exe`) runs [the example](examples/native.json) without Python or an audio device. It supports samples, mixes, patches and trusted effects. Its JSON result gives the manifest path for `verify MANIFEST`, `export MANIFEST NEW.wav` or a later `render PROJECT --base MANIFEST`. Use new filenames for WAVs. Repeat `--target NODE` to select branches. All declared inputs must exist, even on unselected branches.
+
+**Use the standalone binary only with trusted projects.** The CLI runs plugin jobs in a disposable Rust worker with a 120-second timeout. Use `--timeout SECONDS` to set a worker deadline on any render or preview. The worker has local permissions. For inspection of downloads, the sandbox, memory limits, Python processors or scripting, use the Python interface below.
+
+### Python interface
+
+Use Python 3.11+ in a virtual environment. The package includes the scripting CLI (`python -m endpin`, also installed as `endpin`) and uses NumPy 2.x. Validation and Batch execution require the Rust library. Platform wheels include the library and the Live executable. Building a wheel from source uses Cargo. For an editable checkout, use the release build above and rebuild after changes to Rust.
 
 ```sh
 python -m pip install -e .
@@ -55,12 +70,12 @@ On Windows, `.\endpin.cmd` also runs directly from the checkout. Set `ENDPIN_PYT
 .\endpin.cmd script -m unittest discover -v
 ```
 
-## Build the Rust core
+## Try Live and Batch together
 
-With a current stable Rust toolchain and the checkout on the Python import path, run
+With the checkout built and the Python package on the import path, run
 
 ```sh
-cargo build --release --locked --manifest-path core/Cargo.toml
+python -m endpin describe --section execution --pretty
 python -m endpin describe --section transport --pretty
 python -m endpin describe --section live --pretty
 python examples/live_patch.py
@@ -69,7 +84,7 @@ python examples/overdub.py
 
 Both examples use files only. The [Live example](examples/live_patch.py) builds a stereo FM instrument, ducks its delay sends from a synthetic drum signal and checks every output sample against a Batch render. Find the editable graph, dry take, project and both WAVs under `artifacts/live/`. The [overdub example](examples/overdub.py) demonstrates placement under `artifacts/overdubs/`.
 
-See [Live controls and signal taps](docs/live.md) and [hardware access, privacy and recovery](docs/transport.md). Use `ENDPIN_MIX=numpy` or `ENDPIN_MIX=rust` to pin the mixer used in Batch mode. Patches always use the Rust executable.
+See [Live controls and signal taps](docs/live.md) and [hardware access, privacy and recovery](docs/transport.md). The Python interface supports `ENDPIN_MIX=numpy` as a reference implementation of the mix operation. The rest of the engine still runs in Rust.
 
 ## One program can run the whole experiment
 

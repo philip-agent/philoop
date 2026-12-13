@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from endpin import _mix
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "benchmarks" / "native-comparison"
@@ -20,11 +22,11 @@ class RuntimeSelectionTests(unittest.TestCase):
         self.other = Path(tmp.name) / f"other{os.pathsep} checkout"
         package = self.other / "endpin"
         shutil.copytree(ROOT / "endpin", package, ignore=shutil.ignore_patterns("__pycache__"))
-        # Give the other installation a distinct runtime hash even when neither
-        # checkout has a release library.
+        # Give the other installation a distinct Python runtime hash.
         (package / "marker.py").write_text("# another checkout\n")
 
     def test_benchmark_and_worker_use_selected_package_despite_cwd(self):
+        shutil.copy2(_mix.LIBRARY, self.other / "endpin")
         code = """
 import sys
 from pathlib import Path
@@ -38,7 +40,9 @@ for name, content in info["example_files"].items():
     (repo / name).write_text(content, encoding="utf8")
 render = ep.render(info["example"], root=repo, store=repo / "store")
 graph.check_worker(render, expected)
-assert expected["mix"] == {"backend": "numpy"}
+assert expected["mix"]["backend"] == "rust"
+assert render.manifest["environment"]["core_sha256"] == expected["mix"]["sha256"]
+assert ep._mix.LIBRARY.parent == repo / "endpin"
 for key, wrong in (("runtime", "stale"), ("mix", {"backend": "rust"})):
     try:
         graph.check_worker(render, {**expected, key: wrong})
@@ -108,6 +112,7 @@ assert r.audio().tolist() == [[.125, .125]]
         selected = self.other.parent / f"selected{os.pathsep} checkout"
         shutil.copytree(ROOT / "endpin", selected / "endpin",
                         ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(_mix.LIBRARY, selected / "endpin")
         # A module beside the selected install must not shadow a processor's
         # working-directory helper. Both directories also contain Endpin.
         (selected / "local_helper.py").write_text("value = 0.75\n")

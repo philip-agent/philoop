@@ -1,6 +1,10 @@
 # Validation and repeatable experiments
 
-The experiment writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The figures below come from one Windows x64 run with Python 3.12 and NumPy 2.x. Timings vary with hardware and load.
+## Rust Batch compatibility
+
+Build the release core and run `cargo test --manifest-path core/Cargo.toml --locked` and `python -m unittest discover -v`. The [native integration tests](../tests/test_native_batch.py) invoke the standalone CLI with an empty search path, cross-check v1 manifests and buffers with Python, compare windowed audio and exercise a synthetic CLAP effect when GCC is available. Run `python examples/live_patch.py` to compare Live and Batch without using devices. For a historical comparison, render the same saved Glass Orchard project with `--fresh` in each checkout using separate stores, compare every node's `sha256` and null the two exported WAVs with `python -m endpin compare`.
+
+The [Glass Orchard experiment](../examples/glass/experiment.py) writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The figures below come from one Windows x64 run with Python 3.12 and NumPy 2.x. Timings vary with hardware and load.
 
 ## Live and Batch parity
 

@@ -6,6 +6,8 @@ core/**
 !core/src/
 core/src/**
 !core/src/*.rs
+!core/src/batch/
+!core/src/batch/*.rs
 !endpin/
 endpin/**
 !endpin/*.py

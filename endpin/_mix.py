@@ -1,4 +1,4 @@
-"""Float64 mix bus with optional Rust accumulation inside the render worker."""
+"""Direct access to the Rust mix kernel and the NumPy reference implementation."""
 
 import ctypes as C
 import os
@@ -9,8 +9,16 @@ from .project import sha
 
 
 _NAME = {"win32": "endpin_core.dll", "darwin": "libendpin_core.dylib"}
-LIBRARY = (Path(__file__).resolve().parents[1] / "core" / "target" / "release"
-           / _NAME.get(sys.platform, "libendpin_core.so"))
+
+
+def artifact(name):
+    packaged = Path(__file__).resolve().with_name(name)
+    if packaged.is_file():
+        return packaged
+    return packaged.parents[1] / "core" / "target" / "release" / name
+
+
+LIBRARY = artifact(_NAME.get(sys.platform, "libendpin_core.so"))
 
 
 def describe():

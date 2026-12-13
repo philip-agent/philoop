@@ -9,6 +9,19 @@ const MAX_NODES: usize = 1024;
 const MAX_EVENTS: usize = 1_000_000;
 const MAX_DELAY: usize = 4 * 1024 * 1024;
 
+// Internally tagged serde enums buffer numeric tokens. Accept serde_json's
+// arbitrary-precision representation too, without narrowing processor JSON.
+pub(crate) fn sample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let n = Value::deserialize(d)?;
+    let value = n
+        .as_f64()
+        .ok_or_else(|| serde::de::Error::custom("expected numeric value"))? as f32;
+    if !value.is_finite() {
+        return Err(serde::de::Error::custom("invalid non-finite value"));
+    }
+    Ok(value)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Node {
@@ -19,6 +32,7 @@ enum Node {
         channel: usize,
     },
     Control {
+        #[serde(deserialize_with = "sample")]
         value: f32,
         #[serde(default)]
         events: Vec<Event>,
@@ -54,7 +68,7 @@ enum Node {
     Delay {
         input: String,
         frames: usize,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "sample")]
         feedback: f32,
     },
 }
@@ -63,6 +77,7 @@ enum Node {
 #[serde(deny_unknown_fields)]
 struct Event {
     frame: u64,
+    #[serde(deserialize_with = "sample")]
     value: f32,
     #[serde(default)]
     ramp: u64,

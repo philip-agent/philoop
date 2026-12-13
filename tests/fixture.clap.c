@@ -2,6 +2,9 @@
    No external SDK needed. Build as a shared C11 module named gain.clap.
    ABI reference: https://github.com/free-audio/clap/tree/main/include/clap */
 #include <stdbool.h>
+#ifdef TEST_WORKER_OUTPUT
+#include <stdio.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +89,10 @@ static void deactivate(Ref p) { active=false; }
 static bool start(Ref p) { running=active; return running; }
 static void stop(Ref p) { running=false; }
 static int32_t run(Ref p, const Block *b) {
+#ifdef TEST_WORKER_OUTPUT
+    puts("plugin output");
+    fflush(stdout);
+#endif
 #ifdef TEST_WORKER_DEATH
     _Exit(86);
 #endif

@@ -1,32 +1,11 @@
 """Content-addressed, planar float32 audio. The public hash still covers the canonical NPY."""
-import errno
 import hashlib
 import io
-import os
 import re
 import stat
-import tempfile
-from pathlib import Path
 
 
 _HASH = re.compile("[a-f0-9]{64}")
-
-
-class UnsupportedLinks(OSError):
-    """The store filesystem cannot atomically publish individual chunks."""
-
-
-def _install(source, path):
-    if os.name == "nt":
-        # Windows rename fails on an existing destination. POSIX rename replaces it.
-        os.rename(source, path)
-        return
-    try:
-        os.link(source, path)
-    except OSError as exc:
-        if exc.errno in (errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
-            raise UnsupportedLinks("store does not support hard links") from exc
-        raise
 
 
 def _directory(store):
@@ -75,45 +54,6 @@ def _payload(path, size, *, offset=0, length=None):
         return data
     except (OSError, ValueError) as exc:
         raise ValueError(f"corrupt object: missing or damaged audio chunk {path.name}") from exc
-
-
-def _publish(path, data):
-    """Install only closed, complete files. Concurrent writers verify the winning bytes."""
-    if not path.exists():
-        tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-        try:
-            with tmp:
-                tmp.write(data)
-            try:
-                _install(tmp.name, path)
-                return True
-            except OSError:
-                if not path.exists():
-                    raise
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
-    _payload(path, len(data))
-    return False
-
-
-def write(store, a, rate, storage):
-    """Publish one-second chunks. Repeated hashes count as reused bytes, even within a node."""
-    if (type(rate) is not int or rate < 1 or a.ndim != 2 or min(a.shape) <= 0
-            or a.dtype != "<f4"):
-        raise ValueError("expected planar little-endian float32 and a positive integer rate")
-    (store / "chunks").mkdir(exist_ok=True)
-    root = _directory(store)
-    keys = []
-    added = 0
-    for start in range(0, a.shape[1], rate):
-        data = a[:, start:start+rate].tobytes(order="C")
-        key = hashlib.sha256(data).hexdigest()
-        if _publish(root / key, data):
-            added += len(data)
-        keys.append(key)
-    storage["audio_bytes"] = storage.get("audio_bytes", 0) + added
-    storage["reused_audio_bytes"] = storage.get("reused_audio_bytes", 0) + a.nbytes - added
-    return dict(frames=rate, hashes=keys)
 
 
 def _blocks(layout, start, stop):
@@ -179,30 +119,3 @@ def verify(folder, meta):
                 digest.update(_payload(root / key, width * channels,
                                        offset=channel * width, length=width))
     _check_hash(meta, digest)
-
-
-def materialize(folder, meta, path):
-    """Reassemble a new private NPY file for processors requiring a read-only mapping."""
-    import numpy as np
-
-    layout = _layout(folder, meta)
-    _, channels, total, _, _ = layout
-    header = _header(channels, total)
-    stream = path.open("x+b")
-    try:
-        with stream:
-            stream.write(header)
-            stream.flush()
-            data = np.memmap(stream, mode="r+", offset=len(header), dtype="<f4",
-                             shape=(channels, total))
-            try:
-                for dst, block in _blocks(layout, 0, total):
-                    data[:, dst] = block
-                digest = hashlib.sha256(header)
-                digest.update(data)
-                _check_hash(meta, digest)
-            finally:
-                del data
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise

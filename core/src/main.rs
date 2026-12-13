@@ -1,16 +1,11 @@
 //! One transport per process. A request is one JSON line. "stop" gracefully
 //! closes a running session. Losing stdin alone never abandons a bounded take.
-mod control;
+use endpin_core::{control, monitor, plan, record, transport, LINE_LIMIT};
 #[cfg(feature = "devices")]
 mod device;
-mod graph;
 #[cfg(feature = "devices")]
 mod live;
-mod monitor;
-mod plan;
 mod process;
-mod record;
-mod transport;
 
 use anyhow::{bail, ensure, Context, Result};
 use plan::{Mode, Plan, Request};
@@ -91,8 +86,6 @@ fn rehearse(
     }
     Ok(())
 }
-
-const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
 // Drain a malformed command without growing memory with it. Keep protocol
 // errors separate from I/O failure so the next edit (or stop) still works.

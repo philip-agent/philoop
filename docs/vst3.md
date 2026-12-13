@@ -17,6 +17,8 @@ $env:ENDPIN_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
 
 The build also accepts `--sdk` and `--compiler`. It writes `native/endpin_vst3.dll` locally. Rebuild after changing the adapter or switching SDKs. The source tree holds no SDK or plugin binaries. For a directory bundle, supply the actual file inside it, typically `Name.vst3/Contents/x86_64-win/Name.vst3`. Binary hashes cover that file. Preserve bundle resources and installed dependencies separately.
 
+The standalone Rust CLI uses `ENDPIN_VST3_ADAPTER` to locate the built DLL. Set it to the full trusted path of `native/endpin_vst3.dll` before planning or rendering VST3 projects. The CLI loads the adapter and plugin in a disposable Rust worker.
+
 Endpin's adapter source uses the [Apache License 2.0](../LICENSE). External SDKs and plugins have their own terms. The adapter was tested with MinGW-w64 and external Steinberg 3.7.12 interface headers. It compiles no JUCE source. The [3.7.12 SDK license](https://github.com/steinbergmedia/vst3sdk/blob/v3.7.12_build_20/LICENSE.txt) offers GPLv3 or the Steinberg agreement. [Upstream 3.8.x](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) uses MIT. Only 3.7.12 was exercised here. Check the terms of the specific SDK, plugin and dependencies before redistributing a build.
 
 ## Program a processor

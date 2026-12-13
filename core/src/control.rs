@@ -200,6 +200,50 @@ impl Stats {
     }
 }
 
+// The graph's node table is keyed by producer-chosen IDs. Deserialize it
+// as a map so serde_json's internal number and raw-value tokens remain
+// ordinary names, including when decoding a buffered replacement edit.
+struct GraphSpec(Value);
+
+impl<'de> Deserialize<'de> for GraphSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct GraphVisitor;
+        impl<'de> serde::de::Visitor<'de> for GraphVisitor {
+            type Value = GraphSpec;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a graph object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut fields: A,
+            ) -> Result<GraphSpec, A::Error> {
+                let mut graph = serde_json::Map::new();
+                while let Some(key) = fields.next_key::<String>()? {
+                    let value = if key == "nodes" {
+                        let nodes = fields.next_value::<BTreeMap<String, Value>>()?;
+                        Value::Object(nodes.into_iter().collect())
+                    } else {
+                        fields.next_value()?
+                    };
+                    graph.insert(key, value);
+                }
+                Ok(GraphSpec(Value::Object(graph)))
+            }
+        }
+        d.deserialize_map(GraphVisitor)
+    }
+}
+
+pub fn read_graph<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+    Ok(GraphSpec::deserialize(d)?.0)
+}
+
+pub(crate) fn optional_graph<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Value>, D::Error> {
+    Ok(Option::<GraphSpec>::deserialize(d)?.map(|g| g.0))
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -210,12 +254,14 @@ pub enum Request {
     },
     Set {
         node: String,
+        #[serde(deserialize_with = "crate::graph::sample")]
         value: f32,
         frame: Option<u64>,
         #[serde(default)]
         ramp: u64,
     },
     Replace {
+        #[serde(deserialize_with = "read_graph")]
         graph: Value,
         frame: Option<u64>,
         fade: u64,
@@ -639,6 +685,25 @@ mod tests {
         )
         .unwrap();
         prepare(&mut plan, &Arc::new(Clock::default())).unwrap()
+    }
+
+    #[test]
+    fn node_names_are_preserved_in_live_requests_and_replacements() {
+        for name in [
+            "$serde_json::private::Number",
+            "$serde_json::private::RawValue",
+        ] {
+            let graph = json!({"nodes":{(name):{"op":"control","value":0.125}},"outputs":[name]});
+            let req = json!({
+                "mode":"perform","rate":48000,"frames":64,"output_channels":1,
+                "monitor_gain":0.0,"backing_gain":1.0,"block":32,"slots":8,"graph":graph
+            });
+            let plan: crate::plan::Request = serde_json::from_str(&req.to_string()).unwrap();
+            assert_eq!(plan.graph.as_ref(), Some(&graph));
+            let edit = json!({"op":"replace","graph":graph,"frame":1,"fade":0});
+            let cmd: Request = serde_json::from_str(&edit.to_string()).unwrap();
+            assert_eq!(serde_json::to_value(cmd).unwrap(), edit);
+        }
     }
 
     #[test]

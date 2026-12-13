@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "endpin"
 version = "0.1.0"
-description = "Programmable audio runtime with Python processors and an optional Rust core"
+description = "Rust audio runtime with Python scripting and custom processors"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
