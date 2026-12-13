@@ -169,4 +169,6 @@ See the [schema](airlathe/project.schema.json), [processor contract](docs/format
 
 ## License
 
-Copyright 2026 Endpin contributors. Copyright 2026 Airlathe contributors. Airlathe is available under the [Apache License, Version 2.0](LICENSE). External SDKs, plugins and media retain their own licenses. The repository includes the optional native adapter source. See the [VST3 build notes](docs/vst3.md) for SDK licensing details.
+You may use Airlathe under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). This choice includes the optional native adapter source. External SDKs, plugins and media retain their own licenses. See the [VST3 build notes](docs/vst3.md) for SDK licensing details.
+
+Copyright 2026 Endpin contributors. Copyright 2026 Airlathe contributors.

@@ -19,7 +19,7 @@ The build also accepts `--sdk` and `--compiler`. It writes `native/airlathe_vst3
 
 The standalone Rust CLI uses `AIRLATHE_VST3_ADAPTER` to locate the built DLL. Set it to the full trusted path of `native/airlathe_vst3.dll` before planning or rendering VST3 projects. The CLI loads the adapter and plugin in a disposable Rust worker.
 
-Airlathe's adapter source uses the [Apache License 2.0](../LICENSE). External SDKs and plugins have their own terms. The adapter was tested with MinGW-w64 and external Steinberg 3.7.12 interface headers. It compiles no JUCE source. The [3.7.12 SDK license](https://github.com/steinbergmedia/vst3sdk/blob/v3.7.12_build_20/LICENSE.txt) offers GPLv3 or the Steinberg agreement. [Upstream 3.8.x](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) uses MIT. Only 3.7.12 was exercised here. Check the terms of the specific SDK, plugin and dependencies before redistributing a build.
+You may use Airlathe's adapter source under either the [MIT License](../LICENSE-MIT) or the [Apache License, Version 2.0](../LICENSE-APACHE). External SDKs and plugins have their own terms. The adapter was tested with MinGW-w64 and external Steinberg 3.7.12 interface headers. It compiles no JUCE source. The [3.7.12 SDK license](https://github.com/steinbergmedia/vst3sdk/blob/v3.7.12_build_20/LICENSE.txt) offers GPLv3 or the Steinberg agreement. [Upstream 3.8.x](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) uses MIT. Only 3.7.12 was exercised here. Check the terms of the specific SDK, plugin and dependencies before redistributing a build.
 
 ## Program a processor
 
