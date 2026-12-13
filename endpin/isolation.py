@@ -66,12 +66,17 @@ def call(request, timeout, memory_mb):
         raise ValueError("timeout and memory_mb must be positive")
     env = dict(os.environ, PYTHONHASHSEED="0", OPENBLAS_NUM_THREADS="1",
                OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONUTF8="1")
-    env["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).resolve().parents[1]),
-                                         env.get("PYTHONPATH", "")])
+    # The worker always uses -P for bootstrap. Preserve the caller's own
+    # safe-path policy separately, including a command-line -P.
+    if sys.flags.safe_path:
+        env["PYTHONSAFEPATH"] = "1"
+    # Pass this installation's worker as one path, even if its directory
+    # contains a legal PYTHONPATH separator. The worker sets import order.
+    worker = Path(__file__).resolve().with_name("worker.py")
     with tempfile.TemporaryDirectory() as tmp:
         job = Path(tmp)
         (job / "request.json").write_bytes(canonical(request))
-        proc = subprocess.Popen([sys.executable, "-m", "endpin.worker", str(job),
+        proc = subprocess.Popen([sys.executable, "-P", str(worker), str(job),
                                  str(memory_mb << 20)], env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=os.name != "nt")

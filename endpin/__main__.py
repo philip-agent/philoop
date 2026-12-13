@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from . import batch, describe, load, open_run, probe, render, scan, validate
+from . import batch, describe, devices, load, open_run, play, probe, record, rehearse, render, scan, validate
 
 
 def cli():
@@ -12,8 +12,35 @@ def cli():
     commands = parser.add_subparsers(dest="op", required=True)
     p = commands.add_parser("describe", help="project schema and callable signatures")
     p.add_argument("--section", choices=["api", "schema", "context", "plugins", "run",
-                                        "example", "example_files"])
+                                        "example", "example_files", "transport"])
     p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
+    commands.add_parser("devices", help="list local audio devices without opening streams")
+    p = commands.add_parser("play", help="play a WAV on a physical audio device")
+    p.add_argument("wav")
+    p.add_argument("--output-device")
+    p.add_argument("--output-channels", type=int, default=2)
+    p.add_argument("--gain", type=float, default=1.0)
+    for op in ("record", "rehearse"):
+        live = op == "record"
+        p = commands.add_parser(op, help="record hardware input to a new WAV" if live else
+                                "test recording with WAV input and no device access")
+        if live:
+            p.add_argument("--input-device")
+            p.add_argument("--output-device")
+            p.add_argument("--channels", type=int, default=2)
+            p.add_argument("--frames", type=int, required=True, help="maximum input frames")
+            p.add_argument("--rate", type=int, default=48000)
+        else:
+            p.add_argument("source")
+            p.add_argument("--monitor-file")
+            p.add_argument("--paced", action="store_true")
+        p.add_argument("take")
+        p.add_argument("--backing")
+        p.add_argument("--output-channels", type=int, default=2)
+        p.add_argument("--monitor-gain", type=float, default=0.0 if live else None)
+        p.add_argument("--backing-gain", type=float, default=1.0)
+        p.add_argument("--block", type=int, default=256, help="frames per recording queue slot")
+        p.add_argument("--slots", type=int, default=128)
     p = commands.add_parser("check", help="validate routing and events without executing")
     p.add_argument("project")
     p = commands.add_parser("verify", help="verify a committed run from its manifest")
@@ -63,6 +90,8 @@ def dispatch(args):
     if op == "describe":
         info = describe()
         return info[args["section"]] if args["section"] else info
+    if op in ("devices", "play", "record", "rehearse"):
+        return {"devices": devices, "play": play, "record": record, "rehearse": rehearse}[op](**args)
     if op == "check":
         return {"order": validate(load(args["project"]))}
     if op == "scan":

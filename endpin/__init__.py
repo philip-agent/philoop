@@ -13,9 +13,10 @@ from pathlib import Path
 
 from .isolation import WorkerError, call
 from .project import atomic_write, canonical, dependencies, digest, load, save, sha, validate
+from .transport import Session, devices, play, record, rehearse
 
 __all__ = ["render", "batch", "open_run", "probe", "scan", "validate", "save", "load",
-           "describe", "Render", "WorkerError"]
+           "describe", "Render", "WorkerError", "Session", "devices", "play", "record", "rehearse"]
 
 
 class Render:
@@ -144,12 +145,13 @@ def scan(*directories):
 
 def describe():
     """Return machine-readable project schema, callable signatures and capabilities."""
-    from . import audio, midi, network, vst3
+    from . import _mix, audio, midi, network, transport, vst3
     from .engine import Context
     api = [render, batch, open_run, probe, scan, validate, save, load,
            Render.audio, Render.export, Render.state, Render.checkout, Render.verify, Context.curve,
            Context.module, network.Node, network.run,
-           audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write]
+           audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
+           devices, play, record, rehearse, Session.running, Session.stop, Session.wait]
     return dict(schema=json.loads(Path(__file__).with_name("project.schema.json").read_bytes()),
                 example={"version":1, "rate":48000, "frames":48000, "output":"osc",
                          "nodes":{"osc":{"op":"python", "source":"waveform.py"}}},
@@ -158,6 +160,15 @@ def describe():
                 api={f"{f.__module__}.{f.__qualname__}": dict(signature=str(inspect.signature(f)),
                      help=inspect.getdoc(f)) for f in api}, timing="integer sample frames",
                 processing="offline DAG, full buffers, causal subgraphs with explicit delays",
+                transport=dict(**_mix.describe(), binary_present=transport.BINARY.is_file(),
+                               build="cargo build --manifest-path core/Cargo.toml --release --locked",
+                               commands=["devices", "record", "play", "rehearse"],
+                               device_access="record opens input; play, backing or nonzero monitoring use output",
+                               offline="rehearse takes WAV input and never opens hardware",
+                               timing="record uses a finite frame limit; wait=False returns a Session",
+                               capture="dry float32 WAV, new path only, plus <take>.json",
+                               gaps="missing dry frame intervals [start, end), zero-filled",
+                               alignment="independent input/output clocks, no automatic latency compensation"),
                 buffer="float32 [channels,frames]",
                 context=dict(name="node ID", rate="sample rate, Hz", frames="exact length",
                              inputs="port to read-only float32 array [channels, frames]",

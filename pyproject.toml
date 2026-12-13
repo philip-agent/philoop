@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "endpin"
 version = "0.1.0"
-description = "Programmable offline audio engine for agents and scripts"
+description = "Programmable audio runtime with Python processors and an optional Rust core"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -19,4 +19,4 @@ endpin = "endpin.__main__:main"
 packages = ["endpin"]
 
 [tool.setuptools.package-data]
-endpin = ["*.json"]
+endpin = ["project.schema.json"]

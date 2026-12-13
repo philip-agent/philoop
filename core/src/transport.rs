@@ -1,0 +1,173 @@
+//! The same block functions drive file rehearsals and native callbacks.
+//! Neither block function waits for disk, allocates, or calls Python.
+use crate::plan::{Audio, Plan};
+use crate::record::Capture;
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct Clock {
+    pub captured: AtomicU64,
+    pub played: AtomicU64,
+    pub underruns: AtomicU64,
+    pub overruns: AtomicU64,
+    pub silence: AtomicU64,
+}
+
+pub struct Input {
+    pub capture: Capture,
+    channels: usize,
+    limit: u64,
+    sent: u64,
+    monitor: Option<Producer<f32>>,
+    clock: Arc<Clock>,
+}
+
+impl Input {
+    pub fn process(&mut self, data: &[f32]) {
+        let frames = (data.len() / self.channels).min((self.limit - self.sent) as usize);
+        let src = &data[..frames * self.channels];
+        self.capture.push(src);
+        if let Some(tx) = &mut self.monitor {
+            // Commit only complete frames. The consumer can only increase free space.
+            let accepted = frames.min(tx.slots() / self.channels);
+            for &x in &src[..accepted * self.channels] {
+                let _ = tx.push(x);
+            }
+            self.clock
+                .overruns
+                .fetch_add((frames - accepted) as u64, Relaxed);
+        }
+        self.sent += frames as u64;
+        self.clock.captured.store(self.sent, Relaxed);
+    }
+}
+
+pub struct Output {
+    channels: usize,
+    width: usize,
+    monitor_gain: f32,
+    backing_gain: f32,
+    backing: Option<Audio>,
+    limit: u64,
+    sent: u64,
+    monitor: Option<Consumer<f32>>,
+    clock: Arc<Clock>,
+}
+
+impl Output {
+    pub fn process(&mut self, data: &mut [f32], starts_callback: bool) {
+        data.fill(0.0);
+        let frames = (data.len() / self.width).min((self.limit - self.sent) as usize);
+        if frames == 0 {
+            if starts_callback && !data.is_empty() {
+                self.clock.silence.fetch_add(1, Relaxed);
+            }
+            return;
+        }
+        let out = &mut data[..frames * self.width];
+        if let Some(a) = &self.backing {
+            a.add(self.sent, out, self.width, self.backing_gain);
+        }
+        if let Some(rx) = &mut self.monitor {
+            let ready = frames.min(rx.slots() / self.channels);
+            for frame in out.chunks_exact_mut(self.width).take(ready) {
+                if self.channels == 1 {
+                    let x = rx.pop().unwrap_or(0.0) * self.monitor_gain;
+                    for y in frame {
+                        *y += x;
+                    }
+                } else {
+                    for channel in 0..self.channels {
+                        let x = rx.pop().unwrap_or(0.0);
+                        if let Some(y) = frame.get_mut(channel) {
+                            *y += self.monitor_gain * x;
+                        }
+                    }
+                }
+            }
+            self.clock
+                .underruns
+                .fetch_add((frames - ready) as u64, Relaxed);
+        }
+        self.sent += frames as u64;
+        self.clock.played.store(self.sent, Relaxed);
+    }
+}
+
+pub fn connect(
+    plan: &mut Plan,
+    capture: Option<Capture>,
+    clock: &Arc<Clock>,
+) -> (Option<Input>, Option<Output>) {
+    let req = &plan.req;
+    let (tx, rx) = if capture.is_some() && plan.output && req.monitor_gain != 0.0 {
+        // Independent of the disk queue. Never wait for a slow monitor.
+        let (tx, rx) = RingBuffer::new(plan.channels * req.block * req.slots.min(8));
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let input = capture.map(|capture| Input {
+        capture,
+        channels: plan.channels,
+        limit: plan.frames,
+        sent: 0,
+        monitor: tx,
+        clock: Arc::clone(clock),
+    });
+    let output = plan.output.then(|| Output {
+        channels: plan.channels,
+        width: req.output_channels,
+        monitor_gain: req.monitor_gain,
+        backing_gain: req.backing_gain,
+        backing: plan.backing.take(),
+        limit: plan.frames,
+        sent: 0,
+        monitor: rx,
+        clock: Arc::clone(clock),
+    });
+    (input, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record;
+    #[test]
+    fn unbalanced_callbacks_never_shift_interleaved_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.wav");
+        let req = serde_json::from_value(serde_json::json!({
+            "mode":"record","take":path,"rate":48000,"channels":2,
+            "frames":5,"output_channels":2,"monitor_gain":0.5,"backing_gain":1.0,
+            "block":1,"slots":2
+        }))
+        .unwrap();
+        let mut plan = Plan::prepare(req).unwrap();
+        let (capture, writer) = record::start(&path, 48000, 2, 4, 8).unwrap();
+        let clock = Arc::new(Clock::default());
+        let (input, output) = connect(&mut plan, Some(capture), &clock);
+        let (mut input, mut output) = (input.unwrap(), output.unwrap());
+        input.process(&[1., 2., 3., 4., 5., 6.]);
+        let mut out = [9.; 6];
+        output.process(&mut out, true);
+        assert_eq!(out, [0.5, 1., 1.5, 2., 0., 0.]);
+        input.process(&[7., 8., 9., 10., 11., 12.]);
+        output.process(&mut out, true);
+        assert_eq!(out, [3.5, 4., 4.5, 5., 0., 0.]);
+        assert_eq!(clock.overruns.load(Relaxed), 1);
+        assert_eq!(clock.underruns.load(Relaxed), 1);
+        drop(input);
+        let summary = writer.finish().unwrap();
+        assert_eq!(summary.frames, 5);
+        assert!(summary.gaps.is_empty());
+        let data: Vec<_> = hound::WavReader::open(path)
+            .unwrap()
+            .into_samples::<f32>()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(data, [1., 2., 3., 4., 5., 6., 7., 8., 9., 10.]);
+    }
+}

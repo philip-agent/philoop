@@ -1,19 +1,27 @@
 """One invocation per isolated job. Native plug-ins may write to stdout."""
 
 import json
+import os
 import sys
 from pathlib import Path
-
-from .isolation import child_limits
-from .project import canonical, sha
 
 
 def main():
     job = Path(sys.argv[1])
     sys.stdin.buffer.read()
+    # Pin this Endpin installation in sys.modules before making the working
+    # directory first again for other imports, including processor helpers.
+    package = Path(__file__).resolve().parent
+    sys.path.insert(0, str(package.parent))
+    from endpin.isolation import child_limits
+    from endpin.project import canonical, sha
+    if Path(sys.modules["endpin"].__file__).resolve().parent != package:
+        raise ImportError("a different Endpin installation was loaded at startup")
+    if not os.environ.get("PYTHONSAFEPATH"):
+        sys.path.insert(0, os.getcwd())
     child_limits(int(sys.argv[2]))
     request = json.loads((job / "request.json").read_bytes())
-    from .engine import backend, execute
+    from endpin.engine import backend, execute
     if request.pop("action") == "probe":
         path = request["path"]
         (job / "stage").write_text(f"probe {path}", encoding="utf8")

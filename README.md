@@ -1,10 +1,10 @@
 # Endpin
 
-Endpin is a programmable offline audio runtime for agents and scripts. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell. No model, DAW or network service is required. Every successful render saves the project, declared sources and assets, a manifest, intermediate buffers and optional plugin state.
+Endpin is a programmable audio runtime for agents and musicians. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell. A Rust core handles bus mixing, device playback, monitoring and recording. The offline renderer also runs with Python and NumPy alone. Every successful render saves the project, declared sources and assets, a manifest, intermediate buffers and optional plugin state.
 
 **Explore Glass Orchard** · [Graph and events](examples/glass/project.json) · [Instruments](examples/glass/instruments.py) · [Feedback and spatial DSP](examples/glass/space.py) · [Branching experiment](examples/glass/experiment.py)
 
-Read [why the runtime works this way](docs/design.md), [measured results](docs/validation.md) and [the independent producer trial](examples/trial/README.md). This is an offline slice. Device recording, live callback rendering, hosted MIDI instruments and automatic latency compensation are open work.
+Read [why the runtime works this way](docs/design.md), [recording and playback](docs/transport.md), [measured results](docs/validation.md) and [the independent producer trial](examples/trial/README.md). Live audio currently supports dry capture, gain monitoring and a prepared backing WAV. Arbitrary graphs, Python processors and plugins still render offline.
 
 ## Start from a checkout
 
@@ -28,6 +28,18 @@ On Windows, `.\endpin.cmd` also runs directly from the checkout. Set `ENDPIN_PYT
 .\endpin.cmd script examples/glass/experiment.py
 .\endpin.cmd script -m unittest discover -v
 ```
+
+## Build the Rust core
+
+With a current stable Rust toolchain and the checkout on the Python import path, run
+
+```sh
+cargo build --release --locked --manifest-path core/Cargo.toml
+python -m endpin describe --section transport --pretty
+python examples/overdub.py
+```
+
+The [overdub example](examples/overdub.py) uses a synthetic performance and never opens a microphone. It produces an editable project, a dry take, a monitor mix and a final render under `artifacts/overdubs/`. The [transport guide](docs/transport.md) covers hardware access, command-line controls, privacy, headless builds and recovery. Use `ENDPIN_MIX=numpy` or `ENDPIN_MIX=rust` to pin the offline mixer. By default the worker uses a local release build when present.
 
 ## One program can run the whole experiment
 

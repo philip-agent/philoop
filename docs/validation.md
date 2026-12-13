@@ -22,6 +22,12 @@ Wall time includes worker startup, snapshotting, hashing, graph computation and 
 2. In the more elaborate answering arrangement, the initial output exceeded full scale on 408 channel samples and about 51% of one-sided squared FFT magnitude was below 100 Hz. The experiment reduced bass gain by 21% and raised the brush gain by 18%. It measured the rebalanced sum and adjusted the output ramp to target a sample peak of 0.86. These are choices for this score. The runtime imposes no production target.
 3. The revised file has zero over-range samples. The float WAV readback matches the output buffer exactly. FFmpeg 8.0.1 measured −14.1 LUFS integrated, 3.9 LU loudness range and −1.3 dBTP true peak. Recheck with `ffmpeg -hide_banner -nostats -i artifacts/glass-orchard.wav -af ebur128=peak=true -f null -`. Use `NUL` in place of the last dash if desired on Windows.
 
+## Native processing and simulated recording
+
+The [Python, Rust and C++ comparison](../benchmarks/native-comparison/README.md) measures full renders, block processing, monitor deadlines under script load and dry take integrity during disk stalls. It uses synthetic input and leaves audio devices closed.
+
+For the production Rust core, follow [the transport tests](transport.md#verification). The real mixer was checked against the NumPy fallback on Glass Orchard. All 12 node hashes matched. The new transport tests drive the Rust executable from Python, including a 16-channel recording, a partial stop and a controller disconnect. Hardware loopback is still open.
+
 ## Independent discovery and extension
 
 A fresh Codex agent started without the implementation conversation and used the README, CLI and docs. The assignment specified creative and validation goals, including the documented CLAP test effect. It did not prescribe the composition or implementation. [Seven Steps Offshore](../examples/trial/README.md) records the resulting 7/8 score, decisions and friction. Run `.\endpin.cmd script examples/trial/study.py` with GCC available. This regenerates `examples/trial/generated` and `artifacts/local/trial`.

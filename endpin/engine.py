@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio
+from . import _mix, audio
 from .project import canonical, dependencies, digest, publish, sha, snapshot, validate
 
 
@@ -78,7 +78,7 @@ def _sample(c):
     return out * c.curve("gain", 1)
 
 
-def _process(c, node, root):
+def _process(c, node, root, mixer):
     op = node["op"]
     if op == "python":
         code = root / node["source"]
@@ -92,13 +92,7 @@ def _process(c, node, root):
     if op == "sample":
         return _sample(c), None
     if op == "mix":
-        widths = {len(x) for x in c.inputs.values()} - {1}
-        if len(widths) > 1:
-            raise ValueError("mix expects matched channels or mono, map channels in code")
-        out = np.zeros((max(widths or {1}), c.frames), dtype=float)
-        for port, signal in sorted(c.inputs.items()):
-            out += signal * c.curve(port, 1)
-        return out, None
+        return mixer(c), None
     if op == "plugin":
         changes = [(0, int(k), v) for k, v in c.params.items() if k not in c.automation]
         for key, curve in c.automation.items():
@@ -112,13 +106,15 @@ def _process(c, node, root):
     raise ValueError(op)
 
 
-def environment():
+def environment(mixer=None):
+    """Report worker identity, or compute the expected identity before a run."""
     pkg = Path(__file__).parent
     files = list(pkg.glob("*.py"))
     dll = pkg.parent / "native" / "endpin_vst3.dll"
     if dll.is_file():
         files.append(dll)
-    return dict(python=sys.version, numpy=np.__version__, system=platform.platform(),
+    mix = _mix.identity() if mixer is None else mixer.identity
+    return dict(python=sys.version, numpy=np.__version__, system=platform.platform(), mix=mix,
                 machine=platform.machine(), runtime=digest({f.name: sha(f) for f in files}))
 
 
@@ -137,7 +133,8 @@ def execute(job, project, root, store, targets, fresh):
     (job / "stage").write_text("snapshot", encoding="utf8")
     key, hashes = snapshot(project, Path(root), store)
     source = store / "projects" / key
-    env = environment()
+    mixer = _mix.Mixer()
+    env = environment(mixer)
     rate, frames, seed = project["rate"], project["frames"], project.get("seed", 0)
     objects = store / "objects"
     objects.mkdir(exist_ok=True)
@@ -157,7 +154,7 @@ def execute(job, project, root, store, targets, fresh):
             inputs = {port: np.load(objects / src / "audio.npy", mmap_mode="r", allow_pickle=False)
                       for port, src in links.items()}
             c = Context(name, node, inputs, source, rate, frames, seed)
-            signal, state = _process(c, node, source)
+            signal, state = _process(c, node, source, mixer)
             a = audio.planar(signal)
             if a.shape[1] != frames:
                 raise ValueError(f"expected {frames} frames, got {a.shape[1]}")

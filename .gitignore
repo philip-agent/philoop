@@ -6,6 +6,8 @@ __pycache__/
 .venv/
 *.egg-info/
 build/
+/core/target/
+*.wav.json
 dist/
 *.dll
 *.exe
