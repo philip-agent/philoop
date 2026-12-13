@@ -8,6 +8,7 @@ from .listening import compare_phrases
 from .live import LiveMix, prepare_mix
 from .notes import import_notes, note_events
 from .playback import Playback
+from .session import PlaybackSession
 from .revisions import (Revision, export_session, inspect_revision, open_revision,
                         open_session, preview, render, save_revision)
 from .takes import passes, punch
@@ -17,6 +18,7 @@ __all__ = ["arrange", "beat_frame", "span", "route", "punch", "passes", "calibra
            "Revision", "save_revision", "inspect_revision", "open_revision", "export_session",
            "open_session", "compare_phrases", "new_song", "import_notes", "note_events",
            "Conflict", "Workspace", "create_workspace", "apply_edits", "LiveMix", "prepare_mix", "Playback",
+           "PlaybackSession",
            "inspect_project", "load", "save", "validate", "preview", "render", "play",
            "record", "rehearse"]
 
@@ -28,8 +30,10 @@ def describe():
     functions = {name: globals()[name] for name in __all__ if name not in ("Revision", "LiveMix", "Conflict")}
     for cls, methods in [(Revision, ("verify", "branch", "diff", "preview", "render")),
                          (Workspace, ("snapshot", "current_token", "edit", "undo", "redo", "changes", "publish")),
-                         (Playback, ("read", "status", "events", "wait", "retry", "close")),
-                         (LiveMix, ("adjust", "sync"))]:
+                         (Playback, ("read", "seek", "status", "events", "wait", "retry", "close")),
+                         (PlaybackSession, ("play", "stop", "seek", "adjust", "read", "wait_ready",
+                                            "status", "events", "retry", "close")),
+                         (LiveMix, ("route", "adjust", "sync"))]:
         for name in methods:
             functions[cls.__name__ + "." + name] = getattr(cls, name)
     return dict(
@@ -50,14 +54,24 @@ def describe():
                        observe="changes(token) returns ordered events. Use apply_edits on each event's edits.",
                        trust="Workspaces are trusted local drafts. Verify with snapshot(verify=True) "
                        "before preview or prepare_mix. Keep the source files stable.",
-                       playback="Compile with tracks. prepare_mix packs stereo stems. LiveMix.sync "
+                       playback="Compile with tracks. prepare_mix packs stereo stems for a region or song. "
+                       "LiveMix.route maps project visits into the bank. LiveMix.sync "
                        "queues gain, pan, mute and solo. Prepare again for changed sources or routing."),
-        playback=dict(consumer="Playback(workspace).read(frames) supplies float32 [2, frames] "
+        playback=dict(interactive="Keep PlaybackSession(workspace) open. It prepares while stopped. "
+                      "Use play, stop, seek and adjust without waiting for renders. "
+                      "read returns None on a buffer miss, an empty block when stopped, "
+                      "or up to the requested stereo frames. Inspect status or wait_ready on a control thread.",
+                      consumer="Playback(workspace).read(frames) supplies float32 [2, frames] "
                       "at project rate. Use a context manager and a clocked consumer outside device callbacks.",
-                      timing="Fixed project region. Switch prepared scores on output frame multiples "
+                      preparation="Set initial_frames for bounded startup and background preparation. "
+                      "Check prepared, ahead, full_fallbacks and first_block_seconds in status(). "
+                      "Set allow_full=False to reject whole-timeline fallbacks for partial previews.",
+                      timing="Start at position or seek within a fixed project region. "
+                      "Switch prepared scores on output frame multiples "
                       "of quantum, with linear crossfades. Events refer to emitted frames.",
                       safety="Trusted writers only. Playback follows new processors automatically. "
-                      "The previous audio continues during preparation or after failure."),
+                      "Use a feeder thread. Bounded reads can wait on the next window. "
+                      "Check error for edits and buffer_error for the playing score."),
         revisions=dict(version=1, field="metadata.endpin", index="session.json",
                        identity="SHA-256 of the compiled graph, parent id, decision and declared file hashes",
                        workflow="inspect_revision before trust. open_revision verifies local inputs. "

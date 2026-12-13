@@ -1,5 +1,8 @@
 # Continuous playback
 
+For interactive Play, Stop and seeking, use a [persistent session](session.md).
+This page covers the simpler blocking feeder and its quantized edit switches.
+
 Can the listener hear a phrase twice by moving it after the first visit?
 [Paper Lanterns](../examples/continuous.py) does this during a single
 performance. The workspace records the decision. The stream records the
@@ -41,8 +44,8 @@ work outside audio callbacks. To try this with an actual player, run
 `python examples/continuous.py`.
 
 * Pass a database path or an open `Workspace`. Construction verifies the
-  initial state and prepares the first mix before returning. The context
-  manager closes the worker even on exceptions. Closing waits for an
+  initial state and prepares the first audio before returning. The context
+  manager closes the workers even on exceptions. Closing waits for an
   in-flight preview. `timeout` and `memory_mb` are Airlathe worker limits.
 * `read(n)` returns an independent float32 array shaped `(2, n)`, left
   and right, at `stream.rate`. Mono broadcasts to stereo. Wider mixes need
@@ -59,13 +62,74 @@ work outside audio callbacks. To try this with an actual player, run
   fade to every repeat. Starting a new playback lets the client select
   a different range or clock.
 
+## Start near the cursor and seek
+
+The [file-only example](../examples/phrase.py) measures the time to
+first audio and compares both jumps with a fresh preview. In a trusted
+workspace with a phrase spanning frames 96000 through 143999, try
+
+~~~python
+with ep.Playback(database, region="phrase", position=96000,
+                 initial_frames=4096, allow_full=False) as stream:
+    print(stream.status()["prepared"], stream.status()["first_block_seconds"])
+    first = stream.read(512)
+    jump = stream.seek(120000)
+    assert (jump["output_frame"], jump["project_frame"]) == (512, 120000)
+    middle = stream.read(512)
+    assert stream.status()["position"] == 120512
+    stream.seek(96000)
+    phrase = stream.read(48000)
+~~~
+
+`position` and `seek(frame)` use absolute integer frames inside the
+resolved range. A one-shot stream ends when the cursor reaches its
+exclusive stop. Seek before EOF. Moving backward extends the performance.
+The total `emitted` count and switch clock keep advancing across jumps.
+
+Call `seek` on a control thread. A jump into buffered audio reuses it.
+Elsewhere the call verifies the playing score's inputs and prepares the
+target while the feeder can keep reading. If a new mix takes over during
+the call, the jump follows that version. A failed seek leaves the cursor
+alone. A successful jump cuts any crossfade to its destination mix.
+Pending edits still follow the workspace. An edit prepared for the wrong
+position is discarded and requested again. The returned `seek` event
+records the previous cursor, requested and applied project frames,
+output frame, token, prepared bounds and elapsed `delay_seconds`.
+Frames already handed to a host remain in its control.
+
+## Choose a preparation window
+
+By default playback prepares the remaining span up front, or the whole
+loop. Set `initial_frames` for a shorter first preview at startup and on
+uncached seeks. A separate worker prepares one subsequent window at a
+time, each up to two seconds or `initial_frames`, whichever is longer.
+Edits also target windows of that size. Check `prepared` and `ahead`
+in `status()` for the current and next buffered project intervals.
+`first_block_seconds` measures construction through the first playable
+window, including workspace verification. Device startup is separate.
+
+The feeder waits if it reaches unprepared audio. Provide enough lead
+for verification and rendering. An interrupted read can return a short
+block on a jump, shutdown or preparation failure. A failed continuation
+sets `buffer_error` and leaves buffered audio usable. Reading beyond it
+raises `RuntimeError`. Restore the inputs and call `retry()` to resume.
+
+For track arrangements Endpin asks Airlathe for the source and insert
+signals, then applies its generated stereo routing, fader gains and
+pairwise sum to the requested frames. The saved graph stays unchanged.
+Custom master processing stays in Airlathe. Some processors require the
+full timeline even for one block. By default playback then prepares the
+whole selected region once for that version and reports those node IDs
+in `full_fallbacks`. Use `allow_full=False` to reject that work before
+running a partial preview. Requesting an entire project expressly still
+allows a full render. Input verification can read complete source files
+even when processing is bounded.
+
 ## When an edit takes effect
 
 A background worker polls the latest token every `poll` seconds (default
-0.05). It verifies the workspace snapshot and asks Airlathe for the mix
-from the current project position to the end of the selected range. In
-loop mode every position can recur, so the request covers the entire
-loop. Airlathe may process earlier frames or a full timeline to preserve
+0.05). It verifies the workspace snapshot and prepares audio covering
+the next eligible switch. Airlathe may process earlier frames to preserve
 state. Pass `base=run` to reuse a compatible Airlathe render, and `store`
 to select the cache. Empty space in the score plays as authored.
 
@@ -87,9 +151,9 @@ the same project position, even when rendering is slow or has failed.
   wraps. A new transition waits for the previous fade to finish. At the
   end of a one-shot stream the fade shortens to fit. Use `fade=0` for an
   exact cut when signals agree at the transition.
-* The first mix and the replacement must fit in memory. Each stereo
-  float32 buffer needs eight bytes per frame. A transition and a pending
-  edit can briefly require a third buffer plus the worker's memory.
+* The active mix and the replacement must fit in memory. Each stereo
+  float32 buffer needs eight bytes per frame. Allow space for the
+  previous mix during a fade, read-ahead windows and worker memory.
   Shorter regions reduce buffering. This is continuous **output** with
   background previews. Processor cost and host buffering determine edit
   latency. There is no guarantee that any edit will meet its first

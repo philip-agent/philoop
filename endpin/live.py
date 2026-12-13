@@ -3,15 +3,17 @@
 import os
 import struct
 import tempfile
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import airlathe as al
 
-from .arrangement import _digest, _is_revision
+from .arrangement import _digest, _is_revision, route
 from .mixer import levels, sum_signals
 from .revisions import _check_arrangement
+from .windows import preview_window
 
 
 _DEFAULTS = dict(gain=1, pan=0, mute=False, solo=False)
@@ -69,6 +71,17 @@ class LiveMix:
     path: Path
     _initial: tuple = field(repr=False)
     _signature: str = field(repr=False)
+    start: int
+    stop: int
+    full_fallbacks: tuple
+    prepare_seconds: float
+
+    def route(self, project, visits):
+        """Resolve project visits to backing frames within this prepared bank."""
+        spans = route(project, visits)
+        if any(a < self.start or b > self.stop for a, b in spans):
+            raise ValueError("visit outside the prepared mix")
+        return [[a - self.start, b - self.start] for a, b in spans]
 
     @property
     def controls(self):
@@ -110,30 +123,45 @@ def _header(count, rate, frames):
                        b"fact", 4, frames, b"data", size)
 
 
-def prepare_mix(project, wav, *, root=None, store=".airlathe", base=None):
-    """Render trusted pre-fader stems once into a new WAV. Return a LiveMix for playback."""
+def prepare_mix(project, wav, *, region=None, allow_full=True, root=None, store=".airlathe", base=None):
+    """Pack trusted pre-fader stems for a region or the whole project into a new WAV.
+
+    Return a LiveMix with project bounds, preparation time and full-timeline
+    fallback nodes. Set allow_full=False to reject such fallbacks on excerpts.
+    """
+    started = time.perf_counter()
     import numpy as np
 
+    if type(allow_full) is not bool:
+        raise ValueError("expected a boolean allow_full")
     path = Path(wav).absolute()
     if os.path.lexists(path):
         raise FileExistsError(path)
     project = deepcopy(project)
     stems, gains, signature = _layout(project)
-    frames = project["frames"]
+    start, stop = (0, project["frames"]) if region is None else route(project, [region])[0]
+    frames = stop - start
     header = _header(len(stems), project["rate"], frames)
-    run = al.render(project, root=root, store=store, targets=stems, retain="targets", base=base)
+    if frames == project["frames"]:
+        run = al.render(project, root=root, store=store, targets=stems, retain="targets", base=base)
+        samples, fallbacks = None, ()
+    else:
+        samples, fallbacks = preview_window(project, start, stop, root=root, store=store,
+                                            base=base, stems=stems, allow_full=allow_full)
     with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
         scratch = Path(temporary) / "stems.wav"
         with scratch.open("xb") as out:
             out.write(header)
-            for start in range(0, frames, 16384):
-                stop = min(start + 16384, frames)
-                block = np.empty((stop - start, 2 * len(stems)), dtype="<f4")
+            for offset in range(0, frames, 16384):
+                end = min(offset + 16384, frames)
+                block = np.empty((end - offset, 2 * len(stems)), dtype="<f4")
                 for i, stem in enumerate(stems):
-                    block[:, 2*i:2*i+2] = run.audio(stem, start=start, stop=stop).T
+                    chunk = (run.audio(stem, start=offset, stop=end) if samples is None
+                             else samples[stem][:, offset:end])
+                    block[:, 2*i:2*i+2] = chunk.T
                 out.write(block)
         os.link(scratch, path)
     tracks = project["metadata"]["arrangement"]["score"]["tracks"]
     initial = tuple((key, tuple(tracks.get(key, {}).get(k, v) for k, v in _DEFAULTS.items()))
                     for key in gains)
-    return LiveMix(path, initial, signature)
+    return LiveMix(path, initial, signature, start, stop, fallbacks, time.perf_counter() - started)

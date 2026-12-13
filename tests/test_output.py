@@ -35,6 +35,10 @@ class OutputTests(unittest.TestCase):
                 played = subprocess.run([*base, *region], capture_output=True, timeout=30)
                 self.assertEqual(played.returncode, 0, played.stderr)
                 self.assertEqual(played.stdout, stereo[:, 7:53].T.astype("<f4").tobytes())
+            played = subprocess.run([*base, "--region", "answer", "--position", "19",
+                                     "--initial-frames", "5", "--no-full"], capture_output=True, timeout=30)
+            self.assertEqual(played.returncode, 0, played.stderr)
+            self.assertEqual(played.stdout, stereo[:, 19:53].T.astype("<f4").tobytes())
             bad = subprocess.run([*base, "--start", "7"], capture_output=True, timeout=10)
             self.assertEqual(bad.returncode, 1)
             self.assertFalse(bad.stdout)

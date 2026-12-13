@@ -83,6 +83,7 @@ def run_listener(args):
         if not executable:
             raise FileNotFoundError("listen needs FFplay on PATH or --stdout for an external host")
     with Playback(args.database, region=region, loop=args.loop, fade=args.fade,
+                  position=args.position, initial_frames=args.initial_frames, allow_full=not args.no_full,
                   quantum=args.quantum, store=args.store) as stream:
         if args.stdout:
             # Use the raw stream to avoid a second flush at exit on a closed pipe.

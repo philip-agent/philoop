@@ -28,6 +28,12 @@ For an exact window, replace `--region answer` with
   the length of a repeating region in frames to switch at loop boundaries.
 * `--block 512` sets the maximum frames per write. Smaller blocks give
   the receiving host more opportunities to pick up prepared changes.
+* `--position 72000` starts at an absolute frame within the song or
+  selected region. A loop still wraps to the start of the region.
+* `--initial-frames 48000` prepares up to 48,000 frames before startup,
+  then [continues in the background](playback.md). A short initial
+  window can run dry before the next one is ready. Use `--no-full` to
+  reject processors that require a full timeline for a partial request.
 * `--store PATH` selects the Airlathe store.
 
 The listener uses one output-only process and a raw PCM pipe. It opens

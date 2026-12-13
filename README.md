@@ -22,6 +22,8 @@ python -m unittest discover -v
 python examples/production.py
 python examples/shared.py
 python examples/continuous.py
+python examples/phrase.py
+python examples/responsive.py
 ~~~
 
 On Windows, the checkout launcher uses the local `.venv` if present. Set `ENDPIN_PYTHON` to select a different environment. Try `.\endpin.cmd describe --pretty` and `.\endpin.cmd script examples/production.py`.
@@ -40,9 +42,11 @@ Try `.\endpin.cmd script examples/shared.py` on Windows. In [the two-client tria
 
 * Use `ep.new_song(frames=...)` for an empty stereo project. Save the starting revision and call `ep.create_workspace` beside it. Separate processes can connect with `ep.Workspace(path)` or `endpin workspace`. To [share with another local account](docs/workspace.md#share-with-another-local-account), use `shared=True` or `workspace create --shared` in a trusted folder.
 * Edit clips, notes, tracks, instruments and effects by ID. Apply an entire proposal atomically, follow ordered changes, and undo or redo a gesture. Publish selected states as ordinary playable revisions.
-* For [direct fader control](docs/live.md), prepare stems once. A running Airlathe mixer can audition gain, pan, mute and solo without rendering again. Its set of stems stays fixed.
+* For [direct fader control](docs/live.md), prepare stems once. Pass `region="chorus"` to `ep.prepare_mix` to pack only that visit and use `mix.route(project, visits)` for bank offsets. A running Airlathe mixer can audition gain, pan, mute and solo without rendering again. Its set of stems stays fixed.
 
 ## Keep playing as the arrangement changes
+
+For an interactive host, open one [PlaybackSession](docs/session.md) with the project. It prepares audio around the cursor while stopped, keeps nearby audio in memory and follows workspace edits. Play, Stop, seek and temporary fader changes run without starting a render on the control thread. A cold cursor can still need time to fill. The [six-track benchmark](examples/responsive.py) measures opening separately from 200 warm transport trials and checks the audio against fresh previews.
 
 Use [continuous playback](docs/playback.md) to follow committed edits from any client. One output stream keeps its place while Airlathe prepares new audio for clip moves, notes, tempo, effect changes, undo and redo. The last good mix continues if an edit takes too long or fails. Use trusted workspaces only. Every writer can introduce executable processors.
 
@@ -54,7 +58,7 @@ To listen through the default output with FFplay installed, open a trusted works
 endpin listen path/to/song.sqlite --loop
 ~~~
 
-The [listen command](docs/output.md) also supplies raw stereo PCM to a host. A Python client can consume `ep.Playback` directly. The backend prepares the selected span before starting and can need full-timeline processing after an edit. The amount of audio already buffered by the host affects when you hear a change.
+The [listen command](docs/output.md) also supplies raw stereo PCM to a host. A Python client can start `ep.Playback` at a project frame with `position`, request a short first window with `initial_frames` and call `stream.seek(frame)` during playback. The [one-second audition](examples/phrase.py) measures startup, seeks both ways and checks the edited phrase against a fresh preview. Some processors require the full timeline. Set `allow_full=False` to decline that fallback. The amount of audio already buffered by the host affects when you hear a change.
 
 ## Revise a phrase
 

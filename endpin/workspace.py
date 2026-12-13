@@ -206,12 +206,23 @@ class Workspace:
                 files = dict(db.execute("SELECT name,digest FROM files"))
         project = self._project(score)
         if verify:
-            self._base.verify()
-            for name in al.inspect_project(project)["files"]:
-                if name not in files or _sha(_input(self.path.parent, name)) != files[name]:
-                    raise ValueError(f"workspace input changed: {name}")
-            _plugins(project)
+            self._verify_project(project, files)
         return self._view(token, project, cursor, last)
+
+    def _verify_project(self, project, files=None):
+        # A playing score can outlive its history row (gesture, undo, branch).
+        # File identities are pinned on first use across the whole workspace.
+        if files is None:
+            with self._transaction() as db:
+                self._head(db, None)
+                files = dict(db.execute("SELECT name,digest FROM files"))
+        self._base.verify()
+        names = al.inspect_project(project)["files"]
+        for name in names:
+            if name not in files or _sha(_input(self.path.parent, name)) != files[name]:
+                raise ValueError(f"workspace input changed: {name}")
+        _plugins(project)
+        return {name: files[name] for name in names}
 
     @staticmethod
     def _score(db, position):

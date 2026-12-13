@@ -3,6 +3,8 @@
 This guide covers fixed stems on an Airlathe transport. To follow a
 changing arrangement, including clip moves and new processors, use
 [continuous playback](playback.md) from the start of the session.
+For an interactive host that needs both score edits and temporary faders
+without packing a WAV, use a [persistent session](session.md).
 
 Prepare the audio once, then move faders while the song plays. A prepared
 mix holds every track after its inserts and before its fader. Muted tracks
@@ -46,6 +48,36 @@ The synthetic input drives the rehearsal clock. The graph only reads the
 packed backing. Listen to `heard-test.wav`. Opening `stems.wav` in a player
 would expose the unmixed channels. Treat this file as private audio.
 
+## Prepare just one phrase
+
+Supply a region name or an inline `[start, stop]` to pack a shorter WAV.
+The bank still contains every track, so a muted voice can come back on
+the next fader move. Using the song above, prepare two visits to the
+same phrase from one copy of its stems.
+
+~~~python
+phrase = ep.prepare_mix(song, root / "answer.wav", root=root, region="answer",
+                        allow_full=False)
+visits = phrase.route(song, ["answer", "answer"])
+assert visits == [[0, phrase.stop - phrase.start]] * 2
+print(phrase.start, phrase.stop, phrase.prepare_seconds)
+~~~
+
+`phrase.start` and `phrase.stop` are half-open project bounds. Backing
+frame zero is project frame `phrase.start`. Use `route=visits` with the
+bank and its graph. `phrase.route` rejects visits outside the bank.
+Airlathe reports backing offsets relative to the WAV. Add `phrase.start`
+to those offsets for project positions. Scheduled fader edits still
+use the elapsed output clock.
+
+Omit `region` for the whole song. With an excerpt, some processors need
+the entire timeline. By default their IDs appear in `phrase.full_fallbacks`
+and only the requested audio goes in the WAV. Use `allow_full=False` to
+reject that work before executing processors. Preparation time covers
+the call through publication of the bank. Device startup is separate.
+To start listening while the rest of a visit is still being prepared,
+use [continuous playback](playback.md).
+
 ## Follow a shared session
 
 Prepare a compiled project dictionary from `ws.snapshot(verify=True)["project"]`
@@ -53,8 +85,9 @@ for a trusted workspace `ws`. Use `revision.project` for an opened, verified
 revision. Supply the asset directory as `root`. Pass a prior render as
 `base` for incremental preparation when appropriate. To play on a physical
 device, explicitly call `ep.play(mix.path, graph=mix.graph, wait=False)`.
-For a loop, supply a finite `route` from `ep.route`. Use the same prepared
-backing and graph together for the lifetime of that transport.
+For a loop, supply a finite `route` from `mix.route(project, visits)`. Use
+the same prepared backing and graph together for the lifetime of that
+transport.
 
 * Commit a fader change in the shared session and pass the resulting
   compiled project to `mix.sync(live, project)`. A track's `gain`, `pan`,

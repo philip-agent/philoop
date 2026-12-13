@@ -35,6 +35,44 @@ class LiveMixTests(unittest.TestCase):
                                  "b": dict(take="k", track="keys", span=[0, self.frames])})
         self.song = ep.arrange(self.base, self.score)
 
+    def test_pack_only_the_phrase_and_rehearse_repeated_project_visits(self):
+        start, stop = 4375, 23125  # Cross a packing block away from the project origin.
+        score = dict(self.score, regions={"phrase": [start, stop], "line": [8125, stop]})
+        song = ep.arrange(self.base, score)
+        with patch("airlathe.render", side_effect=AssertionError("whole song render")):
+            bank = prepare_mix(song, self.wav, region="phrase", allow_full=False, **self.opts)
+        self.assertEqual((bank.start, bank.stop), (start, stop))
+        self.assertEqual(bank.full_fallbacks, ())
+        self.assertGreater(bank.prepare_seconds, 0)
+        self.assertEqual(self.wav.stat().st_size, 56 + (stop - start) * 3 * 8)
+        self.assertEqual(bank.route(song, ["phrase"]), [[0, stop - start]])
+        visits = bank.route(song, ["line", [8125, stop]])
+        self.assertEqual(visits, [[3750, 18750]] * 2)
+        for visit in [[start - 1, stop], [start, stop + 1]]:
+            with self.assertRaisesRegex(ValueError, "outside"):
+                bank.route(song, [visit])
+
+        heard = self.root / "heard.wav"
+        ep.rehearse(self.root / "bed.wav", self.root / "dry.wav", backing=bank.path,
+                    monitor_file=heard, graph=bank.graph, route=visits)
+        fresh = ep.render(song, fresh=True, **self.opts).audio()
+        np.testing.assert_array_equal(audio.read(heard)[1], np.tile(fresh[:, 8125:stop], (1, 2)))
+        edited = deepcopy(score)
+        edited["tracks"]["keys"]["gain"] = .4
+        transport = Mock()
+        bank.sync(transport, ep.arrange(song, edited))
+        transport.replace.assert_called_once()
+
+    def test_block_or_report_a_full_processor_on_a_short_excerpt(self):
+        bed = dict(op="patch", graph=dict(nodes={"x": dict(op="control", value=.4)}, outputs=["x"]))
+        song = ep.arrange(dict(self.base, nodes={"bed": bed}), self.score)
+        with self.assertRaisesRegex(ValueError, "bed"):
+            prepare_mix(song, self.wav, region=[100, 200], allow_full=False, **self.opts)
+        self.assertFalse(self.wav.exists())
+        bank = prepare_mix(song, self.wav, region=[100, 200], allow_full=True, **self.opts)
+        self.assertIn("bed", bank.full_fallbacks)
+        np.testing.assert_array_equal(audio.read(bank.path)[1][:2], np.full((2, 100), .4, dtype="f4"))
+
     def test_restore_a_conflicted_drag_without_stopping_or_rendering(self):
         revision = ep.save_revision(self.song, self.root / "first.json")
         workspace = ep.create_workspace(revision, self.root / "session.db")
@@ -42,6 +80,8 @@ class LiveMixTests(unittest.TestCase):
         view = performer.snapshot(verify=True)
         bank = prepare_mix(view["project"], self.wav, **self.opts)
         self.assertEqual(bank.path, self.wav)
+        self.assertEqual((bank.start, bank.stop), (0, self.frames))
+        self.assertEqual(bank.route(self.song, [[5, 11]]), [[5, 11]])
         self.assertEqual(audio.read(bank.path)[1].shape, (6, self.frames))
         graph = bank.graph
         graph["nodes"].clear()
@@ -166,6 +206,9 @@ class LiveMixTests(unittest.TestCase):
         transport.replace.assert_not_called()
 
     def test_protect_files_and_reject_incompatible_projects(self):
+        for invalid in [dict(region="missing"), dict(region=[0, 0]), dict(allow_full=1)]:
+            with self.assertRaises(ValueError):
+                prepare_mix(self.song, self.wav, **invalid, **self.opts)
         with self.assertRaisesRegex(ValueError, "tracks"):
             prepare_mix(ep.arrange(self.base, {}), self.wav, **self.opts)
         with self.assertRaisesRegex(ValueError, "score/mix"):
