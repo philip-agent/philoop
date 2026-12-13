@@ -1,6 +1,6 @@
 # Recording, playback and the Rust core
 
-Endpin exposes two audio paths. Python schedules offline projects and calls the selected mixer. A separate Rust process handles each finite recording, playback or file rehearsal. An agent can continue editing, analyzing or rendering in Python while a take runs. There is no model service or network listener.
+In [Live mode](design.md#execution-modes), a separate Rust process handles each recording or playback session. An agent can keep editing, analyzing or rendering in Batch mode while a take runs. The `rehearse` command tests the Live recording path with files and never opens audio devices. There is no model service or network listener.
 
 ## Build and discover
 
@@ -31,7 +31,9 @@ python -m endpin rehearse source.wav new-take.wav --backing backing.wav --monito
 
 The [example](../examples/overdub.py) generates its own inputs, checks placement at frame 137, then independently renders the saved project again. The second command expects existing source and backing WAVs. The source determines the rate, width and duration. Without `--paced`, rehearsal waits for writer capacity and runs as quickly as possible. With `--paced` it submits blocks against a wall clock. Both modes use the Rust callback processing and writer code. File rehearsal has no device access, device jitter or independent hardware clocks.
 
-## Record and play
+## Record, play and perform
+
+See [Live graphs](live.md) for instruments and effects. Pass `--graph graph.json` to `rehearse`, `record` or `play`, or use `perform graph.json --frames 480000` for a physical output without capture. A graph replaces the two gain controls and routes its own channels. Recording with a graph opens an output device even with no backing WAV. Rehearsing one requires `--monitor-file`.
 
 The following commands access real hardware. The first records at most ten seconds from the default input. The second produces sound. Choose a new path for every take. The parent directory must exist.
 
@@ -77,11 +79,11 @@ Choose unused node names and match the bus widths. The example assumes a stereo 
 * The input callback hands interleaved frames to a preallocated, bounded queue before feeding the monitor. The disk thread writes 32-bit float WAV, checkpoints its header about once per second of data and finalizes on stop. `block` and `slots` default to 256 and 128. They set writer storage, not the device buffer size. Short callbacks can use part of a slot. The queue holds at most 16,777,216 samples. Input and output widths are 1–256 channels, subject to device support.
 * The separate monitor queue uses up to eight slots' worth of frames. A mono input feeds each output. Wider inputs map in channel order up to the output width. Unmapped monitor channels are silent. A backing WAV must match the rate and be mono or match the output width. It plays once and pads with silence or ends at the take limit. File inputs are preloaded, with a 512 MiB decoded limit per WAV. Takes must fit a standard RIFF file under 4 GiB.
 * A new `take.wav` gets a neighboring `take.wav.json` report. Existing takes, reports and monitor files are protected against overwriting. When `complete` is false, check `stopped`, `stream_error`, `writer_error` and `gaps`. Recorded gaps are half-open frame ranges replaced with silence to retain placement. The monitor's overflow and underflow frame counts are independent of disk gaps. A monitor error after startup allows dry capture to finish. On device or writer error, the API raises. Inspect the preserved WAV and report. Unknown persisted frame or gap counts after writer failure are null. A failed start may leave an empty take. File-system failure or abrupt termination can prevent the report or final header update. Preserve any partial file before recovery.
-* Playback and capture use independent device streams. No driver latency calibration, clock drift correction, hardware timestamp alignment or automatic dropout reconstruction is implemented. Zero reported gaps establishes queue continuity only. Offline processors and plugins can prepare backing audio. The device callback currently runs gain monitoring and backing playback only.
+* Playback and capture use independent device streams. No driver latency calibration, clock drift correction, hardware timestamp alignment or automatic dropout reconstruction is implemented. Zero reported gaps establishes queue continuity only. The gain and channel mapping rules above apply to the default monitor. Graphs use explicit channel indices and accept any supported backing width at the session rate.
 
 ## Native protocol
 
-Other harnesses can run `endpin-audio devices` or `endpin-audio run` from the release directory. Send a single UTF-8 JSON line followed by a newline for `run`. Optionally send a second line containing `stop`. Standard output returns one JSON document on success. Errors use standard error and a nonzero status. The process runs with local user permissions. No untrusted project should generate device requests automatically.
+Other harnesses can run `endpin-audio devices` or `endpin-audio run` from the release directory. Send one UTF-8 JSON line followed by a newline for `run`. Optionally send another line containing `stop`. [Graph sessions](live.md#native-protocol) can accept additional commands and emit one reply per command. All sessions return a final JSON report on success. Startup and transport errors use standard error and a nonzero status. The process runs with local user permissions. No untrusted project should generate device requests automatically.
 
 ~~~json
 {"mode":"rehearse","source":"source.wav","take":"dry.wav","monitor_file":"monitor.wav","output_channels":2,"monitor_gain":0.25,"backing_gain":1,"block":256,"slots":128}

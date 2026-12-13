@@ -1,10 +1,17 @@
 # Endpin
 
-Endpin is a programmable audio runtime for agents and musicians. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell. A Rust core handles bus mixing, device playback, monitoring and recording. The offline renderer also runs with Python and NumPy alone. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
+Endpin is a programmable audio runtime for agents and musicians. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell.
+
+Endpin has two [execution modes](docs/design.md#execution-modes). Both work without a network connection.
+
+* **Live** follows the audio device clock. Play an instrument, process a WAV or monitor a dry recording through a [Rust signal graph](docs/live.md). Schedule controls, replace the graph with a crossfade and read intermediate samples while it runs.
+* **Batch** processes audio at the pace the computer allows. Preview a few frames, render one project or compare many variations. Combine the same Rust graph with arbitrary Python processors, samples, mixes and native effects. Projects without Rust patches can run with Python and NumPy alone.
+
+For example, render a backing track in Batch, record a performance over it in Live, then bring the take into the project for another render. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
 
 **Explore Glass Orchard** · [Graph and events](examples/glass/project.json) · [Instruments](examples/glass/instruments.py) · [Feedback and spatial DSP](examples/glass/space.py) · [Branching experiment](examples/glass/experiment.py)
 
-Read [why the runtime works this way](docs/design.md), [recording and playback](docs/transport.md), [measured results](docs/validation.md) and [the independent producer trial](examples/trial/README.md). Live audio currently supports dry capture, gain monitoring and a prepared backing WAV. Arbitrary graphs, Python processors and plugins still render offline.
+Read [why the runtime works this way](docs/design.md), [recording and playback](docs/transport.md), [measured results](docs/validation.md) and [the independent producer trial](examples/trial/README.md).
 
 ## Start from a checkout
 
@@ -38,12 +45,18 @@ With a current stable Rust toolchain and the checkout on the Python import path,
 ```sh
 cargo build --release --locked --manifest-path core/Cargo.toml
 python -m endpin describe --section transport --pretty
+python -m endpin describe --section live --pretty
+python examples/live_patch.py
 python examples/overdub.py
 ```
 
-The [overdub example](examples/overdub.py) uses a synthetic performance and never opens a microphone. It produces an editable project, a dry take, a monitor mix and a final render under `artifacts/overdubs/`. The [transport guide](docs/transport.md) covers hardware access, command-line controls, privacy, headless builds and recovery. Use `ENDPIN_MIX=numpy` or `ENDPIN_MIX=rust` to pin the offline mixer. By default the worker uses a local release build when present.
+Both examples use files only. The [Live example](examples/live_patch.py) builds a stereo FM instrument, ducks its delay sends from a synthetic drum signal and checks every output sample against a Batch render. Find the editable graph, dry take, project and both WAVs under `artifacts/live/`. The [overdub example](examples/overdub.py) demonstrates placement under `artifacts/overdubs/`.
+
+See [Live controls and signal taps](docs/live.md) and [hardware access, privacy and recovery](docs/transport.md). Use `ENDPIN_MIX=numpy` or `ENDPIN_MIX=rust` to pin the mixer used in Batch mode. Patches always use the Rust executable.
 
 ## One program can run the whole experiment
+
+Use `ep.render()` for one project or `ep.batch()` to render independent projects in parallel. Both run in Batch mode.
 
 ```python
 from copy import deepcopy

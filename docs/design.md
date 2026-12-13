@@ -8,13 +8,26 @@ The [engine research](engines.md) and [prior art](agents-research.md) led to a s
 
 Vectorized NumPy provides fast random access, double precision where the algorithm asks for it and memory-mapped array interchange. We use FFmpeg for independent measurements, the Steinberg interfaces for an optional Windows effect host and the published CLAP ABI for a small effect adapter. Neither native adapter is a general replacement for a mature host. Evaluate Minihost or another maintained executor with the same fixture suite before adding instrument buses, plugin GUIs, note routing and transport. Preserve format-specific control semantics and check redistribution terms before selecting a dependency.
 
+## Execution modes
+
+The clock determines the mode. **Live** follows hardware deadlines. **Batch** advances through project frames as computation finishes, which can be faster or slower than playback. A musician or an agent can use either mode, and both can run at once.
+
+| Mode | Operations available today |
+| --- | --- |
+| Live | `perform` plays a signal graph. `record` captures dry input with optional monitoring. `play` streams a WAV. All three accept a graph with scheduled controls, replacements and taps. |
+| Batch | `preview` renders an excerpt. `render` commits one project. The `batch` helper schedules independent renders in parallel. A `patch` node runs a Live graph from frame zero. |
+
+Rendering is an action. A single render is already a Batch operation. Buffering describes how audio is delivered, and continuous observation describes how often a consumer reads it. Neither determines the execution mode.
+
 ## Native boundary
 
-Python owns editable graphs, offline scheduling, analysis, arbitrary processors and the public API. Each worker selects the Rust mix kernel or the NumPy fallback once. The Rust C ABI borrows existing arrays for one port at a time. Sorted accumulation, mono broadcasting, float64 intermediate values and float32 stored arrays remain part of the project contract. The selected backend and native library hash enter the worker identity.
+Python owns editable graphs, Batch scheduling, analysis, arbitrary processors and the public API. Each worker selects the Rust mix kernel or the NumPy fallback once. The Rust C ABI borrows existing arrays for one port at a time. Sorted accumulation, mono broadcasting, float64 intermediate values and float32 stored arrays remain part of the project contract. The selected backend and native library hash enter the worker identity.
 
-The [Rust audio process](transport.md) owns device streams, a bounded capture queue, a separate disk writer and an independent monitor queue. It accepts a finite plan over local standard input and runs without Python in the callback. Offline projects supply backing audio through WAV export. Recorded WAVs return to projects as sample nodes. C++ remains at the VST3 SDK boundary. The historical comparison harness also uses C++ to benchmark kernels.
+The [Rust audio process](transport.md) owns device streams, a bounded capture queue, a separate disk writer and an independent monitor queue. It accepts a finite plan over local standard input and runs without Python in the callback. Batch renders supply backing audio through WAV export. Recorded WAVs return to projects as sample nodes. C++ remains at the VST3 SDK boundary. The historical comparison harness also uses C++ to benchmark kernels.
 
-## Lifecycle
+The shared [signal graph](live.md) is the part of a project with a causal, bounded execution contract. Rust resolves names, checks routing and allocates state ahead of time. The audio thread evaluates one sample at a time, so an oscillator, sidechain or feedback delay keeps its state across arbitrary device partitions. The controller prepares replacements, sends numeric commands through a bounded queue and reclaims retired graphs. Read-only observation uses stamped rings. File rehearsal drives the same callback. The Batch worker invokes the same compiler and DSP over temporary float WAVs and includes the executable hash in patch recipes. An uncached patch currently evaluates its whole timeline.
+
+## Batch lifecycle
 
 1. The library and CLI serialize the same request. Validate the entire graph before starting a worker. Calculate the dependency closure of the requested targets with an iterative traversal. Reject ambiguous cycles in the full-buffer graph. Inside a Python processor the [block scheduler](feedback.md) can solve a network containing arbitrary positive sample delays. Both a noncausal offline process and a causal recurrence can appear in one project.
 2. Run one clean interpreter per probe, render or standalone preview. Committed renders freeze each unique declared input under its SHA-256 digest. Snapshots use hard links where available and verified copies otherwise. Pin the digest of each external plugin file. The snapshot ID hashes the canonical JSON and all declared file hashes. Publish by directory rename. All declared files must exist even for partial renders. The caller's dict remains unchanged.
@@ -38,7 +51,7 @@ A render defaults to 120 seconds and 2048 MiB per worker. The watchdog includes 
 | Fast feedback and heavy synthesis | Shortest positive delay limits network batch size. A single-sample Python callback is expensive. | Fuse those loops with compiled kernels. Compare impulse responses and nonlinear trajectories at several rates. Retain inspection points. |
 | Repeated audition and very short jobs | A verified baseline accelerates sample and mix edits. Worker startup and full-timeline fallback can dominate custom DSP. Parallelism currently runs across experiments. | Track the [iteration benchmark](validation.md). Evaluate resettable workers against isolated cold runs, including state leaks, cancellations and deterministic restart. |
 | Native plugins | Effects only, no universal bus negotiation, MIDI instrument host, tail extension or delay compensation. A failed plugin aborts the current worker. | Test diverse hosts with measured impulse latency, tempo, dynamic graph changes, per-instance crash recovery, note expression and state recall. Preserve dry signals. |
-| Live audio and recording | Rust runs capture, backing playback and gain monitoring. The input and output streams have independent clocks. | Measure device loopback delay and drift under load, preserve hardware timestamps, test device loss and implement sample-aligned changes to a causal graph. |
+| Live audio and recording | Rust runs graph synthesis, monitoring, graph changes and capture. Input and output have independent clocks. Python processors and native plugins execute in Batch. | Measure physical loopback delay and drift under load, preserve hardware timestamps and test device loss. Stress double processing during crossfades. |
 | Model listening | Local WAVs and arrays are available to any capable harness. Model audio input varies. | Run blind, level-matched controlled edits and repeats on each endpoint. Separate detection scores and preference from measured signal fidelity. |
 
-No scheduler can make a processor that needs the final sample of a song produce the first sample live without precomputation. Keep the offline contract available even when adding live execution.
+A processor that needs the final sample of a song to produce the first one requires precomputation for Live playback. Preserve that freedom in Batch as Live gains more processing capabilities.

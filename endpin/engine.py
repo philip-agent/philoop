@@ -1,4 +1,4 @@
-"""Offline processors and the committed full-buffer renderer."""
+"""Batch processors and the committed full-buffer renderer."""
 
 import hashlib
 import importlib
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import _blocks, _checkpoints, _mix, _planning, _sample, audio
+from . import _blocks, _checkpoints, _mix, _patch, _planning, _sample, audio
 from .project import canonical, digest, publish, sha, snapshot, validate
 
 
@@ -72,7 +72,7 @@ class Context:
         return values[np.maximum(0, np.searchsorted(frames, t, "right")-1)]
 
 
-def _process(c, node, root, mixer):
+def _process(c, node, root, mixer, patch):
     op = node["op"]
     if op == "python":
         code = root / node["source"]
@@ -86,6 +86,8 @@ def _process(c, node, root, mixer):
         return _sample.process(c), None
     if op == "mix":
         return mixer(c), None
+    if op == "patch":
+        return patch(c, node["graph"]), None
     if op == "plugin":
         changes = [(0, int(k), v) for k, v in c.params.items() if k not in c.automation]
         for key, curve in c.automation.items():
@@ -99,7 +101,7 @@ def _process(c, node, root, mixer):
     raise ValueError(op)
 
 
-def environment(mixer=None):
+def environment(mixer=None, patch=None):
     """Report worker identity, or compute the expected identity before a run."""
     pkg = Path(__file__).parent
     files = list(pkg.glob("*.py"))
@@ -107,8 +109,11 @@ def environment(mixer=None):
     if dll.is_file():
         files.append(dll)
     mix = _mix.identity() if mixer is None else mixer.identity
-    return dict(python=sys.version, numpy=np.__version__, system=platform.platform(), mix=mix,
-                machine=platform.machine(), runtime=digest({f.name: sha(f) for f in files}))
+    env = dict(python=sys.version, numpy=np.__version__, system=platform.platform(), mix=mix,
+               machine=platform.machine(), runtime=digest({f.name: sha(f) for f in files}))
+    if patch is not None:
+        env["patch_sha256"] = patch.sha256
+    return env
 
 
 def _verified(folder, *, checkpoints=True):
@@ -121,11 +126,11 @@ def _verified(folder, *, checkpoints=True):
     return meta
 
 
-def process(c, node, root, mixer):
+def process(c, node, root, mixer, patch=None):
     """Apply the same conversion and contract checks to full jobs and previews."""
     name, frames = c.name, c.frames
     channels = node.get("capabilities", {}).get("channels")
-    signal, state = _process(c, node, root, mixer)
+    signal, state = _process(c, node, root, mixer, patch)
     return convert(signal, name, frames, channels), state
 
 
@@ -170,12 +175,12 @@ def _publish(tmp, folder, a, stats, state, storage, checkpoints, recipe):
     return meta
 
 
-def _compute(name, node, inputs, source, project, mixer, tmp, recipe):
+def _compute(name, node, inputs, source, project, mixer, patch, tmp, recipe):
     frames = project["frames"]
     caps = node.get("capabilities", {})
     if "block" not in caps:
         c = Context(name, node, inputs, source, project["rate"], frames, project.get("seed", 0))
-        signal, state = process(c, node, source, mixer)
+        signal, state = process(c, node, source, mixer, patch)
         return signal, state, None
     interval = caps["block"] * caps.get("checkpoint_every", 0)
     save = tmp is not None and recipe is not None and 0 < interval < frames
@@ -198,7 +203,8 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
     snapshot_seconds = time.perf_counter() - start
     source = store / "projects" / key
     mixer = _mix.Mixer()
-    env = environment(mixer)
+    patch = _patch.prepare(project, order, job)
+    env = environment(mixer, patch)
     rate, frames = project["rate"], project["frames"]
     objects = store / "objects"
     objects.mkdir(exist_ok=True)
@@ -228,7 +234,8 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
             with (tempfile.TemporaryDirectory(dir=objects) if keep else nullcontext()) as directory:
                 tmp = Path(directory) if keep else None
                 phase = time.perf_counter()
-                a, state, writer = _compute(name, node, inputs, source, project, mixer, tmp, stable[name])
+                a, state, writer = _compute(name, node, inputs, source, project, mixer, patch,
+                                            tmp, stable[name])
                 dsp = time.perf_counter() - phase
                 phase = time.perf_counter()
                 stats = audio.analyze(a, rate)

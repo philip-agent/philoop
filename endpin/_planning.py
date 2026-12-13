@@ -20,6 +20,13 @@ def retention(retain):
     return retain
 
 
+def node_environment(env, op=None):
+    """An optional patch binary must not change unrelated nodes' recipes."""
+    if op == "patch" or "patch_sha256" not in env:
+        return env
+    return {k: v for k, v in env.items() if k != "patch_sha256"}
+
+
 def recipes(p, order, hashes, env, fresh=False, *, issue=False):
     """None is a non-reusable recipe, including downstream of a volatile port.
 
@@ -36,7 +43,8 @@ def recipes(p, order, hashes, env, fresh=False, *, issue=False):
             continue
         nonce = None if reuse else uuid.uuid4().hex
         files = {f: hashes[f] for f in dependencies(node)}
-        keys[name] = digest([env, p["rate"], p["frames"], p.get("seed", 0),
+        runtime = node_environment(env, node["op"])
+        keys[name] = digest([runtime, p["rate"], p["frames"], p.get("seed", 0),
                              name, node, links, files, nonce])
     return keys
 
@@ -62,7 +70,8 @@ def _reason(name, p, hashes, env, fresh, base, changed):
             reasons.append("timeline")
         if old.get("seed", 0) != p.get("seed", 0):
             reasons.append("seed")
-        if manifest["environment"] != env:
+        previous_env = node_environment(manifest["environment"], node["op"])
+        if previous_env != node_environment(env, node["op"]):
             reasons.append("environment")
     if changed:
         reasons.append("upstream")
@@ -118,7 +127,10 @@ def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
         old, manifest = base
         prior = recipes(old, validate(old, list(old["nodes"])), manifest["files"], manifest["environment"])
         if partial and not fresh:
-            prefixes = _checkpoints.prefixes(p, order, hashes, env, keys, base, prior)
+            # A patch executable change already invalidates that node's key and
+            # its dependents. Keep checkpoint proofs on independent branches.
+            same_runtime = node_environment(env) == node_environment(manifest["environment"])
+            prefixes = _checkpoints.prefixes(p, order, hashes, same_runtime, keys, base, prior)
     needed = {name: span for name in targets}
     entries = {}
     for name in reversed(order):
@@ -159,7 +171,7 @@ def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
                 row["input_span"] = [a, min(total, b + caps.get("lookahead", 0))]
             elif partial and node["op"] == "python" and caps.get("range"):
                 a, b = max(0, a-caps.get("history", 0)), min(total, b+caps.get("lookahead", 0))
-            elif partial and node["op"] in ("python", "plugin"):
+            elif partial and node["op"] in ("python", "plugin", "patch"):
                 a, b = 0, total
                 action = "full"
                 row["fallback"] = "requires_full_timeline"
@@ -203,7 +215,9 @@ def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
                 changed = [src for src in parents if keys[src] is None or keys[src] != prior.get(src)]
                 row["changed_inputs"] = changed
             row["reasons"] = _reason(name, p, hashes, env, fresh, base, changed)
-            if node["op"] == "sample":
+            if node["op"] == "patch":
+                row["channels"] = len(node["graph"]["outputs"])
+            elif node["op"] == "sample":
                 info = audio.info(Path(root) / node["files"]["audio"])
                 row["channels"] = info["channels"]
                 row["source_span"] = list(_sample.source_span(node.get("params", {}), p["rate"], a, b, info))

@@ -1,9 +1,13 @@
 //! The same block functions drive file rehearsals and native callbacks.
 //! Neither block function waits for disk, allocates, or calls Python.
+use crate::control::Processor;
 use crate::plan::{Audio, Plan};
 use crate::record::Capture;
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{Relaxed, Release},
+};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -45,6 +49,7 @@ impl Input {
 }
 
 pub struct Output {
+    graph: Option<Processor>,
     channels: usize,
     width: usize,
     monitor_gain: f32,
@@ -67,32 +72,61 @@ impl Output {
             return;
         }
         let out = &mut data[..frames * self.width];
-        if let Some(a) = &self.backing {
-            a.add(self.sent, out, self.width, self.backing_gain);
-        }
-        if let Some(rx) = &mut self.monitor {
-            let ready = frames.min(rx.slots() / self.channels);
-            for frame in out.chunks_exact_mut(self.width).take(ready) {
-                if self.channels == 1 {
-                    let x = rx.pop().unwrap_or(0.0) * self.monitor_gain;
-                    for y in frame {
-                        *y += x;
+        if let Some(graph) = &mut self.graph {
+            let start = std::time::Instant::now();
+            let mut source = [0.; 256];
+            let ready = self
+                .monitor
+                .as_ref()
+                .map_or(0, |rx| frames.min(rx.slots() / self.channels));
+            for (offset, dest) in out.chunks_exact_mut(self.width).enumerate() {
+                let index = self.sent + offset as u64;
+                let backing = self.backing.as_ref().map_or(&[][..], |a| a.frame(index));
+                let input = if offset < ready {
+                    let rx = self.monitor.as_mut().unwrap();
+                    for x in &mut source[..self.channels] {
+                        *x = rx.pop().unwrap_or(0.);
                     }
+                    &source[..self.channels]
                 } else {
-                    for channel in 0..self.channels {
-                        let x = rx.pop().unwrap_or(0.0);
-                        if let Some(y) = frame.get_mut(channel) {
-                            *y += self.monitor_gain * x;
+                    &[][..]
+                };
+                graph.tick(index, input, backing, dest);
+            }
+            if self.monitor.is_some() {
+                self.clock
+                    .underruns
+                    .fetch_add((frames - ready) as u64, Relaxed);
+            }
+            graph.measure(frames, start.elapsed());
+        } else {
+            if let Some(a) = &self.backing {
+                a.add(self.sent, out, self.width, self.backing_gain);
+            }
+            if let Some(rx) = &mut self.monitor {
+                let ready = frames.min(rx.slots() / self.channels);
+                for frame in out.chunks_exact_mut(self.width).take(ready) {
+                    if self.channels == 1 {
+                        let x = rx.pop().unwrap_or(0.0) * self.monitor_gain;
+                        for y in frame {
+                            *y += x;
+                        }
+                    } else {
+                        for channel in 0..self.channels {
+                            let x = rx.pop().unwrap_or(0.0);
+                            if let Some(y) = frame.get_mut(channel) {
+                                *y += self.monitor_gain * x;
+                            }
                         }
                     }
                 }
+                self.clock
+                    .underruns
+                    .fetch_add((frames - ready) as u64, Relaxed);
             }
-            self.clock
-                .underruns
-                .fetch_add((frames - ready) as u64, Relaxed);
         }
         self.sent += frames as u64;
-        self.clock.played.store(self.sent, Relaxed);
+        self.clock.played.store(self.sent, Release);
     }
 }
 
@@ -100,15 +134,17 @@ pub fn connect(
     plan: &mut Plan,
     capture: Option<Capture>,
     clock: &Arc<Clock>,
+    graph: Option<Processor>,
 ) -> (Option<Input>, Option<Output>) {
     let req = &plan.req;
-    let (tx, rx) = if capture.is_some() && plan.output && req.monitor_gain != 0.0 {
-        // Independent of the disk queue. Never wait for a slow monitor.
-        let (tx, rx) = RingBuffer::new(plan.channels * req.block * req.slots.min(8));
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
+    let (tx, rx) =
+        if capture.is_some() && plan.output && (req.monitor_gain != 0.0 || graph.is_some()) {
+            // Independent of the disk queue. Never wait for a slow monitor.
+            let (tx, rx) = RingBuffer::new(plan.channels * req.block * req.slots.min(8));
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
     let input = capture.map(|capture| Input {
         capture,
         channels: plan.channels,
@@ -118,6 +154,7 @@ pub fn connect(
         clock: Arc::clone(clock),
     });
     let output = plan.output.then(|| Output {
+        graph,
         channels: plan.channels,
         width: req.output_channels,
         monitor_gain: req.monitor_gain,
@@ -135,6 +172,42 @@ pub fn connect(
 mod tests {
     use super::*;
     use crate::record;
+
+    #[test]
+    fn perform_synthesizes_without_capture_and_silences_callback_tail() {
+        let mut plan = Plan::prepare(
+            serde_json::from_value(serde_json::json!({
+                "mode":"perform","rate":48000,"frames":4,"output_channels":2,
+                "monitor_gain":0,"backing_gain":1,"block":128,"slots":8,
+                "graph":{"nodes":{
+                    "pitch":{"op":"control","value":12000},
+                    "voice":{"op":"sine","hz":"pitch"}
+                },"outputs":["voice"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let clock = Arc::new(Clock::default());
+        let (processor, _controller, stats) = crate::control::prepare(&mut plan, &clock).unwrap();
+        let (input, output) = connect(&mut plan, None, &clock, Some(processor));
+        assert!(input.is_none());
+        let mut sink = output.unwrap();
+        let mut data = [9.; 12];
+        sink.process(&mut data[..2], true);
+        sink.process(&mut data[2..], true);
+        for (pair, expected) in data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip([0., 1., 0., -1., 0., 0.])
+        {
+            assert_eq!(pair[0], pair[1]);
+            assert!((pair[0] - expected).abs() < 1e-6);
+        }
+        assert_eq!(stats.status()["played_frames"], 4);
+        assert_eq!(stats.status()["monitor_underflow_frames"], 0);
+    }
+
     #[test]
     fn unbalanced_callbacks_never_shift_interleaved_channels() {
         let dir = tempfile::tempdir().unwrap();
@@ -148,7 +221,7 @@ mod tests {
         let mut plan = Plan::prepare(req).unwrap();
         let (capture, writer) = record::start(&path, 48000, 2, 4, 8).unwrap();
         let clock = Arc::new(Clock::default());
-        let (input, output) = connect(&mut plan, Some(capture), &clock);
+        let (input, output) = connect(&mut plan, Some(capture), &clock, None);
         let (mut input, mut output) = (input.unwrap(), output.unwrap());
         input.process(&[1., 2., 3., 4., 5., 6.]);
         let mut out = [9.; 6];

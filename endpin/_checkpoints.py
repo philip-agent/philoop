@@ -30,11 +30,11 @@ def _first_event(left, right, end):
     return end
 
 
-def prefixes(p, order, hashes, env, keys, base, prior):
+def prefixes(p, order, hashes, same_runtime, keys, base, prior):
     """Conservative exclusive end of unchanged output from frame zero, in dependency order."""
     old, manifest = base
     end = p["frames"]
-    if (env != manifest["environment"] or old["rate"] != p["rate"] or end != old["frames"]
+    if (not same_runtime or old["rate"] != p["rate"] or end != old["frames"]
             or old.get("seed", 0) != p.get("seed", 0)):
         return dict.fromkeys(order, 0)
     same = {}

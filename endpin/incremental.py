@@ -40,7 +40,7 @@ def plan(project, *, root=None, store=".endpin", targets=None, start=None, stop=
     """Predict work without running processors or writing the store. Supply both endpoints
     for a preview plan and an optional prior Render or manifest path to explain changes.
     """
-    from . import engine
+    from . import _patch, engine
 
     p, root, order, targets = _prepare(project, root, targets)
     if start is not None or stop is not None:
@@ -51,7 +51,8 @@ def plan(project, *, root=None, store=".endpin", targets=None, start=None, stop=
     if base is not None:
         base, _ = _checkpoints.baseline(_base_path(base))
     hashes = inspect_inputs(p, root)
-    return _planning.build(p, order, hashes, engine.environment(), root, Path(store).resolve(),
+    env = engine.environment(patch=_patch.prepare(p, order))
+    return _planning.build(p, order, hashes, env, root, Path(store).resolve(),
                            targets, start=start, stop=stop, fresh=fresh, base=base, retain=retain)
 
 
@@ -102,21 +103,23 @@ def preview(project, *, start, stop, root=None, store=".endpin", targets=None, f
 
 def _worker(job, project, root, store, targets, start, stop, fresh, retain, destination, base):
     import numpy as np
-    from . import _mix, engine
+    from . import _mix, _patch, engine
 
     (job / "stage").write_text("snapshot", encoding="utf8")
     order = validate(project, targets)
     root = Path(root)
     hashes = inspect_inputs(project, root)
     mixer = _mix.Mixer()
+    patch = _patch.prepare(project, order, job)
     prior, prior_store = _checkpoints.baseline(base) if base is not None else (None, None)
-    report = _planning.build(project, order, hashes, engine.environment(mixer), root,
+    report = _planning.build(project, order, hashes, engine.environment(mixer, patch), root,
                              Path(store), targets, start=start, stop=stop, fresh=fresh, retain=retain,
                              base=prior)
     source = job / "inputs"
     copied, waves = preview_inputs(project, root, source, report, hashes)
-    result = _evaluate(project, report, source, Path(store), mixer, job=job, wave_root=root,
-                       prior_store=prior_store, prior_nodes=prior[1]["nodes"] if prior else {})
+    result = _evaluate(project, report, source, Path(store), mixer, patch=patch, job=job,
+                       wave_root=root, prior_store=prior_store,
+                       prior_nodes=prior[1]["nodes"] if prior else {})
     for name in waves:
         if sha(root / name) != hashes[name]:
             raise ValueError(f"WAV changed during preview: {name}")
@@ -127,8 +130,8 @@ def _worker(job, project, root, store, targets, start, stop, fresh, retain, dest
     return result.manifest
 
 
-def _evaluate(project, report, root, store, mixer, *, job=None, stamps=None, wave_root=None,
-              prior_store=None, prior_nodes=None):
+def _evaluate(project, report, root, store, mixer, *, patch=None, job=None, stamps=None,
+              wave_root=None, prior_store=None, prior_nodes=None):
     """Evaluate each needed span once. Crop halo frames at the consumer boundary."""
     import numpy as np
     from . import _blocks, audio, engine
@@ -185,7 +188,7 @@ def _evaluate(project, report, root, store, mixer, *, job=None, stamps=None, wav
             else:
                 c = engine.Context(name, node, inputs, source, project["rate"], project["frames"],
                                    project.get("seed", 0), start=a, stop=b)
-                signal, _ = engine.process(c, node, source, mixer)
+                signal, _ = engine.process(c, node, source, mixer, patch)
                 del c
             del inputs
         row["seconds"] = time.perf_counter() - phase
@@ -247,12 +250,12 @@ class Audition:
         self._mixer = _mix.Mixer(reference=True)
         self._stamps = {self._root / f: (_stamp(self._root / f), h) for f, h in self._files.items()}
         self._pinned = {}
-        if self._env == manifest["environment"]:
+        if self._env == _planning.node_environment(manifest["environment"]):
             # Fresh runs have private storage keys. Match by the deterministic recipe,
             # while excluding all volatile nodes and their downstream consumers.
             p = load(run.project)
             order = validate(p, manifest["targets"])
-            recipes = _planning.recipes(p, order, self._files, self._env)
+            recipes = _planning.recipes(p, order, self._files, manifest["environment"])
             for name, info in manifest["nodes"].items():
                 if recipes[name] is not None and info.get("retained", True):
                     key = info["key"]
@@ -262,10 +265,11 @@ class Audition:
 
     def preview(self, project, *, start, stop, targets=None, retain="targets",
                 timeout=None, memory_mb=None):
-        """Preview an edited dict using the baseline files. Changed Python/plugin work
+        """Preview an edited dict using the baseline files. Changed Python, patch or plugin work
         and explicit limits force a worker. Use standalone preview for new or edited files.
         """
         import numpy as np
+        from . import _patch
         begin = time.perf_counter()
         if not isinstance(project, dict):
             raise ValueError("provide an edited project dict with pinned files")
@@ -283,10 +287,12 @@ class Audition:
         # Native plugin binaries live outside the snapshot and must be rehashed.
         plugins = any(n["op"] == "plugin" for n in p["nodes"].values())
         if not plugins and timeout is None and memory_mb is None:
+            patch = _patch.prepare(p, order)
+            env = self._env if patch is None else dict(self._env, patch_sha256=patch.sha256)
             with np.errstate(divide="warn", over="warn", under="ignore", invalid="warn"):
-                report = _planning.build(p, order, hashes, self._env, root, self._store, targets,
+                report = _planning.build(p, order, hashes, env, root, self._store, targets,
                                          start=start, stop=stop, retain=retain, pinned=self._pinned)
-                if all(r["op"] != "python" or r["action"] in ("skip", "read")
+                if all(r["op"] in ("sample", "mix") or r["action"] in ("skip", "read")
                        for r in report["nodes"].values()):
                     result = _evaluate(p, report, root, self._store, self._mixer, stamps=self._stamps)
                     result.manifest["wall_seconds"] = time.perf_counter() - begin

@@ -15,11 +15,11 @@ from ._planning import retention
 from .incremental import Audition, Preview, plan, preview
 from .isolation import WorkerError, call
 from .project import atomic_write, canonical, dependencies, digest, load, save, sha, validate
-from .transport import Session, devices, play, record, rehearse
+from .transport import Session, devices, perform, play, record, rehearse
 
 __all__ = ["render", "batch", "plan", "preview", "Preview", "Audition",
            "open_run", "probe", "scan", "validate", "save", "load",
-           "describe", "Render", "WorkerError", "Session", "devices", "play", "record", "rehearse"]
+           "describe", "Render", "WorkerError", "Session", "devices", "perform", "play", "record", "rehearse"]
 
 
 class Render:
@@ -181,7 +181,8 @@ def describe():
            Render.audio, Render.export, Render.state, Render.checkpoint, Render.checkout, Render.verify, Context.curve,
            Context.module, network.Node, network.run,
            audio.info, audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
-           devices, play, record, rehearse, Session.running, Session.stop, Session.wait]
+           devices, perform, play, record, rehearse, Session.running, Session.stop, Session.wait,
+           Session.status, Session.set, Session.replace, Session.read_tap]
     return dict(schema=json.loads(Path(__file__).with_name("project.schema.json").read_bytes()),
                 example={"version":1, "rate":48000, "frames":48000, "output":"osc",
                          "nodes":{"osc":{"op":"python", "source":"waveform.py"}}},
@@ -189,8 +190,25 @@ def describe():
                                "    return .1*np.sin(2*np.pi*220*np.arange(c.frames)/c.rate)\n"},
                 api={f"{f.__module__}.{f.__qualname__}": dict(signature=str(inspect.signature(f)),
                      help=inspect.getdoc(f)) for f in api}, timing="integer sample frames",
-                processing="offline DAG, full renders and frame previews, explicit delayed feedback",
-                execution=dict(plan="plan(project, base=run) estimates full work. Add start and stop for preview.",
+                processing="Live and Batch share Rust signal graphs. General project DAGs run in Batch.",
+                live=dict(schema="#/schema/$defs/graph", batch_node="#/schema/$defs/patch",
+                          example={"nodes":{"hz":{"op":"control","value":220},
+                                            "wave":{"op":"sine","hz":"hz"},
+                                            "level":{"op":"control","value":0.05},
+                                            "out":{"op":"mul","a":"wave","b":"level"}},
+                                   "outputs":["out"]},
+                          test="python examples/live_patch.py uses synthetic audio without device access",
+                          hardware="perform and play use output. record uses input plus output with graph.",
+                          ports="raw input and backing channels, zero based. One output can broadcast in Live.",
+                          timing="set and replace use absolute output frames in nondecreasing order",
+                          controls="wait=False returns a Session. Queue acknowledgments precede application.",
+                          ramps="0 steps immediately. N starts with 1/N and reaches target on sample N.",
+                          taps="declare up to 16 node names before startup. read_tap reads up to 65536 frames.",
+                          limits="16 MiB per message, 1024 nodes, 256 outputs, 1000000 events, 4194304 delay samples, 256 queued edits",
+                          replacement="one at a time, new DSP state, absolute control timeline, active graph taps",
+                          scope="Live executes Rust graph operators. Python processors and plugins run in Batch."),
+                execution=dict(modes={"Live":"device clock", "Batch":"compute at available speed"},
+                               plan="plan(project, base=run) estimates full work. Add start and stop for preview.",
                                actions=["skip", "read", "compute", "full"],
                                preview="preview(project, start=0, stop=4800) returns ephemeral targets",
                                audition="run.audition().preview(edited_dict, start=0, stop=4800) pins files",
@@ -201,13 +219,13 @@ def describe():
                                           lookahead="future input frames only, clipped at project end",
                                           resume="pass base=run to preview or preview --base RUN.json",
                                           event_causal="range processors can promise events cannot affect earlier output"),
-                               fallback="Python defaults and uncached plugins require the whole timeline",
+                               fallback="Python defaults, uncached patches and plugins require the whole timeline",
                                retain=dict(all="render default, all signals", targets="requested signals only",
                                            metrics="statistics only, no new persistent signal or plugin state")),
                 transport=dict(**_mix.describe(), binary_present=transport.BINARY.is_file(),
                                build="cargo build --manifest-path core/Cargo.toml --release --locked",
-                               commands=["devices", "record", "play", "rehearse"],
-                               device_access="record opens input; play, backing or nonzero monitoring use output",
+                               commands=["devices", "record", "play", "perform", "rehearse"],
+                               device_access="record opens input, play and perform open output. A graph, backing or monitoring adds output to record.",
                                offline="rehearse takes WAV input and never opens hardware",
                                timing="record uses a finite frame limit; wait=False returns a Session",
                                capture="dry float32 WAV, new path only, plus <take>.json",

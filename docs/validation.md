@@ -2,6 +2,18 @@
 
 The experiment writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The figures below come from one Windows x64 run with Python 3.12 and NumPy 2.x. Timings vary with hardware and load.
 
+## Live and Batch parity
+
+Build the [Rust core](transport.md) in release mode. Run `python benchmarks/live.py --seconds 180` for the [shared graph benchmark](../benchmarks/live.py). On one Windows x64 run, 28 nodes and 4,308 events generated 8,640,000 stereo frames at 48 kHz. The instrument uses frequency modulation, envelope following and feedback delays. The cold Batch worker took 1.84 seconds. All three file rehearsals matched the Batch float32 samples byte for byte. The benchmark fails on output differences, incomplete takes, monitor queue loss or nonfinite graph signals.
+
+| Frames per block | Taps | Blocks | Mean work | Maximum work | Full block budget | Over budget | Rehearsal wall time |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 0 | 67,500 | 10.5 µs | 99.9 µs | 2,667 µs | 0 | 1.23 s |
+| 128 | 2 | 67,500 | 12.5 µs | 241.7 µs | 2,667 µs | 0 | 1.22 s |
+| 511 | 2 | 16,909 | 47.4 µs | 286.4 µs | 10,646 µs | 0 | 1.10 s |
+
+The benchmark runs unpaced with synthetic files. Timers measure work inside the output processor, including graph evaluation, routing and taps. Device scheduling, conversion, driver buffers and round-trip latency remain unmeasured. Crossfades can double DSP work. The [paced integration test](../tests/test_live.py) separately checks scheduled control ramps, failed replacements, signal reads, crossfades and dry sample preservation. See [Live graphs](live.md) for the protocol and limits.
+
 ## Render, measure, revise
 
 From the checkout root in PowerShell, run `.\endpin.cmd script examples/glass/experiment.py`. This rebuilds the score, two alternatives, three WAVs and the JSON report. It uses a clean temporary object store for benchmarking, then leaves an ordinary persistent run for the selected piece. Copy any edits to generated files out first.
@@ -16,7 +28,7 @@ Glass Orchard renders to `artifacts/glass-orchard.wav`, a 21.6 second, 48 kHz st
 | Final output gain edit | 0.329 s | 11 of 12 nodes reused |
 | Fresh replay of final snapshot | 1.687 s | All 12 arrays equal, zero peak and RMS residual |
 
-Wall time includes worker startup, snapshotting, hashing, graph computation and cache verification. It excludes subsequent WAV export. The batch wall time includes scheduling and manifest publication. No claims about live deadlines follow from this offline measurement. Retaining all named taps cost 99,532,800 bytes before file headers, scratch space and earlier revisions.
+Wall time includes worker startup, snapshotting, hashing, graph computation and cache verification. It excludes subsequent WAV export. The parallel trial includes scheduling and manifest publication. These measurements cover Batch mode. Meeting Live deadlines requires a separate timing test. Retaining all named taps cost 99,532,800 bytes before file headers, scratch space and earlier revisions.
 
 1. Compare the generated `artifacts/sparse.wav` and `artifacts/woven.wav`. Their kick signals null and the pre-trim mix difference has RMS 0.05506. The two preview projects include identical linear trim of 0.65. See [sparse.json](../examples/glass/sparse.json) and [woven.json](../examples/glass/woven.json).
 2. In the more elaborate answering arrangement, the initial output exceeded full scale on 408 channel samples and about 51% of one-sided squared FFT magnitude was below 100 Hz. The experiment reduced bass gain by 21% and raised the brush gain by 18%. It measured the rebalanced sum and adjusted the output ramp to target a sample peak of 0.86. These are choices for this score. The runtime imposes no production target.

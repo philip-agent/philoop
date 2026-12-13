@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Endpin project v1",
-  "description": "A finite offline signal graph. Use endpin.validate for graph references, cycles, sample bounds, ordering and host path checks.",
+  "description": "A finite signal graph for Batch mode. Use endpin.validate for graph references, cycles, sample bounds, ordering and host path checks.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "rate", "frames", "nodes", "output"],
@@ -21,6 +21,7 @@
           {"$ref": "#/$defs/python"},
           {"$ref": "#/$defs/sample"},
           {"$ref": "#/$defs/mix"},
+          {"$ref": "#/$defs/patch"},
           {"$ref": "#/$defs/plugin"}
         ]
       }
@@ -172,9 +173,113 @@
         "cache": {"$ref": "#/$defs/cache", "default": true}
       }
     },
+    "patch": {
+      "title": "Live graph in Batch mode",
+      "description": "Run a Rust graph from frame zero without a device. One channel per output ID. Each input and the output may contain up to 256 channels and 134,217,728 float32 samples. An uncached preview evaluates the whole project timeline.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "graph"],
+      "properties": {
+        "op": {"const": "patch"},
+        "graph": {"$ref": "#/$defs/graph"},
+        "inputs": {
+          "type": "object", "additionalProperties": false,
+          "description": "Route upstream Batch signals to the corresponding graph ports. Each port is required only if read by the graph.",
+          "properties": {"input": {"$ref": "#/$defs/name"}, "backing": {"$ref": "#/$defs/name"}}
+        },
+        "cache": {"$ref": "#/$defs/cache", "default": true}
+      }
+    },
+    "graphId": {
+      "type": "string", "minLength": 1, "maxLength": 128,
+      "description": "Local graph node ID, at most 128 UTF-8 bytes."
+    },
+    "graph": {
+      "title": "Rust signal graph",
+      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. The serialized UTF-8 request including the graph must fit in 16 MiB.",
+      "type": "object", "additionalProperties": false,
+      "required": ["nodes", "outputs"],
+      "properties": {
+        "nodes": {
+          "type": "object", "minProperties": 1, "maxProperties": 1024,
+          "propertyNames": {"$ref": "#/$defs/graphId"},
+          "additionalProperties": {"$ref": "#/$defs/graphNode"}
+        },
+        "outputs": {
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": {"$ref": "#/$defs/graphId"},
+          "description": "Node IDs in channel order. Repetition is allowed. Live can broadcast a single output across the device channels."
+        }
+      }
+    },
+    "graphNode": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["op", "channel"], "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["input", "backing"]},
+            "channel": {"type": "integer", "minimum": 0, "maximum": 255, "description": "Zero-based channel in the selected source."}
+          }
+        },
+        {
+          "required": ["op", "value"], "additionalProperties": false,
+          "properties": {
+            "op": {"const": "control"},
+            "value": {"type": "number", "description": "Initial finite float32 value."},
+            "events": {
+              "type": "array", "default": [], "maxItems": 1000000,
+              "description": "Strictly increasing absolute frames within the timeline. At most 1,000,000 events across the graph.",
+              "items": {
+                "type": "object", "required": ["frame", "value"], "additionalProperties": false,
+                "properties": {
+                  "frame": {"$ref": "#/$defs/nonnegative"},
+                  "value": {"type": "number"},
+                  "ramp": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Linear transition length in samples, starting on this frame. Zero steps immediately."}
+                }
+              }
+            }
+          }
+        },
+        {
+          "required": ["op", "hz"], "additionalProperties": false,
+          "description": "Sine oscillator with frequency in Hz from another node.",
+          "properties": {"op": {"const": "sine"}, "hz": {"$ref": "#/$defs/graphId"}}
+        },
+        {
+          "required": ["op", "a", "b"], "additionalProperties": false,
+          "properties": {
+            "op": {"enum": ["add", "sub", "mul"]},
+            "a": {"$ref": "#/$defs/graphId"}, "b": {"$ref": "#/$defs/graphId"}
+          }
+        },
+        {
+          "required": ["op", "input"], "additionalProperties": false,
+          "description": "Pointwise function. sin takes radians.",
+          "properties": {"op": {"enum": ["sin", "tanh", "abs"]}, "input": {"$ref": "#/$defs/graphId"}}
+        },
+        {
+          "required": ["op", "input", "hz"], "additionalProperties": false,
+          "description": "One-pole low-pass with cutoff in Hz from another node, clamped to [0, rate/2].",
+          "properties": {
+            "op": {"const": "lowpass"},
+            "input": {"$ref": "#/$defs/graphId"}, "hz": {"$ref": "#/$defs/graphId"}
+          }
+        },
+        {
+          "required": ["op", "input", "frames"], "additionalProperties": false,
+          "description": "Wet delay with internal feedback. Delay lengths sum to at most 4,194,304 frames per graph.",
+          "properties": {
+            "op": {"const": "delay"}, "input": {"$ref": "#/$defs/graphId"},
+            "frames": {"type": "integer", "minimum": 1, "maximum": 4194304},
+            "feedback": {"type": "number", "exclusiveMinimum": -1, "exclusiveMaximum": 1, "default": 0}
+          }
+        }
+      ]
+    },
     "parameterId": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$", "description": "Parameter ID as a canonical unsigned decimal string from probe."},
     "plugin": {
-      "title": "Offline native audio effect",
+      "title": "Native audio effect in Batch mode",
       "description": "CLAP takes plain values. VST3 takes normalized [0, 1] values. Restore optional state before applying parameter changes.",
       "type": "object",
       "additionalProperties": false,

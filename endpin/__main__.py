@@ -3,9 +3,19 @@
 import argparse
 import json
 import sys
+from pathlib import Path
 
-from . import (batch, describe, devices, load, open_run, plan, play, preview, probe, record,
-               rehearse, render, scan, validate)
+from . import batch, describe, load, open_run, plan, preview, probe, render, scan, validate
+from .transport import devices, perform, play, record, rehearse
+
+
+def _graph_options(parser, *, required=False):
+    if required:
+        parser.add_argument("graph", metavar="GRAPH", help="Live graph JSON file")
+    else:
+        parser.add_argument("--graph", metavar="FILE", help="Live graph JSON replacing gain controls")
+    parser.add_argument("--tap", dest="taps", action="append", metavar="NAME",
+                        help="tap a Live graph signal, repeat for multiple signals")
 
 
 def cli():
@@ -13,14 +23,21 @@ def cli():
     commands = parser.add_subparsers(dest="op", required=True)
     p = commands.add_parser("describe", help="project schema and callable signatures")
     p.add_argument("--section", choices=["api", "schema", "context", "plugins", "run",
-                                        "example", "example_files", "transport", "execution"])
+                                        "example", "example_files", "transport", "execution", "live"])
     p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
     commands.add_parser("devices", help="list local audio devices without opening streams")
+    p = commands.add_parser("perform", help="play a Live graph on a physical output without capture")
+    _graph_options(p, required=True)
+    p.add_argument("--frames", type=int, required=True, help="maximum output frames")
+    p.add_argument("--rate", type=int, default=48000)
+    p.add_argument("--output-device")
+    p.add_argument("--output-channels", type=int, default=2)
     p = commands.add_parser("play", help="play a WAV on a physical audio device")
     p.add_argument("wav")
     p.add_argument("--output-device")
     p.add_argument("--output-channels", type=int, default=2)
     p.add_argument("--gain", type=float, default=1.0)
+    _graph_options(p)
     for op in ("record", "rehearse"):
         live = op == "record"
         p = commands.add_parser(op, help="record hardware input to a new WAV" if live else
@@ -33,9 +50,10 @@ def cli():
             p.add_argument("--rate", type=int, default=48000)
         else:
             p.add_argument("source")
-            p.add_argument("--monitor-file")
+            p.add_argument("--monitor-file", help="monitor WAV destination, required with --graph")
             p.add_argument("--paced", action="store_true")
         p.add_argument("take")
+        _graph_options(p)
         p.add_argument("--backing")
         p.add_argument("--output-channels", type=int, default=2)
         p.add_argument("--monitor-gain", type=float, default=0.0 if live else None)
@@ -106,8 +124,14 @@ def dispatch(args):
     if op == "describe":
         info = describe()
         return info[args["section"]] if args["section"] else info
-    if op in ("devices", "play", "record", "rehearse"):
-        return {"devices": devices, "play": play, "record": record, "rehearse": rehearse}[op](**args)
+    if op == "devices":
+        return devices()
+    if op in ("perform", "play", "record", "rehearse"):
+        if args.get("graph") is not None:
+            args["graph"] = json.loads(Path(args["graph"]).read_bytes())
+            if not isinstance(args["graph"], dict):
+                raise ValueError("expected a Live graph JSON object")
+        return {"perform": perform, "play": play, "record": record, "rehearse": rehearse}[op](**args)
     if op == "check":
         return {"order": validate(load(args["project"]))}
     if op == "scan":

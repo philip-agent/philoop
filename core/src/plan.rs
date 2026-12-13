@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Play,
+    Perform,
     Record,
     Rehearse,
 }
@@ -30,6 +31,9 @@ pub struct Request {
     pub backing_gain: f32,
     pub block: usize,
     pub slots: usize,
+    pub graph: Option<serde_json::Value>,
+    #[serde(default)]
+    pub taps: Vec<String>,
 }
 
 pub struct Audio {
@@ -39,7 +43,7 @@ pub struct Audio {
 }
 
 impl Audio {
-    fn read(path: &Path) -> Result<Self> {
+    pub fn read(path: &Path) -> Result<Self> {
         let mut reader = hound::WavReader::open(path).context("cannot open WAV")?;
         let spec = reader.spec();
         let channels = usize::from(spec.channels);
@@ -87,6 +91,14 @@ impl Audio {
         &self.data
     }
 
+    pub fn frame(&self, index: u64) -> &[f32] {
+        if index >= (self.data.len() / self.channels) as u64 {
+            return &[];
+        }
+        let start = index as usize * self.channels;
+        &self.data[start..start + self.channels]
+    }
+
     pub fn add(&self, start: u64, output: &mut [f32], width: usize, gain: f32) {
         let base = (start as usize)
             .saturating_mul(self.channels)
@@ -114,26 +126,41 @@ pub struct Plan {
 
 impl Plan {
     pub fn prepare(req: Request) -> Result<Self> {
-        let offline = req.mode == Mode::Rehearse;
-        let live = req.mode == Mode::Record;
+        let rehearsal = req.mode == Mode::Rehearse;
+        let record = req.mode == Mode::Record;
+        let perform = req.mode == Mode::Perform;
+        let graph = req.graph.is_some();
         ensure!(
-            req.take.is_some() == (req.mode != Mode::Play),
+            req.take.is_some() == (record || rehearsal),
             "record and rehearse require a take"
         );
         ensure!(
-            req.source.is_some() == offline && (offline || req.monitor_file.is_none()),
+            req.source.is_some() == rehearsal && (rehearsal || req.monitor_file.is_none()),
             "invalid file routing"
         );
         ensure!(
-            !offline || (req.input_device.is_none() && req.output_device.is_none()),
+            !rehearsal || (req.input_device.is_none() && req.output_device.is_none()),
             "rehearsal cannot use devices"
         );
         ensure!(
-            live || (req.input_device.is_none()
-                && req.frames.is_none()
-                && req.rate.is_none()
-                && req.channels.is_none()),
+            record
+                || (req.input_device.is_none()
+                    && req.channels.is_none()
+                    && (perform || (req.frames.is_none() && req.rate.is_none()))),
             "capture settings require record mode"
+        );
+        ensure!(
+            !perform || (graph && req.backing.is_none()),
+            "perform requires a graph without a backing WAV"
+        );
+        ensure!(graph || req.taps.is_empty(), "taps require a graph");
+        ensure!(
+            !graph || (req.monitor_gain == 0.0 && req.backing_gain == 1.0),
+            "a Live graph replaces monitor and backing gains"
+        );
+        ensure!(
+            !graph || !rehearsal || req.monitor_file.is_some(),
+            "a rehearsal graph requires a monitor destination"
         );
         ensure!(
             (1..=256).contains(&req.output_channels),
@@ -159,13 +186,18 @@ impl Plan {
         let source = req.source.as_deref().map(Audio::read).transpose()?;
         let backing = req.backing.as_deref().map(Audio::read).transpose()?;
         let (rate, frames, channels) = match req.mode {
+            Mode::Perform => (
+                req.rate.context("missing rate")?,
+                req.frames.context("missing frame count")?,
+                0,
+            ),
             Mode::Record => (
                 req.rate.context("missing rate")?,
                 req.frames.context("missing frame count")?,
                 req.channels.context("missing input width")?,
             ),
             Mode::Rehearse | Mode::Play => {
-                let a = if offline {
+                let a = if rehearsal {
                     source.as_ref()
                 } else {
                     backing.as_ref()
@@ -174,16 +206,19 @@ impl Plan {
                 (
                     a.rate,
                     (a.data.len() / a.channels) as u64,
-                    if offline { a.channels } else { 0 },
+                    if rehearsal { a.channels } else { 0 },
                 )
             }
         };
         ensure!(
-            rate > 0 && frames > 0 && (req.mode == Mode::Play || (1..=256).contains(&channels)),
+            rate > 0
+                && frames > 0
+                && (perform || req.mode == Mode::Play || (1..=256).contains(&channels)),
             "invalid capture dimensions"
         );
         ensure!(
-            rate.checked_mul(4 * req.output_channels as u32).is_some(),
+            rate.checked_mul(4 * req.output_channels.max(channels) as u32)
+                .is_some(),
             "invalid WAV byte rate"
         );
         let width = channels.max(req.output_channels);
@@ -199,14 +234,14 @@ impl Plan {
         }
         if let Some(a) = &backing {
             ensure!(
-                a.rate == rate && (a.channels == 1 || a.channels == req.output_channels),
+                a.rate == rate && (graph || a.channels == 1 || a.channels == req.output_channels),
                 "backing WAV must match sample rate and be mono or match output width"
             );
         }
-        let output = if offline {
+        let output = if rehearsal {
             req.monitor_file.is_some()
         } else {
-            backing.is_some() || req.monitor_gain != 0.0
+            graph || backing.is_some() || req.monitor_gain != 0.0
         };
         if !output && (req.output_device.is_some() || backing.is_some() || req.monitor_gain != 0.0)
         {

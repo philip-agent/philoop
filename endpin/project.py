@@ -67,9 +67,34 @@ def _number(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
-COMMON = {"op", "inputs", "params", "automation", "files", "cache"}
-FIELDS = {"python": {"source", "function", "events", "capabilities"}, "sample": set(), "mix": set(),
-          "plugin": {"path", "index", "binary_sha256"}}
+COMMON = {"op", "inputs", "cache"}
+CONTROLS = {"params", "automation", "files"}
+FIELDS = {"python": CONTROLS | {"source", "function", "events", "capabilities"},
+          "sample": CONTROLS, "mix": CONTROLS, "patch": {"graph"},
+          "plugin": CONTROLS | {"path", "index", "binary_sha256"}}
+
+
+def _patch(name, node, ports):
+    """Check the Batch boundary and declared width. Rust compiles the internal graph."""
+    if ports.keys() - {"input", "backing"}:
+        raise ValueError(f"{name}: patch accepts only input and backing ports")
+    graph = _mapping(node.get("graph"), name + ".graph")
+    if graph.keys() != {"nodes", "outputs"}:
+        raise ValueError(f"{name}: patch graph requires nodes and outputs")
+    nodes = _mapping(graph["nodes"], name + ".graph.nodes")
+    if not 1 <= len(nodes) <= 1024:
+        raise ValueError(f"{name}: expected 1 to 1024 patch nodes")
+    for key, spec in nodes.items():
+        if len(key.encode("utf8")) > 128:
+            raise ValueError(f"{name}: patch IDs may use at most 128 UTF-8 bytes")
+        op = _mapping(spec, f"{name}.graph.nodes.{key}").get("op")
+        if op not in ("input", "backing", "control", "sine", "add", "mul", "sub",
+                      "tanh", "abs", "sin", "lowpass", "delay"):
+            raise ValueError(f"{name}.{key}: unknown patch op {op!r}")
+    outputs = graph["outputs"]
+    if (not isinstance(outputs, list) or not 1 <= len(outputs) <= 256 or
+            any(not isinstance(k, str) or k not in nodes for k in outputs)):
+        raise ValueError(f"{name}: expected 1 to 256 patch outputs naming graph nodes")
 
 
 def _capabilities(name, value):
@@ -161,6 +186,8 @@ def validate(project, targets=None):
         elif op == "mix":
             if not ports or files or controls - ports.keys() or not all(_number(x) for x in params.values()):
                 raise ValueError(f"{name}: expected input ports and matching gain controls")
+        elif op == "patch":
+            _patch(name, node, ports)
         elif op == "plugin":
             if (set(ports) != {"audio"} or files.keys() - {"state"} or
                     not isinstance(node.get("path"), str) or
