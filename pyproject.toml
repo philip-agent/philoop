@@ -7,8 +7,8 @@ name = "roomful"
 version = "0.2.0"
 description = "Musician controls and local agent handoffs for Endpin"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 dependencies = ["endpin>=0.2.0,<0.3"]
 

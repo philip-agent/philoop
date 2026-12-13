@@ -74,4 +74,8 @@ After reviewing the inputs, the agent can use Endpin to save an alternate arrang
 
 Endpin owns the score, recording alignment and take selection. Airlathe runs the audio graph, manages devices and stores renders. Roomful calls only Endpin's public API. Scripts that used Roomful 0.1 production functions can switch to `import endpin as rf`. The existing compiled project and its assets stay usable.
 
-See [working on Roomful](AGENTS.md), [next steps](TASKS.md) and the [Apache 2.0 license](LICENSE).
+See [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+
+## License
+
+You may use Roomful under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).
