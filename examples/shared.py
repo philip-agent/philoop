@@ -43,6 +43,8 @@ def prepare(root):
 
 def compare(root):
     original = prepare(root)
+    # Both clients run as one user. For trusted editors with separate accounts,
+    # pass shared=True to inherit the project folder's file permissions.
     human = ep.create_workspace(original, root / "song.sqlite")
     agent = ep.Workspace(human.path)
     initial = agent.snapshot()

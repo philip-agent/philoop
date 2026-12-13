@@ -1,6 +1,7 @@
 """Two operators editing one score, including process boundaries and interrupted writes."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -29,6 +30,36 @@ class WorkspaceTests(unittest.TestCase):
         self.initial = self.a.snapshot()
         self.state = self.a.edit([dict(path=["tracks", "lead/a"], value={"name": "Lead"})],
                                  actor="human", expected=self.initial["token"])
+
+    def test_shared_publication_is_complete_and_exclusive(self):
+        path = self.root / "shared.sqlite"
+        before = set(self.root.iterdir())
+        link = os.link
+
+        def publish(source, destination):
+            self.assertEqual(destination, path)
+            self.assertFalse(path.exists())
+            self.assertEqual(ep.Workspace(source).snapshot()["project"], self.base.project)
+            link(source, destination)
+
+        with patch("endpin.workspace.os.link", side_effect=publish) as publish_link:
+            work = ep.create_workspace(self.base, path, shared=True)
+        publish_link.assert_called_once()
+        state = work.snapshot()
+        with self.assertRaises(FileExistsError):
+            ep.create_workspace(self.base, path, shared=True)
+        self.assertEqual(ep.Workspace(path).snapshot(), state)
+        self.assertEqual(set(self.root.iterdir()), before | {path})
+
+    def test_shared_creation_failure_leaves_no_database(self):
+        path = self.root / "shared.sqlite"
+        before = set(self.root.iterdir())
+        with self.assertRaises(TypeError):
+            ep.create_workspace(self.base, path, shared="false")
+        with patch("endpin.workspace._SCHEMA", "CREATE TABLE probe (x); INVALID"):
+            with self.assertRaises(sqlite3.OperationalError):
+                ep.create_workspace(self.base, path, shared=True)
+        self.assertEqual(set(self.root.iterdir()), before)
 
     def test_gesture_undo_redo_and_exact_event_replay(self):
         current = self.state
@@ -206,7 +237,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(result.returncode, code, result.stderr)
             return json.loads(result.stderr if code else result.stdout)
 
-        start = command("create", self.base.path, "--expected", self.base.id)
+        start = command("create", self.base.path, "--expected", self.base.id, "--shared")
         self.assertEqual(command("show", "--verify"), start)
         first = command("edit", "-", "--actor", "one", "--expected", start["token"],
                         data=self.state["score"])
