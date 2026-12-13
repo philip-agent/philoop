@@ -12,14 +12,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ._planning import retention
+from .monitor import monitor_project
+from .performance import backing_slices, performance_project
 from .incremental import Audition, Preview, _base_path, plan, preview
 from .isolation import WorkerError, call
-from .project import atomic_write, canonical, dependencies, digest, load, save, sha, validate
+from .project import atomic_write, canonical, digest, load, save, sha, snapshot_files, validate
 from .transport import Session, devices, perform, play, record, rehearse
 from .storage import collect, guard, inventory
 from .sandbox import _load_project, sandbox
 
 __all__ = ["render", "batch", "plan", "preview", "Preview", "Audition",
+           "backing_slices",
+           "performance_project", "monitor_project",
            "collect", "inventory", "inspect_project", "sandbox", "run",
            "open_run", "probe", "scan", "validate", "save", "load",
            "describe", "Render", "WorkerError", "Session", "devices", "perform", "play", "record", "rehearse"]
@@ -82,7 +86,7 @@ class Render:
         from . import _checkpoints, _chunks, _planning
         m = self.manifest
         project = load(self.project)
-        files = {f for node in project["nodes"].values() for f in dependencies(node)}
+        files = snapshot_files(project)
         if files != set(m["files"]) or digest([project, m["files"]]) != m["snapshot"]:
             raise ValueError("snapshot project changed")
         order = validate(project, m["targets"])
@@ -182,7 +186,7 @@ def inspect_project(project, *, targets=None):
                              files=spec.get("files", {})))
     return dict(policy="inspect", executed=False, project_sha256=digest(project),
                 rate=project["rate"], frames=project["frames"], order=order,
-                files=sorted({f for n in nodes.values() for f in dependencies(n)}),
+                files=sorted(snapshot_files(project)), attachments=project.get("attachments", {}),
                 executable=code, declared_ops=sorted({n["op"] for n in nodes.values()}),
                 warning="Declarations only. Files and undeclared imports have not been reviewed.")
 
@@ -240,7 +244,8 @@ def describe():
            Context.module, network.Node, network.run,
            audio.info, audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
            devices, perform, play, record, rehearse, Session.running, Session.stop, Session.wait,
-           Session.status, Session.set, Session.replace, Session.read_tap]
+           Session.status, Session.set, Session.replace, Session.read_tap, Session.seek,
+           backing_slices, performance_project, monitor_project]
 
     def api_name(f):
         # The public sandbox function occupies the implementation module's name.
@@ -264,14 +269,16 @@ def describe():
                                    "outputs":["out"]},
                           test="python examples/live_patch.py uses synthetic audio without device access",
                           hardware="perform and play use output. record uses input plus output with graph.",
-                          ports="raw input and backing channels, zero based. One output can broadcast in Live.",
-                          timing="set and replace use absolute output frames in nondecreasing order",
+                          ports="input after optional monitor effects and raw backing, zero based. Mono output can broadcast.",
+                          timing="set, replace and seek use absolute output frames in nondecreasing order",
                           controls="wait=False returns a Session. Queue acknowledgments precede application.",
                           ramps="0 steps immediately. N starts with 1/N and reaches target on sample N.",
                           taps="declare up to 16 node names before startup. read_tap reads up to 65536 frames.",
-                          limits="16 MiB per message, 1024 nodes, 256 outputs, 1000000 events, 4194304 delay samples, 256 queued edits",
+                          limits="16 MiB per message, 1024 nodes, 256 outputs, 1000000 events, 4194304 delay samples, "
+                                 "256 queued edits, 65536 accepted edits totaling 16 MiB per session",
                           replacement="one at a time, new DSP state, absolute control timeline, active graph taps",
-                          scope="Live executes Rust graph operators. Python processors and plugins run in Batch."),
+                          replay="performance_project(report, source=..., backing=...) compiles a graph performance",
+                          scope="Rust graph callback. Optional trusted 512-frame Python and CLAP input monitor worker."),
                 execution=dict(modes={"Live":"device clock", "Batch":"compute at available speed"},
                                plan="plan(project, base=run) estimates full work. Add start and stop for preview.",
                                actions=["skip", "read", "compute", "full"],
@@ -295,7 +302,9 @@ def describe():
                                timing="record uses a finite frame limit; wait=False returns a Session",
                                capture="dry float32 WAV, new path only, plus <take>.json",
                                gaps="missing dry frame intervals [start, end), zero-filled",
-                               alignment="independent input/output clocks, no automatic latency compensation"),
+                               route="1 to 65536 backing [start, stop) frame pairs for play, record and rehearse",
+                               observation="backing_slices(report) yields [output start, output stop, backing offset]",
+                               alignment="backing position, elapsed output and dry capture have separate clocks"),
                 buffer="float32 [channels,frames]",
                 context=dict(name="node ID", rate="sample rate, Hz", frames="stop - start",
                              start="absolute first frame", stop="exclusive end", project_frames="timeline length",

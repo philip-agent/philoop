@@ -13,6 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from .project import canonical
+from .isolation import worker_environment
 
 BINARY = (Path(__file__).resolve().parents[1] / "core" / "target" / "release"
           / ("endpin-audio.exe" if sys.platform == "win32" else "endpin-audio"))
@@ -103,6 +104,10 @@ class Session:
     def __init__(self, request):
         msg = canonical(request) + b"\n"
         cmd = [_binary(), "run"]
+        options = {}
+        if request.get("effects") is not None:
+            options["env"] = worker_environment()
+            cmd.extend(["--monitor", sys.executable, str(Path(__file__).with_name("_monitor.py").resolve())])
         self._report = None
         self._error = None
         self._lock = threading.Lock()
@@ -118,7 +123,7 @@ class Session:
             self._proc = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=self._stdout or subprocess.PIPE, stderr=self._stderr,
                 start_new_session=os.name != "nt",
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0, **options)
             self._proc.stdin.write(msg)
             self._proc.stdin.flush()
             if self._stdout is None:
@@ -164,6 +169,10 @@ class Session:
         Crossfade duration is in frames. Pending edits must be in nondecreasing frame order.
         """
         return self._command(op="replace", graph=graph, frame=frame, fade=fade)
+
+    def seek(self, position, *, frame=None):
+        """Jump within the backing route. Output time, capture, DSP and automation continue."""
+        return self._command(op="seek", position=position, frame=frame)
 
     def _command(self, **command):
         if self._graph is None:
@@ -266,8 +275,24 @@ class Session:
                 self._proc.stdin.close()
 
 
-def _start(mode, wait, *, output_channels, block=256, slots=128, monitor_gain=0.0,
-           backing_gain=1.0, graph=None, taps=None, **kwargs):
+def _start(mode, wait, *, output_channels, block=None, slots=128, monitor_gain=0.0,
+           backing_gain=1.0, graph=None, taps=None, effects=None, root=None, **kwargs):
+    if effects is not None:
+        from .monitor import pin_effects
+        if not isinstance(effects, list) or not effects:
+            raise ValueError("effects requires a nonempty list of trusted processors")
+        if mode == "rehearse" and kwargs.get("monitor_file") is None:
+            raise ValueError("monitor effects require a monitor_file in rehearsal")
+        if graph is None and monitor_gain == 0:
+            raise ValueError("monitor effects require a nonzero monitor_gain or graph")
+        if block is not None and block != 512:
+            raise ValueError("monitor effects require block=512")
+        block = 512
+        kwargs["effects"] = dict(root=str(Path(root or ".").resolve()), chain=pin_effects(effects))
+    elif root is not None:
+        raise ValueError("root requires monitor effects")
+    if block is None:
+        block = 256
     if graph is not None or mode == "perform":
         if not isinstance(graph, dict):
             raise ValueError("graph must be a Live graph object")
@@ -306,37 +331,40 @@ def perform(graph, *, frames, rate=48000, output_channels=2, output_device=None,
 
 
 def play(wav, *, output_device=None, output_channels=2, gain=1.0,
-         graph=None, taps=None, wait=True):
+         graph=None, taps=None, route=None, wait=True):
     """Play a WAV on a physical output. An optional Live graph receives raw backing channels.
 
     Without a graph, mono broadcasts and gain sets the level. For interactive graph controls
     and signal taps, use wait=False and pass a list of signal names in taps.
     """
     return _start("play", wait, backing=wav, output_device=output_device,
-                  output_channels=output_channels, backing_gain=gain, graph=graph, taps=taps)
+                  output_channels=output_channels, backing_gain=gain, graph=graph, taps=taps, route=route)
 
 
 def record(take, *, frames, rate=48000, channels=2, input_device=None, backing=None,
            output_device=None, output_channels=2, monitor_gain=0.0, backing_gain=1.0,
-           block=256, slots=128, graph=None, taps=None, wait=True):
+           block=None, slots=128, graph=None, taps=None, route=None, effects=None, root=None, wait=True):
     """Record device input to a new dry float WAV. Monitoring feeds output only.
 
-    An optional Live graph replaces gain monitoring and receives raw input and backing channels.
+    An optional Live graph replaces gain monitoring and receives monitor input and backing channels.
+    Trusted effects under root process monitor input before the graph or nonzero monitor_gain.
     Use wait=False to control it during capture and read the signals named in taps.
     """
     return _start("record", wait, take=take, frames=frames, rate=rate, channels=channels,
                   input_device=input_device, backing=backing, output_device=output_device,
                   output_channels=output_channels, monitor_gain=monitor_gain,
-                  backing_gain=backing_gain, block=block, slots=slots, graph=graph, taps=taps)
+                  backing_gain=backing_gain, block=block, slots=slots, graph=graph, taps=taps,
+                  effects=effects, root=root, route=route)
 
 
 def rehearse(source, take, *, monitor_file=None, backing=None, output_channels=2,
-             monitor_gain=None, backing_gain=1.0, block=256, slots=128, paced=False,
-             graph=None, taps=None, wait=True):
+             monitor_gain=None, backing_gain=1.0, block=None, slots=128, paced=False,
+             graph=None, taps=None, route=None, effects=None, root=None, wait=True):
     """Drive the recorder from a WAV without opening devices.
 
     Live graphs replace gain monitoring and require a monitor_file for graph output. Use
     paced=True and wait=False for interactive edits and reads from the signals named in taps.
+    Trusted monitor effects under root process the input in 512-frame blocks.
     """
     if graph is not None and monitor_file is None:
         raise ValueError("rehearsing a Live graph requires monitor_file")
@@ -345,4 +373,4 @@ def rehearse(source, take, *, monitor_file=None, backing=None, output_channels=2
     return _start("rehearse", wait, source=source, take=take, monitor_file=monitor_file,
                   backing=backing, output_channels=output_channels, monitor_gain=monitor_gain,
                   backing_gain=backing_gain, block=block, slots=slots, paced=paced,
-                  graph=graph, taps=taps)
+                  graph=graph, taps=taps, effects=effects, root=root, route=route)

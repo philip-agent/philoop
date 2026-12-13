@@ -21,6 +21,7 @@ pub struct Request {
     pub take: Option<PathBuf>,
     pub monitor_file: Option<PathBuf>,
     pub backing: Option<PathBuf>,
+    pub route: Option<Vec<[u64; 2]>>,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub frames: Option<u64>,
@@ -32,12 +33,23 @@ pub struct Request {
     pub block: usize,
     pub slots: usize,
     pub graph: Option<serde_json::Value>,
+    pub effects: Option<Effects>,
     #[serde(default)]
     pub taps: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Effects {
+    pub root: PathBuf,
+    // Python owns these parameters, including integers wider than u64.
+    pub chain: Box<serde_json::value::RawValue>,
+}
+
 pub struct Audio {
     data: Vec<f32>,
+    // Exclusive transport end and source start for each visit.
+    visits: Vec<(u64, u64)>,
     pub channels: usize,
     pub rate: u32,
 }
@@ -82,6 +94,7 @@ impl Audio {
         );
         Ok(Self {
             data,
+            visits: Vec::new(),
             channels,
             rate: spec.sample_rate,
         })
@@ -91,7 +104,37 @@ impl Audio {
         &self.data
     }
 
+    pub fn frames(&self) -> u64 {
+        self.visits
+            .last()
+            .map_or((self.data.len() / self.channels) as u64, |v| v.0)
+    }
+
+    fn route(&mut self, route: &[[u64; 2]]) -> Result<()> {
+        ensure!(
+            (1..=65536).contains(&route.len()),
+            "expected 1 to 65536 visits"
+        );
+        let frames = self.frames();
+        let mut end = 0;
+        for &[start, stop] in route {
+            ensure!(start < stop && stop <= frames, "invalid backing visit");
+            end += stop - start;
+            self.visits.push((end, start));
+        }
+        Ok(())
+    }
+
     pub fn frame(&self, index: u64) -> &[f32] {
+        let index = if self.visits.is_empty() {
+            index
+        } else {
+            let i = self.visits.partition_point(|&(end, _)| end <= index);
+            let Some(&(_, source)) = self.visits.get(i) else {
+                return &[];
+            };
+            source + (index - if i == 0 { 0 } else { self.visits[i - 1].0 })
+        };
         if index >= (self.data.len() / self.channels) as u64 {
             return &[];
         }
@@ -100,6 +143,18 @@ impl Audio {
     }
 
     pub fn add(&self, start: u64, output: &mut [f32], width: usize, gain: f32) {
+        if !self.visits.is_empty() {
+            for (i, dst) in output.chunks_exact_mut(width).enumerate() {
+                let src = self.frame(start + i as u64);
+                if src.is_empty() {
+                    break;
+                }
+                for (j, y) in dst.iter_mut().enumerate() {
+                    *y += src[if self.channels == 1 { 0 } else { j }] * gain;
+                }
+            }
+            return;
+        }
         let base = (start as usize)
             .saturating_mul(self.channels)
             .min(self.data.len());
@@ -118,6 +173,7 @@ pub struct Plan {
     pub req: Request,
     pub source: Option<Audio>,
     pub backing: Option<Audio>,
+    pub backing_frames: Option<u64>,
     pub rate: u32,
     pub frames: u64,
     pub channels: usize,
@@ -184,7 +240,14 @@ impl Plan {
             ensure!(!path.try_exists()?, "take already exists");
         }
         let source = req.source.as_deref().map(Audio::read).transpose()?;
-        let backing = req.backing.as_deref().map(Audio::read).transpose()?;
+        let mut backing = req.backing.as_deref().map(Audio::read).transpose()?;
+        let backing_frames = backing.as_ref().map(Audio::frames);
+        if let Some(route) = &req.route {
+            backing
+                .as_mut()
+                .context("route requires backing")?
+                .route(route)?;
+        }
         let (rate, frames, channels) = match req.mode {
             Mode::Perform => (
                 req.rate.context("missing rate")?,
@@ -203,11 +266,7 @@ impl Plan {
                     backing.as_ref()
                 }
                 .context("missing WAV")?;
-                (
-                    a.rate,
-                    (a.data.len() / a.channels) as u64,
-                    if rehearsal { a.channels } else { 0 },
-                )
+                (a.rate, a.frames(), if rehearsal { a.channels } else { 0 })
             }
         };
         ensure!(
@@ -243,6 +302,12 @@ impl Plan {
         } else {
             graph || backing.is_some() || req.monitor_gain != 0.0
         };
+        if req.effects.is_some() {
+            ensure!(
+                channels > 0 && output && req.block == 512 && (req.monitor_gain != 0.0 || graph),
+                "invalid monitor routing or block size"
+            );
+        }
         if !output && (req.output_device.is_some() || backing.is_some() || req.monitor_gain != 0.0)
         {
             bail!("output was requested without a monitor destination");
@@ -257,6 +322,7 @@ impl Plan {
             req,
             source,
             backing,
+            backing_frames,
             rate,
             frames,
             channels,

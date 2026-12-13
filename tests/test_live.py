@@ -80,7 +80,8 @@ class LiveTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "tap"):
             s.replace(ep.describe()["live"]["example"], frame=start)
         # Absolute automation before activation sets the replacement to -.375.
-        new = level(.125, events=[dict(frame=4, value=-.375)])
+        new = level(.125, events=[dict(frame=4, value=-.375), dict(frame=len(x)-1, value=.75)])
+        new["outputs"] = ["v", "v"]  # mono broadcast to explicit stereo, then back again
         self.assertEqual(s.replace(new, frame=start+8, fade=4)["id"], 2)
         with self.assertRaisesRegex(RuntimeError, "pending"):
             s.replace(new, frame=start+10)
@@ -107,10 +108,11 @@ class LiveTests(unittest.TestCase):
         while s.status()["applied"] != 4:
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.005)
+        s.set("v", -.25, frame=len(x)-1)  # accepted, but never heard
         report = s.stop(timeout=3)
         self.assertEqual(json.loads(self.sidecar.read_bytes()), report)
         stats = report["graph"]
-        self.assertEqual((stats["applied"], stats["queued"], stats["late"]), (4, 4, 0))
+        self.assertEqual((stats["applied"], stats["queued"], stats["late"]), (4, 5, 0))
         self.assertEqual(stats["replacements"], 2)
         self.assertTrue(report["stopped"])
         self.assertEqual(report["gaps"], [])
@@ -124,6 +126,21 @@ class LiveTests(unittest.TestCase):
         expected[start+15:] = .25
         expected[stats["last_applied_frame"]:] = -.5
         np.testing.assert_array_equal(out, np.tile(expected, (2, 1)))
+
+        # The sidecar is sufficient to recover the played edits and width.
+        patch = json.loads(self.sidecar.read_bytes())["graph"]["patch"]
+        self.assertEqual([e["frame"] for e in patch["edits"]],
+                         [start, start+8, start+15, stats["last_applied_frame"]])
+        self.assertEqual(patch["graph"]["outputs"], ["v", "v"])
+        self.assertEqual(patch["edits"][1]["graph"]["nodes"]["v"]["events"],
+                         [dict(frame=4, value=-.375)])
+        project = dict(version=1, rate=48000, frames=out.shape[1], nodes=dict(wet=patch), output="wet")
+        path = ep.save(project, self.root/"session.json")
+        run = ep.render(path, fresh=True, store=self.root/"store")
+        self.assertEqual(run.audio().tobytes(), out.tobytes())
+        patch["edits"][1]["fade"] = 0
+        clip = run.audition().preview(project, start=start+8, stop=start+9)
+        self.assertEqual(clip.audio()[0, 0], -.375)
 
     def test_invalid_graph_never_starts_capture(self):
         audio.write(self.src, np.ones(50), 48000)

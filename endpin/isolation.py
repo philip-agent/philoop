@@ -61,15 +61,21 @@ def child_limits(memory):
             resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
-def call(request, timeout, memory_mb):
-    if not math.isfinite(timeout) or timeout <= 0 or type(memory_mb) is not int or memory_mb < 1:
-        raise ValueError("timeout and memory_mb must be positive")
+def worker_environment():
+    """Use the same Python defaults for monitor inserts and Batch replay."""
     env = dict(os.environ, PYTHONHASHSEED="0", OPENBLAS_NUM_THREADS="1",
                OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONUTF8="1")
     # The worker always uses -P for bootstrap. Preserve the caller's own
     # safe-path policy separately, including a command-line -P.
     if sys.flags.safe_path:
         env["PYTHONSAFEPATH"] = "1"
+    return env
+
+
+def call(request, timeout, memory_mb):
+    if not math.isfinite(timeout) or timeout <= 0 or type(memory_mb) is not int or memory_mb < 1:
+        raise ValueError("timeout and memory_mb must be positive")
+    env = worker_environment()
     # Pass this installation's worker as one path, even if its directory
     # contains a legal PYTHONPATH separator. The worker sets import order.
     worker = Path(__file__).resolve().with_name("worker.py")

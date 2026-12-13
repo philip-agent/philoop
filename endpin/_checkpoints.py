@@ -4,7 +4,7 @@ import hashlib
 import itertools
 import json
 
-from .project import canonical, dependencies, digest, load
+from .project import canonical, dependencies, digest, load, snapshot_files
 
 
 def baseline(path):
@@ -15,7 +15,7 @@ def baseline(path):
     old, m = load(run.project), run.manifest
     if digest([old, m["files"]]) != m["snapshot"]:
         raise ValueError("baseline snapshot project changed")
-    if set(m["files"]) != {f for n in old["nodes"].values() for f in dependencies(n)}:
+    if set(m["files"]) != snapshot_files(old):
         raise ValueError("baseline files differ from snapshot")
     return (old, m), run.store
 

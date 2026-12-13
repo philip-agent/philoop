@@ -11,6 +11,12 @@
     "frames": {"type": "integer", "minimum": 1, "description": "Exact length of every node output, including any tail."},
     "seed": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Combined with node name to seed each processor's random stream."},
     "metadata": {"description": "Any JSON value. Included in the snapshot but not passed to nodes."},
+    "attachments": {
+      "type": "object",
+      "description": "Project-relative files to preserve in snapshots and checkouts. A node must declare its own DSP dependencies separately.",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/file"}
+    },
     "output": {"$ref": "#/$defs/name", "description": "Default render target. Must name a node."},
     "nodes": {
       "type": "object",
@@ -142,8 +148,14 @@
             "start": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "First destination frame."},
             "offset": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Initial source frame at the file rate."},
             "speed": {"type": "number", "default": 1, "description": "Signed playback ratio. Negative reverses, zero holds."},
+            "slices": {
+              "type": "array", "description": "Ordered nonoverlapping [start, stop, offset] triples at project rate, silence elsewhere.",
+              "items": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/nonnegative"}}
+            },
             "gain": {"type": "number", "default": 1, "description": "Linear amplitude multiplier."}
-          }
+          },
+          "if": {"required": ["slices"]},
+          "then": {"not": {"anyOf": [{"required": ["start"]}, {"required": ["offset"]}, {"required": ["speed"]}]}}
         },
         "automation": {
           "type": "object",
@@ -181,7 +193,37 @@
       "required": ["op", "graph"],
       "properties": {
         "op": {"const": "patch"},
+        "input_gaps": {
+          "description": "Output intervals [start, stop) where input is silent and consumption pauses.",
+          "type": "array", "maxItems": 65536,
+          "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/nonnegative"}}
+        },
         "graph": {"$ref": "#/$defs/graph"},
+        "edits": {
+          "description": "Live control changes and graph replacements in nondecreasing absolute frame order. Equal frames preserve list order. Replacements cannot overlap.",
+          "type": "array", "maxItems": 65536,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object", "additionalProperties": false,
+                "required": ["op", "frame", "node", "value"],
+                "properties": {
+                  "op": {"const": "set"}, "frame": {"$ref": "#/$defs/nonnegative"},
+                  "node": {"$ref": "#/$defs/graphId"}, "value": {"type": "number"},
+                  "ramp": {"$ref": "#/$defs/nonnegative", "default": 0}
+                }
+              },
+              {
+                "type": "object", "additionalProperties": false,
+                "required": ["op", "frame", "graph", "fade"],
+                "properties": {
+                  "op": {"const": "replace"}, "frame": {"$ref": "#/$defs/nonnegative"},
+                  "graph": {"$ref": "#/$defs/graph"}, "fade": {"$ref": "#/$defs/nonnegative"}
+                }
+              }
+            ]
+          }
+        },
         "inputs": {
           "type": "object", "additionalProperties": false,
           "description": "Route upstream Batch signals to the corresponding graph ports. Each port is required only if read by the graph.",
@@ -196,7 +238,7 @@
     },
     "graph": {
       "title": "Rust signal graph",
-      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. The serialized UTF-8 request including the graph must fit in 16 MiB.",
+      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. Live accepts 16 MiB per request. Batch accepts 64 MiB including edits.",
       "type": "object", "additionalProperties": false,
       "required": ["nodes", "outputs"],
       "properties": {

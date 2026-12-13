@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import _checkpoints, _planning
 from .isolation import call
-from .project import canonical, dependencies, inspect_inputs, load, preview_inputs, sha, validate
+from .project import canonical, inspect_inputs, load, preview_inputs, sha, snapshot_files, validate
 
 
 def _prepare(project, root, targets):
@@ -294,13 +294,11 @@ class Audition:
         _planning.window(p, start, stop)
         _policy(retain)
         hashes = {}
-        for node in p["nodes"].values():
-            for f in dependencies(node):
-                if f not in self._files:
-                    raise ValueError(f"{f} is not pinned, use standalone preview")
-                if f not in hashes:
-                    _check(root / f, self._stamps)
-                    hashes[f] = self._files[f]
+        for f in snapshot_files(p):
+            if f not in self._files:
+                raise ValueError(f"{f} is not pinned, use standalone preview")
+            _check(root / f, self._stamps)
+            hashes[f] = self._files[f]
         # Native plugin binaries live outside the snapshot and must be rehashed.
         plugins = any(n["op"] == "plugin" for n in p["nodes"].values())
         if not plugins and timeout is None and memory_mb is None:

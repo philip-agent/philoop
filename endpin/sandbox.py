@@ -105,8 +105,8 @@ def _request(project, root, targets, start, stop):
         raise ValueError("invalid sandbox rate or preview interval")
     if (stop - start) * len(targets) * 4 > _MAX_AUDIO:
         raise ValueError("sandbox result exceeds 128 MiB, request a shorter interval")
-    # Exclude unrelated branches and metadata. Neither may authorize additional host reads.
-    subset = {k: v for k, v in project.items() if k not in ("metadata", "nodes")}
+    # Only selected node dependencies can authorize host reads.
+    subset = {k: v for k, v in project.items() if k not in ("metadata", "attachments", "nodes")}
     subset["output"] = targets[0]
     subset["nodes"] = {name: project["nodes"][name] for name in order}
     files = sorted({f for node in subset["nodes"].values() for f in dependencies(node)})

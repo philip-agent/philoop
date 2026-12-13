@@ -72,6 +72,17 @@ class Context:
         return values[np.maximum(0, np.searchsorted(frames, t, "right")-1)]
 
 
+def plugin_changes(c):
+    """Flatten constants and held step curves onto the absolute sample clock."""
+    changes = [(0, int(k), v) for k, v in c.params.items() if k not in c.automation]
+    for key, curve in c.automation.items():
+        points = curve["points"]
+        if points[0][0]:
+            changes.append((0, int(key), points[0][1]))
+        changes.extend((frame, int(key), value) for frame, value in points)
+    return sorted(changes)
+
+
 def _process(c, node, root, mixer, patch):
     op = node["op"]
     if op == "python":
@@ -87,17 +98,11 @@ def _process(c, node, root, mixer, patch):
     if op == "mix":
         return mixer(c), None
     if op == "patch":
-        return patch(c, node["graph"]), None
+        return patch(c, node["graph"], node.get("edits"), node.get("input_gaps")), None
     if op == "plugin":
-        changes = [(0, int(k), v) for k, v in c.params.items() if k not in c.automation]
-        for key, curve in c.automation.items():
-            points = curve["points"]
-            if points[0][0]:
-                changes.append((0, int(key), points[0][1]))
-            changes.extend((frame, int(key), value) for frame, value in points)
         state = c.files["state"].read_bytes() if "state" in c.files else None
         return backend(node["path"]).process(node["path"], node.get("index", 0),
-                                             c.inputs["audio"], c.rate, sorted(changes), state)
+                                             c.inputs["audio"], c.rate, plugin_changes(c), state)
     raise ValueError(op)
 
 

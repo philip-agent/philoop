@@ -70,14 +70,11 @@ def _number(x):
 COMMON = {"op", "inputs", "cache"}
 CONTROLS = {"params", "automation", "files"}
 FIELDS = {"python": CONTROLS | {"source", "function", "events", "capabilities"},
-          "sample": CONTROLS, "mix": CONTROLS, "patch": {"graph"},
+          "sample": CONTROLS, "mix": CONTROLS, "patch": {"graph", "edits", "input_gaps"},
           "plugin": CONTROLS | {"path", "index", "binary_sha256"}}
 
 
-def _patch(name, node, ports):
-    """Check the Batch boundary and declared width. Rust compiles the internal graph."""
-    if ports.keys() - {"input", "backing"}:
-        raise ValueError(f"{name}: patch accepts only input and backing ports")
+def _graph(name, node):
     graph = _mapping(node.get("graph"), name + ".graph")
     if graph.keys() != {"nodes", "outputs"}:
         raise ValueError(f"{name}: patch graph requires nodes and outputs")
@@ -95,6 +92,51 @@ def _patch(name, node, ports):
     if (not isinstance(outputs, list) or not 1 <= len(outputs) <= 256 or
             any(not isinstance(k, str) or k not in nodes for k in outputs)):
         raise ValueError(f"{name}: expected 1 to 256 patch outputs naming graph nodes")
+    return graph
+
+
+def _patch(name, node, ports, frames):
+    """Check the Batch boundary and edit sequence. Rust compiles each graph."""
+    if ports.keys() - {"input", "backing"}:
+        raise ValueError(f"{name}: patch accepts only input and backing ports")
+    gaps = node.get("input_gaps", [])
+    if not isinstance(gaps, list) or len(gaps) > 65536 or (gaps and "input" not in ports):
+        raise ValueError(f"{name}: expected up to 65536 gaps on the input port")
+    end = 0
+    for pair in gaps:
+        if (not isinstance(pair, list) or len(pair) != 2 or any(type(x) is not int for x in pair)
+                or not end <= pair[0] < pair[1] <= frames):
+            raise ValueError(f"{name}: expected ordered disjoint input gaps")
+        end = pair[1]
+    graph = _graph(name, node)
+    width = len(graph["outputs"])
+    edits = node.get("edits", [])
+    if not isinstance(edits, list) or len(edits) > 65536:
+        raise ValueError(f"{name}: expected a list of at most 65536 patch edits")
+    previous = ready = 0
+    for i, edit in enumerate(edits):
+        where = f"{name}.edits[{i}]"
+        frame = _mapping(edit, where).get("frame")
+        if type(frame) is not int or not previous <= frame < frames:
+            raise ValueError(f"{where}: expected nondecreasing patch frames within timeline")
+        previous = frame
+        if edit.get("op") == "set":
+            key, ramp = edit.get("node"), edit.get("ramp", 0)
+            if (edit.keys() - {"op", "frame", "node", "value", "ramp"}
+                    or not isinstance(key, str) or graph["nodes"].get(key, {}).get("op") != "control"
+                    or not _number(edit.get("value")) or type(ramp) is not int or not 0 <= ramp < 2**64):
+                raise ValueError(f"{where}: expected a control, numeric value and optional ramp")
+        elif edit.get("op") == "replace":
+            fade = edit.get("fade")
+            if (edit.keys() != {"op", "frame", "graph", "fade"} or frame < ready
+                    or type(fade) is not int or not 0 <= fade < 2**64):
+                raise ValueError(f"{where}: expected nonoverlapping replacements with fade")
+            graph = _graph(where, edit)
+            if len(graph["outputs"]) not in (1, width):
+                raise ValueError(f"{where}: replacement must have one or {width} outputs")
+            ready = frame + max(fade, 1)
+        else:
+            raise ValueError(f"{where}: expected a set or replace edit")
 
 
 def _capabilities(name, value):
@@ -124,13 +166,15 @@ def _capabilities(name, value):
 def validate(project, targets=None):
     """Return the requested dependency order. Check all nodes, including unused branches."""
     _mapping(project, "project")
-    extra = project.keys() - {"version", "rate", "frames", "output", "seed", "nodes", "metadata"}
+    extra = project.keys() - {"version", "rate", "frames", "output", "seed", "nodes", "metadata", "attachments"}
     if extra or project.get("version") != 1 or type(project["version"]) is not int:
         raise ValueError(f"expected version 1, unexpected fields {sorted(extra)}")
     for name in ("frames", "rate", "seed"):
         x = project.get(name, 0)
         if type(x) is not int or x < (0 if name == "seed" else 1):
             raise ValueError(f"invalid {name}")
+    for path in _mapping(project.get("attachments", {}), "attachments").values():
+        relative(path)
     nodes = _mapping(project.get("nodes"), "nodes")
     if not isinstance(project.get("output"), str) or project["output"] not in nodes:
         raise ValueError("output must name a node")
@@ -176,10 +220,21 @@ def validate(project, targets=None):
                 if type(frame) is not int or not 0 <= frame < n:
                     raise ValueError(f"{name}: event frame outside [0, {n})")
         elif op == "sample":
-            if ports or set(files) != {"audio"} or controls - {"start", "offset", "speed", "gain"}:
-                raise ValueError(f"{name}: sample expects files.audio and start/offset/speed/gain")
-            if curves.keys() - {"gain"} or not all(_number(x) for x in params.values()):
+            allowed = {"slices", "gain"} if "slices" in params else {"start", "offset", "speed", "gain"}
+            if ports or set(files) != {"audio"} or controls - allowed:
+                raise ValueError(f"{name}: sample expects files.audio, gain and either slices or start/offset/speed")
+            if curves.keys() - {"gain"} or not all(_number(params[k]) for k in params.keys() - {"slices"}):
                 raise ValueError(f"{name}: only gain is automatable")
+            if "slices" in params:
+                pieces = params["slices"]
+                if not isinstance(pieces, list):
+                    raise ValueError(f"{name}: expected a list of slices")
+                end = 0
+                for part in pieces:
+                    if (not isinstance(part, list) or len(part) != 3 or any(type(x) is not int for x in part)
+                            or not end <= part[0] < part[1] <= n or part[2] < 0):
+                        raise ValueError(f"{name}: expected disjoint ordered [start, stop, offset] slices")
+                    end = part[1]
             for key in ("start", "offset"):
                 if type(params.get(key, 0)) is not int or params.get(key, 0) < 0:
                     raise ValueError(f"{name}: {key} is a nonnegative frame number")
@@ -187,7 +242,7 @@ def validate(project, targets=None):
             if not ports or files or controls - ports.keys() or not all(_number(x) for x in params.values()):
                 raise ValueError(f"{name}: expected input ports and matching gain controls")
         elif op == "patch":
-            _patch(name, node, ports)
+            _patch(name, node, ports, n)
         elif op == "plugin":
             if (set(ports) != {"audio"} or files.keys() - {"state"} or
                     not isinstance(node.get("path"), str) or
@@ -246,6 +301,14 @@ def dependencies(node):
     return files
 
 
+def snapshot_files(project):
+    """Files retained with a project. Only node dependencies affect DSP recipes."""
+    files = set(project.get("attachments", {}).values())
+    for node in project["nodes"].values():
+        files.update(dependencies(node))
+    return files
+
+
 def publish(tmp, dest):
     """Atomic directory publish. Another process may have won the same race."""
     try:
@@ -270,14 +333,12 @@ def inspect_inputs(project, root):
     root = Path(root).resolve()
     hashes = {}
     paths = set()
+    for name in sorted(snapshot_files(project)):
+        if Path(name) in paths:
+            raise ValueError(f"conflicting project filenames: {name}")
+        paths.add(Path(name))
+        hashes[name] = sha(_input(root, name))
     for node in project["nodes"].values():
-        for name in dependencies(node):
-            if name in hashes:
-                continue
-            if Path(name) in paths:
-                raise ValueError(f"conflicting project filenames: {name}")
-            paths.add(Path(name))
-            hashes[name] = sha(_input(root, name))
         if node["op"] == "plugin":
             actual = sha(node["path"])
             if node.setdefault("binary_sha256", actual) != actual:

@@ -1,5 +1,5 @@
 //! Batch execution of the same compiled graph and sample clock used by Live.
-use crate::{graph::Graph, plan::Audio};
+use crate::{control, plan::Audio};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,6 +9,10 @@ use std::{fs::File, io::BufWriter, path::PathBuf};
 #[serde(deny_unknown_fields)]
 struct Request {
     graph: Value,
+    #[serde(default)]
+    edits: Vec<control::Request>,
+    #[serde(default)]
+    input_gaps: Vec<[u64; 2]>,
     rate: u32,
     frames: u64,
     input: Option<PathBuf>,
@@ -23,6 +27,8 @@ pub fn process(line: &str) -> Result<Value> {
     );
     let Request {
         graph,
+        edits,
+        input_gaps,
         rate,
         frames,
         input,
@@ -61,8 +67,18 @@ pub fn process(line: &str) -> Result<Value> {
             "input and backing WAVs must match graph rate and frame count"
         );
     }
-    let mut graph = Graph::compile(
+    ensure!(
+        input_gaps.is_empty() || (input.is_some() && input_gaps.len() <= 65536),
+        "invalid input gap count or missing input"
+    );
+    let mut end = 0;
+    for &[a, b] in &input_gaps {
+        ensure!(end <= a && a < b && b <= frames, "invalid input gap");
+        end = b;
+    }
+    let mut graph = control::Replay::compile(
         graph,
+        edits,
         rate,
         input.as_ref().map_or(0, |a| a.channels),
         backing.as_ref().map_or(0, |a| a.channels),
@@ -77,11 +93,21 @@ pub fn process(line: &str) -> Result<Value> {
     };
     let mut writer = hound::WavWriter::new(BufWriter::new(File::create_new(output)?), spec)?;
     let mut out = vec![0.; channels];
+    let (mut cursor, mut gap) = (0, 0);
     for frame in 0..frames {
-        let src = input.as_ref().map_or(&[][..], |a| a.frame(frame));
+        let src = if input_gaps.get(gap).is_some_and(|p| frame >= p[0]) {
+            if frame + 1 == input_gaps[gap][1] {
+                gap += 1;
+            }
+            &[][..]
+        } else {
+            let samples = input.as_ref().map_or(&[][..], |a| a.frame(cursor));
+            cursor += 1;
+            samples
+        };
         let track = backing.as_ref().map_or(&[][..], |a| a.frame(frame));
         ensure!(
-            graph.tick(frame, src, track, &mut out),
+            graph.tick(frame, src, track, &mut out)?,
             "non-finite graph signal at frame {frame}"
         );
         for &sample in &out {

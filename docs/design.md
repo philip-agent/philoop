@@ -8,13 +8,21 @@ The [engine research](engines.md) and [prior art](agents-research.md) led to a s
 
 Vectorized NumPy provides fast random access, double precision where the algorithm asks for it and memory-mapped array interchange. We use FFmpeg for independent measurements, the Steinberg interfaces for an optional Windows effect host and the published CLAP ABI for a small effect adapter. Neither native adapter is a general replacement for a mature host. Evaluate Minihost or another maintained executor with the same fixture suite before adding instrument buses, plugin GUIs, note routing and transport. Preserve format-specific control semantics and check redistribution terms before selecting a dependency.
 
+## What should survive a change of producer?
+
+Suppose a future agent can hear a better phrase boundary than today's producer can detect. It needs the full dry take, the backing it was played against, where each pass landed, and a way to try a new cut. A printed mix alone destroys that option. A fixed list of editing commands can make a new technique unnecessarily expensive. Keep both the original observations and a runnable explanation of the current choice.
+
+Roomful is a separate producer that compiles a score into Endpin graphs and frame intervals. Roomful interprets musical time, estimates the relationship between device clocks and selects passages from takes. Another producer could use different methods for all three. Endpin's [transport](transport.md#play-order-and-replay) records applied jumps separately from graph edits. It exposes the observed frame mapping and capture gaps so later producers can revisit those choices.
+
+The dependency runs from the producer to Endpin. An ordinary [project](format.md) with its declared inputs can render independently of the program that generated it. Store that program and evidence for the decision as attachments. Changing the selection logic alone can then leave computed signals reusable. Declare any code that actually processes audio on its node so it participates in cache invalidation.
+
 ## Execution modes
 
 The clock determines the mode. **Live** follows hardware deadlines. **Batch** advances through project frames as computation finishes, which can be faster or slower than playback. A musician or an agent can use either mode, and both can run at once.
 
 | Mode | Operations available today |
 | --- | --- |
-| Live | `perform` plays a signal graph. `record` captures dry input with optional monitoring. `play` streams a WAV. All three accept a graph with scheduled controls, replacements and taps. |
+| Live | `perform` plays a signal graph. `record` captures dry input with optional monitoring. `play` streams a WAV. Graph sessions journal edits. Backing WAVs support repeated visits and seeks. An optional worker processes input through causal Python and CLAP inserts. |
 | Batch | `preview` renders an excerpt. `render` commits one project. The `batch` helper schedules independent renders in parallel. A `patch` node runs a Live graph from frame zero. |
 
 Rendering is an action. A single render is already a Batch operation. Buffering describes how audio is delivered, and continuous observation describes how often a consumer reads it. Neither determines the execution mode.
@@ -51,7 +59,7 @@ A render defaults to 120 seconds and 2048 MiB per worker. The watchdog includes 
 | Fast feedback and heavy synthesis | Shortest positive delay limits network batch size. A single-sample Python callback is expensive. | Fuse those loops with compiled kernels. Compare impulse responses and nonlinear trajectories at several rates. Retain inspection points. |
 | Repeated audition and very short jobs | A verified baseline accelerates sample and mix edits. Worker startup and full-timeline fallback can dominate custom DSP. Parallelism currently runs across experiments. | Track the [iteration benchmark](validation.md). Evaluate resettable workers against isolated cold runs, including state leaks, cancellations and deterministic restart. |
 | Native plugins | Effects only, no universal bus negotiation, MIDI instrument host, tail extension or delay compensation. A failed plugin aborts the current worker. | Test diverse hosts with measured impulse latency, tempo, dynamic graph changes, per-instance crash recovery, note expression and state recall. Preserve dry signals. |
-| Live audio and recording | Rust runs graph synthesis, monitoring, graph changes and capture. Input and output have independent clocks. Python processors and native plugins execute in Batch. | Measure physical loopback delay and drift under load, preserve hardware timestamps and test device loss. Stress double processing during crossfades. |
+| Live audio and recording | Rust runs graph synthesis, monitoring, graph changes and capture. A separate worker can process monitor input. Playback and capture use independent clocks. | Measure physical loopback delay and drift under load, preserve hardware timestamps and test device loss. Stress double processing during crossfades. |
 | Model listening | Local WAVs and arrays are available to any capable harness. Model audio input varies. | Run blind, level-matched controlled edits and repeats on each endpoint. Separate detection scores and preference from measured signal fidelity. |
 
 A processor that needs the final sample of a song to produce the first one requires precomputation for Live playback. Preserve that freedom in Batch as Live gains more processing capabilities.

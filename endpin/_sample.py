@@ -27,8 +27,24 @@ def _bounds(x, frames):
     return math.floor(max(0, low)), math.ceil(min(frames - 1, high)) + 1
 
 
+def _slices(params, rate, start, stop, info):
+    if info["rate"] != rate:
+        raise ValueError("sample slices require project-rate WAVs")
+    for a, b, offset in params["slices"]:
+        if offset + b - a > info["frames"]:
+            raise ValueError("sample slice outside WAV")
+        lo, hi = max(start, a), min(stop, b)
+        if lo < hi:
+            yield lo - start, offset + lo - a, offset + hi - a
+
+
 def source_span(params, rate, start, stop, info):
     """Conservative source frames [first, end), including interpolation neighbors."""
+    if "slices" in params:
+        lo, hi = info["frames"], 0
+        for _, first, end in _slices(params, rate, start, stop, info):
+            lo, hi = min(first, lo), max(end, hi)
+        return (lo, hi) if hi else (0, 0)
     origin = params.get("start", 0)
     start = max(start, origin)
     if start >= stop:
@@ -66,6 +82,14 @@ def process(c):
         out = np.zeros((channels, c.frames), dtype=np.float64)
         origin = c.params.get("start", 0)
         limit = min(65536, max(2, 262144 // channels))
+        if "slices" in c.params:
+            for dst, a, b in _slices(c.params, c.rate, c.start, c.stop, wav.info):
+                for first in range(a, b, limit):
+                    end = min(first + limit, b)
+                    out[:, dst:dst + end - first] = wav.read(first, end)
+                    dst += end - first
+            out *= c.curve("gain", 1)
+            return out
         for first in range(max(c.start, origin), c.stop, limit):
             end = min(first + limit, c.stop)
             # Generate integer ticks before converting. Starting a float64

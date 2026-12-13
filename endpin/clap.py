@@ -338,30 +338,73 @@ class _Buses:
         return (Buffer * len(buffers))(*buffers)
 
 
-def _blocks(plugin, audio, changes, poll, layouts):
-    out = np.zeros_like(audio)
-    inputs, outputs = _Buses(audio, layouts[0]), _Buses(out, layouts[1])
+def _renderer(plugin, changes, poll, layouts, channels, frames):
+    """Keep a single event cursor and sample clock across calls from the worker."""
     events = []
     size = Fn(UInt, Ptr)(lambda _: len(events))
     get = Fn(Ptr, Ptr, UInt)(lambda _, i: C.addressof(events[i]) if i < len(events) else None)
     incoming = InputEvents(None, size, get)
     outgoing = OutputEvents(None, Fn(Bool, Ptr, Ptr)(lambda *_: False))
-    cursor = 0
-    for start in range(0, audio.shape[1], _BLOCK):
-        end = min(start + _BLOCK, audio.shape[1])
-        events.clear()
-        while cursor < len(changes) and changes[cursor][0] < end:
-            frame, pid, value, cookie = changes[cursor]
-            events.append(Change(C.sizeof(Change), frame - start, 0, _PARAM_VALUE, 0,
-                                 pid, cookie, -1, -1, -1, -1, value))
-            cursor += 1
-        ins, outs = inputs.at(start), outputs.at(start)
-        block = Process(start, end - start, None, ins, outs, len(ins), len(outs),
-                        C.pointer(incoming), C.pointer(outgoing))
-        if plugin.process(C.byref(plugin), C.byref(block)) <= 0:
-            raise RuntimeError(f"CLAP processing failed at frame {start}")
+    cursor = clock = 0
+
+    def run(audio):
+        nonlocal cursor, clock
+        audio = np.array(audio, dtype=np.float32, order="C", copy=True)
+        if (audio.ndim != 2 or len(audio) != channels or
+                not 0 < audio.shape[1] <= frames - clock):
+            raise ValueError("invalid CLAP input dimensions")
+        out = np.zeros_like(audio)
+        inputs, outputs = _Buses(audio, layouts[0]), _Buses(out, layouts[1])
+        for start in range(0, audio.shape[1], _BLOCK):
+            count = min(_BLOCK, audio.shape[1] - start)
+            events.clear()
+            while cursor < len(changes) and changes[cursor][0] < clock + count:
+                frame, pid, value, cookie = changes[cursor]
+                events.append(Change(C.sizeof(Change), frame - clock, 0, _PARAM_VALUE, 0,
+                                     pid, cookie, -1, -1, -1, -1, value))
+                cursor += 1
+            ins, outs = inputs.at(start), outputs.at(start)
+            block = Process(clock, count, None, ins, outs, len(ins), len(outs),
+                            C.pointer(incoming), C.pointer(outgoing))
+            if plugin.process(C.byref(plugin), C.byref(block)) <= 0:
+                raise RuntimeError(f"CLAP processing failed at frame {clock}")
+            poll()
+            clock += count
+        return out
+
+    return run
+
+
+@contextmanager
+def _active(plugin, poll, channels, frames, rate, changes, state):
+    handle = C.byref(plugin)
+    if state is not None:
+        _restore(plugin, plugin.ext(b"clap.state", State), state)
         poll()
-    return out
+    layouts = [_layout(plugin, direction, channels) for direction in (True, False)]
+    ordered = _validate(changes, _parameters(plugin, internal=True), frames)
+    render = plugin.ext(b"clap.render", Render)
+    if render and (render.hard_realtime(handle) or not render.set(handle, 1)):
+        raise RuntimeError("CLAP plugin does not accept offline processing")
+    if not plugin.activate(handle, rate, 1, _BLOCK):
+        raise RuntimeError("CLAP activation failed")
+    try:
+        if not plugin.start(handle):
+            raise RuntimeError("CLAP processing start failed")
+        try:
+            yield _renderer(plugin, ordered, poll, layouts, channels, frames)
+        finally:
+            plugin.stop(handle)
+    finally:
+        plugin.deactivate(handle)
+
+
+@contextmanager
+def _stream(path, index, channels, frames, rate, changes, state):
+    """Process blocks with one persistent effect. Only use in a disposable worker."""
+    with _open(path, index) as (plugin, _, _, poll):
+        with _active(plugin, poll, channels, frames, rate, changes, state) as run:
+            yield run
 
 
 def process(path: str, index: int, audio: np.ndarray, rate: int,
@@ -370,27 +413,7 @@ def process(path: str, index: int, audio: np.ndarray, rate: int,
     """Render one effect with plain parameter values at absolute sample offsets."""
     if audio.ndim != 2 or not audio.size or rate <= 0:
         raise ValueError("Expected nonempty (channels, frames) audio and positive rate")
-    audio = np.array(audio, dtype=np.float32, order="C", copy=True)
     with _open(path, index) as (plugin, _, _, poll):
-        handle = C.byref(plugin)
-        extension = plugin.ext(b"clap.state", State)
-        if state is not None:
-            _restore(plugin, extension, state)
-            poll()
-        layouts = [_layout(plugin, direction, len(audio)) for direction in (True, False)]
-        ordered = _validate(changes, _parameters(plugin, internal=True), audio.shape[1])
-        render = plugin.ext(b"clap.render", Render)
-        if render and (render.hard_realtime(handle) or not render.set(handle, 1)):
-            raise RuntimeError("CLAP plugin does not accept offline processing")
-        if not plugin.activate(handle, rate, 1, _BLOCK):
-            raise RuntimeError("CLAP activation failed")
-        try:
-            if not plugin.start(handle):
-                raise RuntimeError("CLAP processing start failed")
-            try:
-                out = _blocks(plugin, audio, ordered, poll, layouts)
-            finally:
-                plugin.stop(handle)
-        finally:
-            plugin.deactivate(handle)
-        return out, _save(plugin, extension)
+        with _active(plugin, poll, len(audio), audio.shape[1], rate, changes, state) as run:
+            out = run(audio)
+        return out, _save(plugin, plugin.ext(b"clap.state", State))

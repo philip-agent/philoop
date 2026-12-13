@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import _checkpoints, _planning
-from .project import canonical, dependencies, digest, sha, validate
+from .project import canonical, digest, sha, snapshot_files, validate
 
 _KEY = re.compile("[a-f0-9]{64}")
 _RUN = re.compile("[a-f0-9]{32}[.]json")
@@ -249,7 +249,7 @@ class _Scan:
             raise ValueError("missing project file")
         p = _json(path)
         validate(p)
-        names = {f for n in p["nodes"].values() for f in dependencies(n)}
+        names = snapshot_files(p)
         self._layout("projects", key, names | {"project.json"})
         if self.verify:
             hashes = {}
@@ -267,7 +267,7 @@ class _Scan:
         m = _json(self.root / "runs" / name)
         snap = _identifier(m["snapshot"])
         p = projects[snap]
-        files = {f for n in p["nodes"].values() for f in dependencies(n)}
+        files = snapshot_files(p)
         if (not isinstance(m["files"], dict) or not isinstance(m["nodes"], dict)
                 or not isinstance(m["environment"], dict)
                 or files != set(m["files"]) or digest([p, m["files"]]) != snap

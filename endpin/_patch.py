@@ -21,7 +21,7 @@ class Runtime:
         self.binary = transport._binary()
         self.sha256 = sha(self.binary)
 
-    def __call__(self, c, graph):
+    def __call__(self, c, graph, edits=None, input_gaps=None):
         if self.job is None or c.frames != c.project_frames:
             raise ValueError("patch requires a full timeline in an isolated worker")
         # The parent owns the job directory, including cleanup on timeout or crash.
@@ -29,6 +29,10 @@ class Runtime:
             output = Path(tmp) / "output.wav"
             request = dict(graph=graph, rate=c.rate, frames=c.frames,
                            input=None, backing=None, output=str(output))
+            if edits:
+                request["edits"] = edits
+            if input_gaps:
+                request["input_gaps"] = input_gaps
             for port, signal in c.inputs.items():
                 # Reject oversized sources before serializing a full extra copy.
                 if len(signal) > 256 or signal.size > 128 * 1024 * 1024:

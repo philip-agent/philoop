@@ -10,6 +10,23 @@ Each node names its `op`. Its `inputs` map local port names to upstream IDs. Fan
 
 `params` holds constants and `automation` maps control names to curves. Each curve has a `mode` of `step` or `linear` and one or more `[frame, value]` points in strictly increasing order. Frames start at zero and end at `frames - 1`. Step changes take effect on the specified frame. Outside the points, the nearest endpoint holds. A curve overrides the corresponding constant for the **whole render**, including before the first point. Insert an explicit point at frame zero to start from another value.
 
+### Keep the producer's work with the project
+
+Use an optional top-level `attachments` map to archive supporting files.
+For example, `"attachments":{"producer":"choose.py","guide":"timing/guide.wav"}`
+preserves a selection program and a calibration reference. Use nonempty
+labels and project-relative file paths. List each file explicitly. An
+attached script or second project does not pull in its own dependencies.
+
+`inspect` lists these declarations without opening files. Trusted planning,
+preview and rendering require them to exist. A committed render freezes
+their bytes in the snapshot and `checkout` restores them. Updating an
+attachment alone changes the snapshot and allows unchanged audio to be
+reused. Endpin does not execute attachments or pass them to processors.
+Declare any file needed for DSP separately on its node so changes enter the
+node's cache key. Sandbox previews omit attachments and use only selected
+node dependencies. Review private material before sharing a checkout.
+
 ## Python nodes
 
 Add the following node under `nodes` as `ducked`, with upstream nodes `pads` and `pulse`. Save the function beside the project as `duck.py`.
@@ -81,10 +98,26 @@ These entries form a node map for a project with at least 24,001 frames. Substit
 
 * **sample** reads PCM or IEEE float WAV. Destination frame `start + i` reads source frame `offset + i * speed * source_rate / rate` using linear interpolation. Positions outside the file are silent. Defaults are zero for start and offset and one for speed and gain. Set a negative speed and an appropriate offset for reverse playback. Only gain accepts automation. Use a custom processor for band-limited resampling.
 * **mix** sums one or more inputs in sorted port order with linear gain controls named after the ports. Unspecified gains are one. Mono broadcasts to match the other channels. All non-mono widths must match. There is no automatic normalization.
-* **patch** runs a [Rust signal graph](live.md) from frame zero. Put the graph in `graph` and route upstream nodes to its optional `input` and `backing` ports. Each output entry becomes one channel. Automation lives on control nodes inside the patch. The Python validator checks the wrapper, names and output references. Rust checks the internal routing, resources and event timeline when executing. Planning a target that depends on a patch requires the release executable so its hash can enter the recipe.
+* **patch** runs a [Rust signal graph](live.md) from frame zero. Put the graph in `graph` and route upstream nodes to its optional `input` and `backing` ports. Each output entry becomes one channel. Control nodes support static automation. Optional [`edits`](live.md#reopen-a-spontaneous-performance) replay control sets and graph replacements in applied order. The Python validator checks the wrapper, names, output references and edit sequence. Rust checks the internal routing, resources and event timeline when executing. Planning a target that depends on a patch requires the release executable so its hash can enter the recipe.
 * **plugin** hosts an effect in [Batch mode](design.md#execution-modes) with one graph input named `audio`. Use `endpin.scan()` to locate binary files and `endpin.probe(path, index=0)` to inspect a class. Use decimal ID strings without leading zeroes. [CLAP](clap.md) accepts plain values at sample offsets within blocks. Windows x64 VST3 takes normalized values in [0, 1] and splits blocks so each step lands at offset zero. Both support step automation only, in blocks of up to 512 frames. Plugins may smooth or delay the changes internally. Handle latency explicitly. CLAP accepts compatible packed buses or the main port. VST3 requires one matching input and output bus.
 
 Use an absolute module **file** path, including the inner binary for bundles. `index` defaults to zero. The snapshot pins `binary_sha256` and checks an existing pin. Initial `files.state` bytes load before parameter overrides. `run.state("wet")` returns the final opaque state if available. To start a subsequent revision there, write those bytes under the project root and declare the file. A plugin may omit live DSP memory or external samples from state.
+
+### Replaying a performance
+
+A `sample` can use `params.slices` instead of start, offset and speed. Each
+`[start, stop, offset]` copies source frames starting at offset into the
+half-open project interval. Require matching WAV and project rates, complete
+source coverage and ordered disjoint destination intervals. Uncovered frames
+are silent. Gain and gain automation still apply. This represents a repeated
+or interrupted backing in one node. The planner reports the bounding source
+span and the reader loads only the requested slices.
+
+On a `patch` with an input port, optional `input_gaps` lists up to 65,536
+ordered disjoint output intervals `[start, stop]`, end exclusive. Supply
+silence there and pause consumption of input frames. Backing, controls and
+DSP state continue. [Performance replay](transport.md#play-order-and-replay)
+uses these fields together with the applied graph edits.
 
 ## Reproduction and cache boundaries
 

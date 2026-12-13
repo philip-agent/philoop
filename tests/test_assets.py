@@ -34,6 +34,46 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(project.digest([p, hashes]), key)
         return self.store / "projects" / key, metrics
 
+    def test_attachment_revision_keeps_signals_and_restores_producer(self):
+        path = self.root / "notes" / "choose.py"
+        self.project["attachments"] = {"producer": "notes/choose.py", "evidence": self.audio.name}
+        # Inspection sees every declaration, including an absent attachment.
+        report = ep.inspect_project(self.project)
+        self.assertEqual(report["attachments"], self.project["attachments"])
+        self.assertEqual(report["files"], ["asset.dat", "code.py", "notes/choose.py"])
+        self.assertEqual([n["path"] for n in report["executable"]], ["code.py"])
+        with self.assertRaises(FileNotFoundError):
+            ep.plan(self.project, root=self.root, store=self.store)
+        path.parent.mkdir()
+        path.write_text("raise AssertionError('archived only')\n")
+        a = ep.render(self.project, root=self.root, store=self.store)
+        path.write_text("# revised strategy\n")
+        b = ep.render(self.project, root=self.root, store=self.store, base=a)
+        self.assertNotEqual(a.manifest["snapshot"], b.manifest["snapshot"])
+        self.assertEqual(a.manifest["nodes"]["voice"]["key"], b.manifest["nodes"]["voice"]["key"])
+        self.assertTrue(b.manifest["nodes"]["voice"]["cached"])
+        self.assertTrue(b.verify())
+        original = a.checkout(self.root / "original")
+        self.assertIn("archived only", (original.parent / "notes/choose.py").read_text())
+        self.assertEqual(ep.inventory(self.store)["counts"]["assets"], 4)
+        self.assertEqual(ep.collect(self.store, retire=[a.path])["candidates"]["assets"],
+                         [a.manifest["files"]["notes/choose.py"]])
+        audition = b.audition()
+        self.assertEqual(audition.preview(self.project, start=1, stop=4).audio().shape, (1, 3))
+        self.project["attachments"]["producer"] = "new.py"
+        with self.assertRaisesRegex(ValueError, "not pinned"):
+            audition.preview(self.project, start=1, stop=4)
+
+    def test_invalid_attachments(self):
+        for value in (None, [], {"": "notes.txt"}, {"script": "../file"}, {"alias": "project.json"},
+                      {"script": "/absolute"}, {"script": 7}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                ep.validate(dict(self.project, attachments=value))
+        folder = self.root / "folder"
+        folder.mkdir()
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            ep.plan(dict(self.project, attachments={"bad": "folder"}), root=self.root, store=self.store)
+
     def test_100_revisions_share_physical_storage(self):
         first, info = self.freeze("first")
         self.assertEqual(info["added_bytes"], self.size)

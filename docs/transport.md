@@ -74,12 +74,82 @@ ep.save(p, "overdub.json")
 
 Choose unused node names and match the bus widths. The example assumes a stereo project at the capture rate and object-valued metadata. Existing snapshots remain unchanged. A new render snapshots the WAV and the metadata embedded in the project.
 
+## Play order and replay
+
+Backing frames identify positions in the original WAV. Output frames count
+elapsed playback from zero across repetitions and jumps. Capture frames
+index a separate, continuously recorded dry WAV. During recording the input
+stays open across jumps in the backing.
+
+After building the Rust core, try this file-only example. It repeats 4,000
+frames of a backing WAV three times, adds synthetic input, checks the actual
+play order and compares the monitor WAV against a fresh Batch render.
+
+~~~python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import endpin as ep
+from endpin import audio
+
+graph = dict(nodes=dict(a=dict(op="input", channel=0),
+                        b=dict(op="backing", channel=0),
+                        total=dict(op="add", a="a", b="b")), outputs=["total"])
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    rng = np.random.default_rng(7)
+    audio.write(root / "source.wav", rng.normal(0, .03, 12000), 48000)
+    audio.write(root / "backing.wav", rng.normal(0, .03, 8000), 48000)
+    report = ep.rehearse(root / "source.wav", root / "dry.wav",
+                         backing=root / "backing.wav", route=[[2000, 6000]] * 3,
+                         monitor_file=root / "heard.wav", graph=graph, output_channels=1)
+    assert report["complete"]
+    assert list(ep.backing_slices(report)) == [
+        [0, 4000, 2000], [4000, 8000, 2000], [8000, 12000, 2000]]
+    project = ep.performance_project(report, source="dry.wav", backing="backing.wav")
+    run = ep.render(project, root=root, store=root / "store", fresh=True)
+    assert audio.compare(run.audio(), audio.read(root / "heard.wav")[1])["equal"]
+~~~
+
+* In Python, pass `route` to `play`, `record` or `rehearse` as 1–65,536 half-open
+  `[start, stop]` backing frame pairs. The transport revisits the same
+  preloaded audio without duplicating it. Playback lasts for the sum of
+  the lengths. Recording and rehearsal keep their own duration, cutting
+  the route short or continuing with silence. Joins are hard cuts. Leave
+  enough post-roll for capture latency. Use a prepared crossfade if needed.
+* In a running [graph session](live.md) with a backing WAV, call
+  `session.seek(position, frame=when)` to reposition the backing on an
+  absolute output frame. Omit `frame` for the next opportunity. Position
+  counts from zero in the concatenated route, or in the original file
+  when no route is supplied. It must be inside that interval. This keeps
+  the output deadline, DSP history, automation and dry input advancing.
+  Actual jumps appear in `report["graph"]["seeks"]`.
+* Iterate `ep.backing_slices(report)` to get every played
+  `[output_start, output_stop, backing_start]` triple, excluding padded
+  silence. These triples map output time to backing frames. To map them
+  to hardware capture time, measure the relationship between the device
+  clocks separately. Retain the take report and any timing reference
+  for later analysis by a producer such as Roomful.
+* To keep the Live sound, call `ep.performance_project(report, source="dry.wav",
+  backing="backing.wav")` for a graph session. Omit absent ports. Keep
+  project-relative files, the report and [effect sources](monitor.md)
+  together. This constructs a project without executing processors. Review
+  the declarations before trusted rendering. The sidecar can contain paths,
+  plugin identifiers and graph details. It does not freeze external files.
+* When the monitor has insufficient input, the graph hears silence and
+  resumes consuming queued audio later. The report logs up to 65,536
+  such intervals in `monitor_gaps`, or null when unavailable. Replay
+  inserts the missing time. It rejects incomplete logs, overflow, dry
+  gaps, failed effects and shortened effects timelines. Device conversion,
+  physical output timing and room acoustics are outside this replay.
+
 ## Boundaries and recovery
 
 * The input callback hands interleaved frames to a preallocated, bounded queue before feeding the monitor. The disk thread writes 32-bit float WAV, checkpoints its header about once per second of data and finalizes on stop. `block` and `slots` default to 256 and 128. They set writer storage, not the device buffer size. Short callbacks can use part of a slot. The queue holds at most 16,777,216 samples. Input and output widths are 1–256 channels, subject to device support.
-* The separate monitor queue uses up to eight slots' worth of frames. A mono input feeds each output. Wider inputs map in channel order up to the output width. Unmapped monitor channels are silent. A backing WAV must match the rate and be mono or match the output width. It plays once and pads with silence or ends at the take limit. File inputs are preloaded, with a 512 MiB decoded limit per WAV. Takes must fit a standard RIFF file under 4 GiB.
+* Each monitor queue uses up to eight slots' worth of frames. A mono input feeds each output. Wider inputs map in channel order up to the output width. Unmapped monitor channels are silent. A backing WAV must match the rate and be mono or match the output width. By default it plays once and pads with silence or ends at the take limit. File inputs are preloaded, with a 512 MiB decoded limit per WAV. Takes must fit a standard RIFF file under 4 GiB.
 * A new `take.wav` gets a neighboring `take.wav.json` report. Existing takes, reports and monitor files are protected against overwriting. When `complete` is false, check `stopped`, `stream_error`, `writer_error` and `gaps`. Recorded gaps are half-open frame ranges replaced with silence to retain placement. The monitor's overflow and underflow frame counts are independent of disk gaps. A monitor error after startup allows dry capture to finish. On device or writer error, the API raises. Inspect the preserved WAV and report. Unknown persisted frame or gap counts after writer failure are null. A failed start may leave an empty take. File-system failure or abrupt termination can prevent the report or final header update. Preserve any partial file before recovery.
-* Playback and capture use independent device streams. No driver latency calibration, clock drift correction, hardware timestamp alignment or automatic dropout reconstruction is implemented. Zero reported gaps establishes queue continuity only. The gain and channel mapping rules above apply to the default monitor. Graphs use explicit channel indices and accept any supported backing width at the session rate.
+* Playback and capture use independent device streams. Endpin applies no driver latency or clock drift correction. Zero reported gaps establishes queue continuity only. The gain and channel mapping rules above apply to the default monitor. Graphs use explicit channel indices and accept any supported backing width at the session rate.
 
 ## Native protocol
 

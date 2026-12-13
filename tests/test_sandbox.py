@@ -97,6 +97,10 @@ class SandboxTests(unittest.TestCase):
             self.assertLessEqual(output.tell(), limit)
             output.seek(0)
 
+        self.p["attachments"] = {"private": "sibling", "missing": "absent.bin"}
+        request, _ = sb._request(self.p, self.root, None, None, None)
+        self.assertNotIn("attachments", request["project"])
+        self.assertEqual(request["files"], ["tone.py"])
         (self.root/"sibling").write_text("unrelated")
         path = self.root/"project.json"
         path.write_text(json.dumps(self.p))

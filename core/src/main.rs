@@ -6,6 +6,7 @@ mod device;
 mod graph;
 #[cfg(feature = "devices")]
 mod live;
+mod monitor;
 mod plan;
 mod process;
 mod record;
@@ -29,6 +30,7 @@ fn rehearse(
     mut out: Option<Output>,
     writer: &record::Writer,
     stop: &AtomicBool,
+    mut effects: Option<&mut monitor::Monitor>,
 ) -> Result<()> {
     let req = &plan.req;
     let mut monitor = if let Some(path) = &req.monitor_file {
@@ -73,6 +75,9 @@ fn rehearse(
         src.process(chunk);
         let frames = chunk.len() / plan.channels;
         sent += frames;
+        if let Some(worker) = &mut effects {
+            worker.wait_for(sent as u64, stop);
+        }
         if let (Some(sink), Some(wav)) = (&mut out, &mut monitor) {
             let data = &mut buf[..frames * req.output_channels];
             sink.process(data, true);
@@ -115,8 +120,8 @@ fn read_message(
     ))
 }
 
-fn first_message() -> Result<String> {
-    read_message(&mut std::io::stdin().lock(), LINE_LIMIT)?.context("missing request")?
+fn first_message(limit: usize) -> Result<String> {
+    read_message(&mut std::io::stdin().lock(), limit)?.context("missing request")?
 }
 
 fn commands(
@@ -146,7 +151,7 @@ fn commands(
     }
 }
 
-fn run(req: Request) -> Result<Value> {
+fn run(req: Request) -> Result<String> {
     #[cfg(not(feature = "devices"))]
     ensure!(
         req.mode == Mode::Rehearse,
@@ -160,6 +165,23 @@ fn run(req: Request) -> Result<Value> {
         (Some(graph), Some(controller), Some(stats))
     } else {
         (None, None, None)
+    };
+    // Executables are explicit launch arguments, never selected by file data.
+    let (mut effects, ports) = if plan.req.effects.is_some() {
+        let mut args = std::env::args_os().skip(2);
+        ensure!(
+            args.next().as_deref() == Some(std::ffi::OsStr::new("--monitor")),
+            "monitor effects require explicit worker launch"
+        );
+        let (worker, ports) = monitor::Monitor::start(
+            &plan,
+            Arc::clone(&clock),
+            args.next().context("missing Python")?,
+            args.next().context("missing monitor worker")?,
+        )?;
+        (Some(worker), Some(ports))
+    } else {
+        (None, None)
     };
     let (capture, writer, sidecar) = if let Some(path) = &plan.req.take {
         let mut filename = path.as_os_str().to_os_string();
@@ -180,7 +202,7 @@ fn run(req: Request) -> Result<Value> {
     } else {
         (None, None, None)
     };
-    let (input, output) = transport::connect(&mut plan, capture, &clock, graph);
+    let (input, output) = transport::connect(&mut plan, capture, &clock, graph, ports);
     let stop = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
     let (flag, done) = (Arc::clone(&stop), Arc::clone(&finished));
@@ -192,6 +214,7 @@ fn run(req: Request) -> Result<Value> {
             output,
             writer.as_ref().unwrap(),
             &stop,
+            effects.as_mut(),
         ),
         #[cfg(feature = "devices")]
         _ => live::stream(&plan, input, output, writer.as_ref(), &clock, &stop),
@@ -217,11 +240,29 @@ fn run(req: Request) -> Result<Value> {
         "stream_error":result.is_err(), "writer_error":saved.is_err()
     });
     if let Some(stats) = stats {
-        report["graph"] = stats.status();
+        report["graph"] = stats.report();
     }
+    if plan.output {
+        report["monitor_gaps"] = json!(clock.monitor_gaps());
+        report["route"] = json!(plan.req.route);
+        report["backing_frames"] = json!(plan.backing_frames);
+        report["backing_gain"] = json!(plan.req.backing_gain);
+        report["monitor_gain"] = json!(plan.req.monitor_gain);
+    }
+    #[derive(serde::Serialize)]
+    struct Report<'a> {
+        #[serde(flatten)]
+        transport: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effects: Option<monitor::Payload<'a>>,
+    }
+    let report = serde_json::to_string(&Report {
+        transport: report,
+        effects: effects.map(|worker| worker.report(&plan)),
+    })?;
     if let Some(path) = sidecar {
         let mut file = File::create_new(path).context("cannot create take report")?;
-        serde_json::to_writer(&mut file, &report)?;
+        file.write_all(report.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
     }
@@ -230,15 +271,16 @@ fn run(req: Request) -> Result<Value> {
     Ok(report)
 }
 
-fn execute() -> Result<Value> {
+fn execute() -> Result<String> {
     match std::env::args().nth(1).as_deref() {
         #[cfg(feature = "devices")]
-        Some("devices") => device::devices(),
+        Some("devices") => Ok(device::devices()?.to_string()),
         #[cfg(not(feature = "devices"))]
         Some("devices") => bail!("built without audio device support"),
-        Some("process") => process::process(&first_message()?),
+        // A replay contains both the initial graph and the applied journal.
+        Some("process") => Ok(process::process(&first_message(4 * LINE_LIMIT)?)?.to_string()),
         Some("run") => {
-            let req = serde_json::from_str(&first_message()?)?;
+            let req = serde_json::from_str(&first_message(LINE_LIMIT)?)?;
             run(req)
         }
         _ => bail!("expected devices, run or process"),

@@ -51,6 +51,20 @@ class PatchTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 ep.plan(self.p, **self.opts)
 
+    def test_patch_edit_order_replacement_layout_and_active_control_names(self):
+        node = self.p["nodes"]["wet"]
+        graph = dict(nodes=dict(v=dict(op="control", value=.25)), outputs=["v"])
+        swap = dict(op="replace", frame=4, graph=graph, fade=8)
+        change = dict(op="set", frame=4, node="v", value=.5, ramp=1)
+        node["edits"] = [swap, change, change, dict(swap, frame=12)]
+        ep.validate(self.p)
+        for edits in (None, {}, [change], [dict(change, node="echo")], [dict(swap, fade=-1)],
+                      [swap, dict(swap, frame=11)], [swap, dict(change, frame=3)],
+                      [swap, dict(change, frame=73)], [dict(swap, graph=dict(graph, outputs=["v"]*3))],
+                      [swap, dict(change, ramp=False)], [dict(swap, op="seek")], [dict(swap, bad=0)]):
+            with self.subTest(edits=edits), patch.dict(node, edits=edits), self.assertRaises(ValueError):
+                ep.validate(self.p)
+
     @native
     def test_cold_preview_pinned_reads_and_patch_edits(self):
         plan = ep.plan(self.p, **self.opts, **self.window)

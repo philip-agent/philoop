@@ -7,7 +7,14 @@ Endpin has two [execution modes](docs/design.md#execution-modes). Both work with
 * **Live** follows the audio device clock. Play an instrument, process a WAV or monitor a dry recording through a [Rust signal graph](docs/live.md). Schedule controls, replace the graph with a crossfade and read intermediate samples while it runs.
 * **Batch** processes audio at the pace the computer allows. Preview a few frames, render one project or compare many variations. Combine the same Rust graph with arbitrary Python processors, samples, mixes and native effects. Projects without Rust patches can run with Python and NumPy alone.
 
-For example, render a backing track in Batch, record a performance over it in Live, then bring the take into the project for another render. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
+For example, render a backing track in Batch, loop a phrase in Live and record three passes into one dry take. Reconstruct the monitor signal from the session report and the original inputs. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
+
+## Working with a producer
+
+Endpin runs independently. A producer such as Roomful can translate musical decisions into frame intervals and a [version 1 project](docs/format.md). Roomful provides score editing, capture alignment and take selection in a separate project. You can also generate the graph directly with your own code.
+
+* Send the [transport](docs/transport.md#play-order-and-replay) a finite sequence of backing intervals. Seek, change controls and replace a graph while recording. [Monitor inserts](docs/monitor.md) run trusted causal Python blocks and CLAP effects off the audio thread.
+* Inspect the applied frame mapping with `ep.backing_slices(report)`. [Replay the performance](docs/live.md#reopen-a-spontaneous-performance) with `ep.performance_project`. Preserve session reports and producer code as [attachments](docs/format.md#keep-the-producers-work-with-the-project).
 
 **Explore Glass Orchard** · [Graph and events](examples/glass/project.json) · [Instruments](examples/glass/instruments.py) · [Feedback and spatial DSP](examples/glass/space.py) · [Branching experiment](examples/glass/experiment.py)
 

@@ -68,7 +68,7 @@ The [JSON Schema](../endpin/project.schema.json) defines `$defs.graph` and `$def
 
 | Operator | Fields beside `op` | Per-frame behavior |
 | --- | --- | --- |
-| `input`, `backing` | `channel` | Zero-based raw channel of the corresponding port. A missing port or channel fails compilation. A short Live backing WAV ends in silence. |
+| `input`, `backing` | `channel` | Zero-based channel of the corresponding port. In Live, `input` follows any [monitor effects](monitor.md) and `backing` follows the play order. A missing port or channel fails compilation. A short backing WAV ends in silence. |
 | `control` | `value`, optional `events` | Initial number and strictly increasing events like `{"frame":123,"value":0.5,"ramp":16}`. |
 | `sine` | `hz` | Frequency signal drives a phase accumulator. Output starts at phase zero, then advances in cycles by Hz divided by the rate. |
 | `add`, `sub`, `mul` | `a`, `b` | Sum, first minus second, or product of two signals. |
@@ -78,7 +78,7 @@ The [JSON Schema](../endpin/project.schema.json) defines `$defs.graph` and `$def
 
 Signal references are names. Use a `control` node for a constant operand. Every node evaluates once per output frame, including branches used only for observation. External edges form an acyclic graph. Stateful operators keep their history across device blocks. The scalar samples are float32. Oscillator phase, control interpolation and filter memory use float64. Nonfinite node results become zero in Live and increment `nonfinite_frames` once per affected output frame. Batch rejects that render.
 
-A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,304 total delay frames and 1,000,000 control events. The entire serialized UTF-8 request must also fit in 16 MiB, which can be the tighter limit. Batch patch WAVs and preloaded file inputs each have a 512 MiB decoded limit. Graph size alone cannot guarantee a device deadline.
+A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,304 total delay frames and 1,000,000 control events. A Live request must fit in 16 MiB of UTF-8. Each session accepts up to 65,536 edits totaling 16 MiB of command text, including seeks and replacements. The controller rejects edits exceeding either budget before queueing them. Reads and status requests remain available. A Batch request including the patch and its edits must fit in 64 MiB. Batch patch WAVs and preloaded file inputs each have a 512 MiB decoded limit. Graph size alone cannot guarantee a device deadline.
 
 ## Timing and observation
 
@@ -104,7 +104,35 @@ print(run.verify(), run.manifest["environment"]["patch_sha256"])
 
 Add `"inputs":{"input":"vocal","backing":"band"}` on the patch node to consume two upstream signals. Uncached patch previews run from frame zero through the full timeline in an isolated worker. The worker exchanges temporary float WAVs with the Rust executable. A binary change invalidates the patch and its dependents. Other branches keep their cache and checkpoint eligibility.
 
-Live commands do not rewrite the caller's graph. To reproduce a planned performance, save controls in the graph's event lanes and keep declared input files with the project. The session report contains counts and the last applied frame. It does not capture a full performance of spontaneous edits, swaps or device timing. Python processors, plugin hosting and MIDI file manipulation remain on the Batch side.
+### Reopen a spontaneous performance
+
+The final report and the take's JSON sidecar include an editable patch at `report["graph"]["patch"]`. The original caller's graph stays unchanged. The controller keeps the edit payloads. The callback records each **actual output frame** in preallocated memory. A late edit therefore replays when heard. Stopping drops any queued edits and static automation beyond the played interval. The report expands the initial output list to the monitor width, including mono broadcasts.
+
+For the file rehearsal above, read the sidecar while the temporary directory still exists. Keep the WAVs, code and project together.
+
+~~~python
+import json
+
+report = json.loads((root/"dry.wav.json").read_bytes())
+project = ep.performance_project(report, source="dry.wav")
+path = ep.save(project, root/"performance.json")
+render = ep.render(path, fresh=True)
+assert audio.compare(audio.read(root/"mix.wav")[1], render.audio())["equal"]
+~~~
+
+To use the patch on a different signal, copy it into a project with the same rate and `played_frames` length. Wire its `inputs` to any needed `input` and `backing` signals. For instance, these edits raise a control, replace the graph during the ramp and adjust the incoming graph on its first frame.
+
+~~~json
+[
+  {"op":"set","frame":100,"node":"level","value":0.5,"ramp":200},
+  {"op":"replace","frame":200,"fade":128,"graph":{"nodes":{"gain":{"op":"control","value":0.1}},"outputs":["gain"]}},
+  {"op":"set","frame":200,"node":"gain","value":0.2}
+]
+~~~
+
+Place this list in the patch's `edits` field. Frames must be nondecreasing. Equal-frame edits execute in list order. A replacement supplies one output or the initial patch width, and the outgoing graph keeps processing through the fade. The next replacement must wait until that fade ends and at least one frame has elapsed. Replaying the same input reproduces the graph's arithmetic. Device timing, dropouts, nonfinite samples and changes to external files or plugin behavior can still change the sound. Check the counters and compare against a recorded monitor where available.
+
+Backing seeks are stored separately in `report["graph"]["seeks"]` in applied order. Use the [transport](transport.md) to reconstruct the backing signal before feeding it to the patch. A seek changes the backing cursor only. Control ramps, delay buffers and the recorded input keep advancing on the output timeline.
 
 ## Native protocol
 
@@ -116,6 +144,8 @@ Start `endpin-audio run` and send one [transport request](transport.md#native-pr
 {"op":"read","node":"wave","frames":1024}
 ~~~
 
-For a swap send `op` equal to `replace`, the new `graph`, an optional absolute `frame` and an integer `fade`. Responses are `{"reply":{...}}` or `{"error":"..."}`. A rejected edit leaves the current graph running. Python serializes commands and disables further edits after a 15-second reply timeout. A timed-out edit may still execute. The plain line `stop` requests shutdown. EOF leaves a bounded take running. A final successful report has a top-level `mode` field. A command racing shutdown can miss its reply. Call `wait()` to retrieve the final result.
+For a swap send `op` equal to `replace`, the new `graph`, an optional absolute `frame` and an integer `fade`. For a seek send `{"op":"seek","position":0,"frame":48000}` to restart the backing play order at output frame 48000. Omit `frame` for an immediate seek.
 
-For file-only processing, `endpin-audio process` accepts one object with `graph`, `rate`, `frames`, a new `output` WAV path and optional `input` and `backing` WAV paths matching the rate and frame count exactly. Success returns `rate`, `frames` and `channels`. Discard partial output on error. Batch handles temporary files automatically.
+Responses are `{"reply":{...}}` or `{"error":"..."}`. A rejected edit leaves the current graph running. Python serializes commands and disables further edits after a 15-second reply timeout. A timed-out edit may still execute. The plain line `stop` requests shutdown. EOF leaves a bounded take running. A final successful report has a top-level `mode` field. A command racing shutdown can miss its reply. Call `wait()` to retrieve the final result.
+
+For file-only processing, `endpin-audio process` accepts one object with `graph`, `rate`, `frames`, a new `output` WAV path, optional `edits` and optional `input` and `backing` WAV paths matching the rate and frame count exactly. Success returns `rate`, `frames` and `channels`. Discard partial output on error. Batch handles temporary files automatically.
