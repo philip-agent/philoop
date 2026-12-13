@@ -48,6 +48,37 @@ such as an insert order, in one operation. Endpin compiles the complete
 result before committing. Validation failures and interrupted writes leave
 the previous state intact.
 
+## Share with another local account
+
+Clients running as the same user can keep the default above. Endpin normally
+builds the database in a private temporary directory. On Windows the published
+file can retain that directory's restricted permissions even when the project
+folder grants access to another editor.
+
+To use the folder's ordinary file permissions, choose a trusted folder and
+opt in when creating the workspace. Use either Python or the CLI.
+
+~~~python
+band = ep.create_workspace(start, root / "band.sqlite", shared=True)
+~~~
+
+~~~sh
+endpin workspace create demo/band.sqlite demo/start.json --shared
+~~~
+
+The database inherits the folder's access rules like a new sibling file.
+On POSIX systems the process umask and default ACLs still apply. Check who
+can read the entire history, including discarded edits, and trust every
+writer. Editors need read access to the revision and inputs, read/write
+access to the database and permission to create and remove SQLite journals
+in the folder. Each client's sandbox must also permit those operations.
+
+Endpin publishes the finished database without replacing an existing file.
+It never changes folder permissions or updates permissions on existing
+databases. To share a current draft while keeping its history private,
+publish it as a new revision and create a shared workspace from that
+revision under a new name. The new workspace starts with an empty undo stack.
+
 ## Follow changes and handle conflicts
 
 ~~~python

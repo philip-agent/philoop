@@ -38,7 +38,7 @@ A musician can operate the whole editing session through direct controls. An age
 
 Try `.\endpin.cmd script examples/shared.py` on Windows. In [the two-client trial](examples/shared.py), a listener lowers the band while another producer changes the melody. Endpin catches a stale proposal. The producer checks the intervening edits and keeps the new balance. Open the printed `comparison.wav` to hear the switch five seconds in. The rehearsal uses files only.
 
-* Use `ep.new_song(frames=...)` for an empty stereo project. Save the starting revision and call `ep.create_workspace` beside it. Separate processes can connect with `ep.Workspace(path)` or `endpin workspace`.
+* Use `ep.new_song(frames=...)` for an empty stereo project. Save the starting revision and call `ep.create_workspace` beside it. Separate processes can connect with `ep.Workspace(path)` or `endpin workspace`. To [share with another local account](docs/workspace.md#share-with-another-local-account), use `shared=True` or `workspace create --shared` in a trusted folder.
 * Edit clips, notes, tracks, instruments and effects by ID. Apply an entire proposal atomically, follow ordered changes, and undo or redo a gesture. Publish selected states as ordinary playable revisions.
 * For [direct fader control](docs/live.md), prepare stems once. A running Airlathe mixer can audition gain, pan, mute and solo without rendering again. Its set of stems stays fixed.
 

@@ -44,6 +44,8 @@ def describe():
         workspace=dict(version=1, workflow="create_workspace(revision, path), then Workspace(path) "
                        "from each local client. Pass the latest snapshot token as expected to edit, "
                        "undo, redo or publish. Conflict means reload and reconsider.",
+                       access="Use shared=True at creation to inherit project folder permissions. "
+                       "Existing databases keep their permissions.",
                        edit=[dict(path=["tracks", "voice", "gain"], value=0.75)],
                        observe="changes(token) returns ordered events. Use apply_edits on each event's edits.",
                        trust="Workspaces are trusted local drafts. Verify with snapshot(verify=True) "

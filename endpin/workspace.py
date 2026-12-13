@@ -99,8 +99,31 @@ PRAGMA user_version = 1;
 """
 
 
-def create_workspace(revision, path):
-    """Start a new local editing database beside a verified revision. Never replaces a file."""
+@contextmanager
+def _staged_database(parent, shared):
+    if not shared:
+        with tempfile.TemporaryDirectory(dir=parent) as scratch:
+            yield Path(scratch) / "workspace"
+        return
+
+    # A hard link keeps the file's permissions. Create the file directly in
+    # the project folder so it inherits the same rules as an ordinary sibling.
+    path = parent / f".{uuid.uuid4().hex}.sqlite"
+    path.touch(exist_ok=False)
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def create_workspace(revision, path, *, shared=False):
+    """Start a local editing database beside a verified revision. Never replaces a file.
+
+    Set shared=True to use the project folder's normal file permissions for
+    the database and its history. The default keeps private staging.
+    """
+    if not isinstance(shared, bool):
+        raise TypeError("shared must be a boolean")
     if isinstance(revision, Revision):
         revision = open_revision(revision.path, expected=revision.id)
     else:
@@ -108,8 +131,7 @@ def create_workspace(revision, path):
     path = Path(path)
     if path.parent.resolve() != revision.path.parent:
         raise ValueError("create the workspace beside its revision")
-    with tempfile.TemporaryDirectory(dir=revision.path.parent) as scratch:
-        db_path = Path(scratch) / "workspace"
+    with _staged_database(revision.path.parent, shared) as db_path:
         with closing(sqlite3.connect(db_path)) as db, db:
             db.executescript(_SCHEMA)
             db.execute("INSERT INTO workspace VALUES (?,?,?,0)",

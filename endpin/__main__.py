@@ -21,7 +21,7 @@ def _json(path):
 def _workspace(args):
     if args.action == "create":
         source = open_revision(args.revision, expected=args.expected)
-        return create_workspace(source, args.database).snapshot()
+        return create_workspace(source, args.database, shared=args.shared).snapshot()
     work = Workspace(args.database)
     if args.action == "show":
         return work.snapshot(verify=args.verify)
@@ -131,6 +131,8 @@ def main():
         if action == "create":
             p.add_argument("revision", type=Path)
             p.add_argument("--expected", help="require this source revision id")
+            p.add_argument("--shared", action="store_true",
+                           help="use the project folder's normal file permissions for the database and history")
         if action == "show":
             p.add_argument("--verify", action="store_true", help="check declared inputs")
         if action in ("edit", "undo", "redo", "publish"):
