@@ -1,0 +1,50 @@
+# Validation and repeatable experiments
+
+The experiment writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The figures below come from one Windows x64 run with Python 3.12 and NumPy 2.x. Timings vary with hardware and load.
+
+## Render, measure, revise
+
+From the checkout root in PowerShell, run `.\endpin.cmd script examples/glass/experiment.py`. This rebuilds the score, two alternatives, three WAVs and the JSON report. It uses a clean temporary object store for benchmarking, then leaves an ordinary persistent run for the selected piece. Copy any edits to generated files out first.
+
+Glass Orchard renders to `artifacts/glass-orchard.wav`, a 21.6 second, 48 kHz stereo file. Its [score generator](../examples/glass/score.py) creates 198 events and 12 named signals with 24 total channels. It combines a time-varying inharmonic tine model, a rotating four-channel pad, independent bass and percussion, shared early reflections, a delayed cross-channel feedback loop, convolution and a lookahead sidechain. The [editable score](../examples/glass/project.json) can render without re-running its generator.
+
+| Test | Wall time | Evidence |
+| --- | ---: | --- |
+| Initial render into empty store | 1.685 s | 12.8 times playback speed with all taps |
+| Repeat, identical inputs | 0.268 s | 12 of 12 nodes reused |
+| Two other arrangements in parallel | 1.247 s total | 5 of 12 nodes reused in each branch, 43.2 total seconds of music |
+| Final output gain edit | 0.329 s | 11 of 12 nodes reused |
+| Fresh replay of final snapshot | 1.687 s | All 12 arrays equal, zero peak and RMS residual |
+
+Wall time includes worker startup, snapshotting, hashing, graph computation and cache verification. It excludes subsequent WAV export. The batch wall time includes scheduling and manifest publication. No claims about live deadlines follow from this offline measurement. Retaining all named taps cost 99,532,800 bytes before file headers, scratch space and earlier revisions.
+
+1. Compare the generated `artifacts/sparse.wav` and `artifacts/woven.wav`. Their kick signals null and the pre-trim mix difference has RMS 0.05506. The two preview projects include identical linear trim of 0.65. See [sparse.json](../examples/glass/sparse.json) and [woven.json](../examples/glass/woven.json).
+2. In the more elaborate answering arrangement, the initial output exceeded full scale on 408 channel samples and about 51% of one-sided squared FFT magnitude was below 100 Hz. The experiment reduced bass gain by 21% and raised the brush gain by 18%. It measured the rebalanced sum and adjusted the output ramp to target a sample peak of 0.86. These are choices for this score. The runtime imposes no production target.
+3. The revised file has zero over-range samples. The float WAV readback matches the output buffer exactly. FFmpeg 8.0.1 measured −14.1 LUFS integrated, 3.9 LU loudness range and −1.3 dBTP true peak. Recheck with `ffmpeg -hide_banner -nostats -i artifacts/glass-orchard.wav -af ebur128=peak=true -f null -`. Use `NUL` in place of the last dash if desired on Windows.
+
+## Independent discovery and extension
+
+A fresh Codex agent started without the implementation conversation and used the README, CLI and docs. The assignment specified creative and validation goals, including the documented CLAP test effect. It did not prescribe the composition or implementation. [Seven Steps Offshore](../examples/trial/README.md) records the resulting 7/8 score, decisions and friction. Run `.\endpin.cmd script examples/trial/study.py` with GCC available. This regenerates `examples/trial/generated` and `artifacts/local/trial`.
+
+* The agent wrote synthesis and an echo effect without changing runtime source, generated a WAV at half the project rate, routed eight signals, varied timing and pitch, and measured the intermediate tines and final mix.
+* It set a native gain parameter from the measured peak. A new project using only saved plugin state reproduced that result. Separate fresh jobs for four projects matched all 32 node buffers and four plugin state blobs.
+* About 18 grouped development interactions led to one reproducible command. The single-line schema was hard to read, prompting `describe --section api --pretty`. This was one agent in the same harness. Cross-harness productivity and model listening skill remain unmeasured.
+
+To repeat this evaluation with another harness, supply only a checkout and the goals above. Log tool calls, time to first valid render, failed attempts, source edits outside the project, fresh-replay residuals and whether the agent can independently locate and revise one decision. Keep the musical choices open.
+
+## Existing production and native plugins
+
+[revisit.py](../examples/revisit.py) accepts an existing stereo WAV stem, matching MIDI and a trusted MSED VST3 binary. It cuts reverse grains at MIDI note onsets, alternates channels and automates the side mute. Run with `.\endpin.cmd script examples/revisit.py stem.wav part.mid "$env:ENDPIN_MSED_VST3"` after the [optional native build](vst3.md). Set the environment variable to your module path first.
+
+The script compares the input excerpt with the imported samples, isolates the grain edit and the plugin contribution, then checks a fresh replay. It writes working copies to `artifacts/local/revisit` and stores snapshots and signals in `.endpin/`. Both locations can contain private music, MIDI events and paths. Keep them out of public archives. Separate [MSED](vst3.md) and [CLAP](clap.md) checks document state recall, smoothing, startup variability and unsupported features.
+
+## Regression suite
+
+```powershell
+$env:ENDPIN_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
+.\endpin.cmd script -m unittest discover -v
+```
+
+Set that environment variable only when intentionally testing the installed MSED module. Without it the optional test skips. Native fixture compilation needs GCC or Clang and the worker death test uses GCC. All 34 tests passed on the validation host with the VST3 build present. They cover exact event ties, automation at block boundaries, delay cycles, malformed graphs, volatile dependencies, simultaneous writers, corrupt cached audio, helper edits, rate endpoints, PCM24, MIDI tempo maps, float WAV nulls, preset recall, worker death, timeout, memory limits and recovery. A native test module exits the worker during processing. The parent must report the node, publish no failed run, retain its prior manifest, then render successfully.
+
+An exact sample match establishes numerical reproducibility for these inputs on this system. It does not measure perceived quality or establish that unrelated third-party plugins are deterministic.

@@ -1,0 +1,110 @@
+"""Structured CLI. Every successful command returns one JSON document."""
+
+import argparse
+import json
+import sys
+
+from . import batch, describe, load, open_run, probe, render, scan, validate
+
+
+def cli():
+    parser = argparse.ArgumentParser(prog="endpin", description=__doc__)
+    commands = parser.add_subparsers(dest="op", required=True)
+    p = commands.add_parser("describe", help="project schema and callable signatures")
+    p.add_argument("--section", choices=["api", "schema", "context", "plugins", "run",
+                                        "example", "example_files"])
+    p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
+    p = commands.add_parser("check", help="validate routing and events without executing")
+    p.add_argument("project")
+    p = commands.add_parser("verify", help="verify a committed run from its manifest")
+    p.add_argument("manifest")
+    p = commands.add_parser("checkout", help="recover editable sources to a new directory")
+    p.add_argument("manifest")
+    p.add_argument("directory")
+    p = commands.add_parser("scan", help="find CLAP and VST3 files without loading")
+    p.add_argument("dirs", nargs="*")
+    for name, hint in [("probe", "inspect a plugin in a worker"), ("render", "run a project"),
+                       ("batch", "render independent project paths in parallel")]:
+        p = commands.add_parser(name, help=hint)
+        p.add_argument("--timeout", type=float, default=15 if name == "probe" else 120)
+        p.add_argument("--memory-mb", type=int, default=2048)
+        if name == "probe":
+            p.add_argument("plugin")
+            p.add_argument("--index", type=int, default=0)
+            continue
+        if name == "batch":
+            p.add_argument("projects", nargs="+")
+            p.add_argument("--jobs", type=int, default=2)
+        else:
+            p.add_argument("project")
+            p.add_argument("--wav", help="export first target as float WAV")
+        p.add_argument("--target", dest="targets", action="append")
+        p.add_argument("--fresh", action="store_true", help="bypass cache for all dependencies")
+        p.add_argument("--store", default=".endpin")
+    p = commands.add_parser("export", help="write a signal from a previous run")
+    p.add_argument("manifest")
+    p.add_argument("wav")
+    p.add_argument("--node")
+    p.add_argument("--pcm16", action="store_true")
+    p = commands.add_parser("analyze", help="measure a WAV")
+    p.add_argument("wav")
+    p = commands.add_parser("compare", help="strict, sample-aligned WAV null test")
+    p.add_argument("left")
+    p.add_argument("right")
+    return parser
+
+
+def summary(run):
+    return dict(manifest=str(run.path), project=str(run.project), **run.manifest)
+
+
+def dispatch(args):
+    op = args.pop("op")
+    if op == "describe":
+        info = describe()
+        return info[args["section"]] if args["section"] else info
+    if op == "check":
+        return {"order": validate(load(args["project"]))}
+    if op == "scan":
+        return scan(*args["dirs"])
+    if op == "verify":
+        return {"verified": open_run(args["manifest"]).verify()}
+    if op == "checkout":
+        return {"project": str(open_run(args["manifest"]).checkout(args["directory"]))}
+    if op == "probe":
+        return probe(args.pop("plugin"), **args)
+    if op == "batch":
+        return [summary(run) for run in batch(**args)]
+    if op == "render":
+        wav = args.pop("wav")
+        run = render(**args)
+        if wav:
+            run.export(wav)
+        return summary(run)
+    if op == "export":
+        run = open_run(args["manifest"])
+        return dict(wav=str(run.export(args["wav"], args["node"], pcm16=args["pcm16"])))
+    from . import audio
+    if op == "analyze":
+        rate, a = audio.read(args["wav"])
+        return audio.analyze(a, rate)
+    rate, a = audio.read(args["left"])
+    other, b = audio.read(args["right"])
+    if rate != other:
+        raise ValueError("sample rates differ")
+    return audio.compare(a, b)
+
+
+def main():
+    args = cli().parse_args()
+    try:
+        indent = 2 if getattr(args, "pretty", False) else None
+        print(json.dumps(dispatch(vars(args)), allow_nan=False, indent=indent))
+    except Exception as exc:
+        print(json.dumps(dict(error=type(exc).__name__, message=str(exc))), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

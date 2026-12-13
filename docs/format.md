@@ -1,0 +1,95 @@
+# Project format and processor API
+
+Start with [a complete project](../examples/pulse/project.json) and its [processor source](../examples/pulse/sound.py). `python -m endpin describe` or `endpin.describe()` returns the [2020-12 JSON Schema](../endpin/project.schema.json), callable signatures and capabilities. Use `endpin.validate(project)` after schema validation. It also checks references, cycles, input names, integer types, host paths and frame ranges. `python -m endpin check project.json` returns the default dependency order without executing code. File existence, plugin availability, signal layouts and output lengths are render-time checks.
+
+## Editable state
+
+The required fields are `version` (1), positive integer `rate` in Hz, positive integer `frames`, `nodes` keyed by nonempty IDs, and `output` naming one node. Optional `seed` is a nonnegative integer, default 0. Optional `metadata` can hold any JSON value. Keep numbers finite. Write frame counts as integers, e.g. `24000`, because the runtime distinguishes them from `24000.0`. Every node produces exactly `frames` samples per channel. Reserve any silence needed for tails.
+
+Each node names its `op`. Its `inputs` map local port names to upstream IDs. Fan out by referencing a node multiple times. Use named ports for sidechains and sends. Put feedback or stateful recurrence inside a processor. The graph must be acyclic even on unused branches. `render(..., targets=["wet", "dry"])` computes only those nodes and their dependencies. The first target becomes the default for `run.audio()` and `run.export(path)`.
+
+`params` holds constants and `automation` maps control names to curves. Each curve has a `mode` of `step` or `linear` and one or more `[frame, value]` points in strictly increasing order. Frames start at zero and end at `frames - 1`. Step changes take effect on the specified frame. Outside the points, the nearest endpoint holds. A curve overrides the corresponding constant for the **whole render**, including before the first point. Insert an explicit point at frame zero to start from another value.
+
+## Python nodes
+
+Add the following node under `nodes` as `ducked`, with upstream nodes `pads` and `pulse`. Save the function beside the project as `duck.py`.
+
+```json
+{
+  "op": "python",
+  "source": "duck.py",
+  "inputs": {"signal": "pads", "key": "pulse"},
+  "params": {"drive": 3},
+  "automation": {"depth": {"mode": "linear", "points": [[0, 0.2], [24000, 0.9]]}},
+  "events": [{"frame": 12007, "reset": true}]
+}
+```
+
+```python
+import numpy as np
+
+def process(c):
+    side = np.abs(c.inputs["key"]).max(axis=0)
+    resets = {e["frame"] for e in c.events if e.get("reset")}
+    release = np.exp(-1 / (0.08 * c.rate))
+    envelope = np.empty(c.frames)
+    peak = 0.0
+    for i, level in enumerate(side):
+        peak = level if i in resets else max(level, peak * release)
+        envelope[i] = peak
+    reduction = c.curve("depth", 0.5) * np.tanh(c.params["drive"] * envelope)
+    return c.inputs["signal"] * (1 - reduction)
+```
+
+On each cache miss the worker executes `source` in a fresh namespace with `__file__` set to the snapshot path and `__name__` set to `"__endpin__"`. Set `function` to select a different callable in the same file. It receives a single context once for the full render.
+
+| Context | Contract |
+| --- | --- |
+| `c.name`, `c.rate`, `c.frames` | Node ID, project Hz and exact output length. |
+| `c.inputs[port]` | Read-only float32 NumPy memory map shaped `(channels, frames)`. Copy before mutating. |
+| `c.files[alias]` | Snapshot `pathlib.Path` for a declared file. |
+| `c.module(alias)` | Load a declared Python file once per processor. This captures the helper source in the snapshot and the node key. Ordinary imports resolve against the worker environment. |
+| `c.events` | Stable frame-sorted list of arbitrary JSON objects with required integer `frame`. The processor interprets payloads, including [MIDI](midi.md). |
+| `c.params`, `c.automation` | Raw mappings. Python params can be structured JSON. Treat all project data as immutable. |
+| `c.curve(name, default=0.0)` | Float64 vector of length `c.frames`. Falls back to a numeric param, then the provided default. |
+| `c.rng` | NumPy generator seeded from the project seed and node ID. Renaming the node changes the stream. |
+
+Return a finite real array shaped `(channels, frames)` or a mono vector. Results become contiguous little-endian float32 without clipping. For a new layout, stack, slice or matrix-multiply channels in Python. Each output is a single array. Split it downstream to expose separate buses.
+
+## Other nodes
+
+These entries form a node map for a project with at least 24,001 frames. Substitute actual asset and module paths. The plugin entry assumes the [stereo CLAP gain fixture](clap.md) and a stereo WAV.
+
+```json
+{
+  "dry": {
+    "op": "sample", "files": {"audio": "takes/bell.wav"},
+    "params": {"start": 13, "offset": 20, "speed": 0.8, "gain": 0.6}
+  },
+  "wet": {
+    "op": "plugin", "path": "C:/audio/gain.clap", "inputs": {"audio": "dry"},
+    "automation": {"41": {"mode": "step", "points": [[0, 0.4], [517, 1.2]]}}
+  },
+  "bus": {
+    "op": "mix", "inputs": {"a": "dry", "b": "wet"},
+    "params": {"a": 0.2},
+    "automation": {"b": {"mode": "linear", "points": [[0, 0], [24000, 0.8]]}}
+  }
+}
+```
+
+* **sample** reads PCM or IEEE float WAV. Destination frame `start + i` reads source frame `offset + i * speed * source_rate / rate` using linear interpolation. Positions outside the file are silent. Defaults are zero for start and offset and one for speed and gain. Set a negative speed and an appropriate offset for reverse playback. Only gain accepts automation. Use a custom processor for band-limited resampling.
+* **mix** sums one or more inputs in sorted port order with linear gain controls named after the ports. Unspecified gains are one. Mono broadcasts to match the other channels. All non-mono widths must match. There is no automatic normalization.
+* **plugin** hosts an offline effect with one graph input named `audio`. Use `endpin.scan()` to locate binary files and `endpin.probe(path, index=0)` to inspect a class. Use decimal ID strings without leading zeroes. [CLAP](clap.md) accepts plain values at sample offsets within blocks. Windows x64 VST3 takes normalized values in [0, 1] and splits blocks so each step lands at offset zero. Both support step automation only, in blocks of up to 512 frames. Plugins may smooth or delay the changes internally. Handle latency explicitly. CLAP accepts compatible packed buses or the main port. VST3 requires one matching input and output bus.
+
+Use an absolute module **file** path, including the inner binary for bundles. `index` defaults to zero. The snapshot pins `binary_sha256` and checks an existing pin. Initial `files.state` bytes load before parameter overrides. `run.state("wet")` returns the final opaque state if available. To start a subsequent revision there, write those bytes under the project root and declare the file. A plugin may omit live DSP memory or external samples from state.
+
+## Reproduction and cache boundaries
+
+Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. The worker copies these files and processor sources to a content-addressed snapshot. Keep plugins installed separately. Copy the directory containing `run.project` before editing a snapshot.
+
+The default store is `.endpin` in the working directory. `endpin.open_run(run.path)` reopens the manifest. `run.audio("dry")` maps an intermediate signal. The node key includes runtime and platform identity, Python and NumPy versions, rate, frames, seed, node ID and definition, declared dependency hashes and upstream keys. Metadata changes can create a different snapshot while reusing unchanged signals.
+
+Reuse defaults to on for Python, sample and mix, off for plugins. Set `cache: false` on a node with untracked dependencies or randomness. This gives its consumers new keys too. `fresh=True` bypasses reuse throughout the requested graph. Neither mode captures external packages, environment variables, system time or undeclared files. Pin those inputs separately. Use fresh renders and `endpin.audio.compare` to test determinism.
+
+Workers contain crashes and apply resource limits. Python and native modules retain the user's filesystem permissions. Execute only trusted projects and plugins.

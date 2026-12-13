@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "rate": 48000,
+  "frames": 96000,
+  "output": "echo",
+  "nodes": {
+    "voice": {
+      "op": "python",
+      "source": "sound.py",
+      "events": [{"frame": 0, "hz": 330}, {"frame": 13204, "hz": 495}, {"frame": 39817, "hz": 440}]
+    },
+    "echo": {
+      "op": "python",
+      "source": "sound.py",
+      "function": "echo",
+      "inputs": {"dry": "voice"},
+      "params": {"gain": 0.31}
+    }
+  }
+}

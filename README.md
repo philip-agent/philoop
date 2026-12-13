@@ -1,0 +1,73 @@
+# Endpin
+
+Endpin is a programmable offline audio runtime for agents and scripts. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell. No model, DAW or network service is required. Every successful render saves the project, declared sources and assets, a manifest, intermediate buffers and optional plugin state.
+
+**Explore Glass Orchard** · [Graph and events](examples/glass/project.json) · [Instruments](examples/glass/instruments.py) · [Feedback and spatial DSP](examples/glass/space.py) · [Branching experiment](examples/glass/experiment.py)
+
+Read [why the runtime works this way](docs/design.md), [measured results](docs/validation.md) and [the independent producer trial](examples/trial/README.md). This is an offline slice. Device recording, live callback rendering, hosted MIDI instruments and automatic latency compensation are open work.
+
+## Start from a checkout
+
+Use Python 3.11+ in a virtual environment. The Python package and CLI are named `endpin`. Run the following from the checkout root to install with NumPy 2.x and synthesize the example locally.
+
+```sh
+python -m pip install -e .
+python -m endpin --help
+python -m endpin describe --section api --pretty
+python -m endpin check examples/glass/project.json
+python -m endpin render examples/glass/project.json --wav glass-orchard.wav
+python -m endpin analyze glass-orchard.wav
+```
+
+**Run trusted code and plugins only.** Workers provide crash, timeout and memory containment, and execute with your file and network permissions. Reading a project with `check` does not run processors. `probe` and `render` execute native or Python code. Never use a remote agent's unreviewed graph as a sandboxed document.
+
+On Windows, `.\endpin.cmd` also runs directly from the checkout. Set `ENDPIN_PYTHON` to select a Python executable or use a local `.venv` with NumPy installed. The experiment regenerates the example JSONs, audio and timing report from the score generator. Copy out your edits before regenerating.
+
+```powershell
+.\endpin.cmd render examples/glass/project.json --wav my-mix.wav
+.\endpin.cmd script examples/glass/experiment.py
+.\endpin.cmd script -m unittest discover -v
+```
+
+## One program can run the whole experiment
+
+```python
+from copy import deepcopy
+from pathlib import Path
+import endpin as ep
+from endpin import audio
+
+root = Path("examples/pulse")
+a = ep.load(root / "project.json")
+b = deepcopy(a)
+b["nodes"]["echo"]["params"]["gain"] = 0.65
+x, y = ep.batch([a, b], root=root, jobs=2)
+print(audio.compare(x.audio(), y.audio()))
+print(audio.analyze(y.audio("voice")[:, :24000], b["rate"]))
+y.export("second.wav")
+print(y.path, y.project)  # committed run and replayable JSON snapshot
+assert audio.compare(y.audio(), ep.render(y.project, fresh=True).audio())["equal"]
+```
+
+Use `ep.save(b, root / "variation.json")` to keep a human-editable branch beside the original. Project paths resolve relative to the JSON file. When passing a dict, specify `root` for the same resolution. The default store is `.endpin` under the working directory. Copy a snapshot directory out before editing it. Select one or more signals with `targets=["echo"]` or repeat `--target`. Use `ep.open_run(manifest_path).audio("voice")` or `endpin export RUN.json voice.wav --node voice` to inspect an old signal without re-execution.
+
+Use `endpin verify RUN.json` to check stored signals, state and inputs. `endpin checkout RUN.json my-branch` recovers the editable project into a new directory. Keep native plugins installed separately. Manifests reference the local store. Keep or archive it privately when you need exact historical buffers.
+
+**Sharing projects** · Review code, JSON, asset rights and file paths before publishing. The store can include input recordings, MIDI events, absolute plugin paths, machine details, logs and plugin state. Git ignores `.endpin/`, `artifacts/` and generated trial files. Archiving the whole working directory can still include them.
+
+## Write a processor
+
+The minimal processor is a UTF-8 Python file defining `def process(c):` and returning a real NumPy array of shape `(channels, c.frames)` or `(c.frames,)`. Reference it with `{"op":"python","source":"instrument.py"}`. Every input port in `"inputs":{"key":"voice"}` points to a named node. Read it through `c.inputs["key"]`. There is no special distinction between a sidechain, modulator, instrument, effect or analysis signal.
+
+* `c.rate` is in Hz. `c.events` is a stable sorted list of arbitrary JSON objects carrying absolute integer `frame`. Use `endpin.midi.read(path, rate)` for Standard MIDI channel events.
+* `c.params` carries arbitrary JSON. `c.curve("gain", 1)` returns an array with a value per frame. Curves override constants and hold endpoints. For example `"automation":{"gain":{"mode":"linear","points":[[0,0],[479,1]]}}`.
+* Use `c.rng` for seeded randomness. Declare input files with `"files":{"ir":"room.wav"}` and open `c.files["ir"]`. Use `endpin.audio.read` and `write` for PCM/float WAV. A sample node is `{"op":"sample","files":{"audio":"room.wav"},"params":{"start":10,"offset":0,"speed":1}}`.
+* Load a shared helper with `c.module("lib")` after declaring `"files":{"lib":"dsp.py"}`. For cyclic routing use [a delayed feedback network](docs/feedback.md) inside a processor.
+* To probe a trusted effect use `ep.probe(absolute_path)`. The corresponding node is `{"op":"plugin","path":"ABSOLUTE_BINARY_PATH","inputs":{"audio":"echo"},"params":{"41":0.5}}`. Replace the example parameter ID with one in the probe. Use step curves. Save `run.state(node)` bytes if available and declare the saved file under `files.state` in a new branch to initialize the effect. Native effects default to uncached. See [CLAP fixture and parameters](docs/clap.md) and [VST3 build](docs/vst3.md).
+* All other nodes assume pure deterministic code. Declare every source and data dependency. For live inputs, external state or nondeterministic libraries set `"cache":false`. Use `fresh=True` for a true replay. Compare buffers with a null test.
+
+See the [schema](endpin/project.schema.json), [processor contract](docs/format.md), [MIDI timeline](docs/midi.md), [engine comparison](docs/engines.md), and [agent interfaces and audio input research](docs/agents-research.md).
+
+## License
+
+Copyright 2026 Endpin contributors. Endpin is available under the [Apache License, Version 2.0](LICENSE). External SDKs, plugins and media retain their own licenses. The repository includes the optional native adapter source. See the [VST3 build notes](docs/vst3.md) for SDK licensing details.

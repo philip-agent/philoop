@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Endpin project v1",
+  "description": "A finite offline signal graph. Use endpin.validate for graph references, cycles, sample bounds, ordering and host path checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "rate", "frames", "nodes", "output"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "rate": {"type": "integer", "minimum": 1, "description": "Project sample rate in Hz."},
+    "frames": {"type": "integer", "minimum": 1, "description": "Exact length of every node output, including any tail."},
+    "seed": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Combined with node name to seed each processor's random stream."},
+    "metadata": {"description": "Any JSON value. Included in the snapshot but not passed to nodes."},
+    "output": {"$ref": "#/$defs/name", "description": "Default render target. Must name a node."},
+    "nodes": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {
+        "oneOf": [
+          {"$ref": "#/$defs/python"},
+          {"$ref": "#/$defs/sample"},
+          {"$ref": "#/$defs/mix"},
+          {"$ref": "#/$defs/plugin"}
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "minLength": 1},
+    "nonnegative": {"type": "integer", "minimum": 0},
+    "file": {
+      "type": "string",
+      "description": "Relative to the project root, using forward slashes. No empty, dot or parent components. Root project.json is reserved.",
+      "pattern": "^(?![Pp][Rr][Oo][Jj][Ee][Cc][Tt]\\.[Jj][Ss][Oo][Nn]$)(?!\\.{1,2}(/|$))[^/:\\\\]+(/(?!\\.{1,2}(/|$))[^/:\\\\]+)*$"
+    },
+    "inputs": {
+      "type": "object",
+      "description": "Map each local port name to the ID of its upstream node.",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/name"}
+    },
+    "event": {
+      "type": "object",
+      "description": "Arbitrary JSON payload with a frame in [0, frames). Simultaneous events retain list order.",
+      "required": ["frame"],
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "properties": {"frame": {"$ref": "#/$defs/nonnegative"}},
+      "additionalProperties": true
+    },
+    "curve": {
+      "title": "Automation",
+      "description": "Overrides a constant with the same name. Hold endpoint values beyond the points.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "points"],
+      "properties": {
+        "mode": {"enum": ["step", "linear"], "description": "Step changes take effect on the specified frame. Linear interpolates between points."},
+        "points": {
+          "type": "array",
+          "description": "Strictly increasing [frame, value] pairs. Frames must be less than the project length.",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{"$ref": "#/$defs/nonnegative"}, {"type": "number"}],
+            "items": false
+          }
+        }
+      }
+    },
+    "curves": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/curve"}
+    },
+    "empty": {"type": "object", "maxProperties": 0},
+    "cache": {"type": "boolean", "description": "Allow reuse of a deterministic result. False also invalidates downstream keys for this render."},
+    "python": {
+      "title": "Python processor",
+      "description": "Execute trusted source in a fresh namespace. Call function(context) once for all frames, returning real [channels, frames] or mono [frames].",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "source"],
+      "properties": {
+        "op": {"const": "python"},
+        "source": {"$ref": "#/$defs/file"},
+        "function": {"type": "string", "default": "process"},
+        "inputs": {"$ref": "#/$defs/inputs"},
+        "params": {"type": "object", "propertyNames": {"$ref": "#/$defs/name"}, "description": "Arbitrary JSON values exposed through context.params."},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/event"}, "default": []},
+        "automation": {"$ref": "#/$defs/curves"},
+        "files": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"$ref": "#/$defs/file"},
+          "description": "Snapshot dependencies keyed by local alias. Values in context.files are pathlib.Path objects."
+        },
+        "cache": {"$ref": "#/$defs/cache", "default": true}
+      }
+    },
+    "sample": {
+      "title": "WAV source",
+      "description": "Linear interpolation at native sample rate adjusted by speed. Out-of-range source positions produce zero.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "files"],
+      "properties": {
+        "op": {"const": "sample"},
+        "inputs": {"$ref": "#/$defs/empty"},
+        "files": {
+          "type": "object",
+          "required": ["audio"],
+          "additionalProperties": false,
+          "properties": {"audio": {"$ref": "#/$defs/file", "description": "PCM or IEEE float WAV."}}
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "First destination frame."},
+            "offset": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Initial source frame at the file rate."},
+            "speed": {"type": "number", "default": 1, "description": "Signed playback ratio. Negative reverses, zero holds."},
+            "gain": {"type": "number", "default": 1, "description": "Linear amplitude multiplier."}
+          }
+        },
+        "automation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"gain": {"$ref": "#/$defs/curve"}}
+        },
+        "cache": {"$ref": "#/$defs/cache", "default": true}
+      }
+    },
+    "mix": {
+      "title": "Weighted sum",
+      "description": "Sum in port name order. Mono broadcasts. All other widths must match. Gain and automation keys must name input ports.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "inputs"],
+      "properties": {
+        "op": {"const": "mix"},
+        "inputs": {"$ref": "#/$defs/inputs", "type": "object", "minProperties": 1},
+        "params": {
+          "type": "object",
+          "description": "Linear gains keyed by input port, each defaulting to one.",
+          "propertyNames": {"$ref": "#/$defs/name"},
+          "additionalProperties": {"type": "number", "default": 1}
+        },
+        "automation": {"$ref": "#/$defs/curves"},
+        "files": {"$ref": "#/$defs/empty"},
+        "cache": {"$ref": "#/$defs/cache", "default": true}
+      }
+    },
+    "parameterId": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$", "description": "Parameter ID as a canonical unsigned decimal string from probe."},
+    "plugin": {
+      "title": "Offline native audio effect",
+      "description": "CLAP takes plain values. VST3 takes normalized [0, 1] values. Restore optional state before applying parameter changes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "path", "inputs"],
+      "properties": {
+        "op": {"const": "plugin"},
+        "path": {
+          "type": "string",
+          "description": "Absolute path to a .clap or .vst3 binary file on the render host.",
+          "pattern": "^([A-Za-z]:[/\\\\]|[/\\\\]{2}|/).+\\.([Cc][Ll][Aa][Pp]|[Vv][Ss][Tt]3)$"
+        },
+        "index": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Zero-based factory or audio class index."},
+        "binary_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Expected module SHA-256. Added to the snapshot when absent."},
+        "inputs": {
+          "type": "object",
+          "required": ["audio"],
+          "additionalProperties": false,
+          "properties": {"audio": {"$ref": "#/$defs/name"}}
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"state": {"$ref": "#/$defs/file", "description": "Opaque initial plugin state."}}
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/parameterId"},
+          "additionalProperties": {"type": "number"}
+        },
+        "automation": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/parameterId"},
+          "additionalProperties": {
+            "$ref": "#/$defs/curve",
+            "type": "object",
+            "properties": {"mode": {"const": "step"}}
+          }
+        },
+        "cache": {"$ref": "#/$defs/cache", "default": false}
+      }
+    }
+  }
+}

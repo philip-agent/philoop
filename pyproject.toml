@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "endpin"
+version = "0.1.0"
+description = "Programmable offline audio engine for agents and scripts"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["numpy>=2,<3"]
+
+[project.scripts]
+endpin = "endpin.__main__:main"
+
+[tool.setuptools]
+packages = ["endpin"]
+
+[tool.setuptools.package-data]
+endpin = ["*.json"]
