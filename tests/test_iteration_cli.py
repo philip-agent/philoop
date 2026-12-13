@@ -9,8 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 
 class IterationCLI(unittest.TestCase):
@@ -29,7 +29,7 @@ class IterationCLI(unittest.TestCase):
 
     def cli(self, op, *args, ok=True):
         inputs = [] if op == "describe" else [self.project, "--store", self.store]
-        proc = subprocess.run([sys.executable, "-m", "endpin", op, *inputs, *args],
+        proc = subprocess.run([sys.executable, "-m", "airlathe", op, *inputs, *args],
                               capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
         return json.loads(proc.stdout if ok else proc.stderr)

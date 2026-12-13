@@ -8,14 +8,14 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 
 HERE = Path(__file__).resolve().parent
 PROJECTS = HERE / "generated"
 OUT = HERE.parents[1] / "artifacts/local/trial"
-STORE = ".endpin/trial"
+STORE = ".airlathe/trial"
 RATE = 48000
 STEP = 6000  # 120 bpm, sixteenth notes
 BAR = 14 * STEP

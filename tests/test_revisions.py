@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import endpin as ep
-from endpin import storage
+import airlathe as ep
+from airlathe import storage
 
 
 DSP = """
@@ -177,7 +177,7 @@ class RevisionTests(unittest.TestCase):
         base = ep.render(self.p, **self.opts)
         path = ep.save(self.edit, self.root/"project.json")
         def cli(*args):
-            result = subprocess.check_output([sys.executable, "-m", "endpin", *args,
+            result = subprocess.check_output([sys.executable, "-m", "airlathe", *args,
                                               "--store", self.store], timeout=30)
             return json.loads(result)
         self.assertIn("resume", cli("render",path,"--base",base.path)["nodes"]["delay"])
@@ -191,13 +191,13 @@ class RevisionTests(unittest.TestCase):
         self.p["nodes"]["effect"] = dict(op="plugin", path=str(self.root/"missing.clap"),
                                          inputs={"audio":"notes"})
         path = ep.save(self.p, self.root/"inspect.json")
-        with patch("endpin.call", side_effect=AssertionError("executed a worker")):
+        with patch("airlathe.call", side_effect=AssertionError("executed a worker")):
             report = ep.run(path)
             self.assertFalse(report["executed"])
             self.assertIn("missing.py", report["files"])
             self.assertTrue(any(n["op"] == "plugin" and not n["selected"] for n in report["executable"]))
             self.assertEqual(json.loads(subprocess.check_output(
-                [sys.executable, "-m", "endpin", "inspect", path])), report)
+                [sys.executable, "-m", "airlathe", "inspect", path])), report)
             with self.assertRaises(ValueError):
                 ep.run(path, policy="unknown")
             with self.assertRaises(ValueError):

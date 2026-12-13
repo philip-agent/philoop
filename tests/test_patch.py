@@ -7,12 +7,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio, transport
-from endpin.project import sha
+import airlathe as ep
+from airlathe import audio, transport
+from airlathe.project import sha
 
 
-native = unittest.skipUnless(transport.BINARY.is_file(), "build endpin-audio in release mode")
+native = unittest.skipUnless(transport.BINARY.is_file(), "build airlathe-audio in release mode")
 
 
 class PatchTests(unittest.TestCase):

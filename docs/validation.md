@@ -2,9 +2,9 @@
 
 ## Rust Batch compatibility
 
-Build the release core and run `cargo test --manifest-path core/Cargo.toml --locked` and `python -m unittest discover -v`. The [native integration tests](../tests/test_native_batch.py) invoke the standalone CLI with an empty search path, cross-check v1 manifests and buffers with Python, compare windowed audio and exercise a synthetic CLAP effect when GCC is available. Run `python examples/live_patch.py` to compare Live and Batch without using devices. For a historical comparison, render the same saved Glass Orchard project with `--fresh` in each checkout using separate stores, compare every node's `sha256` and null the two exported WAVs with `python -m endpin compare`.
+Build the release core and run `cargo test --manifest-path core/Cargo.toml --locked` and `python -m unittest discover -v`. The [native integration tests](../tests/test_native_batch.py) invoke the standalone CLI with an empty search path, cross-check v1 manifests and buffers with Python, compare windowed audio and exercise a synthetic CLAP effect when GCC is available. Run `python examples/live_patch.py` to compare Live and Batch without using devices. For a historical comparison, render the same saved Glass Orchard project with `--fresh` in each checkout using separate stores, compare every node's `sha256` and null the two exported WAVs with `python -m airlathe compare`.
 
-The [Glass Orchard experiment](../examples/glass/experiment.py) writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The figures below come from one Windows x64 run with Python 3.12 and NumPy 2.x. Timings vary with hardware and load.
+The [Glass Orchard experiment](../examples/glass/experiment.py) writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The measurements and producer trial below date from when the runtime was called Endpin. Commands use the current Airlathe names. Timings vary with hardware and load.
 
 ## Live and Batch parity
 
@@ -20,7 +20,7 @@ The benchmark runs unpaced with synthetic files. Timers measure work inside the 
 
 ## Render, measure, revise
 
-From the checkout root in PowerShell, run `.\endpin.cmd script examples/glass/experiment.py`. This rebuilds the score, two alternatives, three WAVs and the JSON report. It uses a clean temporary object store for benchmarking, then leaves an ordinary persistent run for the selected piece. Copy any edits to generated files out first.
+From the checkout root in PowerShell, run `.\airlathe.cmd script examples/glass/experiment.py`. This rebuilds the score, two alternatives, three WAVs and the JSON report. It uses a clean temporary object store for benchmarking, then leaves an ordinary persistent run for the selected piece. Copy any edits to generated files out first.
 
 Glass Orchard renders to `artifacts/glass-orchard.wav`, a 21.6 second, 48 kHz stereo file. Its [score generator](../examples/glass/score.py) creates 198 events and 12 named signals with 24 total channels. It combines a time-varying inharmonic tine model, a rotating four-channel pad, independent bass and percussion, shared early reflections, a delayed cross-channel feedback loop, convolution and a lookahead sidechain. The [editable score](../examples/glass/project.json) can render without re-running its generator.
 
@@ -101,7 +101,7 @@ For the production Rust core, follow [the transport tests](transport.md#verifica
 
 ## Independent discovery and extension
 
-A fresh Codex agent started without the implementation conversation and used the README, CLI and docs. The assignment specified creative and validation goals, including the documented CLAP test effect. It did not prescribe the composition or implementation. [Seven Steps Offshore](../examples/trial/README.md) records the resulting 7/8 score, decisions and friction. Run `.\endpin.cmd script examples/trial/study.py` with GCC available. This regenerates `examples/trial/generated` and `artifacts/local/trial`.
+A fresh Codex agent started without the implementation conversation and used the README, CLI and docs. The assignment specified creative and validation goals, including the documented CLAP test effect. It did not prescribe the composition or implementation. [Seven Steps Offshore](../examples/trial/README.md) records the resulting 7/8 score, decisions and friction. Run `.\airlathe.cmd script examples/trial/study.py` with GCC available. This regenerates `examples/trial/generated` and `artifacts/local/trial`.
 
 * The agent wrote synthesis and an echo effect without changing runtime source, generated a WAV at half the project rate, routed eight signals, varied timing and pitch, and measured the intermediate tines and final mix.
 * It set a native gain parameter from the measured peak. A new project using only saved plugin state reproduced that result. Separate fresh jobs for four projects matched all 32 node buffers and four plugin state blobs.
@@ -111,17 +111,17 @@ To repeat this evaluation with another harness, supply only a checkout and the g
 
 ## Existing production and native plugins
 
-[revisit.py](../examples/revisit.py) accepts an existing stereo WAV stem, matching MIDI and a trusted MSED VST3 binary. It cuts reverse grains at MIDI note onsets, alternates channels and automates the side mute. Run with `.\endpin.cmd script examples/revisit.py stem.wav part.mid "$env:ENDPIN_MSED_VST3"` after the [optional native build](vst3.md). Set the environment variable to your module path first.
+[revisit.py](../examples/revisit.py) accepts an existing stereo WAV stem, matching MIDI and a trusted MSED VST3 binary. It cuts reverse grains at MIDI note onsets, alternates channels and automates the side mute. Run with `.\airlathe.cmd script examples/revisit.py stem.wav part.mid "$env:AIRLATHE_MSED_VST3"` after the [optional native build](vst3.md). Set the environment variable to your module path first.
 
-The script compares the input excerpt with the imported samples, isolates the grain edit and the plugin contribution, then checks a fresh replay. It writes working copies to `artifacts/local/revisit` and stores snapshots and signals in `.endpin/`. Both locations can contain private music, MIDI events and paths. Keep them out of public archives. Separate [MSED](vst3.md) and [CLAP](clap.md) checks document state recall, smoothing, startup variability and unsupported features.
+The script compares the input excerpt with the imported samples, isolates the grain edit and the plugin contribution, then checks a fresh replay. It writes working copies to `artifacts/local/revisit` and stores snapshots and signals in `.airlathe/`. Both locations can contain private music, MIDI events and paths. Keep them out of public archives. Separate [MSED](vst3.md) and [CLAP](clap.md) checks document state recall, smoothing, startup variability and unsupported features.
 
 ## Regression suite
 
 ```powershell
-$env:ENDPIN_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
-.\endpin.cmd script -m unittest discover -v
+$env:AIRLATHE_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
+.\airlathe.cmd script -m unittest discover -v
 ```
 
-Set that environment variable only when intentionally testing the installed MSED module. Without it the optional test skips. Native fixture compilation needs GCC or Clang and the worker death test uses GCC. All 34 tests passed on the validation host with the VST3 build present. They cover exact event ties, automation at block boundaries, delay cycles, malformed graphs, volatile dependencies, simultaneous writers, corrupt cached audio, helper edits, rate endpoints, PCM24, MIDI tempo maps, float WAV nulls, preset recall, worker death, timeout, memory limits and recovery. A native test module exits the worker during processing. The parent must report the node, publish no failed run, retain its prior manifest, then render successfully.
+Set that environment variable only when intentionally testing the installed MSED module. Without it the optional test skips. Native fixture compilation needs GCC or Clang and the worker death test uses GCC. The historical validation run passed all 34 tests then present, including the optional VST3 check. They cover exact event ties, automation at block boundaries, delay cycles, malformed graphs, volatile dependencies, simultaneous writers, corrupt cached audio, helper edits, rate endpoints, PCM24, MIDI tempo maps, float WAV nulls, preset recall, worker death, timeout, memory limits and recovery. A native test module exits the worker during processing. The parent must report the node, publish no failed run, retain its prior manifest, then render successfully.
 
 An exact sample match establishes numerical reproducibility for these inputs on this system. It does not measure perceived quality or establish that unrelated third-party plugins are deterministic.

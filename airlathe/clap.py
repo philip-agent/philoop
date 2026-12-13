@@ -179,7 +179,7 @@ def _open(path, index):
         desc = Descriptor.from_address(location)
         callback, restart = threading.Event(), threading.Event()
         host = Host(
-            Version(1, 2, 11), None, b"Endpin", b"Endpin", b"", b"1",
+            Version(1, 2, 11), None, b"Airlathe", b"Airlathe", b"", b"1",
             Extension(lambda *args: None), Action(lambda _: restart.set()),
             Action(lambda _: None), Action(lambda _: callback.set()),
         )

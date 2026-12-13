@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from endpin import midi
+from airlathe import midi
 
 
 def smf(*tracks, division=480):

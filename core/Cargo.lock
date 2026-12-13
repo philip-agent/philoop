@@ -190,7 +190,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "endpin-core"
+name = "airlathe-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",

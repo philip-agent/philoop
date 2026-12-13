@@ -13,7 +13,7 @@ if __package__:
 else:
     import iteration
 
-import endpin as ep
+import airlathe as ep
 
 TAPS = ["print", "tines", "send", "space", "harmony", "duck", "sum"]
 

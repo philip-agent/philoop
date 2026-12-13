@@ -10,13 +10,13 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio
-from endpin.project import digest
+import airlathe as ep
+from airlathe import audio
+from airlathe.project import digest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "core/target/release" / ("endpin.exe" if sys.platform == "win32" else "endpin")
+CLI = ROOT / "core/target/release" / ("airlathe.exe" if sys.platform == "win32" else "airlathe")
 
 
 class NativeBatchTests(unittest.TestCase):
@@ -25,11 +25,11 @@ class NativeBatchTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.project = self.root / "score.json"
-        self.store = self.root / ".endpin"
+        self.store = self.root / ".airlathe"
         self.wav = self.root / "clip.wav"
 
     def cli(self, *args, ok=True):
-        env = dict(os.environ, PATH="", PYTHONPATH="", ENDPIN_PYTHON="missing-interpreter")
+        env = dict(os.environ, PATH="", PYTHONPATH="", AIRLATHE_PYTHON="missing-interpreter")
         proc = subprocess.run([CLI, *args], cwd=self.root, env=env, capture_output=True, timeout=20)
         self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
         return json.loads(proc.stdout if ok else proc.stderr)
@@ -69,7 +69,7 @@ class NativeBatchTests(unittest.TestCase):
         self.assertIn("corrupt", self.cli("verify", native.path, ok=False)["message"])
 
     def test_node_names_survive_graph_replacement_and_cli_options(self):
-        from endpin import transport
+        from airlathe import transport
 
         def control(name, value):
             return dict(nodes={name:dict(op="control", value=value)}, outputs=[name])
@@ -212,7 +212,7 @@ class NativeBatchTests(unittest.TestCase):
         self.assertEqual(ep.inventory(self.store)["counts"]["runs"], 2)
 
     def test_standalone_worker_timeout_and_store_lock(self):
-        from endpin.storage import _locked
+        from airlathe.storage import _locked
         ep.save(ep.load(ROOT / "examples/native.json"), self.project)
         with _locked(self.store, create=True, exclusive=True):
             self.assertIn("busy", self.cli("render", self.project, ok=False)["message"])

@@ -16,7 +16,7 @@ from .project import canonical
 from ._mix import artifact
 from .isolation import worker_environment
 
-BINARY = artifact("endpin-audio.exe" if sys.platform == "win32" else "endpin-audio")
+BINARY = artifact("airlathe-audio.exe" if sys.platform == "win32" else "airlathe-audio")
 _COMMAND_TIMEOUT = 15
 
 
@@ -45,9 +45,9 @@ class _GraphIO:
         self.error = None
         self.write_error = None
         self.reader = threading.Thread(target=self._read, args=(proc.stdout,),
-                                       daemon=True, name="endpin-live-output")
+                                       daemon=True, name="airlathe-live-output")
         self.writer = threading.Thread(target=self._write, args=(proc.stdin,),
-                                       daemon=True, name="endpin-live-input")
+                                       daemon=True, name="airlathe-live-input")
         self.reader.start()
         self.writer.start()
 

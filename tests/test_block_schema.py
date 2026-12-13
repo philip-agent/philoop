@@ -1,7 +1,7 @@
 """Processor capability declarations must work before any processor code is loaded."""
 import unittest
 
-import endpin as ep
+import airlathe as ep
 
 
 def project(caps):

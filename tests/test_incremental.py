@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 
 DSP = """
@@ -151,7 +151,7 @@ class IterationTests(unittest.TestCase):
         self.source.write_text("raise Exception()", encoding="utf8")
         self.p["nodes"]["out"]["params"] = {"dry": .75}
         args = dict(start=61, stop=70)
-        with patch("endpin.incremental.call", side_effect=AssertionError("should stay local")):
+        with patch("airlathe.incremental.call", side_effect=AssertionError("should stay local")):
             clip = session.preview(self.p, **args)
             metrics = session.preview(self.p, retain="metrics", **args)
         self.assertEqual(clip.manifest["execution"], "pinned")

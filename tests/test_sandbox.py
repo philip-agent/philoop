@@ -15,11 +15,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-import endpin as ep
-from endpin import WorkerError
-from endpin import _sandbox_worker
+import airlathe as ep
+from airlathe import WorkerError
+from airlathe import _sandbox_worker
 
-sb = importlib.import_module("endpin.sandbox")
+sb = importlib.import_module("airlathe.sandbox")
 IMAGE = "sha256:" + "3" * 64
 
 
@@ -45,11 +45,11 @@ class SandboxTests(unittest.TestCase):
 
     def test_discovery_lists_callable_paths(self):
         api = ep.describe()["api"]
-        self.assertIn("endpin.sandbox", api)
+        self.assertIn("airlathe.sandbox", api)
         for name in api:
             with self.subTest(name=name):
-                self.assertTrue(name.startswith("endpin."))
-                self.assertTrue(callable(attrgetter(name.removeprefix("endpin."))(ep)))
+                self.assertTrue(name.startswith("airlathe."))
+                self.assertTrue(callable(attrgetter(name.removeprefix("airlathe."))(ep)))
 
     def test_redirected_ancestor_rejected_for_project_and_explicit_root(self):
         actual = self.root / "outside"
@@ -114,7 +114,7 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(clip.manifest["stats"]["mix"]["frames"], 8)
         self.assertEqual(list(clip.manifest["files"]), ["tone.py"])
         self.assertNotIn("private", json.dumps(clip.manifest))
-        self.assertFalse((self.root/".endpin").exists())
+        self.assertFalse((self.root/".airlathe").exists())
 
     def test_rejects_image_tags_ambiguous_inputs_and_invalid_limits(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(sb, "_run") as run:
@@ -173,7 +173,7 @@ class SandboxTests(unittest.TestCase):
 
     def test_requires_local_engine_without_privileged_mounts_or_user_config(self):
         with patch.object(sb, "_docker", return_value="docker"):
-            cmd, cleanup = sb._command("/config", IMAGE, "endpin-test", 1024, 4)
+            cmd, cleanup = sb._command("/config", IMAGE, "airlathe-test", 1024, 4)
         for arg in ("--network=none", "--pull=never", "--read-only", "--cap-drop=ALL",
                     "--user=65534:65534", "--pids-limit=64", "--memory=1024m",
                     "--memory-swap=1024m", "--security-opt=no-new-privileges=true",
@@ -184,7 +184,7 @@ class SandboxTests(unittest.TestCase):
                                            "--device", "--env")) for x in cmd))
         self.assertIn(cmd[cmd.index("--host")+1],
                       ("unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine"))
-        self.assertEqual(cleanup[-3:], ["rm", "--force", "endpin-test"])
+        self.assertEqual(cleanup[-3:], ["rm", "--force", "airlathe-test"])
         with patch.object(sb, "_docker", side_effect=WorkerError("unavailable")):
             self.voice.write_text("raise AssertionError('must never execute')")
             with self.assertRaisesRegex(WorkerError, "unavailable"):
@@ -237,30 +237,31 @@ class SandboxTests(unittest.TestCase):
                 with self.assertRaisesRegex(WorkerError, expected):
                     self.call(timeout=timeout)
 
-    @unittest.skipUnless(os.environ.get("ENDPIN_SANDBOX_TEST_IMAGE"), "build sandbox image first")
+    @unittest.skipUnless(os.environ.get("AIRLATHE_SANDBOX_TEST_IMAGE"), "build sandbox image first")
     def test_real_sandbox_rust_patch_and_host_policy(self):
         graph = dict(nodes={"level": dict(op="control", value=.125)}, outputs=["level"])
         project = dict(version=1, rate=48000, frames=100, output="voice",
                        nodes={"voice": dict(op="patch", graph=graph)})
-        clip = ep.run(project, policy="sandboxed", image=os.environ["ENDPIN_SANDBOX_TEST_IMAGE"],
+        clip = ep.run(project, policy="sandboxed", image=os.environ["AIRLATHE_SANDBOX_TEST_IMAGE"],
                       start=97, stop=100)
         np.testing.assert_array_equal(clip.audio(), np.full((1, 3), .125, dtype="f4"))
         self.assertEqual(clip.manifest["execution"], "sandboxed")
 
-    @unittest.skipUnless(os.environ.get("ENDPIN_SANDBOX_TEST_IMAGE"), "build sandbox image first")
+    @unittest.skipUnless(os.environ.get("AIRLATHE_SANDBOX_TEST_IMAGE"), "build sandbox image first")
     def test_container_boundary_and_worker(self):
         self.voice.write_text(
             "import os, pathlib\n"
+            "from endpin.network import Node, run\n"
             "def process(c):\n"
             "    assert os.getuid() == 65534\n"
             "    assert os.listdir('/sys/class/net') == ['lo']\n"
-            "    assert os.getenv('ENDPIN_SECRET_TEST') is None\n"
+            "    assert os.getenv('AIRLATHE_SECRET_TEST') is None\n"
             "    assert not pathlib.Path('/var/run/docker.sock').exists()\n"
             "    assert not (c.files['helper'].parent/'sibling').exists()\n"
             "    return [0.25] * c.frames\n", encoding="utf8")
         (self.root/"sibling").write_text("private")
         (self.root/"helper").touch()
         self.p["nodes"]["src"]["files"] = dict(helper="helper")
-        with patch.dict(os.environ, ENDPIN_SECRET_TEST="fake"):
-            clip = sb.sandbox(self.p, root=self.root, image=os.environ["ENDPIN_SANDBOX_TEST_IMAGE"])
+        with patch.dict(os.environ, AIRLATHE_SECRET_TEST="fake"):
+            clip = sb.sandbox(self.p, root=self.root, image=os.environ["AIRLATHE_SANDBOX_TEST_IMAGE"])
         np.testing.assert_array_equal(clip.audio(), np.full((1, 16), .0625, dtype="f4"))

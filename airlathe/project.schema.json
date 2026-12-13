@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Endpin project v1",
-  "description": "A finite signal graph for Batch mode. Use endpin.validate for graph references, cycles, sample bounds, ordering and host path checks.",
+  "title": "Airlathe project v1",
+  "description": "A finite signal graph for Batch mode. Use airlathe.validate for graph references, cycles, sample bounds, ordering and host path checks.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "rate", "frames", "nodes", "output"],
@@ -238,7 +238,7 @@
     },
     "graph": {
       "title": "Rust signal graph",
-      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. Live accepts 16 MiB per request. The separate endpin-audio process command accepts 64 MiB including edits.",
+      "description": "Acyclic graph shared by Live sessions and Batch patches. Each node computes one scalar per frame. The Rust compiler checks references, channels, event bounds and aggregate limits. Live accepts 16 MiB per request. The separate airlathe-audio process command accepts 64 MiB including edits.",
       "type": "object", "additionalProperties": false,
       "required": ["nodes", "outputs"],
       "properties": {

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from endpin import _native, audio
+from airlathe import _native, audio
 
 
 def reference(params, rate, source_rate, a, gain):

@@ -10,9 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio
-from endpin.monitor import monitor_project, pin_effects
+import airlathe as ep
+from airlathe import audio
+from airlathe.monitor import monitor_project, pin_effects
 
 
 WORKER = Path(ep.__file__).resolve().with_name("_monitor.py")
@@ -74,6 +74,13 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(out[0, -1], self.x[0, -1] / 16)
         self.assertNotIn("inputs", self.effect)
         self.assertNotIn("channels", self.effect["capabilities"])
+
+    def test_v1_monitor_imports_match_batch(self):
+        (self.root / "gain.py").write_text(
+            "from endpin import audio, midi\n"
+            "import airlathe\n"
+            "assert audio is airlathe.audio and midi is airlathe.midi\n" + PROCESSOR)
+        self.check_batch()
 
     def test_next_insert_does_not_freeze_upstream_scratch(self):
         (self.root / "scratch.py").write_text(

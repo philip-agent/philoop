@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
+import airlathe as ep
 
 
 DSP = """
@@ -243,7 +243,7 @@ class CheckpointTests(unittest.TestCase):
     def test_cli_preview_accepts_a_manifest_path(self):
         run = ep.render(self.p, **self.opts)
         path = ep.save(self.edit(), self.root / "edited.json")
-        result = subprocess.run([sys.executable, "-m", "endpin", "preview", path, "--base", run.path,
+        result = subprocess.run([sys.executable, "-m", "airlathe", "preview", path, "--base", run.path,
                                  "--start", "55", "--stop", "59", "--store", self.store],
                                 check=True, timeout=30, capture_output=True)
         m = json.loads(result.stdout)

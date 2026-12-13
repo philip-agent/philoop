@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 RATE = 48000
 
@@ -85,7 +85,7 @@ def main():
     if not report["complete"] or report["graph"]["nonfinite_frames"]:
         raise RuntimeError(report)
     ep.save(project(graph, frames), root/"project.json")
-    run = ep.render(root/"project.json", store=root/".endpin")
+    run = ep.render(root/"project.json", store=root/".airlathe")
     run.export(root/"batch.wav")
     monitor = audio.read(root/"monitor.wav")[1]
     if run.audio().tobytes() != monitor.tobytes():

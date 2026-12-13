@@ -11,7 +11,7 @@ from threading import Barrier
 
 import numpy as np
 
-from endpin import _chunks, _native, audio
+from airlathe import _chunks, _native, audio
 
 
 def npy(a):

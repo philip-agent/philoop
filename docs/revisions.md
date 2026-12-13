@@ -1,6 +1,6 @@
 # Committing incremental revisions
 
-A committed render is a complete snapshot. Endpin can share identical audio across snapshots without requiring any changes to project JSON. When a processor declares enough information to resume, passing an earlier run to `render` can also reduce computation.
+A committed render is a complete snapshot. Airlathe can share identical audio across snapshots without requiring any changes to project JSON. When a processor declares enough information to resume, passing an earlier run to `render` can also reduce computation.
 
 ## Edit a trusted project
 
@@ -9,7 +9,7 @@ Run from a checkout with NumPy installed. This example uses only synthetic input
 ~~~python
 from pathlib import Path
 import tempfile
-import endpin as ep
+import airlathe as ep
 
 with tempfile.TemporaryDirectory() as tmp:
     store = Path(tmp)/"store"
@@ -30,8 +30,8 @@ The original Glass Orchard includes whole-song transforms. Run `python benchmark
 The CLI accepts the same baseline for planning and committing. Use the path returned under `manifest` by a previous trusted render.
 
 ~~~sh
-python -m endpin plan edited.json --base .endpin/runs/RUN_ID.json --pretty
-python -m endpin render edited.json --base .endpin/runs/RUN_ID.json
+python -m airlathe plan edited.json --base .airlathe/runs/RUN_ID.json --pretty
+python -m airlathe render edited.json --base .airlathe/runs/RUN_ID.json
 ~~~
 
 ## What is shared
@@ -47,10 +47,10 @@ python -m endpin render edited.json --base .endpin/runs/RUN_ID.json
 Supply `base=run` or a manifest path to use a proven prefix of a changed, previously retained signal. The same [causality checks](checkpoints.md) apply to previews and commits. Runtime, file, timeline, seed and processor definition changes can invalidate a prefix. Volatile nodes and their dependents cannot supply one. A processor must honor its declared range, event and state contracts.
 
 * A range processor starts early enough to cover its declared history. The old prefix replaces that overlap. A mix can recompute only its suffix when its own settings are unchanged and an upstream edit has a known earliest effect.
-* A [block processor](checkpoints.md) resumes from a verified checkpoint before the earliest affected block, accounting for lookahead. Endpin copies earlier authenticated states into a new independent checkpoint file. The remaining blocks generate new states. Missing eligible checkpoints cause a full computation. Corrupted referenced data stops publication.
+* A [block processor](checkpoints.md) resumes from a verified checkpoint before the earliest affected block, accounting for lookahead. Airlathe copies earlier authenticated states into a new independent checkpoint file. The remaining blocks generate new states. Missing eligible checkpoints cause a full computation. Corrupted referenced data stops publication.
 * Other processors compute from frame zero. This includes native effects, Rust patches and arbitrary Python without a range or block contract. Sharing equal chunks still works after full recomputation. Whole-object hits come from the destination store. A separate source store can supply a prefix but does not automatically import every unchanged object.
 * `fresh=True` bypasses DSP and checkpoint reuse. Even a fresh render can share equal physical chunks. Use another empty store for an independent reference.
 
 Inspect `computed_frames` and optional `resume` on each committed node. The `frame` is the first newly computed frame, and `prefix` is the number of prior output frames retained. For range processors the difference is the overlap. The planner's `span` describes DSP work. Restoring, analyzing, hashing and publishing a complete revision can still touch the entire signal. This implementation optimizes disk growth and processor work, with full-length contiguous buffers still required in parts of the renderer.
 
-Use `python -m endpin collect` to review unused files. [Collection and budgets](storage.md) explains which content survives after you explicitly retire a run.
+Use `python -m airlathe collect` to review unused files. [Collection and budgets](storage.md) explains which content survives after you explicitly retire a run.

@@ -148,12 +148,12 @@ fn vst3(
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut data = input.data.clone();
     let mut out = Signal::new(input.channels, input.frames)?;
-    // SAFETY: The trusted adapter owns its return buffer until endpin_free.
+    // SAFETY: The trusted adapter owns its return buffer until airlathe_free.
     // All pointer arguments are backed by storage lasting through the call.
     unsafe {
         let lib = libloading::Library::new(host)?;
-        let run = lib.get::<Run>(b"endpin_run\0")?;
-        let free = lib.get::<Free>(b"endpin_free\0")?;
+        let run = lib.get::<Run>(b"airlathe_run\0")?;
+        let free = lib.get::<Free>(b"airlathe_free\0")?;
         let raw = run(
             path.as_ptr(),
             index.try_into()?,

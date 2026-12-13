@@ -11,8 +11,8 @@ import wave
 from pathlib import Path
 
 import numpy as np
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 
 class RuntimeTests(unittest.TestCase):
@@ -101,7 +101,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cli_checkout_and_integrity(self):
         def cli(*args, ok=True):
-            proc = subprocess.run([sys.executable, "-m", "endpin", *args],
+            proc = subprocess.run([sys.executable, "-m", "airlathe", *args],
                                   capture_output=True, timeout=15)
             self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
             return json.loads(proc.stdout if ok else proc.stderr)

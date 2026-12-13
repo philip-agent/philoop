@@ -5,8 +5,8 @@ Each run manifest under `STORE/runs/` protects its project snapshot, declared as
 ## Check usage
 
 ~~~sh
-python -m endpin inventory --store .endpin --budget-bytes 2000000000
-python -m endpin collect --store .endpin
+python -m airlathe inventory --store .airlathe --budget-bytes 2000000000
+python -m airlathe collect --store .airlathe
 ~~~
 
 `inventory` checks store structure and metadata without reading the audio payload. `collect` also verifies the stored content, including snapshot inputs, audio, plugin state and checkpoint hashes. Both return JSON. A collection is a dry run by default.
@@ -27,9 +27,9 @@ The budget is advisory. Callers decide whether to retain more work, cancel a job
 ## Review and retire runs
 
 ~~~python
-import endpin as ep
+import airlathe as ep
 
-store = ".endpin"
+store = ".airlathe"
 print(ep.inventory(store, budget_bytes=2_000_000_000))
 # Supply the manifest paths returned by renders you intend to retire.
 def retirement_plan(paths):
@@ -39,14 +39,14 @@ def retirement_plan(paths):
 To review one run from the shell, substitute its complete manifest path below. Repeat `--retire` to select more runs.
 
 ~~~sh
-python -m endpin collect --store .endpin --retire .endpin/runs/RUN_ID.json
+python -m airlathe collect --store .airlathe --retire .airlathe/runs/RUN_ID.json
 ~~~
 
 Review the candidate list. After confirming that you no longer need those runs, add `--apply` to the same command or pass `apply=True` to `ep.collect`. Applying a plan is irreversible. Each invocation recomputes reachability from the current manifests. Without any `retire` paths, applying collection removes only unreferenced content, such as completed objects left by an interrupted render. A manifest copied outside `STORE/runs/` offers no protection. Use `run.checkout(directory)` and keep reference exports before retiring a performance whose exact sound may be hard to reproduce.
 
 ## Operational limits
 
-* Use a trusted local store. Keep unrelated data elsewhere. Only Endpin's managed filenames and content directories participate in collection. Temporary and unknown names outside managed entries remain in place. Unexpected snapshot contents, broken references, invalid manifests and links or junctions in managed paths stop collection.
-* Current renders hold a shared file lock through manifest publication. Scans need exclusive access and fail promptly when the store is busy. Retry after active jobs finish. Close mappings and finish using a run before retiring it. Keep older Endpin clients and manual edits out of the store during collection.
-* The zero-byte `.endpin.lock` file remains after use. Do not move or replace it. A legacy store with valid run manifests can be inspected without creating this file. On the first applied collection, Endpin verifies the legacy store before creating the lock and repeats verification while holding it. Collection refuses to claim orphan-only directories without an existing marker.
+* Use a trusted local store. Keep unrelated data elsewhere. Only Airlathe's managed filenames and content directories participate in collection. Temporary and unknown names outside managed entries remain in place. Unexpected snapshot contents, broken references, invalid manifests and links or junctions in managed paths stop collection.
+* Current renders hold a shared file lock through manifest publication. Scans need exclusive access and fail promptly when the store is busy. Retry after active jobs finish. Close mappings and finish using a run before retiring it. Keep clients that predate locking and manual edits out of the store during collection.
+* The zero-byte `.endpin.lock` file keeps the same name for compatibility with earlier v1 clients, including when you pass `--store .endpin`. It remains after use. Do not move or replace it. A legacy store with valid run manifests can be inspected without creating this file. On the first applied collection, Airlathe verifies the legacy store before creating the lock and repeats verification while holding it. Collection refuses to claim orphan-only directories without an existing marker.
 * Verification happens before deletion. Retirement removes the named manifests first, then unreferenced files. This operation is not transactional. An interruption or a filesystem error can leave orphans or incomplete entries. Preserve the directory, inspect any error and recover damaged entries from backup before trying again.

@@ -8,8 +8,8 @@ import unittest
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio, vst3
+import airlathe as ep
+from airlathe import audio, vst3
 
 
 class AdapterTests(unittest.TestCase):
@@ -39,10 +39,10 @@ class AdapterTests(unittest.TestCase):
                 ep.probe(module)
 
 
-@unittest.skipUnless(os.environ.get("ENDPIN_MSED_VST3"), "Set ENDPIN_MSED_VST3 for the MSED test")
+@unittest.skipUnless(os.environ.get("AIRLATHE_MSED_VST3"), "Set AIRLATHE_MSED_VST3 for the MSED test")
 class MsedTests(unittest.TestCase):
     def test_round_trip(self):
-        info = ep.probe(os.environ["ENDPIN_MSED_VST3"])
+        info = ep.probe(os.environ["AIRLATHE_MSED_VST3"])
         self.assertEqual((info["name"], info["inputs"], info["outputs"]), ("MSED", 2, 2))
         self.assertTrue(info["state"])
         mid = next(k for k, p in info["params"].items() if p["name"] == "MidMute")

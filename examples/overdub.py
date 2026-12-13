@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 
 def main():

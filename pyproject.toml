@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "endpin"
+name = "airlathe"
 version = "0.1.0"
 description = "Rust audio runtime with Python scripting and custom processors"
 readme = "README.md"
@@ -13,10 +13,10 @@ requires-python = ">=3.11"
 dependencies = ["numpy>=2,<3"]
 
 [project.scripts]
-endpin = "endpin.__main__:main"
+airlathe = "airlathe.__main__:main"
 
 [tool.setuptools]
-packages = ["endpin"]
+packages = ["airlathe"]
 
 [tool.setuptools.package-data]
-endpin = ["project.schema.json"]
+airlathe = ["project.schema.json"]

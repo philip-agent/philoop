@@ -1,21 +1,21 @@
 [package]
-name = "endpin-core"
+name = "airlathe-core"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
 
 [lib]
-name = "endpin_core"
+name = "airlathe_core"
 path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "endpin-audio"
+name = "airlathe-audio"
 path = "src/main.rs"
 
 [[bin]]
-name = "endpin"
+name = "airlathe"
 path = "src/cli.rs"
 
 [features]

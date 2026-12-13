@@ -23,11 +23,11 @@ class BuildRuntime(build_py):
         metadata = subprocess.check_output(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", *options])
         release = Path(json.loads(metadata)["target_directory"]) / "release"
-        dest = Path(self.build_lib) / "endpin"
+        dest = Path(self.build_lib) / "airlathe"
         dest.mkdir(parents=True, exist_ok=True)
-        library = {"win32": "endpin_core.dll", "darwin": "libendpin_core.dylib"}.get(
-            sys.platform, "libendpin_core.so")
-        for name in (library, "endpin-audio.exe" if sys.platform == "win32" else "endpin-audio"):
+        library = {"win32": "airlathe_core.dll", "darwin": "libairlathe_core.dylib"}.get(
+            sys.platform, "libairlathe_core.so")
+        for name in (library, "airlathe-audio.exe" if sys.platform == "win32" else "airlathe-audio"):
             shutil.copy2(release / name, dest / name)
 
 

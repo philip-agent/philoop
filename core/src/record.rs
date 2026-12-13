@@ -95,7 +95,7 @@ pub fn start(
     let complete = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&complete);
     let worker = thread::Builder::new()
-        .name("endpin-record".into())
+        .name("airlathe-record".into())
         .spawn(move || {
             let summary = sink.drain()?;
             finished.store(true, Ordering::Release);

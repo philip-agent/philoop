@@ -9,15 +9,15 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio, transport
+import airlathe as ep
+from airlathe import audio, transport
 
 
 def level(value, **changes):
     return {"nodes": {"v": dict(op="control", value=value, **changes)}, "outputs": ["v"]}
 
 
-@unittest.skipUnless(transport.BINARY.is_file(), "build endpin-audio in release mode")
+@unittest.skipUnless(transport.BINARY.is_file(), "build airlathe-audio in release mode")
 class LiveTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -170,7 +170,7 @@ class LiveTests(unittest.TestCase):
         audio.write(self.src, np.zeros(101), 48000)
         graph = self.root / "graph.json"
         graph.write_text(json.dumps(ep.describe()["live"]["example"]))
-        result = subprocess.run([sys.executable, "-m", "endpin", "rehearse", self.src, self.take,
+        result = subprocess.run([sys.executable, "-m", "airlathe", "rehearse", self.src, self.take,
                                  "--monitor-file", self.wet, "--graph", graph, "--tap", "wave"],
                                 capture_output=True, check=True, timeout=15)
         self.assertEqual(json.loads(result.stdout)["graph"]["taps"], ["wave"])

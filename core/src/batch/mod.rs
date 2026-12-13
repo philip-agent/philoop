@@ -413,7 +413,7 @@ type Callback = extern "C" fn(u32, *const u8, usize) -> i32;
 /// The host must keep the request readable until return. The callback may
 /// only read the supplied bytes during the call and must never unwind.
 #[no_mangle]
-pub unsafe extern "C" fn endpin_batch_v1(ptr: *const u8, len: usize, callback: Callback) -> i32 {
+pub unsafe extern "C" fn airlathe_batch_v1(ptr: *const u8, len: usize, callback: Callback) -> i32 {
     if ptr.is_null() || len > isize::MAX as usize {
         return -1;
     }

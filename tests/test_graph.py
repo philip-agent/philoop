@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-import endpin as ep
+import airlathe as ep
 
 
 KEY = """

@@ -8,17 +8,17 @@ From the repository root, use the editable Python installation from the [quick s
 
 ~~~sh
 cargo build --release --locked --manifest-path core/Cargo.toml
-python -m endpin describe --section transport --pretty
-python -m endpin describe --section api --pretty
-python -m endpin devices
+python -m airlathe describe --section transport --pretty
+python -m airlathe describe --section api --pretty
+python -m airlathe devices
 ~~~
 
-On Windows the checkout launcher also accepts these commands, for example `.\endpin.cmd devices`. Device enumeration reports local names, IDs and default formats. Keep those details private. A listed default format is only a starting point for selection. Opening fails if the exact rate and channel count are unavailable.
+On Windows the checkout launcher also accepts these commands, for example `.\airlathe.cmd devices`. Device enumeration reports local names, IDs and default formats. Keep those details private. A listed default format is only a starting point for selection. Opening fails if the exact rate and channel count are unavailable.
 
 A headless build adds `--no-default-features` to the Cargo command. It supplies Batch and file rehearsal and rejects physical device operations. Python looks for the shared library and Live executable inside the installed package, then in `core/target/release` relative to the checkout. Use the standard Cargo target directory for an editable installation. Platform wheels include both artifacts. Cargo also builds the [standalone Batch CLI](../README.md#start-from-a-checkout).
 
-* `ENDPIN_MIX=auto` uses Rust in a built installation. The low-level mix test helper can use NumPy without a build. Project validation and execution always require the library.
-* `ENDPIN_MIX=rust` requires the library. `ENDPIN_MIX=numpy` pins the fallback. Set the variable before rendering.
+* `AIRLATHE_MIX=auto` uses Rust in a built installation. The low-level mix test helper can use NumPy without a build. Project validation and execution always require the library.
+* `AIRLATHE_MIX=rust` requires the library. `AIRLATHE_MIX=numpy` pins the fallback. Set the variable before rendering.
 * Discovery reports `mixer_requested`, `mixer_library_present` and the selected `mixer` without loading the library. An unavailable or invalid selection gives a null mixer. Rendering still enforces the requested backend.
 * Inspect `run.manifest["environment"]["mix"]` for the choice and native SHA-256. A backend change invalidates cached graph objects. The mixer processes sorted ports in float64, then the worker stores float32. No project migration is required.
 
@@ -26,7 +26,7 @@ A headless build adds `--no-default-features` to the Cargo command. It supplies 
 
 ~~~sh
 python examples/overdub.py
-python -m endpin rehearse source.wav new-take.wav --backing backing.wav --monitor-file monitor.wav --monitor-gain 0.25
+python -m airlathe rehearse source.wav new-take.wav --backing backing.wav --monitor-file monitor.wav --monitor-gain 0.25
 ~~~
 
 The [example](../examples/overdub.py) generates its own inputs, checks placement at frame 137, then independently renders the saved project again. The second command expects existing source and backing WAVs. The source determines the rate, width and duration. Without `--paced`, rehearsal waits for writer capacity and runs as quickly as possible. With `--paced` it submits blocks against a wall clock. Both modes use the Rust callback processing and writer code. File rehearsal has no device access, device jitter or independent hardware clocks.
@@ -38,14 +38,14 @@ See [Live graphs](live.md) for instruments and effects. Pass `--graph graph.json
 The following commands access real hardware. The first records at most ten seconds from the default input. The second produces sound. Choose a new path for every take. The parent directory must exist.
 
 ~~~sh
-python -m endpin record take-01.wav --frames 480000 --rate 48000 --channels 2
-python -m endpin play take-01.wav --gain 0.25
+python -m airlathe record take-01.wav --frames 480000 --rate 48000 --channels 2
+python -m airlathe play take-01.wav --gain 0.25
 ~~~
 
 Use `--input-device` or `--output-device` with an ID returned by `devices`. Omit either to select that direction's default. Ctrl+C in the Python CLI requests a graceful stop. Wait for the final report before using the file. Recording defaults to dry capture only. Add `--backing accompaniment.wav` to hear a prepared backing mix, or a nonzero `--monitor-gain` to hear the input. Use headphones when monitoring a microphone. The dry WAV always contains the unprocessed input. Keep private takes and their metadata outside public archives.
 
 ~~~python
-import endpin as ep
+import airlathe as ep
 
 # The caller has selected a device with two 48 kHz input channels.
 session = ep.record("take-02.wav", frames=48000 * 60, channels=2,
@@ -90,8 +90,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 graph = dict(nodes=dict(a=dict(op="input", channel=0),
                         b=dict(op="backing", channel=0),
@@ -130,7 +130,7 @@ with TemporaryDirectory() as tmp:
   silence. These triples map output time to backing frames. To map them
   to hardware capture time, measure the relationship between the device
   clocks separately. Retain the take report and any timing reference
-  for later analysis by a producer such as Roomful.
+  for later analysis by a producer such as Endpin.
 * To keep the Live sound, call `ep.performance_project(report, source="dry.wav",
   backing="backing.wav")` for a graph session. Omit absent ports. Keep
   project-relative files, the report and [effect sources](monitor.md)
@@ -149,17 +149,17 @@ with TemporaryDirectory() as tmp:
 * The input callback hands interleaved frames to a preallocated, bounded queue before feeding the monitor. The disk thread writes 32-bit float WAV, checkpoints its header about once per second of data and finalizes on stop. `block` and `slots` default to 256 and 128. They set writer storage, not the device buffer size. Short callbacks can use part of a slot. The queue holds at most 16,777,216 samples. Input and output widths are 1–256 channels, subject to device support.
 * Each monitor queue uses up to eight slots' worth of frames. A mono input feeds each output. Wider inputs map in channel order up to the output width. Unmapped monitor channels are silent. A backing WAV must match the rate and be mono or match the output width. By default it plays once and pads with silence or ends at the take limit. File inputs are preloaded, with a 512 MiB decoded limit per WAV. Takes must fit a standard RIFF file under 4 GiB.
 * A new `take.wav` gets a neighboring `take.wav.json` report. Existing takes, reports and monitor files are protected against overwriting. When `complete` is false, check `stopped`, `stream_error`, `writer_error` and `gaps`. Recorded gaps are half-open frame ranges replaced with silence to retain placement. The monitor's overflow and underflow frame counts are independent of disk gaps. A monitor error after startup allows dry capture to finish. On device or writer error, the API raises. Inspect the preserved WAV and report. Unknown persisted frame or gap counts after writer failure are null. A failed start may leave an empty take. File-system failure or abrupt termination can prevent the report or final header update. Preserve any partial file before recovery.
-* Playback and capture use independent device streams. Endpin applies no driver latency or clock drift correction. Zero reported gaps establishes queue continuity only. The gain and channel mapping rules above apply to the default monitor. Graphs use explicit channel indices and accept any supported backing width at the session rate.
+* Playback and capture use independent device streams. Airlathe applies no driver latency or clock drift correction. Zero reported gaps establishes queue continuity only. The gain and channel mapping rules above apply to the default monitor. Graphs use explicit channel indices and accept any supported backing width at the session rate.
 
 ## Native protocol
 
-Other harnesses can run `endpin-audio devices` or `endpin-audio run` from the release directory. Send one UTF-8 JSON line followed by a newline for `run`. Optionally send another line containing `stop`. [Graph sessions](live.md#native-protocol) can accept additional commands and emit one reply per command. All sessions return a final JSON report on success. Startup and transport errors use standard error and a nonzero status. The process runs with local user permissions. No untrusted project should generate device requests automatically.
+Other harnesses can run `airlathe-audio devices` or `airlathe-audio run` from the release directory. Send one UTF-8 JSON line followed by a newline for `run`. Optionally send another line containing `stop`. [Graph sessions](live.md#native-protocol) can accept additional commands and emit one reply per command. All sessions return a final JSON report on success. Startup and transport errors use standard error and a nonzero status. The process runs with local user permissions. No untrusted project should generate device requests automatically.
 
 ~~~json
 {"mode":"rehearse","source":"source.wav","take":"dry.wav","monitor_file":"monitor.wav","output_channels":2,"monitor_gain":0.25,"backing_gain":1,"block":256,"slots":128}
 ~~~
 
-The common fields are `mode`, `output_channels`, `monitor_gain`, `backing_gain`, `block` and `slots`. `record` requires `take`, `frames`, `rate` and `channels`, with optional `input_device`, `backing` and `output_device`. `play` requires `backing` and accepts `output_device`. `rehearse` requires `source` and `take` and accepts `paced`, `monitor_file` and `backing`. See [the plan validator](../core/src/plan.rs) and [the Python adapter](../endpin/transport.py).
+The common fields are `mode`, `output_channels`, `monitor_gain`, `backing_gain`, `block` and `slots`. `record` requires `take`, `frames`, `rate` and `channels`, with optional `input_device`, `backing` and `output_device`. `play` requires `backing` and accepts `output_device`. `rehearse` requires `source` and `take` and accepts `paced`, `monitor_file` and `backing`. See [the plan validator](../core/src/plan.rs) and [the Python adapter](../airlathe/transport.py).
 
 ## Verification
 

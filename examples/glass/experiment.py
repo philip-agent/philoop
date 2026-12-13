@@ -7,8 +7,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 from score import RATE, FRAMES, score
 
 HERE = Path(__file__).resolve().parent

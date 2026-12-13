@@ -1,7 +1,7 @@
 # Monitor a dry take through a processor chain
 
 Keep the recorded input independent of the sound used to perform. A list of
-inserts can run on the incoming signal during `record` and `rehearse`. Endpin
+inserts can run on the incoming signal during `record` and `rehearse`. Airlathe
 stores the chain in the take report. Use the same declarations on the dry
 take in Batch to check the sound, change an effect or compare wet and dry.
 
@@ -26,12 +26,12 @@ def process(c):
     return y, x[:, -1].tobytes()
 ~~~
 
-Run from that directory with Endpin on the import path and the release
+Run from that directory with Airlathe on the import path and the release
 audio process built.
 
 ~~~python
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 effects = [{"op": "python", "source": "smooth.py", "capabilities": {"block": 512}}]
 report = ep.rehearse("source.wav", "dry.wav", monitor_file="heard.wav",

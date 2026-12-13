@@ -1,6 +1,6 @@
 //! One transport per process. A request is one JSON line. "stop" gracefully
 //! closes a running session. Losing stdin alone never abandons a bounded take.
-use endpin_core::{control, monitor, plan, record, transport, LINE_LIMIT};
+use airlathe_core::{control, monitor, plan, record, transport, LINE_LIMIT};
 #[cfg(feature = "devices")]
 mod device;
 #[cfg(feature = "devices")]

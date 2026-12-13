@@ -11,7 +11,7 @@ parser.add_argument("--compiler", default="g++")
 args = parser.parse_args()
 if not args.sdk or not (args.sdk / "pluginterfaces/vst/ivstaudioprocessor.h").is_file():
     parser.error("Set VST3_SDK or --sdk to the directory containing pluginterfaces/")
-target = here / "endpin_vst3.dll"
+target = here / "airlathe_vst3.dll"
 subprocess.run([args.compiler, "-std=c++17", "-O2", "-Wall", "-Wextra",
                 "-isystem", args.sdk, "-shared", "-static", "-s",
                 here / "vst3.cpp", "-o", target], check=True)

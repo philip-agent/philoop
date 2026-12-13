@@ -8,7 +8,7 @@ from pathlib import Path
 from .project import sha
 
 
-_NAME = {"win32": "endpin_core.dll", "darwin": "libendpin_core.dylib"}
+_NAME = {"win32": "airlathe_core.dll", "darwin": "libairlathe_core.dylib"}
 
 
 def artifact(name):
@@ -18,12 +18,12 @@ def artifact(name):
     return packaged.parents[1] / "core" / "target" / "release" / name
 
 
-LIBRARY = artifact(_NAME.get(sys.platform, "libendpin_core.so"))
+LIBRARY = artifact(_NAME.get(sys.platform, "libairlathe_core.so"))
 
 
 def describe():
     """Inspect the mixer configuration without loading code or validating a render."""
-    mode = os.environ.get("ENDPIN_MIX", "auto")
+    mode = os.environ.get("AIRLATHE_MIX", "auto")
     present = LIBRARY.is_file()
     choices = {"auto": "rust" if present else "numpy", "numpy": "numpy",
                "rust": "rust" if present else None}
@@ -35,9 +35,9 @@ def backend():
     """Resolve the selected backend strictly before rendering."""
     info = describe()
     if info["mixer_requested"] == "invalid":
-        raise ValueError("ENDPIN_MIX must be auto, numpy or rust")
+        raise ValueError("AIRLATHE_MIX must be auto, numpy or rust")
     if info["mixer"] is None:
-        raise FileNotFoundError("ENDPIN_MIX=rust requires a release build of endpin-core")
+        raise FileNotFoundError("AIRLATHE_MIX=rust requires a release build of airlathe-core")
     return info["mixer"]
 
 
@@ -54,9 +54,9 @@ class Mixer:
         self.identity = {"backend": "numpy"} if reference else identity()
         self.add = None
         if self.identity["backend"] == "rust":
-            self.add = C.CDLL(str(LIBRARY)).endpin_mix_add_v1
+            self.add = C.CDLL(str(LIBRARY)).airlathe_mix_add_v1
             if self.identity["sha256"] != sha(LIBRARY):
-                raise RuntimeError("endpin-core changed while loading, retry the render")
+                raise RuntimeError("airlathe-core changed while loading, retry the render")
             self.add.argtypes = [C.c_void_p, C.c_size_t, C.c_size_t, C.c_double,
                                  C.c_void_p, C.c_void_p, C.c_size_t]
             self.add.restype = C.c_int
@@ -93,5 +93,5 @@ class Mixer:
                                   None if curve is None else curve.ctypes.data,
                                   out.ctypes.data, width)
                 if status:
-                    raise ValueError("invalid buffers for endpin-core mix")
+                    raise ValueError("invalid buffers for airlathe-core mix")
         return out

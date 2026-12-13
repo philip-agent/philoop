@@ -7,8 +7,8 @@ import json
 import sys
 from pathlib import Path
 
-import endpin as ep
-from endpin import audio, midi
+import airlathe as ep
+from airlathe import audio, midi
 
 
 def answer(c):

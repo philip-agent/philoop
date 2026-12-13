@@ -14,8 +14,8 @@ import numpy as np
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CHECKOUT))
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 GLASS = CHECKOUT / "examples" / "glass"
 MEMORY_MB = 4096

@@ -1,6 +1,6 @@
 //! Standalone CLI for trusted v1 projects. No Python interpreter or device is required.
+use airlathe_core::batch::{self, project};
 use anyhow::{bail, ensure, Context, Result};
-use endpin_core::batch::{self, project};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -10,12 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "endpin check PROJECT
-endpin plan PROJECT [--start FRAME --stop FRAME] [OPTIONS]
-endpin preview PROJECT --start FRAME --stop FRAME [--wav NEW.wav] [OPTIONS]
-endpin render PROJECT [--wav NEW.wav] [OPTIONS]
-endpin verify MANIFEST
-endpin export MANIFEST NEW.wav [--node NODE]
+const USAGE: &str = "airlathe check PROJECT
+airlathe plan PROJECT [--start FRAME --stop FRAME] [OPTIONS]
+airlathe preview PROJECT --start FRAME --stop FRAME [--wav NEW.wav] [OPTIONS]
+airlathe render PROJECT [--wav NEW.wav] [OPTIONS]
+airlathe verify MANIFEST
+airlathe export MANIFEST NEW.wav [--node NODE]
 
 Options: --store DIR  --target NODE (repeatable)  --base MANIFEST
          --fresh  --retain all|targets|metrics  --pretty
@@ -27,6 +27,7 @@ fn lock(root: &Path, create: bool) -> Result<Option<fs::File>> {
     if create {
         fs::create_dir_all(root)?;
     }
+    // Share the lock with older v1 binaries and the Python API.
     let path = root.join(".endpin.lock");
     if !create && !path.try_exists()? {
         return Ok(None);
@@ -39,7 +40,7 @@ fn lock(root: &Path, create: bool) -> Result<Option<fs::File>> {
         .open(path)?;
     ensure!(file.metadata()?.len() == 0, "invalid store lock");
     file.try_lock_shared()
-        .context("Endpin store busy, retry when jobs finish")?;
+        .context("Airlathe store busy, retry when jobs finish")?;
     Ok(Some(file))
 }
 
@@ -158,7 +159,7 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
         "{USAGE}"
     );
     let mut request = json!({"action":action, "standalone":true});
-    let mut store = PathBuf::from(".endpin");
+    let mut store = PathBuf::from(".airlathe");
     let mut targets = Vec::new();
     let mut wav = None;
     let mut timeout = None;
@@ -209,7 +210,7 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
             }
             ensure!(
                 p["nodes"][id]["op"] != "python",
-                "{id} requires the isolated Python worker. Run python -m endpin {action}"
+                "{id} requires the isolated Python worker. Run python -m airlathe {action}"
             );
         }
     }
@@ -219,7 +220,7 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
     if order.iter().any(|id| p["nodes"][id]["op"] == "patch") {
         environment["patch_sha256"] = json!(binary);
     }
-    if let Some(adapter) = env::var_os("ENDPIN_VST3_ADAPTER") {
+    if let Some(adapter) = env::var_os("AIRLATHE_VST3_ADAPTER") {
         let path = std::path::absolute(adapter)?;
         environment["vst3_sha256"] = json!(batch::sha(&path)?);
         request["vst3"] = json!(path);
@@ -287,7 +288,7 @@ fn main() {
         Ok(v) if pretty => println!("{v:#}"),
         Ok(v) => println!("{v}"),
         Err(e) => {
-            eprintln!("{}", json!({"error":"Endpin","message":format!("{e:#}")}));
+            eprintln!("{}", json!({"error":"Airlathe","message":format!("{e:#}")}));
             std::process::exit(1);
         }
     }

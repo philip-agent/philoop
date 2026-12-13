@@ -8,11 +8,11 @@ from pathlib import Path
 
 
 def _prepare(stack, config):
-    from endpin import _blocks, clap
-    from endpin.audio import planar
-    from endpin.engine import Context, plugin_changes
-    from endpin.monitor import monitor_project, pin_effects
-    from endpin.project import _input, dependencies
+    from airlathe import _blocks, clap
+    from airlathe.audio import planar
+    from airlathe.engine import Context, plugin_changes
+    from airlathe.monitor import monitor_project, pin_effects
+    from airlathe.project import _input, dependencies
 
     root = Path(config["root"]).resolve(strict=True)
     project = monitor_project(config)
@@ -89,11 +89,13 @@ def main():
         # Match the Batch worker's import order even outside this checkout.
         package = Path(__file__).resolve().parent
         sys.path.insert(0, str(package.parent))
-        import endpin
-        if Path(endpin.__file__).resolve().parent != package:
-            raise ImportError("a different Endpin installation was loaded at startup")
+        import airlathe
+        if Path(airlathe.__file__).resolve().parent != package:
+            raise ImportError("a different Airlathe installation was loaded at startup")
         if not os.environ.get("PYTHONSAFEPATH"):
             sys.path.insert(0, os.getcwd())
+        from airlathe.worker import _legacy_imports
+        _legacy_imports()
         _serve(source, sink)
 
 

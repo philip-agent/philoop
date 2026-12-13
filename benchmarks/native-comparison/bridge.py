@@ -1,4 +1,4 @@
-"""Two processors for the fixed Glass Orchard fixture, loaded by Endpin's worker."""
+"""Two processors for the fixed Glass Orchard fixture, loaded by Airlathe's worker."""
 import ctypes as C
 
 import numpy as np

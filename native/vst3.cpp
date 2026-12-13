@@ -24,7 +24,7 @@ using namespace Steinberg::Vst;
 constexpr int32 maxBlock = 512;
 constexpr int64 maxState = 64 << 20;
 
-// C ABI shared with endpin/vst3.py. Pointers are valid until endpin_free.
+// C ABI shared with airlathe/vst3.py. Pointers are valid until airlathe_free.
 struct Change { int32 frame; ParamID id; double value; };
 struct Parameter {
     ParamID id;
@@ -65,7 +65,7 @@ struct Borrowed : Interface {
 
 struct Host : Borrowed<IHostApplication, IHostApplication_iid> {
     tresult PLUGIN_API getName(String128 name) override {
-        memcpy(name, u"Endpin", sizeof(u"Endpin"));
+        memcpy(name, u"Airlathe", sizeof(u"Airlathe"));
         return kResultOk;
     }
     tresult PLUGIN_API createInstance(TUID, TUID, void** obj) override {
@@ -340,7 +340,7 @@ struct Session {
 };
 } // namespace
 
-extern "C" __declspec(dllexport) Result* endpin_run(
+extern "C" __declspec(dllexport) Result* airlathe_run(
     const wchar_t* path, int index, float* input, float* output, int channels, int frames,
     int rate, const Change* changes, int count, const unsigned char* state, int stateSize) {
     auto* result = new (std::nothrow) Result{};
@@ -358,7 +358,7 @@ extern "C" __declspec(dllexport) Result* endpin_run(
     return result;
 }
 
-extern "C" __declspec(dllexport) void endpin_free(Result* result) {
+extern "C" __declspec(dllexport) void airlathe_free(Result* result) {
     delete[] result->params;
     delete[] result->state;
     delete result;

@@ -1,7 +1,7 @@
 # CLAP effects
 
 Use the plugin probe and render worker to load a **trusted native module**.
-Direct calls to `endpin.clap` execute the binary in the caller's address space.
+Direct calls to `airlathe.clap` execute the binary in the caller's address space.
 Batch uses Rust. Plugin probes and monitor inserts use Python. Both implement the [CLAP 1.x C ABI](https://github.com/free-audio/clap/tree/main/include/clap).
 The standalone Rust CLI runs plugin jobs in a separate worker with a deadline. Use the Python interface for a memory limit. Compiling the test fixture requires a C compiler.
 

@@ -1,4 +1,4 @@
-"""Program an audio graph as data. See endpin.describe() for the public interface."""
+"""Program an audio graph as data. See airlathe.describe() for the public interface."""
 
 import inspect
 import json
@@ -146,7 +146,7 @@ def open_run(path):
     return Render(path)
 
 
-def render(project, *, root=None, store=".endpin", targets=None, fresh=False, retain="all",
+def render(project, *, root=None, store=".airlathe", targets=None, fresh=False, retain="all",
            timeout=120, memory_mb=2048, base=None):
     """Commit a trusted project. Pass base=run for incremental DSP. fresh=True bypasses reuse."""
     from contextlib import ExitStack
@@ -331,7 +331,7 @@ def describe():
                          audio="audio(node=None, start=0, stop=None) reads a named signal or first target",
                          state="state(node) returns captured bytes or None",
                          checkpoint="checkpoint(node, frame) reads verified state before a saved frame",
-                         default_store=".endpin", error="WorkerError or CLI exit 1 with JSON stderr"),
+                         default_store=".airlathe", error="WorkerError or CLI exit 1 with JSON stderr"),
                 plugins={"CLAP": "effects, plain step changes",
                          "vst3_build_present": vst3.available(),
                          "VST3": "optional Windows x64 build, matching single buses, normalized steps"},

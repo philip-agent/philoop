@@ -1,4 +1,4 @@
-"""Reachability and space accounting for an Endpin store. Never load processor code."""
+"""Reachability and space accounting for an Airlathe store. Never load processor code."""
 
 import json
 import os
@@ -58,20 +58,21 @@ def _lock(stream, exclusive):
         flags = 1 | (2 if exclusive else 0)
         if not fn(msvcrt.get_osfhandle(stream.fileno()), flags, 0, 1, 0, ctypes.byref(Overlapped())):
             if ctypes.get_last_error() == 33:  # ERROR_LOCK_VIOLATION
-                raise RuntimeError("Endpin store busy, retry when jobs finish")
+                raise RuntimeError("Airlathe store busy, retry when jobs finish")
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         import fcntl
         try:
             fcntl.flock(stream, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError("Endpin store busy, retry when jobs finish") from None
+            raise RuntimeError("Airlathe store busy, retry when jobs finish") from None
 
 
 @contextmanager
 def _locked(root, *, create, exclusive):
     if create:
         root.mkdir(parents=True, exist_ok=True)
+    # Older v1 binaries and the standalone CLI must contend for this same file.
     path = root / ".endpin.lock"
     s = _stat(path, False, missing=True)
     if s is None and not create:
@@ -79,7 +80,7 @@ def _locked(root, *, create, exclusive):
         yield
         return
     if s and (s.st_nlink != 1 or s.st_size != 0):
-        raise ValueError("invalid Endpin lock file")
+        raise ValueError("invalid Airlathe lock file")
     with path.open("a+b" if create else "rb") as stream:
         if not os.path.samestat(os.fstat(stream.fileno()), _stat(path, False)):
             raise ValueError("store lock changed")
@@ -388,11 +389,11 @@ def _inspect(store, retire, apply, budget_bytes, verify):
         return report
 
 
-def inventory(store=".endpin", *, budget_bytes=None):
+def inventory(store=".airlathe", *, budget_bytes=None):
     """Count managed content once per physical file. Compare usage to an optional byte budget."""
     return _inspect(store, (), False, budget_bytes, False)
 
 
-def collect(store=".endpin", *, retire=(), apply=False, budget_bytes=None):
+def collect(store=".airlathe", *, retire=(), apply=False, budget_bytes=None):
     """Verify a deletion plan. Only apply=True removes orphaned data and explicitly retired runs."""
     return _inspect(store, retire, apply, budget_bytes, True)

@@ -12,7 +12,7 @@ def report(data):
         worker = graph["worker"]
         print("Worker runtime", worker["runtime"], "mixer", worker["mix"] or "unreported")
     rows = graph["fresh"]
-    print("Fresh Endpin, ms         median   min    max  tines   pad")
+    print("Fresh Airlathe, ms         median   min    max  tines   pad")
     for name in dict.fromkeys(r["backend"] for r in rows):
         subset = [r for r in rows if r["backend"] == name]
         wall = [r["wall_ms"] for r in subset]
@@ -41,5 +41,5 @@ def report(data):
 
 
 if __name__ == "__main__":
-    path = Path(sys.argv[1] if len(sys.argv) > 1 else ".endpin/comparison.json")
+    path = Path(sys.argv[1] if len(sys.argv) > 1 else ".airlathe/comparison.json")
     report(json.loads(path.read_text(encoding="utf8")))

@@ -1,16 +1,16 @@
 # Resuming a stateful processor
 
-A delay line, envelope follower or convolution effect may depend on audio far before a requested excerpt. A Python processor can run on fixed blocks and return the exact state needed by its next block. On a later edit, Endpin can restore a saved boundary and evaluate through the requested interval. The processor chooses the state representation.
+A delay line, envelope follower or convolution effect may depend on audio far before a requested excerpt. A Python processor can run on fixed blocks and return the exact state needed by its next block. On a later edit, Airlathe can restore a saved boundary and evaluate through the requested interval. The processor chooses the state representation.
 
 Use a full-timeline processor for global operations, the [range contract](incremental.md#writing-a-range-processor) for arbitrary windows with bounded context, or blocks for a recurrence. The same graph can contain all three.
 
 ## Try the Glass Orchard version
 
-Run this from the checkout root with Endpin on the Python import path. It uses a copy of the score, leaving the original arrangement untouched.
+Run this from the checkout root with Airlathe on the Python import path. It uses a copy of the score, leaving the original arrangement untouched.
 
 ```python
 from pathlib import Path
-import endpin as ep
+import airlathe as ep
 from examples.glass.blocks import adapt
 
 root = Path("examples/glass")
@@ -56,7 +56,7 @@ def process(c):
 * `block` fixes a grid anchored at project frame zero. `c.start` is absolute, `c.stop` is exclusive, and `c.frames` is the exact output length of this call. Every block must have the same channel count. The worker converts output to float32 at the node boundary.
 * `c.inputs[port]` covers the current block. With `"lookahead": 192`, `c.future[port]` exposes up to the next 192 input frames, clipped at the end of the song. With zero lookahead it has zero columns. Both arrays are read-only.
 * `c.events` contains only events in this block, sorted by absolute frame with stable ties. An event at `c.stop` belongs to the next block. `c.curve(name)` evaluates on the absolute grid. Raw parameter and automation definitions remain available.
-* Return a tuple of audio and **bytes** after every call. The initial `c.state` is `b""`. A saved state at frame F is the state after processing frames before F. Restoring it must reproduce the entire continuation exactly, including future state. Preserve the precision needed by the algorithm. Use an explicit representation such as packed numbers. Endpin never interprets the payload as executable code.
+* Return a tuple of audio and **bytes** after every call. The initial `c.state` is `b""`. A saved state at frame F is the state after processing frames before F. Restoring it must reproduce the entire continuation exactly, including future state. Preserve the precision needed by the algorithm. Use an explicit representation such as packed numbers. Airlathe never interprets the payload as executable code.
 * The module is loaded once per node execution. A resumed execution starts with a new module and empty `c.memo`. Use that dictionary for reproducible constants, such as impulse spectra. Any information needed for correctness across calls belongs in the state. Treat configuration and events as immutable. Avoid global mutable state, external files, or undeclared access to events and audio outside the supplied window.
 * The random generator starts at the node seed on every block. Use absolute frame positions or encode the generator's continuation in the state if you need a continuous sequence.
 * `checkpoint_every` counts blocks. Ten blocks of 4,800 frames save one boundary per second at 48 kHz. Without this setting, the processor still runs in blocks and starts at frame zero on a cache miss. Only internal boundaries are saved. Smaller intervals cost more storage. Measure before choosing.

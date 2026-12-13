@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
-import endpin as ep
-from endpin import project
+import airlathe as ep
+from airlathe import project
 
 
 class AssetTests(unittest.TestCase):

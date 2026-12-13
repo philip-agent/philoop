@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import endpin as ep
-from endpin import storage
-from endpin.project import canonical, sha
+import airlathe as ep
+from airlathe import storage
+from airlathe.project import canonical, sha
 
 
 class StoreTests(unittest.TestCase):
@@ -249,7 +249,7 @@ class StoreTests(unittest.TestCase):
 
     def test_shared_jobs_exclude_collection_across_processes(self):
         code = """
-from endpin import storage
+from airlathe import storage
 import sys
 with storage.guard(sys.argv[1]):
     pass

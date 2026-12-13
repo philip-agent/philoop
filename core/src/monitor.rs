@@ -120,41 +120,43 @@ impl Monitor {
         let mut recv = monitor.child.stdout.take().unwrap();
         let processed = Arc::clone(&monitor.processed);
         let (ready, started) = mpsc::sync_channel(1);
-        monitor.thread = Some(thread::Builder::new().name("endpin-monitor".into()).spawn(
-            move || {
-                writeln!(send, "{config}")?;
-                let mut header = [0; 6];
-                recv.read_exact(&mut header)?;
-                ensure!(&header == b"ready\n", "invalid monitor handshake");
-                ready.send(())?;
-                let mut bytes = vec![0; 512 * channels * 4];
-                let mut cursor = 0;
-                while cursor < frames {
-                    let n = (frames - cursor).min(512) as usize;
-                    let size = n * channels;
-                    if !wait_for_block(&raw, &wet, size, || {
-                        thread::sleep(Duration::from_micros(100))
-                    }) {
-                        return Ok(());
+        monitor.thread = Some(
+            thread::Builder::new()
+                .name("airlathe-monitor".into())
+                .spawn(move || {
+                    writeln!(send, "{config}")?;
+                    let mut header = [0; 6];
+                    recv.read_exact(&mut header)?;
+                    ensure!(&header == b"ready\n", "invalid monitor handshake");
+                    ready.send(())?;
+                    let mut bytes = vec![0; 512 * channels * 4];
+                    let mut cursor = 0;
+                    while cursor < frames {
+                        let n = (frames - cursor).min(512) as usize;
+                        let size = n * channels;
+                        if !wait_for_block(&raw, &wet, size, || {
+                            thread::sleep(Duration::from_micros(100))
+                        }) {
+                            return Ok(());
+                        }
+                        ensure!(clock.overruns.load(Acquire) == 0, "monitor input overflow");
+                        let buf = &mut bytes[..size * 4];
+                        for sample in buf.as_chunks_mut::<4>().0 {
+                            sample.copy_from_slice(&raw.pop().unwrap().to_le_bytes());
+                        }
+                        send.write_all(buf)?;
+                        recv.read_exact(buf)?;
+                        for sample in buf.as_chunks::<4>().0 {
+                            let x = f32::from_le_bytes(*sample);
+                            ensure!(x.is_finite(), "invalid monitor audio");
+                            wet.push(x).unwrap();
+                        }
+                        cursor += n as u64;
+                        processed.store(cursor, Release);
                     }
-                    ensure!(clock.overruns.load(Acquire) == 0, "monitor input overflow");
-                    let buf = &mut bytes[..size * 4];
-                    for sample in buf.as_chunks_mut::<4>().0 {
-                        sample.copy_from_slice(&raw.pop().unwrap().to_le_bytes());
-                    }
-                    send.write_all(buf)?;
-                    recv.read_exact(buf)?;
-                    for sample in buf.as_chunks::<4>().0 {
-                        let x = f32::from_le_bytes(*sample);
-                        ensure!(x.is_finite(), "invalid monitor audio");
-                        wet.push(x).unwrap();
-                    }
-                    cursor += n as u64;
-                    processed.store(cursor, Release);
-                }
-                Ok(())
-            },
-        )?);
+                    Ok(())
+                })?,
+        );
         started
             .recv_timeout(Duration::from_secs(15))
             .context("monitor worker failed to start")?;

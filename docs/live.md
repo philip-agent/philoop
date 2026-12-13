@@ -8,7 +8,7 @@ Run from a checkout with the [editable Python package](../README.md). No microph
 
 ~~~sh
 cargo build --release --locked --manifest-path core/Cargo.toml
-python -m endpin describe --section live --pretty
+python -m airlathe describe --section live --pretty
 python examples/live_patch.py
 python benchmarks/live.py --seconds 180
 ~~~
@@ -25,8 +25,8 @@ from pathlib import Path
 import tempfile
 import time
 import numpy as np
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 graph = ep.describe()["live"]["example"]  # quiet sine with hz and level controls
 with tempfile.TemporaryDirectory() as tmp:
@@ -64,7 +64,7 @@ The first three calls access hardware. Use controlled levels and headphones for 
 
 ## Signal contract
 
-The [JSON Schema](../endpin/project.schema.json) defines `$defs.graph` and `$defs.patch`. Inspect both with `ep.describe()["schema"]["$defs"]`. A graph has exactly two fields, `nodes` and `outputs`. Each key in `nodes` is a unique signal ID of 1–128 UTF-8 bytes. Each output is a signal ID in channel order. Repeating IDs is allowed. Live accepts one ID to broadcast or exactly one per output channel. Batch produces exactly one channel per ID. Use two IDs, possibly repeated, for stereo parity.
+The [JSON Schema](../airlathe/project.schema.json) defines `$defs.graph` and `$defs.patch`. Inspect both with `ep.describe()["schema"]["$defs"]`. A graph has exactly two fields, `nodes` and `outputs`. Each key in `nodes` is a unique signal ID of 1–128 UTF-8 bytes. Each output is a signal ID in channel order. Repeating IDs is allowed. Live accepts one ID to broadcast or exactly one per output channel. Batch produces exactly one channel per ID. Use two IDs, possibly repeated, for stereo parity.
 
 | Operator | Fields beside `op` | Per-frame behavior |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ The [JSON Schema](../endpin/project.schema.json) defines `$defs.graph` and `$def
 
 Signal references are names. Use a `control` node for a constant operand. Every node evaluates once per output frame, including branches used only for observation. External edges form an acyclic graph. Stateful operators keep their history across device blocks. The scalar samples are float32. Oscillator phase, control interpolation and filter memory use float64. Nonfinite node results become zero in Live and increment `nonfinite_frames` once per affected output frame. Batch rejects that render.
 
-A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,304 total delay frames and 1,000,000 control events. A Live request must fit in 16 MiB of UTF-8. Each session accepts up to 65,536 edits totaling 16 MiB of command text, including seeks and replacements. The controller rejects edits exceeding either budget before queueing them. Reads and status requests remain available. The separate `endpin-audio process` command accepts up to 64 MiB of JSON including edits. Each Batch patch signal and each preloaded file input has a 512 MiB decoded limit. Graph size alone cannot guarantee a device deadline.
+A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,304 total delay frames and 1,000,000 control events. A Live request must fit in 16 MiB of UTF-8. Each session accepts up to 65,536 edits totaling 16 MiB of command text, including seeks and replacements. The controller rejects edits exceeding either budget before queueing them. Reads and status requests remain available. The separate `airlathe-audio process` command accepts up to 64 MiB of JSON including edits. Each Batch patch signal and each preloaded file input has a 512 MiB decoded limit. Graph size alone cannot guarantee a device deadline.
 
 ## Timing and observation
 
@@ -92,7 +92,7 @@ A graph supports up to 1,024 nodes, 256 channels per port, 256 outputs, 4,194,30
 ## Save the calculation in Batch
 
 ~~~python
-import endpin as ep
+import airlathe as ep
 graph = ep.describe()["live"]["example"]
 graph["nodes"]["hz"]["events"] = [{"frame":12000, "value":330, "ramp":2400}]
 project = dict(version=1, rate=48000, frames=48000, output="synth",
@@ -136,7 +136,7 @@ Backing seeks are stored separately in `report["graph"]["seeks"]` in applied ord
 
 ## Native protocol
 
-Start `endpin-audio run` and send one [transport request](transport.md#native-protocol) with `graph`, optional `taps`, `monitor_gain: 0` and `backing_gain: 1`. Mode `perform` requires `frames` and `rate`, accepts an optional `output_device` and has no capture or file sources. Other modes retain their existing source fields. Each message occupies one UTF-8 line. Keep draining stdout. Example subsequent commands follow.
+Start `airlathe-audio run` and send one [transport request](transport.md#native-protocol) with `graph`, optional `taps`, `monitor_gain: 0` and `backing_gain: 1`. Mode `perform` requires `frames` and `rate`, accepts an optional `output_device` and has no capture or file sources. Other modes retain their existing source fields. Each message occupies one UTF-8 line. Keep draining stdout. Example subsequent commands follow.
 
 ~~~json
 {"op":"status"}
@@ -148,4 +148,4 @@ For a swap send `op` equal to `replace`, the new `graph`, an optional absolute `
 
 Responses are `{"reply":{...}}` or `{"error":"..."}`. A rejected edit leaves the current graph running. Python serializes commands and disables further edits after a 15-second reply timeout. A timed-out edit may still execute. The plain line `stop` requests shutdown. EOF leaves a bounded take running. A final successful report has a top-level `mode` field. A command racing shutdown can miss its reply. Call `wait()` to retrieve the final result.
 
-For file-only processing, `endpin-audio process` accepts one object with `graph`, `rate`, `frames`, a new `output` WAV path, optional `edits` and optional `input` and `backing` WAV paths matching the rate and frame count exactly. Success returns `rate`, `frames` and `channels`. Discard partial output on error. Batch calls the shared graph code directly.
+For file-only processing, `airlathe-audio process` accepts one object with `graph`, `rate`, `frames`, a new `output` WAV path, optional `edits` and optional `input` and `backing` WAV paths matching the rate and frame count exactly. Success returns `rate`, `frames` and `channels`. Discard partial output on error. Batch calls the shared graph code directly.

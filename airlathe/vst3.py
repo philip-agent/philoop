@@ -13,7 +13,7 @@ from uuid import UUID
 
 import numpy as np
 
-_DLL = Path(__file__).resolve().parents[1] / "native" / "endpin_vst3.dll"
+_DLL = Path(__file__).resolve().parents[1] / "native" / "airlathe_vst3.dll"
 _MAX_STATE = 64 << 20
 _INT_MAX = 2**31 - 1
 
@@ -65,15 +65,15 @@ def _run(path, index, audio=None, out=None, rate=0, changes=(), state=None):
     if state is not None and (not isinstance(state, bytes) or len(state) > _MAX_STATE):
         raise ValueError("Expected at most 64 MiB of VST3 state bytes")
     dll = C.CDLL(str(_DLL))
-    dll.endpin_run.argtypes = [C.c_wchar_p, C.c_int, C.c_void_p, C.c_void_p, C.c_int,
+    dll.airlathe_run.argtypes = [C.c_wchar_p, C.c_int, C.c_void_p, C.c_void_p, C.c_int,
                            C.c_int, C.c_int, C.POINTER(_Change), C.c_int, C.c_char_p, C.c_int]
-    dll.endpin_run.restype = C.POINTER(_Result)
-    dll.endpin_free.argtypes = [C.POINTER(_Result)]
-    dll.endpin_free.restype = None
+    dll.airlathe_run.restype = C.POINTER(_Result)
+    dll.airlathe_free.argtypes = [C.POINTER(_Result)]
+    dll.airlathe_free.restype = None
     src, dest, channels, frames = (None, None, 0, 0) if audio is None else (
         audio.ctypes.data, out.ctypes.data, *audio.shape)
     points = (_Change * len(changes))(*changes)
-    handle = dll.endpin_run(_module(path), index, src, dest, channels, frames, rate,
+    handle = dll.airlathe_run(_module(path), index, src, dest, channels, frames, rate,
                         points, len(points), state, len(state or b""))
     if not handle:
         raise MemoryError("Cannot allocate VST3 result")
@@ -83,7 +83,7 @@ def _run(path, index, audio=None, out=None, rate=0, changes=(), state=None):
             raise RuntimeError(result.error.decode("utf8", errors="replace"))
         yield result
     finally:
-        dll.endpin_free(handle)
+        dll.airlathe_free(handle)
 
 
 def _text(chars):

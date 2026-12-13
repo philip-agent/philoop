@@ -35,7 +35,7 @@ def _base_path(base):
     return str(base.path if isinstance(base, Render) else Path(base).resolve())
 
 
-def plan(project, *, root=None, store=".endpin", targets=None, start=None, stop=None,
+def plan(project, *, root=None, store=".airlathe", targets=None, start=None, stop=None,
          base=None, fresh=False, retain=None):
     """Predict work without running processors or writing the store. Supply both endpoints
     for a preview plan and an optional prior Render or manifest path to explain changes.
@@ -73,7 +73,7 @@ class Preview:
         return write(path, self.audio(node), self.manifest["rate"], pcm16=pcm16)
 
 
-def preview(project, *, start, stop, root=None, store=".endpin", targets=None, fresh=False,
+def preview(project, *, start, stop, root=None, store=".airlathe", targets=None, fresh=False,
             timeout=120, memory_mb=2048, retain="targets", base=None):
     """Render [start, stop) in a worker without committing. Pass a baseline Render or
     manifest path to reuse unchanged prefixes and resume checkpointed processors.

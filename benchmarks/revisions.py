@@ -11,7 +11,7 @@ if __package__:
 else:
     import iteration
 
-import endpin as ep
+import airlathe as ep
 
 
 def measure(folder, quick=False, original=False):

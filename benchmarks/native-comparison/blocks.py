@@ -152,7 +152,7 @@ def editing_script(done, ready):
 
 @contextmanager
 def script_load(mode):
-    # The shared-interpreter case is deliberate interference. Endpin normally
+    # The shared-interpreter case is deliberate interference. Airlathe normally
     # renders in a separate process. Use the same duty cycle in both cases.
     if mode == "idle":
         yield

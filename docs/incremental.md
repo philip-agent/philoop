@@ -3,18 +3,18 @@
 Use `plan` to predict work, `preview` to inspect an excerpt and `render` to commit a revision. All three accept a JSON path or a project dict plus `root`, a store path and optional named targets. A frame range always means **[start, stop)** in absolute project samples. Each target gets the same requested interval.
 
 ```sh
-python -m endpin describe --section execution --pretty
-python -m endpin plan examples/pulse/project.json --start 39012 --stop 60678 --pretty
-python -m endpin preview examples/pulse/project.json --start 39012 --stop 60678 --wav pulse.wav
-python -m endpin render examples/pulse/project.json --retain targets
+python -m airlathe describe --section execution --pretty
+python -m airlathe plan examples/pulse/project.json --start 39012 --stop 60678 --pretty
+python -m airlathe preview examples/pulse/project.json --start 39012 --stop 60678 --wav pulse.wav
+python -m airlathe render examples/pulse/project.json --retain targets
 ```
 
-Each command returns JSON. Repeat `--target` to select taps. Preview WAV export uses the first target. Supply `--base RUN.json` to plan, preview or render to [reuse unchanged prefixes or resume state](checkpoints.md). Use the same `--store` across commands for cache reuse. The store defaults to `.endpin` in the current directory. See [incremental commits](revisions.md) for logical byte estimates and physical chunk sharing.
+Each command returns JSON. Repeat `--target` to select taps. Preview WAV export uses the first target. Supply `--base RUN.json` to plan, preview or render to [reuse unchanged prefixes or resume state](checkpoints.md). Use the same `--store` across commands for cache reuse. The store defaults to `.airlathe` in the current directory. See [incremental commits](revisions.md) for logical byte estimates and physical chunk sharing.
 
 ## What will this edit cost?
 
 ```python
-import endpin as ep
+import airlathe as ep
 
 run = ep.render("examples/glass/project.json")
 project = ep.load(run.project)
@@ -72,7 +72,7 @@ The processor promises that cropping its result to the requested frames gives th
 Check new implementations at edges, one-frame windows, automation boundaries and mid-note offsets. Force both paths to execute the processors.
 
 ```python
-import endpin as ep
+import airlathe as ep
 
 path = "examples/pulse/project.json"
 clip = ep.preview(path, start=39012, stop=60678, fresh=True)

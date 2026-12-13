@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from endpin import transport
-from endpin.__main__ import cli, dispatch
+from airlathe import transport
+from airlathe.__main__ import cli, dispatch
 
 
 GRAPH = {"nodes": {"amp": {"op": "control", "value": .1}, "second": {"op": "abs", "input": "amp"}},

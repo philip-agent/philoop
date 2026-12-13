@@ -1,4 +1,4 @@
-"""Rebuild and benchmark Endpin on Windows x64. No audio device access."""
+"""Rebuild and benchmark Airlathe on Windows x64. No audio device access."""
 import argparse
 import json
 import platform
@@ -16,8 +16,8 @@ from build import HERE, build
 
 def replay(work, worker):
     """Insert an intact raw take at a deliberately non-block-aligned position."""
-    import endpin as ep
-    from endpin import audio
+    import airlathe as ep
+    from airlathe import audio
 
     dry = np.fromfile(work / "reference.f32", dtype="<f4").reshape(-1, 16).T
     audio.write(work / "take.wav", dry, 48000)
@@ -38,7 +38,7 @@ def replay(work, worker):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=HERE.parents[1])
-    parser.add_argument("--output", type=Path, default=Path(".endpin/comparison.json"))
+    parser.add_argument("--output", type=Path, default=Path(".airlathe/comparison.json"))
     parser.add_argument("--quick", action="store_true", help="one measured trial per case")
     args = parser.parse_args()
     if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):

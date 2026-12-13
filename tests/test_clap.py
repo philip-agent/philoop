@@ -26,7 +26,7 @@ class ClapTests(unittest.TestCase):
 
     def worker(self, script):
         preamble = """
-from endpin.clap import probe, process
+from airlathe.clap import probe, process
 import json, sys, unittest, numpy as np
 plugin = sys.argv[1]
 test = unittest.TestCase()
@@ -80,9 +80,9 @@ with test.assertRaises(ValueError):
 """)
 
     def test_preview_falls_back_to_isolated_plugin_and_preserves_state_policy(self):
-        import endpin as ep
+        import airlathe as ep
         import numpy as np
-        from endpin import audio
+        from airlathe import audio
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

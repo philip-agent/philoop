@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "examples"))
 import live_patch
-import endpin as ep
-from endpin import audio
+import airlathe as ep
+from airlathe import audio
 
 
 def measure(root, seconds):

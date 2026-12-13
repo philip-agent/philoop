@@ -9,11 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-import endpin as ep
-from endpin import audio, transport
+import airlathe as ep
+from airlathe import audio, transport
 
 
-@unittest.skipUnless(transport.BINARY.is_file(), "build endpin-audio in release mode")
+@unittest.skipUnless(transport.BINARY.is_file(), "build airlathe-audio in release mode")
 class TransportTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -51,7 +51,7 @@ class TransportTests(unittest.TestCase):
 
     def test_cli_pcm_mono_and_no_clobber(self):
         audio.write(self.src, np.linspace(-1, .9, 101), 44100, pcm16=True)
-        args = [sys.executable, "-m", "endpin", "rehearse", self.src, self.take,
+        args = [sys.executable, "-m", "airlathe", "rehearse", self.src, self.take,
                 "--monitor-file", self.monitor, "--block", "32"]
         first = subprocess.run(args, capture_output=True, check=True)
         self.assertEqual(json.loads(first.stdout)["rate"], 44100)

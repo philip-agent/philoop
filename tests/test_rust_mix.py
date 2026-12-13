@@ -11,10 +11,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-import endpin as ep
-from endpin import _mix, audio
-from endpin.engine import Context
-from endpin.project import sha
+import airlathe as ep
+from airlathe import _mix, audio
+from airlathe.engine import Context
+from airlathe.project import sha
 
 
 NATIVE = _mix.LIBRARY.is_file()
@@ -27,7 +27,7 @@ def context(inputs, **node):
 
 
 def mixer(mode):
-    with patch.dict(os.environ, ENDPIN_MIX=mode):
+    with patch.dict(os.environ, AIRLATHE_MIX=mode):
         return _mix.Mixer()
 
 
@@ -39,7 +39,7 @@ class MixTests(unittest.TestCase):
                 for mode, expected in (("auto", "rust" if present else "numpy"),
                                        ("numpy", "numpy"), ("rust", "rust" if present else None)):
                     with self.subTest(mode=mode, present=present), patch.object(_mix, "LIBRARY", path), \
-                            patch.dict(os.environ, ENDPIN_MIX=mode):
+                            patch.dict(os.environ, AIRLATHE_MIX=mode):
                         transport = ep.describe()["transport"]
                         self.assertEqual(transport["mixer"], expected)
                         self.assertEqual(transport["mixer_requested"], mode)
@@ -48,18 +48,18 @@ class MixTests(unittest.TestCase):
 
     def test_invalid_selection_preserves_discovery_and_cli_schema(self):
         mode = "private-unrecognized-value"
-        with patch.dict(os.environ, ENDPIN_MIX=mode):
+        with patch.dict(os.environ, AIRLATHE_MIX=mode):
             info = ep.describe()
             self.assertIsNone(info["transport"]["mixer"])
             self.assertEqual(info["transport"]["mixer_requested"], "invalid")
             self.assertNotIn(mode, json.dumps(info))
             schema = subprocess.check_output(
-                [sys.executable, "-B", "-m", "endpin", "describe", "--section", "schema"],
+                [sys.executable, "-B", "-m", "airlathe", "describe", "--section", "schema"],
                 cwd=Path(__file__).resolve().parents[1])
             self.assertEqual(json.loads(schema), info["schema"])
 
     def test_selection_with_and_without_a_build(self):
-        with patch.dict(os.environ, ENDPIN_MIX="auto"):
+        with patch.dict(os.environ, AIRLATHE_MIX="auto"):
             self.assertEqual(_mix.backend(), "rust" if NATIVE else "numpy")
             with tempfile.TemporaryDirectory() as tmp, patch.object(_mix, "LIBRARY", Path(tmp) / "absent"):
                 self.assertEqual(_mix.Mixer().identity, {"backend": "numpy"})
@@ -101,7 +101,7 @@ class MixTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mixer(mode)(c)
 
-    @unittest.skipUnless(NATIVE, "build endpin-core in release mode to exercise Rust")
+    @unittest.skipUnless(NATIVE, "build airlathe-core in release mode to exercise Rust")
     def test_abi_rejects_null_overflow_and_aliasing(self):
         add = mixer("rust").add
         src = np.ones((1, 8), np.float32)
@@ -113,7 +113,7 @@ class MixTests(unittest.TestCase):
             self.assertNotEqual(add(*args), 0)
         np.testing.assert_array_equal(out, 0)
 
-    @unittest.skipUnless(NATIVE, "build endpin-core in release mode to exercise Rust")
+    @unittest.skipUnless(NATIVE, "build airlathe-core in release mode to exercise Rust")
     def test_worker_cache_and_replay(self):
         project = dict(version=1, frames=119, rate=48000, output="bus", nodes={
             "input": dict(op="sample", files={"audio": "in.wav"}),
@@ -125,7 +125,7 @@ class MixTests(unittest.TestCase):
             audio.write(root / "in.wav", np.linspace(-1, 1, 357).reshape(3, 119), 48000)
 
             def render(mode):
-                with patch.dict(os.environ, ENDPIN_MIX=mode):
+                with patch.dict(os.environ, AIRLATHE_MIX=mode):
                     return ep.render(project, root=root, store=root / "store")
 
             baseline, native, again = render("numpy"), render("rust"), render("auto")

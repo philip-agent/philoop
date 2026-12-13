@@ -1,5 +1,5 @@
 import numpy as np
-from endpin.network import Node, run
+from airlathe.network import Node, run
 
 
 def orbit(c):

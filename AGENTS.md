@@ -1,4 +1,4 @@
-# Operating Endpin
+# Operating Airlathe
 
 Start with [README.md](README.md) and [the processor contract](docs/format.md). This checkout contains a library, CLI and editable projects. The instrument and effect code lives with each project.
 
@@ -6,20 +6,22 @@ Start with [README.md](README.md) and [the processor contract](docs/format.md). 
 
 Assume the primary operator can write programs, reason about audio and revise its own methods. Design for the next operator to be better at all three. A project should outlive the agent, prompt and software session that made it.
 
-Endpin owns signal execution, device timing, capture, replay and storage. The separate Roomful project owns musical sessions, score compilation, timing estimation and take selection. Keep the dependency one-way. Roomful and other producers can call Endpin's public API. Endpin must remain usable on its own, including when replaying the graphs they generate.
+Airlathe owns signal execution, device timing, capture, replay and storage. Endpin is a separate headless Python library for musical sessions, score compilation, timing estimation and take selection. Roomful provides the human interface and calls Endpin directly or through an agent harness. Keep dependencies one-way. Airlathe must run independently and replay generated graphs without either project installed.
+
+Use `airlathe` for new runtime imports. Keep the [v1 compatibility names](README.md#moving-from-the-former-endpin-runtime) confined to their contracts. Only disposable processor workers may alias `endpin` to the runtime. Preserve the shared store lock and archived processor sources.
 
 * Start with a musical question. Identify the smallest experiment that can answer it, the signals a producer needs to hear, and how to reverse the decision. A request to loop a chorus might need one captured performance, a list of visits and several competing edits. It need not imply a new track type or user interface.
-* Keep musical judgment in replaceable programs. Let the producer invent its own notation, arrangement, search, listening tests and ranking criteria. Put shared mechanisms in Endpin when they enforce timing, isolation, interoperability, reproducibility or a measured performance requirement. Preserve direct access to frames, arrays, events and graphs below every convenience API.
+* Keep musical judgment in replaceable programs. Let the producer invent its own notation, arrangement, search, listening tests and ranking criteria. Put shared mechanisms in Airlathe when they enforce timing, isolation, interoperability, reproducibility or a measured performance requirement. Preserve direct access to frames, arrays, events and graphs below every convenience API.
 * Keep evidence separate from decisions. Preserve authorized dry sources, intended regions, applied frames, timing uncertainty, rejected alternatives worth revisiting and the code that selects a result. Declare DSP dependencies on their nodes. Use project `attachments` for supporting files such as producer scripts, session reports and reference audio. Metadata alone does not archive them. Respect deletion, privacy and storage constraints. A later agent should be able to try a new estimator or a different musical objective without repeating a performance.
 * Prefer small, composable, inspectable contracts. Expose capabilities, resource limits and failures through `describe`, schemas and structured results. Keep existing v1 projects replayable. When changing semantics, test an old project and explain how to migrate or pin the earlier implementation. Avoid baking a particular model's context window, tool syntax, speed or weaknesses into saved state.
 * Separate what must happen on time from what can be computed ahead, in parallel or again. Keep allocation, locks, file access, arbitrary Python and plugin calls out of the device callback. Never trade dry capture for monitor quality. Distinguish requested edits from applied edits and project time from device clocks.
 * Test agency as well as DSP. Give a fresh operator only saved artifacts and public contracts. Can it inspect a decision, substitute a new strategy, preview one change and reproduce the original? Compare against a fresh render, test interrupted and degraded paths, and measure cost as the number of alternatives grows. Sample equality checks reproduction. Listening and the artist's intent determine musical success.
 
-## Producing with Endpin
+## Producing with Airlathe
 
-* Inspect `.\endpin.cmd describe --section transport --pretty` and try the [file-only replay](docs/transport.md#play-order-and-replay). Use `ep.backing_slices(report)` to inspect the actual play order. Check the dry take, effects and monitor counters independently. Only use trusted sources and native modules in a [monitor worker](docs/monitor.md).
-* On Windows, use `.\endpin.cmd describe --section api --pretty` and `.\endpin.cmd script path/to/program.py` from the checkout root. Set `ENDPIN_PYTHON` to select a Python executable. Elsewhere use `python -m endpin` and `python` with the package on the import path.
-* For a new experiment, copy `examples/pulse` to a new directory or start from `endpin.describe()`. Generate graphs, variants and analyses together in one program. The project format uses absolute integer frames. Audio arrays have shape `(channels, frames)`.
+* Inspect `.\airlathe.cmd describe --section transport --pretty` and try the [file-only replay](docs/transport.md#play-order-and-replay). Use `ep.backing_slices(report)` to inspect the actual play order. Check the dry take, effects and monitor counters independently. Only use trusted sources and native modules in a [monitor worker](docs/monitor.md).
+* On Windows, use `.\airlathe.cmd describe --section api --pretty` and `.\airlathe.cmd script path/to/program.py` from the checkout root. Set `AIRLATHE_PYTHON` to select a Python executable. Elsewhere use `python -m airlathe` and `python` with the package on the import path.
+* For a new experiment, copy `examples/pulse` to a new directory or start from `airlathe.describe()`. Generate graphs, variants and analyses together in one program. The project format uses absolute integer frames. Audio arrays have shape `(channels, frames)`.
 * For downloads, stay in a trusted checkout. Use `inspect PROJECT` or `ep.run(path)` first. Review the declared inputs. The [sandbox](docs/sandbox.md) requires a pinned local image. Never fall back to trusted execution after an isolation failure. Ordinary preview, render and probe can execute code with local permissions.
 * Pass `base=run` to render an [incremental revision](docs/revisions.md). Use bounded reads like `run.audio("out", start=48000, stop=96000)` and `inventory` for storage accounting. [Collection](docs/storage.md) is a dry run unless explicitly applied. Keep saved manifests with their store.
 * Use [plan and preview](docs/incremental.md) for edits. Inspect `describe --section execution`, try `plan PROJECT --start 12000 --stop 24000 --pretty`, and compare excerpts against full output before declaring a Python processor range-capable. For repeated edits to a verified baseline, use `run.audition()`. Store files can share hard links. Always use `checkout` to edit a snapshot.
@@ -28,7 +30,7 @@ Endpin owns signal execution, device timing, capture, replay and storage. The se
 * Keep personal projects, renders, plugin state, caches and absolute paths out of commits. Review staged files before publishing. Use synthetic inputs for public examples.
 * Build with `cargo build --manifest-path core/Cargo.toml --release --locked`. Run `cargo test --manifest-path core/Cargo.toml --locked` and the Python suite. See [transport](docs/transport.md). Use `rehearse` for file-only recording tests. `record` accesses real input. `play`, `perform` and recording with a graph produce sound.
 * For [Live graphs](docs/live.md), inspect `describe --section live` and the schema's `$defs.graph`. Try `python examples/live_patch.py` for a device-free null test. Put the same graph in a Batch `patch` node to save, edit and replay it. Use `python benchmarks/live.py --seconds 180` to measure processing cost.
-* `.\endpin.cmd script -m unittest discover -v` exercises the runtime. The [validation guide](docs/validation.md) covers optional host checks and regenerating the [full experiment](examples/glass/experiment.py), which overwrites the generated example projects and exports.
+* `.\airlathe.cmd script -m unittest discover -v` exercises the runtime. The [validation guide](docs/validation.md) covers optional host checks and regenerating the [full experiment](examples/glass/experiment.py), which overwrites the generated example projects and exports.
 
 ## Review changes
 

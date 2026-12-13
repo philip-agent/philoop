@@ -1,4 +1,4 @@
-"""Measure actual Endpin renders, with only two source nodes replaced."""
+"""Measure actual Airlathe renders, with only two source nodes replaced."""
 import shutil
 import sys
 import tempfile
@@ -18,13 +18,13 @@ def identity(environment):
 
 def select(repo):
     """Pin a checkout before compiling or timing anything."""
-    package = (repo / "endpin" / "__init__.py").resolve(strict=True)
+    package = (repo / "airlathe" / "__init__.py").resolve(strict=True)
     sys.path.insert(0, str(repo))
     try:
-        import endpin as ep
+        import airlathe as ep
         if Path(ep.__file__).resolve() != package:
-            raise RuntimeError("another Endpin checkout is already imported")
-        from endpin.engine import environment
+            raise RuntimeError("another Airlathe checkout is already imported")
+        from airlathe.engine import environment
         return identity(environment())
     finally:
         sys.path.pop(0)
@@ -48,7 +48,7 @@ def check_signal(name, actual, reference):
 
 
 def run(repo, work, rounds, expected):
-    import endpin as ep
+    import airlathe as ep
 
     glass = repo / "examples" / "glass"
     for name in ("space.py", "instruments.py"):

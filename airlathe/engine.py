@@ -18,7 +18,7 @@ def backend(path):
     ext = Path(path).suffix.lower()
     if ext not in (".clap", ".vst3"):
         raise ValueError("expected a .clap or .vst3 module")
-    return importlib.import_module("endpin." + ext[1:])
+    return importlib.import_module("airlathe." + ext[1:])
 
 
 class Context:
@@ -84,7 +84,7 @@ def environment():
     """Report worker identity, or compute the expected identity before a run."""
     pkg = Path(__file__).parent
     files = list(pkg.glob("*.py"))
-    dll = pkg.parent / "native" / "endpin_vst3.dll"
+    dll = pkg.parent / "native" / "airlathe_vst3.dll"
     if dll.is_file():
         files.append(dll)
     from ._native import library

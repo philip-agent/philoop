@@ -1,6 +1,6 @@
 # Ship the public build inputs and test fixtures with the source archive.
 # Never recursively include target/, generated experiments or user recordings.
-include endpin.cmd
+include airlathe.cmd
 include tests/__init__.py tests/fixture.clap.c
 include core/Cargo.toml core/Cargo.lock
 include core/src/cli.rs core/src/batch/*.rs

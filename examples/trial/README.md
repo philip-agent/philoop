@@ -11,21 +11,21 @@ the early cutoff that leaves room for the echoes.
 Use the [documented CLAP fixture](../../docs/clap.md) with GCC on PATH. The first command
 builds the fixture locally, writes the input WAV and editable projects, renders and compares
 them, saves a preset, then launches another interpreter to verify the snapshots.
-The second command repeats just the verification. Both were tested on Windows.
+The second command repeats just the verification. The original trial used Windows, when the runtime was called Endpin. The commands below use its current name.
 
 ```powershell
-.\endpin.cmd script examples/trial/study.py
-.\endpin.cmd script examples/trial/study.py verify
+.\airlathe.cmd script examples/trial/study.py
+.\airlathe.cmd script examples/trial/study.py verify
 ```
 
 Listen to `artifacts/local/trial/c.wav`. This directory also contains A, B, isolated
 tines for all three mixes, the pinned CLAP module and a `runs.json` index into
-`.endpin/trial`. The editable graphs, processor, WAV and preset are in
+`.airlathe/trial`. The editable graphs, processor, WAV and preset are in
 `examples/trial/generated/`. Copy that directory before editing because the first
 command regenerates it. To hear an edit, render the changed graph directly.
 
 ```powershell
-.\endpin.cmd render examples/trial/generated/c.json --fresh --store .endpin/trial --wav artifacts/local/trial/edit.wav
+.\airlathe.cmd render examples/trial/generated/c.json --fresh --store .airlathe/trial --wav artifacts/local/trial/edit.wav
 ```
 
 ## Producer trial

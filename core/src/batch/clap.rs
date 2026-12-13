@@ -199,8 +199,8 @@ pub(super) fn render(
     let host = clap_host {
         clap_version: CLAP_VERSION,
         host_data: ptr::from_ref(&requests).cast_mut().cast(),
-        name: c"Endpin".as_ptr(),
-        vendor: c"Endpin".as_ptr(),
+        name: c"Airlathe".as_ptr(),
+        vendor: c"Airlathe".as_ptr(),
         url: c"".as_ptr(),
         version: c"1".as_ptr(),
         get_extension: Some(no_extension),

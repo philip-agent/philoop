@@ -172,13 +172,13 @@ def _command(config, image, name, memory_mb, timeout):
            "--tmpfs", f"/tmp:rw,nosuid,nodev,noexec,mode=1777,size={memory_mb}m",
            "--workdir=/tmp", "--entrypoint=/usr/bin/timeout", image,
            "--signal=KILL", str(math.ceil(timeout)), "/usr/local/bin/python", "-I", "-B",
-           "/opt/endpin/endpin/_sandbox_worker.py", str(memory_mb)]
+           "/opt/airlathe/airlathe/_sandbox_worker.py", str(memory_mb)]
     return run, [*docker, "rm", "--force", name]
 
 
 def _run(packet, result, image, memory_mb, timeout, limit):
     with tempfile.TemporaryDirectory() as tmp:
-        cmd, cleanup = _command(tmp, image, "endpin-" + uuid.uuid4().hex, memory_mb, timeout)
+        cmd, cleanup = _command(tmp, image, "airlathe-" + uuid.uuid4().hex, memory_mb, timeout)
         env = dict(HOME=tmp, USERPROFILE=tmp, TMP=tmp, TEMP=tmp, TMPDIR=tmp)
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]
@@ -273,12 +273,12 @@ def sandbox(project, *, root=None, targets=None, start=None, stop=None, timeout=
             memory_mb=2048, image=None):
     """Execute a project in a locked-down Linux container and return an ephemeral Preview.
 
-    Provide a locally built image ID via image or ENDPIN_SANDBOX_IMAGE. The host never
+    Provide a locally built image ID via image or AIRLATHE_SANDBOX_IMAGE. The host never
     executes project code or imports results into its persistent store. See docs/sandbox.md.
     """
-    image = image if image is not None else os.environ.get("ENDPIN_SANDBOX_IMAGE")
+    image = image if image is not None else os.environ.get("AIRLATHE_SANDBOX_IMAGE")
     if not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-        raise ValueError("set image or ENDPIN_SANDBOX_IMAGE to a trusted local sha256: image ID")
+        raise ValueError("set image or AIRLATHE_SANDBOX_IMAGE to a trusted local sha256: image ID")
     if (type(memory_mb) is not int or not 64 <= memory_mb <= 1_048_576 or
             type(timeout) not in (int, float) or not 0 < timeout <= 86_400):
         raise ValueError("invalid sandbox timeout or memory limit")

@@ -1,6 +1,6 @@
 # Project format and processor API
 
-Start with [a complete project](../examples/pulse/project.json) and its [processor source](../examples/pulse/sound.py). `python -m endpin describe` or `endpin.describe()` returns the [2020-12 JSON Schema](../endpin/project.schema.json), callable signatures and capabilities. Use `endpin.validate(project)` after schema validation. It also checks references, cycles, input names, integer types, host paths and frame ranges. `python -m endpin check project.json` returns the default dependency order without executing code. File existence, plugin availability, signal layouts and output lengths are render-time checks.
+Start with [a complete project](../examples/pulse/project.json) and its [processor source](../examples/pulse/sound.py). `python -m airlathe describe` or `airlathe.describe()` returns the [2020-12 JSON Schema](../airlathe/project.schema.json), callable signatures and capabilities. Use `airlathe.validate(project)` after schema validation. It also checks references, cycles, input names, integer types, host paths and frame ranges. `python -m airlathe check project.json` returns the default dependency order without executing code. File existence, plugin availability, signal layouts and output lengths are render-time checks.
 
 ## Editable state
 
@@ -22,7 +22,7 @@ attached script or second project does not pull in its own dependencies.
 preview and rendering require them to exist. A committed render freezes
 their bytes in the snapshot and `checkout` restores them. Updating an
 attachment alone changes the snapshot and allows unchanged audio to be
-reused. Endpin does not execute attachments or pass them to processors.
+reused. Airlathe does not execute attachments or pass them to processors.
 Declare any file needed for DSP separately on its node so changes enter the
 node's cache key. Sandbox previews omit attachments and use only selected
 node dependencies. Review private material before sharing a checkout.
@@ -59,6 +59,8 @@ def process(c):
 ```
 
 On each cache miss the worker executes `source` in a fresh namespace with `__file__` set to the snapshot path and `__name__` set to `"__endpin__"`. Set `function` to select a different callable in the same file. By default it receives one context for the full timeline, including during a preview. Choose the [range contract](incremental.md#writing-a-range-processor) for arbitrary windows or [fixed blocks](checkpoints.md) for explicit state and resumable previews.
+
+For [older v1 projects](../README.md#moving-from-the-former-endpin-runtime), the Batch, monitor and sandbox Python workers reserve `endpin` for Airlathe. An unchanged Glass Orchard source can import `endpin.network`, and `endpin.audio` and `endpin.midi` refer to the same modules as their Airlathe equivalents. Use `airlathe` in new processors. These aliases stay inside the worker. Host scripts and attached producer programs use ordinary Python imports.
 
 | Context | Contract |
 | --- | --- |
@@ -99,7 +101,7 @@ These entries form a node map for a project with at least 24,001 frames. Substit
 * **sample** reads PCM or IEEE float WAV. Destination frame `start + i` reads source frame `offset + i * speed * source_rate / rate` using linear interpolation. Positions outside the file are silent. Defaults are zero for start and offset and one for speed and gain. Set a negative speed and an appropriate offset for reverse playback. Only gain accepts automation. Use a custom processor for band-limited resampling.
 * **mix** sums one or more inputs in sorted port order with linear gain controls named after the ports. Unspecified gains are one. Mono broadcasts to match the other channels. All non-mono widths must match. There is no automatic normalization.
 * **patch** runs a [Rust signal graph](live.md) from frame zero. Put the graph in `graph` and route upstream nodes to its optional `input` and `backing` ports. Each output entry becomes one channel. Control nodes support static automation. Optional [`edits`](live.md#reopen-a-spontaneous-performance) replay control sets and graph replacements in applied order. The Rust project validator checks the wrapper, names, output references and edit sequence. The graph compiler checks the internal routing, resources and event timeline when executing. In the Python interface, planning a target that depends on a patch requires the release executable so its hash can enter the recipe.
-* **plugin** hosts an effect in [Batch mode](design.md#execution-modes) with one graph input named `audio`. Use `endpin.scan()` to locate binary files and `endpin.probe(path, index=0)` to inspect a class. Use decimal ID strings without leading zeroes. [CLAP](clap.md) accepts plain values at sample offsets within blocks. Windows x64 VST3 takes normalized values in [0, 1] and splits blocks so each step lands at offset zero. Both support step automation only, in blocks of up to 512 frames. Plugins may smooth or delay the changes internally. Handle latency explicitly. CLAP accepts compatible packed buses or the main port. VST3 requires one matching input and output bus.
+* **plugin** hosts an effect in [Batch mode](design.md#execution-modes) with one graph input named `audio`. Use `airlathe.scan()` to locate binary files and `airlathe.probe(path, index=0)` to inspect a class. Use decimal ID strings without leading zeroes. [CLAP](clap.md) accepts plain values at sample offsets within blocks. Windows x64 VST3 takes normalized values in [0, 1] and splits blocks so each step lands at offset zero. Both support step automation only, in blocks of up to 512 frames. Plugins may smooth or delay the changes internally. Handle latency explicitly. CLAP accepts compatible packed buses or the main port. VST3 requires one matching input and output bus.
 
 Use an absolute module **file** path, including the inner binary for bundles. `index` defaults to zero. The snapshot pins `binary_sha256` and checks an existing pin. Initial `files.state` bytes load before parameter overrides. `run.state("wet")` returns the final opaque state if available. To start a subsequent revision there, write those bytes under the project root and declare the file. A plugin may omit live DSP memory or external samples from state.
 
@@ -123,8 +125,8 @@ uses these fields together with the applied graph edits.
 
 Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. The worker freezes these files and processor sources in a content-addressed snapshot. Files may be hard-linked across revisions. Never edit inside the store. Use `run.checkout(directory)` for a writable copy. Keep plugins installed separately.
 
-The default store is `.endpin` in the working directory. `endpin.open_run(run.path)` reopens the manifest. `run.audio("dry")` returns a read-only array. It memory-maps a single-file signal and assembles a chunked signal in RAM. Use `run.audio("dry", start=a, stop=b)` to read only the requested [interval](revisions.md). The node key includes runtime and platform identity, the core hash, Python and NumPy versions when applicable, rate, frames, seed, node ID and definition, declared dependency hashes and upstream keys. Metadata changes can create a different snapshot while reusing unchanged signals.
+The default store is `.airlathe` in the working directory. `airlathe.open_run(run.path)` reopens the manifest. `run.audio("dry")` returns a read-only array. It memory-maps a single-file signal and assembles a chunked signal in RAM. Use `run.audio("dry", start=a, stop=b)` to read only the requested [interval](revisions.md). The node key includes runtime and platform identity, the core hash, Python and NumPy versions when applicable, rate, frames, seed, node ID and definition, declared dependency hashes and upstream keys. Metadata changes can create a different snapshot while reusing unchanged signals.
 
-Reuse defaults to on for Python, sample and mix, off for plugins. Set `cache: false` on a node with untracked dependencies or randomness. This gives its consumers new keys too. `fresh=True` bypasses reuse throughout the requested graph. Neither mode captures external packages, environment variables, system time or undeclared files. Pin those inputs separately. Use fresh renders and `endpin.audio.compare` to test determinism.
+Reuse defaults to on for Python, sample and mix, off for plugins. Set `cache: false` on a node with untracked dependencies or randomness. This gives its consumers new keys too. `fresh=True` bypasses reuse throughout the requested graph. Neither mode captures external packages, environment variables, system time or undeclared files. Pin those inputs separately. Use fresh renders and `airlathe.audio.compare` to test determinism.
 
 Workers contain crashes and apply resource limits. Python and native modules retain the user's filesystem permissions. Execute only trusted projects and plugins.

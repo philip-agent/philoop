@@ -6,8 +6,8 @@ import unittest
 
 import numpy as np
 
-import endpin as ep
-from endpin import audio, transport
+import airlathe as ep
+from airlathe import audio, transport
 
 
 class BackingTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class BackingTests(unittest.TestCase):
                     ep.validate(project)
 
 
-@unittest.skipUnless(transport.BINARY.is_file(), "build endpin-audio in release mode")
+@unittest.skipUnless(transport.BINARY.is_file(), "build airlathe-audio in release mode")
 class SessionTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

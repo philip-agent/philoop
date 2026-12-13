@@ -42,8 +42,8 @@ def _preflight(memory_mb):
 
 
 def _process(packet, output, tmp):
-    from endpin._native import execute
-    from endpin.project import relative
+    from airlathe._native import execute
+    from airlathe.project import relative
 
     def size():
         return struct.unpack("<I", packet.read(4))[0]
@@ -82,5 +82,7 @@ def _process(packet, output, tmp):
 if __name__ == "__main__":
     _preflight(int(sys.argv[1]))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from airlathe.worker import _legacy_imports
+    _legacy_imports()
     with tempfile.TemporaryDirectory(dir="/tmp") as job:
         _process(sys.stdin.buffer, sys.stdout.buffer, Path(job))

@@ -20,7 +20,7 @@ def _graph_options(parser, *, required=False):
 
 
 def cli():
-    parser = argparse.ArgumentParser(prog="endpin", description=__doc__)
+    parser = argparse.ArgumentParser(prog="airlathe", description=__doc__)
     commands = parser.add_subparsers(dest="op", required=True)
     p = commands.add_parser("describe", help="project schema and callable signatures")
     p.add_argument("--section", choices=["api", "schema", "context", "plugins", "run",
@@ -69,7 +69,7 @@ def cli():
     p.add_argument("--target", dest="targets", action="append")
     p = commands.add_parser("sandbox", help="preview in a restricted local Linux container")
     p.add_argument("project")
-    p.add_argument("--image", help="trusted local Docker image ID, defaults to ENDPIN_SANDBOX_IMAGE")
+    p.add_argument("--image", help="trusted local Docker image ID, defaults to AIRLATHE_SANDBOX_IMAGE")
     p.add_argument("--target", dest="targets", action="append")
     p.add_argument("--start", type=int)
     p.add_argument("--stop", type=int)
@@ -79,7 +79,7 @@ def cli():
     for op, help_text in (("inventory", "inspect immutable storage and budget"),
                           ("collect", "plan orphan removal, dry run unless --apply")):
         p = commands.add_parser(op, help=help_text)
-        p.add_argument("--store", default=".endpin")
+        p.add_argument("--store", default=".airlathe")
         p.add_argument("--budget-bytes", type=int, help="report excess bytes without automatic eviction")
         if op == "collect":
             p.add_argument("--retire", action="append", default=[], metavar="MANIFEST",
@@ -123,7 +123,7 @@ def cli():
                        help="keep all audio for runs or target audio for previews by default")
         p.add_argument("--target", dest="targets", action="append", help="output node ID, repeatable")
         p.add_argument("--fresh", action="store_true", help="bypass cache for all dependencies")
-        p.add_argument("--store", default=".endpin")
+        p.add_argument("--store", default=".airlathe")
     p = commands.add_parser("export", help="write a signal from a previous run")
     p.add_argument("manifest")
     p.add_argument("wav")

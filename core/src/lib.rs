@@ -50,7 +50,7 @@ fn accumulate(src: &[f32], frames: usize, gain: f64, curve: Option<&[f64]>, out:
 /// `src` and the optional single-channel `curve` must be readable and immutable.
 /// `out` must be exclusively writable. Invalid addresses cannot be detected here.
 #[no_mangle]
-pub unsafe extern "C" fn endpin_mix_add_v1(
+pub unsafe extern "C" fn airlathe_mix_add_v1(
     src: *const f32,
     channels: usize,
     frames: usize,

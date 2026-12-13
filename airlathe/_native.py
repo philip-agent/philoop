@@ -14,15 +14,15 @@ _CALLBACK = C.CFUNCTYPE(C.c_int, C.c_uint32, C.c_void_p, C.c_size_t)
 def library():
     path = _mix.LIBRARY
     if not path.is_file():
-        _mix.backend()  # Preserve the explicit ENDPIN_MIX=rust diagnostic.
-        raise FileNotFoundError("build Endpin with cargo build --manifest-path core/Cargo.toml "
+        _mix.backend()  # Preserve the explicit AIRLATHE_MIX=rust diagnostic.
+        raise FileNotFoundError("build Airlathe with cargo build --manifest-path core/Cargo.toml "
                                 "--release --locked or install a platform wheel")
     before = sha(path)
-    fn = C.CDLL(str(path)).endpin_batch_v1
+    fn = C.CDLL(str(path)).airlathe_batch_v1
     fn.argtypes = [C.c_char_p, C.c_size_t, _CALLBACK]
     fn.restype = C.c_int
     if sha(path) != before:
-        raise RuntimeError("endpin-core changed while loading, retry the render")
+        raise RuntimeError("airlathe-core changed while loading, retry the render")
     return fn, before
 
 

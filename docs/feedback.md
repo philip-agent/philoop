@@ -1,12 +1,12 @@
 # Delayed feedback networks
 
-Use `endpin.network` inside a [Python processor](format.md) when signals must feed back into one another. The surrounding project still treats the network as one cacheable computation. Inside it, every node can inspect the current slice of its upstream signals or a delayed slice of any signal, including its own.
+Use `airlathe.network` inside a [Python processor](format.md) when signals must feed back into one another. The surrounding project still treats the network as one cacheable computation. Inside it, every node can inspect the current slice of its upstream signals or a delayed slice of any signal, including its own.
 
 This processor feeds a stereo signal through a saturating return whose left and right channels swap on every echo. Route a stereo input to the port named `send`.
 
 ```python
 import numpy as np
-from endpin.network import Node, run
+from airlathe.network import Node, run
 
 def process(c):
     source = c.inputs["send"]
