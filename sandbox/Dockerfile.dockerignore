@@ -1,0 +1,12 @@
+**
+!core/
+core/**
+!core/Cargo.toml
+!core/Cargo.lock
+!core/src/
+core/src/**
+!core/src/*.rs
+!endpin/
+endpin/**
+!endpin/*.py
+!endpin/project.schema.json

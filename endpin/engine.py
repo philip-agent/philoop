@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import _blocks, _checkpoints, _mix, _patch, _planning, _sample, audio
+from . import _blocks, _checkpoints, _chunks, _mix, _patch, _planning, _sample, audio
 from .project import canonical, digest, publish, sha, snapshot, validate
 
 
@@ -118,9 +118,12 @@ def environment(mixer=None, patch=None):
 
 def _verified(folder, *, checkpoints=True):
     meta = _planning.object_meta(folder)
-    for filename, key in [("audio.npy", "sha256"), ("state.bin", "state_sha256")]:
-        if key in meta and sha(folder / filename) != meta[key]:
-            raise ValueError(f"corrupt object: {folder}. Move it aside before retrying")
+    if "chunks" in meta:
+        _chunks.verify(folder, meta)
+    elif sha(folder / "audio.npy") != meta["sha256"]:
+        raise ValueError(f"corrupt object: {folder}. Move it aside before retrying")
+    if "state_sha256" in meta and sha(folder / "state.bin") != meta["state_sha256"]:
+        raise ValueError(f"corrupt object: {folder}. Move it aside before retrying")
     if checkpoints:
         _checkpoints.verify(folder, meta)
     return meta
@@ -157,8 +160,19 @@ def _array_hash(a):
 
 
 def _publish(tmp, folder, a, stats, state, storage, checkpoints, recipe):
-    np.save(tmp / "audio.npy", a, allow_pickle=False)
-    meta = dict(sha256=sha(tmp / "audio.npy"), stats=stats)
+    chunks = None
+    if stats["frames"] > stats["rate"]:
+        try:
+            chunks = _chunks.write(folder.parent.parent, a, stats["rate"], storage)
+        except _chunks.UnsupportedLinks:
+            # On POSIX volumes without hard links, fall back to the atomic
+            # directory publication used for legacy objects.
+            storage["chunk_fallbacks"] = storage.get("chunk_fallbacks", 0) + 1
+    if chunks is not None:
+        meta = dict(sha256=_array_hash(a), stats=stats, chunks=chunks)
+    else:
+        np.save(tmp / "audio.npy", a, allow_pickle=False)
+        meta = dict(sha256=sha(tmp / "audio.npy"), stats=stats)
     if recipe is not None and recipe != folder.name:
         meta["recipe"] = recipe
     if state is not None:
@@ -169,35 +183,78 @@ def _publish(tmp, folder, a, stats, state, storage, checkpoints, recipe):
     (tmp / "meta.json").write_bytes(canonical(meta))
     publish(tmp, folder)
     if not tmp.exists():
-        storage["audio_bytes"] += a.nbytes
+        if "chunks" not in meta:
+            storage["audio_bytes"] += a.nbytes
         storage["state_bytes"] += len(state or b"")
         storage["checkpoint_bytes"] += meta.get("checkpoints", {}).get("bytes", 0)
     return meta
 
 
-def _compute(name, node, inputs, source, project, mixer, patch, tmp, recipe):
+def _prefix(folder, info, count):
+    """Only bytes authenticated by the selected baseline may enter a new object."""
+    meta = _planning.object_meta(folder)
+    for field in ("sha256", "chunks", "stats", "recipe", "checkpoints"):
+        if info.get(field) != meta.get(field):
+            raise ValueError(f"baseline {field} metadata changed")
+    if "chunks" in meta:
+        return _chunks.read(folder, meta, stop=count)
+    path = folder / "audio.npy"
+    if sha(path) != info["sha256"]:
+        raise ValueError("corrupt baseline object")
+    return np.load(path, mmap_mode="r", allow_pickle=False)[:, :count]
+
+
+def _compute(name, node, inputs, source, project, mixer, patch, tmp, recipe, resume, prior, info):
     frames = project["frames"]
     caps = node.get("capabilities", {})
+    start = resume["frame"] if resume else 0
+    if resume:
+        folder = prior / "objects" / resume["object_key"]
+        prefix = _prefix(folder, info, resume["prefix"])
+    writer = state = None
     if "block" not in caps:
-        c = Context(name, node, inputs, source, project["rate"], frames, project.get("seed", 0))
+        c = Context(name, node, inputs, source, project["rate"], frames, project.get("seed", 0),
+                    start=start)
         signal, state = process(c, node, source, mixer, patch)
-        return signal, state, None
-    interval = caps["block"] * caps.get("checkpoint_every", 0)
-    save = tmp is not None and recipe is not None and 0 < interval < frames
-    with ((tmp / "checkpoints.bin").open("wb") if save else nullcontext()) as stream:
-        writer = _checkpoints.Writer(stream, recipe) if save else None
-        signal = _blocks.process(name, node, inputs, source, project, 0, frames, writer=writer)
-        return signal, None, writer
+    else:
+        interval = caps["block"] * caps.get("checkpoint_every", 0)
+        save = tmp is not None and recipe is not None and 0 < interval < frames
+        with ((tmp / "checkpoints.bin").open("wb") if save else nullcontext()) as stream:
+            writer = _checkpoints.Writer(stream, recipe) if save else None
+            carry = _checkpoints.continue_from(folder, info, start, writer) if resume else b""
+            signal = _blocks.process(name, node, inputs, source, project, start, frames,
+                                     writer=writer, state=carry, width=len(prefix) if resume else None)
+    if resume:
+        if len(signal) != len(prefix) or prefix.shape[1] != resume["prefix"]:
+            raise ValueError(f"{name}: changed layout across a resumed render")
+        # Range processors can need an overlap for history. Keep the proven
+        # prefix and discard that overlap from the new calculation.
+        signal = np.concatenate((prefix, signal[:, resume["prefix"]-start:]), axis=1)
+    return signal, state, writer
 
 
-def execute(job, project, root, store, targets, fresh, retain="all"):
+def _input(location, info, start, mapped, scratch):
+    if "chunks" in info:
+        if not mapped:
+            return _chunks.read(location, info, start)
+        # Opaque processors are entitled to a read-only memmap. Reassemble
+        # once per job, with no second durable copy in the object store.
+        path = scratch / (info["key"] + ".npy")
+        if not path.exists():
+            _chunks.materialize(location, info, path)
+        location = path
+    data = np.load(location, mmap_mode="r", allow_pickle=False)
+    return data[:, start:] if start else data
+
+
+def execute(job, project, root, store, targets, fresh, retain="all", base=None):
     order = validate(project, targets)
     _planning.retention(retain)
     targets = targets or [project["output"]]
     store = Path(store)
     (job / "stage").write_text("snapshot", encoding="utf8")
     storage = dict(audio_bytes=0, state_bytes=0, scratch_bytes=0, peak_scratch_bytes=0,
-                   checkpoint_bytes=0)
+                   checkpoint_bytes=0, reused_audio_bytes=0)
     start = time.perf_counter()
     key, hashes = snapshot(project, Path(root), store, metrics=storage)
     snapshot_seconds = time.perf_counter() - start
@@ -213,10 +270,23 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
     users = Counter(src for name in order for src in set(project["nodes"][name].get("inputs", {}).values()))
     disposable = {}
     live = 0
+
+    def account(name, path, size):
+        nonlocal live
+        disposable[name] = path, size
+        live += size
+        storage["scratch_bytes"] += size
+        storage["peak_scratch_bytes"] = max(live, storage["peak_scratch_bytes"])
     keys = _planning.recipes(project, order, hashes, env, fresh, issue=True)
     need_recipes = fresh or any("checkpoint_every" in project["nodes"][n].get("capabilities", {})
                                 for n in order)
     stable = _planning.recipes(project, order, hashes, env) if need_recipes else keys
+    prior_store = None
+    old_nodes, prior, prefixes = {}, {}, {}
+    if base is not None and not fresh:
+        baseline, prior_store = _checkpoints.baseline(base)
+        old_nodes = baseline[1]["nodes"]
+        prior, prefixes = _planning.history(project, order, hashes, env, stable, baseline)
     locations = {}
     results = {}
     for name in order:
@@ -228,14 +298,26 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
         hit = folder.is_dir()
         keep = retain == "all" or (retain == "targets" and name in targets)
         dsp = analysis = publication = 0.0
+        resume = None
         if not hit:
-            inputs = {port: np.load(locations[src], mmap_mode="r", allow_pickle=False)
-                      for port, src in node.get("inputs", {}).items()}
+            info = old_nodes.get(name)
+            resume = _planning.continuation(node, frames, prefixes.get(name, 0), info, prior.get(name))
+            at = resume["frame"] if resume else 0
+            caps = node.get("capabilities", {})
+            mapped = node["op"] == "python" and not (caps.get("range") or "block" in caps)
+            ports = node.get("inputs", {})
+            unique = {}
+            for src in dict.fromkeys(ports.values()):
+                unique[src] = _input(locations[src], results[src], at, mapped, scratch)
+                if mapped and "chunks" in results[src] and src not in disposable:
+                    account(src, scratch / (results[src]["key"] + ".npy"), unique[src].nbytes)
+            inputs = {port: unique[src] for port, src in ports.items()}
+            del unique
             with (tempfile.TemporaryDirectory(dir=objects) if keep else nullcontext()) as directory:
                 tmp = Path(directory) if keep else None
                 phase = time.perf_counter()
                 a, state, writer = _compute(name, node, inputs, source, project, mixer, patch,
-                                            tmp, stable[name])
+                                            tmp, stable[name], resume, prior_store, info)
                 dsp = time.perf_counter() - phase
                 phase = time.perf_counter()
                 stats = audio.analyze(a, rate)
@@ -248,10 +330,7 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
                     path = scratch / (identity + ".npy")
                     np.save(path, a, allow_pickle=False)
                     locations[name] = path
-                    disposable[name] = a.nbytes
-                    live += a.nbytes
-                    storage["scratch_bytes"] += a.nbytes
-                    storage["peak_scratch_bytes"] = max(live, storage["peak_scratch_bytes"])
+                    account(name, path, a.nbytes)
                     checksum = sha(path)
                 else:
                     checksum = _array_hash(a)
@@ -264,7 +343,7 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
         if hit or keep:
             recorded = _verified(folder)
             _checkpoints.check_contract(recorded, node, frames, stable[name])
-            locations[name] = folder / "audio.npy"
+            locations[name] = folder if "chunks" in recorded else folder / "audio.npy"
         else:
             recorded = meta
         if not hit and recorded != meta:
@@ -273,16 +352,19 @@ def execute(job, project, root, store, targets, fresh, retain="all"):
             users[src] -= 1
             if not users[src] and src in disposable:
                 try:
-                    locations[src].unlink()
+                    disposable[src][0].unlink()
                 except PermissionError:
                     # A processor can keep a mapped view alive on Windows. Job
                     # cleanup retries after the worker and its handles are gone.
                     continue
-                live -= disposable.pop(src)
+                live -= disposable.pop(src)[1]
         results[name] = dict(**recorded, key=identity, cached=hit, retained=keep,
                              timing=dict(process=dsp, analyze=analysis, publish=publication,
                                          verify=time.perf_counter()-phase),
                              seconds=time.perf_counter()-start)
+        results[name]["computed_frames"] = 0 if hit else frames - (resume["frame"] if resume else 0)
+        if resume:
+            results[name]["resume"] = resume
     return dict(snapshot=key, files=hashes, environment=env, rate=rate, frames=frames,
                 snapshot_seconds=snapshot_seconds, storage=storage, retain=retain,
                 output=project["output"], targets=targets, nodes=results)

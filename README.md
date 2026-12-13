@@ -28,7 +28,17 @@ python -m endpin render examples/glass/project.json --wav glass-orchard.wav
 python -m endpin analyze glass-orchard.wav
 ```
 
-**Run trusted code and plugins only.** Workers provide crash, timeout and memory containment, and execute with your file and network permissions. The commands `check` and `plan` do not run processors. Commands including `probe`, `preview` and `render` can execute native or Python code. Never use a remote agent's unreviewed graph as a sandboxed document.
+### Opening someone else's project
+
+Start in a trusted checkout, keeping downloads in their own directories. Use `python -m endpin inspect path/to/project.json` or `ep.run(path)` to see declared inputs and executable nodes without opening the referenced files. Review which files the project could read. For a restricted preview, follow the [sandbox setup](docs/sandbox.md) to build and pin a local Linux container image.
+
+| Policy | Python | CLI | Result |
+| --- | --- | --- | --- |
+| Inspect (default for `ep.run`) | `ep.run(path)` | `endpin inspect PROJECT` | Declaration report |
+| Sandboxed | `ep.run(path, policy="sandboxed")` | `endpin sandbox PROJECT` | Ephemeral audio with no host project mounts or external plugins |
+| Trusted | `ep.run(path, policy="trusted")` | `endpin render PROJECT` | Committed project and signals |
+
+Existing `render`, `preview`, `batch` and `probe` calls execute trusted code with your file and network permissions. `plan` reads declared files and plugin binaries. Worker crash and memory limits alone do not isolate a download. Sandbox failures never retry through the trusted renderer.
 
 On Windows, `.\endpin.cmd` also runs directly from the checkout. Set `ENDPIN_PYTHON` to select a Python executable or use a local `.venv` with NumPy installed. The experiment regenerates the example JSONs, audio and timing report from the score generator. Copy out your edits before regenerating.
 
@@ -100,7 +110,9 @@ clip.export("revision.wav")
 print(clip.manifest["stats"])
 ```
 
-Set `retain="targets"` to commit only selected signals or `retain="metrics"` to save the editable inputs, hashes and measurements without new persistent signal files. Keep the store immutable. Snapshots can share files through hard links. Use `run.checkout(directory)` before editing any sources.
+For [incremental commits](docs/revisions.md), pass `base=base` to `ep.render` or `--base RUN.json` on the command line. Endpin shares identical one-second chunks of long signals across revisions automatically. Use `run.audio(start=48000, stop=96000)` for bounded reads. A full read of a chunked signal assembles an array in memory.
+
+Set `retain="targets"` to commit only selected signals or `retain="metrics"` to save the editable inputs, hashes and measurements without new persistent signal files. Snapshots can share files through hard links. Use `run.checkout(directory)` before editing any sources. Check [store usage and cleanup](docs/storage.md) with `endpin inventory` and `endpin collect`. The latter previews removal by default.
 
 For effects with long memory, a [block processor](docs/checkpoints.md) can save explicit state. Pass `base=run` to `ep.plan` and `ep.preview` to find and restore a safe boundary before a late edit. The [Glass Orchard example](examples/glass/blocks.py) uses this for convolution, feedback and lookahead ducking. Try `python benchmarks/checkpoints.py --quick` to compare excerpts against fresh renders.
 

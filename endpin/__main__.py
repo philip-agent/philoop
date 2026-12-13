@@ -5,7 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-from . import batch, describe, load, open_run, plan, preview, probe, render, scan, validate
+from . import (batch, collect, describe, inspect_project, inventory, load, open_run, plan,
+               preview, probe, render, sandbox, scan, validate)
 from .transport import devices, perform, play, record, rehearse
 
 
@@ -23,7 +24,8 @@ def cli():
     commands = parser.add_subparsers(dest="op", required=True)
     p = commands.add_parser("describe", help="project schema and callable signatures")
     p.add_argument("--section", choices=["api", "schema", "context", "plugins", "run",
-                                        "example", "example_files", "transport", "execution", "live"])
+                                        "example", "example_files", "transport", "execution", "live",
+                                        "storage", "policies"])
     p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
     commands.add_parser("devices", help="list local audio devices without opening streams")
     p = commands.add_parser("perform", help="play a Live graph on a physical output without capture")
@@ -62,6 +64,27 @@ def cli():
         p.add_argument("--slots", type=int, default=128)
     p = commands.add_parser("check", help="validate routing and events without executing")
     p.add_argument("project")
+    p = commands.add_parser("inspect", help="list declared dependencies and code without opening them")
+    p.add_argument("project")
+    p.add_argument("--target", dest="targets", action="append")
+    p = commands.add_parser("sandbox", help="preview in a restricted local Linux container")
+    p.add_argument("project")
+    p.add_argument("--image", help="trusted local Docker image ID, defaults to ENDPIN_SANDBOX_IMAGE")
+    p.add_argument("--target", dest="targets", action="append")
+    p.add_argument("--start", type=int)
+    p.add_argument("--stop", type=int)
+    p.add_argument("--timeout", type=float, default=120)
+    p.add_argument("--memory-mb", type=int, default=2048)
+    p.add_argument("--wav", help="export the first target to a caller-selected WAV")
+    for op, help_text in (("inventory", "inspect immutable storage and budget"),
+                          ("collect", "plan orphan removal, dry run unless --apply")):
+        p = commands.add_parser(op, help=help_text)
+        p.add_argument("--store", default=".endpin")
+        p.add_argument("--budget-bytes", type=int, help="report excess bytes without automatic eviction")
+        if op == "collect":
+            p.add_argument("--retire", action="append", default=[], metavar="MANIFEST",
+                           help="retire a named run, repeatable")
+            p.add_argument("--apply", action="store_true", help="remove selected runs and unreachable data")
     p = commands.add_parser("verify", help="verify a committed run from its manifest")
     p.add_argument("manifest")
     p = commands.add_parser("checkout", help="recover editable sources to a new directory")
@@ -75,16 +98,16 @@ def cli():
     p.add_argument("--timeout", type=float, default=15)
     p.add_argument("--memory-mb", type=int, default=2048)
     for name, hint in [("plan", "predict work and cache reuse without executing processors"),
-                       ("preview", "render a frame range without committing a run"),
-                       ("render", "run a project"),
-                       ("batch", "render independent project paths in parallel")]:
+                       ("preview", "execute a trusted project over a frame range"),
+                       ("render", "commit a trusted project"),
+                       ("batch", "render trusted project paths in parallel")]:
         p = commands.add_parser(name, help=hint)
         if name == "batch":
             p.add_argument("projects", nargs="+")
             p.add_argument("--jobs", type=int, default=2)
         else:
             p.add_argument("project")
-        if name in ("plan", "preview"):
+        if name in ("plan", "preview", "render"):
             p.add_argument("--base", help="prior run manifest for change analysis and checkpoint reuse")
         if name != "plan":
             p.add_argument("--timeout", type=float, default=120)
@@ -134,6 +157,18 @@ def dispatch(args):
         return {"perform": perform, "play": play, "record": record, "rehearse": rehearse}[op](**args)
     if op == "check":
         return {"order": validate(load(args["project"]))}
+    if op == "inspect":
+        return inspect_project(**args)
+    if op == "inventory":
+        return inventory(**args)
+    if op == "collect":
+        return collect(**args)
+    if op == "sandbox":
+        wav = args.pop("wav")
+        result = sandbox(**args)
+        if wav is not None:
+            result.export(wav)
+        return result.manifest
     if op == "scan":
         return scan(*args["dirs"])
     if op == "verify":

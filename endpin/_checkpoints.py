@@ -165,3 +165,17 @@ def restore(folder, info, frame):
             with (folder / "checkpoints.bin").open("rb") as stream:
                 return _read(stream, point)
     raise KeyError(f"no checkpoint at frame {frame}")
+
+
+def continue_from(folder, info, frame, writer):
+    """Authenticate earlier states before including them in a standalone revision."""
+    check_layout(folder, info)
+    with (folder / "checkpoints.bin").open("rb") as stream:
+        for point in info["checkpoints"]["points"]:
+            if writer is not None or point["frame"] == frame:
+                state = _read(stream, point)
+                if writer is not None:
+                    writer.save(point["frame"], state)
+                if point["frame"] == frame:
+                    return state
+    raise ValueError(f"missing checkpoint at frame {frame}")

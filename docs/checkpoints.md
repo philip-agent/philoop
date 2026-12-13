@@ -68,7 +68,7 @@ def process(c):
 3. The earliest differing input bounds the prefix. Lookahead moves that bound earlier. For blocks the planner rounds down to the block start because even the first sample can depend on the final sample in that block. A mix inherits the minimum across all its inputs. An opaque processor with changed inputs conservatively loses its prefix.
 4. If a requested span ends within the proven prefix, the baseline can supply its audio directly. Otherwise a block processor starts at the latest saved boundary no later than **both** the prefix end and the requested start. Earlier work is recomputed from zero when no safe state exists. At the other end, the processor finishes the last required block and requests any extra lookahead from its inputs.
 
-Use `plan["nodes"][name]` to inspect `unchanged_prefix`, `span`, `input_span` and optional `resume`. A restore reads only the selected state bytes and verifies their SHA-256 digest against the baseline. `fresh=True` bypasses all prior results in a preview. A fresh committed render can itself supply a new baseline. Committed edits still calculate complete signals for changed nodes.
+Use `plan["nodes"][name]` to inspect `unchanged_prefix`, `span`, `input_span` and optional `resume`. A preview restore verifies the selected state's SHA-256 digest against the baseline. `fresh=True` bypasses processor reuse. A fresh committed render can itself supply a new baseline. An [incremental commit](revisions.md) also verifies and copies earlier checkpoints into the new revision so that it remains independently resumable.
 
 ## Storage and verification
 

@@ -47,7 +47,7 @@ On each cache miss the worker executes `source` in a fresh namespace with `__fil
 | --- | --- |
 | `c.name`, `c.rate`, `c.frames` | Node ID, project Hz and exact output length. |
 | `c.start`, `c.stop`, `c.project_frames` | Absolute bounds of this call, end exclusive, and total project length. |
-| `c.inputs[port]` | Read-only float32 NumPy array shaped `(channels, c.frames)`. Full renders use memory maps. Copy before mutating. |
+| `c.inputs[port]` | Read-only float32 NumPy array shaped `(channels, c.frames)`. Opaque Python processors receive memory maps. Range and block processors may receive array slices assembled from chunks. Copy before mutating. |
 | `c.files[alias]` | Snapshot `pathlib.Path` for a declared file. |
 | `c.module(alias)` | Load a declared Python file once per processor. This captures the helper source in the snapshot and the node key. Ordinary imports resolve against the worker environment. |
 | `c.events` | Stable frame-sorted list of arbitrary JSON objects with required integer `frame`. Fixed blocks see only events within the block. The processor interprets payloads, including [MIDI](midi.md). |
@@ -90,7 +90,7 @@ Use an absolute module **file** path, including the inner binary for bundles. `i
 
 Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. The worker freezes these files and processor sources in a content-addressed snapshot. Files may be hard-linked across revisions. Never edit inside the store. Use `run.checkout(directory)` for a writable copy. Keep plugins installed separately.
 
-The default store is `.endpin` in the working directory. `endpin.open_run(run.path)` reopens the manifest. `run.audio("dry")` maps an intermediate signal. The node key includes runtime and platform identity, Python and NumPy versions, rate, frames, seed, node ID and definition, declared dependency hashes and upstream keys. Metadata changes can create a different snapshot while reusing unchanged signals.
+The default store is `.endpin` in the working directory. `endpin.open_run(run.path)` reopens the manifest. `run.audio("dry")` returns a read-only array. It memory-maps a single-file signal and assembles a chunked signal in RAM. Use `run.audio("dry", start=a, stop=b)` to read only the requested [interval](revisions.md). The node key includes runtime and platform identity, Python and NumPy versions, rate, frames, seed, node ID and definition, declared dependency hashes and upstream keys. Metadata changes can create a different snapshot while reusing unchanged signals.
 
 Reuse defaults to on for Python, sample and mix, off for plugins. Set `cache: false` on a node with untracked dependencies or randomness. This gives its consumers new keys too. `fresh=True` bypasses reuse throughout the requested graph. Neither mode captures external packages, environment variables, system time or undeclared files. Pin those inputs separately. Use fresh renders and `endpin.audio.compare` to test determinism.
 

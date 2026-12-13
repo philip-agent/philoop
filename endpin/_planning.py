@@ -85,8 +85,9 @@ def _estimate(name, op, frames, base):
         info = manifest["nodes"].get(name, {})
         if old["nodes"].get(name, {}).get("op") == op and info.get("cached") is False:
             seconds = info.get("timing", {}).get("process")
-            if seconds is not None:
-                return seconds * frames / old["frames"]
+            measured = info.get("computed_frames", old["frames"])
+            if seconds is not None and measured > 0:
+                return seconds * frames / measured
     return None
 
 
@@ -97,9 +98,16 @@ def _demand(needed, name, a, b):
 
 def object_meta(folder):
     """A published object is complete even before the worker verifies content hashes."""
-    if not (folder / "audio.npy").is_file() or not (folder / "meta.json").is_file():
+    if not (folder / "meta.json").is_file():
         raise ValueError(f"incomplete object: {folder}")
     meta = json.loads((folder / "meta.json").read_bytes())
+    if "chunks" in meta:
+        from . import _chunks
+        if (folder / "audio.npy").exists():
+            raise ValueError(f"ambiguous audio layout: {folder}")
+        _chunks.check_layout(folder, meta)
+    elif not (folder / "audio.npy").is_file():
+        raise ValueError(f"incomplete object: {folder}")
     if "sha256" not in meta or ("state_sha256" in meta) != (folder / "state.bin").is_file():
         raise ValueError(f"incomplete object: {folder}")
     _checkpoints.check_layout(folder, meta)
@@ -111,6 +119,46 @@ def _meta(store, key):
         return None
     folder = store / "objects" / key
     return object_meta(folder) if folder.exists() else None
+
+
+def check_reference(manifest, name, info, recipe):
+    """Bind a retained signal to its node, including fresh private object keys."""
+    # Older fresh runs, before checkpoint support, did not store their
+    # deterministic recipe. They remain readable but cannot seed new work.
+    if (recipe is not None and ("checkpoint_bytes" in manifest.get("storage", {})
+            or "recipe" in info or "chunks" in info or "computed_frames" in info)
+            and info.get("recipe", info["key"]) != recipe):
+        raise ValueError(f"object recipe differs from node: {name}")
+    if any(info["stats"][k] != manifest[k] for k in ("frames", "rate")):
+        raise ValueError(f"signal timeline differs from project: {name}")
+
+
+def history(p, order, hashes, env, keys, base):
+    """Use the same proof for preview and commit, independent of storage format."""
+    old, manifest = base
+    prior = recipes(old, validate(old, list(old["nodes"])), manifest["files"], manifest["environment"])
+    # A patch executable change invalidates only its own branch.
+    same_runtime = node_environment(env) == node_environment(manifest["environment"])
+    return prior, _checkpoints.prefixes(p, order, hashes, same_runtime, keys, base, prior)
+
+
+def continuation(node, total, safe, info, previous):
+    """Identify a retained prefix and the first frame the processor must visit."""
+    if (not 0 < safe < total or not info or not info.get("retained", True)
+            or previous is None or info.get("recipe", info["key"]) != previous):
+        return None
+    caps = node.get("capabilities", {})
+    if "block" in caps:
+        _checkpoints.check_contract(info, node, total, previous)
+        point = _checkpoints.select(info, previous, safe)
+        if point:
+            return dict(frame=point["frame"], prefix=point["frame"], bytes=point["size"],
+                        object_key=info["key"])
+    elif node["op"] == "mix" or caps.get("range"):
+        start = max(0, safe - caps.get("history", 0))
+        if start:
+            return dict(frame=start, prefix=safe, bytes=0, object_key=info["key"])
+    return None
 
 
 def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
@@ -125,12 +173,9 @@ def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
     prefixes = {}
     if base:
         old, manifest = base
-        prior = recipes(old, validate(old, list(old["nodes"])), manifest["files"], manifest["environment"])
-        if partial and not fresh:
-            # A patch executable change already invalidates that node's key and
-            # its dependents. Keep checkpoint proofs on independent branches.
-            same_runtime = node_environment(env) == node_environment(manifest["environment"])
-            prefixes = _checkpoints.prefixes(p, order, hashes, same_runtime, keys, base, prior)
+        prior, prefixes = history(p, order, hashes, env, keys, base)
+        if fresh:
+            prefixes = {}
     needed = {name: span for name in targets}
     entries = {}
     for name in reversed(order):
@@ -152,14 +197,19 @@ def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
             row.update(action="read", reasons=["cache_hit"], channels=cached["stats"]["channels"])
             if pinned is not None:
                 row["object_key"] = cached["key"]
-        elif (safe >= b and info.get("retained", True)
+        elif (partial and safe >= b and info.get("retained", True)
               and info.get("recipe", info.get("key")) == prior.get(name)):
             row.update(action="read", reasons=["unchanged_prefix"], channels=info["stats"]["channels"],
                        object_key=info["key"], from_base=True, base_recipe=prior[name])
         else:
             caps = node.get("capabilities", {})
             action = "compute"
-            if partial and "block" in caps:
+            if not partial:
+                resume = continuation(node, total, safe, info, prior.get(name)) if safe else None
+                if resume:
+                    row["resume"] = resume
+                    a = resume["frame"]
+            elif "block" in caps:
                 block = caps["block"]
                 if safe and info.get("retained"):
                     _checkpoints.check_contract(info, node, total, prior[name])
@@ -237,7 +287,8 @@ def build(p, order, hashes, env, root, store, targets, *, start=None, stop=None,
         keep = not partial and (retain == "all" or (retain == "targets" and name in targets))
         if keep:
             costs["retained_nodes"].append(name)
-        row["audio_bytes"] = 4 * (b-a) * row["channels"] if row["channels"] else None
+        # A commit retains a complete logical signal even when DSP resumes late.
+        row["audio_bytes"] = 4 * (b-a if partial else total) * row["channels"] if row["channels"] else None
         if row["audio_bytes"] is None:
             costs["unknown_channels"].append(name)
         else:

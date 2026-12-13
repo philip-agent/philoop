@@ -7,6 +7,8 @@ include core/src/lib.rs core/src/main.rs core/src/plan.rs core/src/transport.rs
 include core/src/device.rs core/src/live.rs core/src/record.rs
 include core/src/control.rs core/src/graph.rs core/src/process.rs
 include examples/live_patch.py benchmarks/live.py docs/live.md
+include docs/storage.md docs/sandbox.md docs/revisions.md benchmarks/revisions.py
+include sandbox/Dockerfile sandbox/Dockerfile.dockerignore
 include native/build_vst3.py native/vst3.cpp
 include examples/pulse/project.json examples/pulse/sound.py
 include examples/overdub.py examples/revisit.py

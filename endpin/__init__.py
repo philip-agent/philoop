@@ -12,12 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ._planning import retention
-from .incremental import Audition, Preview, plan, preview
+from .incremental import Audition, Preview, _base_path, plan, preview
 from .isolation import WorkerError, call
 from .project import atomic_write, canonical, dependencies, digest, load, save, sha, validate
 from .transport import Session, devices, perform, play, record, rehearse
+from .storage import collect, guard, inventory
+from .sandbox import _load_project, sandbox
 
 __all__ = ["render", "batch", "plan", "preview", "Preview", "Audition",
+           "collect", "inventory", "inspect_project", "sandbox", "run",
            "open_run", "probe", "scan", "validate", "save", "load",
            "describe", "Render", "WorkerError", "Session", "devices", "perform", "play", "record", "rehearse"]
 
@@ -45,10 +48,22 @@ class Render:
         """Verify a baseline once for repeated previews against its immutable inputs."""
         return Audition(self)
 
-    def audio(self, node=None):
-        """Read-only mmap of a rendered node or first target, float32 [channels, frames]."""
+    def audio(self, node=None, *, start=0, stop=None):
+        """Read-only float32 [channels, frames]. Read only the chunks covering [start, stop)."""
         import numpy as np
-        return np.load(self._object(node) / "audio.npy", mmap_mode="r", allow_pickle=False)
+        from . import _chunks, _planning
+        name = node if node is not None else self.manifest["targets"][0]
+        folder = self._object(name)
+        info = self.manifest["nodes"][name]
+        if stop is None:
+            stop = self.manifest["frames"]
+        _planning.window(self.manifest, start, stop)
+        if "chunks" in info:
+            meta = _planning.object_meta(folder)
+            if any(meta.get(k) != info.get(k) for k in ("sha256", "chunks", "stats")):
+                raise ValueError(f"object metadata changed: {name}")
+            return _chunks.read(folder, info, start, stop)
+        return np.load(folder / "audio.npy", mmap_mode="r", allow_pickle=False)[:, start:stop]
 
     def state(self, node):
         """Opaque plugin state captured after processing, or None when unavailable."""
@@ -64,7 +79,7 @@ class Render:
 
     def verify(self):
         """Hash all snapshot inputs and all retained buffers and states against the manifest."""
-        from . import _checkpoints, _planning
+        from . import _checkpoints, _chunks, _planning
         m = self.manifest
         project = load(self.project)
         files = {f for node in project["nodes"].values() for f in dependencies(node)}
@@ -86,13 +101,18 @@ class Render:
             if not kept:
                 continue
             base = self._object(node)
+            _planning.check_reference(m, node, info, recipes[node])
             meta = json.loads((base / "meta.json").read_bytes())
             if any(info.get(k) != meta.get(k) for k in ("sha256", "state_sha256", "stats",
-                                                        "checkpoints", "recipe")):
+                                                        "checkpoints", "recipe", "chunks")):
                 raise ValueError(f"object metadata changed: {node}")
             _checkpoints.check_contract(meta, project["nodes"][node], m["frames"], recipes[node])
             _checkpoints.verify(base, meta)
-            if sha(base / "audio.npy") != info["sha256"]:
+            if "chunks" in meta:
+                if (base / "audio.npy").exists():
+                    raise ValueError(f"ambiguous audio layout: {node}")
+                _chunks.verify(base, meta)
+            elif sha(base / "audio.npy") != info["sha256"]:
                 raise ValueError(f"buffer changed: {node}")
             if ("state_sha256" in info) != (base / "state.bin").is_file():
                 raise ValueError(f"unexpected or missing state: {node}")
@@ -123,8 +143,9 @@ def open_run(path):
 
 
 def render(project, *, root=None, store=".endpin", targets=None, fresh=False, retain="all",
-           timeout=120, memory_mb=2048):
-    """Execute a JSON path or dict in a new process. Dict files resolve from root or cwd."""
+           timeout=120, memory_mb=2048, base=None):
+    """Commit a trusted project. Pass base=run for incremental DSP. fresh=True bypasses reuse."""
+    from contextlib import ExitStack
     start = time.perf_counter()
     if not isinstance(project, dict):
         if root is None:
@@ -132,13 +153,49 @@ def render(project, *, root=None, store=".endpin", targets=None, fresh=False, re
         project = load(project)
     validate(project, targets)
     store = Path(store).resolve()
+    prior = _base_path(base) if base is not None and not fresh else None
     request = dict(action="render", project=project, root=str(Path(root or ".").resolve()),
-                   store=str(store), targets=targets, fresh=fresh, retain=retention(retain))
-    manifest = call(request, timeout, memory_mb)
-    manifest["wall_seconds"] = time.perf_counter()-start
-    path = store / "runs" / (uuid.uuid4().hex + ".json")
-    atomic_write(path, canonical(manifest))
-    return Render(path)
+                   store=str(store), targets=targets, fresh=fresh, retain=retention(retain), base=prior)
+    with ExitStack() as locks:
+        locks.enter_context(guard(store))
+        if prior and Path(prior).parent.parent != store:
+            locks.enter_context(guard(Path(prior).parent.parent, create=False))
+        manifest = call(request, timeout, memory_mb)
+        manifest["wall_seconds"] = time.perf_counter()-start
+        path = store / "runs" / (uuid.uuid4().hex + ".json")
+        atomic_write(path, canonical(manifest))
+        return Render(path)
+
+
+def inspect_project(project, *, targets=None):
+    """Inspect declared paths and executable nodes without following any project references."""
+    if not isinstance(project, dict):
+        project = _load_project(Path(project))
+    order = validate(project, targets)
+    selected = set(order)
+    nodes = project["nodes"]
+    code = []
+    for name, spec in nodes.items():
+        if spec["op"] in ("python", "plugin"):
+            code.append(dict(node=name, op=spec["op"], selected=name in selected,
+                             path=spec.get("source", spec.get("path")),
+                             files=spec.get("files", {})))
+    return dict(policy="inspect", executed=False, project_sha256=digest(project),
+                rate=project["rate"], frames=project["frames"], order=order,
+                files=sorted({f for n in nodes.values() for f in dependencies(n)}),
+                executable=code, declared_ops=sorted({n["op"] for n in nodes.values()}),
+                warning="Declarations only. Files and undeclared imports have not been reviewed.")
+
+
+def run(project, *, policy="inspect", **options):
+    """Choose inspect (default), sandboxed (ephemeral Preview), or trusted (committed Render)."""
+    if policy == "inspect":
+        return inspect_project(project, **options)
+    if policy == "sandboxed":
+        return sandbox(project, **options)
+    if policy == "trusted":
+        return render(project, **options)
+    raise ValueError("policy must be inspect, sandboxed or trusted")
 
 
 def batch(projects, *, jobs=2, **options):
@@ -176,20 +233,28 @@ def describe():
     """Return machine-readable project schema, callable signatures and capabilities."""
     from . import _mix, audio, midi, network, transport, vst3
     from .engine import Context
-    api = [render, batch, plan, preview, open_run, probe, scan, validate, save, load,
+    api = [run, inspect_project, sandbox, render, batch, plan, preview, open_run, probe, scan,
+           validate, save, load, inventory, collect,
            Render.audition, Audition.preview, Preview.audio, Preview.export,
            Render.audio, Render.export, Render.state, Render.checkpoint, Render.checkout, Render.verify, Context.curve,
            Context.module, network.Node, network.run,
            audio.info, audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
            devices, perform, play, record, rehearse, Session.running, Session.stop, Session.wait,
            Session.status, Session.set, Session.replace, Session.read_tap]
+
+    def api_name(f):
+        # The public sandbox function occupies the implementation module's name.
+        if f is sandbox:
+            return f"{__name__}.sandbox"
+        return f"{f.__module__}.{f.__qualname__}"
+
     return dict(schema=json.loads(Path(__file__).with_name("project.schema.json").read_bytes()),
                 example={"version":1, "rate":48000, "frames":48000, "output":"osc",
                          "nodes":{"osc":{"op":"python", "source":"waveform.py"}}},
                 example_files={"waveform.py": "import numpy as np\ndef process(c):\n"
                                "    return .1*np.sin(2*np.pi*220*np.arange(c.frames)/c.rate)\n"},
-                api={f"{f.__module__}.{f.__qualname__}": dict(signature=str(inspect.signature(f)),
-                     help=inspect.getdoc(f)) for f in api}, timing="integer sample frames",
+                api={api_name(f): dict(signature=str(inspect.signature(f)), help=inspect.getdoc(f))
+                     for f in api}, timing="integer sample frames",
                 processing="Live and Batch share Rust signal graphs. General project DAGs run in Batch.",
                 live=dict(schema="#/schema/$defs/graph", batch_node="#/schema/$defs/patch",
                           example={"nodes":{"hz":{"op":"control","value":220},
@@ -217,7 +282,7 @@ def describe():
                                           returns="(audio, state_bytes), initially b''",
                                           checkpoint_every="optional positive block count between saved states",
                                           lookahead="future input frames only, clipped at project end",
-                                          resume="pass base=run to preview or preview --base RUN.json",
+                                          resume="pass base=run to preview or render, CLI --base RUN.json",
                                           event_causal="range processors can promise events cannot affect earlier output"),
                                fallback="Python defaults, uncached patches and plugins require the whole timeline",
                                retain=dict(all="render default, all signals", targets="requested signals only",
@@ -246,11 +311,19 @@ def describe():
                              module="module(alias) loads a declared Python helper"),
                 run=dict(path="manifest JSON", project="snapshot JSON",
                          manifest="run metadata, nodes keyed by ID include stats, seconds, cached, key, sha256",
-                         audio="audio(node=None) maps a named output or first target",
+                         audio="audio(node=None, start=0, stop=None) reads a named signal or first target",
                          state="state(node) returns captured bytes or None",
                          checkpoint="checkpoint(node, frame) reads verified state before a saved frame",
                          default_store=".endpin", error="WorkerError or CLI exit 1 with JSON stderr"),
                 plugins={"CLAP": "effects, plain step changes",
                          "vst3_build_present": vst3.available(),
                          "VST3": "optional Windows x64 build, matching single buses, normalized steps"},
-                security="trusted code only, process limits are not a security sandbox")
+                storage=dict(layout="signals longer than one second use shared one-second SHA-256 chunks",
+                             resume="render(project, base=run) reuses proven prefixes, fresh=True forces DSP",
+                             budget="inventory(store, budget_bytes=N) reports excess without eviction",
+                             collection="collect(store, retire=[run.path]) previews removal. apply=True deletes."),
+                policies=dict(default="run(project) inspects declarations only",
+                              inspect="inspect_project(project) reads only project JSON",
+                              sandboxed="sandbox(project, image=...) returns isolated audio, no host cache",
+                              trusted="render, preview, batch and probe can execute arbitrary local code"),
+                security="Inspect first. sandbox requires a pinned local image and never falls back to trusted mode.")

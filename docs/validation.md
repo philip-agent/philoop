@@ -34,7 +34,26 @@ Wall time includes worker startup, snapshotting, hashing, graph computation and 
 2. In the more elaborate answering arrangement, the initial output exceeded full scale on 408 channel samples and about 51% of one-sided squared FFT magnitude was below 100 Hz. The experiment reduced bass gain by 21% and raised the brush gain by 18%. It measured the rebalanced sum and adjusted the output ramp to target a sample peak of 0.86. These are choices for this score. The runtime imposes no production target.
 3. The revised file has zero over-range samples. The float WAV readback matches the output buffer exactly. FFmpeg 8.0.1 measured −14.1 LUFS integrated, 3.9 LU loudness range and −1.3 dBTP true peak. Recheck with `ffmpeg -hide_banner -nostats -i artifacts/glass-orchard.wav -af ebur128=peak=true -f null -`. Use `NUL` in place of the last dash if desired on Windows.
 
-## Three-minute edit and audition benchmark
+## Incremental commits
+
+Run `python benchmarks/revisions.py` from the checkout and repeat with `--original`. The [benchmark](../benchmarks/revisions.py) changes one note at 165 seconds of a three-minute song, commits with `base=run`, then replays the edited project in a new empty store with `fresh=True`. It checks every retained signal's hash, all checkpoint indexes and state hashes, the planner's predicted work, actual file lengths and manifest integrity. Each trial uses temporary stores. Allow several GB of disk space and 4,096 MiB per worker.
+
+On one Windows x64 system the following measurements used a release Rust mixer, Python 3.12 and NumPy 2.x. Sizes use decimal MB and count hard-linked files once. Each row compares the same processor implementation before and after introducing shared chunks. Timings are from the new implementation, one trial per row.
+
+| Three-minute project | Earlier edit growth | New edit growth | New audio payload | New checkpoint payload | Cold time | Edit time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whole-song processors | 484.05 MB | 324.15 MB | 323.71 MB | 0 | 23.06 s | 13.85 s |
+| Checkpointed processors | 513.02 MB | 53.60 MB | 24.19 MB | 28.95 MB | 21.27 s | 4.57 s |
+
+Both versions matched their own fresh replay across all 12 nodes. With checkpointing, 58 saved states matched and DSP processed 5,704,800 frames across seven affected nodes, down from 60,480,000 for a full recomputation of those nodes. The effects resumed at 162 seconds. The store reused 459.65 MB of audio, including repeated identical chunks at different positions. Growth fell by 89.6% for this edit. Earlier edits can change much more audio.
+
+The tradeoff is more file operations. Cold renders were slower than the historical measurements below. New cold stores occupied 730.30 MB and 759.27 MB respectively. A full read of a chunked signal assembles a contiguous array. Complete hashing, analysis and copying earlier checkpoints still cost time and space. The [revision guide](revisions.md) covers bounded reads, replay conditions and fallbacks.
+
+## Restricted previews
+
+The [container tests](../tests/test_sandbox.py) exercised a local Linux Docker engine with cgroup v1 on Windows. The Python fixture checked that a host test variable and an undeclared sibling file were unavailable. It observed only loopback networking and no Docker socket. A Rust patch returned three exact samples through the restricted preview API. The Pulse example returned a 2,000-frame stereo excerpt. Unit tests cover cgroup v1 and v2 validation, invalid file references, missing limits, rejected output and controller timeouts. These are regression checks, not a security certification. See [setup and limits](sandbox.md).
+
+## Three-minute edit and audition benchmark before chunked storage
 
 Run `python benchmarks/iteration.py` from the checkout root, or use `--quick` for a 21.6-second smoke test. The [benchmark](../benchmarks/iteration.py) expands Glass Orchard to 180 seconds at 48 kHz, with 1,782 events and 12 nodes. Each trial measures time through copying a usable five-second stereo clip, from 164 to 169 seconds. A one-second output gain dip or a single note velocity edit occurs at 165 seconds. The preview runs before the corresponding edited version is committed. The benchmark requires every edited clip to differ from the baseline and match the corresponding full render byte for byte.
 

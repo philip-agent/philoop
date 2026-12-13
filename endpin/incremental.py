@@ -6,6 +6,7 @@ import json
 import tempfile
 import time
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import _checkpoints, _planning
@@ -87,11 +88,15 @@ def preview(project, *, start, stop, root=None, store=".endpin", targets=None, f
     begin = time.perf_counter()
     p, root, _, targets = _prepare(project, root, targets)
     _planning.window(p, start, stop)
-    with tempfile.TemporaryDirectory() as tmp:
+    from .storage import guard
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as locks:
         request = dict(action="preview", project=p, root=str(root), store=str(Path(store).resolve()),
                        targets=targets, fresh=fresh, start=start, stop=stop,
                        base=_base_path(base) if base is not None and not fresh else None,
                        retain=_policy(retain), destination=tmp)
+        locks.enter_context(guard(request["store"], create=False))
+        if request["base"] is not None:
+            locks.enter_context(guard(Path(request["base"]).parent.parent, create=False))
         manifest = call(request, timeout, memory_mb)
         arrays = {}
         if retain == "targets":
@@ -130,11 +135,11 @@ def _worker(job, project, root, store, targets, start, stop, fresh, retain, dest
     return result.manifest
 
 
-def _evaluate(project, report, root, store, mixer, *, patch=None, job=None, stamps=None,
+def _evaluate(project, report, root, store, mixer, *, patch=None, job=None, stamps=None, pinned=None,
               wave_root=None, prior_store=None, prior_nodes=None):
     """Evaluate each needed span once. Crop halo frames at the consumer boundary."""
     import numpy as np
-    from . import _blocks, audio, engine
+    from . import _blocks, _chunks, audio, engine
 
     start, stop = report["span"]
     nodes = report["nodes"]
@@ -162,12 +167,17 @@ def _evaluate(project, report, root, store, mixer, *, patch=None, job=None, stam
                         meta.get("recipe") != prior_nodes[name].get("recipe")):
                     raise ValueError(f"{name}: baseline signal changed")
             else:
-                _check(path, stamps)
-            data = np.load(path, mmap_mode="r", allow_pickle=False)
-            if data.shape != (row["channels"], project["frames"]) or data.dtype != "<f4":
-                raise ValueError(f"invalid cached signal: {name}")
-            signal = data[:, a:b]
-            del data
+                meta = pinned[row["key"]]
+                if "chunks" not in meta:
+                    _check(path, stamps)
+            if "chunks" in meta:
+                signal = _chunks.read(folder, meta, a, b)
+            else:
+                data = np.load(path, mmap_mode="r", allow_pickle=False)
+                if data.shape != (row["channels"], project["frames"]) or data.dtype != "<f4":
+                    raise ValueError(f"invalid cached signal: {name}")
+                signal = data[:, a:b]
+                del data
         else:
             if job is None and node["op"] not in ("sample", "mix"):
                 raise ValueError("custom code requires an isolated preview")
@@ -200,7 +210,7 @@ def _evaluate(project, report, root, store, mixer, *, patch=None, job=None, stam
             del clip
         if refs[name]:
             # Give user processors immutable inputs, even when a parent returned a view.
-            if name in mapped and row["action"] != "read":
+            if name in mapped and not isinstance(signal, np.memmap):
                 path = job / f"signal-{index}.npy"
                 np.save(path, signal, allow_pickle=False)
                 signal = np.load(path, mmap_mode="r", allow_pickle=False)
@@ -257,10 +267,12 @@ class Audition:
             order = validate(p, manifest["targets"])
             recipes = _planning.recipes(p, order, self._files, manifest["environment"])
             for name, info in manifest["nodes"].items():
-                if recipes[name] is not None and info.get("retained", True):
+                if (recipes[name] is not None and info.get("retained", True)
+                        and recipes[name] == info.get("recipe", info["key"])):
                     key = info["key"]
                     path = self._store / "objects" / key / "audio.npy"
-                    self._stamps[path] = _stamp(path), info["sha256"]
+                    if "chunks" not in info:
+                        self._stamps[path] = _stamp(path), info["sha256"]
                     self._pinned[recipes[name]] = info
 
     def preview(self, project, *, start, stop, targets=None, retain="targets",
@@ -268,6 +280,11 @@ class Audition:
         """Preview an edited dict using the baseline files. Changed Python, patch or plugin work
         and explicit limits force a worker. Use standalone preview for new or edited files.
         """
+        from .storage import guard
+        with guard(self._store, create=False):
+            return self._preview(project, start, stop, targets, retain, timeout, memory_mb)
+
+    def _preview(self, project, start, stop, targets, retain, timeout, memory_mb):
         import numpy as np
         from . import _patch
         begin = time.perf_counter()
@@ -294,7 +311,8 @@ class Audition:
                                          start=start, stop=stop, retain=retain, pinned=self._pinned)
                 if all(r["op"] in ("sample", "mix") or r["action"] in ("skip", "read")
                        for r in report["nodes"].values()):
-                    result = _evaluate(p, report, root, self._store, self._mixer, stamps=self._stamps)
+                    result = _evaluate(p, report, root, self._store, self._mixer,
+                                       stamps=self._stamps, pinned=self._pinned)
                     result.manifest["wall_seconds"] = time.perf_counter() - begin
                     return result
         return preview(p, root=root, store=self._store, targets=targets, start=start, stop=stop,
