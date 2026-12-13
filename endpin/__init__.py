@@ -11,11 +11,14 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from ._planning import retention
+from .incremental import Audition, Preview, plan, preview
 from .isolation import WorkerError, call
 from .project import atomic_write, canonical, dependencies, digest, load, save, sha, validate
 from .transport import Session, devices, play, record, rehearse
 
-__all__ = ["render", "batch", "open_run", "probe", "scan", "validate", "save", "load",
+__all__ = ["render", "batch", "plan", "preview", "Preview", "Audition",
+           "open_run", "probe", "scan", "validate", "save", "load",
            "describe", "Render", "WorkerError", "Session", "devices", "play", "record", "rehearse"]
 
 
@@ -33,7 +36,14 @@ class Render:
 
     def _object(self, node):
         name = node if node is not None else self.manifest["targets"][0]
-        return self.store / "objects" / self.manifest["nodes"][name]["key"]
+        info = self.manifest["nodes"][name]
+        if not info.get("retained", True):
+            raise KeyError(f"signal was not retained: {name}")
+        return self.store / "objects" / info["key"]
+
+    def audition(self):
+        """Verify a baseline once for repeated previews against its immutable inputs."""
+        return Audition(self)
 
     def audio(self, node=None):
         """Read-only mmap of a rendered node or first target, float32 [channels, frames]."""
@@ -46,7 +56,7 @@ class Render:
         return path.read_bytes() if path.is_file() else None
 
     def verify(self):
-        """Hash all snapshot inputs, buffers and plugin states against this run's manifest."""
+        """Hash all snapshot inputs and all retained buffers and states against the manifest."""
         m = self.manifest
         project = load(self.project)
         files = {f for node in project["nodes"].values() for f in dependencies(node)}
@@ -58,7 +68,13 @@ class Render:
         for filename, expected in m["files"].items():
             if sha(self.project.parent / filename) != expected:
                 raise ValueError(f"snapshot input changed: {filename}")
+        policy = retention(m.get("retain", "all"))
         for node, info in m["nodes"].items():
+            kept = policy == "all" or (policy == "targets" and node in m["targets"])
+            if info.get("retained", True) is not kept:
+                raise ValueError(f"invalid retention: {node}")
+            if not kept:
+                continue
             base = self._object(node)
             meta = json.loads((base / "meta.json").read_bytes())
             if any(info.get(k) != meta.get(k) for k in ("sha256", "state_sha256", "stats")):
@@ -93,7 +109,7 @@ def open_run(path):
     return Render(path)
 
 
-def render(project, *, root=None, store=".endpin", targets=None, fresh=False,
+def render(project, *, root=None, store=".endpin", targets=None, fresh=False, retain="all",
            timeout=120, memory_mb=2048):
     """Execute a JSON path or dict in a new process. Dict files resolve from root or cwd."""
     start = time.perf_counter()
@@ -104,7 +120,7 @@ def render(project, *, root=None, store=".endpin", targets=None, fresh=False,
     validate(project, targets)
     store = Path(store).resolve()
     request = dict(action="render", project=project, root=str(Path(root or ".").resolve()),
-                   store=str(store), targets=targets, fresh=fresh)
+                   store=str(store), targets=targets, fresh=fresh, retain=retention(retain))
     manifest = call(request, timeout, memory_mb)
     manifest["wall_seconds"] = time.perf_counter()-start
     path = store / "runs" / (uuid.uuid4().hex + ".json")
@@ -147,10 +163,11 @@ def describe():
     """Return machine-readable project schema, callable signatures and capabilities."""
     from . import _mix, audio, midi, network, transport, vst3
     from .engine import Context
-    api = [render, batch, open_run, probe, scan, validate, save, load,
+    api = [render, batch, plan, preview, open_run, probe, scan, validate, save, load,
+           Render.audition, Audition.preview, Preview.audio, Preview.export,
            Render.audio, Render.export, Render.state, Render.checkout, Render.verify, Context.curve,
            Context.module, network.Node, network.run,
-           audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
+           audio.info, audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
            devices, play, record, rehearse, Session.running, Session.stop, Session.wait]
     return dict(schema=json.loads(Path(__file__).with_name("project.schema.json").read_bytes()),
                 example={"version":1, "rate":48000, "frames":48000, "output":"osc",
@@ -159,7 +176,15 @@ def describe():
                                "    return .1*np.sin(2*np.pi*220*np.arange(c.frames)/c.rate)\n"},
                 api={f"{f.__module__}.{f.__qualname__}": dict(signature=str(inspect.signature(f)),
                      help=inspect.getdoc(f)) for f in api}, timing="integer sample frames",
-                processing="offline DAG, full buffers, causal subgraphs with explicit delays",
+                processing="offline DAG, full renders and frame previews, explicit delayed feedback",
+                execution=dict(plan="plan(project, base=run) estimates full work. Add start and stop for preview.",
+                               actions=["skip", "read", "compute", "full"],
+                               preview="preview(project, start=0, stop=4800) returns ephemeral targets",
+                               audition="run.audition().preview(edited_dict, start=0, stop=4800) pins files",
+                               capabilities="Python opts into range=true, history/lookahead in frames, channels optional",
+                               fallback="Python defaults and uncached plugins require the whole timeline",
+                               retain=dict(all="render default, all signals", targets="requested signals only",
+                                           metrics="statistics only, no new persistent signal or plugin state")),
                 transport=dict(**_mix.describe(), binary_present=transport.BINARY.is_file(),
                                build="cargo build --manifest-path core/Cargo.toml --release --locked",
                                commands=["devices", "record", "play", "rehearse"],
@@ -170,7 +195,8 @@ def describe():
                                gaps="missing dry frame intervals [start, end), zero-filled",
                                alignment="independent input/output clocks, no automatic latency compensation"),
                 buffer="float32 [channels,frames]",
-                context=dict(name="node ID", rate="sample rate, Hz", frames="exact length",
+                context=dict(name="node ID", rate="sample rate, Hz", frames="stop - start",
+                             start="absolute first frame", stop="exclusive end", project_frames="timeline length",
                              inputs="port to read-only float32 array [channels, frames]",
                              events="JSON events sorted by frame with stable ties",
                              rng="numpy.random.Generator derived from seed and node ID",

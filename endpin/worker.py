@@ -22,11 +22,15 @@ def main():
     child_limits(int(sys.argv[2]))
     request = json.loads((job / "request.json").read_bytes())
     from endpin.engine import backend, execute
-    if request.pop("action") == "probe":
+    action = request.pop("action")
+    if action == "probe":
         path = request["path"]
         (job / "stage").write_text(f"probe {path}", encoding="utf8")
         result = backend(path).probe(**request)
         result.update(path=path, binary_sha256=sha(path))
+    elif action == "preview":
+        from endpin.incremental import _worker
+        result = _worker(job, **request)
     else:
         result = execute(job, **request)
     (job / "result.json").write_bytes(canonical(result))

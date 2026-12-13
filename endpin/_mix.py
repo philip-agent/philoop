@@ -42,8 +42,8 @@ def identity():
 class Mixer:
     """Pin the implementation and its cache identity for the entire render."""
 
-    def __init__(self):
-        self.identity = identity()
+    def __init__(self, *, reference=False):
+        self.identity = {"backend": "numpy"} if reference else identity()
         self.add = None
         if self.identity["backend"] == "rust":
             self.add = C.CDLL(str(LIBRARY)).endpin_mix_add_v1

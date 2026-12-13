@@ -78,3 +78,34 @@ with test.assertRaises(ValueError):
 with test.assertRaises(ValueError):
     process(plugin, 0, a[:1], 48000, [], None)
 """)
+
+    def test_preview_falls_back_to_isolated_plugin_and_preserves_state_policy(self):
+        import endpin as ep
+        import numpy as np
+        from endpin import audio
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio.write(root / "signal.wav", np.ones((2, 1031)), 48000)
+            p = dict(version=1, frames=1031, rate=48000, output="wet", nodes={
+                "dry": dict(op="sample", files={"audio": "signal.wav"}),
+                "wet": dict(op="plugin", path=str(self.plugin), inputs={"audio": "dry"},
+                            automation={"41": dict(mode="step", points=[[0, 1], [512, .25]])}),
+            })
+            options = dict(root=root, store=root / "store")
+            plan = ep.plan(p, start=510, stop=514, **options)
+            self.assertNotIn("binary_sha256", p["nodes"]["wet"])
+            self.assertIsNone(plan["nodes"]["wet"]["key"])
+            self.assertEqual(plan["totals"]["full_fallbacks"], ["wet"])
+            self.assertEqual(plan["nodes"]["dry"]["span"], [0, 1031])
+            base = ep.render(p, retain="targets", **options)
+            self.assertTrue(base.verify())
+            self.assertEqual(len(base.state("wet")), 8)
+            clip = base.audition().preview(p, start=510, stop=514)
+            self.assertEqual(clip.manifest["execution"], "isolated")
+            np.testing.assert_array_equal(clip.audio(), base.audio()[:, 510:514])
+            np.testing.assert_array_equal(clip.audio()[0], [1, 1, .25, .25])
+            stats = ep.render(p, retain="metrics", **options)
+            self.assertTrue(stats.verify())
+            with self.assertRaises(KeyError):
+                stats.state("wet")

@@ -68,7 +68,7 @@ def _number(x):
 
 
 COMMON = {"op", "inputs", "params", "automation", "files", "cache"}
-FIELDS = {"python": {"source", "function", "events"}, "sample": set(), "mix": set(),
+FIELDS = {"python": {"source", "function", "events", "capabilities"}, "sample": set(), "mix": set(),
           "plugin": {"path", "index", "binary_sha256"}}
 
 
@@ -117,6 +117,16 @@ def validate(project, targets=None):
         controls = params.keys() | curves.keys()
         if op == "python":
             relative(node.get("source"))
+            caps = _mapping(node.get("capabilities", {}), name + ".capabilities")
+            if caps.keys() - {"range", "history", "lookahead", "channels"}:
+                raise ValueError(f"{name}: unknown processor capability")
+            if type(caps.get("range", False)) is not bool:
+                raise ValueError(f"{name}: range must be boolean")
+            if not caps.get("range") and {"history", "lookahead"} & caps.keys():
+                raise ValueError(f"{name}: history and lookahead require range=true")
+            for field in ("history", "lookahead", "channels"):
+                if field in caps and (type(caps[field]) is not int or caps[field] < int(field == "channels")):
+                    raise ValueError(f"{name}: invalid {field}")
             if not isinstance(node.get("function", "process"), str):
                 raise ValueError(f"{name}: expected function name")
             if not isinstance(node.get("events", []), list):
@@ -203,34 +213,131 @@ def publish(tmp, dest):
             raise
 
 
-def snapshot(project, root, store):
-    """Freeze declared inputs, pin external native modules, and return identity and file hashes."""
-    parent = store / "projects"
-    parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=parent) as directory:
-        tmp = Path(directory)
-        hashes = {}
-        for node in project["nodes"].values():
-            for file in dependencies(node):
-                if file in hashes:
-                    continue
-                src = (root / file).resolve(strict=True)
-                if not src.is_relative_to(root):
-                    raise ValueError(f"input escapes project: {file}")
-                dst = tmp / file
-                dst.parent.mkdir(exist_ok=True, parents=True)
-                if dst.exists():
-                    raise ValueError(f"conflicting project filenames: {file}")
-                shutil.copyfile(src, dst)
-                hashes[file] = sha(dst)
-            if node["op"] == "plugin":
-                actual = sha(node["path"])
-                if node.setdefault("binary_sha256", actual) != actual:
-                    raise ValueError(f"plugin binary changed: {node['path']}")
-        save(project, tmp / "project.json")
-        key = digest([project, hashes])
-        dest = parent / key
-        publish(tmp, dest)
-        if load(dest / "project.json") != project or any(sha(dest / f) != h for f, h in hashes.items()):
-            raise ValueError(f"modified snapshot {dest}. Copy edits out and move it aside")
-        return key, hashes
+def _input(root, name):
+    path = (root / name).resolve(strict=True)
+    if not path.is_relative_to(root):
+        raise ValueError(f"input escapes project: {name}")
+    if not path.is_file():
+        raise ValueError(f"input must be a regular file: {name}")
+    return path
+
+
+def inspect_inputs(project, root):
+    """Hash declared inputs without publishing anything. Pin plugins on the private project copy."""
+    validate(project)
+    root = Path(root).resolve()
+    hashes = {}
+    paths = set()
+    for node in project["nodes"].values():
+        for name in dependencies(node):
+            if name in hashes:
+                continue
+            if Path(name) in paths:
+                raise ValueError(f"conflicting project filenames: {name}")
+            paths.add(Path(name))
+            hashes[name] = sha(_input(root, name))
+        if node["op"] == "plugin":
+            actual = sha(node["path"])
+            if node.setdefault("binary_sha256", actual) != actual:
+                raise ValueError(f"plugin binary changed: {node['path']}")
+    return hashes
+
+
+def preview_inputs(project, root, directory, report, hashes):
+    """Freeze only files read by custom code. Built-in WAVs are read in place and rechecked."""
+    files, waves = set(), set()
+    for name, row in report["nodes"].items():
+        if row["action"] in ("compute", "full"):
+            node = project["nodes"][name]
+            if node["op"] == "sample":
+                waves.add(node["files"]["audio"])
+            else:
+                files.update(dependencies(node))
+    directory.mkdir()
+    copied = 0
+    for name in sorted(files):
+        dest = directory / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with _input(root, name).open("rb") as src, dest.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        if sha(dest) != hashes[name]:
+            raise ValueError(f"input changed during preview: {name}")
+        copied += dest.stat().st_size
+    save(project, directory / "project.json")
+    return copied, waves
+
+
+def _asset(folder, source, expected):
+    """Return bytes newly published by this writer. Never link a mutable source into the store."""
+    if not folder.exists():
+        with tempfile.TemporaryDirectory(dir=folder.parent) as directory:
+            tmp = Path(directory)
+            shutil.copyfile(source, tmp / "data")
+            if sha(tmp / "data") != expected:
+                raise ValueError(f"input changed during snapshot: {source.name}")
+            publish(tmp, folder)
+            if not tmp.exists():
+                return (folder / "data").stat().st_size
+    # An earlier render or concurrent publisher won. Verify its bytes before linking.
+    data = folder / "data"
+    if folder.is_symlink() or data.is_symlink() or not data.is_file() or sha(data) != expected:
+        raise ValueError(f"corrupt asset: {expected}")
+    return 0
+
+
+def _attach(blob, dest, expected):
+    """Materialize a snapshot path and return bytes required by copy fallback."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(blob, dest)
+    except FileExistsError:
+        raise ValueError(f"conflicting project filenames: {dest.name}") from None
+    except OSError:
+        # Hard links may be unsupported or the per-file link count exhausted.
+        with blob.open("rb") as src, dest.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        if sha(dest) != expected:
+            raise ValueError(f"corrupt asset copy: {expected}")
+        return dest.stat().st_size
+    return 0
+
+
+def _verify_snapshot(dest, hashes):
+    # Existing snapshots also include legacy stores with fully independent files.
+    if (digest([load(dest / "project.json"), hashes]) != dest.name
+            or any(sha(_input(dest, name)) != h for name, h in hashes.items())):
+        raise ValueError(f"modified snapshot {dest}. Copy edits out and move it aside")
+
+
+def snapshot(project, root, store, *, metrics=None):
+    """Freeze inputs in the content store and publish a self-contained project directory."""
+    root, store = Path(root).resolve(), Path(store).resolve()
+    hashes = inspect_inputs(project, root)
+    key = digest([project, hashes])
+    dest = store / "projects" / key
+    added = fallback = 0
+    if dest.exists():
+        _verify_snapshot(dest, hashes)
+    else:
+        assets = store / "assets"
+        assets.mkdir(parents=True, exist_ok=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+            tmp = Path(directory)
+            ready = set()
+            for name, h in hashes.items():
+                if h not in ready:
+                    added += _asset(assets / h, _input(root, name), h)
+                    ready.add(h)
+                fallback += _attach(assets / h / "data", tmp / name, h)
+            save(project, tmp / "project.json")
+            publish(tmp, dest)
+            if tmp.exists():
+                fallback = 0
+                _verify_snapshot(dest, hashes)
+    if metrics is not None:
+        sizes = {h: (dest / name).stat().st_size for name, h in hashes.items()}
+        unique = sum(sizes.values())
+        metrics.update(asset_bytes=sum(sizes[h] for h in hashes.values()), unique_bytes=unique,
+                       added_bytes=added, reused_bytes=unique - added, fallback_bytes=fallback)
+    return key, hashes

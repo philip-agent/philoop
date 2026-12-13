@@ -22,6 +22,25 @@ Wall time includes worker startup, snapshotting, hashing, graph computation and 
 2. In the more elaborate answering arrangement, the initial output exceeded full scale on 408 channel samples and about 51% of one-sided squared FFT magnitude was below 100 Hz. The experiment reduced bass gain by 21% and raised the brush gain by 18%. It measured the rebalanced sum and adjusted the output ramp to target a sample peak of 0.86. These are choices for this score. The runtime imposes no production target.
 3. The revised file has zero over-range samples. The float WAV readback matches the output buffer exactly. FFmpeg 8.0.1 measured −14.1 LUFS integrated, 3.9 LU loudness range and −1.3 dBTP true peak. Recheck with `ffmpeg -hide_banner -nostats -i artifacts/glass-orchard.wav -af ebur128=peak=true -f null -`. Use `NUL` in place of the last dash if desired on Windows.
 
+## Three-minute edit and audition benchmark
+
+Run `python benchmarks/iteration.py` from the checkout root, or use `--quick` for a 21.6-second smoke test. The [benchmark](../benchmarks/iteration.py) expands Glass Orchard to 180 seconds at 48 kHz, with 1,782 events and 12 nodes. Each trial measures time through copying a usable five-second stereo clip, from 164 to 169 seconds. A one-second output gain dip or a single note velocity edit occurs at 165 seconds. The preview runs before the corresponding edited version is committed. The benchmark requires every edited clip to differ from the baseline and match the corresponding full render byte for byte.
+
+These are medians across three distinct edits of each kind on one Windows x64 system with the Rust worker mixer, Python 3.12 and NumPy 2.x. A cold render took 11.88 seconds and added 829.66 MB. Verifying the baseline for repeated local edits took 486 ms once. Store growth counts each hard-linked file once, including JSON and headers, excluding temporary files and filesystem allocation overhead.
+
+| Operation | Time to clip | Persistent growth | Evidence |
+| --- | ---: | ---: | --- |
+| Unchanged committed render | 661 ms | 7.7 kB | 12 cache hits |
+| Gain edit, pinned preview | 11.6 ms | 0 | Read a slice of the sum, apply the curve in NumPy |
+| Gain edit, isolated preview | 291 ms | 0 | Same interval, new worker and full hash checks |
+| Gain edit, committed render | 970 ms | 69.32 MB | 11 cache hits |
+| Note edit, isolated preview | 6.10 s | 0 | Three full-timeline fallbacks |
+| Note edit, committed render | 7.69 s | 484.05 MB | 5 cache hits |
+
+All nine previews matched. The gain plan skipped ten nodes. The note plan had to compute the instrument, feedback and convolution effect, and sidechain envelope over the full song. This is a measurable limit of [range previews](incremental.md) for existing stateful processors. A new range implementation needs boundary and replay tests before it can replace that fallback.
+
+A separate 69,120,056-byte stereo WAV was reused across three metadata-only revisions. The new snapshot directories added 1,074 bytes total beyond the existing shared files, with zero fallback copies. Filesystems that lack hard links can use more storage. The benchmark uses a temporary store and 4,096 MiB per worker. Reserve several GB of free storage for the default trial.
+
 ## Native processing and simulated recording
 
 The [Python, Rust and C++ comparison](../benchmarks/native-comparison/README.md) measures full renders, block processing, monitor deadlines under script load and dry take integrity during disk stalls. It uses synthetic input and leaves audio devices closed.

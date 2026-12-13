@@ -17,37 +17,85 @@ def planar(samples):
     return a
 
 
-def read(path):
-    """Return (integer rate, float32 [channels, frames]) from a PCM or float WAV."""
-    fmt = data = None
-    with Path(path).open("rb") as f:
-        if f.read(4) != b"RIFF" or len(f.read(4)) != 4 or f.read(4) != b"WAVE":
+class _Wave:
+    """Parse a seekable WAV once, then decode only the requested frames."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        header = stream.read(12)
+        if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
             raise ValueError("expected RIFF WAV, decode other formats with ffmpeg")
-        while header := f.read(8):
-            name, size = struct.unpack("<4sI", header)
-            if name in (b"fmt ", b"data"):
-                buf = f.read(size)
-                if len(buf) != size:
-                    raise ValueError("truncated WAV")
-                if name == b"fmt ":
-                    fmt = buf
-                else:
-                    data = buf
-                if fmt and data is not None:
-                    break
-                f.seek(size & 1, 1)
-            else:
-                f.seek(size + (size & 1), 1)
-    if not fmt or not data:
-        raise ValueError("missing WAV fmt or data")
-    tag, channels, rate, _, align, bits = struct.unpack_from("<HHIIHH", fmt)
-    if tag == 65534:
-        tag = struct.unpack_from("<H", fmt, 24)[0]
-    if not rate or not channels or align * 8 != channels * bits or len(data) % align:
-        raise ValueError("invalid WAV layout")
-    if tag == 3 and bits in (32, 64):
+        end = 8 + struct.unpack_from("<I", header, 4)[0]
+        if end > stream.seek(0, 2):
+            raise ValueError("truncated WAV")
+        fmt = data = None
+        pos = 12
+        while pos + 8 <= end:
+            stream.seek(pos)
+            chunk = stream.read(8)
+            if len(chunk) != 8:
+                raise ValueError("truncated WAV chunk")
+            name, size = struct.unpack("<4sI", chunk)
+            pos += 8
+            if pos + size > end:
+                raise ValueError("truncated WAV chunk")
+            if name == b"fmt ":
+                fmt = stream.read(min(40, size))
+            elif name == b"data":
+                data = (pos, size)
+            if fmt is not None and data is not None:
+                break
+            pos += size + (size & 1)
+        if fmt is None or len(fmt) < 16 or data is None or not data[1]:
+            raise ValueError("missing or incomplete WAV fmt or data")
+        tag, channels, rate, _, align, bits = struct.unpack_from("<HHIIHH", fmt)
+        if tag == 65534:
+            if len(fmt) < 40 or struct.unpack_from("<H", fmt, 16)[0] < 22:
+                raise ValueError("incomplete extensible WAV format")
+            if fmt[28:40] != bytes.fromhex("00001000800000aa00389b71"):
+                raise ValueError("unsupported extensible WAV format")
+            tag = struct.unpack_from("<I", fmt, 24)[0]
+        if (not rate or not channels or not align or align * 8 != channels * bits
+                or data[1] % align):
+            raise ValueError("invalid WAV layout")
+        if bits not in {1: (8, 16, 24, 32), 3: (32, 64)}.get(tag, ()):
+            raise ValueError(f"unsupported WAV tag {tag}, {bits} bits")
+        self.offset, self.tag, self.bits = data[0], tag, bits
+        self.info = dict(rate=rate, channels=channels, frames=data[1] // align,
+                         bytes_per_frame=align)
+
+    def read(self, start=0, stop=None):
+        frames = self.info["frames"]
+        if stop is None:
+            stop = frames
+        if type(start) is not int or type(stop) is not int or not 0 <= start < stop <= frames:
+            raise ValueError("expected an integer WAV range 0 <= start < stop <= frames")
+        width = self.info["bytes_per_frame"]
+        size = (stop - start) * width
+        self.stream.seek(self.offset + start * width)
+        data = self.stream.read(size)
+        if len(data) != size:
+            raise ValueError("truncated WAV data")
+        return _decode(data, self.tag, self.bits, self.info["channels"])
+
+
+def info(path):
+    """Inspect WAV rate, channels, frames and bytes_per_frame without decoding samples."""
+    with Path(path).open("rb") as stream:
+        return _Wave(stream).info
+
+
+def read(path, *, start=0, stop=None):
+    """Read PCM or float WAV frames [start, stop) as (rate, float32 [channels, frames])."""
+    with Path(path).open("rb") as stream:
+        wav = _Wave(stream)
+        return wav.info["rate"], wav.read(start, stop)
+
+
+def _decode(data, tag, bits, channels):
+    if tag == 3:
         a = np.frombuffer(data, dtype=f"<f{bits//8}").astype(np.float32)
-    elif tag == 1 and bits in (8, 16, 24, 32):
+    else:
         if bits == 24:
             u = np.frombuffer(data, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
             a = ((u[:, 2] << 24) | (u[:, 1] << 16) | (u[:, 0] << 8)) >> 8
@@ -56,9 +104,7 @@ def read(path):
         else:
             a = np.frombuffer(data, dtype=f"<i{bits//8}")
         a = a.astype(np.float32) / float(1 << (bits - 1))
-    else:
-        raise ValueError(f"unsupported WAV tag {tag}, {bits} bits")
-    return rate, planar(a.reshape(-1, channels).T)
+    return planar(a.reshape(-1, channels).T)
 
 
 def write(path, samples, rate, *, pcm16=False):

@@ -5,9 +5,13 @@ def process(c):
     out = np.zeros(c.frames)
     for hit in c.events:
         start = hit["frame"]
-        t = np.arange(c.frames - start) / c.rate
+        if start >= c.stop:
+            break
+        first = max(c.start, start)
+        # A note can already be sounding when the requested interval starts.
+        t = np.arange(first - start, c.stop - start) / c.rate
         phase = 2*np.pi*hit["hz"]*t
-        out[start:] += .4*np.sin(phase + 2*np.sin(3.01*phase)*np.exp(-15*t))*np.exp(-9*t)
+        out[first-c.start:] += .4*np.sin(phase + 2*np.sin(3.01*phase)*np.exp(-15*t))*np.exp(-9*t)
     return out
 
 

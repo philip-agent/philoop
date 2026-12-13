@@ -41,12 +41,13 @@ def process(c):
     return c.inputs["signal"] * (1 - reduction)
 ```
 
-On each cache miss the worker executes `source` in a fresh namespace with `__file__` set to the snapshot path and `__name__` set to `"__endpin__"`. Set `function` to select a different callable in the same file. It receives a single context once for the full render.
+On each cache miss the worker executes `source` in a fresh namespace with `__file__` set to the snapshot path and `__name__` set to `"__endpin__"`. Set `function` to select a different callable in the same file. By default it receives one context for the full timeline, including during a preview. The optional [range contract](incremental.md#writing-a-range-processor) lets an implementation request only the frames it needs.
 
 | Context | Contract |
 | --- | --- |
 | `c.name`, `c.rate`, `c.frames` | Node ID, project Hz and exact output length. |
-| `c.inputs[port]` | Read-only float32 NumPy memory map shaped `(channels, frames)`. Copy before mutating. |
+| `c.start`, `c.stop`, `c.project_frames` | Absolute bounds of this call, end exclusive, and total project length. |
+| `c.inputs[port]` | Read-only float32 NumPy array shaped `(channels, c.frames)`. Full renders use memory maps. Copy before mutating. |
 | `c.files[alias]` | Snapshot `pathlib.Path` for a declared file. |
 | `c.module(alias)` | Load a declared Python file once per processor. This captures the helper source in the snapshot and the node key. Ordinary imports resolve against the worker environment. |
 | `c.events` | Stable frame-sorted list of arbitrary JSON objects with required integer `frame`. The processor interprets payloads, including [MIDI](midi.md). |
@@ -86,7 +87,7 @@ Use an absolute module **file** path, including the inner binary for bundles. `i
 
 ## Reproduction and cache boundaries
 
-Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. The worker copies these files and processor sources to a content-addressed snapshot. Keep plugins installed separately. Copy the directory containing `run.project` before editing a snapshot.
+Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. The worker freezes these files and processor sources in a content-addressed snapshot. Files may be hard-linked across revisions. Never edit inside the store. Use `run.checkout(directory)` for a writable copy. Keep plugins installed separately.
 
 The default store is `.endpin` in the working directory. `endpin.open_run(run.path)` reopens the manifest. `run.audio("dry")` maps an intermediate signal. The node key includes runtime and platform identity, Python and NumPy versions, rate, frames, seed, node ID and definition, declared dependency hashes and upstream keys. Metadata changes can create a different snapshot while reusing unchanged signals.
 

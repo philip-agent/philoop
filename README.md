@@ -1,6 +1,6 @@
 # Endpin
 
-Endpin is a programmable audio runtime for agents and musicians. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell. A Rust core handles bus mixing, device playback, monitoring and recording. The offline renderer also runs with Python and NumPy alone. Every successful render saves the project, declared sources and assets, a manifest, intermediate buffers and optional plugin state.
+Endpin is a programmable audio runtime for agents and musicians. Describe a signal graph in JSON, write processors in Python, and run a complete experiment from any shell. A Rust core handles bus mixing, device playback, monitoring and recording. The offline renderer also runs with Python and NumPy alone. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
 
 **Explore Glass Orchard** · [Graph and events](examples/glass/project.json) · [Instruments](examples/glass/instruments.py) · [Feedback and spatial DSP](examples/glass/space.py) · [Branching experiment](examples/glass/experiment.py)
 
@@ -15,11 +15,13 @@ python -m pip install -e .
 python -m endpin --help
 python -m endpin describe --section api --pretty
 python -m endpin check examples/glass/project.json
+python -m endpin plan examples/pulse/project.json --start 39012 --stop 60678 --pretty
+python -m endpin preview examples/pulse/project.json --start 39012 --stop 60678 --wav clip.wav
 python -m endpin render examples/glass/project.json --wav glass-orchard.wav
 python -m endpin analyze glass-orchard.wav
 ```
 
-**Run trusted code and plugins only.** Workers provide crash, timeout and memory containment, and execute with your file and network permissions. Reading a project with `check` does not run processors. `probe` and `render` execute native or Python code. Never use a remote agent's unreviewed graph as a sandboxed document.
+**Run trusted code and plugins only.** Workers provide crash, timeout and memory containment, and execute with your file and network permissions. The commands `check` and `plan` do not run processors. Commands including `probe`, `preview` and `render` can execute native or Python code. Never use a remote agent's unreviewed graph as a sandboxed document.
 
 On Windows, `.\endpin.cmd` also runs directly from the checkout. Set `ENDPIN_PYTHON` to select a Python executable or use a local `.venv` with NumPy installed. The experiment regenerates the example JSONs, audio and timing report from the score generator. Copy out your edits before regenerating.
 
@@ -66,6 +68,26 @@ Use `ep.save(b, root / "variation.json")` to keep a human-editable branch beside
 Use `endpin verify RUN.json` to check stored signals, state and inputs. `endpin checkout RUN.json my-branch` recovers the editable project into a new directory. Keep native plugins installed separately. Manifests reference the local store. Keep or archive it privately when you need exact historical buffers.
 
 **Sharing projects** · Review code, JSON, asset rights and file paths before publishing. The store can include input recordings, MIDI events, absolute plugin paths, machine details, logs and plugin state. Git ignores `.endpin/`, `artifacts/` and generated trial files. Archiving the whole working directory can still include them.
+
+## Preview an edit
+
+Use [the planner and preview API](docs/incremental.md) to inspect work, audition multiple edits and commit the one you want. A preview returns only the requested interval and leaves the persistent store unchanged.
+
+```python
+import endpin as ep
+
+base = ep.render("examples/glass/project.json")
+edits = base.audition()  # verify stored inputs and retained objects once
+p = ep.load(base.project)
+p["nodes"]["print"]["automation"]["out"]["points"][0][1] *= .8
+span = dict(start=480000, stop=576000)
+print(ep.plan(p, root=base.project.parent, base=base, **span)["totals"])
+clip = edits.preview(p, **span)
+clip.export("revision.wav")
+print(clip.manifest["stats"])
+```
+
+Set `retain="targets"` to commit only selected signals or `retain="metrics"` to save the editable inputs, hashes and measurements without new persistent signal files. Keep the store immutable. Snapshots can share files through hard links. Use `run.checkout(directory)` before editing any sources.
 
 ## Write a processor
 

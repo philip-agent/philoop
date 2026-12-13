@@ -4,7 +4,8 @@ import argparse
 import json
 import sys
 
-from . import batch, describe, devices, load, open_run, play, probe, record, rehearse, render, scan, validate
+from . import (batch, describe, devices, load, open_run, plan, play, preview, probe, record,
+               rehearse, render, scan, validate)
 
 
 def cli():
@@ -12,7 +13,7 @@ def cli():
     commands = parser.add_subparsers(dest="op", required=True)
     p = commands.add_parser("describe", help="project schema and callable signatures")
     p.add_argument("--section", choices=["api", "schema", "context", "plugins", "run",
-                                        "example", "example_files", "transport"])
+                                        "example", "example_files", "transport", "execution"])
     p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
     commands.add_parser("devices", help="list local audio devices without opening streams")
     p = commands.add_parser("play", help="play a WAV on a physical audio device")
@@ -50,22 +51,36 @@ def cli():
     p.add_argument("directory")
     p = commands.add_parser("scan", help="find CLAP and VST3 files without loading")
     p.add_argument("dirs", nargs="*")
-    for name, hint in [("probe", "inspect a plugin in a worker"), ("render", "run a project"),
+    p = commands.add_parser("probe", help="inspect a plugin in a worker")
+    p.add_argument("plugin")
+    p.add_argument("--index", type=int, default=0)
+    p.add_argument("--timeout", type=float, default=15)
+    p.add_argument("--memory-mb", type=int, default=2048)
+    for name, hint in [("plan", "predict work and cache reuse without executing processors"),
+                       ("preview", "render a frame range without committing a run"),
+                       ("render", "run a project"),
                        ("batch", "render independent project paths in parallel")]:
         p = commands.add_parser(name, help=hint)
-        p.add_argument("--timeout", type=float, default=15 if name == "probe" else 120)
-        p.add_argument("--memory-mb", type=int, default=2048)
-        if name == "probe":
-            p.add_argument("plugin")
-            p.add_argument("--index", type=int, default=0)
-            continue
         if name == "batch":
             p.add_argument("projects", nargs="+")
             p.add_argument("--jobs", type=int, default=2)
         else:
             p.add_argument("project")
+        if name == "plan":
+            p.add_argument("--base", help="prior run manifest for explaining changes")
+        else:
+            p.add_argument("--timeout", type=float, default=120)
+            p.add_argument("--memory-mb", type=int, default=2048)
+        if name in ("render", "preview"):
             p.add_argument("--wav", help="export first target as float WAV")
-        p.add_argument("--target", dest="targets", action="append")
+        if name in ("plan", "preview"):
+            p.add_argument("--start", type=int, required=name == "preview", help="first project frame")
+            p.add_argument("--stop", type=int, required=name == "preview", help="exclusive end frame")
+            p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
+        p.add_argument("--retain", choices=["targets", "metrics"] if name == "preview" else
+                       ["all", "targets", "metrics"], default=argparse.SUPPRESS,
+                       help="keep all audio for runs or target audio for previews by default")
+        p.add_argument("--target", dest="targets", action="append", help="output node ID, repeatable")
         p.add_argument("--fresh", action="store_true", help="bypass cache for all dependencies")
         p.add_argument("--store", default=".endpin")
     p = commands.add_parser("export", help="write a signal from a previous run")
@@ -87,6 +102,7 @@ def summary(run):
 
 def dispatch(args):
     op = args.pop("op")
+    args.pop("pretty", None)
     if op == "describe":
         info = describe()
         return info[args["section"]] if args["section"] else info
@@ -102,14 +118,18 @@ def dispatch(args):
         return {"project": str(open_run(args["manifest"]).checkout(args["directory"]))}
     if op == "probe":
         return probe(args.pop("plugin"), **args)
+    if op == "plan":
+        return plan(**args)
     if op == "batch":
         return [summary(run) for run in batch(**args)]
-    if op == "render":
+    if op in ("render", "preview"):
         wav = args.pop("wav")
-        run = render(**args)
-        if wav:
+        if wav is not None and args.get("retain") == "metrics":
+            raise ValueError("--wav requires retained audio, remove --retain metrics")
+        run = preview(**args) if op == "preview" else render(**args)
+        if wav is not None:
             run.export(wav)
-        return summary(run)
+        return run.manifest if op == "preview" else summary(run)
     if op == "export":
         run = open_run(args["manifest"])
         return dict(wav=str(run.export(args["wav"], args["node"], pcm16=args["pcm16"])))

@@ -1,18 +1,19 @@
-"""Full-buffer execution backend. Only imported inside a disposable worker."""
+"""Offline processors and the committed full-buffer renderer."""
 
+import hashlib
 import importlib
 import platform
 import sys
 import tempfile
 import time
 import types
-import uuid
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 
-from . import _mix, audio
-from .project import canonical, dependencies, digest, publish, sha, snapshot, validate
+from . import _mix, _planning, _sample, audio
+from .project import canonical, digest, publish, sha, snapshot, validate
 
 
 def backend(path):
@@ -25,8 +26,10 @@ def backend(path):
 class Context:
     """Public contract for a version-1 Python processor."""
 
-    def __init__(self, name, node, inputs, root, rate, frames, seed):
-        self.name, self.rate, self.frames = name, rate, frames
+    def __init__(self, name, node, inputs, root, rate, frames, seed, *, start=0, stop=None):
+        self.name, self.rate, self.project_frames = name, rate, frames
+        self.start, self.stop = start, frames if stop is None else stop
+        self.frames = self.stop - self.start
         self.inputs = inputs
         self.files = {k: root / v for k, v in node.get("files", {}).items()}
         self.params = node.get("params", {})
@@ -53,29 +56,10 @@ class Context:
         if curve is None:
             return np.full(self.frames, self.params.get(name, default), dtype=np.float64)
         frames, values = zip(*curve["points"])
-        t = np.arange(self.frames)
+        t = np.arange(self.start, self.stop)
         if curve["mode"] == "linear":
             return np.interp(t, frames, values)
         return np.asarray(values, dtype=float)[np.maximum(0, np.searchsorted(frames, t, "right")-1)]
-
-
-def _sample(c):
-    rate, a = audio.read(c.files["audio"])
-    out = np.zeros((len(a), c.frames), dtype=float)
-    start = c.params.get("start", 0)
-    if start < c.frames:
-        # Multiply before dividing so integer source positions at a rate boundary
-        # stay exact. A rounding error beyond the final index produces a dropout.
-        offset = c.params.get("offset", 0)
-        stride = c.params.get("speed", 1)
-        indices = offset + np.arange(c.frames-start, dtype=float)*rate*stride/c.rate
-        eps = 4*np.spacing(float(max(a.shape[1], offset)))
-        indices[np.abs(indices) <= eps] = 0
-        indices[np.abs(indices-(a.shape[1]-1)) <= eps] = a.shape[1]-1
-        pos = np.arange(a.shape[1])
-        for channel, source in enumerate(a):
-            out[channel, start:] = np.interp(indices, pos, source, left=0, right=0)
-    return out * c.curve("gain", 1)
 
 
 def _process(c, node, root, mixer):
@@ -90,7 +74,7 @@ def _process(c, node, root, mixer):
             for name in c._modules:
                 sys.modules.pop(name, None)
     if op == "sample":
-        return _sample(c), None
+        return _sample.process(c), None
     if op == "mix":
         return mixer(c), None
     if op == "plugin":
@@ -119,60 +103,140 @@ def environment(mixer=None):
 
 
 def _verified(folder):
-    import json
-    meta = json.loads((folder / "meta.json").read_bytes())
+    meta = _planning.object_meta(folder)
     for filename, key in [("audio.npy", "sha256"), ("state.bin", "state_sha256")]:
         if key in meta and sha(folder / filename) != meta[key]:
             raise ValueError(f"corrupt object: {folder}. Move it aside before retrying")
     return meta
 
 
-def execute(job, project, root, store, targets, fresh):
+def process(c, node, root, mixer):
+    """Apply the same conversion and contract checks to full jobs and previews."""
+    frames = c.frames
+    channels = node.get("capabilities", {}).get("channels")
+    signal, state = _process(c, node, root, mixer)
+    a = audio.planar(signal)
+    if a.shape[1] != frames:
+        raise ValueError(f"expected {frames} frames, got {a.shape[1]}")
+    if channels is not None and a.shape[0] != channels:
+        raise ValueError(f"{c.name}: output width differs from declared channels")
+    return audio.planar(np.ascontiguousarray(a, dtype="<f4")), state
+
+
+def _array_hash(a):
+    """Hash the identical .npy stream without writing an unneeded terminal signal."""
+    digest = hashlib.sha256()
+
+    class Sink:
+        def write(self, data):
+            digest.update(data)
+            return len(data)
+
+    np.lib.format.write_array(Sink(), a, allow_pickle=False)
+    return digest.hexdigest()
+
+
+def _publish(folder, a, stats, state, storage):
+    with tempfile.TemporaryDirectory(dir=folder.parent) as directory:
+        tmp = Path(directory)
+        np.save(tmp / "audio.npy", a, allow_pickle=False)
+        meta = dict(sha256=sha(tmp / "audio.npy"), stats=stats)
+        if state is not None:
+            (tmp / "state.bin").write_bytes(state)
+            meta["state_sha256"] = sha(tmp / "state.bin")
+        (tmp / "meta.json").write_bytes(canonical(meta))
+        publish(tmp, folder)
+        if not tmp.exists():
+            storage["audio_bytes"] += a.nbytes
+            storage["state_bytes"] += len(state or b"")
+        return meta
+
+
+def execute(job, project, root, store, targets, fresh, retain="all"):
     order = validate(project, targets)
+    _planning.retention(retain)
+    targets = targets or [project["output"]]
     store = Path(store)
     (job / "stage").write_text("snapshot", encoding="utf8")
-    key, hashes = snapshot(project, Path(root), store)
+    storage = dict(audio_bytes=0, state_bytes=0, scratch_bytes=0, peak_scratch_bytes=0)
+    start = time.perf_counter()
+    key, hashes = snapshot(project, Path(root), store, metrics=storage)
+    snapshot_seconds = time.perf_counter() - start
     source = store / "projects" / key
     mixer = _mix.Mixer()
     env = environment(mixer)
     rate, frames, seed = project["rate"], project["frames"], project.get("seed", 0)
     objects = store / "objects"
     objects.mkdir(exist_ok=True)
+    scratch = job / "scratch"
+    scratch.mkdir()
+    users = Counter(src for name in order for src in set(project["nodes"][name].get("inputs", {}).values()))
+    disposable = {}
+    live = 0
+    keys = _planning.recipes(project, order, hashes, env, fresh, issue=True)
+    locations = {}
     results = {}
     for name in order:
         start = time.perf_counter()
         (job / "stage").write_text(f"node {name}", encoding="utf8")
         node = project["nodes"][name]
-        links = {p: results[k]["key"] for p, k in node.get("inputs", {}).items()}
-        files = {f: hashes[f] for f in dependencies(node)}
-        reusable = node.get("cache", node["op"] != "plugin") and not fresh
-        token = None if reusable else uuid.uuid4().hex
-        identity = digest([env, rate, frames, seed, name, node, links, files, token])
+        identity = keys[name]
         folder = objects / identity
         hit = folder.is_dir()
+        keep = retain == "all" or (retain == "targets" and name in targets)
+        dsp = analysis = publication = 0.0
         if not hit:
-            inputs = {port: np.load(objects / src / "audio.npy", mmap_mode="r", allow_pickle=False)
-                      for port, src in links.items()}
+            inputs = {port: np.load(locations[src], mmap_mode="r", allow_pickle=False)
+                      for port, src in node.get("inputs", {}).items()}
             c = Context(name, node, inputs, source, rate, frames, seed)
-            signal, state = _process(c, node, source, mixer)
-            a = audio.planar(signal)
-            if a.shape[1] != frames:
-                raise ValueError(f"expected {frames} frames, got {a.shape[1]}")
-            a = audio.planar(np.ascontiguousarray(a, dtype="<f4"))
-            with tempfile.TemporaryDirectory(dir=objects) as directory:
-                tmp = Path(directory)
-                np.save(tmp / "audio.npy", a, allow_pickle=False)
-                meta = dict(sha256=sha(tmp / "audio.npy"), stats=audio.analyze(a, rate))
+            phase = time.perf_counter()
+            a, state = process(c, node, source, mixer)
+            dsp = time.perf_counter() - phase
+            phase = time.perf_counter()
+            stats = audio.analyze(a, rate)
+            analysis = time.perf_counter() - phase
+            phase = time.perf_counter()
+            if keep:
+                meta = _publish(folder, a, stats, state, storage)
+            else:
+                if users[name]:
+                    path = scratch / (identity + ".npy")
+                    np.save(path, a, allow_pickle=False)
+                    locations[name] = path
+                    disposable[name] = a.nbytes
+                    live += a.nbytes
+                    storage["scratch_bytes"] += a.nbytes
+                    storage["peak_scratch_bytes"] = max(live, storage["peak_scratch_bytes"])
+                    checksum = sha(path)
+                else:
+                    checksum = _array_hash(a)
+                meta = dict(sha256=checksum, stats=stats)
                 if state is not None:
-                    (tmp / "state.bin").write_bytes(state)
-                    meta["state_sha256"] = sha(tmp / "state.bin")
-                (tmp / "meta.json").write_bytes(canonical(meta))
-                publish(tmp, folder)
-            del inputs, c, signal, a
-        recorded = _verified(folder)
+                    meta["state_sha256"] = hashlib.sha256(state).hexdigest()
+            del inputs, c, a, state
+            publication = time.perf_counter() - phase
+        phase = time.perf_counter()
+        if hit or keep:
+            recorded = _verified(folder)
+            locations[name] = folder / "audio.npy"
+        else:
+            recorded = meta
         if not hit and recorded != meta:
             raise ValueError(f"non-deterministic concurrent writers at {name}, set cache=false")
-        results[name] = dict(**recorded, key=identity, cached=hit,
+        for src in set(node.get("inputs", {}).values()):
+            users[src] -= 1
+            if not users[src] and src in disposable:
+                try:
+                    locations[src].unlink()
+                except PermissionError:
+                    # A processor can keep a mapped view alive on Windows. Job
+                    # cleanup retries after the worker and its handles are gone.
+                    continue
+                live -= disposable.pop(src)
+        results[name] = dict(**recorded, key=identity, cached=hit, retained=keep,
+                             timing=dict(process=dsp, analyze=analysis, publish=publication,
+                                         verify=time.perf_counter()-phase),
                              seconds=time.perf_counter()-start)
     return dict(snapshot=key, files=hashes, environment=env, rate=rate, frames=frames,
-                output=project["output"], targets=targets or [project["output"]], nodes=results)
+                snapshot_seconds=snapshot_seconds, storage=storage, retain=retain,
+                output=project["output"], targets=targets, nodes=results)
