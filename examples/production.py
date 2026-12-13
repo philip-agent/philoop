@@ -1,8 +1,10 @@
-"""Run a synthetic tracking session, then reconsider the comp without recording again."""
-from copy import deepcopy
+"""Should the answer hit a target level or swell on the beat? A file-only handoff."""
+import subprocess
+import sys
 from pathlib import Path
 from shutil import copyfile
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import numpy as np
 
@@ -11,8 +13,9 @@ import endpin as ep
 from airlathe import audio
 
 
-def produce(root):
+def track(root):
     rate = 48000
+    store = root / ".airlathe"
     # Render the accompaniment once. A visit can begin inside a stateful effect.
     t = np.arange(rate * 2) / rate
     audio.write(root / "pulse.wav", .1 * np.sin(2*np.pi*110*t) * np.exp(-9*(t % .5)), rate)
@@ -20,16 +23,20 @@ def produce(root):
                 nodes={"band": dict(op="sample", files={"audio": "pulse.wav"})})
     score = dict(tempo=[[0, 120]], regions={"answer": [{"beat": 2}, {"beat": 4}]})
     base = ep.arrange(song, score)
-    band = al.render(base, root=root)
-    order = ep.route(base, ["answer"] * 3)
+    band = al.render(base, root=root, store=store)
+    visits = ["answer"] * 3
+    order = ep.route(base, visits)
     band.export(root / "backing.wav")
 
     # Three performances. The synthetic guide mimics a separate loopback channel.
     # Both channels experience the same 73-frame delay. Leave room for post-roll.
-    phrase = .12 * np.sin(2*np.pi*330*t[:rate]) * np.sin(np.pi*t[:rate])**2
-    passes = np.concatenate([phrase * .7, phrase, phrase * 1.4])
-    guide = np.random.default_rng(7).normal(0, .05, len(passes))
-    source = np.pad(np.stack([passes, guide]), ((0, 0), (73, 0)))
+    def phrase(level, peak):
+        phase = np.interp(t[:rate], [0, peak, 1], [0, .5, 1])
+        return level * np.sin(2*np.pi*330*t[:rate]) * np.sin(np.pi*phase)**2
+
+    voice = np.concatenate([phrase(.084, .42), phrase(.12, .58), phrase(.168, .5)])
+    guide = np.random.default_rng(7).normal(0, .05, len(voice))
+    source = np.pad(np.stack([voice, guide]), ((0, 0), (73, 0)))
     audio.write(root / "source.wav", source, rate)
     (root / "color.py").write_text(
         "import numpy as np\ndef process(c):\n    return np.tanh(2*c.inputs['audio']), b''\n",
@@ -40,9 +47,10 @@ def produce(root):
                          effects=[dict(op="python", source="color.py", capabilities={"block": 512})],
                          backing=root / "backing.wav", route=order, graph=graph,
                          monitor_file=root / "heard.wav", output_channels=1)
+    assert not report["gaps"] and report["complete"]
+    assert not report["monitor_gaps"] and report["effects"]["error"] is None
     performance = al.performance_project(report, source="dry.wav", backing="backing.wav")
-    replay = al.render(al.save(performance, root / "performance.json"), fresh=True)
-    assert audio.compare(replay.audio(), audio.read(root / "heard.wav")[1])["equal"]
+    al.save(performance, root / "performance.json")
 
     # Keep the raw take and guide for re-analysis. Only channel zero enters the song.
     dry, loopback = audio.read(root / "dry.wav")[1]
@@ -52,43 +60,44 @@ def produce(root):
     fit = ep.calibrate(audio.read(root / "guide.wav")[1][0], loopback, **calibration)
     score["takes"] = {"voice": "voice.wav"}
     region = ep.span(song, score, "answer")
-    choices = [ep.punch(report, "voice", region, visit=i, alignment=fit) for i in range(3)]
+    rows = ep.passes(report, "voice", region, alignment=fit)
+    base["metadata"]["session"] = dict(visits=visits, route=order, calibration=calibration,
+                                       alignment=fit, passes=rows)
 
-    # This producer wants a particular RMS. Change the criterion or listen to
-    # all three. No selection rule is part of the project or transport contract.
-    rms = [audio.analyze(dry[c["offset"]:c["offset"] + rate], rate)["rms"] for c in choices]
-    base["metadata"]["session"] = dict(calibration=calibration, alignment=fit, choices=choices, rms=rms)
-    # Preserve the evidence and selection code independently of today's mix.
+    # This producer wants a particular dry level. Keep the measurements by pass
+    # alongside the decision, separate from the shared capture evidence.
+    target = .05
+    available = {row["id"]: row for row in rows if row["clip"] is not None}
+    rms = {}
+    for key, row in available.items():
+        lo, hi = row["capture"]
+        rms[key] = audio.analyze(dry[lo:hi], rate)["rms"]
+    chosen = min(rms, key=lambda key: abs(rms[key] - target))
+    score["clips"] = {"answer": available[chosen]["clip"]}
+    decision = dict(intent="Keep the answer near the target dry RMS", program="production.py",
+                    region="answer", pass_id=chosen, target_rms=target, rms=rms)
+    project = ep.arrange(base, score)
+    start, stop = region
+    excerpt = al.preview(project, root=root, start=start, stop=stop, base=band, store=store)
+    excerpt.export(root / "first-audition.wav")
     copyfile(__file__, root / "production.py")
-    base["attachments"] = dict(producer="production.py", report="dry.wav.json",
-                               original="dry.wav", guide="guide.wav", backing="backing.wav",
-                               monitor="color.py", project="performance.json", heard="heard.wav")
+    project["attachments"] = dict(producer="production.py", report="dry.wav.json",
+                                  source="source.wav", original="dry.wav", guide="guide.wav",
+                                  backing="backing.wav", monitor="color.py", project="performance.json",
+                                  heard="heard.wav", audition="first-audition.wav")
+    return ep.save_revision(project, root / "first.json", decision=decision)
 
-    def select(target):
-        i = min(range(len(choices)), key=lambda j: abs(rms[j] - target))
-        edit = deepcopy(score)
-        edit["clips"] = {"answer": choices[i]}
-        project = ep.arrange(base, edit)
-        project["metadata"]["selection"] = dict(target_rms=target, visit=i)
-        return project
 
-    first = al.render(al.save(select(.05), root / "first.json"), base=band)
-    second = al.save(select(.075), root / "second.json")
-    excerpt = al.preview(second, start=region[0], stop=region[1], base=first)
-    final = al.render(second, base=first)
-    assert audio.compare(excerpt.audio(), final.audio(start=region[0]))["equal"]
-    assert not audio.compare(first.audio(), final.audio())["equal"]
-    recovered = final.checkout(root / "recovered").parent
-    session = al.load(recovered / "project.json")["metadata"]["session"]
-    assert ep.calibrate(audio.read(recovered / "guide.wav")[1][0], audio.read(recovered / "dry.wav")[1][1],
-                        **session["calibration"]) == session["alignment"]
-    monitor = al.render(recovered / "performance.json", fresh=True)
-    assert audio.compare(monitor.audio(), audio.read(recovered / "heard.wav")[1])["equal"]
-    final.export(root / "second.wav")
-    print(root, rms, final.path)
+def produce(root):
+    # Remove the recording workspace and its Airlathe store before handoff.
+    with TemporaryDirectory() as folder:
+        handoff = Path(folder) / "handoff"
+        with TemporaryDirectory() as scratch:
+            ep.export_session([track(Path(scratch))], handoff)
+        program = Path(__file__).resolve().with_name("reconsider.py")
+        subprocess.run([sys.executable, program, "first.json", root.resolve()],
+                       cwd=handoff, check=True)
 
 
 if __name__ == "__main__":
-    parent = Path("artifacts/production")
-    parent.mkdir(parents=True, exist_ok=True)
-    produce(Path(mkdtemp(dir=parent)))
+    produce(Path("artifacts/production") / uuid4().hex)

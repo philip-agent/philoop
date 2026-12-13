@@ -16,6 +16,38 @@ def cli(*args):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_revision_workflow_and_stale_parent_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            asset = root / "backing.wav"
+            asset.write_bytes(b"hash this without decoding audio")
+            song = ep.save(dict(version=1, rate=8000, frames=32, output="backing",
+                                nodes={"backing": dict(op="sample", files={"audio": asset.name})}),
+                           root / "base.json")
+            score, why = root / "score.json", root / "intent.json"
+            score.write_text(json.dumps({"regions": {"line": [4, 16]}}))
+            why.write_text(json.dumps({"intent": "name the line"}))
+            first, alt = root / "first.json", root / "alt.json"
+            parent = json.loads(cli("revise", song, "--out", first).stdout)["id"]
+            proposal = ["revise", first, "--out", alt, "--score", score, "--decision", why]
+            invalid = root / "empty.json"
+            invalid.write_text("null")
+            for option in ("--score", "--decision"):
+                self.assertEqual(cli("revise", first, "--out", alt, option, invalid).returncode, 1)
+            self.assertEqual(cli(*proposal, "--expected", "old").returncode, 1)
+            self.assertFalse(alt.exists())
+            result = json.loads(cli(*proposal, "--expected", parent).stdout)
+            self.assertEqual(result["parent"], parent)
+            self.assertEqual(json.loads(cli("diff", first, alt).stdout)["regions"], ["line"])
+            self.assertTrue(json.loads(cli("verify", alt, "--expected", result["id"]).stdout)["verified"])
+            bundle = root / "published"
+            export = json.loads(cli("export", first, alt, "--out", bundle).stdout)
+            self.assertEqual([r.id for r in ep.open_session(bundle)],
+                             [r["id"] for r in export["revisions"]])
+            asset.unlink()
+            self.assertEqual(json.loads(cli("inspect", alt).stdout)["decision"]["intent"], "name the line")
+            self.assertEqual(cli("verify", alt).returncode, 1)
+
     def test_describe_and_argument_handling(self):
         result = cli("describe")
         self.assertEqual(result.returncode, 0, result.stderr)

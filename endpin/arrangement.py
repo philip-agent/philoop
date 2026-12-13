@@ -27,6 +27,21 @@ def _digest(nodes):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def _is_digest(value):
+    return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
+
+
+def _is_revision(project):
+    metadata = project.get("metadata")
+    record = metadata.get("endpin") if isinstance(metadata, dict) else None
+    if not isinstance(record, dict):
+        return False
+    # Older drafts may store their own song id, parent and version here.
+    # Recognize the revision even if a single field was lost or corrupted.
+    return ("files" in record and "decision" in record
+            or _is_digest(record.get("id")) and ("files" in record or "decision" in record))
+
+
 def _rational(value):
     if _number(value):
         return Fraction(str(value))
@@ -147,6 +162,8 @@ def _envelope(clip, start, stop, frames):
 def arrange(project, score):
     """Layer a score over a project or replace its previous score. Return a new v1 dict."""
     resolve = _timeline(project, score)
+    if _is_revision(project):
+        raise ValueError("open_revision first and edit revision.project or use revision.branch")
     result = deepcopy(project)
     metadata = result.setdefault("metadata", {})
     if not isinstance(metadata, dict):

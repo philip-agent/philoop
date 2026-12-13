@@ -26,6 +26,49 @@ million output frames. Pass the fit to `ep.punch(..., alignment=fit)` for
 [clip placement](arrangement.md). Keep the original recording and fit
 together so you can revise the selection.
 
+## Inspect what was recorded
+
+Use `ep.passes` with the report from an Airlathe recording or rehearsal
+that used a backing WAV. The take name must match a score key. In the
+[synthetic session](../examples/production.py), you can inspect the
+answer before choosing a performance.
+
+```python
+region = ep.span(song, score, "answer")
+rows = ep.passes(report, "voice", region, alignment=fit)
+for row in rows:
+    print(row["id"], row["backing"], row["capture"], row["reasons"])
+choices = {row["id"]: row["clip"] for row in rows if row["clip"] is not None}
+```
+
+Each row covers one uninterrupted slice overlapping the phrase, in playback
+order. A seek can split a pass. A stop can leave the final pass short.
+An unplayed visit has no row. Keep the intended route, requested edits and
+report separately. The report supplies the applied playback map.
+
+| Field | Meaning |
+| --- | --- |
+| `take` | The score key. Use distinct keys for different recordings within a session and keep the recording hashes with them. |
+| `id` | SHA-256 of `[take, slice]` encoded as compact JSON with ASCII escapes. Changing the queried phrase, alignment or gap decisions preserves this ID. |
+| `slice` | Airlathe's `[output start, output stop, backing offset]` from `backing_slices(report)`. |
+| `requested`, `backing` | The requested phrase and its actual overlap with the slice, both in backing frames. |
+| `output` | The overlap on the elapsed output clock. |
+| `capture` | Dry frames needed for the overlap, including any final interpolation neighbour. This estimate can extend outside the recording. |
+| `gaps`, `monitor_gaps` | Dry gaps intersecting `capture` and monitor gaps intersecting `output`, clipped to those intervals. A missing gap log gives `None`. |
+| `clip`, `reasons` | A score clip as returned by `ep.punch` and an empty list, or `None` and the reasons the phrase is unavailable. |
+
+All intervals are half-open. For `partial`, try the shorter `backing` interval.
+For `capture_gap`, inspect the damaged dry frames before shortening the edit.
+`before_capture` and `truncated` mark the recording boundaries.
+`unknown_length` or `unknown_gaps` means the report lacks evidence needed
+to check the source. Monitor gaps alone leave the dry clip available.
+Check the full report for monitor errors and verify replay separately.
+
+Without a guide, omit `alignment` to assume zero delay and equal clock speeds.
+A manual estimate such as `{"offset": 73, "speed": 1}` works too. Preserve the
+assumption or override separately from any measured fit. A change of alignment
+can alter a clip and its availability while the observed slice stays the same.
+
 ## Choosing and checking markers
 
 * Use an isolated guide that shares the input clock and timing path of the

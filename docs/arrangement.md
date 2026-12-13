@@ -4,7 +4,9 @@ Keep the musical decision in a score. A region says where the chorus is, a
 take names one source recording, and a clip selects a passage. Change a
 selection and recompile to compare versions against the same backing.
 `ep.arrange(project, score)` takes two dictionaries and returns a new
-Airlathe version 1 graph. Compilation reads no files.
+Airlathe version 1 graph. Compilation reads no files. For a [saved
+revision](revisions.md), use `revision.branch(path, score=score)` or edit
+`revision.project` and recompile. This keeps the previous decision intact.
 
 ## Comp two performances
 

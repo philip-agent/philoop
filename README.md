@@ -1,6 +1,6 @@
 # Endpin
 
-Endpin is a headless music production library and CLI. Compile an editable score, loop a region, align a recording to its backing and compare different selections from the same take. A script or coding agent can work on an entire production without opening an application.
+Endpin is a headless music production library and CLI. An agent can record a performance, explain a choice, hand the work to a different producer and compare what each heard. Each revision is an editable score compiled into a playable Airlathe graph, with the evidence behind the decision.
 
 | Project | Responsibility |
 | --- | --- |
@@ -24,43 +24,56 @@ python examples/production.py
 
 On Windows, the checkout launcher uses the local `.venv` if present. Set `ENDPIN_PYTHON` to select a different environment. Try `.\endpin.cmd describe --pretty` and `.\endpin.cmd script examples/production.py`.
 
-The [file-only example](examples/production.py) synthesizes three passes, measures the delay from a guide, selects two different performances and verifies a recovered monitor mix. It prints the new directory under `artifacts/production/`, the three measurements and an Airlathe manifest path. Keep that manifest with its `.airlathe` store. No microphone, network or playback device is needed.
+The [first producer](examples/production.py) records three synthetic passes, estimates delay from a guide and picks the pass closest to a target level. It exports that choice and removes the recording workspace. A [second producer](examples/reconsider.py) starts in a new interpreter and chooses the swell closest to a backing accent. It verifies the original audition, both new renders and the recorded monitor. No audio device or agent service is needed.
+
+The command prints a directory under `artifacts/production/`, the pass levels and a render manifest path. Keep the manifest with its `.airlathe` store. The portable inputs and both revisions can move independently of the store. Listen to `first-answer.wav` and `second-answer.wav` at matched levels, then inspect `comparison.json` for the raw difference.
+
+For a full arrangement, run `python examples/song.py`. [Night Crossing](examples/song.py) branches one phrase in a 20-bar instrumental and checks sample equality everywhere else.
 
 ## Revise a phrase
 
-Set `root` to the example directory printed above. The first arrangement keeps the unused passes. Make a different decision without rerecording.
+Set `root` to the production directory printed above. Try a third idea using the same recorded evidence. This producer chooses the earliest usable pass. The saved decision identifies that performance even if a later producer reorders the list.
 
 ~~~python
-from copy import deepcopy
 from pathlib import Path
 import endpin as ep
 
 root = Path("artifacts/production/REPLACE_WITH_RUN_DIRECTORY")
-song = ep.load(root / "first.json")
-score = deepcopy(song["metadata"]["arrangement"]["score"])
-choices = song["metadata"]["session"]["choices"]
-score["clips"]["answer"] = choices[0]
-proposal = ep.arrange(song, score)
-proposal["metadata"]["selection"] = {"visit": 0}
-ep.save(proposal, root / "alternate.json")
-start, stop = ep.route(proposal, ["answer"])[0]
-ep.preview(proposal, root=root, start=start, stop=stop).export(root / "answer.wav")
+first, second = ep.open_session(root)
+passes = first.project["metadata"]["session"]["passes"]
+pick = min((p for p in passes if p["clip"]), key=lambda p: p["output"][0])
+score = first.score
+score["clips"]["answer"] = pick["clip"]
+third = first.branch(root / "third.json", score=score,
+                     decision={"intent": "Keep the earliest answer", "pass_id": pick["id"]})
+print(first.diff(third))
+third.preview("answer").export(root / "early.wav")
+ep.export_session([first, second, third], root / "three-choices")
 ~~~
 
-The CLI accepts a score as a separate JSON object. Save the new project beside the backing so relative paths still resolve. Without `--out`, the graph goes to stdout. These commands compile and resolve visits without running any processors.
+## From a shell
+
+In a trusted project folder, compile a score over a backing graph. Save the proposal beside the backing so relative paths still resolve. These commands do not run processors.
 
 ~~~sh
-endpin arrange backing.json score.json --out song.json
+endpin revise backing.json --score score.json --decision intent.json --out song.json
 endpin route song.json chorus chorus bridge
+endpin inspect song.json
+endpin verify song.json
+endpin revise song.json --score alternate.json --out proposal.json
+endpin diff song.json proposal.json
+endpin export song.json proposal.json --out handoff
 ~~~
 
-Read [the score contract](docs/arrangement.md), [recording alignment](docs/alignment.md) and the [development tasks](TASKS.md). For lower-level calls use `import airlathe as al` and `al.describe()`. Inspect unfamiliar projects first with `ep.inspect_project(path)`. Preview and render can execute Python and native plugins with local permissions. Use Airlathe's sandbox for restricted previews and never fall back to trusted execution after an isolation failure.
+`intent.json` is your own JSON object. Use `endpin arrange backing.json score.json` for an ordinary draft on stdout without reading assets. See [revisions and portable sessions](docs/revisions.md), [the score contract](docs/arrangement.md), [recording alignment](docs/alignment.md), [listening comparisons](docs/listening.md) and [development tasks](TASKS.md).
+
+Inspect unfamiliar projects first with `ep.inspect_project(path)` or `ep.inspect_revision(path)`. Verification reads local inputs. Preview and render can execute Python and native plugins with local permissions. Use Airlathe's sandbox for restricted previews and never fall back to trusted execution after an isolation failure.
 
 ## Moving from the earlier checkouts
 
 * The audio runtime previously named Endpin is **Airlathe**. Change engine imports to `import airlathe as al`, use `python -m airlathe` for engine commands, and build the Rust core in that checkout. The old runtime remains available at Git revision `8f57bfc`. Keep existing stores in place and pass `store=".endpin"` to Airlathe when working in one.
 * The production API previously in Roomful is **Endpin 0.2**. Change score, calibration and take-selection imports to `import endpin as ep`. Existing v1 graphs and `metadata.arrangement` keep their meaning. Recompile with `ep.arrange` after changing the score. Check out a writable copy of a snapshot before revising it.
-* For direct use by Roomful and scripts, Endpin also exposes Airlathe's public `load`, `save`, `validate`, `inspect_project`, `preview`, `render`, `play`, `record` and `rehearse` functions. Audio storage, scheduling and device access stay in Airlathe.
+* Plain Airlathe v1 graphs remain usable. `ep.preview` and `ep.render` additionally check Endpin revisions before invoking Airlathe. For lower-level operations use `import airlathe as al` and `al.describe()`. Audio storage, scheduling and device access stay in Airlathe.
 
 ## License
 
