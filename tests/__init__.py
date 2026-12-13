@@ -1,1 +1,1 @@
-# Standard library test discovery.
+"""Endpin's file-only tests."""

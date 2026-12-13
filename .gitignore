@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .endpin/
+.airlathe/
 .uv-cache/
 .deps/
 .venv/
