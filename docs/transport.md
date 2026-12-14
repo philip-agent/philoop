@@ -24,6 +24,11 @@ Review the paths and device access. Inspect `airlathe digest request.json` and a
 * A new `take.wav` gets a neighboring `take.wav.json` report. Existing takes, reports and monitor files are protected against overwriting. When `complete` is false, check `stopped`, `stream_error`, `writer_error` and `gaps`. Recorded gaps are half-open frame ranges replaced with silence to retain placement. The monitor's overflow and underflow frame counts are independent of disk gaps. A monitor error after startup allows dry capture to finish. On device or writer error, the API raises. Inspect the preserved WAV and report. Unknown persisted frame or gap counts after writer failure are null. A failed start may leave an empty take. File-system failure or abrupt termination can prevent the report or final header update. Preserve any partial file before recovery.
 * Playback and capture use independent device streams. Airlathe applies no driver latency or clock drift correction. Zero reported gaps establishes queue continuity only. The gain and channel mapping rules above apply to the default monitor. Graphs use explicit channel indices and accept any supported backing width at the session rate.
 
+Use `airlathe describe --section transport` to inspect compiled
+`device_support` and the supported `commands`. A headless build offers only
+`rehearse`. The separate `binary_present` flag checks for the sibling helper.
+Ship both executables from the same build.
+
 ## Native protocol
 
 Other harnesses can run `airlathe-audio devices` or `airlathe-audio run` from the release directory. Send one UTF-8 JSON line followed by a newline for `run`. Optionally send another line containing `stop`. [Graph sessions](live.md#native-protocol) can accept additional commands and emit one reply per command. All sessions return a final JSON report on success. Startup and transport errors use standard error and a nonzero status. The process runs with local user permissions. No untrusted project should generate device requests automatically.

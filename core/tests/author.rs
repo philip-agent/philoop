@@ -203,6 +203,25 @@ fn discovery_and_midi_round_trip() -> Result<()> {
         Ok(serde_json::from_slice(&result.stdout)?)
     };
     assert!(call(&["describe", "--section", "api"])?["actions"]["session"].is_string());
+    let transport = call(&["describe", "--section", "transport"])?;
+    assert_eq!(transport["binary_present"], true);
+    assert_eq!(transport["device_support"], cfg!(feature = "devices"));
+    let commands = if cfg!(feature = "devices") {
+        json!(["devices", "record", "play", "perform", "rehearse"])
+    } else {
+        json!(["rehearse"])
+    };
+    assert_eq!(transport["commands"], commands);
+    let standalone = tmp
+        .path()
+        .join(format!("cli{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_airlathe"), &standalone)?;
+    let report = airlathe_core::helper(standalone)
+        .args(["describe", "--section", "transport"])
+        .output()?;
+    let missing: Value = serde_json::from_slice(&report.stdout)?;
+    assert_eq!(missing["binary_present"], false);
+    assert_eq!(missing["device_support"], transport["device_support"]);
     let mut q = json!({"action":"media","op":"midi_write","rate":48000,"path":"notes.mid","events":[{"frame":24000,"track":0,"midi":[144,60,99]}]});
     fs::write(&request, serde_json::to_vec(&q)?)?;
     call(&["request", "q.json"])?;

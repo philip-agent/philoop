@@ -245,6 +245,17 @@ fn describe(options: &Value) -> Result<Value> {
     info["schema"] = serde_json::from_str(include_str!("../../airlathe/project.schema.json"))?;
     info["execution"]["core"]["present"] = json!(true);
     info["transport"]["binary_present"] = json!(audio_binary()?.is_file());
+    info["transport"]["device_support"] = json!(cfg!(feature = "devices"));
+    if !cfg!(feature = "devices") {
+        info["transport"]["commands"] = json!(["rehearse"]);
+        info["transport"]["device_access"] = json!("Built without audio device support");
+        info["transport"]["build"] = json!(
+            "cargo build --manifest-path core/Cargo.toml --release --locked --no-default-features"
+        );
+        info["transport"]["timing"] = json!("rehearse follows the source WAV, optionally paced");
+        info["transport"]["route"] = json!("1 to 65536 backing frame pairs for rehearse");
+        info["live"]["hardware"] = json!("File rehearsal only");
+    }
     info["transport"]["mixer"] = json!("rust");
     info["plugins"]["vst3_build_present"] =
         json!(env::var_os("AIRLATHE_VST3_ADAPTER").is_some_and(|p| Path::new(&p).is_file()));
