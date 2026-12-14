@@ -82,7 +82,7 @@ Save the token returned by a reversible adoption, control edit or reversal as R.
 
 This reverses the exact transaction including any bundled assignment or note edits. It preserves later disjoint edits and fails on a conflicting change. For redo use the new reversal token as R. On reopen, explicitly `authorize` each independently verified `identity` with the current token before processing. To review an identity only in the proposed reversal, supply `target` with R on `authorize`. These approvals never come from the song.
 
-**Whole-workspace navigation** is a separate action. For history review, `inspect`, `source` and `authorize` accept `offset` of -1 or 1 with the current token. Supply that target view's digest as `checked` to `undo` or `redo` with the current token. This can undo another writer's edit. The destination is required in both directions. Do not pass a selective target or a global flag here. A selective reversal never falls back to global history.
+**Whole-workspace navigation** is a separate action. For history review, `inspect`, `source` and `authorize` accept `offset` of -1 or 1 with the current token. Supply that target view's digest as `checked` to `undo` or `redo` with the current token. This can undo another writer's edit. The destination is required in both directions. Do not pass a selective target or a global flag here. A selective reversal never falls back to global history. Equivalent float spellings retain the saved value and do not clear Redo. For an intentional beat change finer than binary64 precision, use an exact fraction string in the beat field. Preserve sealed revision bytes.
 
 ### Project and file operations
 

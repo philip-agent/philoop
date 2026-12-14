@@ -41,7 +41,7 @@ dependencies = [
 [[package]]
 name = "airlathe-core"
 version = "0.1.0"
-source = "git+https://github.com/philip-roy-jones/airlathe.git?rev=cfdb133cf50aba74d1b8d7618c2992a9a26ad2c1#cfdb133cf50aba74d1b8d7618c2992a9a26ad2c1"
+source = "git+https://github.com/philip-roy-jones/airlathe.git?rev=d89e20d5132aff5624a3f088ef32c700c660932f#d89e20d5132aff5624a3f088ef32c700c660932f"
 dependencies = [
  "anyhow",
  "base64",
@@ -950,7 +950,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 [[package]]
 name = "endpin-session"
 version = "0.1.0"
-source = "git+https://github.com/philip-roy-jones/endpin.git?rev=d3692457f4ed44634a4ba97cae94546b32cd008f#d3692457f4ed44634a4ba97cae94546b32cd008f"
+source = "git+https://github.com/philip-roy-jones/endpin.git?rev=77c7c3cc9a23dcc66535c3aa64fe03c5dfb0843a#77c7c3cc9a23dcc66535c3aa64fe03c5dfb0843a"
 dependencies = [
  "airlathe-core",
  "anyhow",

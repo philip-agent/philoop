@@ -69,6 +69,16 @@ fn stop(d: &mut Desktop) {
 #[test]
 #[ignore = "trusted C and Faust builds for in-song release and sustain comparisons"]
 fn selection_matches_the_saved_song() {
+    compare_visits(false);
+}
+
+#[test]
+#[ignore = "trusted C and Faust builds for revision changes queued between callbacks"]
+fn selection_between_audio_pulls() {
+    compare_visits(true);
+}
+
+fn compare_visits(queued: bool) {
     let (mut d, mut agent, token) = start(false);
     let full = hear(&mut d);
     let mut order = vec![];
@@ -132,12 +142,16 @@ fn selection_matches_the_saved_song() {
     drop(track);
     d.saved();
     assert!(d.app.playing && d.status()["context_invalidated"] == false);
-    assert!(d.pull(128).iter().flatten().any(|v| v.abs() > 0.001));
+    if !queued {
+        assert!(d.pull(128).iter().flatten().any(|v| v.abs() > 0.001));
+    }
     d.app
         .send(json!({"op":"nudge","kind":"notes","ids":["hush"],"dx":0,"dy":1}));
     d.saved();
     assert!(d.app.playing);
-    d.pull(128);
+    if !queued {
+        d.pull(128);
+    }
     d.app
         .send(json!({"op":"nudge","kind":"notes","ids":["bright"],"dx":0,"dy":1}));
     d.saved();
@@ -156,6 +170,10 @@ fn selection_matches_the_saved_song() {
     .unwrap();
     d.space();
     let updated = d.pull(1248);
+    eprintln!(
+        "First sample after invalidation with queued edits = {queued}: {} vs {}",
+        updated[0][0], changed[0][0]
+    );
     compare(&updated, &changed);
     assert!(updated == changed);
     let peer = request(
@@ -328,4 +346,81 @@ fn review_route_level_and_edit_a_dependency() {
     for key in ["params", "voices", "release"] {
         assert_eq!(node[key], voice[key]);
     }
+}
+
+#[test]
+fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let mut agent = Desk::default();
+    let first = request(
+        &mut agent,
+        json!({"op":"new","seconds":1,"bpm":120,"path":path}),
+    );
+    let wav = dir.path().join("pulse.wav");
+    fs::write(
+        &wav,
+        roomful::listen::wav(48000, &[[0.375; 2]; 1024], false).unwrap(),
+    )
+    .unwrap();
+    let imported = request(
+        &mut agent,
+        json!({"op":"import","path":wav,"start":0,"token":first["token"]}),
+    );
+    let id = imported["score"]["clips"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    // Binary64 rounds this to 0.0088125, across the half-frame boundary.
+    let beat: Value = serde_json::from_str("0.0088124999999999992").unwrap();
+    let saved = request(
+        &mut agent,
+        json!({"op":"edit","token":imported["token"],"edits":[
+            {"path":["clips",id,"span"],"value":[{"beat":beat},500]},
+            {"path":["notes","later"],"value":{"instrument":"01","span":[1400,3000],"velocity":86,"pitch":64}}
+        ]}),
+    );
+    let mut d = desktop(dir);
+    let original = hear(&mut d);
+    assert_eq!(original.iter().position(|s| s[0] != 0.), Some(211));
+    let neutral = json!({"path":["clips",id,"span"],"value":[{"beat":0.0088125},500]});
+    let mixed = request(
+        &mut agent,
+        json!({"op":"edit","token":saved["token"],"edits":[neutral,{"path":["notes","later","pitch"],"value":69}]}),
+    );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == mixed["token"]);
+    let after = hear(&mut d);
+    assert_eq!(original[..1024], after[..1024]);
+    assert_ne!(original[1400..3000], after[1400..3000]);
+    d.app.send(json!({"op":"clip","id":id,"start":211}));
+    d.saved();
+    let viewed = request(&mut agent, json!({"op":"inspect"}));
+    assert_eq!(viewed["token"], mixed["token"]);
+    assert_eq!(viewed["score"]["clips"][&id]["span"][0]["beat"], beat);
+    let undone = request(
+        &mut agent,
+        json!({"op":"undo","token":mixed["token"],"checked":saved["digest"]}),
+    );
+    let no_op = request(
+        &mut agent,
+        json!({"op":"edit","token":undone["token"],"edits":[neutral]}),
+    );
+    assert_eq!(no_op["token"], undone["token"]);
+    assert_eq!(
+        request(&mut agent, json!({"op":"inspect"}))["can_redo"],
+        true
+    );
+    drop(d.app);
+    let mut reopened = desktop(d.dir);
+    assert!(hear(&mut reopened) == original);
+    let redone = request(
+        &mut agent,
+        json!({"op":"redo","token":undone["token"],"checked":mixed["digest"]}),
+    );
+    reopened.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == redone["token"]);
+    assert!(hear(&mut reopened) == after);
+    eprintln!("Exact onset 211 preserved through mixed decimal edit, desktop release, neutral edit, Undo, reopen and Redo");
 }
