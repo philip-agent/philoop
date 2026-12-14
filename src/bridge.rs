@@ -436,8 +436,15 @@ fn author(
                             "setup_failed":true,"setup_finished":true,"setup_message":format!("{e:#}")
                         })
                     }
-                    Err(e) => serde_json::json!({"error":format!("{e:#}"),"load_id":cmd["load_id"],
-                        "finished":op=="run_harness","exported":matches!(op,"export"|"legacy_export")}),
+                    Err(e) => {
+                        let message = match op {
+                            "export" | "legacy_export" => format!("WAV export failed. {e:#}"),
+                            "publish" => format!("Save version failed. {e:#}"),
+                            _ => format!("{e:#}"),
+                        };
+                        serde_json::json!({"error":message,"load_id":cmd["load_id"],
+                        "finished":op=="run_harness","exported":matches!(op,"export"|"legacy_export")})
+                    }
                 };
                 if !emit(result, true) {
                     return;

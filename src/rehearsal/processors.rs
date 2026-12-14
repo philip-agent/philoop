@@ -2,6 +2,7 @@
 use super::*;
 use roomful::Desk;
 use std::{fs, path::Path};
+mod feedback;
 mod python;
 
 fn request(agent: &mut Desk, cmd: Value) -> Value {

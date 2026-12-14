@@ -169,7 +169,8 @@ impl Studio {
                         ))
                 {
                     if matches!(op, "export" | "legacy_export") {
-                        self.exporting = false
+                        self.exporting = false;
+                        self.status = "WAV export cancelled".into();
                     }
                     if op == "run_harness" {
                         self.agent.running = false
@@ -200,12 +201,17 @@ impl Studio {
         ) {
             self.bench.busy = true;
         }
+        let export = matches!(op, "export" | "legacy_export");
         if let Some(song) = &self.song {
             if cmd.get("token").is_none() {
                 cmd["token"] = json!(song.token)
             }
         }
         if let Err(e) = self.bridge.send(cmd) {
+            if export {
+                self.exporting = false;
+                self.status = "WAV export failed".into();
+            }
             self.bench.busy = false;
             self.reloading = false;
             self.agent.running = false;
@@ -373,6 +379,27 @@ impl Studio {
         }
     }
 
+    // Settle every reply, including a source panel requested during export.
+    // An error stays in front until explicitly dismissed. Later failures
+    // are shown in order, then we resume the latest underlying dialog.
+    fn apply_reply(&mut self, apply: impl FnOnce(&mut Self)) {
+        let visible = if matches!(self.dialog, Dialog::Error(_)) {
+            let behind = self.failures.resume.take().unwrap_or(Dialog::None);
+            Some(std::mem::replace(&mut self.dialog, behind))
+        } else {
+            None
+        };
+        apply(self);
+        if let Some(previous) = visible {
+            match std::mem::replace(&mut self.dialog, previous) {
+                Dialog::Error(message) => self.failures.waiting.push_back(message),
+                other => self.failures.resume = Some(other),
+            }
+        } else if matches!(self.dialog, Dialog::Error(_)) {
+            self.failures.unseen = true;
+        }
+    }
+
     pub fn receive(&mut self) {
         // Bound work before the next input frame even if a producer races us.
         for index in 0..32 {
@@ -381,7 +408,7 @@ impl Studio {
             }
             let Some(control) = &self.control else { break };
             match control.events.try_recv() {
-                Ok(update) => self.reconcile(update),
+                Ok(update) => self.apply_reply(|app| app.reconcile(update)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(_) => {
                     self.stop();
@@ -404,7 +431,7 @@ impl Studio {
             let Ok(event) = self.bridge.events.try_recv() else {
                 break;
             };
-            self.event(event)
+            self.apply_reply(|app| app.event(event))
         }
         if self.control.as_ref().is_none_or(|c| c.blocked)
             || (!self.reloading

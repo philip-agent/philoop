@@ -107,16 +107,32 @@ impl Studio {
         }
     }
 
+    fn dismiss(&mut self, current: &Dialog) {
+        if matches!(current, Dialog::Error(_)) {
+            self.dialog = if let Some(next) = self.failures.waiting.pop_front() {
+                self.failures.unseen = true;
+                Dialog::Error(next)
+            } else {
+                let resume = self.failures.resume.take().unwrap_or(Dialog::None);
+                self.failures.unseen = resume == Dialog::Sources && !self.bench.error.is_empty();
+                resume
+            };
+        }
+    }
+
     pub fn dialogs(&mut self, ctx: &Context, song: Option<&Song>) {
         if self.dialog == Dialog::None {
             return;
         }
-        let saving = self.dialog == Dialog::Sources && self.bench.busy;
-        if !saving && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.dialog = Dialog::None;
+        let current = std::mem::replace(&mut self.dialog, Dialog::None);
+        // An Escape or pointer release in this input batch was made before
+        // the musician could see a newly arrived failure.
+        let first = std::mem::take(&mut self.failures.unseen);
+        let hold = first || current == Dialog::Sources && self.bench.busy;
+        if !hold && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.dismiss(&current);
             return;
         }
-        let current = std::mem::replace(&mut self.dialog, Dialog::None);
         let title = match current {
             Dialog::New => "New song",
             Dialog::Sources => "Sound source and controls",
@@ -158,6 +174,10 @@ impl Studio {
             .default_width(width);
         let mut stay = true;
         popup.show(ctx, |ui| {
+            if first {
+                ui.disable();
+                ctx.request_repaint();
+            }
             ui.set_width(width);
             stay = self.panel(ui, song, &current);
             ui.separator();
@@ -166,13 +186,15 @@ impl Studio {
                     self.dialog = Dialog::Harness;
                     stay = false;
                 }
-                if ui.add_enabled(!saving, Button::new("Close")).clicked() {
+                if ui.add_enabled(!hold, Button::new("Close")).clicked() {
                     stay = false;
                 }
             });
         });
         if stay {
             self.dialog = current;
+        } else {
+            self.dismiss(&current);
         }
     }
 

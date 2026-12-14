@@ -50,6 +50,13 @@ enum Dialog {
     Error(String),
 }
 
+#[derive(Default)]
+struct Failures {
+    waiting: std::collections::VecDeque<String>,
+    resume: Option<Dialog>,
+    unseen: bool,
+}
+
 struct Studio {
     bridge: Bridge,
     bench: bench::Bench,
@@ -72,6 +79,7 @@ struct Studio {
     status: String,
     track: usize,
     dialog: Dialog,
+    failures: Failures,
     upgrade: Option<upgrade::Review>,
     canvas: Canvas,
     velocity: i32,
@@ -126,6 +134,7 @@ impl Studio {
             status: "Opening song…".into(),
             track: 0,
             dialog: Dialog::None,
+            failures: Failures::default(),
             upgrade: None,
             canvas: Canvas::default(),
             velocity: 86,
@@ -271,6 +280,7 @@ impl Studio {
         if let Some(error) = ev.studio_error {
             self.bench.busy = false;
             self.bench.error = error;
+            self.failures.unseen = true;
             self.dialog = Dialog::Sources;
         }
         if let Some(data) = ev.studio {
@@ -321,6 +331,12 @@ impl Studio {
             self.canvas.cancel_erase();
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
+            }
+            if self.dialog == Dialog::Sources {
+                self.failures.resume = Some(Dialog::Sources);
+            }
+            if ev.exported {
+                self.status = "WAV export failed".into();
             }
             self.dialog = Dialog::Error(e);
         }
