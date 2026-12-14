@@ -1,10 +1,9 @@
-"""Windowed sampler checks against the original full-duration calculation."""
-import io
+"""Python WAV I/O and independent NumPy references for the windowed sampler."""
 import struct
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -25,31 +24,17 @@ def reference(params, rate, source_rate, a, gain):
     return out * gain
 
 
-def sample(path, params, rate, start, stop, gain, *, span=False):
+def sample(path, params, rate, start, stop, gain):
     # Exercise the same Rust planner and WAV reader used by audition sessions.
-    frames = max(stop, len(gain))
     node = dict(op="sample", files={"audio": path.name}, params=params)
-    if len(gain) > 1:
-        node["automation"] = dict(gain=dict(mode="linear",
-                                            points=[[0, gain[0]], [len(gain)-1, gain[-1]]]))
-    p = dict(version=1, nodes={"x": node}, output="x", frames=frames, rate=rate)
+    node["automation"] = dict(gain=dict(mode="linear",
+                                        points=[[0, gain[0]], [len(gain)-1, gain[-1]]]))
+    p = dict(version=1, nodes={"x": node}, output="x", frames=len(gain), rate=rate)
     with tempfile.TemporaryDirectory() as tmp:
-        result = _native.invoke(dict(action="pinned", hashes={}, pinned={}, job=tmp, project=p,
-                                     root=str(path.parent), destination=tmp, start=start,
-                                     stop=stop, environment={}))
-        if span:
-            return tuple(result["plan"]["nodes"]["x"]["source_span"])
+        _native.invoke(dict(action="pinned", hashes={}, pinned={}, job=tmp, project=p,
+                            root=str(path.parent), destination=tmp, start=start,
+                            stop=stop, environment={}))
         return np.load(Path(tmp) / "0.npy", allow_pickle=False)
-
-
-def riff(*chunks):
-    content = bytearray(b"WAVE")
-    for name, buf in chunks:
-        content.extend(struct.pack("<4sI", name, len(buf)))
-        content.extend(buf)
-        if len(buf) % 2:
-            content.append(0)
-    return struct.pack("<4sI", b"RIFF", len(content)) + content
 
 
 class SampleRangeTests(unittest.TestCase):
@@ -58,44 +43,22 @@ class SampleRangeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "signal.wav"
 
-    def test_half_open_ranges_for_all_supported_formats(self):
-        for tag, bits in ((1, 8), (1, 16), (1, 24), (1, 32), (3, 32), (3, 64)):
-            with self.subTest(tag=tag, bits=bits):
-                width = bits // 8
-                data = np.array([-.5, .25, -.25, 0, .5, -.75], dtype=float)
-                if tag == 3:
-                    packed = data.astype(f"<f{width}").tobytes()
-                elif bits == 8:
-                    packed = (128 + data * 128).astype("u1").tobytes()
-                else:
-                    packed = b"".join(int(v * 2**(bits-1)).to_bytes(width, "little", signed=True)
-                                      for v in data)
-                fmt = struct.pack("<HHIIHH", tag, 2, 8000, 16000*width, 2*width, bits)
-                self.path.write_bytes(riff((b"JUNK", b"abc"), (b"data", packed), (b"fmt ", fmt)))
-                self.assertEqual(audio.info(self.path),
-                                 dict(rate=8000, frames=3, channels=2, bytes_per_frame=2*width))
-                rate, a = audio.read(self.path, start=1, stop=3)
-                self.assertEqual(rate, 8000)
-                self.assertEqual(a.dtype, np.float32)
-                np.testing.assert_array_equal(a, data.reshape(-1, 2).T[:, 1:3])
-                np.testing.assert_array_equal(sample(self.path, {}, rate, 1, 3, []), a)
+    def test_multiblock_strided_arrays(self):
+        data = np.random.default_rng(34).normal(size=(3, 190000)).astype("f4")[:, ::-2]
+        audio.write(self.path, data, 44100)
+        self.assertEqual(audio.info(self.path),
+                         dict(rate=44100, frames=95000, channels=3, bytes_per_frame=12))
+        rate, window = audio.read(self.path, start=13, stop=94998)
+        self.assertEqual(rate, 44100)
+        self.assertEqual(window.dtype, np.float32)
+        np.testing.assert_array_equal(window, data[:, 13:94998])
 
-    def test_extensible_wav_and_malformed_headers(self):
-        ext = struct.pack("<HHIIHHHHII", 65534, 1, 8000, 32000, 4, 32, 22, 32, 0, 3)
-        ext += bytes.fromhex("00001000800000aa00389b71")
-        data = (b"data", struct.pack("<f", -.375))
-        valid = riff((b"fmt ", ext), data)
-        self.path.write_bytes(valid)
-        np.testing.assert_array_equal(audio.read(self.path)[1], [[-.375]])
-        for broken in (valid[:-1], valid[:16], riff((b"fmt ", ext[:16]), data),
-                       riff((b"fmt ", ext[:-1] + b"X"), data), riff((b"fmt ", b"abc"), data),
-                       riff((b"fmt ", ext), (b"data", b"\x00")),
-                       valid[:16] + struct.pack("<I", 0xffffffff) + valid[20:]):
-            self.path.write_bytes(broken)
-            with self.assertRaises(ValueError):
-                audio.info(self.path)
-            with self.assertRaises(ValueError):
-                sample(self.path, {}, 8000, 0, 1, [])
+    def test_pcm16_saturates_float16_without_rounding_the_clamp(self):
+        # The positive i16 limit rounds up to 32768 in float16.
+        data = np.array([-1.5, -1, 1, 1.5], dtype="f2")
+        audio.write(self.path, data, 44100, pcm16=True)
+        expected = np.array([[-32768, -32768, 32767, 32767]], dtype="f4") / 32768
+        np.testing.assert_array_equal(audio.read(self.path)[1], expected)
 
     def test_invalid_ranges_and_nonfinite_data(self):
         audio.write(self.path, np.ones(32), 8000)
@@ -105,18 +68,10 @@ class SampleRangeTests(unittest.TestCase):
         with self.path.open("r+b") as f:
             f.seek(-4, 2)
             f.write(struct.pack("<f", float("nan")))
+        self.assertEqual(audio.info(self.path)["frames"], 32)
+        np.testing.assert_array_equal(audio.read(self.path, stop=31)[1], np.ones((1, 31)))
         with self.assertRaisesRegex(ValueError, "nonfinite"):
             audio.read(self.path, start=31)
-
-    def test_strides_across_wav_boundaries_skip_invalid_samples(self):
-        audio.write(self.path, np.array([1., 2.]), 8000)
-        self.path.write_bytes(self.path.read_bytes()[:-4] + struct.pack("<f", float("nan")))
-        for params, expected in [({"speed": 2}, [1, 0]),
-                                 ({"offset": 2, "speed": -2}, [0, 1]),
-                                 ({"offset": 2, "speed": -3}, [0, 0])]:
-            np.testing.assert_array_equal(sample(self.path, params, 8000, 0, 2, []), [expected])
-        with self.assertRaisesRegex(ValueError, "nonfinite"):
-            sample(self.path, {"speed": .5}, 8000, 0, 2, [])
 
     def test_ranges_are_bit_exact_across_tiles_and_rate_endpoints(self):
         a = np.random.default_rng(81).normal(size=(3, 96001)).astype("f4")
@@ -133,63 +88,26 @@ class SampleRangeTests(unittest.TestCase):
                     out = sample(self.path, params, rate, start, stop, gain)
                     self.assertTrue(out.tobytes() == expected[:, start:stop].astype("<f4").tobytes(), (start, stop))
 
-    def test_interpolation_neighbors_and_silent_spans(self):
-        audio.write(self.path, np.ones(51), 24000)
-        for start, stop, params, bounds in (
-                (0, 22, {"start": 22}, (0, 0)),
-                (22, 23, {"start": 22}, (0, 1)),
-                (3, 5, {}, (1, 3)),
-                (3, 5, {"speed": -1, "offset": 40}, (38, 40)),
-                (3, 45, {"speed": 0, "offset": 3}, (3, 4)),
-                (99, 102, {}, (49, 51)),
-                (101, 103, {}, (0, 0))):
-            self.assertEqual(sample(self.path, params, 48000, start, stop, [], span=True), bounds)
-
-    def test_large_absolute_frame_rounding_matches_source_span(self):
-        audio.write(self.path, np.arange(128, dtype="f4"), 8192)
-        first = 2**53
-        params = dict(offset=first+50, speed=-1)
-        # Each absolute frame rounds individually to float64 for interpolation.
-        self.assertEqual(sample(self.path, params, 8192, first, first+4, [], span=True),
-                         (46, 51))
-        np.testing.assert_array_equal(sample(self.path, params, 8192, first, first+4, []), [[50, 50, 48, 46]])
-
-    def test_native_rate_forward_and_reverse_preserve_sample_bits(self):
-        a = np.array([[-0., 0., -1., 0.3], [0.4, -0., -0., -0.65]], dtype="f4")
-        audio.write(self.path, a, 48000)
-        for params in ({}, {"offset": 3, "speed": -1}):
-            expected = reference(params, 48000, 48000, a, np.ones(5))
-            out = sample(self.path, params, 48000, 0, 5, np.ones(5))
-            self.assertEqual(out.tobytes(), expected.astype("<f4").tobytes())
-
-    def test_header_skips_samples_and_interpolation_reads_only_neighbors(self):
-        audio.write(self.path, np.arange(100000, dtype="f4"), 24000)
-        content = self.path.read_bytes()
-        reads = []
-
-        class Trace(io.BytesIO):
-            def read(self, n=-1):
-                reads.append((self.tell(), n))
-                return super().read(n)
-
-        payload = len(content) - 400000
-        with patch.object(Path, "open", side_effect=lambda *args: Trace(content)):
-            self.assertEqual(audio.info(self.path)["frames"], 100000)
-            self.assertTrue(all(n >= 0 and i+n <= payload for i, n in reads))
-        # Poison every sample outside the interpolation neighbours. Decoding
-        # any extra frame would fail the native finite-sample check.
-        raw = np.frombuffer(content, dtype="<f4", offset=payload)
-        data = np.full_like(raw, np.nan)
-        data[30000:30002] = raw[30000:30002]
-        self.path.write_bytes(content[:payload] + data.tobytes())
-        result = sample(self.path, {}, 48000, 60001, 60003, [])
-        np.testing.assert_array_equal(result, [[30000.5, 30001.]])
-        data[:] = np.nan
-        keep = [0, 45000, 45001, 90001]
-        data[keep] = raw[keep]
-        self.path.write_bytes(content[:payload] + data.tobytes())
-        sparse = sample(self.path, {"speed": 45000.5}, 24000, 0, 3, [])
-        np.testing.assert_array_equal(sparse, [[0, 45000.5, 90001]])
+    def test_measurements_preserve_numpy_precision(self):
+        for dtype in ("f4", "f8", ">f8", "i2"):
+            a = np.random.default_rng(27).normal(size=(4001, 2)).astype(dtype).T
+            b = a.astype("f8") + 2**-44
+            stats = audio.analyze(a, 44100)
+            square = np.square(a, dtype="f8").mean(axis=1)
+            self.assertEqual(stats["peak"], np.abs(a).max())
+            self.assertEqual(stats["over"], (np.abs(a) > 1).sum())
+            np.testing.assert_allclose(stats["rms_channels"], square**.5)
+            np.testing.assert_allclose(stats["dc"], a.mean(axis=1, dtype="f8"))
+            expected = np.mean(a[0].astype("f8") * a[1]) / np.sqrt(square.prod())
+            self.assertAlmostEqual(stats["lr_cosine"], expected)
+            diff = audio.compare(a, b)
+            self.assertFalse(diff["equal"])
+            self.assertEqual(diff["peak_error"], np.abs(a-b).max())
+            self.assertAlmostEqual(diff["rms_error"], np.mean((a-b)**2)**.5, places=24)
+        self.assertFalse(audio.compare([2**53], [2**53+1])["equal"])
+        rate = Fraction(48000000, 1001)
+        stats = audio.analyze([0, 1], rate)
+        self.assertEqual((stats["rate"], stats["seconds"]), (rate, 2 / rate))
 
     def test_fast_reverse_across_source_tiles(self):
         a = np.random.default_rng(46).normal(size=(2, 480001)).astype("f4")

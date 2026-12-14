@@ -1,6 +1,6 @@
 # MIDI files on a sample timeline
 
-`airlathe.midi` reads and writes [Standard MIDI Files](https://midi.org/standard-midi-files) with the Python standard library. Supply the same positive integer sample rate as the audio project. Each event carries an absolute zero-based sample frame, a zero-based file track and raw MIDI 1.0 channel message bytes, including status. The low four status bits encode the channel independently of the track.
+`airlathe.midi` reads and writes [Standard MIDI Files](https://midi.org/standard-midi-files) through the [Rust media module](../core/src/batch/media.rs). Supply the same positive integer sample rate as the audio project. Each event carries an absolute zero-based sample frame, a zero-based file track and raw MIDI 1.0 channel message bytes, including status. The low four status bits encode the channel independently of the track.
 
 ```python
 from airlathe import midi

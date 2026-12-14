@@ -156,48 +156,10 @@ class GraphTests(unittest.TestCase):
         for node in nodes:
             np.testing.assert_array_equal(replay.audio(node), reopened.audio(node))
 
-    def test_noncacheable_inputs_propagate_and_fresh_bypasses_all(self):
-        self.project["nodes"]["key"]["cache"] = False
-        first = self.render()
-        second = self.render()
-        self.assertEqual(hits(second), {"voice"})
-        self.assertEqual(first.project, second.project)
-        self.assertEqual(hits(self.render(fresh=True)), set())
-        for node in self.project["nodes"]:
-            before, after = (r.manifest["nodes"][node] for r in (first, second))
-            self.assertEqual(before["sha256"], after["sha256"])
-            self.assertEqual(before["key"] == after["key"], node == "voice")
-
-    def test_corrupt_cached_input_rejected_and_fresh_replay_still_works(self):
-        run = self.render()
-        obj = self.store / "objects" / run.manifest["nodes"]["voice"]["key"]
-        with (obj / "audio.npy").open("r+b") as f:
-            f.seek(-1, 2)
-            old = f.read(1)
-            f.seek(-1, 2)
-            f.write(bytes([old[0] ^ 1]))
-        with self.assertRaisesRegex(ep.WorkerError, "corrupt object"):
-            self.render()
-        fresh = ep.render(run.project, store=self.store, fresh=True)
-        np.testing.assert_array_equal(fresh.audio(), run.audio())
-
-    def test_invalid_graphs_rejected_before_execution(self):
-        for node, patch in [
-            ("voice", {"inputs": {"loop": "master"}}),
-            ("voice", {"inputs": {"bad": "missing"}}),
-            ("voice", {"source": "../escape.py"}),
-            ("voice", {"events": [{"frame": 8}]}),
-            ("voice", {"events": [{"frame": True}]}),
-            ("key", {"cache": 1}),
-            ("key", {"unexpected": 1}),
-            ("master", {"params": {"wet": float("nan")}}),
-            ("master", {"automation": {"wet": {"mode": "step", "points": [[0, 0], [0, 2]]}}}),
-        ]:
-            with self.subTest(node=node, patch=patch):
-                self.project = graph()
-                self.project["nodes"][node].update(patch)
-                with self.assertRaises(ValueError):
-                    self.render(targets=["key"])  # Validate unused branches too.
+    def test_nonfinite_python_settings_fail_before_starting_a_worker(self):
+        self.project["nodes"]["master"]["params"]["wet"] = float("nan")
+        with self.assertRaises(ValueError):
+            self.render(targets=["key"])
         self.assertFalse(self.store.exists())
 
     def test_bad_output_does_not_publish_a_run(self):

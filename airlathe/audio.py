@@ -1,9 +1,15 @@
 """Planar floating point audio I/O and comparison primitives."""
 
-import struct
+import ctypes as C
+import json
+import operator
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from . import _native
+from .project import canonical
 
 
 def planar(samples):
@@ -17,128 +23,92 @@ def planar(samples):
     return a
 
 
-class _Wave:
-    """Parse a seekable WAV once, then decode only the requested frames."""
+@lru_cache(maxsize=1)
+def _bridge(dll):
+    fn = dll.airlathe_media_v1
+    fn.argtypes = [C.c_char_p, C.c_size_t, C.c_void_p, C.c_size_t,
+                   C.c_void_p, C.c_size_t, _native._CALLBACK]
+    fn.restype = C.c_int
+    return fn
 
-    def __init__(self, stream):
-        self.stream = stream
-        header = stream.read(12)
-        if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
-            raise ValueError("expected RIFF WAV, decode other formats with ffmpeg")
-        end = 8 + struct.unpack_from("<I", header, 4)[0]
-        if end > stream.seek(0, 2):
-            raise ValueError("truncated WAV")
-        fmt = data = None
-        pos = 12
-        while pos + 8 <= end:
-            stream.seek(pos)
-            chunk = stream.read(8)
-            if len(chunk) != 8:
-                raise ValueError("truncated WAV chunk")
-            name, size = struct.unpack("<4sI", chunk)
-            pos += 8
-            if pos + size > end:
-                raise ValueError("truncated WAV chunk")
-            if name == b"fmt ":
-                fmt = stream.read(min(40, size))
-            elif name == b"data":
-                data = (pos, size)
-            if fmt is not None and data is not None:
-                break
-            pos += size + (size & 1)
-        if fmt is None or len(fmt) < 16 or data is None or not data[1]:
-            raise ValueError("missing or incomplete WAV fmt or data")
-        tag, channels, rate, _, align, bits = struct.unpack_from("<HHIIHH", fmt)
-        if tag == 65534:
-            if len(fmt) < 40 or struct.unpack_from("<H", fmt, 16)[0] < 22:
-                raise ValueError("incomplete extensible WAV format")
-            if fmt[28:40] != bytes.fromhex("00001000800000aa00389b71"):
-                raise ValueError("unsupported extensible WAV format")
-            tag = struct.unpack_from("<I", fmt, 24)[0]
-        if (not rate or not channels or not align or align * 8 != channels * bits
-                or data[1] % align):
-            raise ValueError("invalid WAV layout")
-        if bits not in {1: (8, 16, 24, 32), 3: (32, 64)}.get(tag, ()):
-            raise ValueError(f"unsupported WAV tag {tag}, {bits} bits")
-        self.offset, self.tag, self.bits = data[0], tag, bits
-        self.info = dict(rate=rate, channels=channels, frames=data[1] // align,
-                         bytes_per_frame=align)
 
-    def read(self, start=0, stop=None):
-        frames = self.info["frames"]
-        if stop is None:
-            stop = frames
-        if type(start) is not int or type(stop) is not int or not 0 <= start < stop <= frames:
-            raise ValueError("expected an integer WAV range 0 <= start < stop <= frames")
-        width = self.info["bytes_per_frame"]
-        size = (stop - start) * width
-        self.stream.seek(self.offset + start * width)
-        data = self.stream.read(size)
-        if len(data) != size:
-            raise ValueError("truncated WAV data")
-        return _decode(data, self.tag, self.bits, self.info["channels"])
+def _media(request, data=None, other=None):
+    # Rust owns the open stream. Copy callback blocks directly into one NumPy
+    # allocation, so long windows need no temporary file or second full array.
+    error = samples = result = None
+    offset = 0
+
+    @_native._CALLBACK
+    def receive(event, address, length):
+        nonlocal error, samples, result, offset
+        if error is not None:
+            return 1
+        try:
+            if event == 0:
+                result = json.loads(C.string_at(address, length))
+                if request["op"] == "read":
+                    samples = np.empty((result["frames"], result["channels"]), dtype=np.float32)
+            elif event == 4:
+                if samples is None or offset + length > samples.nbytes:
+                    raise RuntimeError("unexpected WAV data")
+                C.memmove(samples.ctypes.data + offset, address, length)
+                offset += length
+            else:
+                message = C.string_at(address, length).decode()
+                raise (FileNotFoundError if event == 3 else ValueError)(message)
+        except BaseException as exc:
+            error = exc
+            return 1
+        return 0
+
+    def buffer(a):
+        return (None, 0) if a is None else (a.ctypes.data, a.nbytes)
+
+    raw = canonical(request)
+    fn = _bridge(_native.library()[0]._dll)
+    status = fn(raw, len(raw), *buffer(data), *buffer(other), receive)
+    if error is not None:
+        raise error
+    if status or (request["op"] != "write" and result is None):
+        raise RuntimeError("native media call failed")
+    if samples is not None:
+        if offset != samples.nbytes:
+            raise RuntimeError("incomplete WAV response")
+        return result["rate"], samples.T
+    return result
 
 
 def info(path):
     """Inspect WAV rate, channels, frames and bytes_per_frame without decoding samples."""
-    with Path(path).open("rb") as stream:
-        return _Wave(stream).info
+    return _native.invoke(dict(action="media", op="wav_info", path=str(Path(path))))
 
 
 def read(path, *, start=0, stop=None):
     """Read PCM or float WAV frames [start, stop) as (rate, float32 [channels, frames])."""
-    with Path(path).open("rb") as stream:
-        wav = _Wave(stream)
-        return wav.info["rate"], wav.read(start, stop)
-
-
-def _decode(data, tag, bits, channels):
-    if tag == 3:
-        a = np.frombuffer(data, dtype=f"<f{bits//8}").astype(np.float32)
-    else:
-        if bits == 24:
-            u = np.frombuffer(data, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
-            a = ((u[:, 2] << 24) | (u[:, 1] << 16) | (u[:, 0] << 8)) >> 8
-        elif bits == 8:
-            a = np.frombuffer(data, dtype=np.uint8).astype(np.int16) - 128
-        else:
-            a = np.frombuffer(data, dtype=f"<i{bits//8}")
-        a = a.astype(np.float32) / float(1 << (bits - 1))
-    return planar(a.reshape(-1, channels).T)
+    if type(start) is not int or (stop is not None and type(stop) is not int):
+        raise ValueError("expected an integer WAV range 0 <= start < stop <= frames")
+    return _media(dict(op="read", path=str(Path(path)), start=start, stop=stop))
 
 
 def write(path, samples, rate, *, pcm16=False):
     """Atomic 32-bit IEEE float WAV, or explicit saturating, undithered PCM16."""
-    from .project import atomic_write
     a = planar(samples)
     channels, frames = a.shape
-    if pcm16:
-        data = np.clip(np.rint(a.T * 32768.0), -32768, 32767).astype("<i2")
-        tag, width = 1, 2
-    else:
-        data = planar(a.T.astype("<f4", copy=False))
-        tag, width = 3, 4
-    align = channels * width
-    fact = b"" if pcm16 else struct.pack("<4sII", b"fact", 4, frames)
-    header = struct.pack("<4sI8sIHHIIHH", b"RIFF", 36 + len(fact) + data.nbytes,
-                         b"WAVEfmt ", 16, tag, channels, rate, rate * align, align, 8 * width)
-    atomic_write(Path(path), header + fact + struct.pack("<4sI", b"data", data.nbytes)
-                 + data.tobytes())
-    return Path(path)
+    data = np.ascontiguousarray(a.T, dtype="<f8" if pcm16 else "<f4")
+    path = Path(path)
+    _media(dict(op="write", path=str(path), channels=channels, frames=frames,
+               rate=operator.index(rate), pcm16=bool(pcm16)), data)
+    return path
 
 
 def analyze(samples, rate):
     """Linear full-scale levels. Count samples above full scale before quantization."""
     a = planar(samples)
-    square = np.mean(np.square(a, dtype=np.float64), axis=1)
-    absolute = np.abs(a.astype(np.float64) if a.dtype.kind == "i" else a)
-    result = dict(rate=rate, channels=len(a), frames=a.shape[1], seconds=a.shape[1]/rate,
-                  peak=float(absolute.max()), rms=float(np.sqrt(square.mean())),
-                  over=int(np.count_nonzero(absolute > 1)),
-                  dc=a.mean(axis=1, dtype=np.float64).tolist(),
-                  rms_channels=np.sqrt(square).tolist())
-    if len(a) == 2 and square.min() > 0:
-        result["lr_cosine"] = float(np.mean(a[0].astype(float)*a[1]) / np.sqrt(square.prod()))
+    dtype = np.float32 if a.dtype == np.float32 else np.float64
+    data = np.require(a, dtype=dtype, requirements=["C", "A"])
+    result = _media(dict(op="analyze", channels=len(a), bits=data.itemsize * 8), data)
+    # In-memory analysis accepts Python numeric rates, including fractions.
+    result.update(rate=rate, seconds=a.shape[1] / rate)
     return result
 
 
@@ -147,6 +117,10 @@ def compare(a, b):
     a, b = planar(a), planar(b)
     if a.shape != b.shape:
         raise ValueError(f"layout or duration differs: {a.shape} vs {b.shape}")
-    diff = a.astype(np.float64) - b
-    return dict(equal=bool(np.array_equal(a, b)), peak_error=float(np.abs(diff).max()),
-                rms_error=float(np.sqrt(np.mean(diff**2))))
+    dtype = np.float32 if a.dtype == b.dtype == np.float32 else np.float64
+    left, right = (np.require(x, dtype=dtype, requirements=["C", "A"]) for x in (a, b))
+    result = _media(dict(op="compare", channels=len(a), bits=left.itemsize * 8), left, right)
+    # Integer arrays may distinguish values that collapse to the same float64.
+    if any(x.dtype.kind in "iu" or x.itemsize > 8 for x in (a, b)):
+        result["equal"] = bool(np.array_equal(a, b))
+    return result

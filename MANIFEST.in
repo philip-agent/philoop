@@ -1,9 +1,10 @@
 # Ship the public build inputs and test fixtures with the source archive.
 # Never recursively include target/, generated experiments or user recordings.
-include airlathe.cmd
-include tests/__init__.py tests/fixture.clap.c
+include airlathe.cmd airlathe/capabilities.json airlathe/project.schema.json
+include tests/__init__.py tests/clap_fixture.py tests/fixture.clap.c
 include core/Cargo.toml core/Cargo.lock
 include core/src/cli.rs core/src/batch/*.rs
+include core/src/batch/tests/*.rs core/tests/*.rs core/tests/common/mod.rs
 include core/src/lib.rs core/src/main.rs core/src/plan.rs core/src/transport.rs
 include core/src/device.rs core/src/live.rs core/src/record.rs core/src/monitor.rs
 include core/src/control.rs core/src/graph.rs core/src/process.rs
@@ -12,22 +13,15 @@ include examples/live_patch.py benchmarks/live.py docs/live.md
 include docs/monitor.md
 include docs/storage.md docs/sandbox.md docs/revisions.md benchmarks/revisions.py
 include sandbox/Dockerfile sandbox/Dockerfile.dockerignore
-include native/build_vst3.py native/vst3.cpp
+include core/examples/build_vst3.rs native/vst3.cpp
 include examples/pulse/project.json examples/pulse/sound.py
 include examples/overdub.py examples/revisit.py
 include examples/glass/experiment.py examples/glass/score.py
 include examples/glass/instruments.py examples/glass/space.py
 include examples/glass/project.json examples/glass/sparse.json examples/glass/woven.json
 include examples/trial/README.md examples/trial/study.py examples/trial/voices.py
-include benchmarks/iteration.py docs/incremental.md
+include benchmarks/iteration.py benchmarks/windows.py docs/incremental.md
 include benchmarks/checkpoints.py examples/glass/blocks.py docs/checkpoints.md
-include benchmarks/native-comparison/README.md
-include benchmarks/native-comparison/blocks.py benchmarks/native-comparison/bridge.py
-include benchmarks/native-comparison/build.py benchmarks/native-comparison/graph.py
-include benchmarks/native-comparison/run.py benchmarks/native-comparison/report.py
-include benchmarks/native-comparison/dsp.cpp benchmarks/native-comparison/dsp.rs
-include benchmarks/native-comparison/synth.cpp benchmarks/native-comparison/synth.rs
-include benchmarks/native-comparison/host.cpp
 include docs/agents-research.md docs/clap.md docs/design.md docs/engines.md
 include docs/feedback.md docs/format.md docs/midi.md docs/transport.md
 include docs/validation.md docs/vst3.md

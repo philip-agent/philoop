@@ -82,7 +82,7 @@ The batch manifest reports the execution mode, wall time, shared plan and a `cli
 
 A range processor gets a separate context for each remaining span. Gaps never become adjacent samples in its input. A block processor runs continuously from a safe checkpoint or frame zero through the last required block. A full-timeline fallback runs once. Check `clips.manifest["plan"]["totals"]` before assuming a short request implies little work. All windows share the same worker, timeout and memory budget when isolation is required. A failed window fails the job. The next edit starts independently.
 
-In the Python CLI, repeat `--window START STOP` on `plan` or `preview`. To export the first target, supply one distinct `--wav` path per window in request order.
+The shared Rust CLI accepts repeated `--window START STOP` options on `plan` and `preview`. To export the first target, supply one distinct `--wav` path per window in request order. Native graphs work with the standalone binary. Use the Python launcher for the Pulse processors.
 
 ```sh
 python -m airlathe preview examples/pulse/project.json --window 9213 9453 --window 39012 60678 --wav hit.wav --wav phrase.wav

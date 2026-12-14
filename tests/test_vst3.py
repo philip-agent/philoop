@@ -1,6 +1,5 @@
 """The native VST3 tests use an explicitly supplied, trusted Voxengo MSED installation."""
 
-import ctypes
 import os
 from pathlib import Path
 import tempfile
@@ -13,23 +12,6 @@ from airlathe import audio, vst3
 
 
 class AdapterTests(unittest.TestCase):
-    def test_abi_sizes(self):
-        if ctypes.sizeof(ctypes.c_void_p) == 8:
-            self.assertEqual(ctypes.sizeof(vst3._Result), 520)
-            self.assertEqual(ctypes.sizeof(vst3._Parameter), 544)
-            self.assertEqual(ctypes.sizeof(vst3._Change), 16)
-
-    def test_steps(self):
-        events = vst3._events([(512, 9, 0.25), (1, 7, 1), (0, 0, 0),
-                               (511, 9, 0.5), (512, 9, 0.75), (512, 8, 0.25)], 513)
-        self.assertEqual([(e.frame, e.id, e.value) for e in events],
-                         [(0, 0, 0), (1, 7, 1), (511, 9, 0.5),
-                          (512, 8, 0.25), (512, 9, 0.75)])
-        for bad in [(-1, 0, 0), (513, 0, 0), (1, -1, 0), (1, 2**32, 0),
-                    (1, 0, -0.1), (1, 0, 1.01), (1, 0, float("nan"))]:
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                vst3._events([bad], 513)
-
     @unittest.skipUnless(vst3.available(), "Build the optional VST3 host first")
     def test_invalid_module(self):
         with tempfile.TemporaryDirectory() as directory:

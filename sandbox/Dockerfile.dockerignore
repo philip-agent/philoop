@@ -12,3 +12,4 @@ core/src/**
 airlathe/**
 !airlathe/*.py
 !airlathe/project.schema.json
+!airlathe/capabilities.json

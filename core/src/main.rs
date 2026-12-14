@@ -117,6 +117,54 @@ fn first_message(limit: usize) -> Result<String> {
     read_message(&mut std::io::stdin().lock(), limit)?.context("missing request")?
 }
 
+fn clap_monitor() -> Result<()> {
+    use std::io::{stdin, stdout, BufReader};
+    // Keep private copies of the PCM pipes. Redirect both descriptors before
+    // loading any native library so a plugin's diagnostics never become audio.
+    #[cfg(unix)]
+    let (source, sink, null) = {
+        use std::os::fd::AsFd;
+        (
+            File::from(stdin().as_fd().try_clone_to_owned()?),
+            File::from(stdout().as_fd().try_clone_to_owned()?),
+            c"/dev/null",
+        )
+    };
+    #[cfg(windows)]
+    let (source, sink, null) = {
+        use std::os::windows::io::AsHandle;
+        (
+            File::from(stdin().as_handle().try_clone_to_owned()?),
+            File::from(stdout().as_handle().try_clone_to_owned()?),
+            c"NUL",
+        )
+    };
+    // SAFETY: This is a new worker's single thread. No stdio references
+    // survive the redirection and all private pipes are independently owned.
+    unsafe {
+        let fd = libc::open(null.as_ptr(), libc::O_RDWR);
+        ensure!(fd >= 2, "cannot open null device");
+        let redirected = libc::dup2(fd, 0) >= 0 && libc::dup2(fd, 1) >= 0;
+        libc::close(fd);
+        ensure!(redirected, "cannot isolate monitor pipes");
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{
+                SetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            };
+            // Also redirect DLLs using Win32 instead of the process C runtime.
+            for (id, fd) in [(STD_INPUT_HANDLE, 0), (STD_OUTPUT_HANDLE, 1)] {
+                let handle = libc::get_osfhandle(fd);
+                ensure!(
+                    handle != -1 && SetStdHandle(id, handle as _) != 0,
+                    "cannot isolate monitor handles"
+                );
+            }
+        }
+    }
+    airlathe_core::batch::serve_clap(BufReader::new(source), sink)
+}
+
 fn commands(
     mut controller: Option<control::Controller>,
     stop: Arc<AtomicBool>,
@@ -162,16 +210,16 @@ fn run(req: Request) -> Result<String> {
     // Executables are explicit launch arguments, never selected by file data.
     let (mut effects, ports) = if plan.req.effects.is_some() {
         let mut args = std::env::args_os().skip(2);
-        ensure!(
-            args.next().as_deref() == Some(std::ffi::OsStr::new("--monitor")),
-            "monitor effects require explicit worker launch"
-        );
-        let (worker, ports) = monitor::Monitor::start(
-            &plan,
-            Arc::clone(&clock),
-            args.next().context("missing Python")?,
-            args.next().context("missing monitor worker")?,
-        )?;
+        let (worker, ports) = match args.next().as_deref().and_then(|v| v.to_str()) {
+            Some("--clap-monitor") => monitor::Monitor::start_clap(&plan, Arc::clone(&clock))?,
+            Some("--monitor") => monitor::Monitor::start(
+                &plan,
+                Arc::clone(&clock),
+                args.next().context("missing Python")?,
+                args.next().context("missing monitor worker")?,
+            )?,
+            _ => bail!("monitor effects require explicit worker launch"),
+        };
         (Some(worker), Some(ports))
     } else {
         (None, None)
@@ -294,11 +342,13 @@ fn bad_message_does_not_consume_the_next_command() {
 }
 
 fn main() {
-    match execute() {
-        Ok(value) => println!("{value}"),
-        Err(err) => {
-            eprintln!("{err:#}");
-            std::process::exit(1)
-        }
+    let result = if std::env::args().nth(1).as_deref() == Some("clap-monitor") {
+        clap_monitor()
+    } else {
+        execute().map(|value| println!("{value}"))
+    };
+    if let Err(err) = result {
+        eprintln!("{err:#}");
+        std::process::exit(1)
     }
 }

@@ -54,13 +54,9 @@ def process(name, node, inputs, root, project, start, stop, *, state=b"", writer
     """Return float32 output for aligned [start, stop), consuming additional future inputs."""
     caps = node["capabilities"]
     block = caps["block"]
-    step = block * caps.get("checkpoint_every", 0)
+    step = project["checkpoint_step"]
     lookahead = caps.get("lookahead", 0)
     total = project["frames"]
-    if start % block or (stop < total and stop % block):
-        raise ValueError(f"{name}: unaligned processor interval")
-    if any(x.shape[1] != min(total, stop + lookahead) - start for x in inputs.values()):
-        raise ValueError(f"{name}: block input interval lacks required context")
     output = None
     with processor(name, node, root, project, start=start, state=state, width=width) as run:
         for a in range(start, stop, block):

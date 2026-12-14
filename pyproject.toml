@@ -19,4 +19,4 @@ airlathe = "airlathe.__main__:main"
 packages = ["airlathe"]
 
 [tool.setuptools.package-data]
-airlathe = ["project.schema.json"]
+airlathe = ["project.schema.json", "capabilities.json"]

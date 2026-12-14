@@ -35,11 +35,19 @@ core/target/release/airlathe render examples/native.json --wav tone.wav
 
 This standalone binary (Windows `.\core\target\release\airlathe.exe`) runs [the example](examples/native.json) without Python or an audio device. It supports samples, mixes, patches and trusted effects. Its JSON result gives the manifest path for `verify MANIFEST`, `export MANIFEST NEW.wav` or a later `render PROJECT --base MANIFEST`. Use new filenames for WAVs. Repeat `--target NODE` to select branches. All declared inputs must exist, even on unselected branches.
 
-**Use the standalone binary only with trusted projects.** The CLI runs plugin jobs in a disposable Rust worker with a 120-second timeout. Use `--timeout SECONDS` to set a worker deadline on any render or preview. The worker has local permissions. For inspection of downloads, the sandbox, memory limits, Python processors or scripting, use the Python interface below.
+Use `inspect PROJECT` to list declarations without opening inputs. Only render trusted projects. The CLI runs plugin renders in a disposable Rust worker with a 120-second deadline. Use `--timeout SECONDS` or `--memory-mb N` to request a worker for any render or preview. Memory limits apply on Windows and Linux. Workers retain local permissions. For a restricted preview, use [sandbox PROJECT](docs/sandbox.md) with a pinned local image.
+
+The Rust CLI and Python bindings share the [same runtime](docs/design.md#language-boundary). Try `describe --section execution` for capabilities or `batch A.json B.json --jobs 2` to render independent projects in parallel. Keep `airlathe-audio` beside the CLI to use Live commands. Test the recording path with `rehearse INPUT.wav TAKE.wav`. This uses files only.
+
+After a release build, `.\airlathe.cmd describe` shows the native example and adds Python API signatures when the interpreter is available. Use `python -m airlathe describe` for a Python processor example and its source files.
+
+Other standalone commands include `checkout MANIFEST NEW_DIRECTORY`, `inventory`, `collect`, `scan DIR...`, `probe MODULE`, `analyze WAV` and `compare LEFT.wav RIGHT.wav`. Collection defaults to a dry run. Probing loads trusted native code in a worker. Run `airlathe --help` from the Cargo release directory for options.
+
+Run `cargo test --manifest-path core/Cargo.toml --locked` to test the runtime without Python or audio hardware. Cargo builds both executables for the tests. The [validation guide](docs/validation.md) covers headless builds, the optional CLAP fixture and the separate Python suite.
 
 ### Python interface
 
-Use Python 3.11+ in a virtual environment. The package includes the scripting CLI (`python -m airlathe`, also installed as `airlathe`) and uses NumPy 2.x. Validation and Batch execution require the Rust library. Platform wheels include the library and the Live executable. Building a wheel from source uses Cargo. For an editable checkout, use the release build above and rebuild after changes to Rust.
+Use Python 3.11+ in a virtual environment. The package includes the scripting CLI (`python -m airlathe`, also installed as `airlathe`) and uses NumPy 2.x. Validation and Batch execution require the Rust library. Platform wheels include the library, Batch worker and Live executable. A selected branch made entirely of native nodes uses the Rust worker directly. Python hosts custom processors and the optional NumPy reference mixer. See [the language boundary](docs/design.md#language-boundary). Building a wheel from source uses Cargo. For an editable checkout, use the release build above and rebuild after changes to Rust.
 
 ```sh
 python -m pip install -e .
@@ -64,7 +72,7 @@ Start in a trusted checkout, keeping downloads in their own directories. Use `py
 
 Existing `render`, `preview`, `batch` and `probe` calls execute trusted code with your file and network permissions. `plan` reads declared files and plugin binaries. Worker crash and memory limits alone do not isolate a download. Sandbox failures never retry through the trusted renderer.
 
-On Windows, `.\airlathe.cmd` also runs directly from the checkout. Set `AIRLATHE_PYTHON` to select a Python executable or use a local `.venv` with NumPy installed. The experiment regenerates the example JSONs, audio and timing report from the score generator. Copy out your edits before regenerating.
+On Windows, `.\airlathe.cmd` uses Rust for native jobs after the release build. Python is used for scripts, callable discovery, selected custom processors and the opt-in NumPy reference mixer. Set `AIRLATHE_PYTHON` to select a Python executable or use a local `.venv` with NumPy installed. The experiment regenerates the example JSONs, audio and timing report from the score generator. Copy out your edits before regenerating.
 
 ```powershell
 .\airlathe.cmd render examples/glass/project.json --wav my-mix.wav

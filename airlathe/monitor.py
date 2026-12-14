@@ -1,40 +1,21 @@
 """Compile the monitor insert list to an ordinary, editable Batch project."""
 
-from copy import deepcopy
 from pathlib import Path
 
-from .project import sha, validate
+from . import _native
+from .project import _string_keys
 
 
 def _check_chain(chain):
-    if not isinstance(chain, list) or not chain:
+    if not isinstance(chain, list):
         raise ValueError("effects must be a nonempty list")
-    for node in chain:
-        if not isinstance(node, dict) or "inputs" in node:
-            raise ValueError("expected a monitor effect node without inputs")
-        if node.get("op") == "python":
-            caps = node.get("capabilities")
-            if not isinstance(caps, dict) or caps.get("block") != 512 or caps.get("lookahead", 0):
-                raise ValueError("monitor Python effects require block=512 and zero lookahead")
-        elif node.get("op") == "plugin":
-            path = node.get("path")
-            if (not isinstance(path, str) or not Path(path).is_absolute()
-                    or Path(path).suffix.lower() != ".clap"):
-                raise ValueError("monitor plugins require an absolute .clap file path")
-        else:
-            raise ValueError("monitor effects support only Python blocks and CLAP plugins")
+    _string_keys(chain)
 
 
 def pin_effects(chain):
     """Pin local CLAP binaries on a private copy before launching the transport."""
-    chain = deepcopy(chain)
     _check_chain(chain)
-    for node in chain:
-        if node["op"] == "plugin":
-            actual = sha(node["path"])
-            if node.setdefault("binary_sha256", actual) != actual:
-                raise ValueError(f"plugin binary changed: {node['path']}")
-    return chain
+    return _native.invoke(dict(action="pin_effects", chain=chain))
 
 
 def monitor_project(config, source="dry.wav"):
@@ -44,26 +25,7 @@ def monitor_project(config, source="dry.wav"):
     nodes without inputs. This only validates declarations. Render from the root
     containing the dry take, processor sources and declared files.
     """
-    required = {"rate", "channels", "frames", "chain"}
-    if not isinstance(config, dict) or required - config.keys():
-        raise ValueError("expected rate, channels, frames and chain")
-    channels = config["channels"]
-    if type(channels) is not int or not 1 <= channels <= 256:
-        raise ValueError("expected 1 to 256 monitor channels")
-    _check_chain(config["chain"])
-    previous = "dry"
+    _check_chain(config.get("chain") if isinstance(config, dict) else None)
     if isinstance(source, Path):
         source = source.as_posix()
-    nodes = {previous: dict(op="sample", files={"audio": source})}
-    for i, spec in enumerate(config["chain"], 1):
-        node = deepcopy(spec)
-        name = f"fx{i}"
-        if node["op"] == "python":
-            if node["capabilities"].setdefault("channels", channels) != channels:
-                raise ValueError(f"{name}: monitor effect must preserve channel count")
-        nodes[name] = dict(node, inputs={"audio": previous})
-        previous = name
-    project = dict(version=1, rate=config["rate"], frames=config["frames"],
-                   nodes=nodes, output=previous)
-    validate(project)
-    return project
+    return _native.invoke(dict(action="monitor_project", config=config, source=source))

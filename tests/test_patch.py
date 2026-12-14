@@ -37,56 +37,20 @@ class PatchTests(unittest.TestCase):
             "out": dict(op="mix", inputs={"bus": "wet"}),
         })
 
-    def test_boundary_validation_without_a_build(self):
-        self.assertEqual(ep.validate(self.p), ["dry", "wet", "out"])
-        node = self.p["nodes"]["wet"]
-        edits = [{f: {}} for f in ("params", "files", "automation", "capabilities", "events")]
-        edits.extend([dict(inputs={"x": "dry"}), dict(graph={}), dict(graph=dict(self.graph, left=1))])
-        edits.extend(dict(graph=dict(self.graph, outputs=out)) for out in (["bad"], [], ["echo"] * 257))
-        for edit in edits:
-            with self.subTest(edit=edit), patch.dict(node, edit), self.assertRaises(ValueError):
-                ep.validate(self.p)
+    def test_planning_requires_the_executable_only_for_selected_patches(self):
         with patch.object(transport, "BINARY", self.root / "missing"):
             ep.plan(self.p, targets=["dry"], **self.opts)
             with self.assertRaises(FileNotFoundError):
                 ep.plan(self.p, **self.opts)
 
-    def test_patch_edit_order_replacement_layout_and_active_control_names(self):
-        node = self.p["nodes"]["wet"]
-        graph = dict(nodes=dict(v=dict(op="control", value=.25)), outputs=["v"])
-        swap = dict(op="replace", frame=4, graph=graph, fade=8)
-        change = dict(op="set", frame=4, node="v", value=.5, ramp=1)
-        node["edits"] = [swap, change, change, dict(swap, frame=12)]
-        ep.validate(self.p)
-        for edits in (None, {}, [change], [dict(change, node="echo")], [dict(swap, fade=-1)],
-                      [swap, dict(swap, frame=11)], [swap, dict(change, frame=3)],
-                      [swap, dict(change, frame=73)], [dict(swap, graph=dict(graph, outputs=["v"]*3))],
-                      [swap, dict(change, ramp=False)], [dict(swap, op="seek")], [dict(swap, bad=0)]):
-            with self.subTest(edits=edits), patch.dict(node, edits=edits), self.assertRaises(ValueError):
-                ep.validate(self.p)
-
     @native
-    def test_cold_preview_pinned_reads_and_patch_edits(self):
-        plan = ep.plan(self.p, **self.opts, **self.window)
-        self.assertFalse(self.store.exists())
-        self.assertEqual(plan["totals"]["full_fallbacks"], ["wet"])
-        self.assertEqual(plan["nodes"]["wet"]["channels"], 2)
-        for name in ("dry", "wet"):
-            self.assertEqual(plan["nodes"][name]["span"], [0, 73])
-        self.assertEqual(plan["nodes"]["out"]["span"], [38, 54])
-        cold = ep.preview(self.p, **self.opts, **self.window)
+    def test_audition_keeps_gain_edits_local_and_delegates_patch_changes(self):
         run = ep.render(self.p, **self.opts)
-        self.assertEqual(cold.audio().tobytes(), run.audio()[:, 38:54].tobytes())
-        self.assertEqual(cold.audio()[0, 42-38], .75 * .5**5)
-        for name, info in run.manifest["nodes"].items():
-            self.assertEqual(info["key"], plan["nodes"][name]["key"])
-        warm = ep.render(self.p, **self.opts)
-        self.assertTrue(all(n["cached"] for n in warm.manifest["nodes"].values()))
         session = run.audition()
         self.p["nodes"]["out"]["params"] = {"bus": .5}
         gain = session.preview(self.p, **self.window)
         self.assertEqual(gain.manifest["execution"], "pinned")
-        np.testing.assert_array_equal(gain.audio(), cold.audio() * .5)
+        np.testing.assert_array_equal(gain.audio(), run.audio(**self.window) * .5)
         self.graph["nodes"]["echo"]["feedback"] = -.5
         edit = session.preview(self.p, **self.window)
         self.assertEqual(edit.manifest["execution"], "isolated")

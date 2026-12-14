@@ -24,7 +24,7 @@ fn plain(path: &Path, dir: bool) -> Result<fs::Metadata> {
     Ok(meta)
 }
 
-fn input(root: &Path, name: &str) -> Result<PathBuf> {
+pub(super) fn input(root: &Path, name: &str) -> Result<PathBuf> {
     let path = root
         .join(name)
         .canonicalize()
@@ -380,7 +380,7 @@ fn chunk(path: &Path, size: usize) -> Result<Vec<u8>> {
         );
         Ok(data)
     })();
-    data.context("corrupt object: missing or damaged audio chunk")
+    data.map_err(|e| anyhow::anyhow!("corrupt object: missing or damaged audio chunk: {e:#}"))
 }
 
 pub fn signal(folder: &Path, m: &Value, range: Span) -> Result<Signal> {

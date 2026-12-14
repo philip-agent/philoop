@@ -30,6 +30,8 @@ def process(c):
 
 `run(frames, nodes, *, block=512)` returns a dictionary of all signals as float64 arrays shaped `(channels, frames)`. Use positive integers for frames, block and channel counts. A node is `Node(channels, inputs, process)`.
 
+The [Rust scheduler](../core/src/batch/network.rs) validates the routes and chooses the block length and callback order. It preserves v1 ordering, including immediate sources mentioned before their declarations. Python invokes the callbacks and supplies detached NumPy arrays. Direct calls to `run` require the same Rust library as the rest of the Python API.
+
 * In `inputs`, each local port maps to a node name for immediate routing or `(name, delay_frames)` for a nonnegative integer delay. At destination frame `t`, that port reads source frame `t - delay_frames`. Negative source positions yield silence.
 * Every directed cycle needs at least one positive delay. The scheduler rejects instantaneous cycles before any callback runs. The shortest positive delay caps the block size so that delayed reads always refer to completed blocks. Within a block, immediate sources run before their consumers.
 * `process(span, ports)` receives an absolute Python slice with exclusive stop and a dictionary of detached, read-only arrays. Each input has its source's channel count and `span.stop - span.start` frames. Index local ports directly. Use `span` to slice any full-length source or automation captured by the callback. Return finite real samples of that length and the declared output width. A mono vector is valid. The last block can be short.

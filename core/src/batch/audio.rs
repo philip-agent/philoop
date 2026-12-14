@@ -44,34 +44,93 @@ impl Signal {
         Ok(result)
     }
     pub fn stats(&self, rate: usize) -> Value {
-        let mut peak = 0f32;
-        let mut over = 0;
-        let mut dc = Vec::new();
-        let mut square = Vec::new();
-        for row in self.data.chunks_exact(self.frames) {
-            let (mut sum, mut energy) = (0., 0.);
-            for &x in row {
-                peak = peak.max(x.abs());
-                over += usize::from(x.abs() > 1.);
-                let x = f64::from(x);
-                sum += x;
-                energy += x * x;
-            }
-            dc.push(sum / self.frames as f64);
-            square.push(energy / self.frames as f64);
+        Levels::planar(&self.data, self.channels).finish(rate, self.frames)
+    }
+}
+
+/// Accumulate in frame order for each channel, independent of the file reader's
+/// block size. The same reductions serve Batch signals and standalone WAVs.
+#[derive(Default)]
+struct Channel {
+    peak: f64,
+    over: usize,
+    sum: f64,
+    energy: f64,
+}
+
+impl Channel {
+    fn push(&mut self, x: f64) {
+        self.peak = self.peak.max(x.abs());
+        self.over += usize::from(x.abs() > 1.);
+        self.sum += x;
+        self.energy += x * x;
+    }
+}
+
+pub(super) struct Levels {
+    rows: Vec<Channel>,
+    dot: f64,
+}
+
+impl Levels {
+    pub fn new(channels: usize) -> Self {
+        Self {
+            rows: (0..channels).map(|_| Channel::default()).collect(),
+            dot: 0.,
         }
-        let mut stats = json!({"rate":rate,"frames":self.frames,"channels":self.channels,
-            "seconds":self.frames as f64/rate as f64,"peak":peak as f64,"over":over,"dc":dc,
-            "rms":(square.iter().sum::<f64>()/self.channels as f64).sqrt(),
-            "rms_channels":square.iter().map(|x|x.sqrt()).collect::<Vec<_>>()});
-        if self.channels == 2 && square[0] > 0. && square[1] > 0. {
-            let dot = self
-                .row(0)
+    }
+    pub fn planar<T: Copy + Into<f64>>(data: &[T], channels: usize) -> Self {
+        let frames = data.len() / channels;
+        let mut result = Self::new(channels);
+        for (row, samples) in result.rows.iter_mut().zip(data.chunks_exact(frames)) {
+            for &x in samples {
+                row.push(x.into());
+            }
+        }
+        if channels == 2 {
+            result.dot = data[..frames]
                 .iter()
-                .zip(self.row(1))
-                .map(|(&a, &b)| a as f64 * b as f64)
-                .sum::<f64>();
-            stats["lr_cosine"] = json!(dot / self.frames as f64 / (square[0] * square[1]).sqrt());
+                .zip(&data[frames..])
+                .map(|(&a, &b)| a.into() * b.into())
+                .sum();
+        }
+        result
+    }
+    pub fn interleaved(&mut self, samples: &[f32]) {
+        for frame in samples.chunks_exact(self.rows.len()) {
+            for (row, &x) in self.rows.iter_mut().zip(frame) {
+                row.push(x.into());
+            }
+            if frame.len() == 2 {
+                self.dot += f64::from(frame[0]) * f64::from(frame[1]);
+            }
+        }
+    }
+    pub fn finish(self, rate: usize, frames: usize) -> Value {
+        let mut stats = self.measure(frames);
+        stats["rate"] = json!(rate);
+        stats["seconds"] = json!(frames as f64 / rate as f64);
+        stats
+    }
+    pub fn measure(self, frames: usize) -> Value {
+        let peak = self.rows.iter().map(|row| row.peak).fold(0., f64::max);
+        let over = self.rows.iter().map(|row| row.over).sum::<usize>();
+        let dc = self
+            .rows
+            .iter()
+            .map(|row| row.sum / frames as f64)
+            .collect::<Vec<_>>();
+        let square = self
+            .rows
+            .iter()
+            .map(|row| row.energy / frames as f64)
+            .collect::<Vec<_>>();
+        let channels = self.rows.len();
+        let mut stats = json!({"frames":frames,"channels":channels,"peak":peak,"over":over,"dc":dc,
+            "rms":(square.iter().sum::<f64>()/channels as f64).sqrt(),
+            "rms_channels":square.iter().map(|x|x.sqrt()).collect::<Vec<_>>()});
+        if channels == 2 && square[0] > 0. && square[1] > 0. {
+            stats["lr_cosine"] = json!(self.dot / frames as f64 / (square[0] * square[1]).sqrt());
         }
         stats
     }
@@ -201,8 +260,8 @@ pub(super) struct Wave {
     pub channels: usize,
     bytes: usize,
     float: bool,
-    rate: usize,
-    frames: usize,
+    pub(super) rate: usize,
+    pub(super) frames: usize,
 }
 
 // Compute constants once per sample node. Preserve the v1 operation order
@@ -289,7 +348,8 @@ impl Playback {
 
 impl Wave {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut stream = BufReader::new(fs::File::open(path)?);
+        // Avoid reading ahead into the samples when only metadata is requested.
+        let mut stream = fs::File::open(path)?;
         let mut h = [0u8; 12];
         stream.read_exact(&mut h)?;
         ensure!(
@@ -297,7 +357,7 @@ impl Wave {
             "expected RIFF WAV"
         );
         let end = 8 + u32::from_le_bytes(h[4..8].try_into()?) as u64;
-        ensure!(end <= stream.get_ref().metadata()?.len(), "truncated WAV");
+        ensure!(end <= stream.metadata()?.len(), "truncated WAV");
         let (mut pos, mut fmt, mut data) = (12, Vec::new(), None);
         while pos + 8 <= end {
             stream.seek(SeekFrom::Start(pos))?;
@@ -348,7 +408,7 @@ impl Wave {
             "unsupported WAV tag {tag}, {bits} bits"
         );
         Ok(Self {
-            stream,
+            stream: BufReader::new(stream),
             offset,
             channels,
             bytes: bits / 8,
@@ -358,7 +418,27 @@ impl Wave {
         })
     }
 
-    fn read(&mut self, first: usize, end: usize) -> Result<Vec<f32>> {
+    pub(super) fn info(&self) -> Value {
+        json!({"rate":self.rate,"frames":self.frames,"channels":self.channels,
+               "bytes_per_frame":self.channels*self.bytes})
+    }
+
+    /// Deliver a bounded interleaved window without decoding any other samples.
+    pub(super) fn stream(
+        &mut self,
+        first: usize,
+        end: usize,
+        mut send: impl FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(first < end && end <= self.frames, "invalid WAV range");
+        let step = 262144 / self.channels;
+        for start in (first..end).step_by(step) {
+            send(&self.read(start, start.saturating_add(step).min(end))?)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(&mut self, first: usize, end: usize) -> Result<Vec<f32>> {
         let align = self.channels * self.bytes;
         let mut data = vec![0; (end - first) * align];
         self.stream
@@ -488,7 +568,21 @@ impl Wave {
 }
 
 pub fn write_wave(path: &Path, rate: usize, signal: &Signal) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    write_wave_as(path, rate, signal, false, false)
+}
+
+pub(super) fn write_wave_as(
+    path: &Path,
+    rate: usize,
+    signal: &Signal,
+    pcm: bool,
+    replace: bool,
+) -> Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    if replace {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     let channels = u16::try_from(signal.channels)?;
     let sample_rate = u32::try_from(rate)?;
     ensure!(
@@ -500,16 +594,41 @@ pub fn write_wave(path: &Path, rate: usize, signal: &Signal) -> Result<()> {
     let spec = hound::WavSpec {
         channels,
         sample_rate,
-        bits_per_sample: 32,
-        sample_format: hound::SampleFormat::Float,
+        bits_per_sample: if pcm { 16 } else { 32 },
+        sample_format: if pcm {
+            hound::SampleFormat::Int
+        } else {
+            hound::SampleFormat::Float
+        },
     };
     let mut out = hound::WavWriter::new(std::io::BufWriter::new(&mut tmp), spec)?;
     for i in 0..signal.frames {
         for c in 0..signal.channels {
-            out.write_sample(signal.row(c)[i])?;
+            let sample = signal.row(c)[i];
+            if pcm {
+                out.write_sample((f64::from(sample) * 32768.).round_ties_even() as i16)?;
+            } else {
+                out.write_sample(sample)?;
+            }
         }
     }
     out.finalize()?;
-    tmp.persist_noclobber(path)?;
+    if replace {
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_does_not_read_ahead_into_samples() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("samples.wav");
+    write_wave(&path, 24000, &Signal::new(1, 100000)?)?;
+    let wave = Wave::open(&path)?;
+    assert_eq!(wave.info()["frames"], 100000);
+    // Inspect the OS cursor so even buffered I/O into the payload is detected.
+    assert_eq!(wave.stream.get_ref().stream_position()?, wave.offset);
     Ok(())
 }

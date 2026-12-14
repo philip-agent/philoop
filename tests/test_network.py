@@ -6,6 +6,24 @@ from airlathe.network import Node, run
 
 
 class NetworkTests(unittest.TestCase):
+    def test_callback_and_port_order_survive_native_planning(self):
+        calls = []
+
+        def node(name, inputs):
+            def record(span, ports):
+                calls.append((span.start, name, list(ports)))
+                return np.zeros(span.stop - span.start)
+            return Node(1, inputs, record)
+
+        graph = {
+            "mix": node("mix", {"tap": ("a", 2), "z": "y", "a": "b"}),
+            "a": node("a", {}), "b": node("b", {}), "y": node("y", {}),
+        }
+        signals = run(3, graph)
+        self.assertEqual(list(signals), list(graph))
+        self.assertEqual(calls, [(start, name, list(graph[name].inputs))
+                                 for start in (0, 2) for name in ("y", "b", "a", "mix")])
+
     def test_delayed_self_loop_and_partial_block(self):
         spans = []
         impulse = np.eye(1, 11)[0]

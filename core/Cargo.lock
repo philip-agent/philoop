@@ -3,6 +3,27 @@
 version = 4
 
 [[package]]
+name = "airlathe-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clap-sys",
+ "cpal",
+ "hound",
+ "libc",
+ "libloading",
+ "rtrb",
+ "scopeguard",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "windows-sys",
+]
+
+[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -187,25 +208,6 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
  "objc2",
-]
-
-[[package]]
-name = "airlathe-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap-sys",
- "cpal",
- "hound",
- "libloading",
- "rtrb",
- "scopeguard",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
 ]
 
 [[package]]

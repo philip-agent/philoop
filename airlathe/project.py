@@ -2,8 +2,6 @@
 
 import hashlib
 import json
-import os
-import uuid
 from pathlib import Path
 
 
@@ -20,37 +18,23 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def atomic_write(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{uuid.uuid4().hex}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
 def save(project, path):
     """Validate and atomically write an editable, sorted UTF-8 JSON project. Returns its path."""
-    validate(project)
-    atomic_write(Path(path), (json.dumps(project, indent=2, sort_keys=True,
-                                        allow_nan=False) + "\n").encode())
+    from . import _native
+    _string_keys(project)
+    _native.invoke(dict(action="save_project", project=project, path=str(Path(path))))
     return Path(path)
 
 
 def load(path):
     """Read a UTF-8 project file and validate the whole graph without executing processors."""
-    value = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    validate(value)
-    return value
+    from . import _native
+    return _native.invoke(dict(action="load_project", path=str(Path(path))))
 
 
 def relative(name):
-    if (not isinstance(name, str) or not name or "\\" in name or ":" in name
-            or any(x in ("", ".", "..") for x in name.split("/"))
-            or name.lower() == "project.json"):
-        raise ValueError(f"use a project-relative file path with forward slashes: {name!r}")
-    return name
+    from . import _native
+    return _native.invoke(dict(action="project_relative", name=name))
 
 
 def validate(project, targets=None):
@@ -61,6 +45,11 @@ def validate(project, targets=None):
         raise ValueError("targets must be a nonempty list")
     if not isinstance(project, dict):
         raise ValueError("expected a project object")
+    _string_keys(project)
+    return _native.invoke(dict(action="validate", project=project, targets=targets))
+
+
+def _string_keys(project):
     # The JSON encoder silently converts integer keys to strings. Reject
     # these before the native validator sees a different set of ports or IDs.
     pending = [project]
@@ -76,31 +65,17 @@ def validate(project, targets=None):
             pending.extend(item.values())
         else:
             pending.extend(item)
-    return _native.invoke(dict(action="validate", project=project, targets=targets))
 
 
 def dependencies(node):
-    files = list(node.get("files", {}).values())
-    if node["op"] == "python":
-        files.append(node["source"])
-    return files
+    from . import _native
+    return _native.invoke(dict(action="project_dependencies", node=node))
 
 
 def snapshot_files(project):
     """Files retained with a project. Only node dependencies affect DSP recipes."""
-    files = set(project.get("attachments", {}).values())
-    for node in project["nodes"].values():
-        files.update(dependencies(node))
-    return files
-
-
-def _input(root, name):
-    path = (root / name).resolve(strict=True)
-    if not path.is_relative_to(root):
-        raise ValueError(f"input escapes project: {name}")
-    if not path.is_file():
-        raise ValueError(f"input must be a regular file: {name}")
-    return path
+    from . import _native
+    return set(_native.invoke(dict(action="project_files", project=project)))
 
 
 def _inputs(project, root, store=None):

@@ -6,7 +6,12 @@ stores the chain in the take report. Use the same declarations on the dry
 take in Batch to check the sound, change an effect or compare wet and dry.
 
 These calls execute **trusted local code** with your permissions. The insert
-worker runs separately from the audio callback and has no security sandbox.
+worker runs in a separate process and has no security sandbox. Rust runs the
+chain, handles the audio pipes and hosts CLAP effects. A CLAP-only chain
+uses the Rust audio program's worker. Mixed chains use the same Rust loop
+inside a Python worker, which supplies callbacks for its Python processors.
+Both workers reserve private pipes for audio so processor diagnostics cannot
+enter the monitor signal.
 Use the following device-free check before trying an effect on hardware.
 
 ## Rehearse and compare

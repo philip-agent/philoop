@@ -128,7 +128,20 @@ impl Processor<'_> {
                 "missing checkpoint at frame {a}"
             );
         }
-        let mut task = json!({"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
+        let frames = self.ranges.iter().map(|[a, b]| b - a).sum();
+        let block = num(&caps["block"]);
+        let input_frames = if block > 0 {
+            ensure!(
+                self.ranges.len() == 1
+                    && a.is_multiple_of(block)
+                    && (b == j.frames || b.is_multiple_of(block)),
+                "unaligned processor interval"
+            );
+            j.frames.min(b.saturating_add(num(&caps["lookahead"]))) - a
+        } else {
+            frames
+        };
+        let mut task = json!({"input_frames":input_frames,"checkpoint_step":step,"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
             "frames":j.frames,"start":a,"stop":b,"seed":j.p().get("seed").unwrap_or(&json!(0)),"width":width,"save":save});
         if self.ranges.len() > 1 {
             task["spans"] = json!(self.ranges);
@@ -140,7 +153,6 @@ impl Processor<'_> {
             channels > 0 && caps.get("channels").is_none_or(|v| num(v) == channels),
             "output width differs from declared channels"
         );
-        let frames = self.ranges.iter().map(|[a, b]| b - a).sum();
         let signal = store::read_npy(&tmp.join("output.npy"), channels, frames, [0, frames])?;
         if let Some(out) = &mut states {
             let mut incoming = fs::File::open(tmp.join("states"))?;

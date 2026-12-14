@@ -27,7 +27,8 @@ class BuildRuntime(build_py):
         dest.mkdir(parents=True, exist_ok=True)
         library = {"win32": "airlathe_core.dll", "darwin": "libairlathe_core.dylib"}.get(
             sys.platform, "libairlathe_core.so")
-        for name in (library, "airlathe-audio.exe" if sys.platform == "win32" else "airlathe-audio"):
+        suffix = ".exe" if sys.platform == "win32" else ""
+        for name in (library, "airlathe-audio" + suffix, "airlathe" + suffix):
             shutil.copy2(release / name, dest / name)
 
 

@@ -1,7 +1,6 @@
 """State continuation is only safe across a demonstrably identical input history."""
 
 import json
-import shutil
 import struct
 import subprocess
 import sys
@@ -84,9 +83,6 @@ class CheckpointTests(unittest.TestCase):
 
     def test_resume_equal_on_mixed_targets_and_truncated_last_block(self):
         base = ep.render(self.p, **self.opts)
-        self.assertEqual(base.manifest["storage"]["checkpoint_bytes"], 40)
-        points = base.manifest["nodes"]["fx"]["checkpoints"]["points"]
-        self.assertEqual([p["frame"] for p in points], [16, 32, 48, 64, 80])
         state = struct.unpack("<d", base.checkpoint("fx", 48))[0]
         self.assertEqual(np.float32(state), base.audio("fx")[0, 47])
         with self.assertRaises(KeyError):
@@ -94,13 +90,6 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(ep.open_run(base.path).verify())
         p = self.edit()
         targets = ["out", "voice", "fx"]
-        plan = ep.plan(p, **self.opts, base=base.path, start=51, stop=66, targets=targets)
-        self.assertEqual(plan["nodes"]["fx"]["resume"]["frame"], 48)
-        self.assertEqual(plan["nodes"]["fx"]["input_span"], [48, 74])
-        self.assertEqual(plan["nodes"]["fx"]["span"], [48, 72])
-        self.assertEqual(plan["nodes"]["send"]["span"], [48, 74])
-        self.assertEqual(plan["totals"]["checkpoint_bytes"], 8)
-        self.assertEqual(plan["totals"]["resumed_nodes"], ["fx"])
         # A separate store cannot supply a coincidental edited-object hit.
         fresh = ep.render(p, root=self.root, store=self.root / "fresh", fresh=True)
         session = base.audition()
@@ -108,93 +97,16 @@ class CheckpointTests(unittest.TestCase):
             clip = session.preview(p, targets=targets, start=lo, stop=hi)
             for name in targets:
                 self.assertEqual(clip.audio(name).tobytes(), fresh.audio(name)[:, lo:hi].tobytes())
+        windows = [(65, 66), (1, 3), (55, 57)]
+        clips = session.preview(p, targets=targets, windows=windows)
+        for clip, (lo, hi) in zip(clips, windows, strict=True):
+            for name in targets:
+                self.assertEqual(clip.audio(name).tobytes(), fresh.audio(name)[:, lo:hi].tobytes())
         self.assertFalse(np.array_equal(base.audio(), fresh.audio()))
         self.assertEqual(len(list((self.store / "runs").iterdir())), 1)
 
-    def test_windows_read_early_prefix_and_resume_once_with_lookahead(self):
-        base = ep.render(self.p, **self.opts)
-        p = self.edit()
-        windows = [(65, 66), (1, 3), (55, 57)]
-        targets = ["fx", "voice"]
-        clips = base.audition().preview(p, windows=windows, targets=targets)
-        plan = clips.manifest["plan"]
-        fx = plan["nodes"]["fx"]
-        self.assertEqual(fx["prefix_reads"], [[1, 3]])
-        self.assertEqual(fx["resume"]["frame"], 48)
-        self.assertEqual(fx["spans"], [[48, 72]])
-        self.assertEqual(plan["nodes"]["send"]["spans"], [[48, 74]])
-        self.assertEqual(plan["totals"]["checkpoint_bytes"], 8)
-        self.assertEqual(plan["totals"]["read_frames"], 4)
-        self.assertEqual(plan["totals"]["compute_frames"], 24 + 26 + 26)
-        fresh = ep.render(p, fresh=True, targets=targets, **self.opts)
-        for clip, (a, b) in zip(clips, windows, strict=True):
-            for name in targets:
-                self.assertEqual(clip.audio(name).tobytes(), fresh.audio(name)[:, a:b].tobytes())
-
-    def test_lookahead_and_exact_event_edges(self):
-        run = ep.render(self.p, **self.opts)
-        for at, expected in ((0, 0), (15, 0), (17, 0), (18, 16), (48, 32), (49, 32), (50, 48)):
-            p = self.edit(at)
-            result = ep.preview(p, **self.opts, start=51, stop=82, base=run)
-            self.assertEqual(result.manifest["plan"]["nodes"]["fx"]["span"][0], expected)
-            cold = ep.preview(p, **self.opts, fresh=True, start=51, stop=82, base=run)
-            self.assertEqual(cold.manifest["plan"]["totals"]["resumed_nodes"], [])
-            self.assertEqual(result.audio().tobytes(), cold.audio().tobytes())
-
-    def test_prior_prefix_can_satisfy_the_request_without_executing(self):
-        run = ep.render(self.p, **self.opts)
-        p = self.edit(49)
-        early = ep.preview(p, base=run.path, root=self.root, store=self.root / "elsewhere", start=18, stop=40)
-        row = early.manifest["plan"]["nodes"]["out"]
-        self.assertEqual(row["reasons"], ["unchanged_prefix"])
-        self.assertEqual(early.manifest["plan"]["totals"]["compute_frames"], 0)
-        np.testing.assert_array_equal(early.audio(), run.audio()[:, 18:40])
-        self.assertEqual(early.manifest["copied_input_bytes"], 0)
-        self.assertFalse((self.root / "elsewhere").exists())
-
-    def test_unsafe_changes_force_a_cold_start(self):
-        run = ep.render(self.p, **self.opts)
-
-        def check(p):
-            report = ep.plan(p, **self.opts, start=60, stop=69, base=run)
-            self.assertEqual(report["nodes"]["fx"]["span"][0], 0)
-            self.assertEqual(report["totals"]["resumed_nodes"], [])
-
-        for key in ("seed", "rate", "frames"):
-            p = self.edit()
-            p[key] += 1
-            check(p)
-        for node, patch in [("send", {"params": {"bus": .5}}), ("voice", {"cache": False}),
-                            ("fx", {"automation": {}}), ("fx", {"params": {"x": 1}})]:
-            p = self.edit()
-            p["nodes"][node].update(patch)
-            check(p)
-        p = self.edit()
-        p["nodes"]["fx"]["events"].reverse()
-        check(p)
-        self.code.write_text(DSP + "\n# revision", encoding="utf8")
-        check(self.edit())
-
-    def test_undeclared_event_causality_and_volatile_inputs(self):
-        del self.p["nodes"]["voice"]["capabilities"]["event_causal"]
-        base = ep.render(self.p, **self.opts)
-        p = self.edit()
-        report = ep.plan(p, **self.opts, base=base, start=70, stop=80)
-        self.assertEqual(report["nodes"]["fx"]["span"][0], 0)
-        self.p["nodes"]["voice"]["cache"] = False
-        run = ep.render(self.p, **self.opts)
-        self.assertNotIn("checkpoints", run.manifest["nodes"]["fx"])
-        self.assertEqual(run.manifest["storage"]["checkpoint_bytes"], 0)
-
-    def test_retention_fresh_baseline_and_missing_checkpoint_policy(self):
-        run = ep.render(self.p, **self.opts, retain="targets")
-        self.assertEqual(run.manifest["storage"]["checkpoint_bytes"], 0)
-        self.assertFalse(list(self.store.rglob("checkpoints.bin")))
-        report = ep.plan(self.edit(), **self.opts, start=66, stop=80, base=run)
-        self.assertEqual(report["nodes"]["fx"]["span"][0], 0)
+    def test_optional_checkpoint_output_keeps_processor_audio_unchanged(self):
         base = ep.render(self.p, **self.opts, targets=["fx"], retain="targets", fresh=True)
-        clip = ep.preview(self.edit(), **self.opts, start=66, stop=80, base=base)
-        self.assertEqual(clip.manifest["plan"]["nodes"]["fx"]["resume"]["frame"], 48)
         del self.p["nodes"]["fx"]["capabilities"]["checkpoint_every"]
         plain = ep.render(self.p, **self.opts)
         self.assertNotIn("checkpoints", plain.manifest["nodes"]["fx"])
@@ -210,21 +122,7 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "corrupt checkpoint"):
             run.checkpoint("fx", 48)
         with self.assertRaisesRegex(ep.WorkerError, "corrupt checkpoint"):
-            ep.preview(self.edit(), **self.opts, base=run, start=53, stop=68)
-        with self.assertRaisesRegex(ep.WorkerError, "corrupt checkpoint"):
             ep.render(self.p, **self.opts)
-        self.assertEqual(len(list((self.store / "runs").iterdir())), 1)
-
-    def test_relabelled_checkpoint_cannot_be_adopted_by_a_new_render(self):
-        run = ep.render(self.p, **self.opts)
-        meta_path = run._object("fx") / "meta.json"
-        meta = json.loads(meta_path.read_bytes())
-        meta["checkpoints"]["points"][0]["frame"] = 8
-        meta_path.write_text(json.dumps(meta), encoding="utf8")
-        with self.assertRaisesRegex(ep.WorkerError, "checkpoint index"):
-            ep.render(self.p, **self.opts)
-        with self.assertRaisesRegex(ep.WorkerError, "checkpoint metadata changed"):
-            ep.preview(self.edit(), **self.opts, base=run, start=53, stop=68)
         self.assertEqual(len(list((self.store / "runs").iterdir())), 1)
 
     def test_fresh_private_key_can_supply_verified_audio_to_workers(self):
@@ -239,14 +137,6 @@ class CheckpointTests(unittest.TestCase):
         self.assertNotEqual(row["key"], row["object_key"])
         np.testing.assert_array_equal(clip.audio(), run.audio("voice")[:, 45:53])
         self.assertEqual(ep.plan(self.p, **self.opts, **args)["nodes"]["voice"]["action"], "full")
-
-    def test_swapped_checkpointed_object_cannot_supply_a_cached_preview(self):
-        base = ep.render(self.p, **self.opts)
-        other = ep.render(self.edit(), **self.opts)
-        for file in other._object("fx").iterdir():
-            shutil.copyfile(file, base._object("fx") / file.name)
-        with self.assertRaisesRegex(ep.WorkerError, "checkpoint index"):
-            ep.preview(self.p, **self.opts, start=52, stop=72, targets=["fx"])
 
     def test_empty_state_and_malformed_processors(self):
         fx = self.p["nodes"]["fx"]

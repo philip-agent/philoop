@@ -432,3 +432,34 @@ pub fn validate(p: &Value, targets: &[String]) -> Result<Vec<String>> {
     }
     Ok(order)
 }
+
+/// The trusted load/save API and CLI use the same decoder and graph contract.
+/// Untrusted inspection has an additional protected reader in intake.
+pub(super) fn dispatch(r: &Value) -> Result<Value> {
+    let path = Path::new(text(r, "path"));
+    match text(r, "action") {
+        "project_relative" => {
+            relative(&r["name"])?;
+            Ok(r["name"].clone())
+        }
+        "project_files" => Ok(json!(files(&r["project"]))),
+        "project_dependencies" => Ok(json!(dependencies(&r["node"]).collect::<Vec<_>>())),
+        "load_project" => {
+            let p = read_json(path)?;
+            validate(&p, &[text(&p, "output").to_owned()])?;
+            Ok(p)
+        }
+        "save_project" => {
+            let p = &r["project"];
+            validate(p, &[text(p, "output").to_owned()])?;
+            let parent = path.parent().context("missing project filename")?;
+            fs::create_dir_all(parent)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer_pretty(&mut tmp, p)?;
+            writeln!(tmp)?;
+            tmp.persist(path)?;
+            Ok(json!(true))
+        }
+        _ => unreachable!(),
+    }
+}

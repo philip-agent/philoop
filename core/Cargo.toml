@@ -28,6 +28,7 @@ bytemuck = "1"
 clap-sys = "0.5"
 cpal = { version = "0.18.2", optional = true }
 hound = "3.5"
+libc = "0.2"
 libloading = "0.8"
 rtrb = "0.3"
 scopeguard = "1"
@@ -36,3 +37,9 @@ serde_json = { version = "1", features = ["float_roundtrip", "raw_value", "arbit
 sha2 = "0.10"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security",
+    "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Diagnostics_Debug", "Win32_System_Threading",
+] }

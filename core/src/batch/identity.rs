@@ -66,7 +66,7 @@ fn encode(v: &Value, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn digest(v: &Value) -> Result<String> {
+pub(super) fn canonical(v: &Value) -> Result<String> {
     let mut raw = String::new();
     encode(v, &mut raw)?;
     if !raw.is_ascii() || raw.contains('\u{7f}') {
@@ -80,7 +80,11 @@ pub(super) fn digest(v: &Value) -> Result<String> {
         }
         raw = ascii;
     }
-    Ok(format!("{:x}", Sha256::digest(raw.as_bytes())))
+    Ok(raw)
+}
+
+pub(super) fn digest(v: &Value) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(canonical(v)?.as_bytes())))
 }
 
 pub(super) fn environment(env: &Value, op: &str) -> Value {
