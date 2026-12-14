@@ -1,0 +1,437 @@
+//! One writer and follower per session. Never touch SQLite on the control thread.
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub id: String,
+    pub edits: Vec<Value>,
+    pub inverse: Vec<Value>,
+    pub sequence: u64,
+}
+#[derive(Default)]
+pub struct History {
+    // The latest competing write per literal score object. Unknown structure
+    // fences every older operation, even if a later edit restores the value.
+    fence: u64,
+    touched: std::collections::BTreeMap<(String, String), u64>,
+    solo: u64,
+    pub seen: std::collections::BTreeSet<String>,
+    pub undo: Vec<Group>,
+    pub redo: Vec<Group>,
+}
+impl History {
+    pub fn availability(&self) -> (bool, bool) {
+        (
+            self.undo.last().is_some_and(|g| self.eligible(g)),
+            self.redo.last().is_some_and(|g| self.eligible(g)),
+        )
+    }
+    pub fn observe(&mut self, edits: &[Value], seq: u64) {
+        for e in edits {
+            if !crate::score::supported(e) {
+                self.fence = seq;
+                continue;
+            }
+            let p = &e["path"];
+            if p[2] == "solo" {
+                self.solo = seq;
+            }
+            self.touched.insert(
+                (p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()),
+                seq,
+            );
+        }
+    }
+    pub fn eligible(&self, g: &Group) -> bool {
+        self.fence < g.sequence
+            && g.edits.iter().all(|edit| {
+                let p = &edit["path"];
+                (p[2] != "solo" || self.solo < g.sequence)
+                    && self
+                        .touched
+                        .get(&(p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()))
+                        .is_none_or(|seq| *seq < g.sequence)
+            })
+    }
+    pub fn reject(&mut self, action: &str, redo: Vec<Group>) {
+        match action {
+            "undo" => self.undo.push(self.redo.pop().unwrap()),
+            "redo" => self.redo.push(self.undo.pop().unwrap()),
+            _ => {
+                self.undo.pop();
+                self.redo = redo;
+            }
+        }
+    }
+
+    pub fn advance(&mut self, action: &str, group: Group) {
+        match action {
+            "undo" => {
+                self.undo.pop();
+                self.redo.push(group)
+            }
+            "redo" => {
+                self.redo.pop();
+                self.undo.push(group)
+            }
+            _ => {
+                self.redo.clear();
+                self.undo.push(group)
+            }
+        }
+    }
+}
+
+pub struct Request {
+    pub gesture: String,
+    pub generation: u64,
+    pub expected: u64,
+    pub id: String,
+    pub action: String,
+    pub group: Group,
+}
+
+pub enum Event {
+    Saved(String, u64),
+    External(Vec<Value>, u64, Option<History>),
+    Reset(Value, History),
+    Failed(String),
+    Fatal(String),
+}
+
+struct Db {
+    path: PathBuf,
+    python: PathBuf,
+    actor: String,
+    identity: String,
+    seq: u64,
+    generation: u64,
+}
+
+fn head(db: &Connection) -> Result<(String, u64)> {
+    Ok(db.query_row(
+        "SELECT identity,COALESCE((SELECT MAX(sequence) FROM changes),0) FROM workspace",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
+    let mut h = History::default();
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1 {
+        return Ok(h);
+    }
+    let mut query = db.prepare(
+        "SELECT c.sequence,c.edits,o.action,o.id,o.target,o.inverse
+         FROM changes c LEFT JOIN operations o ON c.sequence=o.sequence AND o.actor=?
+         WHERE c.sequence<=? ORDER BY c.sequence",
+    )?;
+    let mut rows = query.query(params![actor, last])?;
+    let mut expected = 0;
+    while let Some(row) = rows.next()? {
+        expected += 1;
+        ensure!(
+            row.get::<_, u64>(0)? == expected,
+            "gap in workspace history"
+        );
+        let edits: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        if let Some(action) = row.get::<_, Option<String>>(2)? {
+            h.seen.insert(row.get(3)?);
+            let target: String = row.get(4)?;
+            let group = match action.as_str() {
+                "undo" => h.undo.last().context("missing undo target")?.clone(),
+                "redo" => h.redo.last().context("missing redo target")?.clone(),
+                _ => Group {
+                    id: row.get(3)?,
+                    edits,
+                    inverse: serde_json::from_str(&row.get::<_, String>(5)?)?,
+                    sequence: expected,
+                },
+            };
+            ensure!(
+                group.id == target && h.eligible(&group),
+                "mismatched operation history"
+            );
+            h.advance(&action, group);
+        } else {
+            h.observe(&edits, expected);
+        }
+    }
+    ensure!(expected == last, "incomplete history");
+    Ok(h)
+}
+
+impl Db {
+    fn connect(&self) -> Result<Connection> {
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::from_secs(6))?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        Ok(db)
+    }
+    fn load(&mut self) -> Result<(Value, History)> {
+        let mut cmd = Command::new(&self.python);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let result = cmd
+            .args(["-m", "endpin._import_session"])
+            .arg(&self.path)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "workspace verification: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let data: Value = serde_json::from_slice(&result.stdout)?;
+        let mut db = self.connect()?;
+        let tx = db.transaction()?;
+        let (identity, seq) = head(&tx)?;
+        ensure!(
+            self.identity.is_empty() || self.identity == identity,
+            "workspace replaced"
+        );
+        // Other writers may advance the head during expensive verification.
+        // Keep the imported token and follow its suffix, never relabel the snapshot.
+        let imported = data["token"]
+            .as_str()
+            .and_then(|s| s.strip_prefix(&format!("{identity}.")))
+            .context("workspace replaced during verification")?
+            .parse::<u64>()?;
+        ensure!(
+            imported <= seq,
+            "workspace history rewound during verification"
+        );
+        self.identity = identity;
+        self.seq = imported;
+        Ok((data, history(&tx, &self.actor, imported)?))
+    }
+
+    fn write(&mut self, req: &Request) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (identity, seq) = head(&tx)?;
+        ensure!(
+            identity == self.identity && seq == req.expected && seq == self.seq,
+            "stale workspace token"
+        );
+        let cursor: i64 = tx.query_row("SELECT cursor FROM workspace", [], |r| r.get(0))?;
+        let g = &req.group;
+        let (edits, inverse) = if req.action == "undo" {
+            (&g.inverse, &g.edits)
+        } else {
+            (&g.edits, &g.inverse)
+        };
+        let encoded = serde_json::to_string(edits)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS operations(
+            id TEXT PRIMARY KEY, sequence INTEGER UNIQUE NOT NULL, actor TEXT NOT NULL,
+            action TEXT NOT NULL, target TEXT NOT NULL, edits TEXT NOT NULL, inverse TEXT NOT NULL);
+            PRAGMA user_version=2;",
+        )?;
+        // Targeted Undo/Redo are conditional inverse edits. Never move the
+        // global cursor backwards over another editor's disjoint operation.
+        tx.execute("DELETE FROM history WHERE position>?", [cursor])?;
+        let position = cursor + 1;
+        ensure!(
+            tx.execute(
+                "INSERT INTO history VALUES (?,?)",
+                params![position, encoded]
+            )? == 1,
+            "history rejected"
+        );
+        ensure!(
+            tx.execute("UPDATE workspace SET cursor=?", [position])? == 1,
+            "workspace missing"
+        );
+        let next = seq + 1;
+        ensure!(
+            tx.execute(
+                "INSERT INTO changes(sequence,action,actor,gesture,edits) VALUES(?,?,?,?,?)",
+                params![next, req.action, self.actor, req.gesture, encoded]
+            )? == 1,
+            "change rejected"
+        );
+        ensure!(
+            tx.execute(
+                "INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
+                params![
+                    req.id,
+                    next,
+                    self.actor,
+                    req.action,
+                    g.id,
+                    encoded,
+                    serde_json::to_string(inverse)?
+                ]
+            )? == 1,
+            "receipt rejected"
+        );
+        tx.commit()?;
+        self.seq = next;
+        Ok(())
+    }
+
+    fn follow(&mut self) -> Result<Option<Event>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction()?;
+        let (identity, seq) = head(&tx)?;
+        ensure!(
+            identity == self.identity && seq >= self.seq,
+            "workspace replaced"
+        );
+        if seq == self.seq {
+            return Ok(None);
+        }
+        let mut edits = vec![];
+        let mut query = tx.prepare(
+            "SELECT sequence,edits,actor FROM changes WHERE sequence>? ORDER BY sequence",
+        )?;
+        let mut rows = query.query([self.seq])?;
+        let mut expected = self.seq;
+        let mut same_actor = false;
+        while let Some(row) = rows.next()? {
+            expected += 1;
+            ensure!(row.get::<_, u64>(0)? == expected, "gap in history");
+            same_actor |= row.get::<_, String>(2)? == self.actor;
+            let batch: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            if batch.iter().any(|e| !crate::score::supported(e)) {
+                drop(rows);
+                drop(query);
+                drop(tx);
+                let (data, h) = self.load()?;
+                return Ok(Some(Event::Reset(data, h)));
+            }
+            edits.extend(batch);
+        }
+        ensure!(expected == seq, "incomplete history");
+        let h = same_actor
+            .then(|| history(&tx, &self.actor, seq))
+            .transpose()?;
+        self.seq = seq;
+        Ok(Some(Event::External(edits, seq, h)))
+    }
+    fn run(&mut self, rx: Receiver<Request>, tx: &Sender<Event>) -> Result<()> {
+        loop {
+            let event = match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(req) => {
+                    if req.generation != self.generation {
+                        continue;
+                    }
+                    match self.write(&req) {
+                        Ok(()) => Event::Saved(req.id, self.seq),
+                        Err(error) => {
+                            self.generation += 1;
+                            if tx
+                                .send(Event::Failed(format!("operation {}: {error:#}", req.id)))
+                                .is_err()
+                            {
+                                return Ok(());
+                            }
+                            let (data, h) = self.load()?;
+                            Event::Reset(data, h)
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let Some(event) = self.follow()? else {
+                        continue;
+                    };
+                    self.generation += 1;
+                    event
+                }
+            };
+            let _ = tx.send(event);
+        }
+    }
+}
+
+pub struct Store {
+    path: PathBuf,
+    pub rx: Receiver<Event>,
+    tx: Option<Sender<Request>>,
+    worker: Option<thread::JoinHandle<()>>,
+    pub generation: u64,
+    pub seq: u64,
+    identity: String,
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Closing is a cold operation. Drain released writes and close SQLite
+        // before callers move, reopen or remove a workspace.
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+impl Store {
+    pub fn enqueue(&self, req: Request) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(req).is_ok())
+    }
+    pub fn receipt(&self, id: &str) -> Result<Value> {
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.unchecked_transaction()?;
+        ensure!(head(&tx)?.0 == self.identity, "workspace replaced");
+        if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? == 1 {
+            return Ok(Value::Null);
+        }
+        let mut q = tx.prepare("SELECT sequence,action,actor,target FROM operations WHERE id=?")?;
+        let mut rows = q.query([id])?;
+        if let Some(r) = rows.next()? {
+            return Ok(
+                serde_json::json!({"operation":id,"token":format!("{}.{}",self.identity,r.get::<_,u64>(0)?),"action":r.get::<_,String>(1)?,"actor":r.get::<_,String>(2)?,"target":r.get::<_,String>(3)?}),
+            );
+        }
+        Ok(Value::Null)
+    }
+    pub fn token(&self) -> String {
+        format!("{}.{}", self.identity, self.seq)
+    }
+    pub fn open(path: &Path, python: &Path, actor: &str) -> Result<(Self, Value, History)> {
+        if actor.trim().is_empty() {
+            bail!("empty actor")
+        }
+        let mut db = Db {
+            path: path.to_owned(),
+            python: python.to_owned(),
+            actor: actor.to_string(),
+            identity: String::new(),
+            seq: 0,
+            generation: 0,
+        };
+        let (data, h) = db.load()?;
+        let (tx, requests) = mpsc::channel();
+        let (events, rx) = mpsc::channel();
+        let mut store = Self {
+            path: path.into(),
+            rx,
+            tx: Some(tx),
+            worker: None,
+            generation: 0,
+            seq: db.seq,
+            identity: db.identity.clone(),
+        };
+        store.worker = Some(
+            thread::Builder::new()
+                .name("endpin-workspace".into())
+                .spawn(move || {
+                    if let Err(e) = db.run(requests, &events) {
+                        let _ = events.send(Event::Fatal(format!("{e:#}")));
+                    }
+                })?,
+        );
+        Ok((store, data, h))
+    }
+}

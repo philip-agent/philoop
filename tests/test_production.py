@@ -25,9 +25,10 @@ class ProductionTests(unittest.TestCase):
                 # The example removes the recording directory and starts the
                 # second producer in a new interpreter on just the first export.
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (checkout, engine))))
-                subprocess.run([sys.executable, "-P", checkout / "examples/production.py"],
-                               cwd=work, env=env, check=True, timeout=90, stdout=subprocess.PIPE,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                result = subprocess.run([sys.executable, "-P", checkout / "examples/production.py"],
+                                        cwd=work, env=env, check=True, timeout=90, stdout=subprocess.PIPE,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self.assertTrue(result.stdout.strip())
                 root, = (Path(work) / "artifacts/production").iterdir()
                 first, second = ep.open_session(root)
                 self.assertEqual(second.parent, first.id)

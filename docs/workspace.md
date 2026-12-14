@@ -1,6 +1,19 @@
 # Share an editable score
 
 A workspace is a local SQLite file beside a [verified revision](revisions.md).
+New workspaces retain the bytes of declared inputs, including code and
+discarded takes, in the database. Anyone with access to a shared database
+can read those bytes. Use a private workspace unless sharing every input
+is authorized. Keep the origin file and inputs stable. To recover a missing
+input, call `ep.recover_input(database, name, new_path)`. It verifies the
+archived digest and never overwrites a file. Older databases may lack bytes
+for a file until [native import](native.md) verifies and archives it.
+
+The first native write upgrades the workspace to schema 2. Upgrade all
+editors before enabling native writes. Revisions and published projects
+remain v1. Use `workspace.historical(token, verify=True)` for an earlier
+state even after a new edit has cleared its redo branch.
+
 A musician can use one client for the entire session. A second client
 can join at any time using the same file. Neither has to run a server or
 keep the other process alive. For a portable collection of finished choices,

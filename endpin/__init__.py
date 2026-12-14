@@ -2,6 +2,7 @@
 
 from airlathe import inspect_project, load, play, record, rehearse, save, validate
 
+from .native import NativeSession
 from .alignment import calibrate
 from .arrangement import arrange, beat_frame, route, span
 from .listening import compare_phrases
@@ -12,13 +13,13 @@ from .session import PlaybackSession
 from .revisions import (Revision, export_session, inspect_revision, open_revision,
                         open_session, preview, render, save_revision)
 from .takes import passes, punch
-from .workspace import Conflict, Workspace, apply_edits, create_workspace, new_song
+from .workspace import Conflict, Workspace, apply_edits, create_workspace, new_song, recover_input
 
 __all__ = ["arrange", "beat_frame", "span", "route", "punch", "passes", "calibrate", "describe",
            "Revision", "save_revision", "inspect_revision", "open_revision", "export_session",
-           "open_session", "compare_phrases", "new_song", "import_notes", "note_events",
+           "open_session", "compare_phrases", "new_song", "recover_input", "import_notes", "note_events",
            "Conflict", "Workspace", "create_workspace", "apply_edits", "LiveMix", "prepare_mix", "Playback",
-           "PlaybackSession",
+           "PlaybackSession", "NativeSession",
            "inspect_project", "load", "save", "validate", "preview", "render", "play",
            "record", "rehearse"]
 
@@ -29,7 +30,9 @@ def describe():
 
     functions = {name: globals()[name] for name in __all__ if name not in ("Revision", "LiveMix", "Conflict")}
     for cls, methods in [(Revision, ("verify", "branch", "diff", "preview", "render")),
-                         (Workspace, ("snapshot", "current_token", "edit", "undo", "redo", "changes", "publish")),
+                         (NativeSession, ("prepare", "command", "poll", "status", "stop", "snapshot", "object",
+                                          "retime", "timing", "operation_id", "pull", "capture", "close")),
+                         (Workspace, ("receipt", "historical", "snapshot", "current_token", "edit", "undo", "redo", "changes", "publish")),
                          (Playback, ("read", "seek", "status", "events", "wait", "retry", "close")),
                          (PlaybackSession, ("play", "stop", "seek", "adjust", "read", "wait_ready",
                                             "status", "events", "retry", "close")),
@@ -45,7 +48,7 @@ def describe():
         timing="Integer project frames or beat objects. Spans are half-open.",
         compile="arrange(project, score) returns an Airlathe v1 project with metadata.arrangement.score",
         capture="Pass route(project, visits) to Airlathe. Map a dry take with calibrate and punch.",
-        workspace=dict(version=1, workflow="create_workspace(revision, path), then Workspace(path) "
+        workspace=dict(version=1, native_history_version=2, workflow="create_workspace(revision, path), then Workspace(path) "
                        "from each local client. Pass the latest snapshot token as expected to edit, "
                        "undo, redo or publish. Conflict means reload and reconsider.",
                        access="Use shared=True at creation to inherit project folder permissions. "
@@ -57,7 +60,8 @@ def describe():
                        playback="Compile with tracks. prepare_mix packs stereo stems for a region or song. "
                        "LiveMix.route maps project visits into the bank. LiveMix.sync "
                        "queues gain, pan, mute and solo. Prepare again for changed sources or routing."),
-        playback=dict(interactive="Keep PlaybackSession(workspace) open. It prepares while stopped. "
+        playback=dict(native="NativeSession opens verified workspaces. Prepare separately for native playback.",
+                      interactive="Keep PlaybackSession(workspace) open. It prepares while stopped. "
                       "Use play, stop, seek and adjust without waiting for renders. "
                       "read returns None on a buffer miss, an empty block when stopped, "
                       "or up to the requested stereo frames. Inspect status or wait_ready on a control thread.",

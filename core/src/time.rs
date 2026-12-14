@@ -1,0 +1,123 @@
+//! Exact piecewise tempo integration. Keep fractions through the final sample rounding.
+use anyhow::{ensure, Context, Result};
+use num_bigint::BigInt;
+use num_rational::BigRational as Q;
+use num_traits::{One, ToPrimitive, Zero};
+use serde_json::{json, Value};
+
+fn rational(v: &Value) -> Result<Q> {
+    let q = if let Some(s) = v.as_str() {
+        let (a, b) = s.split_once('/').context("expected a/b")?;
+        ensure!(
+            [a, b].iter().all(|n| n.bytes().all(|c| c.is_ascii_digit())),
+            "invalid fraction"
+        );
+        let b: BigInt = b.parse()?;
+        ensure!(!b.is_zero(), "zero denominator");
+        Q::new(a.parse()?, b)
+    } else {
+        ensure!(v.is_number(), "expected a beat number");
+        let s = v.to_string();
+        let (n, e) = if let Some((n, e)) = s.split_once(['e', 'E']) {
+            (n, e.parse::<i32>()?)
+        } else {
+            (s.as_str(), 0)
+        };
+        ensure!((-400..=400).contains(&e), "beat exponent out of range");
+        let places = n.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+        Q::from_integer(n.replace('.', "").parse()?) * Q::from_integer(10.into()).pow(e - places)
+    };
+    ensure!(q >= Q::zero(), "negative beat");
+    Ok(q)
+}
+
+struct Segment {
+    beat: Q,
+    frame: Q,
+    step: Q,
+}
+pub struct Clock {
+    segments: Vec<Segment>,
+    frames: u64,
+}
+impl Clock {
+    pub fn new(rate: u32, frames: u64, score: &Value) -> Result<Self> {
+        let mut segments: Vec<Segment> = Vec::new();
+        let default = json!([[0, 120]]);
+        for point in score
+            .get("tempo")
+            .unwrap_or(&default)
+            .as_array()
+            .context("tempo")?
+        {
+            let beat = rational(&point[0])?;
+            let bpm = rational(&point[1])?;
+            ensure!(bpm > Q::zero(), "nonpositive tempo");
+            let step = Q::from_integer(BigInt::from(rate) * 60) / bpm;
+            let frame = if let Some(last) = segments.last() {
+                &last.frame + (&beat - &last.beat) * &last.step
+            } else {
+                Q::zero()
+            };
+            segments.push(Segment { beat, frame, step });
+        }
+        ensure!(!segments.is_empty(), "empty tempo");
+        Ok(Self { segments, frames })
+    }
+    fn position(&self, value: &Value) -> Result<u64> {
+        if let Some(f) = value.as_u64() {
+            return Ok(f);
+        }
+        ensure!(
+            value.as_object().is_some_and(|o| o.len() == 1),
+            "expected frame or beat"
+        );
+        let beat = rational(&value["beat"])?;
+        let i = self.segments.partition_point(|s| s.beat <= beat);
+        let s = &self.segments[i - 1];
+        (&s.frame + (beat - &s.beat) * &s.step + Q::new(One::one(), 2.into()))
+            .to_integer()
+            .to_u64()
+            .context("beat outside project")
+    }
+    fn pair<'a>(&self, score: &'a Value, value: &'a Value) -> Result<&'a Vec<Value>> {
+        let v = if let Some(k) = value.as_str() {
+            &score["regions"][k]
+        } else {
+            value
+        };
+        v.as_array()
+            .filter(|p| p.len() == 2)
+            .context("expected known region or [start,stop]")
+    }
+    pub fn span(&self, score: &Value, value: &Value) -> Result<[u64; 2]> {
+        let pair = self.pair(score, value)?;
+        let a = self.position(&pair[0])?;
+        let b = self.position(&pair[1])?;
+        ensure!(a < b && b <= self.frames, "span outside project or empty");
+        Ok([a, b])
+    }
+    pub fn retime(&self, score: &Value, old: &Value, frames: [u64; 2]) -> Result<Value> {
+        let original = self.span(score, old)?;
+        if original == frames {
+            return Ok(old.clone());
+        }
+        let mut pair = self.pair(score, old)?.clone();
+        for (i, f) in frames.into_iter().enumerate() {
+            if f == original[i] {
+                continue;
+            }
+            pair[i] = if pair[i].get("beat").is_some() {
+                let frame = Q::from_integer(f.into());
+                let s = &self.segments[self.segments.partition_point(|p| p.frame <= frame) - 1];
+                let beat = &s.beat + (frame - &s.frame) / &s.step;
+                json!({"beat":format!("{}/{}",beat.numer(),beat.denom())})
+            } else {
+                json!(f)
+            };
+        }
+        let value = Value::Array(pair);
+        self.span(score, &value)?;
+        Ok(value)
+    }
+}

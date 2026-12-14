@@ -49,6 +49,12 @@ Try `.\endpin.cmd script examples/shared.py` on Windows. In [the two-client tria
 
 ## Keep playing as the arrangement changes
 
+For direct event and fader changes, use the optional [Rust arrangement
+session and Python binding](docs/native.md). It shares the score and workspace
+with the authoring API. A separate writer saves edits while a device-free
+or device sink runs. Admission is explicit and independent of offline rendering.
+Read the workspace upgrade and input retention notes before the first native save.
+
 For an interactive host, open one [PlaybackSession](docs/session.md) with the project. It prepares audio around the cursor while stopped, keeps nearby audio in memory and follows workspace edits. Play, Stop, seek and temporary fader changes run without starting a render on the control thread. A cold cursor can still need time to fill. The [six-track benchmark](examples/responsive.py) measures opening separately from 200 warm transport trials and checks the audio against fresh previews.
 
 Use [continuous playback](docs/playback.md) to follow committed edits from any client. One output stream keeps its place while Airlathe prepares new audio for clip moves, notes, tempo, effect changes, undo and redo. The last good mix continues if an edit takes too long or fails. Use trusted workspaces only. Every writer can introduce executable processors.

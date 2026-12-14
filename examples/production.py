@@ -95,9 +95,12 @@ def produce(root):
         with TemporaryDirectory() as scratch:
             ep.export_session([track(Path(scratch))], handoff)
         program = Path(__file__).resolve().with_name("reconsider.py")
-        subprocess.run([sys.executable, program, "first.json", root.resolve()],
-                       cwd=handoff, check=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = subprocess.run([sys.executable, program, "first.json", root.resolve()],
+                                cwd=handoff, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        sys.stdout.buffer.write(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
+        result.check_returncode()
 
 
 if __name__ == "__main__":

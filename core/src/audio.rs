@@ -1,0 +1,472 @@
+use crate::{
+    score::{Keys, Score},
+    Effect, Output, Stop, Voice,
+};
+use airlathe_core::session::{Edit, Hit, Patch, Session as Engine, Source};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Trusted native implementation of a specific authoring source. Validate the
+/// complete processor declaration in effect(), even for an empty instrument.
+pub trait Processor: Send + Sync {
+    /// Explicitly opt into extra dependencies or automation and check their
+    /// verified identities here. Source matching alone does not cover them.
+    fn admit(&self, spec: &Value, _pins: &Value) -> Result<()> {
+        ensure!(
+            spec.get("function").is_none_or(|name| name == "process"),
+            "custom entry point requires explicit admission"
+        );
+        for key in ["files", "automation"] {
+            ensure!(
+                spec.get(key)
+                    .is_none_or(|v| v.as_object().is_some_and(|m| m.is_empty())),
+                "processor requires explicit admission of {key}"
+            );
+        }
+        Ok(())
+    }
+    fn voice(
+        &self,
+        _spec: &Value,
+        _id: &str,
+        _note: &Value,
+        _span: [u64; 2],
+        _rate: u32,
+        _frames: u64,
+    ) -> Result<(Arc<dyn Voice>, u64)> {
+        bail!("no event kernel registered")
+    }
+    fn effect(&self, _spec: &Value, _rate: u32, _frames: u64) -> Result<Option<Box<dyn Effect>>> {
+        bail!("processor declaration unsupported")
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Registry(BTreeMap<String, Arc<dyn Processor>>);
+impl Registry {
+    pub fn register(&mut self, sha256: &str, processor: Arc<dyn Processor>) {
+        self.0.insert(sha256.into(), processor);
+    }
+    fn find(&self, score: &Score, spec: &Value) -> Result<Arc<dyn Processor>> {
+        let name = spec["source"]
+            .as_str()
+            .context("expected declared source")?;
+        let digest = score.files[name].as_str().context("unverified source")?;
+        let processor = self
+            .0
+            .get(digest)
+            .cloned()
+            .with_context(|| format!("no native processor registered for {name} ({digest})"))?;
+        processor.admit(spec, &score.files)?;
+        Ok(processor)
+    }
+}
+
+pub struct Audio {
+    pub engine: Engine,
+    pub visits: Vec<[u64; 2]>,
+    pub repeat: bool,
+    revision: u64,
+    next: u64,
+    tracks: BTreeMap<String, (u64, u64)>,
+    levels: BTreeMap<String, [f32; 2]>,
+    instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
+    hits: BTreeMap<(String, String), u64>,
+    active: BTreeSet<u64>,
+    media: BTreeMap<String, u64>,
+    root: PathBuf,
+    leases: tempfile::TempDir,
+}
+
+fn names(v: &Value) -> impl Iterator<Item = &str> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+fn patch(spec: &Value, score: &Score) -> Result<Box<dyn Effect>> {
+    ensure!(
+        spec.get("inputs")
+            .is_none_or(|p| p.as_object().is_some_and(|m| m.is_empty()))
+            && spec.get("edits").is_none()
+            && spec.get("input_gaps").is_none(),
+        "unsupported patch routing, edits or input gaps"
+    );
+    Ok(Box::new(Patch::new(
+        spec["graph"].clone(),
+        score.rate,
+        score.frames,
+    )?))
+}
+
+impl Audio {
+    fn id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+    fn bus(&mut self, parent: Option<u64>, level: [f32; 2], edits: &mut Vec<Edit>) -> u64 {
+        let id = self.id();
+        edits.push(Edit::Bus { id, parent, level });
+        id
+    }
+    fn media(&mut self, score: &Score, name: &str) -> Result<u64> {
+        if let Some(id) = self.media.get(name) {
+            return Ok(*id);
+        }
+        let id = self.id();
+        // Stage and hash the same bytes. A replacement of the source path
+        // after import cannot change the engine's read-only copy.
+        let source = self.root.join(name).canonicalize()?;
+        ensure!(source.starts_with(&self.root), "input escapes workspace");
+        let path = self.leases.path().join(format!("{id}.wav"));
+        let mut file = File::open(source)?;
+        let mut out = File::create(&path)?;
+        let mut digest = Sha256::new();
+        let mut buf = [0; 65536];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+        }
+        drop(out);
+        ensure!(
+            score.files[name] == format!("{:x}", digest.finalize()),
+            "workspace input changed: {name}"
+        );
+        self.engine
+            .wav(id, &path)
+            .with_context(|| format!("take {name}"))?;
+        self.media.insert(name.into(), id);
+        Ok(id)
+    }
+    fn sample(
+        &mut self,
+        score: &Score,
+        spec: &Value,
+        bus: u64,
+        level: f64,
+        edits: &mut Vec<Edit>,
+    ) -> Result<()> {
+        let p = &spec["params"];
+        ensure!(
+            p.get("slices").is_none()
+                && spec.get("automation").is_none()
+                && p.get("speed").is_none_or(|v| v.as_f64() == Some(1.)),
+            "sample requires unit speed without automation or slices"
+        );
+        let media = self.media(
+            score,
+            spec["files"]["audio"].as_str().context("sample file")?,
+        )?;
+        let start = p["start"].as_u64().unwrap_or(0);
+        if start < score.frames {
+            edits.push(Edit::Put(Hit {
+                id: self.id(),
+                bus,
+                start,
+                stop: score.frames,
+                offset: p["offset"].as_u64().unwrap_or(0),
+                fade_in: 0,
+                fade_out: 0,
+                level: [(level * p["gain"].as_f64().unwrap_or(1.)) as f32; 2],
+                source: Source::Media(media),
+            }));
+        }
+        Ok(())
+    }
+    pub fn prepare(
+        score: &Score,
+        root: &Path,
+        block: usize,
+        output: Output,
+        registry: Registry,
+        stop: Stop,
+        version: u64,
+    ) -> Result<Self> {
+        let raw = &score.raw;
+        ensure!(
+            score.output == "score/mix",
+            "downstream output {} has no native routing",
+            score.output
+        );
+        let mut a = Self {
+            engine: Engine::with_stop(score.rate, block, output, stop)?,
+            visits: vec![],
+            repeat: false,
+            revision: version,
+            next: 0,
+            tracks: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            instruments: BTreeMap::new(),
+            hits: BTreeMap::new(),
+            active: BTreeSet::new(),
+            media: BTreeMap::new(),
+            root: root.to_owned(),
+            leases: tempfile::tempdir()?,
+        };
+        let mut edits = vec![];
+        let mut tracks = BTreeSet::from(["backing"]);
+        if let Some(m) = raw["tracks"].as_object() {
+            tracks.extend(m.keys().map(String::as_str))
+        }
+        // Match compile_tracks' pairwise reduction with an explicit bus per sum.
+        let ids: Vec<_> = tracks.into_iter().collect();
+        let mut tree = vec![(0, ids.len(), None)];
+        while let Some((start, len, parent)) = tree.pop() {
+            if len > 1 {
+                let split = len.next_power_of_two() / 2;
+                let root = Some(a.bus(parent, [1.; 2], &mut edits));
+                tree.push((start + split, len - split, root));
+                tree.push((start, split, root));
+                continue;
+            }
+            let id = ids[start];
+            let t = &raw["tracks"][id];
+            a.levels.insert(id.to_string(), score.levels(id));
+            let fader = a.bus(parent, score.levels(id), &mut edits);
+            let mut bus = fader;
+            for key in names(&t["effects"]).collect::<Vec<_>>().into_iter().rev() {
+                let spec = &raw["effects"][key];
+                if spec["op"] == "mix" {
+                    ensure!(
+                        spec.get("automation").is_none(),
+                        "effect {key}: automated mix"
+                    );
+                    let gain = spec["params"]["audio"].as_f64().unwrap_or(1.) as f32;
+                    bus = a.bus(Some(bus), [gain; 2], &mut edits);
+                    continue;
+                }
+                bus = a.bus(Some(bus), [1.; 2], &mut edits);
+                let effect: Box<dyn Effect> = match spec["op"].as_str() {
+                    Some("python") => registry
+                        .find(score, spec)
+                        .and_then(|p| p.effect(spec, score.rate, score.frames))
+                        .with_context(|| format!("effect {key}"))?
+                        .context("missing insert")?,
+                    Some("patch") => patch(spec, score).with_context(|| format!("effect {key}"))?,
+                    _ => bail!("effect {key}: unsupported {}", spec["op"]),
+                };
+                edits.push(Edit::Insert { id: bus, effect });
+            }
+            a.tracks.insert(id.into(), (fader, bus));
+            for key in names(&t["instruments"]) {
+                let spec = &raw["instruments"][key];
+                let dest = a.bus(Some(bus), [1.; 2], &mut edits);
+                match spec["op"].as_str() {
+                    Some("patch") => edits.push(Edit::Insert {
+                        id: dest,
+                        effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
+                    }),
+                    Some("python") => {
+                        ensure!(
+                            spec.get("events")
+                                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+                            "instrument {key}: explicit events need an event-stream processor"
+                        );
+                        let p = registry
+                            .find(score, spec)
+                            .with_context(|| format!("instrument {key}"))?;
+                        if let Some(effect) = p
+                            .effect(spec, score.rate, score.frames)
+                            .with_context(|| format!("instrument {key}"))?
+                        {
+                            edits.push(Edit::Insert { id: dest, effect })
+                        }
+                        a.instruments.insert(key.into(), (dest, p));
+                    }
+                    Some("sample") => a
+                        .sample(score, spec, dest, 1., &mut edits)
+                        .with_context(|| format!("instrument {key}"))?,
+                    _ => bail!("instrument {key}: unsupported {}", spec["op"]),
+                }
+            }
+        }
+        let backing = &score.backing;
+        let bus = a.tracks["backing"].1;
+        match backing["op"].as_str() {
+            Some("patch") => {
+                let level = raw["backing_gain"].as_f64().unwrap_or(1.) as f32;
+                let id = a.bus(Some(bus), [level; 2], &mut edits);
+                edits.push(Edit::Insert {
+                    id,
+                    effect: patch(backing, score).context("backing patch")?,
+                });
+            }
+            Some("sample") => a.sample(
+                score,
+                backing,
+                bus,
+                raw["backing_gain"].as_f64().unwrap_or(1.),
+                &mut edits,
+            )?,
+            _ => bail!("unsupported backing {}", backing["op"]),
+        }
+        for name in raw["takes"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+        {
+            a.media(score, name.as_str().context("take path")?)?;
+        }
+        for kind in ["clips", "notes"] {
+            for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
+                let hit = a
+                    .hit(score, kind, id)
+                    .with_context(|| format!("{kind} {id}"))?;
+                a.active.insert(hit.id);
+                edits.push(Edit::Put(hit));
+            }
+        }
+        a.engine.submit(0, version, edits)?;
+        Ok(a)
+    }
+    fn hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
+        let v = &score.raw[kind][key];
+        let [start, stop] = score.span(&v["span"])?;
+        let id = *self
+            .hits
+            .entry((kind.into(), key.into()))
+            .or_insert_with(|| {
+                self.next += 1;
+                self.next
+            });
+        if kind == "clips" {
+            let bus = self
+                .tracks
+                .get(v["track"].as_str().unwrap_or("backing"))
+                .context("unknown track")?
+                .1;
+            let name = score.raw["takes"][v["take"].as_str().context("take")?]
+                .as_str()
+                .context("media")?;
+            ensure!(
+                v.get("speed").is_none_or(|n| n.as_f64() == Some(1.)),
+                "clip {key}: non-unit speed needs offline rendering"
+            );
+            Ok(Hit {
+                id,
+                bus,
+                start,
+                stop,
+                offset: v["offset"].as_u64().unwrap_or(0),
+                fade_in: v["fade_in"].as_u64().unwrap_or(0),
+                fade_out: v["fade_out"].as_u64().unwrap_or(0),
+                level: [v["gain"].as_f64().unwrap_or(1.) as f32; 2],
+                source: Source::Media(*self.media.get(name).context("media not prepared")?),
+            })
+        } else {
+            let name = v["instrument"].as_str().context("instrument")?;
+            let (bus, p) = self
+                .instruments
+                .get(name)
+                .with_context(|| format!("unassigned instrument {name}"))?;
+            let (voice, release) = p.voice(
+                &score.raw["instruments"][name],
+                key,
+                v,
+                [start, stop],
+                score.rate,
+                score.frames,
+            )?;
+            Ok(Hit {
+                id,
+                bus: *bus,
+                start,
+                stop: stop.saturating_add(release).min(score.frames),
+                offset: 0,
+                fade_in: 0,
+                fade_out: 0,
+                level: [1.; 2],
+                source: Source::Voice(voice),
+            })
+        }
+    }
+    pub fn update(
+        &mut self,
+        score: &Score,
+        keys: &Keys,
+        solo_changed: bool,
+        version: u64,
+    ) -> Result<()> {
+        let mut edits = vec![];
+        let mut active = vec![];
+        let mut changed = vec![];
+        let mut level = |key: &String| {
+            let value = score.levels(key);
+            if self.levels[key] != value {
+                changed.push((key.clone(), value));
+                edits.push(Edit::Level {
+                    id: self.tracks[key].0,
+                    level: value,
+                    ramp: 64,
+                });
+            }
+        };
+        if solo_changed {
+            self.tracks.keys().for_each(&mut level);
+        } else {
+            for (kind, key) in keys {
+                if kind == "tracks" {
+                    level(key)
+                }
+            }
+        }
+        for (kind, key) in keys {
+            if kind == "tracks" {
+                continue;
+            } else if score.raw[kind].get(key).is_some() {
+                let hit = self.hit(score, kind, key)?;
+                active.push((hit.id, true));
+                edits.push(Edit::Put(hit));
+            } else if let Some(id) = self
+                .hits
+                .get(&(kind.clone(), key.clone()))
+                .filter(|id| self.active.contains(id))
+            {
+                edits.push(Edit::Remove(*id));
+                active.push((*id, false));
+            }
+        }
+        self.engine.submit(self.revision, version, edits)?;
+        self.levels.extend(changed);
+        for (id, present) in active {
+            if present {
+                self.active.insert(id);
+            } else {
+                self.active.remove(&id);
+            }
+        }
+        self.revision = version;
+        Ok(())
+    }
+    pub fn audition(&mut self, epoch: u64, source: Source, duration: u64) -> Result<()> {
+        self.engine.audition(
+            epoch,
+            Hit {
+                id: 0,
+                bus: 0,
+                start: 0,
+                stop: duration,
+                offset: 0,
+                fade_in: 0,
+                fade_out: 0,
+                level: [1.; 2],
+                source,
+            },
+        )
+    }
+    pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {
+        let id = self.id();
+        let frames = self.engine.wav(id, path)?;
+        self.audition(epoch, Source::Media(id), frames)
+    }
+}

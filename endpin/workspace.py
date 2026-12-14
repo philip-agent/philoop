@@ -1,5 +1,6 @@
 """Concurrent editing of one musical score, with durable, observable undo and redo."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -95,8 +96,57 @@ CREATE TABLE history (position INTEGER PRIMARY KEY, score TEXT NOT NULL);
 CREATE TABLE files (name TEXT PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE changes (sequence INTEGER PRIMARY KEY, action TEXT, actor TEXT,
                       gesture TEXT, edits TEXT);
+CREATE TABLE evidence (digest TEXT, part INTEGER, data BLOB,
+                       PRIMARY KEY(digest,part));
 PRAGMA user_version = 1;
 """
+
+
+def _archive(db, root, files):
+    """Retain first-use bytes, including code, in the same transaction as the reference."""
+    db.execute("CREATE TABLE IF NOT EXISTS evidence (digest TEXT, part INTEGER, data BLOB, "
+               "PRIMARY KEY(digest,part))")
+    for name, digest in files.items():
+        if db.execute("SELECT 1 FROM evidence WHERE digest=?", (digest,)).fetchone():
+            continue
+        check = hashlib.sha256()
+        with _input(root, name).open("rb") as source:
+            part = 0
+            while True:
+                data = source.read(1024 * 1024)
+                check.update(data)
+                db.execute("INSERT INTO evidence VALUES (?,?,?)", (digest, part, data))
+                part += 1
+                if not data:
+                    break
+        if check.hexdigest() != digest:
+            raise ValueError(f"workspace input changed: {name}")
+
+
+def recover_input(workspace, name, destination):
+    """Extract one archived input to a new path, even when the original is missing."""
+    uri = Path(workspace).resolve(strict=True).as_uri() + "?mode=ro"
+    dest = Path(destination)
+    with closing(sqlite3.connect(uri, uri=True)) as db, db:
+        db.execute("PRAGMA trusted_schema = OFF")
+        db.execute("BEGIN")
+        row = db.execute("SELECT digest FROM files WHERE name=?", (name,)).fetchone()
+        if not row or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='evidence'").fetchone():
+            raise ValueError(f"no archive for {name}")
+        check = hashlib.sha256()
+        with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+            tmp = Path(folder) / "input"
+            found = False
+            with tmp.open("xb") as out:
+                for data, in db.execute("SELECT data FROM evidence WHERE digest=? ORDER BY part", row):
+                    found = True
+                    check.update(data)
+                    out.write(data)
+            if not found or check.hexdigest() != row[0]:
+                raise ValueError(f"missing or corrupt archive for {name}")
+            os.link(tmp, dest)
+    return dest
 
 
 @contextmanager
@@ -139,6 +189,7 @@ def create_workspace(revision, path, *, shared=False):
             db.execute("INSERT INTO history VALUES (0,?)", (_encode(revision.score),))
             files = revision._graph["metadata"]["endpin"]["files"]
             db.executemany("INSERT INTO files VALUES (?,?)", files.items())
+            _archive(db, revision.path.parent, files)
         os.link(db_path, path)
     return Workspace(path)
 
@@ -150,8 +201,8 @@ class Workspace:
         self.path = Path(path).resolve(strict=True)
         self._uri = self.path.as_uri() + "?mode=rw"
         with self._transaction() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-                raise ValueError("expected an Endpin v1 workspace")
+            if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
+                raise ValueError("expected an Endpin workspace")
             self._identity, name, revision = db.execute(
                 "SELECT identity,origin,revision FROM workspace").fetchone()
         origin = _input(self.path.parent, name)
@@ -226,10 +277,58 @@ class Workspace:
 
     @staticmethod
     def _score(db, position):
-        row = db.execute("SELECT score FROM history WHERE position=?", (position,)).fetchone()
-        if row is None:
-            raise ValueError("nothing to undo or redo")
-        return json.loads(row[0])
+        # v1 rows and full authoring writes are checkpoints. Native v2 writes
+        # store one atomic path list relative to the preceding position.
+        deltas = []
+        for index, encoded in db.execute("SELECT position,score FROM history WHERE position<=? "
+                                         "ORDER BY position DESC", (position,)):
+            if index != position - len(deltas):
+                break
+            value = json.loads(encoded)
+            if isinstance(value, dict):
+                if not deltas:
+                    return value
+                return apply_edits(value, [e for group in reversed(deltas) for e in group])
+            deltas.append(value)
+        raise ValueError("nothing to undo or redo")
+
+    def historical(self, token, *, verify=False):
+        """Reconstruct a score from the immutable change log, including discarded redo branches."""
+        with self._transaction() as db:
+            _, _, last = self._head(db, None)
+            seq = int(token.rsplit(".", 1)[-1])
+            if token != self._token(seq) or not 0 <= seq <= (last[0] if last else 0):
+                raise ValueError("unknown workspace token")
+            initial = self._score(db, 0)
+            edits = []
+            events = db.execute("SELECT sequence,edits FROM changes WHERE sequence<=? "
+                                "ORDER BY sequence", (seq,))
+            count = 0
+            for count, (index, data) in enumerate(events, 1):
+                if index != count:
+                    raise ValueError("gap in workspace history")
+                edits.extend(json.loads(data))
+            if count != seq:
+                raise ValueError("incomplete workspace history")
+        score = apply_edits(initial, edits)
+        project = self._project(score)
+        if verify:
+            self._verify_project(project)
+        return dict(token=token, origin=self._base.id, score=score, project=project)
+
+    def receipt(self, operation):
+        """Look up a native release/undo/redo even if its reply was lost or history branched."""
+        with self._transaction() as db:
+            self._head(db, None)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                return None
+            row = db.execute("SELECT sequence,actor,action,target,edits,inverse FROM operations "
+                             "WHERE id=?", (operation,)).fetchone()
+            if row:
+                sequence, actor, action, target, edits, inverse = row
+                return dict(operation=operation, token=self._token(sequence), actor=actor,
+                            action=action, target=target, edits=json.loads(edits),
+                            inverse=json.loads(inverse))
 
     def changes(self, since, *, limit=100):
         """Read ordered changes after a snapshot or event token. Resume at the last returned token."""
@@ -292,6 +391,7 @@ class Workspace:
                 end = cursor
                 db.execute("INSERT OR REPLACE INTO history VALUES (?,?)", (cursor, _encode(after)))
             db.executemany("INSERT INTO files VALUES (?,?)", new_files.items())
+            _archive(db, self.path.parent, new_files)
             db.execute("UPDATE workspace SET cursor=?", (cursor,))
             seq = db.execute("INSERT INTO changes(action,actor,gesture,edits) VALUES (?,?,?,?)",
                              (action, actor, gesture, _encode(changes))).lastrowid

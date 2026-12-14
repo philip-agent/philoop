@@ -1,0 +1,546 @@
+//! Native arrangement and transport over a verified Endpin workspace.
+mod audio;
+mod binding;
+mod score;
+mod store;
+mod time;
+
+pub use airlathe_core::session::{Delay, Effect, Output, Stop, Timing, Voice};
+use anyhow::{bail, ensure, Context, Result};
+use audio::Audio;
+pub use audio::{Processor, Registry};
+use score::{Keys, Score};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use store::{Event, Group, History, Request, Store};
+
+struct Pending {
+    action: String,
+    redo: Vec<Group>,
+    id: String,
+    inverse: Vec<Value>,
+    edits: Vec<Value>,
+    version: u64,
+}
+struct Preview {
+    id: String,
+    inverse: Vec<Value>,
+    edits: Vec<Value>,
+}
+
+pub struct Session {
+    score: Score,
+    root: PathBuf,
+    actor: String,
+    store: Store,
+    history: History,
+    eligible: (bool, bool),
+    pending: VecDeque<Pending>,
+    preview: Option<Preview>,
+    version: u64,
+    saved: u64,
+    audio: Option<Audio>,
+    stop: Stop,
+    blocked: bool,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.audio.is_some() {
+            self.stop.stop();
+            self.audio = None;
+        }
+    }
+}
+
+impl Session {
+    pub fn open(path: &Path, python: &Path, actor: &str) -> Result<Self> {
+        Self::open_with_stop(path, python, actor, Stop::default())
+    }
+    pub fn open_with_stop(path: &Path, python: &Path, actor: &str, stop: Stop) -> Result<Self> {
+        let path = std::path::absolute(path)?;
+        let (store, data, history) = Store::open(&path, python, actor)?;
+        Ok(Self {
+            score: Score::load(data)?,
+            root: path
+                .canonicalize()?
+                .parent()
+                .context("workspace parent")?
+                .into(),
+            actor: actor.into(),
+            store,
+            eligible: history.availability(),
+            history,
+            pending: VecDeque::new(),
+            preview: None,
+            version: 1,
+            saved: 1,
+            audio: None,
+            stop,
+            blocked: false,
+        })
+    }
+    pub fn stop_handle(&self) -> Stop {
+        self.stop.clone()
+    }
+    pub fn prepared(&self) -> bool {
+        self.audio.is_some()
+    }
+    pub fn prepare(&mut self, block: usize, output: Output, registry: Registry) -> Result<()> {
+        ensure!(self.audio.is_none(), "session already prepared");
+        self.audio = Some(Audio::prepare(
+            &self.score,
+            &self.root,
+            block,
+            output,
+            registry,
+            self.stop.clone(),
+            self.version,
+        )?);
+        Ok(())
+    }
+    fn audio(&mut self) -> Result<&mut Audio> {
+        self.audio.as_mut().context("prepare playback first")
+    }
+    pub fn pull(&mut self, frames: usize) -> Result<Vec<[f32; 2]>> {
+        self.audio()?.engine.pull(frames)
+    }
+    pub fn capture(&mut self) -> Vec<[f32; 2]> {
+        self.audio
+            .as_mut()
+            .map(|a| a.engine.capture())
+            .unwrap_or_default()
+    }
+    pub fn audition_wav(&mut self, epoch: u64, path: &Path) -> Result<()> {
+        self.audio()?.wav(epoch, path)
+    }
+    pub fn audition_voice(
+        &mut self,
+        epoch: u64,
+        voice: Arc<dyn Voice>,
+        duration: u64,
+    ) -> Result<()> {
+        self.audio()?.audition(
+            epoch,
+            airlathe_core::session::Source::Voice(voice),
+            duration,
+        )
+    }
+    pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
+        self.score.span(v)
+    }
+    pub fn retime(&self, v: &Value, frames: [u64; 2]) -> Result<Value> {
+        self.score.clock.retime(&self.score.raw, v, frames)
+    }
+    pub fn receipt(&self, id: &str) -> Result<Value> {
+        self.store.receipt(id)
+    }
+    pub fn object(&self, kind: &str, id: &str) -> Value {
+        let Some(v) = self.score.raw[kind].get(id) else {
+            return Value::Null;
+        };
+        let span = match kind {
+            "regions" => self.span(v).ok(),
+            "clips" | "notes" => self.span(&v["span"]).ok(),
+            _ => None,
+        };
+        json!({"value":v,"span":span})
+    }
+    pub fn snapshot(&self) -> Value {
+        let mut state = self.status();
+        state["score"] = self.score.raw.clone();
+        state
+    }
+    /// Cumulative block counts and nanoseconds from the independent paced sink.
+    pub fn timing(&self) -> Timing {
+        self.audio
+            .as_ref()
+            .map(|a| a.engine.timing())
+            .unwrap_or_default()
+    }
+    pub fn status(&self) -> Value {
+        let s = self
+            .audio
+            .as_ref()
+            .map(|a| a.engine.status())
+            .unwrap_or_default();
+        let undo = self.history.undo.last();
+        let redo = self.history.redo.last();
+        json!({
+            "token": self.store.token(), "version": self.version,
+            "saved": self.saved, "pending": self.pending.len(),
+            "frames": self.score.frames, "rate": self.score.rate,
+            "playing": s.playing, "starting": s.starting, "frame": s.position,
+            "repeat": s.repeat, "visit": s.visit, "iteration": s.iteration,
+            "output": s.clock, "applied": s.revision, "applied_at": s.applied_at,
+            "started_at":s.started_at, "fault":s.fault, "fault_at":s.fault_at,
+            "missed": s.misses, "gaps": s.gaps, "failed": s.failed,
+            "capture_dropped": s.capture_dropped, "epoch": self.stop.epoch(),
+            "can_undo": self.eligible.0,
+            "can_redo": self.eligible.1,
+            "undo_target": undo.map(|g| &g.id), "redo_target": redo.map(|g| &g.id),
+            "blocked": self.blocked
+        })
+    }
+    fn transport(&mut self, op: &str, cmd: &Value) -> Result<()> {
+        let epoch = cmd["epoch"]
+            .as_u64()
+            .context("capture stop epoch before queuing transport")?;
+        ensure!(epoch == self.stop.epoch(), "stale transport request");
+        if op == "repeat" {
+            let repeat = cmd["repeat"].as_bool().context("repeat flag")?;
+            let a = self.audio()?;
+            a.engine.set_repeat(epoch, repeat)?;
+            a.repeat = repeat;
+            return Ok(());
+        }
+        let visits = if let Some(v) = cmd.get("visits") {
+            let list = v.as_array().context("expected visits")?;
+            ensure!((1..=65536).contains(&list.len()), "invalid visit count");
+            list.iter()
+                .map(|v| self.span(v))
+                .collect::<Result<Vec<_>>>()?
+        } else if op == "seek" {
+            self.audio()?.visits.clone()
+        } else {
+            vec![[0, self.score.frames]]
+        };
+        let a = self.audio()?;
+        let visit = cmd
+            .get("visit")
+            .map_or(Ok(0), |v| v.as_u64().context("visit"))? as usize;
+        let start = visits.get(visit).context("unknown visit")?[0];
+        let frame = cmd
+            .get("frame")
+            .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
+        let repeat = cmd
+            .get("repeat")
+            .map_or(Ok(op == "seek" && a.repeat), |v| {
+                v.as_bool().context("repeat")
+            })?;
+        a.engine
+            .play_from(epoch, visits.clone(), repeat, visit, frame)?;
+        a.visits = visits;
+        a.repeat = repeat;
+        Ok(())
+    }
+    pub fn operation_id(&self, gesture: &str) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(json!([self.actor, gesture]).to_string().as_bytes())
+        )
+    }
+    fn reply(&self, edits: &[Value], operation: Option<&str>) -> Value {
+        json!({"version":self.version,"token":self.store.token(),"edits":edits,"operation":operation})
+    }
+    pub fn command(&mut self, cmd: Value) -> Result<Value> {
+        let op = cmd["op"].as_str().context("missing op")?;
+        if op == "stop" {
+            self.stop.stop();
+            return Ok(self.reply(&[], None));
+        }
+        ensure!(!self.blocked, "workspace unavailable, poll or reopen");
+        if matches!(op, "play" | "seek" | "repeat") {
+            self.transport(op, &cmd)?;
+            return Ok(self.reply(&[], None));
+        }
+        ensure!(cmd["version"] == self.version, "stale edit version");
+        if op == "cancel" && self.preview.is_none() {
+            return Ok(self.reply(&[], None));
+        }
+        let mut target = None;
+        let mut id = String::new();
+        let mut gesture_id = String::new();
+        let mut action = "edit";
+        let edits = match op {
+            "undo" | "redo" => {
+                let stack = if op == "undo" {
+                    &self.history.undo
+                } else {
+                    &self.history.redo
+                };
+                let g = stack
+                    .last()
+                    .with_context(|| format!("nothing to {op} for this editor"))?;
+                ensure!(
+                    self.history.eligible(g),
+                    "conflict: intervening change overlaps {op} target {}",
+                    g.id
+                );
+                if let Some(expected) = cmd.get("target") {
+                    ensure!(expected == &g.id, "conflict: {op} target changed");
+                }
+                target = Some(g.clone());
+                action = op;
+                gesture_id = match cmd.get("gesture") {
+                    Some(v) => v
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .context("expected gesture ID")?
+                        .to_owned(),
+                    None => uuid::Uuid::new_v4().to_string(),
+                };
+                id = self.operation_id(&gesture_id);
+                ensure!(
+                    !self.history.seen.contains(&id),
+                    "gesture already submitted: {id}"
+                );
+                if op == "undo" {
+                    g.inverse.clone()
+                } else {
+                    g.edits.clone()
+                }
+            }
+            "commit" | "audition" => {
+                let gesture = cmd["gesture"]
+                    .as_str()
+                    .filter(|g| !g.trim().is_empty())
+                    .context("unique gesture required")?;
+                gesture_id = gesture.to_owned();
+                id = self.operation_id(gesture);
+                ensure!(
+                    !self.history.seen.contains(&id),
+                    "gesture already submitted: {id}"
+                );
+                ensure!(
+                    self.preview.as_ref().is_none_or(|p| p.id == id),
+                    "cancel the active audition first"
+                );
+                cmd["edits"].as_array().context("expected edits")?.clone()
+            }
+            "cancel" => vec![],
+            _ => bail!("unknown operation {op}"),
+        };
+        let durable = matches!(op, "commit" | "undo" | "redo");
+        ensure!(!durable || self.pending.len() < 128, "save queue full");
+        let was_solo = self.score.solos > 0;
+        let mut keys = Keys::new();
+        let mut diff = self
+            .preview
+            .as_ref()
+            .map(|p| p.inverse.clone())
+            .unwrap_or_default();
+        let restore_preview = self.score.apply(&diff, &mut keys)?;
+        let inverse = match self.score.apply(&edits, &mut keys) {
+            Ok(inv) => inv,
+            Err(e) => {
+                self.score.restore(&restore_preview);
+                return Err(e);
+            }
+        };
+        let noop = edits.iter().eq(inverse.iter().rev());
+        let same = self.preview.as_ref().is_some_and(|p| p.edits == edits);
+        if same {
+            diff.clear()
+        } else {
+            diff.extend_from_slice(&edits)
+        }
+        if let Some(audio) = &mut self.audio {
+            if same {
+                keys.clear()
+            }
+            if let Err(e) = audio.update(
+                &self.score,
+                &keys,
+                was_solo != (self.score.solos > 0),
+                self.version + 1,
+            ) {
+                self.score.restore(&inverse);
+                self.score.restore(&restore_preview);
+                return Err(e);
+            }
+        }
+        self.version += 1;
+        self.preview = None;
+        if op == "audition" {
+            self.preview = Some(Preview { id, inverse, edits })
+        } else if durable && !noop {
+            let group = target.unwrap_or_else(|| Group {
+                id: id.clone(),
+                edits: edits.clone(),
+                inverse: inverse.clone(),
+                sequence: self.store.seq + self.pending.len() as u64 + 1,
+            });
+            let req = Request {
+                gesture: gesture_id,
+                generation: self.store.generation,
+                expected: self.store.seq + self.pending.len() as u64,
+                id: id.clone(),
+                action: action.into(),
+                group: group.clone(),
+            };
+            if !self.store.enqueue(req) {
+                self.stop.stop();
+                self.eligible = (false, false);
+                self.blocked = true;
+                bail!("writer disconnected, reopen workspace")
+            }
+            let redo = if action == "edit" {
+                std::mem::take(&mut self.history.redo)
+            } else {
+                vec![]
+            };
+            self.history.seen.insert(id.clone());
+            self.history.advance(action, group);
+            self.eligible = self.history.availability();
+            self.pending.push_back(Pending {
+                action: action.into(),
+                redo,
+                id: id.clone(),
+                inverse,
+                edits,
+                version: self.version,
+            });
+            return Ok(self.reply(&diff, Some(&id)));
+        }
+        if op == "cancel" {
+            self.eligible = self.history.availability();
+        }
+        Ok(self.reply(&diff, None))
+    }
+    fn external(&mut self, mut edits: Vec<Value>, seq: u64, h: Option<History>) -> Result<Value> {
+        let mut all = self.preview.take().map(|p| p.inverse).unwrap_or_default();
+        for p in self.pending.drain(..).rev() {
+            self.history.seen.remove(&p.id);
+            self.history.reject(&p.action, p.redo);
+            all.extend(p.inverse)
+        }
+        if let Some(history) = h {
+            self.history = history;
+        } else {
+            self.history.observe(&edits, seq);
+        }
+        self.eligible = self.history.availability();
+        all.append(&mut edits);
+        let mut keys = Keys::new();
+        let was_solo = self.score.solos > 0;
+        self.score.apply(&all, &mut keys)?;
+        self.store.seq = seq;
+        self.version += 1;
+        self.saved = self.version;
+        if let Some(a) = &mut self.audio {
+            if let Err(e) = a.update(
+                &self.score,
+                &keys,
+                was_solo != (self.score.solos > 0),
+                self.version,
+            ) {
+                self.stop.stop();
+                self.audio = None;
+                let mut reply = self.reply(&all, None);
+                reply["kind"] = json!("error");
+                reply["error"] = json!(format!("playback stopped: {e:#}"));
+                return Ok(reply);
+            }
+        }
+        let mut reply = self.reply(&all, None);
+        reply["kind"] = json!("external");
+        Ok(reply)
+    }
+    fn failed(&mut self, error: String) -> Value {
+        self.eligible = (false, false);
+        self.blocked = true;
+        self.stop.stop();
+        let mut reply = self.reply(&[], None);
+        reply["kind"] = json!("error");
+        reply["error"] = json!(error);
+        reply["drafts"] = Value::Array(
+            self.pending
+                .iter()
+                .map(|p| json!({"operation":p.id,"edits":p.edits}))
+                .collect(),
+        );
+        reply
+    }
+    pub fn poll(&mut self) -> Vec<Value> {
+        let mut out = vec![];
+        while let Ok(e) = self.store.rx.try_recv() {
+            match e {
+                Event::Saved(id, seq) => {
+                    let Some(p) = self.pending.pop_front() else {
+                        out.push(self.failed("unexpected receipt".into()));
+                        break;
+                    };
+                    if p.id != id || seq != self.store.seq + 1 {
+                        out.push(self.failed("receipt out of order".into()));
+                        break;
+                    }
+                    self.store.seq = seq;
+                    self.saved = p.version;
+                    let mut v = self.reply(&[], Some(&id));
+                    v["kind"] = json!("saved");
+                    v["saved"] = json!(self.saved);
+                    out.push(v)
+                }
+                Event::External(edits, seq, h) => {
+                    self.store.generation += 1;
+                    if !self.pending.is_empty() {
+                        out.push(self.failed("conflict: external edit won".into()));
+                        self.blocked = false;
+                    }
+                    match self.external(edits, seq, h) {
+                        Ok(v) => out.push(v),
+                        Err(e) => out.push(self.failed(format!("{e:#}"))),
+                    }
+                }
+                Event::Reset(data, h) => {
+                    self.store.generation += 1;
+                    if !self.blocked && !self.pending.is_empty() {
+                        out.push(self.failed("conflict: external edit won".into()))
+                    }
+                    self.stop.stop();
+                    self.audio = None;
+                    self.store.seq = data["token"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit_once('.')
+                        .unwrap()
+                        .1
+                        .parse()
+                        .unwrap();
+                    match Score::load(data) {
+                        Ok(score) => {
+                            self.score = score;
+                            self.history = h;
+                            self.eligible = self.history.availability();
+                            self.preview = None;
+                            self.pending.clear();
+                            self.blocked = false;
+                            self.version += 1;
+                            self.saved = self.version;
+                            let mut v = self.reply(&[], None);
+                            v["kind"] = json!("reset");
+                            out.push(v)
+                        }
+                        Err(e) => out.push(self.failed(format!("{e:#}"))),
+                    }
+                }
+                Event::Failed(error) | Event::Fatal(error) => out.push(self.failed(error)),
+            }
+        }
+        if let Some(status) = self
+            .audio
+            .as_ref()
+            .map(|a| a.engine.status())
+            .filter(|s| s.failed)
+        {
+            let mut v = self.reply(&[], None);
+            v["timing"] = json!(self.timing());
+            v["engine"] = json!(status);
+            self.stop.stop();
+            self.audio = None;
+            v["kind"] = json!("error");
+            v["error"] = json!(format!(
+                "audio execution failed at {}: {:?}",
+                status.fault_at, status.fault
+            ));
+            out.push(v)
+        }
+        out
+    }
+}

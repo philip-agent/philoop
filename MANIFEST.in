@@ -6,3 +6,7 @@ include examples/production.py examples/reconsider.py examples/song.py examples/
 include examples/continuous.py examples/phrase.py examples/responsive.py examples/hits.py
 include tests/__init__.py tests/test_*.py
 include endpin.cmd
+include docs/native.md examples/native.py
+include core/Cargo.toml core/Cargo.lock
+recursive-include core/src *.rs
+recursive-include core/tests *.rs
