@@ -1,4 +1,4 @@
-include AGENTS.md PHILOSOPHY.md TASKS.md
+include AGENTS.md PHILOSOPHY.md SESSION.md TASKS.md
 include Cargo.toml Cargo.lock build.rs
 recursive-include src *.rs
 recursive-include tests *.py

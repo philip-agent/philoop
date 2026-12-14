@@ -4,15 +4,23 @@ Roomful is a Rust desktop editor for musicians and agents working on the same En
 
 ## Build and open
 
-Use a current Rust toolchain and Python 3.11 or later. The Python bridge needs matching Endpin and Airlathe checkouts. Tested with [Endpin 770ea2f](https://github.com/philip-roy-jones/endpin/commit/770ea2f4d5ff30e6260ba1c50ce9715f6233cf33) and [Airlathe b037f2c](https://github.com/philip-roy-jones/airlathe/commit/b037f2c5e7b6492034c485cc5931b648c1c462f2). Multi-window listening requires that Airlathe update or later, including the Rust core. From a trusted checkout with an active virtual environment, adjust the first two paths as needed.
+Use a current Rust toolchain, Python 3.11 or later and the matching native session sources for Endpin and Airlathe. The two Rust packages are unpublished. In this checkout create `target/local.toml` with local Cargo overrides. These example paths assume sibling checkouts named `endpin` and `airlathe`. Adjust them to your own layout. Keep the file out of Git.
+
+```toml
+[patch.crates-io]
+endpin-session = { path = "../endpin/core" }
+airlathe-core = { path = "../airlathe/core" }
+```
+
+From a trusted Roomful checkout with an active virtual environment, build the matching engine and desktop.
 
 ```sh
 cargo build --manifest-path ../airlathe/core/Cargo.toml --release --locked
 python -m pip install -e ../airlathe -e ../endpin -e .
-cargo build --release --locked
+cargo build --release --locked --config target/local.toml
 ```
 
-On Windows, double-click `target/release/roomful.exe`. The app looks for the interpreter in the checkout's `.venv`. Set `ROOMFUL_PYTHON` to choose another Python executable. The installed `roomful` windowed launcher and `python -m roomful` also open the Rust editor from an editable installation. The former terminal subcommands are retired.
+For speaker output copy the matching `airlathe-audio` executable from Airlathe's `core/target/release` beside the Roomful binary, or set `AIRLATHE_AUDIO` to its full path. On Windows both binaries end in `.exe`. Double-click `target/release/roomful.exe`. The app looks for the interpreter in the checkout's `.venv`. Set `ROOMFUL_PYTHON` to choose another Python executable. The installed `roomful` windowed launcher and `python -m roomful` also open the Rust editor from an editable installation.
 
 The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
 
@@ -38,7 +46,9 @@ Double-click a sound name to rename it. The eye isolates its drawing on the canv
 
 ## Keep an idea
 
-Roomful saves edits in a local Endpin SQLite workspace. **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo changes, including changes by other writers. **Save** (Ctrl+S) publishes a separate verified version beside the workspace. **Export** (Ctrl+E) writes the full song, one section or a time selection to a new WAV without opening a device.
+Roomful saves edits in a local Endpin SQLite workspace. During a drag you can hear the change, press **Esc** to discard it or release to save it as one edit. **Saving edits** means the write is still pending. **Ctrl+Z** and **Ctrl+Shift+Z** target this editor's own mixer, note and clip edits, including pending edits. Another writer's unrelated work stays in place. If someone changes the same object, review the conflict and the current score before making a new edit. Check the Agent pane's **Changes** list for unconfirmed edits. Reopening in the same window checks unresolved operation IDs. A different window has its own Undo history.
+
+Naming sections and importing WAV files use the authoring workspace and can interrupt playback or form an Undo boundary. Use **New take** first to preserve a separate starting point. **Save** (Ctrl+S) publishes a separate verified version beside the workspace. **Export** (Ctrl+E) writes the full song, one section or a time selection to a new WAV without opening a device.
 
 **New take** is optional. Choose a new SQLite name in the same folder. Roomful saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
 
@@ -50,25 +60,19 @@ Keep media, stores, local workspaces, renders and requests out of source control
 
 ## Listen
 
-**Use only trusted projects, processors and writers.** Playing and exporting can run Python code and native plugins with your permissions. Inspect unfamiliar declarations with `endpin.inspect_project(path)` before opening a project. Verification checks file identities and does not isolate executable code.
+**Use only trusted projects, processors and writers.** Inspect unfamiliar declarations with `endpin.inspect_project(path)` before opening a project. Explicit exports and agent listening can execute Python processors and native plugins with your permissions. Verification checks file identities and does not isolate executable code.
 
-Space or the orange play button starts and stops playback on the default output. Use **Play WAV** in the project menu to hear a separate file without importing it. No microphone is used. Use the lower left playback mode button while stopped.
+**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change. The playhead follows the position reported by Endpin. You can stop while output is starting or while an edit is being saved. No microphone is used.
 
-| Mode | What you hear |
-| --- | --- |
-| **Live mixer** | Gain, pan, mute and solo apply while playing. Replay to hear changed notes, clips or routing. Endpin packs stems for the passage, the remaining song from the cue, or the interval covering a play order. Seeking inside the running route uses the same output. Jumping beyond it can require new stems. A backward jump can briefly reopen the output at the old deadline. Repeat uses at most 65,536 visits, up to about an hour for typical songs. |
-| **Follow score** | Endpin follows edits from any trusted writer and crossfades to the new mix. You can audition faders on editable stems. Click inside the current passage or song to seek without restarting FFplay, which must be on PATH. Already buffered output can add a short delay. Leaving the passage opens a new session. |
-| **Pitch preview** | Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Airlathe plays short reference tones independently of the song's instruments. |
+**Pitch preview** plays an independent reference tone. Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Use **Play WAV** in the project menu to hear a separate WAV at the song rate without importing it.
 
-Songs that exceed the Live mixer limit open in **Follow score**. Airlathe accepts up to 512 MiB of decoded stems, about 349 seconds for four stereo tracks at 48 kHz. Select a shorter passage to use Live mixer. The playback mode dialog shows the limit for long songs.
+The starter instruments remain editable Python source with per-instrument parameters. Roomful registers the exact reviewed source identities with Endpin. Glass Keys, Velvet Pad, Sub Bass and Ripple Arp use the same envelopes, oscillators and final fade as the bundled file. The alternating delays on Keys, Pad and Pluck continue through ordinary edits. Starting from a cue or jumping to a different time can reset effect history, so listen from earlier in a phrase to hear echoes leading into it.
 
-**Preparing audio** means Endpin is filling a new interval. Some processors, including Night Bloom's Python instruments, still require full-song processing on a cold start. Live mixer verifies files on replay and reuses compatible stems for any covered interval, including after mixer changes. It retains up to 512 MiB of previous temporary renders for a rebuild. Changing workspaces or closing Roomful clears the cache.
-
-**Follow score** opens an [Endpin playback session](https://github.com/philip-roy-jones/endpin/blob/main/docs/session.md) on the first Play. It prepares windows around the playhead and retains them across Stop and Play for the same range and loop setting. A jump to unprepared audio can take time. Stop ends output, but the session can still run trusted processors as the score changes. Switching to Live mixer, opening a different workspace, running an agent or closing Roomful ends the session. Merely opening a song starts no audio processing.
+Some sounds need offline processing. For example, editing the Python instrument source gives it a new identity. If Endpin cannot play the current arrangement, Roomful shows the reason. You can continue inspecting, editing, versioning, requesting an agent edit or explicitly exporting a WAV. Play never renders in the background, substitutes an instrument or freezes the score. Preserve the original source bytes and refer to the edited copy from a new version.
 
 ## Share the score locally
 
-Select **Copy song path** and give the path to a trusted local client. The desktop uses the same public Endpin API as a programmatic editor. Rust handles the interface and gestures. A private Python child communicates over standard pipes and calls Endpin for the score, timing, versions and playback. Airlathe owns audio processing and the live mixer. There is no network listener.
+Select **Copy song path** and give the path to a trusted local client. The desktop sends edits and transport actions directly to Endpin's Rust session. Endpin resolves timing, tracks revisions and drives Airlathe. Python handles initial workspace import, structural authoring, versions, explicit exports and optional agent work. The desktop's private authoring pipe rejects playback and gesture commands. There is no network listener.
 
 For example, a client can lower the demo's Glass Keys track using the workspace path approved by the musician.
 
@@ -139,7 +143,7 @@ Sign-in, billing and tool permissions remain with each provider. Installation do
 
 Click **Review** to inspect the harness, model, listening range, working folder, argument list and exact request. Only the run button launches the executable. Every desktop agent run includes the listening tool. Roomful sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Roomful displays the end of their output as text. Stopping terminates the selected program, and any separate processes it launched may continue.
 
-For a live workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Endpin with that same expected token.
+For a workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Endpin with that same expected token.
 
 ```python
 def check_workspace(approved_workspace, data):
@@ -189,7 +193,7 @@ For a local comparison without a harness, [Endpin's worked example](https://gith
 
 ## Development
 
-Run `python -m unittest discover -v`, `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. Tests use synthetic files, device-free rehearsals and mocked outputs. See [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+Run `python -m unittest discover -v`, `cargo test --release --locked --config target/local.toml` and `cargo clippy --release --locked --config target/local.toml --all-targets -- -D warnings`. The Rust tests require the matching Python installation. Tests drive the desktop without opening a window or audio device. See [session checks and measurements](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
 
 ## License
 

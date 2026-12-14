@@ -1,0 +1,110 @@
+# Desktop session checks
+
+Roomful owns gesture boundaries and the displayed selection. Endpin owns musical edits, tempo conversion, visits, transport and workspace history. The desktop consumes only the public `endpin-session` crate. It supplies two reviewed hashes for the LF and CRLF forms of the bundled Python instrument file. The corresponding host implementation is in `src/starter.rs`. Its built-in delays use Endpin's exposed effect interface. A different file with the same name remains a different processor.
+
+## Runtime boundaries
+
+- Cold import and verification require Python. Once the session is open, a Rust worker sends edit and transport commands to Endpin. Normal gestures, seeking and audio blocks do not use the authoring subprocess. The worker polls Endpin even under continuous input. Stop latches directly from the desktop input hook, before messages are drained. A request carries the Stop epoch captured at enqueue, including during startup. A blocked operating-system event loop can still delay delivery of input.
+- The working score, the audible position and the last confirmed workspace token have separate lifetimes. The musician can inspect and change individual objects while hearing a tentative edit. Motions replace the same gesture. Release submits the final group once. Escape or loss of the pointer cancels it. The initial and final preview can agree, so display reconciliation uses the union of touched object IDs even when the release diff is empty.
+- Endpin returns the affected objects with resolved spans. Existing notes update their time index in place. A clip move reuses its waveform. A gain edit leaves note indexes untouched. Dense overview meshes are cached per lane. Zoom in to inspect note shapes. Structural changes, changed waveform sources and recovery can request a complete projection. Opening a new project, importing WAV files and editing section definitions use the Python authoring workflow.
+- Each window has a fresh actor. The session targets its own conditional group for Undo and Redo. A generation change invalidates old gestures. On an uncertain write the window retains the operation ID until delivery of the receipt. Reopening checks Endpin for that exact ID without submitting the operation again. This journal is in memory. After a process crash inspect the durable project and history. No recorded source is overwritten by a drag or an erase.
+- Explicit offline export and agent listening remain separate. The desktop pipe rejects Play, pitch, seek, audition and ordinary edits. The integrated suite opens an unregistered Python instrument, observes a processor-specific Play error, edits the score and exports it through Endpin. File-only authoring and previews do not require the desktop.
+
+## Run locally
+
+Follow the [build instructions](README.md) and use a private virtual environment. For custom layouts point `ROOMFUL_PYTHON` at the matching interpreter. Tests create synthetic files and Night Bloom in temporary directories. They exercise the desktop's own egui handlers, the public native session and real device-free engine output. No microphone, speaker, visible app or harness is required.
+
+```sh
+python -m unittest discover -v
+cargo test --release --locked --config target/local.toml
+cargo clippy --release --locked --config target/local.toml --all-targets -- -D warnings
+cargo test --release --locked --config target/local.toml rehearsal::timing:: -- --ignored --nocapture --test-threads=1
+```
+
+The last command is opt-in. It includes sustained CPU work. Avoid concurrent builds for comparisons. The threaded output runs independently of UI frames, test captures and saves. Manual pulls check exact positions and silence after the Stop latch. The two outputs answer different questions.
+
+## Measurement method
+
+All observations below are device-free Windows release runs on 14 December 2026. They measure software output, with neither speaker latency nor window-system event delivery. The harness runs headless egui layout and input, without a GPU present. Timing is measured from submitting the input frame until the test receives matching samples. The observer can add queueing and polling delay. A fader threshold crossing is an upper bound on first sample change. Save receipt means the desktop worker observed a durable acknowledgement. UI means the editor consumed it. Neither measures screen presentation.
+
+The scale fixture adds 1,000, 10,000 or 50,000 future notes to a project with one note and two WAVs. The first 4,096 frames loop with exactly two active WAVs. No future events are removed to measure gain. There are 144 motions in 24 drags, 24 following presses, 101 Stops, 23 ordinary release measurements and a separate two-second SQLite lock. Initial press, motion and Play are single observations. Play starts from an open, verified workspace. Cold authoring and import are additional costs.
+
+Night Bloom has 236 notes and five WAV placements. Counting release intervals, up to three Keys, eight Pad, one Bass and two Pluck notes overlap, plus two WAVs. Delay taps are separate from those voices. The three-event baseline has one Pluck and two WAVs, with at most two concurrent sources. Its two-second span plays three times. For controlled drags, panning Glass Keys to the right leaves its right gain unchanged. Compare the whole right channel against explicit Endpin preview after playback, and both channels when idle. The separate full-song level test reports UI and queue cost under two arithmetic loads.
+
+Paced output invokes the engine processing loop on a dedicated thread. Device handoff and the hardware callback are outside this test. Each 128-frame block at 48 kHz has a 2.666667 ms period. The scheduled start advances by exactly one period even on overrun. A deadline is missed if the active block ends after its scheduled start plus one period. A late wake can cause consecutive misses as the sink catches up. It does not skip those blocks. The timing snapshot assigns each miss exclusively to wake already past due, engine processing crossing the deadline, or capture-ring copy crossing it. Processing over budget separately counts engine elapsed time longer than one period. Elapsed times include descheduling. Wake gap is the interval between successive actual wakes. Reading the ring and comparing samples happen outside this interval's engine work. Worker queue wait includes scheduling and any earlier commands. It does not isolate operating-system lock waits.
+
+## Development runs before the timing breakdown
+
+Two runs used the native sibling worktrees during development. Airlathe then reported aggregate misses. Do not attribute these earlier misses to an individual phase. Latencies in milliseconds, with pairs showing percentile / maximum. Initial columns are Play, first press and first motion. The writer lock took 2.05–2.23 seconds to reach the saved UI state.
+
+| Run | Future notes | Initial | Next p95 | Motion p95 | Stop p99 | Save p95 | UI p95 | Queue p95 | Missed |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- | ---: |
+| A | 1k | 14.00 / 2.70 / 2.84 | 2.61 / 2.68 | 3.27 / 3.80 | 3.60 / 3.61 | 21.24 / 21.67 | 22.67 / 23.17 | .017 / .054 | 0 |
+| A | 10k | 33.12 / 3.22 / 2.82 | 2.95 / 3.04 | 3.15 / 3.38 | 3.18 / 3.29 | 32.67 / 33.86 | 34.22 / 35.89 | .017 / .069 | 0 |
+| A | 50k | 91.08 / 4.73 / 4.06 | 5.05 / 5.09 | 5.11 / 5.53 | 4.56 / 4.61 | 27.53 / 40.99 | 31.62 / 45.46 | .015 / .171 | 0 |
+| B | 1k | 14.14 / 3.33 / 2.41 | 2.91 / 3.14 | 2.99 / 3.55 | 3.11 / 3.21 | 21.92 / 52.15 | 23.41 / 53.28 | .015 / .545 | 0 |
+| B | 10k | 24.74 / 1.51 / 2.79 | 2.93 / 3.21 | 3.11 / 3.78 | 2.97 / 3.03 | 20.63 / 22.71 | 22.24 / 24.35 | .016 / .022 | 0 |
+| B | 50k | 88.66 / 8.99 / 12.08 | 14.59 / 15.68 | 15.23 / 29.65 | 2.89 / 3.02 | 51.61 / 189.93 | 53.14 / 191.72 | .018 / 11.08 | 461 |
+
+Run B also measured Night Bloom with two CPU loads. Play to PCM was 24.53 ms. Across 2,000 drag frames, frame time p95 / maximum was .350 / 29.636 ms and control queue .017 / 29.950 ms. The engine reported **748 missed blocks**. Both runs reported zero gaps and no dropped capture samples. The timing tests report deadlines separately from their functional assertions. Passing functional tests does not establish deadline readiness.
+
+## Controlled comparison with the timing snapshot
+
+The other two build workers paused heavy work. Every case below used a fresh session and identical deadlines. Idle means no gestures, while egui and capture observation still ran at a nominal 60 Hz. Load means two identical arithmetic threads. The observer measures its own capture round trip including wait behind startup. One UI interval was skipped in each full-song comparison. Audio output ran independently. Durations in this table are maxima in nanoseconds.
+
+| Input | Load | Active / total | Late before / process / capture | Streaks / longest | Wake gap | Wake lateness | Engine | Ring copy | Over budget |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | No | 2250 / 2307 | 0 / 0 / 0 | 0 / 0 | 3217800 | 567018 | 64000 | 23500 | 0 |
+| Night Bloom idle | No | 13334 / 13357 | 0 / 0 / 0 | 0 / 0 | 4384000 | 1737886 | 1846800 | 87400 | 0 |
+| Night Bloom pan | No | 13334 / 13382 | 0 / 1 / 0 | 1 / 1 | 5218200 | 2628338 | 503600 | 23300 | 0 |
+| Baseline | Yes | 2250 / 2263 | 0 / 0 / 0 | 0 / 0 | 2931600 | 311139 | 59200 | 12800 | 0 |
+| Night Bloom idle | Yes | 13334 / 13357 | 1 / 0 / 0 | 1 / 1 | 5382400 | 2715789 | 1274400 | 182500 | 0 |
+| Night Bloom pan | Yes | 13334 / 13357 | 0 / 0 / 0 | 0 / 0 | 4811700 | 2145131 | 212400 | 10100 | 0 |
+
+No audio blocks were skipped. No gaps, capture loss or right-channel mismatches above 0.000002. The unedited left channels also matched. Pan changed 1,706,543 and 1,706,545 left samples respectively. Post-run comparison took 0.23–1.46 ms total per case. Control queue p95 / maximum for the pan runs was .018 / 22.601 ms without load and .015 / 26.287 ms with load. Observer round trips were .043 / 22.573 and .034 / 26.219 ms. Frame p95 / maximum was .351 / .741 and .279 / .422 ms.
+
+One miss occurred before processing began. Another crossed the deadline during processing even though every processing interval was under one period. Large wake lateness can leave too little slack for ordinary work. The independent aggregate maxima do not identify the same block or prove a particular system cause. These comparisons did not reproduce the long streaks suspected in run B.
+
+## Quiet scale repeat
+
+The same timing build ran the scale cases with no active deadline misses, over-budget blocks, gaps or capture drops. Active / total block counts were 1430 / 2183, 1386 / 2134 and 1387 / 2161. Maximum wake gaps in ms were 3.290, 3.192 and 3.227. Maximum lateness was .623, .592 and .560. Maximum engine processing was .0848, .0771 and .0374. Maximum ring copy was .0100, .0090 and .0088. Initial fixture creation plus cold verification and open took 1.04, 5.82 and 30.52 seconds. Release to UI during the lock took 2.108, 2.082 and 2.088 seconds. Timings below use the same definitions as the development table.
+
+| Future notes | Initial ms | Next p95 / max | Motion p95 / max | Stop p99 / max | Save p95 / max | UI p95 / max | Queue p95 / max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1k | 11.11 / 3.15 / 2.80 | 2.80 / 2.80 | 2.90 / 3.34 | 2.86 / 2.90 | 21.32 / 129.12 | 22.90 / 130.65 | .013 / .021 |
+| 10k | 24.44 / 1.31 / 2.63 | 3.30 / 3.76 | 2.86 / 3.65 | 2.91 / 3.18 | 20.12 / 20.39 | 21.40 / 21.86 | .015 / .103 |
+| 50k | 85.89 / 1.43 / 2.26 | 3.26 / 3.29 | 2.85 / 3.13 | 2.78 / 2.86 | 21.14 / 22.73 | 22.75 / 22.98 | .013 / .026 |
+
+A supplemental continuous level drag under the same two CPU loads recorded 10 aggregate misses in the quiet window, with zero gaps and capture losses. That executable did not yet print the timing snapshot for this supplemental case. Play to PCM was 24.453 ms, and 2,029 drag frames took .288 ms p95 and .461 ms maximum. Control wait was .016 ms p95 and 5.634 ms maximum. The separate pan comparison above captured all timing phases.
+
+## Final continuous gain repeat
+
+The isolated repeat used clean Endpin `27f15967a2f877148cd417eed1729bd99b6966b0` and Airlathe `ad72004cabaa77c79717c2b8d7c44ffa8b9daced`. Cargo resolved both 0.1.0 crates to those local sources. Python and its isolated mode resolved the matching source trees. On Windows the three release SHA-256 hashes were verified together before running.
+
+| File | SHA-256 |
+| --- | --- |
+| airlathe_core.dll | `1260BB2004A6BC5C73B5D2F14A226BD13D463C81ABFB54D40FE5A35A115D84B0` |
+| airlathe.exe | `47B31AB45751DCC34DC47D0EB0DF38B2B8AA354CD73C98A771E058E918E26454` |
+| airlathe-audio.exe | `9876D9C145721B21FB59408CF9FA26312E3878B4F920E7AB779687FA34693928` |
+
+Run `cargo test --release --locked --config target/local.toml paced_night_bloom -- --ignored --nocapture --test-threads=1` for this case alone. The same two CPU loads ran with the same gain motion. Space to first audible PCM took 24.593 ms. The 2,029 drag frames covered 1,657,984 captured frames, peaking at .780959. The 1,708,160 output frames included 1,152 before Play. Endpin reached project frame 1,706,667 with version 2,031 applied and saved and zero pending. All project samples were finite, with no full silent blocks, gaps, skipped blocks or dropped capture frames. The pan comparison above provides the independent-channel check.
+
+| Measurement in ms | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Input frame | .213 | .321 | .415 | .649 |
+| Read capture through control worker | .024 | .032 | .041 | .195 |
+| Wait for control worker, 2,031 samples | .011 | .015 | .020 | .223 |
+
+There were 13,334 active blocks of 13,345 total. Misses before processing, during processing and during capture were all zero. Over-budget count, streaks and longest streak were zero. Maximum wake gap was 4,734,600 ns and maximum wake lateness 2,067,985 ns. Engine processing took 891,921,500 ns total and 326,300 ns maximum. Ring copy took 2,879,900 ns total and 15,300 ns maximum. After the load finished, Stop and joining the native worker took 4.527 ms. Closing the authoring pipe and waiting for a successful child exit took another 16.181 ms. Total teardown including removal of the test workspace took 23.133 ms.
+
+The final gain repeat met the block deadline throughout this run. Earlier missed deadlines remain unresolved. Only the continuous gain case was repeated on these final commits. This is insufficient to guarantee a zero-miss rate under competing workloads or on audio hardware.
+
+## Release checks and limits
+
+Roomful started at `74efd7f590768ccda8ae0de180ab61815cceab4e`. The product and test commit is `d73c00dd697e180ede2d35aef1ef03b934b01b62`. The checks used the Endpin and Airlathe commits listed above, before any subsequent upstream review changes. The final gain measurement preceded a follow-up change to update the note pick and duration indexes on erase and preserve overlapping notes' stacking order. The regular suite ran again after that change and the addition of the external-writer sample assertion. The earlier scale and matrix observations used development worktrees and should not be ascribed to these three release commits.
+
+- `cargo build --release --locked --config target/local.toml`, the locked release test suite, Clippy with warnings denied and the format check passed. The release suite passed 36 tests with the three timing tests opt-in. The Python suite passed 49 tests. `python -m pip wheel --no-deps . -w target/wheels` built the authoring wheel, and `python -m pip check` reported no broken requirements. The desktop binary and output helper are built separately.
+- Manual output matched the 1,706,667-frame Night Bloom reference within 0.000000089407 absolute error. Repeated visits, the selection loop and the within-visit seek matched exactly. Moving a sounding WAV and rescheduling a future note removed the old attack while the independent channel remained exact. The tail comparison's maximum absolute error was below 0.000000000233.
+- Under a two-second writer lock a second adjustment and targeted Undo remained pending, and Stop reached the first writable silent block in .1734 ms in the last manual run. Two external gain edits reached the UI 51.96 and 60.54 ms after the reader received the writer's save notification. This excludes launch and save time and includes UI polling. The next manually requested block reflected both writers. Undo and Redo preserved the unrelated writer, and an overlapping edit produced a conflict. Recovery checked a lost receipt without reapplying the operation.
+- The unsupported instrument test preserved the custom Python file and its parameter through a gain edit, publication and explicit WAV export. Other processor graphs and physical device startup, transport, underruns and latency were not exercised. The window was never displayed. The application and fixture helpers use hidden Windows child processes with pipes for noninteractive work. The test harness does not measure the system's delivery of mouse, keyboard or window events.
+- Structural edits and changed audio sources may trigger a full display refresh or break the current Undo chain. Seeking across discontinuities can reset effect history. The session reports these capabilities separately from offline work. Do not use these measurements as evidence that every workload meets the audio deadline.
