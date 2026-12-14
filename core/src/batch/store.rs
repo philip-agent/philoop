@@ -383,7 +383,23 @@ fn chunk(path: &Path, size: usize) -> Result<Vec<u8>> {
     data.context("corrupt object: missing or damaged audio chunk")
 }
 
-pub fn signal(folder: &Path, m: &Value, [a, b]: Span) -> Result<Signal> {
+pub fn signal(folder: &Path, m: &Value, range: Span) -> Result<Signal> {
+    read_signal(folder, m, range, &mut None)
+}
+
+/// Sorted reads can share the last verified chunk. Bind it to one object
+/// and one traversal, so a subsequent preview always checks the bytes again.
+pub fn reader<'a>(folder: &'a Path, m: &'a Value) -> impl FnMut(Span) -> Result<Signal> + 'a {
+    let mut last = None;
+    move |range| read_signal(folder, m, range, &mut last)
+}
+
+fn read_signal(
+    folder: &Path,
+    m: &Value,
+    [a, b]: Span,
+    last: &mut Option<(usize, Vec<u8>)>,
+) -> Result<Signal> {
     let info = &m["stats"];
     let (frames, channels, rate) = (
         num(&info["frames"]),
@@ -405,7 +421,11 @@ pub fn signal(folder: &Path, m: &Value, [a, b]: Span) -> Result<Signal> {
             .as_str()
             .context("invalid chunk index")?;
         ensure!(is_hash(key), "invalid chunk key");
-        let raw = chunk(&root.join(key), channels * width * 4)?;
+        if last.as_ref().is_none_or(|(index, _)| *index != i) {
+            *last = None; // Release the old allocation before reading the next chunk.
+            *last = Some((i, chunk(&root.join(key), channels * width * 4)?));
+        }
+        let raw = &last.as_ref().unwrap().1;
         for c in 0..channels {
             let offset = (c * width + lo - at) * 4;
             bytemuck::cast_slice_mut(&mut out.row_mut(c)[lo - a..hi - a])

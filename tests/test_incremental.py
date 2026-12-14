@@ -10,6 +10,7 @@ import numpy as np
 
 import airlathe as ep
 from airlathe import audio
+from airlathe.isolation import call
 
 
 DSP = """
@@ -86,6 +87,92 @@ class IterationTests(unittest.TestCase):
         for lo, hi, result in clips:
             for name in targets:
                 self.assertEqual(result.audio(name).tobytes(), full.audio(name)[:, lo:hi].tobytes())
+
+    def test_windows_merge_context_per_node_and_preserve_request_order(self):
+        targets = ["out", "voice", "twice", "fir"]
+        windows = [(64, 65), (0, 1), (60, 64), (68, 71), (61, 65), (127, 128), (64, 65)]
+        opts = dict(self.opts, windows=windows, targets=targets, fresh=True)
+        plan = ep.plan(self.p, **opts)
+        self.assertEqual(plan["windows"], [list(w) for w in windows])
+        self.assertEqual(plan["nodes"]["out"]["requested"], [[0, 1], [60, 65], [68, 71], [127, 128]])
+        self.assertEqual(plan["nodes"]["twice"]["spans"], [[0, 3], [57, 73], [124, 128]])
+        self.assertEqual(plan["nodes"]["voice"]["spans"], [[0, 5], [54, 75], [121, 128]])
+        self.assertEqual(plan["totals"]["compute_frames"], 10 + 23 + 33 + 33)
+        self.assertEqual(plan["totals"]["known_audio_bytes"], 99 * 4)
+        clips = ep.preview(self.p, **opts)
+        self.assertFalse(self.store.exists())
+        self.assertEqual(clips.manifest["plan"]["totals"], plan["totals"])
+        self.assertEqual(clips.manifest["copied_input_bytes"], self.source.stat().st_size)
+        self.assertEqual(clips[0].manifest["stats"], clips[-1].manifest["stats"])
+        self.assertTrue(np.shares_memory(clips[0].audio(), clips[-1].audio()))
+        full = ep.render(self.p, fresh=True, targets=targets, **self.opts)
+        for clip, (a, b) in zip(clips, windows, strict=True):
+            m = clip.manifest
+            self.assertEqual((m["start"], m["stop"], m["frames"]), (a, b, b-a))
+            for name in targets:
+                self.assertFalse(clip.audio(name).flags.writeable)
+                self.assertEqual(m["stats"][name]["frames"], b-a)
+                self.assertEqual(clip.audio(name).tobytes(), full.audio(name)[:, a:b].tobytes())
+
+    def test_windows_pinned_mix_metrics_and_worker_limits(self):
+        run = ep.render(self.p, **self.opts)
+        session = run.audition()
+        self.p["nodes"]["out"]["params"] = {"dry": .75}
+        opts = dict(windows=[(3, 13), (93, 94)], targets=["out", "voice"])
+        with patch("airlathe.incremental.call", side_effect=AssertionError("should stay local")):
+            local = session.preview(self.p, **opts)
+            metrics = session.preview(self.p, retain="metrics", **opts)
+        self.assertEqual(local.manifest["execution"], "pinned")
+        with patch("airlathe.incremental.call", wraps=call) as worker:
+            limited = session.preview(self.p, memory_mb=2048, **opts)
+            worker.assert_called_once()
+        self.assertEqual(limited.manifest["execution"], "isolated")
+        for clip, stats, other in zip(local, metrics, limited, strict=True):
+            self.assertEqual(stats.manifest["stats"], clip.manifest["stats"])
+            with self.assertRaises(KeyError):
+                stats.audio()
+            for name in opts["targets"]:
+                self.assertEqual(clip.audio(name).tobytes(), other.audio(name).tobytes())
+
+    def test_windows_one_worker_and_one_full_fallback_for_edited_processor(self):
+        run = ep.render(self.p, **self.opts)
+        self.p["nodes"]["fir"].update(function="legacy", capabilities={})
+        windows = [(2, 7), (90, 94)]
+        with patch("airlathe.incremental.call", wraps=call) as worker:
+            clips = run.audition().preview(self.p, windows=windows, targets=["fir", "out"])
+            worker.assert_called_once()
+        plan = clips.manifest["plan"]
+        self.assertEqual(plan["totals"]["full_fallbacks"], ["fir"])
+        self.assertEqual(plan["nodes"]["fir"]["spans"], [[0, 128]])
+        self.assertEqual(plan["nodes"]["voice"]["spans"], [[0, 128]])
+        self.assertEqual(plan["nodes"]["out"]["spans"], [[2, 7], [90, 94]])
+        self.assertEqual(len(list((self.store / "runs").iterdir())), 1)
+        full = ep.render(self.p, fresh=True, **self.opts)
+        for clip, (a, b) in zip(clips, windows, strict=True):
+            for name in ("fir", "out"):
+                self.assertEqual(clip.audio(name).tobytes(), full.audio(name)[:, a:b].tobytes())
+
+    def test_invalid_windows_rejected_before_execution(self):
+        with patch("airlathe.incremental.call", side_effect=AssertionError("unexpected worker")):
+            for windows in ([], [1, 2], [(1,)], [(0, 1, 2)], [(0, 1), (1, 129)],
+                            [(-1, 2)], [(1, 1)], [(1.0, 2)], [(False, 3)]):
+                for fn in (ep.plan, ep.preview):
+                    with self.subTest(fn=fn, windows=windows), self.assertRaises(ValueError):
+                        fn(self.p, windows=windows, **self.opts)
+            with self.assertRaises(ValueError):
+                ep.preview(self.p, windows=[(3, 4)], start=1, stop=2, **self.opts)
+        self.assertFalse(self.store.exists())
+
+    def test_window_failure_discards_the_job(self):
+        self.source.write_text("""
+import numpy as np
+def voice(c):
+    return np.zeros((1 if c.start < 50 else 2, c.frames))
+""", encoding="utf8")
+        del self.p["nodes"]["voice"]["capabilities"]["channels"]
+        with self.assertRaisesRegex(ep.WorkerError, "changed layout"):
+            ep.preview(self.p, windows=[(1, 8), (98, 99)], targets=["voice"], **self.opts)
+        self.assertFalse(self.store.exists())
 
     def test_plan_prunes_at_hits_matches_keys_and_reports_costs(self):
         plan = ep.plan(self.p, **self.opts)

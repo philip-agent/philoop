@@ -117,6 +117,23 @@ class _States:
         self.stream.write(state)
 
 
+def _range(task, root, inputs, a, b):
+    name, node = task["name"], task["node"]
+    c = Context(name, node, inputs, root, task["rate"], task["frames"], task["seed"],
+                start=a, stop=b)
+    if node["op"] == "python":
+        try:
+            module = c._load(root / node["source"], "__endpin__")
+            signal = getattr(module, node.get("function", "process"))(c)
+        finally:
+            c._unload()
+    elif node["op"] == "mix":
+        signal = _mix.Mixer(reference=True)(c)
+    else:
+        raise ValueError("unexpected worker operation")
+    return convert(signal, name, b-a, node.get("capabilities", {}).get("channels"))
+
+
 def processor(task):
     """One custom node. Read-only memory maps stay valid for the entire call."""
     name, node = task["name"], task["node"]
@@ -126,7 +143,8 @@ def processor(task):
                for k, path in task["inputs"].items()}
     caps = node.get("capabilities", {})
     lookahead = caps.get("lookahead", 0) if "block" in caps else 0
-    expected = min(task["frames"], b + lookahead) - a
+    spans = task.get("spans")
+    expected = sum(hi-lo for lo, hi in spans) if spans else min(task["frames"], b + lookahead) - a
     if any(x.ndim != 2 or x.dtype != "<f4" or x.shape[1] != expected for x in signals.values()):
         raise ValueError("invalid processor input layout")
     inputs = {port: signals[src] for port, src in node.get("inputs", {}).items()}
@@ -135,19 +153,21 @@ def processor(task):
         with ((tmp / "states").open("wb") if task["save"] else nullcontext()) as stream:
             data = _blocks.process(name, node, inputs, root, task, a, b, state=carry,
                                    writer=_States(stream) if stream else None, width=task["width"])
+    elif spans:
+        # Files pack disjoint spans consecutively. Each invocation gets a
+        # fresh context, namespace and absolute clock, never a spliced input.
+        at = 0
+        for lo, hi in spans:
+            end = at + hi - lo
+            section = {port: x[:, at:end] for port, x in inputs.items()}
+            part = _range(task, root, section, lo, hi)
+            if at == 0:
+                data = np.empty((len(part), expected), dtype="<f4")
+            elif len(part) != len(data):
+                raise ValueError(f"{name}: changed layout across preview windows")
+            data[:, at:end] = part
+            at = end
     else:
-        c = Context(name, node, inputs, root, task["rate"], task["frames"], task["seed"],
-                    start=a, stop=b)
-        if node["op"] == "python":
-            try:
-                module = c._load(root / node["source"], "__endpin__")
-                signal = getattr(module, node.get("function", "process"))(c)
-            finally:
-                c._unload()
-        elif node["op"] == "mix":
-            signal = _mix.Mixer(reference=True)(c)
-        else:
-            raise ValueError("unexpected worker operation")
-        data = convert(signal, name, b-a, caps.get("channels"))
+        data = _range(task, root, inputs, a, b)
     np.save(tmp / "output.npy", data, allow_pickle=False)
     (tmp / "output.json").write_bytes(canonical(dict(channels=len(data))))

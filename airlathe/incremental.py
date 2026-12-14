@@ -5,6 +5,7 @@ Keep NumPy, native libraries and processor imports out of worker bootstrap.
 import json
 import tempfile
 import time
+from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -35,20 +36,37 @@ def _base_path(base):
     return str(base.path if isinstance(base, Render) else Path(base).resolve())
 
 
-def plan(project, *, root=None, store=".airlathe", targets=None, start=None, stop=None,
+def _ranges(p, start, stop, windows):
+    if windows is None:
+        _planning.window(p, start, stop)
+        return dict(start=start, stop=stop)
+    if start is not None or stop is not None:
+        raise ValueError("supply windows or start and stop")
+    if not isinstance(windows, (list, tuple)) or not windows:
+        raise ValueError("expected a nonempty list of windows")
+    result = []
+    for pair in windows:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ValueError("each window must be a (start, stop) pair")
+        result.append(_planning.window(p, *pair))
+    return dict(windows=result)
+
+
+def plan(project, *, root=None, store=".airlathe", targets=None, start=None, stop=None, windows=None,
          base=None, fresh=False, retain=None):
-    """Predict work without running processors or writing the store. Supply both endpoints
-    for a preview plan and an optional prior Render or manifest path to explain changes.
+    """Predict work without running processors or writing the store. Supply start and stop
+    or windows=[(start, stop), ...] for a preview plan. Pass a baseline to explain changes.
     """
     p, root, order, targets = _prepare(project, root, targets)
-    if start is not None or stop is not None:
-        _planning.window(p, start, stop)
+    ranges = {}
+    if start is not None or stop is not None or windows is not None:
+        ranges = _ranges(p, start, stop, windows)
         retain = _policy("targets" if retain is None else retain)
     else:
         retain = _planning.retention("all" if retain is None else retain)
     return _native.invoke(dict(action="plan", project=p, root=str(root),
-                               store=str(Path(store).resolve()), targets=targets, start=start,
-                               stop=stop, base=_base_path(base) if base is not None else None,
+                               store=str(Path(store).resolve()), targets=targets, **ranges,
+                               base=_base_path(base) if base is not None else None,
                                environment=_native.environment(p, order), fresh=fresh, retain=retain))
 
 
@@ -73,32 +91,58 @@ class Preview:
         return write(path, self.audio(node), self.manifest["rate"], pcm16=pcm16)
 
 
-def preview(project, *, start, stop, root=None, store=".airlathe", targets=None, fresh=False,
-            timeout=120, memory_mb=2048, retain="targets", base=None):
-    """Render [start, stop) in a worker without committing. Pass a baseline Render or
-    manifest path to reuse unchanged prefixes and resume checkpointed processors.
-    """
+class PreviewBatch(Sequence):
+    """One job's manifest and a sequence of Preview clips in requested order."""
+
+    def __init__(self, manifest, arrays):
+        self.manifest = manifest
+        for a in arrays.values():
+            a.flags.writeable = False
+        shared = {k: v for k, v in manifest.items() if k != "clips"}
+        self._clips = []
+        for entry in manifest["clips"]:
+            i = entry["offset"]
+            views = {k: a[:, i:i + entry["frames"]] for k, a in arrays.items()}
+            self._clips.append(Preview({**shared, **entry}, views))
+
+    def __len__(self):
+        return len(self._clips)
+
+    def __getitem__(self, index):
+        return self._clips[index]
+
+
+def _result(manifest, tmp, begin):
     import numpy as np
 
+    arrays = {}
+    if manifest["retain"] == "targets":
+        for i, name in enumerate(manifest["targets"]):
+            arrays[name] = np.load(Path(tmp) / f"{i}.npy", allow_pickle=False)
+    manifest["wall_seconds"] = time.perf_counter() - begin
+    return PreviewBatch(manifest, arrays) if "clips" in manifest else Preview(manifest, arrays)
+
+
+def preview(project, *, start=None, stop=None, windows=None, root=None, store=".airlathe",
+            targets=None, fresh=False, timeout=120, memory_mb=2048, retain="targets", base=None):
+    """Render [start, stop) as a Preview or windows=[(start, stop), ...] as a PreviewBatch.
+    One isolated worker handles all windows under one deadline without committing.
+    Pass a baseline Render or manifest path for prefix and checkpoint reuse.
+    """
     begin = time.perf_counter()
     p, root, _, targets = _prepare(project, root, targets)
-    _planning.window(p, start, stop)
+    ranges = _ranges(p, start, stop, windows)
     from .storage import guard
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as locks:
         request = dict(action="preview", project=p, root=str(root), store=str(Path(store).resolve()),
-                       targets=targets, fresh=fresh, start=start, stop=stop,
+                       targets=targets, fresh=fresh, **ranges,
                        base=_base_path(base) if base is not None and not fresh else None,
                        retain=_policy(retain), destination=tmp)
         locks.enter_context(guard(request["store"], create=False))
         if request["base"] is not None:
             locks.enter_context(guard(Path(request["base"]).parent.parent, create=False))
         manifest = call(request, timeout, memory_mb)
-        arrays = {}
-        if retain == "targets":
-            for i, name in enumerate(targets):
-                arrays[name] = np.load(Path(tmp) / f"{i}.npy", allow_pickle=False)
-    manifest["wall_seconds"] = time.perf_counter() - begin
-    return Preview(manifest, arrays)
+        return _result(manifest, tmp, begin)
 
 
 def _stamp(path):
@@ -141,22 +185,22 @@ class Audition:
                         and recipes[name] == info.get("recipe", info["key"])):
                     self._pinned[recipes[name]] = info
 
-    def preview(self, project, *, start, stop, targets=None, retain="targets",
+    def preview(self, project, *, start=None, stop=None, windows=None, targets=None, retain="targets",
                 timeout=None, memory_mb=None):
-        """Preview an edited dict using the baseline files. Changed Python, patch or plugin work
-        and explicit limits force a worker. Use standalone preview for new or edited files.
+        """Preview an edited dict using the baseline files. Supply start and stop or a list
+        of windows for a PreviewBatch. Custom DSP and explicit limits force one worker.
+        Use standalone preview for new or edited files.
         """
         from .storage import guard
         with guard(self._store, create=False):
-            return self._preview(project, start, stop, targets, retain, timeout, memory_mb)
+            return self._preview(project, start, stop, windows, targets, retain, timeout, memory_mb)
 
-    def _preview(self, project, start, stop, targets, retain, timeout, memory_mb):
-        import numpy as np
+    def _preview(self, project, start, stop, windows, targets, retain, timeout, memory_mb):
         begin = time.perf_counter()
         if not isinstance(project, dict):
             raise ValueError("provide an edited project dict with pinned files")
         p, root, order, targets = _prepare(project, self._root, targets)
-        _planning.window(p, start, stop)
+        ranges = _ranges(p, start, stop, windows)
         _policy(retain)
         hashes = {}
         for f in snapshot_files(p):
@@ -170,16 +214,11 @@ class Audition:
             with tempfile.TemporaryDirectory() as tmp:
                 manifest = _native.invoke(dict(
                     action="pinned", job=tmp, project=p, root=str(root), store=str(self._store),
-                    destination=tmp, targets=targets, start=start, stop=stop, retain=retain,
+                    destination=tmp, targets=targets, **ranges, retain=retain,
                     pinned=self._pinned, hashes=hashes, environment=_native.environment(p, order)))
                 if not manifest.get("requires_worker"):
-                    arrays = {}
-                    if retain == "targets":
-                        for i, name in enumerate(targets):
-                            arrays[name] = np.load(Path(tmp) / f"{i}.npy", allow_pickle=False)
-                    manifest["wall_seconds"] = time.perf_counter() - begin
-                    return Preview(manifest, arrays)
-        return preview(p, root=root, store=self._store, targets=targets, start=start, stop=stop,
+                    return _result(manifest, tmp, begin)
+        return preview(p, root=root, store=self._store, targets=targets, **ranges,
                        base=self._base,
                        timeout=120 if timeout is None else timeout,
                        memory_mb=2048 if memory_mb is None else memory_mb, retain=retain)

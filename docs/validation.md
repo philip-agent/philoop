@@ -57,6 +57,18 @@ The tradeoff is more file operations. Cold renders were slower than the historic
 
 The [container tests](../tests/test_sandbox.py) exercised a local Linux Docker engine with cgroup v1 on Windows. The Python fixture checked that a host test variable and an undeclared sibling file were unavailable. It observed only loopback networking and no Docker socket. A Rust patch returned three exact samples through the restricted preview API. The Pulse example returned a 2,000-frame stereo excerpt. Unit tests cover cgroup v1 and v2 validation, invalid file references, missing limits, rejected output and controller timeouts. These are regression checks, not a security certification. See [setup and limits](sandbox.md).
 
+## Eight short echoes
+
+Run `python benchmarks/windows.py` from the checkout root. The [benchmark](../benchmarks/windows.py) pins a 24-second Pulse run, changes the echo gain from 0.31 to 0.07 and requests the dry voice and stereo echo at 48 kHz. Each short window starts 9,213 frames after a hit and lasts 240 frames. Times exclude baseline setup and the separate fresh reference render. Every returned sample matched that reference byte for byte.
+
+| Request | Trial 1 | Trial 2 | Workers | Echo frames computed | Returned float32 bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eight calls | 2.443 s | 2.513 s | 8 | 112,152 | 23,040 |
+| Continuous passage | 0.287 s | 0.305 s | 1 | 1,022,019 | 12,098,880 |
+| [Eight windows together](incremental.md#compare-distant-moments) | 0.268 s | 0.278 s | 1 | 112,152 | 23,040 |
+
+These Windows x64 trials used Python 3.12.14, NumPy 2.3.5 and a release build. The echo needs 13,779 frames of history per window. Both short-window methods read the same 112,152 voice frames for DSP. Returned bytes exclude that context, verification, temporary files and manifests. No node required a full-timeline fallback. Timings vary with the host and the graph.
+
 ## Three-minute edit and audition benchmark before chunked storage
 
 Run `python benchmarks/iteration.py` from the checkout root, or use `--quick` for a 21.6-second smoke test. The [benchmark](../benchmarks/iteration.py) expands Glass Orchard to 180 seconds at 48 kHz, with 1,782 events and 12 nodes. Each trial measures time through copying a usable five-second stereo clip, from 164 to 169 seconds. A one-second output gain dip or a single note velocity edit occurs at 165 seconds. The preview runs before the corresponding edited version is committed. The benchmark requires every edited clip to differ from the baseline and match the corresponding full render byte for byte.

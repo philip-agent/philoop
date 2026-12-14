@@ -148,6 +148,8 @@ clip.export("revision.wav")
 print(clip.manifest["stats"])
 ```
 
+To compare [several moments in one preview](docs/incremental.md#compare-distant-moments), pass `windows=[(start, stop), ...]` to `plan`, `preview` or `edits.preview` in place of `start` and `stop`. Each clip has the same targets. The engine shares overlapping work and returns clips in request order.
+
 For [incremental commits](docs/revisions.md), pass `base=base` to `ep.render` or `--base RUN.json` on the command line. Airlathe shares identical one-second chunks of long signals across revisions automatically. Use `run.audio(start=48000, stop=96000)` for bounded reads. A full read of a chunked signal assembles an array in memory.
 
 Set `retain="targets"` to commit only selected signals or `retain="metrics"` to save the editable inputs, hashes and measurements without new persistent signal files. Snapshots can share files through hard links. Use `run.checkout(directory)` before editing any sources. Check [store usage and cleanup](docs/storage.md) with `airlathe inventory` and `airlathe collect`. The latter previews removal by default.

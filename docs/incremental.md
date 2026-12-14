@@ -1,6 +1,6 @@
 # Planning, previews and retained signals
 
-Use `plan` to predict work, `preview` to inspect an excerpt and `render` to commit a revision. All three accept a JSON path or a project dict plus `root`, a store path and optional named targets. A frame range always means **[start, stop)** in absolute project samples. Each target gets the same requested interval.
+Use `plan` to predict work, `preview` to inspect excerpts and `render` to commit a revision. All three accept a JSON path or a project dict plus `root`, a store path and optional named targets. A frame range always means **[start, stop)** in absolute project samples. Each target gets the same requested intervals.
 
 ```sh
 python -m airlathe describe --section execution --pretty
@@ -51,6 +51,44 @@ Omit both endpoints to plan a complete render. The planner validates the graph, 
 A pinned session sends uncached custom code, projects containing plugins, and calls with explicit `timeout` or `memory_mb` through the isolated worker. Local computations run under the caller's limits. The manifest records `execution` and actual `mixer`. Only use trusted projects. Worker isolation contains crashes and does not restrict filesystem access.
 
 Read the executed plan in `clip.manifest["plan"]`, target measurements in `clip.manifest["stats"]`, and read-only float32 arrays with `clip.audio(name)`. Export with `clip.export("excerpt.wav")`. Choose `retain="metrics"` to omit the target arrays. Previews leave no persistent evidence of an edit unless you save the project, export a file or commit the revision.
+
+## Compare distant moments
+
+To examine several echo attacks and hear a longer phrase around one of them, choose the intervals in the caller. Request the dry and processed targets together. Each edit gets one job.
+
+```python
+import airlathe as ep
+
+targets = ["voice", "echo"]
+run = ep.render("examples/pulse/project.json", targets=targets)
+session = run.audition()
+edit = ep.load(run.project)
+edit["nodes"]["echo"]["params"]["gain"] = 0.07
+hits = edit["nodes"]["voice"]["events"]
+windows = [(e["frame"] + 9213, e["frame"] + 9453) for e in hits]
+windows.append((39012, 60678))
+opts = dict(windows=windows, targets=targets)
+plan = ep.plan(edit, root=run.project.parent, store=run.store, base=run, **opts)
+print(plan["nodes"]["echo"]["spans"], plan["totals"])
+clips = session.preview(edit, **opts)
+for clip in clips:
+    print(clip.manifest["start"], clip.audio("voice").shape, clip.audio("echo").shape)
+clips[-1].export("phrase.wav", "echo")
+```
+
+Pass a nonempty list or tuple of integer pairs instead of `start` and `stop`. `ep.preview` and `session.preview` return a `PreviewBatch`, even for one window. Index or iterate it to get a `Preview` per request in the original order, including repeats. Each clip has absolute bounds, per-target stats and read-only float32 views into the packed targets. Overlapping clips share storage. Copy a view if it needs to outlive the other audio without keeping that storage. Use `retain="metrics"` to omit all returned audio.
+
+The batch manifest reports the execution mode, wall time, shared plan and a `clips` list. Each entry's `offset` indexes the chronologically packed union of output intervals. For a multi-window plan, `windows` preserves the original requests and each node's `requested` lists merged demands. Its `spans` list shows actual reads or computation after expanding history and lookahead and merging touching or overlapping spans. Sample nodes report corresponding `source_spans`. A node computing a change may also read earlier windows from the baseline under `prefix_reads`. Totals count that work once per planned span. File integrity checks can still read whole files.
+
+A range processor gets a separate context for each remaining span. Gaps never become adjacent samples in its input. A block processor runs continuously from a safe checkpoint or frame zero through the last required block. A full-timeline fallback runs once. Check `clips.manifest["plan"]["totals"]` before assuming a short request implies little work. All windows share the same worker, timeout and memory budget when isolation is required. A failed window fails the job. The next edit starts independently.
+
+In the Python CLI, repeat `--window START STOP` on `plan` or `preview`. To export the first target, supply one distinct `--wav` path per window in request order.
+
+```sh
+python -m airlathe preview examples/pulse/project.json --window 9213 9453 --window 39012 60678 --wav hit.wav --wav phrase.wav
+```
+
+Run the [eight-echo benchmark](../benchmarks/windows.py) to compare separate, continuous and multi-window previews against a fresh render. See [measurements](validation.md#eight-short-echoes).
 
 ## Writing a range processor
 

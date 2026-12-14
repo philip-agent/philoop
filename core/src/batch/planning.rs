@@ -159,7 +159,7 @@ fn resume(
         return Ok(None);
     }
     let caps = &n["capabilities"];
-    let partial = job.span.is_some();
+    let partial = !job.windows.is_empty();
     let mut point = if caps.get("block").is_some() {
         store::contract(info, n, job.frames, job.rate, key)?;
         let limit = if partial { start.min(safe) } else { safe };
@@ -269,24 +269,48 @@ fn cached(job: &Job, key: &Value) -> Result<Option<Value>> {
     Ok(None)
 }
 
+/// Merge touching or overlapping intervals, never a gap. Apply again after
+/// expanding processor context, before passing demand on to each parent.
+pub fn union(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.sort_unstable();
+    let mut result: Vec<Span> = Vec::new();
+    for [a, b] in spans {
+        if let Some(last) = result.last_mut().filter(|s| a <= s[1]) {
+            last[1] = last[1].max(b);
+        } else {
+            result.push([a, b]);
+        }
+    }
+    result
+}
+
 fn need(job: &Job, keys: &Value, base: Option<&Baseline>) -> Result<Map> {
     let total = job.frames;
-    let partial = job.span.is_some();
+    let partial = !job.windows.is_empty();
     let all = [0, total];
-    let span = job.span.unwrap_or(all);
     let prefixes = base.filter(|_| !job.fresh).map(|b| b.prefixes(job, keys));
-    let mut wanted: BTreeMap<&str, Span> = job.targets.iter().map(|s| (s.as_str(), span)).collect();
+    let targets = union(job.windows.clone());
+    let mut wanted: BTreeMap<&str, Vec<Span>> = job
+        .targets
+        .iter()
+        .map(|s| (s.as_str(), targets.clone()))
+        .collect();
     let mut rows = Map::new();
     for name in job.order.iter().rev() {
         let n = job.node(name);
         let key = &keys[name];
-        let want = if partial {
-            wanted.get(name.as_str()).copied()
+        let mut work = if partial {
+            union(wanted.remove(name.as_str()).unwrap_or_default())
         } else {
-            Some(span)
+            vec![all]
         };
-        let mut row = json!({"op":n["op"],"key":key,"requested":want,"span":null,"action":"skip","reasons":["behind_cache"],"channels":null});
-        if let Some([mut a, mut b]) = want {
+        let mut row = json!({"op":n["op"],"key":key,"action":"skip","reasons":["behind_cache"],"channels":null});
+        row["requested"] = if job.multi() {
+            json!(work)
+        } else {
+            json!(work.first())
+        };
+        if !work.is_empty() {
             let safe = prefixes.as_ref().map_or(0, |p| p[name]);
             if prefixes.is_some() {
                 row["unchanged_prefix"] = json!(safe);
@@ -294,7 +318,7 @@ fn need(job: &Job, keys: &Value, base: Option<&Baseline>) -> Result<Map> {
             let from_base = base.filter(|old| {
                 let info = &old.manifest["nodes"][name];
                 partial
-                    && safe >= b
+                    && safe >= work[0][1]
                     && !info.is_null()
                     && info["retained"] != false
                     && info.get("recipe").unwrap_or(&info["key"]) == &old.keys[name]
@@ -309,47 +333,68 @@ fn need(job: &Job, keys: &Value, base: Option<&Baseline>) -> Result<Map> {
                 }
             } else if let Some(old) = from_base {
                 let info = &old.manifest["nodes"][name];
-                row["action"] = json!("read");
-                row["reasons"] = json!(["unchanged_prefix"]);
-                row["channels"] = info["stats"]["channels"].clone();
                 row["object_key"] = info["key"].clone();
                 row["from_base"] = json!(true);
                 row["base_recipe"] = old.keys[name].clone();
-            } else {
+                let early = work.partition_point(|s| s[1] <= safe);
+                if early == work.len() {
+                    row["action"] = json!("read");
+                    row["reasons"] = json!(["unchanged_prefix"]);
+                    row["channels"] = info["stats"]["channels"].clone();
+                } else {
+                    row["prefix_reads"] = json!(work.drain(..early).collect::<Vec<_>>());
+                }
+            }
+            if row["action"] != "read" {
                 let caps = &n["capabilities"];
                 row["action"] = json!("compute");
                 row["channels"] = caps["channels"].clone();
                 let block = num(&caps["block"]);
                 if let Some(old) = base {
-                    if let Some(point) = resume(job, name, old, safe, a)? {
-                        a = num(&point["frame"]);
+                    if let Some(point) = resume(job, name, old, safe, work[0][0])? {
+                        work[0][0] = num(&point["frame"]);
                         row["resume"] = point;
                     }
                 }
                 if partial {
                     let look = num(&caps["lookahead"]);
                     if block > 0 {
-                        a = num(&row["resume"]["frame"]);
-                        b = b.div_ceil(block).saturating_mul(block).min(total);
+                        // After the first changed frame no later baseline state
+                        // is safe. Advance once through the last needed block.
+                        let a = num(&row["resume"]["frame"]);
+                        let b = work.last().unwrap()[1]
+                            .div_ceil(block)
+                            .saturating_mul(block)
+                            .min(total);
+                        work = vec![[a, b]];
                         row["input_span"] = json!([a, b.saturating_add(look).min(total)]);
                     } else if caps["range"] == true {
-                        a = a.saturating_sub(num(&caps["history"]));
-                        b = b.saturating_add(look).min(total);
+                        let history = num(&caps["history"]);
+                        for [a, b] in &mut work {
+                            *a = a.saturating_sub(history);
+                            *b = b.saturating_add(look).min(total);
+                        }
+                        work = union(work);
                     } else if matches!(text(n, "op"), "python" | "plugin" | "patch") {
-                        a = 0;
-                        b = total;
+                        work = vec![all];
                         row["action"] = json!("full");
                         row["fallback"] = json!("requires_full_timeline");
                     }
-                    let stop = row["input_span"].get(1).map_or(b, num);
                     for src in parents(n) {
-                        let w = wanted.entry(src).or_insert([a, stop]);
-                        w[0] = w[0].min(a);
-                        w[1] = w[1].max(stop);
+                        let w = wanted.entry(src).or_default();
+                        if let Some(input) = row.get("input_span") {
+                            w.push(interval(input));
+                        } else {
+                            w.extend_from_slice(&work);
+                        }
                     }
                 }
             }
-            row["span"] = json!([a, b]);
+        }
+        if job.multi() {
+            row["spans"] = json!(work);
+        } else {
+            row["span"] = json!(work.first());
         }
         rows.insert(name.clone(), row);
     }
@@ -381,10 +426,16 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
         }
         let mut row = rows.remove(name).unwrap();
         let n = job.node(name);
-        let [a, b] = span(&row);
+        let work = spans(&row);
+        let frames = work.iter().map(|[a, b]| b - a).sum::<usize>();
+        let prefix = list(&row["prefix_reads"])
+            .iter()
+            .map(interval)
+            .map(|[a, b]| b - a)
+            .sum::<usize>();
         let hit = row["action"] == "read";
         let parents = parents(n);
-        let deps = if hit && job.span.is_some() {
+        let deps = if hit && !job.windows.is_empty() {
             BTreeSet::new()
         } else {
             parents.clone()
@@ -401,7 +452,7 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
         row["dependencies"] = json!(deps);
         row["level"] = json!(level);
         if !hit {
-            let estimate = estimate(base, name, n, b - a);
+            let estimate = estimate(base, name, n, frames);
             row["estimated_process_seconds"] = json!(estimate);
             if let Some(time) = estimate {
                 seconds += time;
@@ -431,7 +482,15 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
                 "sample" => {
                     let wave = audio::Wave::open(&job.root.join(text(&n["files"], "audio")))?;
                     row["channels"] = json!(wave.channels);
-                    row["source_span"] = json!(wave.span(&n["params"], job.rate, [a, b])?);
+                    let sources = work
+                        .iter()
+                        .map(|&s| wave.span(&n["params"], job.rate, s))
+                        .collect::<Result<Vec<_>>>()?;
+                    if job.multi() {
+                        row["source_spans"] = json!(sources);
+                    } else {
+                        row["source_span"] = json!(sources[0]);
+                    }
                 }
                 "mix" => {
                     let widths: BTreeSet<_> =
@@ -458,8 +517,9 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
         add(
             &mut cost,
             if hit { "read_frames" } else { "compute_frames" },
-            b - a,
+            frames,
         );
+        add(&mut cost, "read_frames", prefix);
         let keep = job.keep(name);
         if keep {
             push(&mut cost, "retained_nodes", name);
@@ -468,8 +528,8 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
             push(&mut cost, "unknown_channels", name);
             row["audio_bytes"] = Value::Null;
         } else {
-            let frames = if job.span.is_some() {
-                b - a
+            let frames = if !job.windows.is_empty() {
+                frames.checked_add(prefix).context("signal too large")?
             } else {
                 job.frames
             };
@@ -490,13 +550,28 @@ pub fn build(job: &Job, base: Option<&Baseline>) -> Result<Value> {
     } else {
         Value::Null
     };
-    Ok(
-        json!({"version":1,"mode":if job.span.is_some(){"preview"}else{"render"},"span":job.span.unwrap_or([0,job.frames]),
+    let mut plan = json!({"version":1,"mode":if job.windows.is_empty(){"render"}else{"preview"},
         "project_frames":job.frames,"rate":job.rate,"targets":job.targets,"fresh":job.fresh,"retain":job.retain,
-        "snapshot":job.snapshot,"levels":levels,"totals":cost,"nodes":rows}),
-    )
+        "snapshot":job.snapshot,"levels":levels,"totals":cost,"nodes":rows});
+    if job.multi() {
+        plan["windows"] = json!(job.windows);
+    } else {
+        plan["span"] = json!(job.windows.first().copied().unwrap_or([0, job.frames]));
+    }
+    Ok(plan)
+}
+
+pub fn interval(pair: &Value) -> Span {
+    [num(&pair[0]), num(&pair[1])]
+}
+
+pub fn spans(row: &Value) -> Vec<Span> {
+    match row.get("spans") {
+        Some(ranges) => list(ranges).iter().map(interval).collect(),
+        None => vec![span(row)],
+    }
 }
 
 pub fn span(row: &Value) -> Span {
-    [num(&row["span"][0]), num(&row["span"][1])]
+    interval(&row["span"])
 }

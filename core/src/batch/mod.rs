@@ -274,7 +274,7 @@ struct Job {
     order: Vec<String>,
     frames: usize,
     rate: usize,
-    span: Option<Span>,
+    windows: Vec<Span>,
     retain: String,
     fresh: bool,
     hashes: Value,
@@ -292,30 +292,38 @@ impl Job {
         };
         let order = project::validate(p, &targets)?;
         let (rate, frames) = (num(&p["rate"]), num(&p["frames"]));
-        let span = if !request["start"].is_null() || !request["stop"].is_null() {
-            let start = request["start"].as_u64().context("expected start")? as usize;
-            let stop = num(&request["stop"]);
-            ensure!(
-                start < stop && stop <= frames,
-                "expected 0 <= start < stop <= project frames"
-            );
-            Some([start, stop])
+        let endpoints = !request["start"].is_null() || !request["stop"].is_null();
+        let windows = if !request["windows"].is_null() {
+            ensure!(!endpoints, "use windows or start and stop");
+            let spans: Vec<Span> = serde_json::from_value(request["windows"].clone())?;
+            ensure!(!spans.is_empty(), "expected nonempty windows");
+            spans
+        } else if endpoints {
+            vec![serde_json::from_value(json!([
+                request["start"],
+                request["stop"]
+            ]))?]
         } else {
-            None
+            Vec::new()
         };
+        ensure!(
+            windows.iter().all(|&[a, b]| a < b && b <= frames),
+            "expected 0 <= start < stop <= project frames"
+        );
+        let partial = !windows.is_empty();
         let action = text(&request, "action");
         ensure!(
             action == "plan"
-                || (matches!(action, "render" | "snapshot" | "inspect") && span.is_none())
-                || (matches!(action, "preview" | "pinned") && span.is_some()),
+                || (matches!(action, "render" | "snapshot" | "inspect") && !partial)
+                || (matches!(action, "preview" | "pinned") && partial),
             "invalid action or interval"
         );
         let retain = request["retain"]
             .as_str()
-            .unwrap_or(if span.is_some() { "targets" } else { "all" })
+            .unwrap_or(if partial { "targets" } else { "all" })
             .to_owned();
         ensure!(
-            matches!(retain.as_str(), "targets" | "metrics") || (span.is_none() && retain == "all"),
+            matches!(retain.as_str(), "targets" | "metrics") || (!partial && retain == "all"),
             "invalid retention"
         );
         let root = PathBuf::from(text(&request, "root"));
@@ -338,7 +346,7 @@ impl Job {
             order,
             frames,
             rate,
-            span,
+            windows,
             retain,
             fresh,
             hashes,
@@ -352,8 +360,11 @@ impl Job {
     fn node(&self, name: &str) -> &Value {
         &self.p()["nodes"][name]
     }
+    fn multi(&self) -> bool {
+        !self.request["windows"].is_null()
+    }
     fn keep(&self, name: &str) -> bool {
-        self.span.is_none()
+        self.windows.is_empty()
             && (self.retain == "all"
                 || (self.retain == "targets" && self.targets.iter().any(|n| n == name)))
     }

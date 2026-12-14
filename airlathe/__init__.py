@@ -14,14 +14,14 @@ from pathlib import Path
 from ._planning import retention
 from .monitor import monitor_project
 from .performance import backing_slices, performance_project
-from .incremental import Audition, Preview, _base_path, plan, preview
+from .incremental import Audition, Preview, PreviewBatch, _base_path, plan, preview
 from .isolation import WorkerError, call
 from .project import atomic_write, canonical, digest, load, save, sha, snapshot_files, validate
 from .transport import Session, devices, perform, play, record, rehearse
 from .storage import collect, guard, inventory
 from .sandbox import _load_project, sandbox
 
-__all__ = ["render", "batch", "plan", "preview", "Preview", "Audition",
+__all__ = ["render", "batch", "plan", "preview", "Preview", "PreviewBatch", "Audition",
            "backing_slices",
            "performance_project", "monitor_project",
            "collect", "inventory", "inspect_project", "sandbox", "run",
@@ -288,10 +288,13 @@ def describe():
                                          policy="The standalone CLI runs trusted plugin jobs in a Rust worker "
                                                 "with a 120 second default deadline. Use Python for memory "
                                                 "limits and custom processors."),
-                               plan="plan(project, base=run) estimates full work. Add start and stop for preview.",
+                               plan="plan(project, base=run) estimates full work. Add start and stop or windows for preview.",
                                actions=["skip", "read", "compute", "full"],
                                preview="preview(project, start=0, stop=4800) returns ephemeral targets",
                                audition="run.audition().preview(edited_dict, start=0, stop=4800) pins files",
+                               windows="plan, preview and Audition.preview accept windows=[(start, stop), ...] "
+                                       "in place of endpoints. One job, shared targets and limits, "
+                                       "PreviewBatch clips in request order, including duplicates.",
                                capabilities="Python opts into range=true or a fixed block size in frames",
                                block=dict(block="positive integer frames, last block may be shorter",
                                           returns="(audio, state_bytes), initially b''",

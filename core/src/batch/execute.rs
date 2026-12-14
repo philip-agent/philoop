@@ -2,10 +2,14 @@
 //! NumPy reference mixer enter the worker callback.
 use super::*;
 use audio::Signal;
-use planning::{span, Baseline};
+use planning::{interval, span, spans, Baseline};
 use project::parents;
 use std::io::Seek;
 use store::Product;
+
+fn reference_mix(job: &Job) -> bool {
+    job.environment["mix"]["backend"] == "numpy" && job.request["action"] != "pinned"
+}
 
 struct Processor<'a> {
     job: &'a Job,
@@ -13,6 +17,7 @@ struct Processor<'a> {
     base: Option<&'a Baseline>,
     name: &'a str,
     row: &'a Value,
+    ranges: &'a [Span],
     recipe: &'a Value,
     pending: Option<&'a Path>,
     mapped: Value,
@@ -22,19 +27,14 @@ impl Processor<'_> {
     fn process(&self, inputs: &BTreeMap<&str, Signal>, host: &mut Host) -> Result<Product> {
         let j = self.job;
         let n = j.node(self.name);
-        let range = span(self.row);
+        let range = self.ranges[0];
         let op = text(n, "op");
         let mut product = match op {
             "sample" => Product::new(
                 audio::Wave::open(&self.source.join(text(&n["files"], "audio")))?
                     .sample(n, j.rate, range)?,
             ),
-            "mix"
-                if j.environment["mix"]["backend"] != "numpy"
-                    || j.request["action"] == "pinned" =>
-            {
-                Product::new(audio::mix(n, range, inputs)?)
-            }
+            "mix" if !reference_mix(j) => Product::new(audio::mix(n, range, inputs)?),
             "patch" => Product::new(audio::patch(n, j.rate, j.frames, inputs)?),
             "plugin" => plugin::process(j, n, self.source, &inputs[text(&n["inputs"], "audio")])?,
             _ => self.foreign(inputs, host)?,
@@ -78,7 +78,7 @@ impl Processor<'_> {
     fn foreign(&self, inputs: &BTreeMap<&str, Signal>, host: &mut Host) -> Result<Product> {
         let j = self.job;
         let n = j.node(self.name);
-        let [a, b] = span(self.row);
+        let [a, b] = self.ranges[0];
         let dir = tempfile::tempdir_in(&j.work)?;
         let tmp = dir.path();
         let mut paths = self.mapped.clone();
@@ -128,17 +128,20 @@ impl Processor<'_> {
                 "missing checkpoint at frame {a}"
             );
         }
-        host(
-            &json!({"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
-            "frames":j.frames,"start":a,"stop":b,"seed":j.p().get("seed").unwrap_or(&json!(0)),"width":width,"save":save}),
-        )?;
+        let mut task = json!({"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
+            "frames":j.frames,"start":a,"stop":b,"seed":j.p().get("seed").unwrap_or(&json!(0)),"width":width,"save":save});
+        if self.ranges.len() > 1 {
+            task["spans"] = json!(self.ranges);
+        }
+        host(&task)?;
         let layout = read_json(&tmp.join("output.json"))?;
         let channels = num(&layout["channels"]);
         ensure!(
             channels > 0 && caps.get("channels").is_none_or(|v| num(v) == channels),
             "output width differs from declared channels"
         );
-        let signal = store::read_npy(&tmp.join("output.npy"), channels, b - a, [0, b - a])?;
+        let frames = self.ranges.iter().map(|[a, b]| b - a).sum();
+        let signal = store::read_npy(&tmp.join("output.npy"), channels, frames, [0, frames])?;
         if let Some(out) = &mut states {
             let mut incoming = fs::File::open(tmp.join("states"))?;
             let mut frame = a.saturating_add(step);
@@ -186,7 +189,8 @@ fn save_point(file: &mut fs::File, index: &mut Value, frame: usize, bytes: &[u8]
 fn counts<'a>(job: &'a Job, plan: &Value) -> BTreeMap<&'a str, usize> {
     let mut users = BTreeMap::new();
     for name in &job.order {
-        if job.span.is_none() || matches!(text(&plan["nodes"][name], "action"), "compute" | "full")
+        if job.windows.is_empty()
+            || matches!(text(&plan["nodes"][name], "action"), "compute" | "full")
         {
             for src in parents(job.node(name)) {
                 *users.entry(src).or_insert(0) += 1;
@@ -287,6 +291,7 @@ pub fn commit(
                 base,
                 name,
                 row,
+                ranges: &[[a, b]],
                 recipe: &stable[name],
                 pending: temp.as_ref().map(|d| d.path()),
                 mapped,
@@ -359,7 +364,12 @@ pub fn commit(
     )
 }
 
-fn read_cached(job: &Job, base: Option<&Baseline>, name: &str, row: &Value) -> Result<Signal> {
+fn open_cached(
+    job: &Job,
+    base: Option<&Baseline>,
+    name: &str,
+    row: &Value,
+) -> Result<(PathBuf, Value)> {
     let from_base = row["from_base"] == true;
     let store = if from_base {
         &base.context("missing baseline")?.store
@@ -407,7 +417,107 @@ fn read_cached(job: &Job, base: Option<&Baseline>, name: &str, row: &Value) -> R
             "baseline signal changed"
         );
     }
-    store::signal(&folder, &m, span(row))
+    Ok((folder, m))
+}
+
+// Ordered by exclusive end. A computed span can start inside a prefix
+// read (history or checkpoint), but only the read is valid for that demand.
+#[derive(Default)]
+struct Parts(BTreeMap<usize, Signal>);
+
+impl Parts {
+    fn insert(&mut self, end: usize, signal: Signal) -> Result<()> {
+        if let Some(first) = self.0.values().next() {
+            ensure!(
+                first.channels == signal.channels,
+                "changed layout across preview windows"
+            );
+        }
+        self.0.insert(end, signal);
+        Ok(())
+    }
+
+    fn pack(&self, ranges: &[Span]) -> Result<Signal> {
+        let first = self.0.values().next().context("missing input signal")?;
+        let mut out = Signal::new(first.channels, ranges.iter().map(|[a, b]| b - a).sum())?;
+        let mut at = 0;
+        for &[a, b] in ranges {
+            let (&end, signal) = self
+                .0
+                .range(b..)
+                .next()
+                .context("missing preview interval")?;
+            let offset = end - signal.frames;
+            ensure!(a >= offset, "missing preview context");
+            for c in 0..signal.channels {
+                out.row_mut(c)[at..at + (b - a)]
+                    .copy_from_slice(&signal.row(c)[a - offset..b - offset]);
+            }
+            at += b - a;
+        }
+        Ok(out)
+    }
+
+    fn unpack(&mut self, ranges: &[Span], signal: Signal) -> Result<()> {
+        if ranges.len() == 1 {
+            return self.insert(ranges[0][1], signal);
+        }
+        let mut at = 0;
+        for &[a, b] in ranges {
+            self.insert(b, signal.slice([at, at + (b - a)])?)?;
+            at += b - a;
+        }
+        Ok(())
+    }
+}
+
+// Pack just the union of the requested output, once per target. Even
+// overlapping and duplicate requests share samples in the return files.
+fn clips(windows: &[Span]) -> (Vec<Span>, Vec<Value>) {
+    let ranges = planning::union(windows.to_vec());
+    let mut offsets = BTreeMap::new();
+    let mut offset = 0;
+    for &[a, b] in &ranges {
+        offsets.insert(a, offset);
+        offset += b - a;
+    }
+    let entries = windows
+        .iter()
+        .map(|&[a, b]| {
+            let (&first, &at) = offsets.range(..=a).next_back().unwrap();
+            json!({"start":a,"stop":b,"frames":b-a,"offset":at+(a-first),"stats":{}})
+        })
+        .collect();
+    (ranges, entries)
+}
+
+fn output(
+    job: &Job,
+    name: &str,
+    parts: &Parts,
+    ranges: &[Span],
+    entries: &mut [Value],
+) -> Result<()> {
+    let packed = parts.pack(ranges)?;
+    let mut measured = BTreeMap::<Span, usize>::new();
+    for i in 0..entries.len() {
+        let at = num(&entries[i]["offset"]);
+        let frames = num(&entries[i]["frames"]);
+        entries[i]["stats"][name] = if let Some(prior) = measured.insert([at, at + frames], i) {
+            entries[prior]["stats"][name].clone()
+        } else if frames == packed.frames {
+            packed.stats(job.rate)
+        } else {
+            packed.slice([at, at + frames])?.stats(job.rate)
+        };
+    }
+    if job.retain == "targets" {
+        let dest = Path::new(text(&job.request, "destination"));
+        for (i, _) in job.targets.iter().enumerate().filter(|(_, s)| *s == name) {
+            store::write_npy(&dest.join(format!("{i}.npy")), &packed)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn preview(
@@ -431,10 +541,9 @@ pub fn preview(
     } else {
         store::preview_files(job, plan, &source)?
     };
-    let [start, stop] = job.span.unwrap();
+    let (ranges, mut entries) = clips(&job.windows);
     let mut users = counts(job, plan);
-    let mut buffers: BTreeMap<&str, Signal> = BTreeMap::new();
-    let mut stats = json!({});
+    let mut buffers: BTreeMap<&str, Parts> = BTreeMap::new();
     for name in &job.order {
         let row = &plan["nodes"][name];
         if row["action"] == "skip" {
@@ -442,50 +551,63 @@ pub fn preview(
         }
         let phase = Instant::now();
         job.stage(&format!("preview {name}"))?;
-        let [a, b] = span(row);
-        let signal = if row["action"] == "read" {
-            read_cached(job, base, name, row)?
-        } else {
-            let n = job.node(name);
-            let mut inputs = BTreeMap::new();
-            let stop = row["input_span"].get(1).map_or(b, num);
-            for src in parents(n) {
-                let offset = span(&plan["nodes"][src])[0];
-                let data = buffers.get(src).context("missing input signal")?;
-                inputs.insert(src, data.slice([a - offset, stop - offset])?);
+        let mut parts = Parts::default();
+        let hit = row["action"] == "read";
+        let work = spans(row);
+        if hit || row.get("prefix_reads").is_some() {
+            let (folder, meta) = open_cached(job, base, name, row)?;
+            let reads = if hit {
+                work.clone()
+            } else {
+                list(&row["prefix_reads"]).iter().map(interval).collect()
+            };
+            let mut read = store::reader(&folder, &meta);
+            for range in reads {
+                parts.insert(range[1], read(range)?)?;
             }
+        }
+        if !hit {
+            let n = job.node(name);
             let source = if n["op"] == "sample" {
                 &job.root
             } else {
                 &source
             };
-            Processor {
-                job,
-                source,
-                base,
-                name,
-                row,
-                recipe: &row["key"],
-                pending: None,
-                mapped: json!({}),
-            }
-            .process(&inputs, host)?
-            .signal
-        };
-        if job.targets.contains(name) {
-            let clip = signal.slice([start - a, stop - a])?;
-            stats[name] = clip.stats(job.rate);
-            if job.retain == "targets" {
-                for (i, _) in job.targets.iter().enumerate().filter(|(_, s)| *s == name) {
-                    store::write_npy(
-                        &Path::new(text(&job.request, "destination")).join(format!("{i}.npy")),
-                        &clip,
-                    )?;
+            // Share a single exchange of planar inputs and outputs with the
+            // host. Native DSP still runs directly on one interval at a time.
+            let group = if n["op"] == "python" || (n["op"] == "mix" && reference_mix(job)) {
+                work.len()
+            } else {
+                1
+            };
+            for ranges in work.chunks(group) {
+                let mut inputs = BTreeMap::new();
+                let input = row.get("input_span").map(interval);
+                let demand = input.as_ref().map_or(ranges, std::slice::from_ref);
+                for src in parents(n) {
+                    let data = buffers.get(src).context("missing input signal")?;
+                    inputs.insert(src, data.pack(demand)?);
                 }
+                let product = Processor {
+                    job,
+                    source,
+                    base,
+                    name,
+                    row,
+                    ranges,
+                    recipe: &row["key"],
+                    pending: None,
+                    mapped: json!({}),
+                }
+                .process(&inputs, host)?;
+                parts.unpack(ranges, product.signal)?;
             }
         }
+        if job.targets.contains(name) {
+            output(job, name, &parts, &ranges, &mut entries)?;
+        }
         if users.contains_key(name.as_str()) {
-            buffers.insert(name, signal);
+            buffers.insert(name, parts);
         }
         for src in list(&row["dependencies"]) {
             let id = src.as_str().unwrap();
@@ -503,10 +625,16 @@ pub fn preview(
             "WAV changed during preview: {name}"
         );
     }
-    Ok(
-        json!({"plan":plan,"targets":job.targets,"retain":job.retain,"stats":stats,
+    let mut manifest = json!({"plan":plan,"targets":job.targets,"retain":job.retain,
         "execution":if pinned{"pinned"}else if job.request["standalone"]==true{"standalone"}else{"isolated"},
         "mixer":if pinned{"rust"}else{text(&job.environment["mix"],"backend")},
-        "rate":job.rate,"start":start,"stop":stop,"frames":stop-start,"project_frames":job.frames,"copied_input_bytes":copied}),
-    )
+        "rate":job.rate,"project_frames":job.frames,"copied_input_bytes":copied});
+    if job.multi() {
+        manifest["clips"] = Value::Array(entries);
+    } else {
+        let entry = entries[0].as_object_mut().unwrap();
+        entry.remove("offset");
+        manifest.as_object_mut().unwrap().append(entry);
+    }
+    Ok(manifest)
 }

@@ -98,7 +98,7 @@ def cli():
     p.add_argument("--timeout", type=float, default=15)
     p.add_argument("--memory-mb", type=int, default=2048)
     for name, hint in [("plan", "predict work and cache reuse without executing processors"),
-                       ("preview", "execute a trusted project over a frame range"),
+                       ("preview", "execute a trusted project over one or more frame ranges"),
                        ("render", "commit a trusted project"),
                        ("batch", "render trusted project paths in parallel")]:
         p = commands.add_parser(name, help=hint)
@@ -112,11 +112,15 @@ def cli():
         if name != "plan":
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--memory-mb", type=int, default=2048)
-        if name in ("render", "preview"):
+        if name == "render":
             p.add_argument("--wav", help="export first target as float WAV")
+        if name == "preview":
+            p.add_argument("--wav", action="append", help="export first target, one path per window")
         if name in ("plan", "preview"):
-            p.add_argument("--start", type=int, required=name == "preview", help="first project frame")
-            p.add_argument("--stop", type=int, required=name == "preview", help="exclusive end frame")
+            p.add_argument("--start", type=int, help="first project frame")
+            p.add_argument("--stop", type=int, help="exclusive end frame")
+            p.add_argument("--window", dest="windows", type=int, nargs=2, action="append",
+                           metavar=("START", "STOP"), help="repeat in place of --start and --stop")
             p.add_argument("--pretty", action="store_true", help="indent JSON for terminal reading")
         p.add_argument("--retain", choices=["targets", "metrics"] if name == "preview" else
                        ["all", "targets", "metrics"], default=argparse.SUPPRESS,
@@ -185,10 +189,21 @@ def dispatch(args):
         wav = args.pop("wav")
         if wav is not None and args.get("retain") == "metrics":
             raise ValueError("--wav requires retained audio, remove --retain metrics")
-        run = preview(**args) if op == "preview" else render(**args)
+        if op == "preview":
+            windows = args["windows"]
+            if wav and len(wav) != (len(windows) if windows else 1):
+                raise ValueError("provide one --wav per window")
+            if wav and len({Path(path).resolve() for path in wav}) != len(wav):
+                raise ValueError("use a different --wav path for each window")
+            result = preview(**args)
+            if wav:
+                for clip, path in zip(result if windows else [result], wav, strict=True):
+                    clip.export(path)
+            return result.manifest
+        run = render(**args)
         if wav is not None:
             run.export(wav)
-        return run.manifest if op == "preview" else summary(run)
+        return summary(run)
     if op == "export":
         run = open_run(args["manifest"])
         return dict(wav=str(run.export(args["wav"], args["node"], pcm16=args["pcm16"])))

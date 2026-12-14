@@ -50,6 +50,20 @@ class IterationCLI(unittest.TestCase):
         self.cli("preview", *args, "--retain", "metrics")
         self.assertFalse(self.store.exists())
 
+    def test_windows_export_in_request_order(self):
+        args = ["--window", "28", "32", "--window", "1", "7", "--target", "dry"]
+        second = self.root / "second.wav"
+        plan = self.cli("plan", *args)
+        self.assertEqual(plan["totals"]["compute_frames"], 10)
+        self.cli("preview", *args, "--wav", self.wav, ok=False)
+        self.cli("preview", *args, "--wav", self.wav, "--wav", self.wav, ok=False)
+        self.assertFalse(self.wav.exists())
+        report = self.cli("preview", *args, "--wav", self.wav, "--wav", second)
+        self.assertEqual(report["plan"]["windows"], [[28, 32], [1, 7]])
+        np.testing.assert_array_equal(audio.read(self.wav)[1], self.source[:, 28:])
+        np.testing.assert_array_equal(audio.read(second)[1], self.source[:, 1:7])
+        self.assertFalse(self.store.exists())
+
     def test_retention_and_base(self):
         run = self.cli("render", "--retain", "targets")
         self.assertTrue(run["nodes"]["print"]["retained"])

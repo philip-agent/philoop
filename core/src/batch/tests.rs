@@ -121,6 +121,52 @@ fn custom_dsp_is_only_entered_after_planning_and_never_on_a_cache_hit() -> Resul
 }
 
 #[test]
+fn sorted_windows_share_verified_chunks_only_within_a_read() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    fs::write(root.path().join("context.md"), b"notes")?;
+    let run = native(example(root.path(), work.path()))?;
+    let info = &run["nodes"]["voice"];
+    let store = root.path().join("store");
+    let folder = store.join("objects").join(text(info, "key"));
+    let mut read = store::reader(&folder, info);
+    assert_eq!(read([0, 1])?.data, [0.5]);
+    let hash = info["chunks"]["hashes"][0].as_str().unwrap();
+    fs::write(store.join("chunks").join(hash), b"damaged")?;
+    assert_eq!(read([4, 5])?.data, [0.5]);
+    assert!(store::reader(&folder, info)([4, 5]).is_err());
+    assert!(read([6, 10]).is_err());
+    Ok(())
+}
+
+#[test]
+fn sparse_preview_skips_invalid_audio_between_windows() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let mut data = audio::Signal::new(1, 100_000)?;
+    data.data[50_000] = f32::NAN;
+    data.data[99_999] = 0.5;
+    write_wave(&root.path().join("a.wav"), 48000, &data)?;
+    let mut req = example(root.path(), work.path());
+    req["project"] = json!({"version":1,"frames":100000,"rate":48000,"output":"out",
+        "nodes":{"out":{"op":"sample","files":{"audio":"a.wav"}}}});
+    req["action"] = json!("preview");
+    req["destination"] = json!(work.path());
+    for invalid in [json!([]), json!([[0, 1], [false, 2]]), json!([[0, 100001]])] {
+        req["windows"] = invalid;
+        assert!(Job::new(req.clone()).is_err());
+    }
+    req["windows"] = json!([[99999, 100000], [0, 2], [1, 2]]);
+    let m = native(req)?;
+    assert_eq!(m["plan"]["totals"]["compute_frames"], 3);
+    assert_eq!(m["clips"][0]["offset"], 2);
+    assert_eq!(m["clips"][0]["stats"]["out"]["peak"], 0.5);
+    let packed = store::read_npy(&work.path().join("0.npy"), 1, 3, [0, 3])?;
+    assert_eq!(packed.data, [0., 0., 0.5]);
+    Ok(())
+}
+
+#[test]
 fn only_requested_windows_are_decoded_and_negative_gain_applies_to_silence() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("a.wav");

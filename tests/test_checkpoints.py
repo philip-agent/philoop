@@ -111,6 +111,26 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(np.array_equal(base.audio(), fresh.audio()))
         self.assertEqual(len(list((self.store / "runs").iterdir())), 1)
 
+    def test_windows_read_early_prefix_and_resume_once_with_lookahead(self):
+        base = ep.render(self.p, **self.opts)
+        p = self.edit()
+        windows = [(65, 66), (1, 3), (55, 57)]
+        targets = ["fx", "voice"]
+        clips = base.audition().preview(p, windows=windows, targets=targets)
+        plan = clips.manifest["plan"]
+        fx = plan["nodes"]["fx"]
+        self.assertEqual(fx["prefix_reads"], [[1, 3]])
+        self.assertEqual(fx["resume"]["frame"], 48)
+        self.assertEqual(fx["spans"], [[48, 72]])
+        self.assertEqual(plan["nodes"]["send"]["spans"], [[48, 74]])
+        self.assertEqual(plan["totals"]["checkpoint_bytes"], 8)
+        self.assertEqual(plan["totals"]["read_frames"], 4)
+        self.assertEqual(plan["totals"]["compute_frames"], 24 + 26 + 26)
+        fresh = ep.render(p, fresh=True, targets=targets, **self.opts)
+        for clip, (a, b) in zip(clips, windows, strict=True):
+            for name in targets:
+                self.assertEqual(clip.audio(name).tobytes(), fresh.audio(name)[:, a:b].tobytes())
+
     def test_lookahead_and_exact_event_edges(self):
         run = ep.render(self.p, **self.opts)
         for at, expected in ((0, 0), (15, 0), (17, 0), (18, 16), (48, 32), (49, 32), (50, 48)):
