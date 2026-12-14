@@ -401,15 +401,55 @@ struct Run {
     epoch: u64,
     lease: Option<(fs::File, PathBuf, Arc<Mutex<Child>>)>,
 }
-impl Fence {
-    pub fn revoke(&self) {
-        let mut run = self.0.lock().unwrap();
-        run.epoch += 1;
-        if let Some((file, scope, child)) = run.lease.take() {
+impl Run {
+    fn revoke(&mut self) {
+        self.epoch += 1;
+        if let Some((file, scope, child)) = self.lease.take() {
             drop(file);
             let _ = fs::remove_file(scope);
             let _ = child.lock().unwrap().kill();
         }
+    }
+}
+impl Fence {
+    pub fn revoke(&self) {
+        self.0.lock().unwrap().revoke()
+    }
+
+    // A large import can occupy the authoring worker long after the selected
+    // process exits. A descendant may also keep its output pipe open.
+    fn watch(&self, child: Arc<Mutex<Child>>) -> Result<()> {
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::io::AsHandle;
+            child.lock().unwrap().as_handle().try_clone_to_owned()?
+        };
+        let fence = self.clone();
+        thread::Builder::new()
+            .name("Roomful listening lifetime".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+                    // SAFETY: the duplicate is owned here until the wait returns.
+                    // Fail closed on a wait error.
+                    unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) };
+                }
+                #[cfg(not(windows))]
+                while matches!(child.lock().unwrap().try_wait(), Ok(None)) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                let mut run = fence.0.lock().unwrap();
+                if run
+                    .lease
+                    .as_ref()
+                    .is_some_and(|(_, _, current)| Arc::ptr_eq(current, &child))
+                {
+                    run.revoke();
+                }
+            })?;
+        Ok(())
     }
 }
 struct Staging(PathBuf);
@@ -638,10 +678,6 @@ impl Harness {
                     c.env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", file);
                 }
                 let scope = plan.folder.join("scope.json");
-                fresh(
-                    &plan.folder.join("scope.json"),
-                    &serde_json::to_vec(&plan.scope)?,
-                )?;
                 let mut run = self.fence.0.lock().unwrap();
                 ensure!(plan.epoch == run.epoch, "Listening request cancelled");
                 let mut job = spawn(
@@ -650,8 +686,24 @@ impl Harness {
                     Some(field(&plan.info, "stdin")?.to_owned()),
                     None,
                 )?;
-                run.lease = Some((lease, scope, job.child.clone()));
                 job.cleanup = Some(stage);
+                let mut permission = plan.scope;
+                permission["harness_pid"] = json!(job.child.lock().unwrap().id());
+                run.lease = Some((lease, scope.clone(), job.child.clone()));
+                drop(run);
+                let publish = || -> Result<()> {
+                    fresh(&scope, &serde_json::to_vec(&permission)?)?;
+                    ensure!(
+                        self.fence.0.lock().unwrap().epoch == plan.epoch,
+                        "Listening request cancelled"
+                    );
+                    self.fence.watch(job.child.clone())
+                };
+                if let Err(e) = publish() {
+                    self.fence.revoke();
+                    job.stop();
+                    return Err(e);
+                }
                 self.active = Some(job);
                 Ok(json!({}))
             }
@@ -813,6 +865,7 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
     h.active = Some(job);
     let fence = h.fence();
     fence.0.lock().unwrap().lease = Some((owner, scope.clone(), child.clone()));
+    fence.watch(child.clone())?;
     let start = Instant::now();
     while !root.join("running").exists() {
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -828,5 +881,31 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
         .try_wait()?
         .is_some_and(|status| !status.success()));
     assert!(!stage.exists() && !root.join("finished").exists());
+    Ok(())
+}
+
+#[test]
+fn natural_exit_ends_listening_without_an_authoring_poll() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let scope = dir.path().join("scope.json");
+    let lock = dir.path().join("owner.lock");
+    let owner = fs::File::create_new(&lock)?;
+    owner.try_lock()?;
+    fs::write(&scope, b"{}")?;
+    let mut c = program(&env::current_exe()?);
+    c.arg("--list");
+    let job = spawn(c, dir.path().to_owned(), None, None)?;
+    let child = job.child.clone();
+    let fence = Fence::default();
+    fence.0.lock().unwrap().lease = Some((owner, scope.clone(), child.clone()));
+    fence.watch(child.clone())?;
+    let start = Instant::now();
+    while scope.exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(child.lock().unwrap().wait()?.success());
+    assert!(fs::File::open(lock)?.try_lock().is_ok());
+    assert!(fence.0.lock().unwrap().lease.is_none());
     Ok(())
 }

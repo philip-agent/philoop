@@ -68,6 +68,40 @@ fn audio(v: &[u8]) -> Value {
     json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(v)})
 }
 
+fn check_owner(scope: &Path) -> Result<()> {
+    let owner = fs::File::open(scope.with_file_name("owner.lock")).context("Listening ended")?;
+    ensure!(
+        matches!(owner.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "Listening ended"
+    );
+    Ok(())
+}
+
+// Also check the actual selected process before and after producing audio.
+// Even a request arriving before the desktop's exit watcher runs must fail.
+#[cfg(windows)]
+fn check_harness(scope: &Value) -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::WAIT_TIMEOUT,
+        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    };
+    let pid = scope["harness_pid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok())
+        .context("Missing harness")?;
+    // SAFETY: only request synchronization rights. OpenProcess returns
+    // either null or a newly owned handle, kept alive through the wait.
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    ensure!(!raw.is_null(), "Listening ended");
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    ensure!(
+        unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT,
+        "Listening ended"
+    );
+    Ok(())
+}
+
 impl Listener {
     pub fn new(path: &Path, view: &Value, spans: Value, grants: Grants) -> Self {
         let scope = json!({"workspace":path,"token":view["token"],"digest":view["digest"],"rate":view["rate"],"spans":spans,"authorized":grants.identities()});
@@ -90,12 +124,9 @@ impl Listener {
     ) -> Result<(Value, Value)> {
         let permitted = || -> Result<()> {
             if let Some(p) = permission {
-                let owner =
-                    fs::File::open(p.with_file_name("owner.lock")).context("Listening ended")?;
-                ensure!(
-                    matches!(owner.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
-                    "Listening ended"
-                );
+                check_owner(p)?;
+                #[cfg(windows)]
+                check_harness(&self.scope)?;
                 ensure!(
                     serde_json::from_slice::<Value>(&fs::read(p)?)? == self.scope,
                     "Listening ended"
@@ -262,7 +293,19 @@ impl Listener {
 
 pub fn serve(folder: &Path) -> Result<()> {
     let file = folder.join("scope.json");
-    let scope: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    // The desktop publishes the scope atomically after the child has a PID.
+    // An immediately launched listener can beat that publication.
+    let start = std::time::Instant::now();
+    let scope: Value = loop {
+        match fs::read(&file) {
+            Ok(bytes) => break serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && start.elapsed().as_secs() < 1 => {
+                check_owner(&file)?;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     let grants = Grants::default();
     for id in serde_json::from_value::<Vec<String>>(scope["authorized"].clone())? {
         grants.allow(&id)?

@@ -142,7 +142,10 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let file = root.join("scope.json");
     let owner = fs::File::create_new(root.join("owner.lock"))?;
     owner.try_lock()?;
-    fs::write(&file, serde_json::to_vec(scope.scope())?)?;
+    let harness = Client::new(app(root, "roomful-agent"))?;
+    let mut permission = scope.scope().clone();
+    permission["harness_pid"] = json!(harness.0.id());
+    fs::write(&file, serde_json::to_vec(&permission)?)?;
     let mut cmd = app(root, "roomful-agent");
     cmd.arg("--listen").arg(root);
     let mut mcp = Client::new(cmd)?;
@@ -184,6 +187,18 @@ fn standalone_agent_and_mcp() -> Result<()> {
         mcp.call(call(json!({})))?["result"]["content"][2]["type"],
         "audio"
     );
+    // Exit the actual selected child, leaving the parent and lock alive to
+    // emulate a delayed watcher. Both clients must deny even cached audio.
+    drop(harness);
+    #[cfg(windows)]
+    {
+        assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
+        let mut next = app(root, "roomful-agent");
+        next.arg("--listen").arg(root);
+        let mut fresh = Client::new(next)?;
+        fresh.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
+        assert_eq!(fresh.call(call(json!({})))?["result"]["isError"], true);
+    }
     // Simulate a host dying before it could remove the scope file.
     drop(owner);
     assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
