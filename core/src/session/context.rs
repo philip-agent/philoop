@@ -167,6 +167,14 @@ impl Snapshot {
 #[derive(Default)]
 pub(super) struct History(BTreeMap<u64, Arc<Snapshot>>);
 impl History {
+    pub fn retire(&mut self, finished: &mut Producer<Self>) {
+        if !self.0.is_empty() {
+            // Only transfer ownership. The writer drops the map and leases.
+            finished
+                .push(std::mem::take(self))
+                .unwrap_or_else(|_| unreachable!());
+        }
+    }
     pub fn apply(&self, buses: &mut [Bus], frame: u64, start: bool) {
         let saved = self.0.get(&frame);
         for (index, bus) in buses.iter_mut().enumerate() {

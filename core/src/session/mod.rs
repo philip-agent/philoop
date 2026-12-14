@@ -289,6 +289,7 @@ struct Engine {
     route: Route,
     pending: Consumer<Command>,
     retired: Producer<Command>,
+    finished: Producer<context::History>,
     state: Status,
     started: u64,
     played_epoch: Option<u64>,
@@ -301,6 +302,7 @@ impl Engine {
         debug_assert!(count <= self.retired.slots());
         let epoch = self.stop.epoch();
         if epoch != s.epoch {
+            self.route.history.retire(&mut self.finished);
             s.playing = false;
             s.epoch = epoch;
         }
@@ -466,6 +468,9 @@ impl Engine {
             }
             self.advance();
         }
+        if !self.state.playing {
+            self.route.history.retire(&mut self.finished);
+        }
         self.state.clock += out.len() as u64;
     }
 }
@@ -496,6 +501,7 @@ pub struct Session {
     send: Producer<Command>,
     outstanding: usize,
     retired: Consumer<Command>,
+    finished: Consumer<context::History>,
     manual: Option<Engine>,
     capture: Option<Consumer<Stereo>>,
     feedback: Arc<driver::Feedback>,
@@ -522,6 +528,9 @@ impl Session {
         );
         let (send, pending) = RingBuffer::new(QUEUE);
         let (back, retired) = RingBuffer::new(QUEUE);
+        // Between writer drains at most QUEUE starts can be outstanding,
+        // plus one route already sounding. Each returns at most one history.
+        let (finished_tx, finished) = RingBuffer::new(QUEUE + 1);
         let feedback = Arc::new(driver::Feedback::default());
         let horizon = Arc::new(horizon::Horizon::default());
         let mut engine = Engine {
@@ -532,6 +541,7 @@ impl Session {
             route: Route::default(),
             pending,
             retired: back,
+            finished: finished_tx,
             state: Status::default(),
             started: 0,
             played_epoch: None,
@@ -559,6 +569,7 @@ impl Session {
             send,
             outstanding: 0,
             retired,
+            finished,
             manual: None,
             capture: None,
             feedback,
@@ -631,6 +642,9 @@ impl Session {
         while self.retired.pop().is_ok() {
             self.outstanding -= 1;
         }
+        // Reclaim completed and stopped routes independently of new starts.
+        // The revision cache may still own valid, reusable checkpoints.
+        while self.finished.pop().is_ok() {}
         ensure!(!self.status().failed, "session failed; reopen stopped");
         ensure!(self.outstanding < QUEUE, "session submission queue full");
         Ok(())

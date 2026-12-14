@@ -253,7 +253,10 @@ alternative to a cold seek. It needs the same authorized, prepared session.
   case. Effect objects are owned, static and downcastable via Rust `Any`.
 * For stateful routes the limits are 30 minutes of prefix, 128 distinct
   nonzero entry points, 12 MiB of estimated state per point and 64 MiB
-  total snapshot storage including caches and pending routes. Patch
+  total snapshot storage including caches and pending routes. After a
+  natural end or a consumed Stop the renderer returns the route's history
+  through a bounded queue. The writer reclaims it before admitting further
+  work. Unchanged revisions can still reuse cached checkpoints. Patch
   templates have a separate 64 MiB allowance. Temporary preparation also
   needs private stream pages and one additional working instance per insert.
   It shares immutable modules and lane data. Large state or frequent short

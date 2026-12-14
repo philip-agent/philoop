@@ -235,3 +235,146 @@ fn streamed_media_uses_independent_read_heads() -> Result<()> {
     }
     Ok(())
 }
+
+// Each request owns just over 33 MiB. Two distinct revisions cannot
+// coexist under the 64 MiB limit. No dummy Start should ever be needed.
+fn many_starts() -> Vec<[u64; 2]> {
+    (1..=120).map(|i| [2 * i, 2 * i + 1]).collect()
+}
+fn large_delay(output: Output) -> Result<Session> {
+    let mut s = Session::new(48000, 128, output)?;
+    s.pcm(1, vec![[0.5; 2]; 48000])?;
+    s.submit(
+        0,
+        1,
+        vec![
+            bus(0, None),
+            hit(Source::Media(1), 48000),
+            Edit::Insert {
+                id: 0,
+                effect: Box::new(Delay::new(vec![(36000, [0.5; 2])], 100000, 0)?),
+            },
+        ],
+    )?;
+    Ok(s)
+}
+fn gain(value: f32) -> Edit {
+    Edit::Level {
+        id: 0,
+        level: [value; 2],
+        ramp: 0,
+    }
+}
+
+#[test]
+fn completed_stopped_and_stale_routes_reclaim_history_without_another_start() -> Result<()> {
+    let mut s = large_delay(Output::Manual)?;
+    let stop = s.stop_handle();
+    let launch =
+        |s: &mut Session, repeat| s.play_context_from(stop.epoch(), many_starts(), repeat, 0, 2);
+    launch(&mut s, false)?;
+    let original = s.pull(120)?;
+    assert_eq!(original[119], [0.5; 2]);
+    assert!(!s.status().playing);
+    stop.stop();
+    assert_eq!(s.pull(128)?, [[0.; 2]; 128]);
+    // Natural end alone, early Stop, then a start fenced before claim.
+    for revision in 2..=6 {
+        let level = 1.0 / revision as f32;
+        s.submit(revision - 1, revision, vec![gain(level)])?;
+        assert_eq!(s.pull(128)?, [[0.; 2]; 128]);
+        launch(&mut s, revision == 3)?;
+        if revision == 4 {
+            stop.stop();
+            assert_eq!(s.pull(128)?, [[0.; 2]; 128]);
+            continue;
+        }
+        let expected = original
+            .iter()
+            .map(|x| x.map(|v| v * level))
+            .collect::<Vec<_>>();
+        if revision == 3 {
+            assert_eq!(s.pull(35)?, expected[..35]);
+            stop.stop();
+            assert_eq!(s.pull(128)?, [[0.; 2]; 128]);
+        } else {
+            assert_eq!(s.pull(120)?, expected);
+            assert!(!s.status().playing);
+            // A new start in this same revision can still reuse its cache.
+            launch(&mut s, false)?;
+            assert_eq!(s.pull(120)?, expected);
+        }
+    }
+    s.submit(
+        6,
+        7,
+        vec![Edit::Insert {
+            id: 0,
+            effect: Box::new(Delay::new(vec![(71000, [1.; 2])], 100000, 0)?),
+        }],
+    )?;
+    assert!(launch(&mut s, false)
+        .unwrap_err()
+        .to_string()
+        .contains("exceeds budget"));
+    Ok(())
+}
+
+#[test]
+fn active_repeats_keep_their_reservation_until_stopped() -> Result<()> {
+    let mut s = large_delay(Output::Manual)?;
+    s.play_context_from(0, many_starts(), true, 0, 2)?;
+    let before = s.pull(120)?;
+    s.submit(1, 2, vec![gain(0.5)])?;
+    let expected = before
+        .iter()
+        .map(|x| x.map(|v| v * 0.5))
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        let err = s
+            .play_context_from(0, many_starts(), false, 0, 2)
+            .unwrap_err();
+        assert!(err.to_string().contains("still active"), "{err}");
+        assert_eq!(s.pull(120)?, expected);
+    }
+    let epoch = s.stop_handle().stop();
+    assert_eq!(s.pull(1)?, [[0.; 2]]);
+    s.play_context_from(epoch, many_starts(), false, 0, 2)?;
+    assert_eq!(s.pull(120)?, expected);
+    Ok(())
+}
+
+#[test]
+fn paced_route_retires_after_completion_and_before_a_stop_restart() -> Result<()> {
+    let mut s = large_delay(Output::Paced)?;
+    let stop = s.stop_handle();
+    let wait = |s: &Session, predicate: fn(airlathe_core::session::Status) -> bool| {
+        let start = Instant::now();
+        loop {
+            let state = s.status();
+            assert!(!state.failed && start.elapsed().as_secs() < 5, "{state:?}");
+            if predicate(state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    s.play_context_from(0, many_starts(), false, 0, 2)?;
+    wait(&s, |state| !state.playing && state.position == 241);
+    s.submit(1, 2, vec![gain(0.5)])?;
+    let mut extended = many_starts();
+    extended[0][1] = 480000;
+    s.play_context_from(0, extended, false, 0, 2)?;
+    wait(&s, |state| state.playing && state.revision == 2);
+    stop.stop();
+    wait(&s, |state| !state.playing && state.epoch == 1);
+    s.submit(2, 3, vec![gain(0.25)])?;
+    s.play_context_from(1, many_starts(), false, 0, 2)?;
+    wait(&s, |state| {
+        !state.playing && state.position == 241 && state.revision == 3
+    });
+    let start = s.status().started_at as usize;
+    let samples = s.capture();
+    assert_eq!(samples[start + 119], [0.125; 2]);
+    Ok(())
+}
