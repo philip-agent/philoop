@@ -14,7 +14,7 @@ Run `cargo metadata --format-version 1` once to resolve the local patch. Review 
 
 ## What changed
 
-The base at `98a1b5f` had 98 Rust tests and 51 interpreter-driven tests (32 desktop, 11 listening and 8 provider checks). Several already exercised equivalent workflows. The following groups identify where the old behavior lives now. The new suite has 105 Rust tests on Windows, plus a separate synthetic provider executable. Rust tests often exercise multiple operations in one song.
+The base at `98a1b5f` had 98 Rust tests and 51 interpreter-driven tests (32 desktop, 11 listening and 8 provider checks). Several already exercised equivalent workflows. The following groups identify where the old behavior lives now. The new suite has 107 Rust tests on Windows, plus a separate synthetic provider executable. Rust tests often exercise multiple operations in one song.
 
 | Former responsibility | Current owner | Repeatable evidence |
 | --- | --- | --- |
@@ -42,6 +42,8 @@ cargo test --release --locked
 .\audit.ps1 -Package .\dist\Roomful
 ```
 
-The Windows workflow removes interpreter directories from PATH. The ACL comparison uses Windows PowerShell on a synthetic folder. The portable check copies the built desktop and agent to a new directory, sets PATH and home folders there, and starts a synthetic song with no optional compiler. The typed test copies only the trusted DSP compiler for the build, removes the copy before replay and checks the editable result. Set `ROOMFUL_PACKAGE` to the absolute portable folder to use its binaries in the [standalone tests](NATIVE.md). No provider, physical device or installed application is needed.
+The Windows workflow removes interpreter directories from PATH. The ACL comparison uses Windows PowerShell on a synthetic folder. On Unix, `cargo test --locked --release --test workflows workspaces_and_required_assets_inherit_sibling_access` compares new databases, origins, inputs and journals with normal siblings under umasks 0002 and 0077. Its second writer uses the same OS account. To confirm cross-account access use a trusted shared test directory and a separate account with group access.
+
+The portable check copies the built desktop and agent to a new directory, sets PATH and home folders there, and starts a synthetic song with no optional compiler. The typed test copies only the trusted DSP compiler for the build, removes the copy before replay and checks the editable result. Set `ROOMFUL_PACKAGE` to the absolute portable folder to use its binaries in the [standalone tests](NATIVE.md). No provider, physical device or installed application is needed.
 
 The audit checks tracked inputs, both locked dependency trees including build dependencies, active host build scripts, and exact portable contents and hashes. It is a regression guard, not a proof about arbitrary third-party code. The two .py files are optional numerical DSP examples for Flare and Veil. The optional airlathe-python executable is Rust, with RustPython parser crates and waspy for compilation. The binding feature in malachite-nz 0.4.22 is disabled and the audit rejects its activation. The main application has neither parser nor interpreter dependencies. Remaining language references describe the compiler contract, editable drafts, negative compiler fixtures, checks or documentation.

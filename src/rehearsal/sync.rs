@@ -49,6 +49,91 @@ impl Desktop {
 }
 
 #[test]
+fn mixer_edits_preserve_overlapping_paint_order_and_pick_the_top_note() {
+    let mut d = Desktop::open("0", Output::Manual);
+    let track = d
+        .app
+        .song
+        .as_ref()
+        .unwrap()
+        .tracks
+        .iter()
+        .position(|t| t.id == "keys")
+        .unwrap();
+    d.app.choose_track(track);
+    let note = json!({"instrument":"p","pitch":60,"velocity":95,"span":[24000,30000]});
+    fixtures::edit(d.dir.path(), json!([{"path":["notes","z"],"value":note}])).unwrap();
+    d.wait_for_layout(1);
+    let mut local = note;
+    local["op"] = json!("note");
+    local["id"] = json!("");
+    d.app.send(local);
+    d.saved();
+    let top = d.app.canvas.ids.iter().next().unwrap().clone();
+    let order = |d: &Desktop| {
+        d.app.song.as_ref().unwrap().tracks[track]
+            .visible(24000, 24001)
+            .map(|n| n.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&d), ["hit", "z", top.as_str()]);
+    d.app
+        .send(json!({"op":"track","track":"backing","field":"mute","value":true}));
+    d.saved();
+    d.peer("keys", "0.5");
+    assert_eq!(order(&d), ["hit", "z", top.as_str()]);
+    d.app.canvas.ids.clear();
+    d.click(d.app.probes.note);
+    assert_eq!(d.app.canvas.ids.len(), 1);
+    assert!(d.app.canvas.ids.contains(&top));
+    d.key(Key::ArrowUp, Modifiers::NONE);
+    d.saved();
+    let score = &roomful::snapshot(&d.dir.path().join("test.sqlite"), None).unwrap()["score"];
+    assert_eq!(score["notes"][&top]["pitch"], 61);
+    for id in ["hit", "z"] {
+        assert_eq!(score["notes"][id]["pitch"], 60);
+    }
+}
+
+#[test]
+fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
+    let mut d = Desktop::open("0", Output::Manual);
+    let first = d.dir.path().join("test.sqlite");
+    let second = d.dir.path().join("other.sqlite");
+    let moved = d.dir.path().join("unavailable.sqlite");
+    // Endpin blocks the disconnected writer. Recovery is an explicit
+    // verified reopen, never a silent retry of an uncertain write.
+    for (i, path) in [&first, &first, &second].into_iter().enumerate() {
+        if i > 0 {
+            let cmd = if i == 1 {
+                json!({"op":"open","path":path})
+            } else {
+                json!({"op":"new","path":path,"seconds":1})
+            };
+            d.app.send(cmd);
+            d.wait(|app| !app.opening() && app.control.is_some());
+            assert_eq!(d.status()["blocked"], false);
+        }
+        let token = d.status()["token"].clone();
+        std::fs::rename(path, &moved).unwrap();
+        let failure = d.wait_for_error();
+        assert!(!failure.is_empty());
+        assert_eq!(d.status()["blocked"], true);
+        assert_eq!(d.app.save_label, "Save unconfirmed");
+        d.app.dialog = Dialog::None;
+        for _ in 0..4 {
+            thread::sleep(Duration::from_millis(55));
+            d.frame(vec![]);
+            d.check();
+            assert!(d.app.failures.waiting.is_empty());
+        }
+        assert!(!path.exists());
+        std::fs::rename(&moved, path).unwrap();
+        assert_eq!(roomful::snapshot(path, None).unwrap()["token"], token);
+    }
+}
+
+#[test]
 fn structural_reset_replaces_the_complete_display_before_replay() {
     let mut d = Desktop::open("layout", Output::Manual);
     d.space();

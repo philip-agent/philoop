@@ -67,7 +67,9 @@ Use `open` with a workspace path for an existing song. Inspect a project JSON fi
 {"op":"listen","token":"T","arguments":{"windows":[{"note":"hit","after":4800}]}}
 ```
 
-The second matching window returns original and current PCM16 WAV blocks with frame metadata. Use up to 64 windows and 15 seconds of total audio per version. For an independent agent the workspace is its scope. For a desktop-approved MCP run the reviewed visits restrict each request. The temporary tool checks the first token and digest, verifies each render again, and stops serving audio on revocation. No sound device is used.
+After an edit, the same window returns original and current PCM16 WAV blocks with frame metadata. Use up to 64 windows and 15 seconds of total audio per version. A direct caller supplies the current reviewed token. If the first request failed or found only missing events, inspect the score again and retry with the current token. The first successful audio establishes the original. A failed or canceled request leaves earlier comparisons intact.
+
+For a desktop-approved MCP run the reviewed visits restrict each request. Until audio is returned, the approved token and digest must still match, even after a missing event. The tool checks the workspace and permission again after rendering and stops serving audio on revocation. No sound device is used.
 
 ### Build a new instrument and effect together
 
