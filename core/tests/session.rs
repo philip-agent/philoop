@@ -58,14 +58,18 @@ fn python() -> PathBuf {
         .unwrap_or_else(|| "python".into())
         .into()
 }
-fn fixture(root: &Path, n: usize) -> Result<()> {
-    std::fs::write(root.join("tone.py"), PROCESSOR)?;
+fn python_command() -> Command {
     let mut cmd = Command::new(python());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
+    cmd
+}
+fn fixture(root: &Path, n: usize) -> Result<()> {
+    std::fs::write(root.join("tone.py"), PROCESSOR)?;
+    let mut cmd = python_command();
     let result=cmd.args(["-c",r#"
 import endpin as ep,sys
 from pathlib import Path
@@ -103,11 +107,7 @@ fn open(root: &Path, output: Output) -> Result<Session> {
     s.prepare(128, output, registry)?;
     Ok(s)
 }
-#[test]
-fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    fixture(dir.path(), 4)?;
-    let mut s = open(dir.path(), Output::Manual)?;
+fn compare_render(s: &mut Session, root: &Path) -> Result<()> {
     s.command(json!({"op":"play","epoch":0}))?;
     let actual: Vec<u8> = s
         .pull(1024)?
@@ -115,7 +115,98 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
         .flatten()
         .flat_map(f32::to_le_bytes)
         .collect();
-    assert_eq!(actual, std::fs::read(dir.path().join("ref"))?);
+    assert_eq!(actual, std::fs::read(root.join("ref"))?);
+    Ok(())
+}
+
+#[test]
+fn identical_declarations_dispatch_by_role_and_legacy_inserts_still_work() -> Result<()> {
+    const DUAL: &str = r#"import numpy as np
+def process(c):
+    if "audio" in c.inputs:
+        return c.inputs["audio"] * .5
+    return np.full((2, c.frames), .25)
+"#;
+    const LEGACY: &str = "def process(c): return c.inputs['audio'] * .25\n";
+
+    struct Scale(f32);
+    impl Effect for Scale {
+        fn tick(&mut self, _: u64, input: [f32; 2]) -> [f32; 2] {
+            input.map(|x| x * self.0)
+        }
+        fn reset(&mut self) {}
+    }
+    struct Dual;
+    impl Effect for Dual {
+        fn tick(&mut self, _: u64, _: [f32; 2]) -> [f32; 2] {
+            [0.25; 2]
+        }
+        fn reset(&mut self) {}
+    }
+    impl Processor for Dual {
+        fn effect(&self, spec: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
+            assert_eq!(spec, &json!({"op":"python","source":"dual.py"}));
+            Ok(Some(Box::new(Dual)))
+        }
+        fn insert(&self, spec: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
+            assert_eq!(spec, &json!({"op":"python","source":"dual.py"}));
+            Ok(Some(Box::new(Scale(0.5))))
+        }
+    }
+    struct Legacy;
+    impl Processor for Legacy {
+        fn effect(&self, _: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
+            assert_eq!((rate, frames), (48000, 1024));
+            Ok(Some(Box::new(Scale(0.25))))
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::write(root.join("dual.py"), DUAL)?;
+    std::fs::write(root.join("legacy.py"), LEGACY)?;
+    let result = python_command()
+        .args([
+            "-c",
+            r#"
+import endpin as ep, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+project = ep.new_song(frames=1024)
+score = project["metadata"]["arrangement"]["score"]
+spec = dict(op="python", source="dual.py")
+score["instruments"]["tone"] = spec
+score["effects"]["half"] = spec
+score["effects"]["quarter"] = dict(op="python", source="legacy.py")
+score["tracks"]["lead"] = dict(instruments=["tone"], effects=["half", "quarter"])
+base = ep.save_revision(ep.arrange(project, score), root / "base.json")
+ep.create_workspace(base, root / "w.sqlite")
+out = base.render(fresh=True, store=root / "store").audio()
+assert (out == .03125).all()
+out.T.astype("<f4").tofile(root / "ref")
+"#,
+        ])
+        .arg(root)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut registry = Registry::default();
+    registry.register(&format!("{:x}", Sha256::digest(DUAL)), Arc::new(Dual));
+    registry.register(&format!("{:x}", Sha256::digest(LEGACY)), Arc::new(Legacy));
+    let mut s = Session::open(&root.join("w.sqlite"), &python(), "test")?;
+    s.prepare(128, Output::Manual, registry)?;
+    compare_render(&mut s, root)
+}
+
+#[test]
+fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fixture(dir.path(), 4)?;
+    let mut s = open(dir.path(), Output::Manual)?;
+    compare_render(&mut s, dir.path())?;
     s.command(json!({"op":"seek","visit":0,"frame":0,"epoch":0}))?;
     s.pull(128)?;
     s.command(json!({"op":"audition","gesture":"move","version":1,

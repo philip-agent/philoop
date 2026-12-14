@@ -14,8 +14,8 @@ use std::{
     sync::Arc,
 };
 
-/// Trusted native implementation of a specific authoring source. Validate the
-/// complete processor declaration in effect(), even for an empty instrument.
+/// Trusted native implementation of a specific authoring source. Validate
+/// the complete declaration for each role, even for an empty instrument.
 pub trait Processor: Send + Sync {
     /// Explicitly opt into extra dependencies or automation and check their
     /// verified identities here. Source matching alone does not cover them.
@@ -44,8 +44,14 @@ pub trait Processor: Send + Sync {
     ) -> Result<(Arc<dyn Voice>, u64)> {
         bail!("no event kernel registered")
     }
+    /// Optional processing on the instrument's own voice sum.
     fn effect(&self, _spec: &Value, _rate: u32, _frames: u64) -> Result<Option<Box<dyn Effect>>> {
         bail!("processor declaration unsupported")
+    }
+    /// Process an assigned track insert. Existing kernels share `effect` by
+    /// default. Override this to handle or reject the track input explicitly.
+    fn insert(&self, spec: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
+        self.effect(spec, rate, frames)
     }
 }
 
@@ -276,7 +282,7 @@ impl Audio {
                 let effect: Box<dyn Effect> = match spec["op"].as_str() {
                     Some("python") => registry
                         .find(score, spec)
-                        .and_then(|p| p.effect(spec, score.rate, score.frames))
+                        .and_then(|p| p.insert(spec, score.rate, score.frames))
                         .with_context(|| format!("effect {key}"))?
                         .context("missing insert")?,
                     Some("patch") => patch(spec, score).with_context(|| format!("effect {key}"))?,

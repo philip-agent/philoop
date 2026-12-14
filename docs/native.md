@@ -301,6 +301,12 @@ until execution. Use a fresh offline render to verify the result.
 For a trusted native kernel use `Registry::register` with an exact source
 SHA-256 and an `Arc<dyn Processor>`. See the Rust trial for a complete
 example. Validate parameters in `effect` even for empty instruments.
+The session calls `effect` on an instrument's voice sum and `insert` for
+an assigned track effect. Both receive the original score declaration,
+which can be identical in the two roles. By default `insert` delegates to
+`effect` for compatibility. Override it to implement different track
+processing or reject an unsupported role. An instrument may return
+`Ok(None)` for a dry voice sum. A track insert must supply an effect.
 Override `admit` to check any additional files against verified hashes
 or explicitly handle automation. `voice` receives the original note
 including channel and release velocity, literal ID, resolved interval,
