@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 
-fn pins(tx: &Transaction<'_>) -> Result<Value> {
+pub(crate) fn pins(tx: &Transaction<'_>) -> Result<Value> {
     let mut query = tx.prepare("SELECT name,digest FROM files")?;
     let mut rows = query.query([])?;
     let mut pins = json!({});
@@ -177,7 +177,7 @@ fn guard(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn verify(
+pub(crate) fn verify(
     archive: Option<&Transaction<'_>>,
     root: &Path,
     name: &str,

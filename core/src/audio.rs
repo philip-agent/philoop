@@ -56,8 +56,20 @@ pub trait Processor: Send + Sync {
 }
 
 #[derive(Default, Clone)]
-pub struct Registry(BTreeMap<String, Arc<dyn Processor>>);
+pub struct Registry(BTreeMap<String, Arc<dyn Processor>>, BTreeSet<String>);
 impl Registry {
+    /// Allow this exact isolated compiled image and source declaration for preparation.
+    pub fn authorize(&mut self, identity: &str) {
+        self.1.insert(identity.to_owned());
+    }
+    pub(crate) fn check(&self, node: &Value) -> Result<()> {
+        let id = node["identity"].as_str().context("processor identity")?;
+        ensure!(
+            self.1.contains(id),
+            "authorize compiled processor {id} before playback"
+        );
+        Ok(())
+    }
     pub fn register(&mut self, sha256: &str, processor: Arc<dyn Processor>) {
         self.0.insert(sha256.into(), processor);
     }
@@ -70,7 +82,7 @@ impl Registry {
             .0
             .get(digest)
             .cloned()
-            .with_context(|| format!("no native processor registered for {name} ({digest})"))?;
+            .with_context(|| format!("legacy Python code requires an explicit kernel or optional Python workflow: no native processor registered for {name} ({digest})"))?;
         processor.admit(spec, &score.files)?;
         Ok(processor)
     }
@@ -85,6 +97,7 @@ pub struct Audio {
     tracks: BTreeMap<String, (u64, u64)>,
     levels: BTreeMap<String, [f32; 2]>,
     instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
+    scheduled: BTreeMap<(String, String), Vec<u64>>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
     media: BTreeMap<String, u64>,
@@ -219,6 +232,7 @@ impl Audio {
             tracks: BTreeMap::new(),
             levels: BTreeMap::new(),
             instruments: BTreeMap::new(),
+            scheduled: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
             media: BTreeMap::new(),
@@ -245,6 +259,19 @@ impl Audio {
             score.output
         );
         score.validate_layout()?;
+        // Bound aggregate memory and fuel before initializing any processor.
+        let mut instances = 0u64;
+        for (_, track) in crate::arrange::rows(raw, "tracks")? {
+            for kind in ["instruments", "effects"] {
+                for id in crate::arrange::names(track, kind)? {
+                    let node = &raw[kind][id];
+                    if node["op"] == "processor" {
+                        instances += node["voices"].as_u64().context("voice count")?;
+                        ensure!(instances <= 32, "more than 32 isolated processor instances");
+                    }
+                }
+            }
+        }
         let mut a = Self::reference(score.rate, root, block, output, stop)?;
         let mut edits = vec![];
         let mut tracks = BTreeSet::from(["backing"]);
@@ -279,6 +306,10 @@ impl Audio {
                     continue;
                 }
                 bus = a.bus(Some(bus), [1.; 2], &mut edits);
+                if spec["op"] == "processor" {
+                    a.install(score, &registry, ("effects", key), bus, &mut edits)?;
+                    continue;
+                }
                 let effect: Box<dyn Effect> = match spec["op"].as_str() {
                     Some("python") => registry
                         .find(score, spec)
@@ -295,6 +326,9 @@ impl Audio {
                 let spec = &raw["instruments"][key];
                 let dest = a.bus(Some(bus), [1.; 2], &mut edits);
                 match spec["op"].as_str() {
+                    Some("processor") => {
+                        a.install(score, &registry, ("instruments", key), dest, &mut edits)?
+                    }
                     Some("patch") => edits.push(Edit::Insert {
                         id: dest,
                         effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
@@ -347,6 +381,9 @@ impl Audio {
         }
         for kind in ["clips", "notes"] {
             for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
+                if kind == "notes" && a.is_scheduled(score, id)? {
+                    continue;
+                }
                 let hit = a.hit(score, kind, id)?;
                 a.active.insert(hit.id);
                 edits.push(Edit::Put(hit));
@@ -355,6 +392,47 @@ impl Audio {
         a.engine.submit(0, version, edits)?;
         a.revision = version;
         Ok(a)
+    }
+    fn install(
+        &mut self,
+        score: &Score,
+        registry: &Registry,
+        (kind, key): (&str, &str),
+        dest: u64,
+        edits: &mut Vec<Edit>,
+    ) -> Result<()> {
+        let node = &score.raw[kind][key];
+        registry
+            .check(node)
+            .with_context(|| format!("{kind}/{key}"))?;
+        let program = crate::program::restore(node)?;
+        let mut ids = vec![];
+        for events in crate::program::schedules(score, kind, key)? {
+            let id = if kind == "effects" {
+                dest
+            } else {
+                self.bus(Some(dest), [1.; 2], edits)
+            };
+            let effect = Box::new(program.scheduled(score.rate, events)?);
+            edits.push(Edit::Insert { id, effect });
+            ids.push(id);
+        }
+        self.scheduled.insert((kind.into(), key.into()), ids);
+        Ok(())
+    }
+    fn is_scheduled(&self, score: &Score, key: &str) -> Result<bool> {
+        let inst = score.raw["notes"][key]["instrument"]
+            .as_str()
+            .context("note instrument")?;
+        if score.raw["instruments"][inst]["op"] != "processor" {
+            return Ok(false);
+        }
+        ensure!(
+            self.scheduled
+                .contains_key(&("instruments".into(), inst.into())),
+            "unassigned instrument {inst}"
+        );
+        Ok(true)
     }
     fn hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
         self.build_hit(score, kind, key)
@@ -454,10 +532,22 @@ impl Audio {
                 }
             }
         }
+        for ((kind, id), buses) in &self.scheduled {
+            if keys.contains(&(kind.clone(), id.clone())) {
+                for (&id, events) in buses
+                    .iter()
+                    .zip(crate::program::schedules(score, kind, id)?)
+                {
+                    edits.push(Edit::Schedule { id, events });
+                }
+            }
+        }
         for (kind, key) in keys {
-            if kind == "tracks" {
+            if matches!(kind.as_str(), "tracks" | "instruments" | "effects") {
                 continue;
-            } else if score.raw[kind].get(key).is_some() {
+            } else if score.raw[kind].get(key).is_some()
+                && !(kind == "notes" && self.is_scheduled(score, key)?)
+            {
                 let hit = self.hit(score, kind, key)?;
                 active.push((hit.id, true));
                 edits.push(Edit::Put(hit));

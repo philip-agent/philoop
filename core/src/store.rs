@@ -5,7 +5,6 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::Duration,
@@ -168,15 +167,15 @@ pub enum Event {
 
 struct Db {
     routed_backing: bool,
+    scheduled: BTreeSet<(String, String)>,
     path: PathBuf,
-    python: PathBuf,
     actor: String,
     identity: String,
     seq: u64,
     generation: u64,
 }
 
-fn head(db: &Connection) -> Result<(String, u64)> {
+pub(crate) fn head(db: &Connection) -> Result<(String, u64)> {
     let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?;
     ensure!(
         matches!(version, 1 | 2),
@@ -254,22 +253,7 @@ impl Db {
         Ok(db)
     }
     fn load(&mut self) -> Result<(Value, History)> {
-        let mut cmd = Command::new(&self.python);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let result = cmd
-            .args(["-m", "endpin._import_session"])
-            .arg(&self.path)
-            .output()?;
-        ensure!(
-            result.status.success(),
-            "workspace verification: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let data: Value = serde_json::from_slice(&result.stdout)?;
+        let data = crate::workspace::load(&self.path)?;
         let mut db = self.connect(false)?;
         let tx = db.transaction()?;
         let (identity, seq) = head(&tx)?;
@@ -290,6 +274,14 @@ impl Db {
         );
         self.identity = identity;
         self.seq = imported;
+        self.scheduled.clear();
+        for kind in ["instruments", "effects"] {
+            for (id, n) in crate::arrange::rows(&data["score"], kind)? {
+                if n["op"] == "processor" {
+                    self.scheduled.insert((kind.into(), id.clone()));
+                }
+            }
+        }
         let backing = &data["score"]["tracks"]["backing"];
         self.routed_backing =
             backing.get("instruments").is_some() || backing.get("effects").is_some();
@@ -391,7 +383,13 @@ impl Db {
             same_actor |= row.get::<_, String>(2)? == self.actor;
             let batch: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
             if batch.iter().any(|e| {
+                let p = &e["path"];
                 !crate::score::supported(e)
+                    || (matches!(p[0].as_str(), Some("instruments" | "effects"))
+                        && !self.scheduled.contains(&(
+                            p[0].as_str().unwrap().to_owned(),
+                            p[1].as_str().unwrap().to_owned(),
+                        )))
                     || (self.routed_backing
                         && e["path"][0] == "tracks"
                         && e["path"].get(2).is_none())
@@ -539,14 +537,14 @@ impl Store {
     pub fn token(&self) -> String {
         format!("{}.{}", self.identity, self.seq)
     }
-    pub fn open(path: &Path, python: &Path, actor: &str) -> Result<(Self, Value, History)> {
+    pub fn open(path: &Path, actor: &str) -> Result<(Self, Value, History)> {
         if actor.trim().is_empty() {
             bail!("empty actor")
         }
         let mut db = Db {
             routed_backing: false,
+            scheduled: BTreeSet::new(),
             path: path.to_owned(),
-            python: python.to_owned(),
             actor: actor.to_string(),
             identity: String::new(),
             seq: 0,

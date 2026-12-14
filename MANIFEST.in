@@ -10,3 +10,4 @@ include docs/native.md examples/native.py
 include core/Cargo.toml core/Cargo.lock
 recursive-include core/src *.rs
 recursive-include core/tests *.rs
+include docs/authoring.md examples/processors/reed.json examples/processors/fold.json

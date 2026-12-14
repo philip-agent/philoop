@@ -1,0 +1,664 @@
+//! Cold project operations. Compilation, input checks and auditions precede
+//! a short conditional history transaction; session edits have their own writer.
+mod layout;
+mod playback;
+mod revision;
+use layout::import;
+pub use playback::render;
+use playback::{bundle, export, listen};
+pub(crate) use revision::valid_hash;
+use revision::{check_files, publish, revision, view};
+
+use crate::{
+    arrange::{arrange, names, object, rows},
+    migration,
+    score::Score,
+    store, Registry,
+};
+use airlathe_core::batch::project as graph;
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .with_context(|| format!("expected nonempty {key}"))
+}
+fn root(path: &Path) -> Result<PathBuf> {
+    Ok(std::path::absolute(path)?
+        .parent()
+        .context("missing parent")?
+        .canonicalize()?)
+}
+fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
+    for e in edits {
+        ensure!(
+            object(e)?
+                .keys()
+                .all(|k| matches!(k.as_str(), "path" | "value")),
+            "invalid edit"
+        );
+        let path = e["path"]
+            .as_array()
+            .filter(|p| !p.is_empty() && p.iter().all(Value::is_string))
+            .context("invalid edit path")?;
+        if path.len() == 3
+            && path[0] == "tracks"
+            && path[1] == "backing"
+            && e.get("value").is_some()
+            && crate::score::supported(e)
+            && score["tracks"].is_object()
+            && score["tracks"].get("backing").is_none()
+        {
+            score["tracks"]["backing"] = json!({});
+        }
+        let mut parent = &mut *score;
+        for k in &path[..path.len() - 1] {
+            parent = parent
+                .get_mut(k.as_str().unwrap())
+                .context("missing edit parent")?;
+        }
+        let parent = parent.as_object_mut().context("expected object")?;
+        let key = path.last().unwrap().as_str().unwrap();
+        if let Some(value) = e.get("value") {
+            parent.insert(key.to_string(), value.clone());
+        } else {
+            parent.remove(key).context("cannot remove missing key")?;
+        }
+    }
+    Ok(())
+}
+fn checkpoint(tx: &Transaction, mut cursor: i64) -> Result<Value> {
+    let mut groups: Vec<Vec<Value>> = vec![];
+    let mut query =
+        tx.prepare("SELECT position,score FROM history WHERE position<=? ORDER BY position DESC")?;
+    let mut rows = query.query([cursor])?;
+    while let Some(row) = rows.next()? {
+        ensure!(row.get::<_, i64>(0)? == cursor, "missing history");
+        let mut v: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        if v.is_object() {
+            for group in groups.into_iter().rev() {
+                apply(&mut v, &group)?;
+            }
+            return Ok(v);
+        }
+        groups.push(v.as_array().context("invalid history")?.clone());
+        cursor -= 1;
+    }
+    bail!("nothing to undo or redo")
+}
+fn connect(path: &Path, write: bool) -> Result<Connection> {
+    let db = Connection::open_with_flags(
+        path,
+        if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        },
+    )?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+    Ok(db)
+}
+fn token(tx: &Transaction) -> Result<String> {
+    let (id, seq) = store::head(tx)?;
+    Ok(format!("{id}.{seq}"))
+}
+fn cursor(tx: &Transaction) -> Result<i64> {
+    Ok(tx.query_row("SELECT cursor FROM workspace", [], |r| r.get(0))?)
+}
+fn read(path: &Path, shift: i64) -> Result<(Value, Value)> {
+    let mut db = connect(path, false)?;
+    let tx = db.transaction()?;
+    let token = token(&tx)?;
+    let schema: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let (name, id, end): (String, String, i64) = tx.query_row(
+        "SELECT origin,revision,(SELECT max(position) FROM history) FROM workspace",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let position = cursor(&tx)? + shift;
+    ensure!(position >= 0 && position <= end, "nothing to undo or redo");
+    let score = checkpoint(&tx, position)?;
+    let pins = migration::pins(&tx)?;
+    drop(tx);
+    let root = root(path)?;
+    ensure!(
+        Path::new(&name)
+            .file_name()
+            .is_some_and(|s| s == name.as_str())
+            && !name.contains(['/', '\\', ':']),
+        "expected sibling revision"
+    );
+    let base = root.join(&name).canonicalize()?;
+    ensure!(
+        base.parent() == Some(root.as_path()) && base.file_name() == Some(name.as_ref()),
+        "expected sibling revision"
+    );
+    let mut base = revision(&base, Some(&json!(id)), false)?;
+    let mut v = if score == base["score"] {
+        // The origin was already recompiled and every asset was hashed.
+        for (name, hash) in object(&base["files"])? {
+            ensure!(&pins[name] == hash, "workspace origin pin changed: {name}");
+        }
+        let info = base.as_object_mut().unwrap();
+        for key in ["id", "parent", "decision"] {
+            info.remove(key);
+        }
+        base["project_sha256"] = json!(crate::arrange::digest(&base["project"])?);
+        base
+    } else {
+        let p = arrange(&base["project"], &score)?;
+        let files = check_files(&p, &root, &pins)?;
+        view(p, files)?
+    };
+    v["origin"] = json!(id);
+    v["token"] = json!(token);
+    v["schema"] = json!(schema);
+    v["can_undo"] = json!(position > 0);
+    v["can_redo"] = json!(position < end);
+    Ok((v, pins))
+}
+pub(crate) fn load(path: &Path) -> Result<Value> {
+    let path = path.canonicalize()?;
+    let (mut v, _) = read(&path, 0)?;
+    import(&mut v, &root(&path)?)?;
+    Ok(v)
+}
+fn archive(tx: &Transaction, root: &Path, files: &Value) -> Result<()> {
+    for (name, hash) in object(files)? {
+        let hash = hash.as_str().context("hash")?;
+        let saved: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM evidence WHERE digest=?)",
+            [hash],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            migration::verify((!saved).then_some(tx), root, name, hash, &mut [0; 65536])?,
+            "workspace input changed: {name}"
+        );
+        tx.execute("INSERT INTO files VALUES(?,?)", params![name, hash])?;
+    }
+    Ok(())
+}
+fn create(path: &Path, origin: &Path, v: &Value) -> Result<Value> {
+    let dir = root(path)?;
+    ensure!(
+        dir == root(origin)?,
+        "workspace and revision must be siblings"
+    );
+    let staged = NamedTempFile::new_in(&dir)?;
+    let mut db = connect(staged.path(), true)?;
+    let tx = db.transaction()?;
+    tx.execute_batch("CREATE TABLE workspace(identity TEXT,origin TEXT,revision TEXT,cursor INTEGER);
+    CREATE TABLE history(position INTEGER PRIMARY KEY,score TEXT NOT NULL);
+    CREATE TABLE files(name TEXT PRIMARY KEY,digest TEXT NOT NULL);
+    CREATE TABLE changes(sequence INTEGER PRIMARY KEY,action TEXT,actor TEXT,gesture TEXT,edits TEXT);
+    CREATE TABLE evidence(digest TEXT,part INTEGER,data BLOB,PRIMARY KEY(digest,part));
+    CREATE TABLE operations(id TEXT PRIMARY KEY,sequence INTEGER UNIQUE NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,edits TEXT NOT NULL,inverse TEXT NOT NULL);
+    PRAGMA user_version=2;")?;
+    tx.execute(
+        "INSERT INTO workspace VALUES(?,?,?,0)",
+        params![
+            uuid::Uuid::new_v4().simple().to_string(),
+            origin
+                .file_name()
+                .and_then(|v| v.to_str())
+                .context("revision name")?,
+            string(v, "id")?
+        ],
+    )?;
+    tx.execute("INSERT INTO history VALUES(0,?)", [v["score"].to_string()])?;
+    migration::upgrade(&tx, path, 0, None)?;
+    archive(&tx, &dir, &v["files"])?;
+    tx.commit()?;
+    drop(db);
+    staged.persist_noclobber(path)?;
+    Ok(read(path, 0)?.0)
+}
+fn new_workspace(path: &Path, v: &Value, parent: &Value) -> Result<Value> {
+    ensure!(!path.try_exists()?, "workspace already exists");
+    let origin = root(path)?.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+    let verified = publish(&origin, v, parent, &json!({}))?;
+    create(path, &origin, &verified)
+}
+fn exact(v: &Value, r: &Value) -> Result<()> {
+    ensure!(
+        v["token"] == string(r, "expected")?,
+        "stale workspace token"
+    );
+    Ok(())
+}
+fn save(
+    path: &Path,
+    r: &Value,
+    v: &Value,
+    edits: &[Value],
+    new_files: &Value,
+    shift: i64,
+) -> Result<Value> {
+    let actor = string(r, "actor")?;
+    // Detect a path replacement during preflight/render, even on a
+    // retained asset. Re-read through the same immutable file pins.
+    check_files(&v["project"], &root(path)?, &v["files"])?;
+    let mut db = connect(path, true)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(token(&tx)? == r["expected"], "stale workspace token");
+    let (_, seq) = store::head(&tx)?;
+    migration::upgrade(&tx, path, seq, None)?;
+    let mut pos = cursor(&tx)?;
+    let action = if shift == 0 {
+        tx.execute("DELETE FROM history WHERE position>?", [pos])?;
+        pos += 1;
+        tx.execute(
+            "INSERT INTO history VALUES(?,?)",
+            params![pos, v["score"].to_string()],
+        )?;
+        "edit"
+    } else {
+        pos += shift;
+        if shift > 0 {
+            "redo"
+        } else {
+            "undo"
+        }
+    };
+    archive(&tx, &root(path)?, new_files)?;
+    ensure!(
+        tx.execute(
+            "UPDATE workspace SET cursor=?,writer_serial=writer_serial+1",
+            [pos]
+        )? == 1,
+        "workspace missing"
+    );
+    ensure!(
+        tx.execute(
+            "INSERT INTO changes VALUES(?,?,?,?,?)",
+            params![
+                seq + 1,
+                action,
+                actor,
+                r["gesture"].as_str(),
+                serde_json::to_string(edits)?
+            ]
+        )? == 1,
+        "change rejected"
+    );
+    let (id, _) = store::head(&tx)?;
+    let mut result = v.clone();
+    result["token"] = json!(format!("{id}.{}", seq + 1));
+    result["schema"] = json!(2);
+    result["can_undo"] = json!(pos > 0);
+    result["can_redo"] = json!(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history WHERE position>?)",
+        [pos],
+        |row| row.get::<_, bool>(0)
+    )?);
+    tx.commit()?;
+    Ok(result)
+}
+
+fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value> {
+    let shift = match op {
+        "undo" => -1,
+        "redo" => 1,
+        _ => 0,
+    };
+    let (mut v, mut pins) = read(path, shift)?;
+    exact(&v, r)?;
+    ensure!(
+        v["schema"] == 2,
+        "upgrade requires explicit session approval or fork"
+    );
+    let mut admissions = vec![];
+    let mut edits = vec![];
+    let mut added = json!({});
+    let dir = root(path)?;
+    if shift == 0 {
+        let mut raw = v["score"].clone();
+        let mut built = BTreeMap::new();
+        let adoption = matches!(op, "check" | "adopt");
+        if adoption {
+            let candidates = match r.get("candidates") {
+                Some(c) => c
+                    .as_array()
+                    .context("expected candidates")?
+                    .iter()
+                    .collect::<Vec<_>>(),
+                None => vec![&r["candidate"]],
+            };
+            ensure!(!candidates.is_empty(), "missing candidate");
+            for c in candidates {
+                exact(&v, c)?;
+                let kind = string(c, "kind")?;
+                let id = string(c, "id")?;
+                ensure!(
+                    matches!(kind, "instruments" | "effects")
+                        && c["node"]["op"] == "processor"
+                        && c["base"] == v["digest"]
+                        && built.insert((kind, id), &c["node"]).is_none(),
+                    "invalid candidate or changed base"
+                );
+                edits.push(json!({"path":[kind,id],"value":c["node"]}));
+            }
+        }
+        if let Some(list) = r.get("edits") {
+            edits.extend_from_slice(list.as_array().context("edits must be a list")?);
+        }
+        ensure!(!edits.is_empty(), "missing edits");
+        apply(&mut raw, &edits)?;
+        for ((kind, id), n) in &built {
+            // Unassigned candidates do not enter the song render, but still
+            // require explicit authorization and valid module initialization.
+            crate::program::verify(n, kind)?;
+            registry.check(n)?;
+            admissions.push(*n);
+            ensure!(&raw[*kind][*id] == *n, "edits replaced candidate");
+        }
+        for kind in ["instruments", "effects"] {
+            for (id, n) in rows(&raw, kind)? {
+                if n["op"] == "processor" && !built.contains_key(&(kind, id.as_str())) {
+                    let old = &v["score"][kind][id];
+                    ensure!(
+                        old["identity"] == n["identity"]
+                            && old["voices"] == n["voices"]
+                            && old["release"] == n["release"],
+                        "use build/adopt for a new processor"
+                    );
+                }
+            }
+        }
+        let p = arrange(&v["project"], &raw)?;
+        for (name, hash) in rows(r, "files")? {
+            ensure!(
+                valid_hash(hash) && graph::files(&p).contains(name.as_str()),
+                "invalid or unused asset pin"
+            );
+            if let Some(old) = pins.get(name) {
+                ensure!(old == hash, "cannot replace pinned asset {name}");
+            } else {
+                pins[name] = hash.clone();
+                added[name] = hash.clone();
+            }
+        }
+        let files = check_files(&p, &dir, &pins)?;
+        let mut next = view(p, files)?;
+        for k in ["token", "schema", "origin"] {
+            next[k] = v[k].clone();
+        }
+        v = next;
+    } else {
+        // Global undo can move across a structural checkpoint. Force followers
+        // to reload and expose the complete change to independent clients.
+        let (prior, _) = read(path, 0)?;
+        exact(&prior, r)?;
+        for k in object(&prior["score"])?
+            .keys()
+            .chain(object(&v["score"])?.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            if prior["score"].get(k) != v["score"].get(k) {
+                let mut e = json!({"path":[k]});
+                if let Some(value) = v["score"].get(k) {
+                    e["value"] = value.clone();
+                }
+                edits.push(e);
+            }
+        }
+    }
+    if let Some(checked) = r.get("checked") {
+        ensure!(checked == &v["digest"], "checked proposal changed");
+    }
+    for node in admissions {
+        crate::program::restore(node)?;
+    }
+    let mut data = v.clone();
+    import(&mut data, &dir)?;
+    Score::load(data)?.validate_layout()?;
+    if matches!(op, "check" | "adopt") || r["playable"] == true {
+        listen(
+            path,
+            &v,
+            registry,
+            v["frames"].as_u64().context("frames")?,
+            |_, _| Ok(()),
+        )?;
+    }
+    if op == "check" {
+        return Ok(v);
+    }
+    save(path, r, &v, &edits, &added, shift)
+}
+/// JSON API shared by the headless agent command and Rust hosts.
+pub fn project(path: &Path, request: Value) -> Result<Value> {
+    project_with_registry(path, request, Registry::default())
+}
+pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> Result<Value> {
+    let op = string(&r, "op")?;
+    for id in names(&r, "authorized")? {
+        registry.authorize(id);
+    }
+    let out = || string(&r, "out").map(Path::new);
+    match op {
+        "describe" => {
+            return Ok(
+                json!({"version":1,"operations":["create","inspect","verify","verify_json","inspect_json","checkout","fork","publish","bundle","listen","route","changes","recover","edit","undo","redo","digest","build","check","adopt","export","span","beat_frame","arrange"],"cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
+            )
+        }
+        "digest" => return crate::program::source_digest(&r),
+        "route" => {
+            let clock = crate::time::Clock::new(
+                r["rate"].as_u64().context("rate")?.try_into()?,
+                r["frames"].as_u64().context("frames")?,
+                &r["score"],
+            )?;
+            let visits = r["visits"]
+                .as_array()
+                .filter(|l| (1..=65536).contains(&l.len()))
+                .context("visit count")?;
+            return Ok(json!(visits
+                .iter()
+                .map(|x| clock.span(&r["score"], x))
+                .collect::<Result<Vec<_>>>()?));
+        }
+        "span" => {
+            return Ok(json!(crate::span(
+                &r["score"],
+                r["rate"].as_u64().context("rate")?.try_into()?,
+                r["frames"].as_u64().context("frames")?,
+                &r["interval"]
+            )?))
+        }
+        "beat_frame" => {
+            return Ok(json!(crate::beat_frame(
+                &r["score"],
+                r["rate"].as_u64().context("rate")?.try_into()?,
+                &r["beat"]
+            )?))
+        }
+        "arrange" => return arrange(&r["project"], &r["score"]),
+        "inspect_json" | "verify" => {
+            let path = &path.canonicalize()?;
+            return revision(path, r.get("expected"), op == "inspect_json");
+        }
+        "verify_json" | "checkout" => {
+            let path = &path.canonicalize()?;
+            let mut v = revision(path, None, true)?;
+            let dir = root(path)?;
+            if v["id"].is_string() {
+                ensure!(r["expected"] == v["id"], "unexpected revision id");
+                check_files(&v["project"], &dir, &v["files"])?;
+                if op == "verify_json" {
+                    return Ok(v);
+                }
+                return create(out()?, path, &v);
+            }
+            ensure!(v["digest"] == r["expected"], "draft changed");
+            if op == "verify_json" {
+                let mut pins = json!({});
+                for name in graph::files(&v["project"]) {
+                    let file = dir.join(name).canonicalize()?;
+                    ensure!(
+                        file.starts_with(&dir) && file.is_file(),
+                        "input escapes project"
+                    );
+                    pins[name] = json!(airlathe_core::batch::sha(&file)?);
+                }
+                v["files"] = check_files(&v["project"], &dir, &pins)?;
+                return Ok(v);
+            }
+            ensure!(root(out()?)? == dir, "checkout must be a sibling");
+            v["files"] = check_files(&v["project"], &dir, &r["files"])?;
+            return new_workspace(out()?, &v, &Value::Null);
+        }
+        "create" => {
+            let base = r.get("project").cloned().unwrap_or_else(|| {
+                json!({
+                    "version":1,"rate":r.get("rate").unwrap_or(&json!(48000)),
+                    "frames":r["frames"],"output":"silence",
+                    "nodes":{"silence":{"op":"patch","graph":{
+                        "nodes":{"zero":{"op":"control","value":0}},
+                        "outputs":["zero","zero"]
+                    }}}
+                })
+            });
+            let mut score = r
+                .get("score")
+                .or_else(|| base["metadata"]["arrangement"].get("score"))
+                .cloned()
+                .unwrap_or(json!({}));
+            if object(&score)?.is_empty() {
+                score = json!({"tracks":{},"instruments":{},"effects":{},"notes":{},"regions":{},"takes":{},"clips":{}});
+            }
+            let p = arrange(&base, &score)?;
+            let dir = root(path)?;
+            let files = check_files(&p, &dir, &r["files"])?;
+            let v = view(p, files)?;
+            let mut data = v.clone();
+            import(&mut data, &dir)?;
+            Score::load(data)?.validate_layout()?;
+            if r["playable"] == true {
+                listen(
+                    path,
+                    &v,
+                    registry,
+                    v["frames"].as_u64().context("frames")?,
+                    |_, _| Ok(()),
+                )?;
+            }
+            return new_workspace(path, &v, &Value::Null);
+        }
+        _ => {}
+    }
+    let path = path.canonicalize()?;
+    if matches!(op, "edit" | "undo" | "redo" | "adopt" | "check") {
+        return change(&path, &r, registry, op);
+    }
+    if matches!(op, "changes" | "recover") {
+        return history_request(&path, &r);
+    }
+    if let Some(value) = r.get("offset") {
+        ensure!(op == "inspect", "offset is only supported on inspect");
+        let offset = value
+            .as_i64()
+            .filter(|v| (-1..=1).contains(v))
+            .context("expected offset -1, 0 or 1")?;
+        let (mut v, _) = read(&path, offset)?;
+        exact(&v, &r)?;
+        v["offset"] = json!(offset);
+        return Ok(v);
+    }
+    let (v, _) = read(&path, 0)?;
+    if op == "inspect" && r.get("expected").is_none() {
+        return Ok(v);
+    }
+    exact(&v, &r)?;
+    match op {
+        "inspect" => Ok(v),
+        "build" => crate::program::build(&v, &r),
+        "listen" => {
+            let start = r["start"].as_u64().context("start")?;
+            let stop = r["stop"].as_u64().context("stop")?;
+            ensure!(
+                start < stop && stop - start <= 1_000_000,
+                "listen requires 1..1000000 frames"
+            );
+            let audio = render(&path, string(&r, "expected")?, start, stop, registry)?;
+            Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
+        }
+        "bundle" => bundle(&path, &v, out()?, registry),
+        "export" => export(&path, &v, out()?, registry),
+        "publish" | "fork" => {
+            ensure!(
+                root(out()?)? == root(&path)?,
+                "destination must be a sibling"
+            );
+            if op == "fork" {
+                new_workspace(out()?, &v, &v["origin"])
+            } else {
+                publish(
+                    out()?,
+                    &v,
+                    &v["origin"],
+                    r.get("decision").unwrap_or(&json!({})),
+                )
+            }
+        }
+        _ => bail!("unknown operation {op}"),
+    }
+}
+
+fn history_request(path: &Path, r: &Value) -> Result<Value> {
+    let mut db = connect(path, false)?;
+    let tx = db.transaction()?;
+    let (id, last) = store::head(&tx)?;
+    let token = format!("{id}.{last}");
+    if r["op"] == "changes" {
+        let since = string(r, "since")?
+            .strip_prefix(&format!("{id}."))
+            .context("different workspace")?
+            .parse::<u64>()?;
+        ensure!(since <= last, "future token");
+        let mut stmt=tx.prepare("SELECT sequence,action,actor,gesture,edits FROM changes WHERE sequence>? ORDER BY sequence LIMIT 100")?;
+        let mut rows = stmt.query([since])?;
+        let mut changes = vec![];
+        let mut position = since;
+        while let Some(row) = rows.next()? {
+            position += 1;
+            ensure!(row.get::<_, u64>(0)? == position, "history gap");
+            let edits: Value = serde_json::from_str(&row.get::<_, String>(4)?)?;
+            changes.push(json!({"sequence":position,"action":row.get::<_,String>(1)?,"actor":row.get::<_,String>(2)?,"gesture":row.get::<_,Option<String>>(3)?,"edits":edits}));
+        }
+        ensure!(position == last || changes.len() == 100, "missing history");
+        return Ok(json!({"token":token,"next":format!("{id}.{position}"),"changes":changes}));
+    }
+    ensure!(r["expected"] == token, "stale workspace token");
+    let name = string(r, "name")?;
+    let dest = Path::new(string(r, "out")?);
+    let digest: String = tx.query_row("SELECT digest FROM files WHERE name=?", [name], |row| {
+        row.get(0)
+    })?;
+    let mut file = NamedTempFile::new_in(root(dest)?)?;
+    let mut query = tx.prepare("SELECT part,data FROM evidence WHERE digest=? ORDER BY part")?;
+    let mut rows = query.query([&digest])?;
+    let mut pos = 0;
+    while let Some(row) = rows.next()? {
+        ensure!(row.get::<_, i64>(0)? == pos, "archive gap");
+        file.write_all(row.get_ref(1)?.as_blob()?)?;
+        pos += 1;
+    }
+    file.flush()?;
+    ensure!(
+        pos > 0 && airlathe_core::batch::sha(file.path())? == digest,
+        "missing or corrupt archive"
+    );
+    file.persist_noclobber(dest)?;
+    Ok(json!({"sha256":digest,"token":token}))
+}

@@ -1,6 +1,6 @@
 # Endpin
 
-Endpin is a headless music production library and CLI. An agent can record a performance, explain a choice, hand the work to a different producer and compare what each heard. Each revision is an editable score compiled into a playable Airlathe graph, with the evidence behind the decision.
+Endpin is a headless music production library and CLI. An agent can record a performance, explain a choice, hand the work to a different producer and compare what each heard. Each revision keeps the editable score, its compiled graph and the evidence behind the decision.
 
 | Project | Responsibility |
 | --- | --- |
@@ -10,7 +10,28 @@ Endpin is a headless music production library and CLI. An agent can record a per
 
 Roomful can call Endpin directly for deterministic actions or hand a creative task to a harness that uses the same public API. Endpin needs neither Roomful nor a running agent. Airlathe can play or render the compiled v1 graph independently with its declared inputs. A custom processor may have its own dependencies.
 
-## Start from a checkout
+## Start with Rust
+
+[Author and verify a song](docs/authoring.md) through the public
+`endpin_session` library or `endpin-native` JSON CLI. Create an empty
+workspace, compile a reviewed C instrument and Faust effect, edit notes
+and controls, listen to a window, undo and export. The manual and paced
+engines require no Python, GUI or device. Opening a workspace never builds
+or runs its processor sources.
+
+Use [matching local checkouts](docs/native.md#build-from-two-trusted-checkouts)
+for this unpublished integration. With the local Cargo override in place,
+run the device-free Rust tests from the repository root.
+
+~~~sh
+cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test project
+~~~
+
+The new processor nodes extend the editable graph. Use `bundle` to publish
+a separate Airlathe v1 playback graph alongside the source-backed revision.
+Ordinary v1 projects keep their existing format and digest.
+
+## Optional Python workflows
 
 Use Python 3.11 or later in a virtual environment. The commands assume a trusted Airlathe checkout beside Endpin, a current stable Rust toolchain and a platform linker. On Linux install ALSA development headers for device support.
 
@@ -49,8 +70,8 @@ Try `.\endpin.cmd script examples/shared.py` on Windows. In [the two-client tria
 
 ## Keep playing as the arrangement changes
 
-For direct event and fader changes, use the optional [Rust arrangement
-session and Python binding](docs/native.md). It shares the score and workspace
+For direct event and fader changes, use the [Rust arrangement
+session and optional Python binding](docs/native.md). It shares the score and workspace
 with the authoring API. A separate writer saves edits while a device-free
 or device sink runs. Admission is explicit and independent of offline rendering.
 For a new native workspace, choose `ep.create_workspace(revision, path, schema=2)`.

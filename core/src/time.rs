@@ -42,6 +42,7 @@ pub struct Clock {
 }
 impl Clock {
     pub fn new(rate: u32, frames: u64, score: &Value) -> Result<Self> {
+        ensure!(rate > 0, "invalid rate");
         let mut segments: Vec<Segment> = Vec::new();
         let default = json!([[0, 120]]);
         for point in score
@@ -50,7 +51,17 @@ impl Clock {
             .as_array()
             .context("tempo")?
         {
+            ensure!(
+                point.as_array().is_some_and(|p| p.len() == 2),
+                "invalid tempo point"
+            );
             let beat = rational(&point[0])?;
+            ensure!(
+                segments
+                    .last()
+                    .map_or_else(|| beat.is_zero(), |p| beat > p.beat),
+                "expected increasing beats starting at zero"
+            );
             let bpm = rational(&point[1])?;
             ensure!(bpm > Q::zero(), "nonpositive tempo");
             let step = Q::from_integer(BigInt::from(rate) * 60) / bpm;
@@ -64,7 +75,7 @@ impl Clock {
         ensure!(!segments.is_empty(), "empty tempo");
         Ok(Self { segments, frames })
     }
-    fn position(&self, value: &Value) -> Result<u64> {
+    pub(crate) fn position(&self, value: &Value) -> Result<u64> {
         if let Some(f) = value.as_u64() {
             return Ok(f);
         }

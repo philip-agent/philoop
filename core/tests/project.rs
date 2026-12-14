@@ -1,0 +1,436 @@
+//! Native workspace and exact playback/export proof. No device or Python.
+use anyhow::{ensure, Result};
+use endpin_session::{project, render, Output, Registry, Session, Stop};
+use serde_json::{json, Value};
+use std::{io::Write, path::Path, process::Stdio, time::Instant};
+
+fn cli(path: &Path, request: Value) -> Result<Value> {
+    let mut child = airlathe_core::helper(env!("CARGO_BIN_EXE_endpin-native"))
+        .arg(path)
+        .env("PATH", "")
+        .env("ENDPIN_PYTHON", "missing")
+        .env("AIRLATHE_CLANG", "missing")
+        .env("AIRLATHE_FAUST", "missing")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())?;
+    let out = child.wait_with_output()?;
+    ensure!(
+        out.status.success(),
+        "CLI {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+#[test]
+fn two_writers_and_revision_checkout() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("song.sqlite");
+    let v = cli(&db, json!({"op":"create","frames":8193}))?;
+    let mut human = Session::open_native(&db, "human", Stop::default())?;
+    let req = json!({"op":"edit","expected":v["token"],"actor":"producer","edits":[{"path":["tracks","left"],"value":{"gain":0.5,"pan":-0.5}},{"path":["regions","a"],"value":[0,1024]}]});
+    let next = cli(&db, req.clone())?;
+    assert!(project(&db, req).is_err());
+    let start = Instant::now();
+    while human.status()["token"] != next["token"] {
+        ensure!(start.elapsed().as_secs() < 4, "missing follower update");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        human.poll();
+    }
+    assert_eq!(human.span(&json!("a"))?, [0, 1024]);
+    let path = d.path().join("branch.json");
+    let rev = project(
+        &db,
+        json!({"op":"publish","expected":next["token"],"out":path}),
+    )?;
+    let copy = d.path().join("copy.sqlite");
+    assert_eq!(
+        cli(
+            &path,
+            json!({"op":"checkout","expected":rev["id"],"out":copy})
+        )?["digest"],
+        next["digest"]
+    );
+    assert_eq!(
+        project(
+            &db,
+            json!({"op":"inspect","offset":-1,"expected":next["token"]})
+        )?["digest"],
+        v["digest"]
+    );
+    assert!(project(&db, json!({"op":"inspect","offset":-1})).is_err());
+    let undo = project(
+        &db,
+        json!({"op":"undo","expected":next["token"],"actor":"human"}),
+    )?;
+    assert_eq!(undo["digest"], v["digest"]);
+    let redo = project(
+        &db,
+        json!({"op":"redo","expected":undo["token"],"actor":"human"}),
+    )?;
+    assert_eq!(redo["digest"], next["digest"]);
+    let mut data: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    data["frames"] = json!(12345);
+    std::fs::write(&path, data.to_string())?;
+    assert!(project(&copy, json!({"op":"inspect"})).is_err());
+    Ok(())
+}
+#[test]
+fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("w.sqlite");
+    let first = project(&db, json!({"op":"create","frames":512}))?;
+    let wav = d.path().join("dry.wav");
+    let mut writer = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    for _ in 0..512 {
+        writer.write_sample(4096i16)?;
+    }
+    writer.finalize()?;
+    let mut edit = json!({"op":"edit","actor":"a","expected":first["token"],"edits":[{"path":["takes","one"],"value":"dry.wav"},{"path":["clips","line"],"value":{"take":"one","span":[0,512],"fade_out":2}}]});
+    assert!(project(&db, edit.clone()).is_err());
+    edit["files"] = json!({"dry.wav":airlathe_core::batch::sha(&wav)?});
+    let next = project(&db, edit.clone())?;
+    let audio = render(
+        &db,
+        next["token"].as_str().unwrap(),
+        3,
+        512,
+        Registry::default(),
+    )?;
+    assert_eq!(audio[0], [0.125; 2]);
+    assert_eq!(audio[508], [0.; 2]);
+    let bundle = d.path().join("with-media");
+    let result = project(
+        &db,
+        json!({"op":"bundle","expected":next["token"],"out":bundle}),
+    )?;
+    project(
+        &bundle.join("play.json"),
+        json!({"op":"verify","expected":result["play"]}),
+    )?;
+    let prior = project(
+        &db,
+        json!({"op":"undo","actor":"a","expected":next["token"]}),
+    )?;
+    std::fs::write(&wav, "different")?;
+    let recovered = d.path().join("restored.wav");
+    let receipt = project(
+        &db,
+        json!({"op":"recover","name":"dry.wav","out":recovered,"expected":prior["token"]}),
+    )?;
+    assert_eq!(receipt["sha256"], next["files"]["dry.wav"]);
+    edit["expected"] = prior["token"].clone();
+    edit["files"] = json!({"dry.wav":airlathe_core::batch::sha(&wav)?});
+    assert!(project(&db, edit).is_err());
+    assert!(project(
+        &db,
+        json!({"op":"redo","actor":"a","expected":prior["token"]})
+    )
+    .is_err());
+    Ok(())
+}
+fn build(db: &Path, token: &Value, id: &str, spec: &Value) -> Result<Value> {
+    let hash = project(db, json!({"op":"digest","spec":spec}))?;
+    let voice = spec["kind"] == "instrument";
+    let result = project(
+        db,
+        json!({"op":"build","expected":token,"spec":spec,"authorized_digest":hash["digest"],"id":id,
+        "voices":if voice {2}else{1},"release":if voice{1000}else{0}}),
+    )?;
+    Ok(result["candidate"].clone())
+}
+#[test]
+#[ignore = "explicitly build reviewed C and Faust fixtures with local compilers"]
+fn native_proof() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("song.sqlite");
+    let v = cli(&db, json!({"op":"create","frames":12003}))?;
+    let t = &v["token"];
+    let mut synth: Value =
+        serde_json::from_str(include_str!("../../examples/processors/reed.json"))?;
+    let fx: Value = serde_json::from_str(include_str!("../../examples/processors/fold.json"))?;
+    let start = Instant::now();
+    let a = build(&db, t, "reed", &synth)?;
+    let b = build(&db, t, "fold", &fx)?;
+    eprintln!("both builds {:?}", start.elapsed());
+    let ids = json!([a["node"]["identity"], b["node"]["identity"]]);
+    let mut req = json!({"op":"adopt","expected":t,"actor":"producer","candidates":[a,b],"edits":[
+        {"path":["tracks","melody"],"value":{"instruments":["reed"],"effects":["fold"]}},
+        {"path":["notes","one"],"value":{"instrument":"reed","pitch":60,"velocity":64,"span":[31,6000]}},
+        {"path":["notes","two"],"value":{"instrument":"reed","pitch":67,"velocity":40,"span":[4000,9000]}}
+    ]});
+    assert!(project(&db, req.clone()).is_err());
+    req["authorized"] = ids.clone();
+    let mut invalid = req.clone();
+    invalid["edits"][1]["value"]["pitch"] = json!(200);
+    assert!(project(&db, invalid).is_err());
+    invalid = req.clone();
+    invalid["candidates"][1]["node"]["artifact"]["wasm"] = json!("AA==");
+    assert!(project(&db, invalid).is_err());
+    let mut check = req.clone();
+    check["op"] = json!("check");
+    let preview = project(&db, check)?;
+    assert_eq!(project(&db, json!({"op":"inspect"}))?["token"], *t);
+    req["checked"] = preview["digest"].clone();
+    invalid = req.clone();
+    invalid["edits"][1]["value"]["pitch"] = json!(50);
+    assert!(project(&db, invalid).is_err());
+    let next = project(&db, req.clone())?;
+    assert_eq!(preview["digest"], next["digest"]);
+    assert!(project(&db, req).is_err());
+    let t = &next["token"];
+    let mut registry = Registry::default();
+    for id in ids.as_array().unwrap() {
+        registry.authorize(id.as_str().unwrap());
+    }
+    let start = Instant::now();
+    let mut human = Session::open_native(&db, "human", Stop::default())?;
+    eprintln!("cold open {:?}", start.elapsed());
+    human.prepare(128, Output::Manual, registry.clone())?;
+    human.command(json!({"op":"play","epoch":0}))?;
+    let heard = human.pull(12003)?;
+    let peak = heard.iter().flatten().map(|x| x.abs()).fold(0., f32::max);
+    eprintln!("peak {peak}, status {}", human.status());
+    assert!(peak > 0.1 && heard[9000..9500].iter().any(|x| x[0] != 0.));
+    let wav = d.path().join("mix.wav");
+    cli(
+        &db,
+        json!({"op":"export","expected":t,"out":wav,"authorized":ids}),
+    )?;
+    let samples = hound::WavReader::open(&wav)?
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(heard.iter().flatten().copied().eq(samples));
+    let bundle = d.path().join("handoff");
+    let result = cli(
+        &db,
+        json!({"op":"bundle","expected":t,"out":bundle,"authorized":ids}),
+    )?;
+    let rev = bundle.join("edit/revision.json");
+    let copy = bundle.join("edit/local.sqlite");
+    let fresh = cli(
+        &rev,
+        json!({"op":"checkout","out":copy,"expected":result["revision"]}),
+    )?;
+    assert_eq!(
+        render(
+            &copy,
+            fresh["token"].as_str().unwrap(),
+            0,
+            12003,
+            registry.clone()
+        )?,
+        heard
+    );
+    let frozen = cli(
+        &bundle.join("play.json"),
+        json!({"op":"verify","expected":result["play"]}),
+    )?;
+    airlathe_core::batch::project::validate(&frozen["project"], &["master".into()])?;
+    assert!(human.command(json!({"op":"commit","version":1,"gesture":"third","edits":[{"path":["notes","third"],"value":{"instrument":"reed","pitch":72,"velocity":80,"span":[6010,7000]}}]})).is_err());
+    assert!(human.command(json!({"op":"commit","version":1,"gesture":"bad-param","edits":[{"path":["effects","fold","params","drive"],"value":3.0}]})).is_err());
+    human.command(json!({"op":"audition","version":1,"gesture":"temporary","edits":[{"path":["effects","fold","params"],"value":{"drive":0.0}}]}))?;
+    human.command(json!({"op":"play","epoch":0}))?;
+    assert_ne!(human.pull(12003)?, heard);
+    human.command(json!({"op":"cancel","version":2}))?;
+    human.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(human.pull(12003)?, heard);
+    let mut trap = synth.clone();
+    trap["source"] =
+        json!("void tick(float hz,const float *c,float *l,float *r){__builtin_trap();}");
+    let bad = build(&db, t, "reed", &trap)?;
+    assert!(project(&db,json!({"op":"adopt","expected":t,"actor":"agent","candidate":bad,"authorized":[bad["node"]["identity"],ids[1]]})).is_err());
+    let mut replacement = synth.clone();
+    replacement["source"] = json!(synth["source"].as_str().unwrap().replace("1.3f", "0.8f"));
+    let alternate = build(&db, t, "reed", &replacement)?;
+    let stale = json!({"op":"adopt","expected":t,"actor":"agent","candidate":alternate,"authorized":[alternate["node"]["identity"],ids[1]]});
+    synth["source"] = json!("syntax error");
+    assert!(build(&db, t, "reed", &synth).is_err());
+    assert_eq!(
+        render(&db, t.as_str().unwrap(), 4000, 10000, registry.clone())?,
+        heard[4000..10000]
+    );
+    let edits = json!([{"path":["notes","one","pitch"],"value":65},{"path":["effects","fold","params","drive"],"value":0.8}]);
+    human.command(json!({"op":"commit","version":human.status()["version"],"gesture":"transpose","edits":edits}))?;
+    let start = Instant::now();
+    while human.status()["pending"] != 0 {
+        ensure!(start.elapsed().as_secs() < 4, "pending write");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        human.poll();
+    }
+    let current = cli(&db, json!({"op":"inspect"}))?;
+    assert_eq!(current["score"]["notes"]["one"]["pitch"], 65);
+    assert_eq!(current["authorizations"], next["authorizations"]);
+    let edited = render(
+        &db,
+        current["token"].as_str().unwrap(),
+        0,
+        12003,
+        registry.clone(),
+    )?;
+    assert!(project(&db, stale).is_err());
+    assert_ne!(edited, heard);
+    human.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(human.pull(12003)?, edited);
+    let undo = cli(
+        &db,
+        json!({"op":"undo","actor":"editor","expected":current["token"]}),
+    )?;
+    assert_eq!(
+        render(
+            &db,
+            undo["token"].as_str().unwrap(),
+            0,
+            12003,
+            registry.clone()
+        )?,
+        heard
+    );
+    let mut unit = replacement.clone();
+    unit["source"] = json!(replacement["source"]
+        .as_str()
+        .unwrap()
+        .replace("0.8f", "color()"));
+    let deps = json!({"color":"static float color(void){return 0.8f;}"});
+    let hash = project(&db, json!({"op":"digest","spec":unit,"dependencies":deps}))?;
+    let candidate=project(&db,json!({"op":"build","spec":unit,"dependencies":deps,"id":"reed","voices":2,"release":1000,"authorized_digest":hash["digest"],"expected":undo["token"]}))?["candidate"].clone();
+    assert_eq!(candidate["node"]["dependencies"], deps);
+    let revised = cli(
+        &db,
+        json!({"op":"adopt","expected":undo["token"],"actor":"agent","candidate":candidate,"authorized":[candidate["node"]["identity"],ids[1]]}),
+    )?;
+    assert_eq!(
+        revised["score"]["instruments"]["reed"]["spec"]["source"],
+        unit["source"]
+    );
+    assert!(render(
+        &db,
+        revised["token"].as_str().unwrap(),
+        0,
+        12003,
+        registry.clone()
+    )
+    .is_err());
+    registry.authorize(candidate["node"]["identity"].as_str().unwrap());
+    assert_ne!(
+        render(
+            &db,
+            revised["token"].as_str().unwrap(),
+            0,
+            12003,
+            registry.clone()
+        )?,
+        heard
+    );
+    let original = cli(
+        &db,
+        json!({"op":"undo","actor":"human","expected":revised["token"]}),
+    )?;
+    assert_eq!(
+        render(&db, original["token"].as_str().unwrap(), 0, 12003, registry)?,
+        heard
+    );
+    Ok(())
+}
+
+#[test]
+fn session_cli_and_editable_drafts() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("song.sqlite");
+    let v = cli(&db, json!({"op":"create","frames":1024}))?;
+    let draft = d.path().join("proposal.json");
+    std::fs::write(&draft, v["project"].to_string())?;
+    let info = cli(&draft, json!({"op":"inspect_json"}))?;
+    let copy = d.path().join("copy.sqlite");
+    let checkout = cli(
+        &draft,
+        json!({"op":"checkout","expected":info["digest"],"out":copy}),
+    )?;
+    assert_eq!(checkout["digest"], v["digest"]);
+    let mut child = airlathe_core::helper(env!("CARGO_BIN_EXE_endpin-native"))
+        .arg(&db)
+        .arg("--session")
+        .env("PATH", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut pipe = child.stdin.take().unwrap();
+    for cmd in [
+        json!({"op":"open","expected":v["token"],"actor":"pianist"}),
+        json!({"op":"prepare"}),
+        json!({"op":"play","epoch":0,"visits":[[40,1024]]}),
+        json!({"op":"pull","frames":128}),
+        json!({"op":"stop"}),
+        json!({"op":"play","epoch":0}),
+    ] {
+        writeln!(pipe, "{cmd}")?;
+    }
+    drop(pipe);
+    let out = child.wait_with_output()?;
+    let replies = String::from_utf8(out.stdout)?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(replies[3]["status"]["frame"], 168);
+    assert_eq!(replies[3]["audio"].as_array().unwrap().len(), 128);
+    assert!(replies[5]["error"].as_str().unwrap().contains("stale"));
+    Ok(())
+}
+
+#[test]
+fn timing_controls_and_source_authorization() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("music.sqlite");
+    let mut bad = json!({"op":"create","frames":100,"score":{"tempo":[[1,120]]}});
+    assert!(project(&path, bad.clone()).is_err());
+    bad["score"] = json!({"tempo":[[0,120],[0,130]]});
+    assert!(project(&path, bad).is_err());
+    let visits = project(
+        &path,
+        json!({"op":"route","frames":48000,"rate":48000,"score":{"tempo":[[0,120],[1,60]],"regions":{"end":[{"beat":"1/3"},{"beat":"3/2"}]}},"visits":["end","end"]}),
+    )?;
+    assert_eq!(visits, json!([[8000, 48000], [8000, 48000]]));
+    let v = project(&path, json!({"op":"create","frames":1024}))?;
+    let spec: Value = serde_json::from_str(include_str!("../../examples/processors/reed.json"))?;
+    let source = json!({"op":"digest","spec":spec,"dependencies":{"filter":"float filter(float x){return x;}"}});
+    let digest = project(&path, source)?;
+    let changed = json!({"op":"build","id":"reed","expected":v["token"],"authorized_digest":digest["digest"],"spec":spec,"dependencies":{"filter":"float filter(float x){return x*x;}"}});
+    assert!(project(&path, changed)
+        .unwrap_err()
+        .to_string()
+        .contains("source digest mismatch"));
+    assert!(project(
+        &path,
+        json!({"op":"digest","spec":spec,"dependencies":{"../../host":"bad"}})
+    )
+    .is_err());
+    Ok(())
+}
+
+// ep.inspect_project(ep.new_song(frames=100)) from the original v1 producer.
+#[test]
+fn preserve_v1_project_identity() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let v = project(
+        &d.path().join("w.sqlite"),
+        json!({"op":"create","frames":100}),
+    )?;
+    assert_eq!(
+        v["project_sha256"],
+        "dc87ac7b01d319ee5e5b38d01e911da8dfb5c260fa5212a5cf44e0c0c130a12c"
+    );
+    Ok(())
+}

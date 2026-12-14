@@ -128,12 +128,21 @@ pub struct Score {
     clip_inputs: Value,
     pub solos: usize,
     layout: Layout,
+    // Only isolated instruments need whole ordered schedules. Keep ordinary
+    // voice and clip gestures independent of the total note count.
+    pub scheduled_notes: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
     };
+    if (p.len() == 4 || (p.len() == 3 && e["value"].is_object()))
+        && matches!(p[0].as_str(), Some("instruments" | "effects"))
+        && p[2] == "params"
+    {
+        return p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    }
     if !(2..=3).contains(&p.len()) || !p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
         return false;
     }
@@ -199,7 +208,24 @@ impl Score {
             .flat_map(|m| m.values())
             .map(solo)
             .sum();
+        let mut scheduled_notes = BTreeMap::new();
+        for (name, node) in crate::arrange::rows(&raw, "instruments")? {
+            if node["op"] == "processor" {
+                scheduled_notes.insert(name.clone(), BTreeSet::new());
+            }
+        }
+        if !scheduled_notes.is_empty() {
+            for (key, note) in crate::arrange::rows(&raw, "notes")? {
+                if let Some(notes) = note["instrument"]
+                    .as_str()
+                    .and_then(|i| scheduled_notes.get_mut(i))
+                {
+                    notes.insert(key.clone());
+                }
+            }
+        }
         Ok(Self {
+            scheduled_notes,
             layout: Layout::new(data["layout"].take(), &raw)?,
             raw,
             rate,
@@ -230,7 +256,7 @@ impl Score {
         let p = t["pan"].as_f64().unwrap_or(0.);
         [(g * (1. - p.max(0.))) as f32, (g * (1. + p.min(0.))) as f32]
     }
-    fn validate(&self, kind: &str, id: &str) -> Result<()> {
+    pub(crate) fn validate(&self, kind: &str, id: &str) -> Result<()> {
         let Some(v) = self.raw[kind].get(id) else {
             ensure!(
                 kind != "clips" || self.clip_inputs.get(id).is_none(),
@@ -254,6 +280,14 @@ impl Score {
             );
             return Ok(());
         }
+        if matches!(kind, "instruments" | "effects") {
+            ensure!(
+                v["op"] == "processor",
+                "incremental controls require an isolated processor"
+            );
+            crate::program::schedules(self, kind, id)?;
+            return Ok(());
+        }
         let [a, b] = self.span(&v["span"])?;
         if kind == "notes" {
             ensure!(
@@ -265,7 +299,10 @@ impl Score {
             );
             let inst = v["instrument"].as_str().context("instrument")?;
             ensure!(
-                self.raw["instruments"][inst]["op"] == "python",
+                matches!(
+                    self.raw["instruments"][inst]["op"].as_str(),
+                    Some("python" | "processor")
+                ),
                 "unknown note instrument {inst}"
             );
             ensure!(
@@ -325,9 +362,20 @@ impl Score {
                 "structural backing change requires workspace editing"
             );
         }
+        if matches!(kind, "instruments" | "effects") {
+            ensure!(
+                self.raw[kind][id]["op"] == "processor" && self.raw[kind][id]["params"].is_object(),
+                "incremental controls require an isolated processor"
+            );
+        }
         let routed = kind == "clips" && (p.len() == 2 || p[2] == "track" || p[2] == "take");
         let previous = if routed {
             self.layout.route(&self.raw[kind][id])
+        } else {
+            None
+        };
+        let old_instrument = if kind == "notes" && !self.scheduled_notes.is_empty() {
+            self.raw[kind][id]["instrument"].as_str().map(str::to_owned)
         } else {
             None
         };
@@ -353,6 +401,20 @@ impl Score {
         }
         if routed {
             self.layout.change(previous, &self.raw[kind][id]);
+        }
+        if kind == "notes" && !self.scheduled_notes.is_empty() {
+            if let Some(inst) = old_instrument {
+                if let Some(notes) = self.scheduled_notes.get_mut(&inst) {
+                    notes.remove(id);
+                    keys.insert(("instruments".into(), inst));
+                }
+            }
+            if let Some(inst) = self.raw[kind][id]["instrument"].as_str() {
+                if let Some(notes) = self.scheduled_notes.get_mut(inst) {
+                    notes.insert(id.into());
+                    keys.insert(("instruments".into(), inst.into()));
+                }
+            }
         }
         keys.insert((kind.into(), id.into()));
         let mut inverse = json!({"path":p});

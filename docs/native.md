@@ -8,25 +8,28 @@ captured samples. Both run without a device.
 
 ## Build from two trusted checkouts
 
-Use the Python environment and Airlathe release build in the README.
-Airlathe must provide `session::Source::Varispeed`, mixed-rate WAV support
-and `Session::media_duration`. Use matching sources, Python library and
-helper binaries. The Python package
-alone supports independent authoring, inspection, revision management,
-offline transforms and render. Python wheels do not embed the optional
-Endpin native library.
-
-Until the locked Airlathe revision includes these APIs, use a compatible
-checkout with the same Cargo dependencies. Create a local `.deps/local.toml`
-in the directory where you invoke Cargo. Use an absolute path and keep this
-override outside version control.
+For the [native authoring API](authoring.md) use stable Rust, a platform
+linker and a matching Airlathe checkout. The tested Airlathe commit is
+`2fcf70150dd3f252af7225a3157239623d5ec102`. Verify its checkout separately.
+The lockfile pins registry packages. The integration revision is local,
+so supply its source using a private `.deps/local.toml` in the directory
+where you invoke Cargo. Use an absolute path outside version control.
 
 ```toml
-paths = ["/path/to/airlathe/core"]
+[patch.crates-io]
+airlathe-core = { path = "/path/to/airlathe/core" }
 ```
 
 ```sh
 cargo --config .deps/local.toml build --manifest-path core/Cargo.toml --release --locked
+cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test project
+```
+
+Only the cross-language legacy tests in `core/tests/session.rs`, the
+Python examples and Python suite require the optional Python environment
+and matching Airlathe library described in the README.
+
+```sh
 cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked
 python -m unittest discover -v
 python examples/native.py
@@ -59,11 +62,11 @@ use endpin_session::{Output, Registry, Session, Stop};
 use serde_json::json;
 use std::path::Path;
 
-fn first_block(path: &Path, python: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
+fn first_block(path: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
     let stop = Stop::default();
     let epoch = stop.epoch();
     // Keep a clone with the caller before dispatching either cold operation.
-    let mut s = Session::open_with_stop(path, python, "editor-id", stop.clone())?;
+    let mut s = Session::open_native(path, "editor-id", stop.clone())?;
     s.prepare(128, Output::Manual, Registry::default())?;
     s.command(json!({"op":"play", "epoch":epoch}))?;
     let audio = s.pull(128)?;
@@ -79,9 +82,9 @@ while the control owner is unavailable. Older Play, Seek and audition
 requests cannot start against a newer epoch. Explicitly cancel a held edit
 on aborted gestures. Stop preserves released writes.
 
-Python runs only for the verified cold workspace import and full reload
-after structural changes or failed transactions. The interpreter must
-import both packages from trusted locations. Rust owns the indexed score,
+Rust verifies workspace origins, revision IDs, file pins, compiled nodes and
+history on cold open and structural reload. The older `open` and
+`open_with_stop` signatures ignore the interpreter argument. Rust owns the indexed score,
 exact tempo integration, hit and bus identities, transient changes, engine
 submission, transport, observation and SQLite writer. The ctypes wrapper
 is for control and testing. Its manual arrays cross a JSON boundary.
@@ -298,7 +301,8 @@ Layout checks use these declarations without executing the code. An
 undeclared processor remains editable and its output width stays unknown
 until execution. Use a fresh offline render to verify the result.
 
-For a trusted native kernel use `Registry::register` with an exact source
+For isolated source instruments and effects see [authoring](authoring.md).
+For a trusted legacy native kernel use `Registry::register` with an exact source
 SHA-256 and an `Arc<dyn Processor>`. See the Rust trial for a complete
 example. Validate parameters in `effect` even for empty instruments.
 The session calls `effect` on an instrument's voice sum and `insert` for

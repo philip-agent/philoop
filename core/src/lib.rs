@@ -1,4 +1,9 @@
 //! Native arrangement and transport over a verified Endpin workspace.
+mod arrange;
+mod program;
+mod workspace;
+pub use arrange::{arrange, beat_frame, span};
+pub use workspace::{project, project_with_registry, render};
 mod audio;
 mod binding;
 mod migration;
@@ -70,12 +75,18 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub fn open(path: &Path, python: &Path, actor: &str) -> Result<Self> {
-        Self::open_with_stop(path, python, actor, Stop::default())
+    /// Compatibility signature. The interpreter argument is ignored.
+    pub fn open(path: &Path, _python: &Path, actor: &str) -> Result<Self> {
+        Self::open_native(path, actor, Stop::default())
     }
-    pub fn open_with_stop(path: &Path, python: &Path, actor: &str, stop: Stop) -> Result<Self> {
+    /// Compatibility signature. The interpreter argument is ignored.
+    pub fn open_with_stop(path: &Path, _python: &Path, actor: &str, stop: Stop) -> Result<Self> {
+        Self::open_native(path, actor, stop)
+    }
+    /// Verify the workspace and all active inputs without running any processor or compiler.
+    pub fn open_native(path: &Path, actor: &str, stop: Stop) -> Result<Self> {
         let path = std::path::absolute(path)?;
-        let (store, data, history) = Store::open(&path, python, actor)?;
+        let (store, data, history) = Store::open(&path, actor)?;
         Ok(Self {
             score: Score::load(data)?,
             root: path
