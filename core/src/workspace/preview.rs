@@ -306,7 +306,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 spool.read_exact(&mut pair[..n * 8])?;
                 for (row, samples) in block
                     .chunks_exact_mut(channels)
-                    .zip(pair[..n * 8].chunks_exact(8))
+                    .zip(pair[..n * 8].as_chunks::<8>().0)
                 {
                     row[i * 2] = f32::from_le_bytes(samples[..4].try_into()?);
                     row[i * 2 + 1] = f32::from_le_bytes(samples[4..].try_into()?);

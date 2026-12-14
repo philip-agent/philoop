@@ -26,7 +26,9 @@ fn measurements(samples: &[f32], rate: u64, width: usize) -> Value {
     "channel_rms":channels.iter().map(|e|(e/frames as f64).sqrt()).collect::<Vec<_>>()});
     if width == 2 && channels[0] > 0. && channels[1] > 0. {
         let dot = samples
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|x| f64::from(x[0]) * f64::from(x[1]))
             .sum::<f64>();
         stats["lr_cosine"] = json!(dot / (channels[0] * channels[1]).sqrt());
