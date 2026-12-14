@@ -71,6 +71,20 @@ fn typed_python_panel() {
         d.app.bench.error
     );
     assert_eq!(d.app.bench.source, invalid);
+    // The author typed a math-italic x. The compiler resolves it as x,
+    // but the diagnostic and retained file must quote the original glyph.
+    let duplicate = "def tick(rate: float, x: float, \u{1d465}: float) -> float:\r\n    return x";
+    d.app.bench.source = duplicate.into();
+    click_build(&mut d);
+    assert!(
+        d.app
+            .bench
+            .error
+            .contains("processor.py:1:33: duplicate argument '\u{1d465}'"),
+        "{}",
+        d.app.bench.error
+    );
+    assert_eq!(d.app.bench.source, duplicate);
     assert_eq!(
         request(&mut agent, json!({"op":"inspect"}))["token"],
         built["token"]
@@ -162,8 +176,8 @@ fn typed_python_panel() {
         .filter(|p| p.to_string_lossy().ends_with(".draft.0.py"))
         .map(|p| fs::read_to_string(p).unwrap())
         .collect();
-    for text in [original, &edited, invalid, insert] {
+    for text in [original, &edited, invalid, duplicate, insert] {
         assert!(texts.iter().any(|s| s == text));
     }
-    eprintln!("Python (typed) panel compiled Flare and Veil, rejected NumPy at 2:1, preserved {} .py drafts, compared 48000 filter frames and matched WAV",texts.len());
+    eprintln!("Python (typed) panel compiled Flare and Veil, rejected NumPy at 2:1 and verbatim duplicate name at 1:33, preserved {} .py drafts, compared 48000 filter frames and matched WAV",texts.len());
 }
