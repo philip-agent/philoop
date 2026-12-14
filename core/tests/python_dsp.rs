@@ -554,3 +554,32 @@ fn python_identifier_equivalence_preserves_source_and_bindings() -> Result<()> {
     assert_eq!(block, [[0.375; 2], [0.5; 2]]);
     Ok(())
 }
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn render_all_numeric_comparisons() -> Result<()> {
+    for (op, truth) in [
+        ("==", [false, true, false]),
+        ("!=", [true, false, true]),
+        ("<", [true, false, false]),
+        (">", [false, false, true]),
+        ("<=", [true, true, false]),
+        (">=", [false, true, true]),
+    ] {
+        let spec = scalar(format!(
+            "def tick(rate: float, x: float) -> float:\n    if x {op} 0.0:\n        return 0.25\n    return 0.125\n"
+        ));
+        let chain = Chain {
+            version: 1,
+            rate: 44100,
+            frames: 3,
+            chain: vec![stage(
+                &build(&spec)?,
+                vec![e(0, 0, -0.25), e(1, 0, 0.), e(2, 0, 0.25)],
+            )?],
+        };
+        let expected = truth.map(|b| if b { [0.25; 2] } else { [0.125; 2] });
+        assert_eq!(render(&chain, 2)?, expected, "{op}");
+    }
+    Ok(())
+}

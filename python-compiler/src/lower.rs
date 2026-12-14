@@ -262,6 +262,7 @@ impl<'a> Guest<'a> {
                 | Op::I32GtS
                 | Op::I32And
                 | Op::I32Or
+                | Op::I32Xor // Waspy negates a scalar equality for !=
                 | Op::I64Const { .. }
                 | Op::I64Eqz
                 | Op::I64Eq
