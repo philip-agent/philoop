@@ -13,6 +13,8 @@ struct Clip {
     start: u64,
     stop: u64,
     media: u64,
+    #[serde(default = "normal_speed")]
+    speed: f64,
     #[serde(default)]
     offset: u64,
     #[serde(default)]
@@ -21,6 +23,9 @@ struct Clip {
     fade_out: u64,
     #[serde(default = "unity")]
     level: Stereo,
+}
+fn normal_speed() -> f64 {
+    1.
 }
 fn unity() -> Stereo {
     [1.; 2]
@@ -36,7 +41,10 @@ impl From<Clip> for Hit {
             fade_in: c.fade_in,
             fade_out: c.fade_out,
             level: c.level,
-            source: Source::Media(c.media),
+            source: Source::Varispeed {
+                media: c.media,
+                speed: c.speed,
+            },
         }
     }
 }
@@ -144,6 +152,7 @@ enum Request {
         epoch: u64,
         hit: Clip,
     },
+    MediaDuration(u64),
     Pull(usize),
     Capture,
     Status,
@@ -165,6 +174,7 @@ impl Handle {
         let mut reply = Value::Null;
         match request {
             Request::Wav { id, path } => reply = json!(s.wav(id, &path)?),
+            Request::MediaDuration(id) => reply = json!(s.media_duration(id)?),
             Request::Pcm { id, data } => s.pcm(id, data)?,
             Request::Submit {
                 base,

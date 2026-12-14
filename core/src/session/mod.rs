@@ -67,12 +67,19 @@ pub trait Controls {
 
 #[derive(Clone)]
 pub enum Source {
+    /// Unit playback speed, converting the WAV rate to the session rate.
     Media(u64),
+    /// Signed playback speed. Zero holds the offset. Pitch follows speed.
+    Varispeed {
+        media: u64,
+        speed: f64,
+    },
     Voice(Arc<dyn Voice>),
 }
 
-/// Half-open interval. The source clock starts at offset. A fade includes
-/// both endpoints. Include an instrument's release in stop.
+/// Half-open interval in session frames. Offset counts source frames.
+/// Fade lengths count session frames, including both endpoints.
+/// Include an instrument's release in stop.
 #[derive(Clone)]
 pub struct Hit {
     pub id: u64,
@@ -181,12 +188,34 @@ struct Event {
     fade_out: u64,
     level: Stereo,
     sound: Sound,
+    resampled: bool,
 }
 
 impl Event {
     fn sample(&self, frame: u64) -> Option<Stereo> {
         let age = frame - self.start;
         let left = self.stop - frame - 1;
+        let sample = self.sound.sample(age, self.offset)?;
+        if self.resampled {
+            // Match Batch linear gain knots and quantize once after gain.
+            return Some(std::array::from_fn(|i| {
+                let gain = self.level[i] as f64;
+                let level = if age < self.fade_in.saturating_sub(1) {
+                    gain / (self.fade_in - 1) as f64 * age as f64
+                } else if left < self.fade_out {
+                    if left == 0 {
+                        0.
+                    } else {
+                        let duration = self.fade_out - 1;
+                        -gain / duration as f64 * (duration - left) as f64 + gain
+                    }
+                } else {
+                    gain
+                };
+                (sample[i] * level) as f32
+            }));
+        }
+        // Preserve the existing f32 path for voices and unit-rate media.
         let scale = if age < self.fade_in {
             age as f32 / (self.fade_in - 1) as f32
         } else if left < self.fade_out {
@@ -194,7 +223,7 @@ impl Event {
         } else {
             1.0
         };
-        let [l, r] = self.sound.sample(age + self.offset)?;
+        let [l, r] = sample.map(|x| x as f32);
         Some([l * self.level[0] * scale, r * self.level[1] * scale])
     }
 }
@@ -554,8 +583,13 @@ impl Session {
     pub fn timing(&self) -> Timing {
         self.feedback.timing.read()
     }
+    /// Register mono or stereo WAV and return its length in source frames.
     pub fn wav(&mut self, id: u64, path: &Path) -> Result<u64> {
         self.media.wav(id, path)
+    }
+    /// Duration in session frames at unit speed, rounded up.
+    pub fn media_duration(&self, id: u64) -> Result<u64> {
+        self.media.duration(id)
     }
     pub fn pcm(&mut self, id: u64, data: Vec<Stereo>) -> Result<()> {
         self.media.pcm(id, data)

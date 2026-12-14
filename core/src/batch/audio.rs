@@ -254,46 +254,31 @@ pub(super) fn patch(
     Ok(result)
 }
 
-// Compute constants once per sample node. Preserve the v1 operation order
-// when converting absolute integer ticks to fractional source positions.
 struct Playback {
     start: usize,
-    offset: f64,
-    source_rate: f64,
-    rate: f64,
-    speed: f64,
-    epsilon: f64,
-    last: f64,
+    clock: crate::wave::SampleClock,
 }
 
 impl Playback {
     fn new(wave: &Wave, params: &Value, rate: usize) -> Result<Self> {
-        let offset = num(&params["offset"]);
-        let max = offset.max(wave.frames) as f64;
         let speed = match params.get("speed") {
             Some(v) => v.as_f64().context("invalid speed")?,
             None => 1.,
         };
         Ok(Self {
             start: num(&params["start"]),
-            offset: offset as f64,
-            source_rate: wave.rate as f64,
-            rate: rate as f64,
-            speed,
-            epsilon: 4. * (max.next_up() - max),
-            last: (wave.frames - 1) as f64,
+            clock: crate::wave::SampleClock::new(
+                num(&params["offset"]) as u64,
+                speed,
+                wave.rate,
+                rate,
+                wave.frames as u64,
+            ),
         })
     }
 
     fn position(&self, frame: usize) -> f64 {
-        let elapsed = (frame - self.start) as f64;
-        let x = self.offset + elapsed * self.source_rate * self.speed / self.rate;
-        let x = if x.abs() <= self.epsilon { 0. } else { x };
-        if (x - self.last).abs() <= self.epsilon {
-            self.last
-        } else {
-            x
-        }
+        self.clock.position((frame - self.start) as u64)
     }
 
     // A plan only needs a conservative bound, including interpolation neighbours.
@@ -303,36 +288,22 @@ impl Playback {
         }
         let x = self.position(a);
         let y = self.position(b - 1);
-        if x.max(y) < 0. || x.min(y) > self.last {
+        if x.max(y) < 0. || x.min(y) > self.clock.last {
             return [0, 0];
         }
         [
             x.min(y).max(0.).floor() as usize,
-            x.max(y).min(self.last).ceil() as usize + 1,
+            x.max(y).min(self.clock.last).ceil() as usize + 1,
         ]
     }
 
-    // A stride can jump over the end of the file or even over the whole
-    // signal. Trim silent ticks before decoding the remaining monotone span.
     fn active(&self, [a, b]: Span) -> Span {
-        let a = a.max(self.start);
-        let partition = |before: &dyn Fn(f64) -> bool| {
-            let (mut lo, mut hi) = (a, b);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if before(self.position(mid)) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            lo
-        };
-        if self.speed < 0. {
-            [partition(&|x| x > self.last), partition(&|x| x >= 0.)]
-        } else {
-            [partition(&|x| x < 0.), partition(&|x| x <= self.last)]
-        }
+        self.clock
+            .active(
+                a.saturating_sub(self.start) as u64,
+                b.saturating_sub(self.start) as u64,
+            )
+            .map(|age| self.start + age as usize)
     }
 }
 
@@ -438,11 +409,11 @@ impl Wave {
                     let i = (x as usize - first) * self.channels;
                     let fract = x.fract();
                     for c in 0..self.channels {
-                        let v = data[i + c] as f64;
+                        let v = data[i + c];
                         let y = if fract == 0. {
-                            v
+                            v as f64
                         } else {
-                            (data[i + c + self.channels] as f64 - v) * fract + v
+                            crate::wave::interpolate(v, data[i + c + self.channels], fract)
                         };
                         result.row_mut(c)[frame - a] = (y * level(frame - a)) as f32;
                     }

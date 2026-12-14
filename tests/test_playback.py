@@ -11,6 +11,26 @@ from airlathe import audio
 
 
 class PlaybackTests(unittest.TestCase):
+    def test_half_speed_offset_and_fades_keep_the_project_span(self):
+        with tempfile.TemporaryDirectory() as tmp, ep.Playback(block=7) as player:
+            path = Path(tmp) / "source.wav"
+            audio.write(path, np.arange(1, 9) / 16, 48000)
+            self.assertEqual(player.wav(1, path), 8)
+            hit = dict(id=1, bus=1, media=1, start=2, stop=14, offset=2,
+                       speed=.5, fade_in=3, fade_out=3)
+            player.submit(0, 1, [dict(bus=dict(id=1)), dict(put=hit)])
+            player.play(0, [[0, 16]], repeat=True)
+            expected = np.array([0, 0, 0, 1.75, 4, 4.5, 5, 5.5, 6, 6.5,
+                                 7, 7.5, 4, 0, 0, 0]) / 16
+            np.testing.assert_array_equal(player.pull(16), [expected, expected])
+            player.play(0, [[0, 16]], frame=7)
+            np.testing.assert_array_equal(player.pull(9), [expected[7:]] * 2)
+            audio.write(path, np.arange(1, 9) / 16, 24000)
+            self.assertEqual(player.wav(2, path), 8)
+            self.assertEqual(player.media_duration(2), 16)
+            player.audition(0, dict(hit, media=2, speed=1.))
+            np.testing.assert_array_equal(player.pull(12), [expected[2:14]] * 2)
+
     def test_streamed_standard_and_known_hound_pcm24_in_32(self):
         frames = 270003
         values = np.resize(np.array([-4194304, 4194304, -1, 1, 8388607, -8388608],

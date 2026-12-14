@@ -50,7 +50,9 @@ impl Link {
             // Allow any initial fill that fits in this ring.
             CAP / block * block
         } else {
-            (size + 2 * block).next_multiple_of(block).min(CAP)
+            // The final block can straddle the ring boundary. Its tail
+            // stays in the producer's buffer but needs source pages now.
+            (size + 2 * block).min(CAP).next_multiple_of(block)
         }
     }
     fn create() -> Result<Self> {

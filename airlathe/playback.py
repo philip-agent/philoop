@@ -102,8 +102,12 @@ class Playback:
         return self._owner.invoke("timing")
 
     def wav(self, id, path):
-        """Admit an immutable same-rate WAV and return its duration in frames."""
+        """Admit a mono or stereo WAV and return its length in source frames."""
         return self._owner.invoke(dict(wav=dict(id=id, path=str(Path(path).resolve()))))
+
+    def media_duration(self, id):
+        """Return unit-speed duration in session frames, rounded up."""
+        return self._owner.invoke(dict(media_duration=id))
 
     def pcm(self, id, samples):
         """Admit a finite float array with shape (2, frames)."""

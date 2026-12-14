@@ -361,6 +361,90 @@ fn stalled_retirement_cannot_block_render_or_stop() -> Result<()> {
 }
 
 #[test]
+fn streamed_endpoints_snap_and_tiny_rates_seek_without_wrapping() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("ramp.wav");
+    wav(&path, 270003)?;
+    let mut s = manual()?;
+    s.wav(1, &path)?;
+    s.submit(0, 1, vec![bus(1)])?;
+    for (revision, (speed, offset, start, value)) in (1..).zip([
+        (1.0_f64.next_up(), 0, 270002, 270003.),
+        (-1.0_f64.next_up(), 270002, 270002, 1.),
+        (2.0_f64.powi(-64), 4, u64::MAX - 1, 6.),
+        (0., u64::MAX, u64::MAX - 1, 0.),
+    ]) {
+        let mut clip = hit(1, 1, 0, u64::MAX, Source::Varispeed { media: 1, speed });
+        clip.offset = offset;
+        s.submit(revision, revision + 1, vec![Edit::Put(clip)])?;
+        s.play(0, vec![[start, u64::MAX]], false)?;
+        assert_eq!(s.pull(2)?, [[value; 2], [0.; 2]]);
+        assert_eq!(s.status().fault, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn simultaneous_streams_follow_project_age_across_edits_jumps_and_stop() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("ramp.wav");
+    wav(&path, 300000)?;
+    let mut s = Session::new(48000, 4096, Output::Manual)?;
+    s.wav(1, &path)?;
+    let clip = |id, start, offset, speed| {
+        let mut h = hit(id, id, start, 120000, Source::Varispeed { media: 1, speed });
+        h.offset = offset;
+        Edit::Put(h)
+    };
+    let bed = clip(2, 0, 4095, 0.125);
+    s.submit(
+        0,
+        1,
+        vec![
+            bus(1),
+            bus(2),
+            trim(1, [1., 0.], 0),
+            trim(2, [0., 1.], 0),
+            clip(1, 0, 3, 8.5),
+            bed,
+        ],
+    )?;
+    let visits = vec![[0, 24000], [90000, 90003]];
+    s.play_from(0, visits.clone(), true, 0, 4095)?;
+    for (age, x) in (4095..16383).zip(s.pull(12288)?) {
+        assert_eq!(x, [4. + age as f32 * 8.5, 4096. + age as f32 * 0.125]);
+    }
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(s.submit(1, 2, vec![clip(1, 0, 0, bad)]).is_err());
+    }
+    s.submit(
+        1,
+        2,
+        vec![clip(1, 1023, 250000, -2.5), trim(1, [0.5, 0.], 4)],
+    )?;
+    let positions = (16383..24000).chain(90000..90003).chain(0..1025);
+    for (i, (pos, x)) in positions.zip(s.pull(8645)?).enumerate() {
+        let level = 1. - (i + 1).min(4) as f32 / 8.;
+        let l = if pos < 1023 {
+            0.
+        } else {
+            (250001. - (pos - 1023) as f32 * 2.5) * level
+        };
+        assert_eq!(x, [l, 4096. + pos as f32 * 0.125], "frame {pos}");
+    }
+    assert_eq!(s.status().iteration, 1);
+    assert_eq!(s.status().applied_at, 12288);
+    s.play_from(0, visits.clone(), true, 0, 12345)?;
+    let epoch = s.stop_handle().stop();
+    assert_eq!(s.pull(4)?, [[0.; 2]; 4]);
+    s.submit(2, 3, vec![clip(1, 0, 2, 0.)])?;
+    s.play_from(epoch, visits, true, 1, 90002)?;
+    assert_eq!(s.pull(2)?, [[1.5, 4096. + 90002. * 0.125], [1.5, 4096.]]);
+    assert_eq!((s.status().gaps, s.status().fault), (0, None));
+    Ok(())
+}
+
+#[test]
 fn cut_short_wav_is_not_treated_as_zero_extension() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("short.wav");

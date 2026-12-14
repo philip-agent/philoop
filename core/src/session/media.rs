@@ -2,6 +2,7 @@
 //! read head. Pin jump destinations before publication. Fetch sequential
 //! pages independently of both the writer and the render thread.
 use super::*;
+use crate::wave::{interpolate, SampleClock};
 use std::{
     collections::BTreeSet,
     fs::File,
@@ -12,15 +13,63 @@ use std::{
 };
 const PAGE: usize = 4096;
 const JUMP_PAGES: usize = 8;
-// Up to four disjoint two-page destinations, each with at most three
-// additional pages to cover an unaligned 16k device burst. Keep two
+// Up to four disjoint two-page destinations, each with at most four
+// additional pages to cover an unaligned 16k ring plus a retained tail. Keep two
 // generations. Storage is allocated lazily by the writer or page service.
-const HEADS: usize = 40;
+const HEADS: usize = 48;
 const _: () = assert!(HEADS <= u64::BITS as usize);
-const ROLL: usize = 6;
+const ROLL: usize = 7;
 const STREAMS: usize = 128;
 const RESIDENT: usize = 32 * 1024 * 1024;
 const EMPTY: u64 = u64::MAX;
+
+type Sample = [f64; 2];
+fn blend(a: Stereo, b: Stereo, fraction: f64) -> Sample {
+    std::array::from_fn(|i| interpolate(a[i], b[i], fraction))
+}
+
+// A direct cursor caches consecutive source frames. A mapped cursor caches
+// both raw neighbours per *audible project tick*, in playback order. Thus
+// any render block still intersects at most two pages, even in reverse or
+// at a stride larger than a source page. Only the renderer interpolates.
+#[derive(Clone, Copy, PartialEq)]
+struct Mapping {
+    clock: SampleClock,
+    first_age: u64,
+}
+
+impl Mapping {
+    // The caller supplies <= PAGE pairs. Split sparse reads (at most 12
+    // levels), so a huge stride cannot allocate or scan the skipped span.
+    fn gather(
+        &self,
+        file: &mut File,
+        age: u64,
+        pairs: &mut [Stereo],
+        scratch: &mut Vec<Stereo>,
+    ) -> Result<()> {
+        let count = pairs.len() / 2;
+        let a = self.clock.position(age);
+        let b = self.clock.position(age + (count - 1) as u64);
+        let first = a.min(b) as u64;
+        let len = a.max(b).ceil() as u64 - first + 1;
+        if len > (2 * PAGE).min(16 * count) as u64 {
+            let mid = count / 2;
+            let (left, right) = pairs.split_at_mut(2 * mid);
+            self.gather(file, age, left, scratch)?;
+            return self.gather(file, age + mid as u64, right, scratch);
+        }
+        scratch.resize(len as usize, [0.; 2]);
+        file.seek(SeekFrom::Start(first * 8))?;
+        file.read_exact(bytemuck::cast_slice_mut(scratch))?;
+        for (i, pair) in pairs.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let x = self.clock.position(age + i as u64);
+            pair[0] = scratch[(x as u64 - first) as usize];
+            pair[1] = scratch[(x.ceil() as u64 - first) as usize];
+        }
+        Ok(())
+    }
+}
 
 struct Page {
     number: AtomicU64,
@@ -37,46 +86,59 @@ impl Page {
             data: OnceLock::new(),
         }
     }
-    fn load(&self, source: &Disk, n: u64) -> Result<()> {
+    fn load(&self, cursor: &Cursor, n: u64) -> Result<()> {
         if self.number.load(SeqCst) == n {
             return Ok(());
         }
         let first = n * PAGE as u64;
-        let count = (source.len - first).min(PAGE as u64) as usize;
-        let mut data = vec![[0f32; 2]; count];
-        let mut f = source.file.lock().unwrap();
-        f.seek(SeekFrom::Start(first * 8))?;
-        f.read_exact(bytemuck::cast_slice_mut(&mut data))?;
+        let count = (cursor.len - first).min(PAGE as u64) as usize;
+        let width = if cursor.mapping.is_some() { 2 } else { 1 };
+        let mut data = vec![[0f32; 2]; count * width];
+        let mut f = cursor.source.file.lock().unwrap();
+        if let Some(map) = cursor.mapping {
+            map.gather(&mut f, map.first_age + first, &mut data, &mut Vec::new())?;
+        } else {
+            f.seek(SeekFrom::Start(first * 8))?;
+            f.read_exact(bytemuck::cast_slice_mut(&mut data))?;
+        }
         drop(f);
         self.number.store(EMPTY, SeqCst);
         self.generation.fetch_add(1, SeqCst);
         let cells = self
             .data
-            .get_or_init(|| (0..PAGE).map(|_| AtomicU64::new(0)).collect());
+            .get_or_init(|| (0..PAGE * width).map(|_| AtomicU64::new(0)).collect());
         for (dst, x) in cells.iter().zip(data) {
             dst.store(bytemuck::cast(x), SeqCst);
         }
         self.number.store(n, SeqCst);
         Ok(())
     }
-    fn read(&self, n: u64, index: usize) -> Option<Stereo> {
+    fn read(&self, n: u64, index: usize, fraction: f64) -> Option<Sample> {
         let before = self.generation.load(SeqCst);
         if self.number.load(SeqCst) != n {
             return None;
         }
-        let value = self.data.get()?[index].load(SeqCst);
+        let cells = self.data.get()?;
+        let a: Stereo = bytemuck::cast(cells[index].load(SeqCst));
+        let value = if fraction == 0. {
+            a.map(f64::from)
+        } else {
+            blend(a, bytemuck::cast(cells[index + 1].load(SeqCst)), fraction)
+        };
         // A reinstalled page always has identical bytes. A generation
         // counter also detects A -> B -> A with a B sample in the middle.
-        (self.number.load(SeqCst) == n && self.generation.load(SeqCst) == before)
-            .then(|| bytemuck::cast(value))
+        (self.number.load(SeqCst) == n && self.generation.load(SeqCst) == before).then_some(value)
     }
 }
 
 pub(super) struct Disk {
     file: Mutex<File>,
     len: u64,
+    rate: u32,
 }
 struct Cursor {
+    mapping: Option<Mapping>,
+    len: u64,
     source: Arc<Disk>,
     heads: [Page; HEADS],
     rolling: [Page; ROLL],
@@ -90,15 +152,19 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn read(&self, pos: u64) -> Option<Stereo> {
+    fn read(&self, pos: u64) -> Option<Sample> {
         let n = pos / PAGE as u64;
         let i = pos as usize % PAGE;
+        let (i, fraction) = match self.mapping {
+            Some(map) => (2 * i, map.clock.position(map.first_age + pos).fract()),
+            None => (i, 0.),
+        };
         if self.wanted.load(SeqCst) != n {
             self.wanted.store(n, SeqCst);
         }
         self.rolling[n as usize % ROLL]
-            .read(n, i)
-            .or_else(|| self.heads.iter().find_map(|p| p.read(n, i)))
+            .read(n, i, fraction)
+            .or_else(|| self.heads.iter().find_map(|p| p.read(n, i, fraction)))
     }
     fn service_demand(&self) -> Result<()> {
         let wanted = self.wanted.load(SeqCst);
@@ -121,17 +187,14 @@ impl Cursor {
     }
     fn fill(&self, n: u64) -> Result<()> {
         let width = self.lookahead.load(SeqCst);
-        if n >= self.source.len.div_ceil(PAGE as u64)
+        if n >= self.len.div_ceil(PAGE as u64)
             || (self.loaded.load(SeqCst) == n && self.loaded_pages.load(SeqCst) == width)
         {
             return Ok(());
         }
         let _guard = self.service.lock().unwrap();
-        for k in n..n + width {
-            if k * PAGE as u64 >= self.source.len {
-                break;
-            }
-            self.rolling[k as usize % ROLL].load(&self.source, k)?;
+        for k in n..(n + width).min(self.len.div_ceil(PAGE as u64)) {
+            self.rolling[k as usize % ROLL].load(self, k)?;
         }
         self.loaded_pages.store(width, SeqCst);
         self.loaded.store(n, SeqCst);
@@ -145,6 +208,23 @@ impl Cursor {
 pub(super) struct Head {
     cursor: Arc<Cursor>,
     active: AtomicU64,
+    hold: bool,
+}
+
+impl Head {
+    // Convert a nonempty interval of hit ages to page coordinates. Intersect
+    // with real source coverage, including a reverse entry from beyond EOF.
+    fn window(&self, offset: u64, start: u64, end: u64) -> std::ops::Range<u64> {
+        let c = &self.cursor;
+        let span = if let Some(map) = c.mapping {
+            start.saturating_sub(map.first_age)..end.saturating_sub(map.first_age)
+        } else if self.hold {
+            offset..offset.saturating_add(1)
+        } else {
+            offset.saturating_add(start)..offset.saturating_add(end)
+        };
+        span.start..span.end.min(c.len)
+    }
 }
 
 #[cfg(all(test, feature = "devices"))]
@@ -161,15 +241,15 @@ impl Event {
             return true;
         };
         let c = &head.cursor;
-        let source = pos - self.start + self.offset;
-        if source >= c.source.len || c.worker.failed.load(SeqCst) {
+        let age = pos - self.start;
+        let window = head.window(self.offset, age, age + span.min(self.stop - pos));
+        if window.is_empty() || c.worker.failed.load(SeqCst) {
             // EOF is valid zero extension. A failed service is terminal:
             // leave exact fault-frame reporting to the normal sample path.
             return true;
         }
-        let count = span.min(self.stop - pos).min(c.source.len - source);
-        let first = source / PAGE as u64;
-        let last = (source + count - 1) / PAGE as u64;
+        let first = window.start / PAGE as u64;
+        let last = (window.end - 1) / PAGE as u64;
         c.lookahead
             .fetch_max((1 + burst.div_ceil(PAGE)) as u64, SeqCst);
         c.wanted.store(first, SeqCst);
@@ -231,35 +311,31 @@ impl Pins {
         let c = &stream.cursor;
         let mut pages = BTreeSet::new();
         let mut ahead = BTreeSet::new();
-        let mut head = |pos: u64| {
-            if (event.start..event.stop).contains(&pos)
-                && pos - event.start + event.offset < c.source.len
-            {
-                let source = pos - event.start + event.offset;
-                let n = source / PAGE as u64;
+        let mut head = |pos: u64, stop: u64| -> Result<()> {
+            if (event.start..stop).contains(&pos) {
+                let window = stream.window(event.offset, pos - event.start, stop - event.start);
+                if window.is_empty() {
+                    return Ok(());
+                }
+                let n = window.start / PAGE as u64;
                 pages.insert(n);
-                if (n + 1) * (PAGE as u64) < c.source.len {
+                if n + 1 < c.len.div_ceil(PAGE as u64) && !stream.hold {
                     pages.insert(n + 1);
                 }
-                // A device can refill several blocks without giving the
-                // service thread a turn. Cover only samples it can reach.
-                let count = (burst as u64)
-                    .min(event.stop - pos)
-                    .min(c.source.len - source);
-                let last = (source + count - 1) / PAGE as u64;
+                ensure!(
+                    pages.len() <= JUMP_PAGES,
+                    "too many distinct streamed jump pages"
+                );
+                let count = (burst as u64).min(window.end - window.start);
+                let last = (window.start + count - 1) / PAGE as u64;
                 ahead.extend(n + 2..=last);
             }
+            Ok(())
         };
-        head(frame);
+        head(frame, event.stop)?;
         for &[a, b] in visits {
-            if a < event.stop && b > event.start {
-                head(a.max(event.start));
-            }
+            head(a.max(event.start), b.min(event.stop))?;
         }
-        ensure!(
-            pages.len() <= JUMP_PAGES,
-            "too many distinct streamed jump pages"
-        );
         pages.extend(ahead);
         c.lookahead
             .fetch_max((1 + burst.div_ceil(PAGE)) as u64, SeqCst);
@@ -270,7 +346,7 @@ impl Pins {
                 .position(|p| p.number.load(SeqCst) == n)
                 .or_else(|| c.heads.iter().position(|p| p.users.load(SeqCst) == 0))
                 .context("streamed seeks pending; retry after application")?;
-            c.heads[i].load(&c.source, n)?;
+            c.heads[i].load(c, n)?;
             c.heads[i].users.fetch_add(1, SeqCst);
             self.mask |= 1 << i;
         }
@@ -279,32 +355,44 @@ impl Pins {
 }
 
 pub(super) enum Sound {
-    Pcm(Arc<[Stereo]>),
+    Pcm(Arc<[Stereo]>, Option<Box<SampleClock>>),
     Stream(Arc<Head>),
     Voice(Arc<dyn Voice>),
 }
 impl Sound {
-    pub fn sample(&self, pos: u64) -> Option<Stereo> {
+    pub fn sample(&self, age: u64, offset: u64) -> Option<Sample> {
         match self {
-            Self::Pcm(x) => Some(if pos < x.len() as u64 {
-                x[pos as usize]
+            Self::Pcm(x, None) => Some(if age < (x.len() as u64).saturating_sub(offset) {
+                x[(age + offset) as usize].map(f64::from)
             } else {
                 [0.; 2]
             }),
-            Self::Voice(v) => Some(v.sample(pos)),
-            Self::Stream(head) => {
-                let c = &head.cursor;
-                if pos < c.source.len {
-                    c.read(pos)
+            Self::Pcm(data, Some(clock)) => {
+                let x = clock.position(age);
+                if !(0.0..=clock.last).contains(&x) {
+                    return Some([0.; 2]);
+                }
+                let a = data[x as usize];
+                Some(if x.fract() == 0. {
+                    a.map(f64::from)
                 } else {
+                    blend(a, data[x as usize + 1], x.fract())
+                })
+            }
+            Self::Voice(v) => Some(v.sample(age + offset).map(f64::from)),
+            Self::Stream(head) => {
+                let window = head.window(offset, age, age + 1);
+                if window.is_empty() {
                     Some([0.; 2])
+                } else {
+                    head.cursor.read(window.start)
                 }
             }
         }
     }
 }
 enum Asset {
-    Pcm(Arc<[Stereo]>),
+    Pcm(Arc<[Stereo]>, u32),
     File(Arc<Disk>),
 }
 type Streams = BTreeMap<u64, Arc<Event>>;
@@ -356,17 +444,22 @@ impl Bank {
             "empty, non-finite or excessive PCM"
         );
         self.resident += data.len();
-        self.assets.insert(id, Asset::Pcm(data.into()));
+        self.assets.insert(id, Asset::Pcm(data.into(), self.rate));
         Ok(())
+    }
+    pub fn duration(&self, id: u64) -> Result<u64> {
+        let (frames, rate) = match self.assets.get(&id).context("unknown media")? {
+            Asset::Pcm(pcm, rate) => (pcm.len() as u64, *rate),
+            Asset::File(disk) => (disk.len, disk.rate),
+        };
+        Ok((frames * self.rate as u64).div_ceil(rate as u64))
     }
     pub fn wav(&mut self, id: u64, path: &Path) -> Result<u64> {
         self.check(id)?;
         let mut reader = crate::wave::Wave::open(path)?;
         let channels = reader.channels;
-        ensure!(
-            matches!(channels, 1 | 2) && reader.rate == self.rate as usize,
-            "expected mono or stereo WAV at session rate"
-        );
+        ensure!(matches!(channels, 1 | 2), "expected mono or stereo WAV");
+        let rate = reader.rate as u32;
         let len = reader.frames as u64;
         if reader.frames <= 262144 && reader.frames <= RESIDENT - self.resident {
             let mut pcm = Vec::with_capacity(reader.frames);
@@ -378,7 +471,8 @@ impl Bank {
                 );
                 Ok(())
             })?;
-            self.pcm(id, pcm)?;
+            self.resident += pcm.len();
+            self.assets.insert(id, Asset::Pcm(pcm.into(), rate));
         } else {
             ensure!(
                 self.assets
@@ -404,12 +498,28 @@ impl Bank {
                 Asset::File(Arc::new(Disk {
                     file: Mutex::new(file.into_inner()?),
                     len,
+                    rate,
                 })),
             );
         }
         Ok(len)
     }
-    fn cursor(&mut self, source: Arc<Disk>) -> Result<Arc<Cursor>> {
+    fn cursor(
+        &mut self,
+        id: u64,
+        source: Arc<Disk>,
+        clock: Option<SampleClock>,
+    ) -> Result<Arc<Cursor>> {
+        // A moved hit can reuse its pages. A different mapping must never
+        // overwrite the taps still being used by the previous revision.
+        if let Some(event) = self.streams.get(&id) {
+            if let Sound::Stream(head) = &event.sound {
+                let c = &head.cursor;
+                if Arc::ptr_eq(&c.source, &source) && c.mapping.map(|m| m.clock) == clock {
+                    return Ok(c.clone());
+                }
+            }
+        }
         let shared = self.service.clone();
         ensure!(!shared.failed.load(SeqCst), "WAV page worker failed");
         if self.background && self.worker.is_none() {
@@ -429,7 +539,15 @@ impl Bank {
                 },
             )?);
         }
+        let (mapping, len) = if let Some(clock) = clock {
+            let [first_age, end] = clock.active(0, u64::MAX);
+            (Some(Mapping { clock, first_age }), end - first_age)
+        } else {
+            (None, source.len)
+        };
         let c = Arc::new(Cursor {
+            mapping,
+            len,
             source,
             heads: std::array::from_fn(|_| Page::new()),
             rolling: std::array::from_fn(|_| Page::new()),
@@ -447,6 +565,28 @@ impl Bank {
         list.push(Arc::downgrade(&c));
         Ok(c)
     }
+    fn media(&mut self, hit: u64, id: u64, offset: u64, speed: f64) -> Result<Sound> {
+        ensure!(speed.is_finite(), "non-finite playback speed");
+        let clock = |rate: u32, frames| {
+            (rate != self.rate || speed != 1.)
+                .then(|| SampleClock::new(offset, speed, rate as usize, self.rate as usize, frames))
+        };
+        Ok(match self.assets.get(&id).context("unknown media")? {
+            Asset::Pcm(x, rate) => {
+                Sound::Pcm(x.clone(), clock(*rate, x.len() as u64).map(Box::new))
+            }
+            Asset::File(x) => {
+                // A hold needs only one ordinary source frame.
+                let hold = speed == 0.;
+                let mapping = if hold { None } else { clock(x.rate, x.len) };
+                Sound::Stream(Arc::new(Head {
+                    cursor: self.cursor(hit, x.clone(), mapping)?,
+                    active: AtomicU64::new(0),
+                    hold,
+                }))
+            }
+        })
+    }
     pub fn resolve(&mut self, bus: usize, h: Hit) -> Result<Arc<Event>> {
         let dur = h.stop.saturating_sub(h.start);
         ensure!(
@@ -458,35 +598,23 @@ impl Bank {
                 && finite(h.level),
             "invalid interval, fades or level"
         );
-        h.offset
-            .checked_add(dur - 1)
-            .context("source offset overflow")?;
         let sound = match h.source {
-            Source::Voice(v) => Sound::Voice(v),
-            Source::Media(id) => match self.assets.get(&id).context("unknown media")? {
-                Asset::Pcm(x) => Sound::Pcm(x.clone()),
-                Asset::File(x) => {
-                    let existing = self
-                        .streams
-                        .get(&h.id)
-                        .and_then(|event| match &event.sound {
-                            Sound::Stream(h) if Arc::ptr_eq(&h.cursor.source, x) => {
-                                Some(h.cursor.clone())
-                            }
-                            _ => None,
-                        });
-                    let cursor = match existing {
-                        Some(c) => c,
-                        None => self.cursor(x.clone())?,
-                    };
-                    Sound::Stream(Arc::new(Head {
-                        cursor,
-                        active: AtomicU64::new(0),
-                    }))
-                }
-            },
+            Source::Voice(v) => {
+                h.offset
+                    .checked_add(dur - 1)
+                    .context("source offset overflow")?;
+                Sound::Voice(v)
+            }
+            Source::Media(id) => self.media(h.id, id, h.offset, 1.)?,
+            Source::Varispeed { media, speed } => self.media(h.id, media, h.offset, speed)?,
+        };
+        let resampled = match &sound {
+            Sound::Stream(head) => head.hold || head.cursor.mapping.is_some(),
+            Sound::Pcm(_, clock) => clock.is_some(),
+            Sound::Voice(_) => false,
         };
         Ok(Arc::new(Event {
+            resampled,
             bus,
             start: h.start,
             stop: h.stop,
@@ -572,7 +700,11 @@ impl Bank {
             if let Sound::Stream(head) = &ev.sound {
                 let c = &head.cursor;
                 if (ev.start..ev.stop).contains(&pos) {
-                    c.fill((pos - ev.start + ev.offset) / PAGE as u64)?;
+                    let age = pos - ev.start;
+                    let window = head.window(ev.offset, age, ev.stop - ev.start);
+                    if !window.is_empty() {
+                        c.fill(window.start / PAGE as u64)?;
+                    }
                 }
             }
             Ok(())

@@ -162,7 +162,8 @@ def describe():
            devices, perform, play, record, rehearse, Session.running, Session.stop, Session.wait,
            Session.status, Session.set, Session.replace, Session.read_tap, Session.seek,
            backing_slices, performance_project, monitor_project,
-           Playback, Playback.submit, Playback.wav, Playback.pcm, Playback.epoch, Playback.stop,
+           Playback, Playback.submit, Playback.wav, Playback.media_duration, Playback.pcm,
+           Playback.epoch, Playback.stop,
            Playback.status, Playback.play, Playback.set_repeat, Playback.audition, Playback.pull,
            Playback.capture, Playback.timing, Playback.close]
 

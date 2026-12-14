@@ -8,7 +8,14 @@
     "feedback": ["status", "timing (paced, nanoseconds)", "capture (paced)", "pull (manual)"],
     "on_failure": "Silence and reopen. Inspect status.fault and status.fault_at.",
     "edits": ["bus", "level", "put", "remove", "patch", "control", "delay", "bypass"],
-    "sources": ["same-rate mono/stereo WAV", "stereo PCM", "trusted native Rust Voice"],
+    "sources": ["mono/stereo WAV (independent sample rate)", "session-rate stereo PCM", "trusted native Rust Voice"],
+    "varispeed": {
+      "speed": "Finite signed multiplier, default 1. Negative reverses, zero holds. Pitch follows speed.",
+      "offset": "Nonnegative source frame. Start, stop and fades use session frames.",
+      "position": "offset + (frame - start) * source_rate * speed / rate",
+      "interpolation": "Linear with Batch endpoint snapping and silence outside the file.",
+      "duration": "wav returns source frames. media_duration returns unit-speed session frames rounded up."
+    },
     "wav": {"container": "RIFF WAVE", "pcm_bits": [8, 16, 24, 32], "ieee_float_bits": [32, 64], "sample_format": "finite f32",
             "pcm24_in_32": "Left aligned. For known right-justified Hound 3.5.1 files use airlathe.audio.convert_hound_24_in_32(source, destination)."},
     "inserts": ["stereo Live graph", "stereo delay taps", "trusted native Rust Effect"],
@@ -17,7 +24,8 @@
       "bus_changes_per_revision": 1024, "hits": 1000000, "overlap": 512,
       "visits": 65536, "media": 4096, "resident_stereo_frames": 33554432,
       "streamed_files": 128, "streamed_intervals": 128,
-      "jump_pages_per_interval": 8, "page_frames": 4096, "capture_seconds": 4
+      "jump_pages_per_interval": 8, "page_frames": 4096,
+      "pinned_pages_per_cursor": 48, "rolling_pages_per_cursor": 7, "capture_seconds": 4
     },
     "scope": "Playback admission only. Batch projects including Python and plugins remain independently editable and renderable.",
     "contract": "docs/session.md"

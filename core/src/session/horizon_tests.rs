@@ -173,3 +173,47 @@ fn small_blocks_with_short_and_long_lead() -> Result<()> {
     check_move(128, 3)?;
     check_move(128, 66)
 }
+
+#[test]
+fn unaligned_ring_refill_includes_the_retained_tail() -> Result<()> {
+    let mut s = Sink::new(3000)?;
+    s.render();
+    s.consume(None);
+    // After startup the measured request can grow to a whole ring.
+    // Six 3000-frame blocks cover it, leaving 1616 frames unqueued.
+    let link = &s.receiver.link;
+    link.data().size.store(CAP as u64, SeqCst);
+    let burst = link.burst(3000);
+    assert_eq!(burst, 18000);
+    let Edit::Put(mut hit) = clip(0, 4095) else {
+        unreachable!()
+    };
+    hit.source = Source::Varispeed {
+        media: 1,
+        speed: 3.5,
+    };
+    s.writer.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Put(hit),
+        ],
+    )?;
+    s.writer.play_from(0, vec![[0, 50000]], false, 0, 4095)?;
+    let mut block = vec![[0.; 2]; 3000];
+    for n in 0..6 {
+        assert!(s.render.device_block(&mut block, burst));
+        for (i, x) in block.iter().enumerate() {
+            let age = 4095 + 3000 * n + i;
+            assert_eq!(*x, [4096. + age as f32 * 3.5; 2]);
+        }
+    }
+    assert!(!s.render.device_block(&mut block, burst));
+    assert_eq!(s.render.state.position, 4095 + 18000);
+    Ok(())
+}

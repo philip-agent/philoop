@@ -7,6 +7,70 @@ use std::{
     path::Path,
 };
 
+/// Shared by Batch and persistent sessions. Preserve the v1 operation order
+/// and endpoint tolerance even on very long seeks. Never accumulate phase.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct SampleClock {
+    offset: f64,
+    source_rate: f64,
+    rate: f64,
+    speed: f64,
+    epsilon: f64,
+    pub last: f64,
+}
+
+impl SampleClock {
+    pub fn new(offset: u64, speed: f64, source_rate: usize, rate: usize, frames: u64) -> Self {
+        let max = offset.max(frames) as f64;
+        Self {
+            offset: offset as f64,
+            source_rate: source_rate as f64,
+            rate: rate as f64,
+            speed,
+            epsilon: 4. * (max.next_up() - max),
+            last: (frames - 1) as f64,
+        }
+    }
+
+    pub fn position(&self, age: u64) -> f64 {
+        let elapsed = age as f64;
+        let x = self.offset + elapsed * self.source_rate * self.speed / self.rate;
+        let x = if x.abs() <= self.epsilon { 0. } else { x };
+        if (x - self.last).abs() <= self.epsilon {
+            self.last
+        } else {
+            x
+        }
+    }
+
+    // A stride can jump over the end of the file or even over the whole
+    // signal. Trim silent ticks before decoding the remaining monotone span.
+    pub fn active(&self, a: u64, b: u64) -> [u64; 2] {
+        let partition = |before: &dyn Fn(f64) -> bool| {
+            let (mut lo, mut hi) = (a, b);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if before(self.position(mid)) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        if self.speed < 0. {
+            [partition(&|x| x > self.last), partition(&|x| x >= 0.)]
+        } else {
+            [partition(&|x| x < 0.), partition(&|x| x <= self.last)]
+        }
+    }
+}
+
+pub(crate) fn interpolate(a: f32, b: f32, fraction: f64) -> f64 {
+    let v = a as f64;
+    (b as f64 - v) * fraction + v
+}
+
 pub(crate) struct Wave {
     stream: BufReader<fs::File>,
     offset: u64,

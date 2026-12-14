@@ -95,12 +95,41 @@ retain their separate applied journals and dry capture.
 | --- | --- | --- |
 | `Bus` | `bus` with id, optional parent, level | Insert once. Create parents first. Unparented buses sum to stereo. |
 | `Level` | `level` with id, level, optional ramp | Two linear amplitudes after the insert. Resolve pan, mute and gain into the pair. |
-| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, fade_in, fade_out, level | Insert or replace by hit ID, including a change of start, bus, source or end. |
+| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, speed, fade_in, fade_out, level | Insert or replace by hit ID, including a change of start, bus, source or end. |
 | `Remove(id)` | `remove` with the integer hit ID | Remove only that interval. Unknown IDs fail. |
 | `Insert` | `patch` with id, graph, frames | Install a [Live graph](live.md) compiled with two inputs, no backing and stereo output. A mono output broadcasts. |
 | `Insert` | `delay` with id, taps, end, optional fade | Add taps [positive frame delay, [left, right]] to the dry stereo input. Optional final fade to zero at end minus one. |
 | `Control` | `control` with id, name, value and optional ramp | Set a named insert control without replacing the processor or restarting its history. |
 | `Bypass` | `bypass` with the bus ID | Remove the insert and discard that insert's history. |
+
+### Playback rate
+
+For a half-speed hit, use `source: Source::Varispeed { media: 8, speed: 0.5 }`
+in Rust or add `speed=0.5` to the Python hit. `Source::Media(8)` and an
+omitted speed both mean 1. Existing hit literals still work. Rust callers
+matching every `Source` variant must handle `Varispeed` too.
+
+Every finite signed f64 speed is valid. Pitch follows speed. Negative speed
+plays backward from the offset, and zero holds that frame. This is varispeed
+with linear interpolation. It can alias and does not preserve pitch when
+changing duration. The half-open project span stays fixed. Set `stop`
+explicitly to change how long the hit sounds. Start, stop and fades use
+session frames. Offset counts whole source frames. For an absolute
+project frame inside the hit, the [Batch sample](format.md) position is
+
+```text
+offset + (frame - start) * source_rate * speed / session_rate
+```
+
+Both engines snap positions within four floating-point spacings of either
+endpoint, using the spacing at the larger of offset and source length.
+Outside the first and last sample centers the contribution is zero. A
+seek or move computes phase directly from the current hit age. Resampled
+hits interpolate and apply the linear fade and level in f64 before rounding
+to f32. Hit levels are still f32. Same-rate unity playback and native voices
+retain the original f32 gain and fade arithmetic.
+
+### Levels and inserts
 
 Defaults for Python hits and buses are unity level, zero offsets and zero fades.
 Hit fades are linear with inclusive endpoints, each zero or at least two
@@ -171,7 +200,7 @@ Use `play(epoch, visits, repeat)` or Rust
 route replacement. Python accepts visit and frame as keywords. The starting
 frame must lie inside that visit. `set_repeat` changes wrapping in place.
 `audition(epoch, hit)` plays one dry interval in place of the route, honoring
-level, offset and fades but ignoring the bus. Resume with a new Play.
+level, offset, speed and fades but ignoring the bus. Resume with a new Play.
 A repeated Play starts cold. At every visit boundary, including a wrap,
 history continues if the next start equals the preceding exclusive end.
 Other jumps reset effects, including oscillator phase and delay lines.
@@ -221,8 +250,12 @@ limits. Measure the actual CPU load before deployment.
 Session rate is 1 through 384,000 Hz. Choose
 a realistic period for paced and device outputs.
 
-Register each source once. `wav(id, path)` returns exact source duration.
-Only mono and stereo WAV at session rate, unit stride. Mono duplicates.
+Register each source once. `wav(id, path)` returns the source frame count.
+Mono duplicates to stereo. Mono and stereo WAVs may use any positive WAV
+sample rate. PCM arrays use the session rate. Use `media_duration(id)` for
+a whole-file audition at speed 1 and offset 0. It returns the file duration
+in session frames rounded up, including any fractional tail beyond the
+last source sample. The output device must still support the session rate.
 The shared RIFF reader accepts integer PCM at 8, 16, 24 and 32 bits and
 IEEE float at 32 and 64 bits, including extensible headers. Playback uses
 the same conversion to finite f32 as Batch. Non-finite input or a value
@@ -237,13 +270,20 @@ longer needed after admission. IDs stay bound until session teardown.
 
 Allow up to 128 spooled files and 128 scheduled streamed intervals, with
 at most 256 read heads including unretired changes. Each head uses lazily
-allocated pages of 4096 frames. Prime the destination page and its successor
-for each visit entry into a hit and the current seek or edit point. The
+allocated pages of 4096 frames. Direct and held reads use source pages.
+For other rates a page covers 4096 consecutive in-range project ticks
+and stores only the two original stereo neighbours for each tick, up to
+64 KiB. Sparse reads split into bounded windows. The page worker never
+interpolates or mixes audio. Extremely large strides can still cost a
+seek per tick. Prime the destination page and its successor
+for each visit entry into a hit and the current seek or edit point.
+A hold needs just its source page. The
 limit is eight distinct pages for these pairs per interval per route.
 Before the first clocked callback the device lead is unknown. Prepare
 up to one initial ring fill for each entry. After startup, pin any further
-pages reachable in one refill of the observed lead. Each cursor has
-space for 40 pinned pages including pending changes and six rolling
+pages reachable in one refill of the observed lead, including the
+final block's retained tail. Each cursor has
+space for 48 pinned pages including pending changes and seven rolling
 pages. Rapid seeks can exhaust pending lease capacity.
 
 The writer prepares changed read heads at the next writable project frame.
@@ -265,7 +305,9 @@ if it exhausts queued audio. A page service failure still surfaces on
 the first unavailable sample. No disk operation runs on either audio path.
 
 Admission fails explicitly before installation. Moving a streamed hit
-within the same source reuses its cursor. Page service follows actual
+within the same source reuses its cursor when the page mapping is
+unchanged. Changing the speed, or the offset of a resampled hit, can
+require a new cursor. Page service follows actual
 read positions on a separate thread. A disk stall beyond the lookahead
 can still fail playback. Registration, seek preparation and streamed
 edits can wait on the scheduling caller. Neither Stop nor the sink waits.

@@ -362,6 +362,86 @@ fn rate_conversion_lands_on_both_endpoints() -> Result<()> {
 }
 
 #[test]
+fn varispeed_audition_matches_batch_through_fades_chunks_and_file_edges() -> Result<()> {
+    use crate::session::{Hit, Output, Session, Source};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("stereo.wav");
+    for (rate, frames) in [
+        (24000, 8201),
+        (44100, 270003),
+        (48000, 270003),
+        (96000, 270003),
+    ] {
+        let data: Vec<[f32; 2]> = (0..frames)
+            .map(|n| [(n % 127) as f32 / 128., (n % 43) as f32 / 23. - 1.])
+            .collect();
+        let bytes = riff(&[
+            (b"fmt ", &format(3, 2, rate, 32)),
+            (b"data", bytemuck::cast_slice(&data)),
+        ]);
+        fs::write(&path, bytes)?;
+        let mut session = Session::new(48000, 4096, Output::Manual)?;
+        assert_eq!(session.wav(1, &path)?, frames);
+        assert_eq!(
+            session.media_duration(1)?,
+            (frames * 48000).div_ceil(rate as u64)
+        );
+        let mut wave = Wave::open(&path)?;
+        for (speed, offset) in [
+            (1., 4095),
+            (1.00000001, 4095),
+            (0.5, frames - 2),
+            (0., 8191),
+            (-1.5, frames + 15),
+            (-0.125, 1301),
+            (11.25, 1),
+            (8192.25, 11),
+            (-8192.75, frames - 3),
+            (f64::MAX, 0),
+            (f64::MIN_POSITIVE, 80),
+        ] {
+            if rate == 48000 && speed == 1. {
+                continue; // The original unit path has f32 fades.
+            }
+            let node = json!({"params":{"speed":speed, "start":7, "offset":offset},
+                "automation":{"gain":{"mode":"linear","points":[[7,0],[13,0.75],[16396,0.75],[16406,0]]}}});
+            let reference = wave.sample(&node, 48000, [7, 16407])?;
+            let source = if speed == 1. {
+                Source::Media(1)
+            } else {
+                Source::Varispeed { media: 1, speed }
+            };
+            session.audition(
+                0,
+                Hit {
+                    id: 7,
+                    bus: 9,
+                    start: 7,
+                    stop: 16407,
+                    offset,
+                    fade_in: 7,
+                    fade_out: 11,
+                    level: [0.75; 2],
+                    source,
+                },
+            )?;
+            let mut out = session.pull(4095)?;
+            out.extend(session.pull(12305)?);
+            for (i, x) in out.into_iter().enumerate() {
+                assert_eq!(
+                    x,
+                    [reference.row(0)[i], reference.row(1)[i]],
+                    "{rate} Hz, speed {speed}, offset {offset}, age {i}"
+                );
+            }
+            assert!(!session.status().playing);
+            assert_eq!(session.status().gaps, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_rate_preserves_signed_zero_in_both_directions() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("stereo.wav");

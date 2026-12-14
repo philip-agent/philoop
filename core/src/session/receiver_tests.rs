@@ -152,6 +152,9 @@ impl Device {
         self.play_at(0)
     }
     fn play_at(&mut self, offset: u64) -> Result<()> {
+        self.play_speed(offset, 1.)
+    }
+    fn play_speed(&mut self, offset: u64, speed: f64) -> Result<()> {
         self.writer.submit(
             0,
             1,
@@ -161,7 +164,7 @@ impl Device {
                     parent: None,
                     level: [1.; 2],
                 },
-                offset_clip(50000, offset),
+                speed_clip(50000, offset, speed),
             ],
         )?;
         self.writer.play(0, vec![[50000, 200000]], false)
@@ -177,6 +180,9 @@ fn clip(start: u64) -> Edit {
     offset_clip(start, 0)
 }
 fn offset_clip(start: u64, offset: u64) -> Edit {
+    speed_clip(start, offset, 1.)
+}
+fn speed_clip(start: u64, offset: u64, speed: f64) -> Edit {
     Edit::Put(Hit {
         id: 7,
         bus: 1,
@@ -186,7 +192,11 @@ fn offset_clip(start: u64, offset: u64) -> Edit {
         offset,
         fade_in: 0,
         fade_out: 0,
-        source: Source::Media(1),
+        source: if speed == 1. {
+            Source::Media(1)
+        } else {
+            Source::Varispeed { media: 1, speed }
+        },
     })
 }
 
@@ -225,6 +235,72 @@ fn large_first_measurement_before_and_after_play_with_delayed_pages() -> Result<
             d.callback(12288, 12288, expected)?;
         }
         assert_eq!(d.writer.status().position, 50000 + d.read - start);
+    }
+    Ok(())
+}
+
+#[test]
+fn varispeed_full_ring_bursts_seek_move_and_stop_with_stalled_service() -> Result<()> {
+    for (speed, offset) in [(8.25, 4095), (-7.5, 250000), (0.125, 4095)] {
+        let mut d = Device::open(128)?;
+        d.writer.submit(
+            0,
+            1,
+            vec![
+                Edit::Bus {
+                    id: 1,
+                    parent: None,
+                    level: [1.; 2],
+                },
+                speed_clip(0, offset, speed),
+            ],
+        )?;
+        let start = d.written();
+        let visits = vec![[0, 120000]];
+        d.writer.play_from(0, visits.clone(), true, 0, 4095)?;
+        let head = d.head();
+        let hold = head.delay_pages();
+        d.callback(CAP, 1024, |_| 0.)?;
+        let old = |x| {
+            if x < start {
+                0.
+            } else {
+                (offset as f64 + 1. + (4095 + x - start) as f64 * speed) as f32
+            }
+        };
+        d.consume(CAP, 1024, old)?;
+        // Five unaligned logical pages cover a full ring. The next
+        // block remains writable even when the old service cannot run.
+        let at = start + CAP as u64;
+        wait(|| d.written() >= at);
+        assert_eq!(d.written(), at);
+        d.writer
+            .submit(1, 2, vec![speed_clip(10000, 230000, -1.25)])?;
+        d.refilled();
+        // Queue the seek with the ring full so it cannot race the edit.
+        let seek = d.written();
+        d.writer.play_from(0, visits, true, 0, 50000)?;
+        drop(hold);
+        let moved = |x| {
+            if x < at {
+                old(x)
+            } else if x < seek {
+                230001. - (4095 + x - start - 10000) as f32 * 1.25
+            } else {
+                230001. - (40000 + x - seek) as f32 * 1.25
+            }
+        };
+        for _ in 0..3 {
+            d.callback(CAP, 1024, moved)?;
+        }
+        let s = d.writer.status();
+        assert_eq!(
+            (s.applied_at, s.started_at, s.position),
+            (at, seek, 50000 + d.read - seek)
+        );
+        let epoch = d.writer.stop_handle().stop();
+        d.callback(CAP, 1024, |_| 0.)?;
+        assert_eq!(d.writer.status().epoch, epoch);
     }
     Ok(())
 }
@@ -280,26 +356,28 @@ fn revision_replaces_unready_demand_at_the_same_output_boundary() -> Result<()> 
 
 #[test]
 fn real_shortage_during_page_delay_is_an_underrun() -> Result<()> {
-    let mut d = Device::open(128)?;
-    d.play_at(4095)?;
-    let head = d.head();
-    let _hold = head.delay_pages();
-    d.callback(12288, 12288, |_| 0.)?;
-    d.consume(12288, 12288, |x| {
-        if x < 2048 {
-            0.
-        } else {
-            (4096 + x - 2048) as f32
-        }
-    })?;
-    wait(|| d.written() >= 18432);
-    let _ = d.request(12288, 12288)?;
-    wait(|| d.writer.status().failed);
-    let s = d.writer.status();
-    assert_eq!(
-        (s.fault, s.fault_at, s.gaps, s.misses),
-        (Some(Fault::Underrun), 12288, 12288, 1)
-    );
+    for speed in [1., 3.5] {
+        let mut d = Device::open(128)?;
+        d.play_speed(4095, speed)?;
+        let head = d.head();
+        let _hold = head.delay_pages();
+        d.callback(12288, 12288, |_| 0.)?;
+        d.consume(12288, 12288, |x| {
+            if x < 2048 {
+                0.
+            } else {
+                4096. + (x - 2048) as f32 * speed as f32
+            }
+        })?;
+        wait(|| d.written() >= 18432);
+        let _ = d.request(12288, 12288)?;
+        wait(|| d.writer.status().failed);
+        let s = d.writer.status();
+        assert_eq!(
+            (s.fault, s.fault_at, s.gaps, s.misses),
+            (Some(Fault::Underrun), 12288, 12288, 1)
+        );
+    }
     Ok(())
 }
 
