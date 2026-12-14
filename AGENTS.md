@@ -1,6 +1,6 @@
 # Working on Roomful
 
-Read [PHILOSOPHY.md](PHILOSOPHY.md), [README.md](README.md) and [TASKS.md](TASKS.md). For each change, check that the musician can trace what they hear to an editable choice in the project and return to the original.
+Read [PHILOSOPHY.md](PHILOSOPHY.md), [README.md](README.md) and [TASKS.md](TASKS.md). Apply all five principles to each change. Check that the musician can inspect and adjust individual choices, hear what each contributes, return to the original and reuse what they learn.
 
 Roomful owns the musician's workflow. Start from the musician's action. A known operation should work directly through Endpin. An open-ended request can go to a coding harness the musician chooses.
 

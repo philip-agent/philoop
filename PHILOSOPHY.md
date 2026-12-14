@@ -1,13 +1,21 @@
-# Roomful's philosophy
+# Roomful’s philosophy
 
 The output of Roomful is a musical project. The rendered waveform is one expression of that project.
 
-Sometimes you discover what you want by hearing a first attempt. A surprising harmony might change where you want the song to go. We're building Roomful so you can follow that idea, listen again and keep revising as your intent takes shape.
+Music expresses human intention. A musician may begin with a rough idea, hear something unexpected, change direction and discover what they wanted by taking something away. The first prompt is one moment in that process. The musician needs to be able to keep a surprising detail, change the rest and follow the idea wherever it leads.
 
-An agent can invent sounds, build custom processors and try new arrangements. You should be able to follow the work as far as you like. Listen to a layer on its own, find its source sounds, trace where the signal goes and hear how each processor shapes it. Look at the automation to see which settings change over time. At any point, you should be able to adjust a single choice yourself or ask an agent to do it.
+An agent should be free to invent synthesis techniques, write custom processors and build arrangements that would take months to produce by hand. The musician should be able to explore those choices at whatever depth interests them. They can understand how a sound works by examining the project and hearing its parts, without access to the model’s private reasoning.
 
-## What makes the chorus sound wider?
+## Five principles
 
-An explanation should let you hear the answer in your own song. Suppose the project has two extra takes of the lead vocal panned left and right. An agent could point to those tracks and prepare two previews of the same chorus, one with the doubles and one without, keeping everything else the same.
+- Inspectability — Every instrument, layer, effect, automation and routing decision can be examined.
+- Manipulability — Anything the agent creates can be independently modified by the human.
+- Explainability — The agent can explain how a sound was achieved and demonstrate the contribution of individual decisions.
+- Reversibility — Creative experimentation never destroys previous possibilities.
+- Learnability — Working with the system gradually develops the musician's understanding and independence.
 
-If you like the extra voices but want them closer together, try panning them nearer the center. Compare the result with the original and go back whenever you like. Now you have a technique you can try in your next song, and an ear for what it changes.
+## Learning by listening
+
+Suppose a musician asks why the chorus feels wider. If the project uses doubled vocals panned left and right, an agent should be able to point to the takes and prepare two previews of the same chorus, one with the doubles and one without. Everything else stays the same. The musician can hear how much the doubles contribute, try a narrower pan and return to the original mix.
+
+A faithful remake gives a musician a chance to study a technique they recognize by ear. Once they understand how it works, they can use it in an original song, by hand or through a more precise prompt.
