@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "latency": 0,
+  "language": "cmajor",
+  "kind": "effect",
+  "controls": [
+    {
+      "name": "mix",
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    }
+  ],
+  "source": "processor EchoOne {\n    input stream float<2> audioIn;\n    input value float mix;\n    output stream float<2> audioOut;\n    void main() {\n        float<2> previous;\n        loop {\n            audioOut <- audioIn + previous * mix;\n            previous = audioIn;\n            advance();\n        }\n    }\n}\n"
+}

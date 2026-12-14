@@ -10,6 +10,9 @@ use std::{
 };
 
 const USAGE: &str = "airlathe describe [--section SECTION] [--pretty]
+airlathe processor-inspect SPEC_OR_CHAIN
+airlathe processor-build SPEC --authorize SPEC_DIGEST
+airlathe processor-render CHAIN --authorize CHAIN_DIGEST --wav NEW.wav
 airlathe inspect PROJECT [--target NODE]
 airlathe check PROJECT
 airlathe plan PROJECT [--start FRAME --stop FRAME] [OPTIONS]
@@ -99,6 +102,9 @@ fn worker(dir: &Path) -> Result<()> {
 fn options(op: &str) -> Result<&'static str> {
     Ok(match op {
         "describe"=>"section",
+        "processor-inspect"=>"",
+        "processor-build"=>"authorize",
+        "processor-render"=>"authorize wav",
         "verify"|"checkout"|"analyze"|"compare"|"scan"|"devices"=>"",
         "check"|"inspect"=>"target",
         "inventory"=>"store budget-bytes",
@@ -241,6 +247,14 @@ fn describe(options: &Value, checkout: bool) -> Result<Value> {
         "nodes":{"osc":{"op":"patch","graph":info["live"]["example"]}}});
     info["example_files"] = json!({});
     info["usage"] = json!(USAGE);
+    info["processors"] = json!({
+        "abi":1,"languages":["c","cpp","rust","faust","cmajor"],
+        "tools":airlathe_core::processor::Toolchain::discover(),
+        "execution":"isolated wasm32; explicit trusted builds only",
+        "chain":"one stereo instrument then up to 15 effects; independent of Batch v1",
+        "controls":32,"latency":0,"events_per_frame":64,"memory_bytes":131072,
+        "example":serde_json::from_str::<Value>(include_str!("../examples/processors/reed.json"))?
+    });
     let section = options["section"].as_str();
     if checkout {
         let mode = env::var("AIRLATHE_MIX").unwrap_or_else(|_| "auto".into());
@@ -454,6 +468,40 @@ fn command(
     }
     match op {
         "describe" => describe(&r, checkout),
+        "processor-inspect" | "processor-build" | "processor-render" => {
+            use airlathe_core::processor::{Chain, Spec, Toolchain};
+            let mut bytes = Vec::new();
+            fs::File::open(&paths[0])?
+                .take(16_777_217)
+                .read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= 16_777_216, "processor JSON exceeds 16 MiB");
+            let bytes = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
+            if op == "processor-render"
+                || (op == "processor-inspect"
+                    && serde_json::from_slice::<Value>(bytes)?
+                        .get("chain")
+                        .is_some())
+            {
+                let chain: Chain = serde_json::from_slice(bytes)?;
+                let digest = chain.inspect()?;
+                if op == "processor-render" {
+                    let path = wavs.first().context("missing --wav")?;
+                    chain.export(get(&r, "authorize")?, path)?;
+                    return Ok(
+                        json!({"digest":digest,"frames":chain.frames,"rate":chain.rate,"wav":path}),
+                    );
+                }
+                Ok(json!({"digest":digest,"document":chain}))
+            } else {
+                let spec: Spec = serde_json::from_slice(bytes)?;
+                spec.validate()?;
+                if op == "processor-build" {
+                    let p = Toolchain::discover().compile(&spec, get(&r, "authorize")?)?;
+                    return Ok(json!({"spec":spec,"artifact":p.archive()?,"events":[]}));
+                }
+                Ok(json!({"digest":spec.digest(),"document":spec}))
+            }
+        }
         "devices" | "record" | "play" | "perform" | "rehearse" => {
             batch::session::run_cli(&live_request(op, r, &paths, &host["_host"])?)
         }

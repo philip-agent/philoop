@@ -4,10 +4,12 @@ pub mod control;
 mod graph;
 pub mod monitor;
 pub mod plan;
+pub mod processor;
 pub mod record;
 pub mod session;
 pub mod transport;
 mod wave;
+pub use wave::Wave;
 pub use wave::{convert_hound_24_in_32, is_pcm24_in_32};
 pub const LINE_LIMIT: usize = 16 * 1024 * 1024;
 

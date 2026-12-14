@@ -14,7 +14,11 @@ fn encode(v: &Value, out: &mut String) -> Result<()> {
     match v {
         Value::Object(map) => {
             out.push('{');
-            for (i, (key, val)) in map.iter().enumerate() {
+            // A downstream crate can enable serde_json/preserve_order.
+            // Object insertion order must never change a v1 digest.
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            for (i, (key, val)) in entries.into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -83,7 +87,8 @@ pub(super) fn canonical(v: &Value) -> Result<String> {
     Ok(raw)
 }
 
-pub(super) fn digest(v: &Value) -> Result<String> {
+/// SHA-256 over the canonical v1 project JSON representation.
+pub fn digest(v: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(canonical(v)?.as_bytes())))
 }
 

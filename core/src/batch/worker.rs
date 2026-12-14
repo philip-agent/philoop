@@ -118,21 +118,14 @@ fn drain(mut reader: io::PipeReader) -> io::Result<Vec<u8>> {
     }
 }
 
-fn launch(
+/// Run a trusted worker or compiler with a bounded log and deadline.
+pub(crate) fn supervise(
     mut cmd: Command,
-    dir: &Path,
-    request: Value,
     timeout: Duration,
     memory: Option<usize>,
-) -> Result<Value> {
-    ensure!(
-        !timeout.is_zero() && memory != Some(0),
-        "limits must be positive"
-    );
-    serde_json::to_writer(fs::File::create_new(dir.join("request.json"))?, &request)?;
+) -> Result<(Option<std::process::ExitStatus>, Vec<u8>)> {
     let (reader, writer) = io::pipe()?;
-    cmd.arg(dir)
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .stdout(writer.try_clone()?)
         .stderr(writer);
     #[cfg(unix)]
@@ -150,6 +143,23 @@ fn launch(
     let bytes = logs
         .recv_timeout(Duration::from_secs(1))
         .context("worker exited with an open log pipe")??;
+    Ok((status, bytes))
+}
+
+fn launch(
+    mut cmd: Command,
+    dir: &Path,
+    request: Value,
+    timeout: Duration,
+    memory: Option<usize>,
+) -> Result<Value> {
+    ensure!(
+        !timeout.is_zero() && memory != Some(0),
+        "limits must be positive"
+    );
+    serde_json::to_writer(fs::File::create_new(dir.join("request.json"))?, &request)?;
+    cmd.arg(dir);
+    let (status, bytes) = supervise(cmd, timeout, memory)?;
     let tail = String::from_utf8_lossy(&bytes);
     let stage = fs::read_to_string(dir.join("stage")).unwrap_or_else(|_| "startup".into());
     let Some(status) = status else {

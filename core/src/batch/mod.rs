@@ -33,7 +33,7 @@ mod store;
 mod tests;
 pub mod worker;
 use audio::write_wave;
-pub use identity::sha;
+pub use identity::{digest, sha};
 pub use plugin::serve_clap;
 
 type Map = serde_json::Map<String, Value>;

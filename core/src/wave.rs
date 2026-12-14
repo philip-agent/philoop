@@ -71,15 +71,15 @@ pub(crate) fn interpolate(a: f32, b: f32, fraction: f64) -> f64 {
     (b as f64 - v) * fraction + v
 }
 
-pub(crate) struct Wave {
+pub struct Wave {
     stream: BufReader<fs::File>,
     offset: u64,
     pub channels: usize,
     pub(crate) bytes: usize,
     float: bool,
     pub(crate) pcm24_in_32: bool,
-    pub(crate) rate: usize,
-    pub(crate) frames: usize,
+    pub rate: usize,
+    pub frames: usize,
 }
 
 impl Wave {
@@ -177,7 +177,8 @@ impl Wave {
         Ok(())
     }
 
-    pub(crate) fn read(&mut self, first: usize, end: usize) -> Result<Vec<f32>> {
+    pub fn read(&mut self, first: usize, end: usize) -> Result<Vec<f32>> {
+        ensure!(first < end && end <= self.frames, "invalid WAV range");
         let align = self.channels * self.bytes;
         let mut data = vec![0; (end - first) * align];
         self.stream
