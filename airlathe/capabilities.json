@@ -9,7 +9,8 @@
     "on_failure": "Silence and reopen. Inspect status.fault and status.fault_at.",
     "edits": ["bus", "level", "put", "remove", "patch", "control", "delay", "bypass"],
     "sources": ["same-rate mono/stereo WAV", "stereo PCM", "trusted native Rust Voice"],
-    "wav": {"container": "RIFF WAVE", "pcm_bits": [8, 16, 24, 32], "ieee_float_bits": [32, 64], "sample_format": "finite f32"},
+    "wav": {"container": "RIFF WAVE", "pcm_bits": [8, 16, 24, 32], "ieee_float_bits": [32, 64], "sample_format": "finite f32",
+            "pcm24_in_32": "Left aligned. For known right-justified Hound 3.5.1 files use airlathe.audio.convert_hound_24_in_32(source, destination)."},
     "inserts": ["stereo Live graph", "stereo delay taps", "trusted native Rust Effect"],
     "limits": {
       "rate": [1, 384000], "block": [1, 4096], "queue": 128, "buses": 256,

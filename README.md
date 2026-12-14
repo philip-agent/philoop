@@ -13,6 +13,10 @@ seek and repeat visits, or interrupt queued starts through a separate Stop
 handle. Manual and independently paced outputs work without a device.
 Playback admission leaves Batch, project validation and authoring unchanged.
 
+For older Hound files with 24 valid bits in 32-bit containers, check the
+[packing and conversion guidance](docs/session.md#legacy-24-in-32-wav)
+before playback or a fresh render. Incorrect packing can change gain and polarity.
+
 For example, render a backing track in Batch, loop a phrase in Live and record three passes into one dry take. Reconstruct the monitor signal from the session report and the original inputs. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
 
 ## Working with a producer

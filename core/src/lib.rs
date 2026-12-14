@@ -8,6 +8,7 @@ pub mod record;
 pub mod session;
 pub mod transport;
 mod wave;
+pub use wave::{convert_hound_24_in_32, is_pcm24_in_32};
 pub const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Construct a background helper with explicit standard streams supplied by

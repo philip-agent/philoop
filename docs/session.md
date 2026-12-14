@@ -270,6 +270,41 @@ read positions on a separate thread. A disk stall beyond the lookahead
 can still fail playback. Registration, seek preparation and streamed
 edits can wait on the scheduling caller. Neither Stop nor the sink waits.
 
+### Legacy 24-in-32 WAV
+
+The default for extensible PCM with 24 valid bits in a 32-bit container
+is left alignment. Batch, Plan, Playback and `audio.read` use the high 24
+bits. Reads reject nonzero low padding. Ordinary packed PCM24 and full
+PCM32 are unaffected.
+
+Hound 3.5.1 can write a different layout with `WavSpecEx` set to 24 bits
+and four bytes per sample. It stores the signed sample in the **low**
+24 bits with a zero high byte. Earlier Hound-based playback interpreted
+these files differently from Batch. A header check with
+`audio.info(path).get("pcm24_in_32", False)` or Rust
+`airlathe_core::is_pcm24_in_32(path)?` identifies the container layout only.
+If both padding bytes are zero, the bytes alone cannot determine which
+writer produced them. For instance, little-endian `00 00 c0 00` means
++0.005859375 under the standard and −0.5 under Hound. Do not infer
+the packing from peak levels, file names or a successful decode.
+
+For a **known** right-justified Hound source, make a new packed PCM24 copy
+before importing it. Point a new project revision or playback registration
+at that copy. Keep the source and existing archived revisions intact.
+
+```python
+from airlathe import audio
+audio.convert_hound_24_in_32("legacy.wav", "legacy-packed.wav")
+```
+
+Rust offers `airlathe_core::convert_hound_24_in_32(source, destination)?`
+with two path references. The converter checks the header and high padding,
+sign-extends each sample and writes in bounded chunks. It preserves sample
+values, channel order and rate. Ancillary metadata is omitted. An existing
+destination or inconsistent padding fails the conversion. For uncertain
+provenance, check against the original writer or a known-good reference
+before choosing a packing.
+
 ## Measuring the sink
 
 `Session::timing()` and `Playback.timing()` return cumulative counters for

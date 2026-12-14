@@ -112,6 +112,92 @@ fn half_open_stereo_window_for_each_wave_encoding() -> Result<()> {
 }
 
 #[test]
+fn pcm24_packing_is_explicit_across_batch_plan_and_session() -> Result<()> {
+    use crate::session::{Hit, Output, Session, Source};
+    fn check(path: &Path, expected: [f32; 2]) -> Result<()> {
+        assert_eq!(sample(path, json!({}), 48000, [0, 2])?.1.data, expected);
+        assert_eq!(crate::plan::Audio::read(path)?.samples(), expected);
+        let mut p = Session::new(48000, 128, Output::Manual)?;
+        assert_eq!(p.wav(1, path)?, 2);
+        p.audition(
+            0,
+            Hit {
+                id: 1,
+                bus: 0,
+                start: 0,
+                stop: 3,
+                offset: 0,
+                fade_in: 0,
+                fade_out: 0,
+                level: [1.; 2],
+                source: Source::Media(1),
+            },
+        )?;
+        assert_eq!(p.pull(3)?, [[expected[0]; 2], [expected[1]; 2], [0.; 2]]);
+        Ok(())
+    }
+    let dir = tempfile::tempdir()?;
+    let old = dir.path().join("legacy.wav");
+    let standard = dir.path().join("standard.wav");
+    let copy = dir.path().join("copy.wav");
+    let spec = hound::WavSpecEx {
+        spec: hound::WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 24,
+            sample_format: hound::SampleFormat::Int,
+        },
+        bytes_per_sample: 4,
+    };
+    let legacy = |samples: [i32; 2]| -> Result<()> {
+        let mut w = hound::WavWriter::new_with_spec_ex(fs::File::create(&old)?, spec)?;
+        for x in samples {
+            w.write_sample(x)?;
+        }
+        w.finalize()?;
+        Ok(())
+    };
+    let values = [-4194304, 4194304];
+    legacy(values)?;
+    let bytes = fs::read(&old)?;
+    assert!(crate::is_pcm24_in_32(&old)?);
+    // Both padding bytes are zero. There is no sample-based distinction
+    // from a quiet, positive, correctly left-aligned standard signal.
+    check(&old, [0.005859375, 0.001953125])?;
+    crate::convert_hound_24_in_32(&old, &copy)?;
+    assert!(!crate::is_pcm24_in_32(&copy)?);
+    check(&copy, [-0.5, 0.5])?;
+    assert_eq!(fs::read(&old)?, bytes);
+    assert!(crate::convert_hound_24_in_32(&old, &old).is_err());
+    assert!(crate::convert_hound_24_in_32(&old, &copy).is_err());
+    let mut aligned = bytes.clone();
+    let end = aligned.len();
+    for (dst, value) in aligned[end - 8..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(values)
+    {
+        dst.copy_from_slice(&(value << 8).to_le_bytes());
+    }
+    fs::write(&standard, &aligned)?;
+    check(&standard, [-0.5, 0.5])?;
+    let rejected = dir.path().join("rejected.wav");
+    assert!(crate::convert_hound_24_in_32(&standard, &rejected).is_err());
+    assert!(!rejected.exists());
+    assert_eq!(fs::read(&standard)?, aligned);
+    legacy([-1, 1])?;
+    assert!(sample(&old, json!({}), 48000, [0, 2]).is_err());
+    assert!(crate::plan::Audio::read(&old).is_err());
+    assert!(Session::new(48000, 128, Output::Manual)?
+        .wav(1, &old)
+        .is_err());
+    crate::convert_hound_24_in_32(&old, &rejected)?;
+    check(&rejected, [-1. / 8388608., 1. / 8388608.])?;
+    Ok(())
+}
+
+#[test]
 fn extensible_float_and_malformed_headers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("extensible.wav");

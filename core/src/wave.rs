@@ -13,6 +13,7 @@ pub(crate) struct Wave {
     pub channels: usize,
     pub(crate) bytes: usize,
     float: bool,
+    pub(crate) pcm24_in_32: bool,
     pub(crate) rate: usize,
     pub(crate) frames: usize,
 }
@@ -62,6 +63,7 @@ impl Wave {
         let word = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]) as usize;
         let (mut tag, channels, align, bits) = (word(0), word(2), word(12), word(14));
         let rate = u32::from_le_bytes(fmt[4..8].try_into()?) as usize;
+        let mut pcm24_in_32 = false;
         if tag == 65534 {
             ensure!(
                 fmt.len() >= 40
@@ -70,6 +72,7 @@ impl Wave {
                 "unsupported extensible WAV format"
             );
             tag = word(24);
+            pcm24_in_32 = tag == 1 && bits == 32 && word(18) == 24;
         }
         ensure!(
             rate > 0
@@ -89,6 +92,7 @@ impl Wave {
             channels,
             bytes: bits / 8,
             float: tag == 3,
+            pcm24_in_32,
             rate,
             frames: size / align,
         })
@@ -123,7 +127,13 @@ impl Wave {
                     (false, 1) => (s[0] as f32 - 128.) / 128.,
                     (false, 2) => i16::from_le_bytes(s.try_into()?) as f32 / 32768.,
                     (false, 3) => i32::from_le_bytes([0, s[0], s[1], s[2]]) as f32 / 2147483648.,
-                    (false, 4) => i32::from_le_bytes(s.try_into()?) as f32 / 2147483648.,
+                    (false, 4) => {
+                        ensure!(
+                            !self.pcm24_in_32 || s[0] == 0,
+                            "nonzero low padding in left-aligned 24-in-32 PCM; for a known Hound 3.5.1 source use convert_hound_24_in_32 on a copy"
+                        );
+                        i32::from_le_bytes(s.try_into()?) as f32 / 2147483648.
+                    }
                     _ => unreachable!(),
                 };
                 ensure!(value.is_finite(), "audio contains nonfinite samples");
@@ -131,4 +141,56 @@ impl Wave {
             })
             .collect()
     }
+}
+
+/// Whether the extensible PCM header declares 24 valid bits in 32 bits.
+/// The header alone cannot distinguish a right-justified legacy writer.
+pub fn is_pcm24_in_32(path: &Path) -> Result<bool> {
+    Ok(Wave::open(path)?.pcm24_in_32)
+}
+
+/// Copy a known Hound 3.5.1 WavSpecEx 24-in-32 source to packed PCM24.
+/// This is an explicit choice of packing, never an automatic fallback.
+/// The destination must be new. Ancillary metadata is not copied.
+pub fn convert_hound_24_in_32(source: &Path, destination: &Path) -> Result<()> {
+    use std::io::BufWriter;
+    let mut wave = Wave::open(source)?;
+    ensure!(
+        wave.pcm24_in_32,
+        "expected extensible PCM with 24 valid bits in a 32-bit container"
+    );
+    ensure!(
+        wave.rate as u64 * wave.channels as u64 * 3 <= u32::MAX as u64,
+        "WAV byte rate too large"
+    );
+    let parent = destination.parent().unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut writer = hound::WavWriter::new(
+        BufWriter::new(tmp.as_file_mut()),
+        hound::WavSpec {
+            channels: wave.channels as u16,
+            sample_rate: wave.rate as u32,
+            bits_per_sample: 24,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    wave.stream.seek(SeekFrom::Start(wave.offset))?;
+    let mut left = wave.frames * wave.channels * 4;
+    let mut buffer = vec![0; 65536];
+    while left != 0 {
+        let n = left.min(buffer.len());
+        wave.stream.read_exact(&mut buffer[..n])?;
+        for s in buffer[..n].as_chunks::<4>().0 {
+            ensure!(
+                s[3] == 0,
+                "nonzero high padding is inconsistent with Hound 3.5.1 right-justified PCM24"
+            );
+            let signed = i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8;
+            writer.write_sample(signed)?;
+        }
+        left -= n;
+    }
+    writer.finalize()?;
+    tmp.persist_noclobber(destination)?;
+    Ok(())
 }

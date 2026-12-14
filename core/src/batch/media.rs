@@ -8,6 +8,10 @@ pub(super) fn dispatch(request: &Value) -> Result<Value> {
         "analyze" => analyze(path),
         "compare" => compare(path, Path::new(text(request, "right"))),
         "wav_info" => Ok(audio::Wave::open(path)?.info()),
+        "convert_hound_24_in_32" => {
+            crate::convert_hound_24_in_32(path, Path::new(text(request, "destination")))?;
+            Ok(json!(true))
+        }
         "midi_read" | "midi_write" => {
             let rate = request["rate"]
                 .as_u64()

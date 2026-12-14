@@ -11,6 +11,44 @@ from airlathe import audio
 
 
 class PlaybackTests(unittest.TestCase):
+    def test_streamed_standard_and_known_hound_pcm24_in_32(self):
+        frames = 270003
+        values = np.resize(np.array([-4194304, 4194304, -1, 1, 8388607, -8388608],
+                                    dtype="<i4"), (frames, 2))
+        expected = values.T.astype(np.float32) / np.float32(8388608)
+        guid = bytes.fromhex("0100000000001000800000aa00389b71")
+        fmt = struct.pack("<HHIIHHHHI", 65534, 2, 48000, 384000, 8, 32, 22, 24, 3) + guid
+
+        def write(path, words):
+            data = words.astype("<i4").tobytes()
+            body = (b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+                    + b"data" + struct.pack("<I", len(data)) + data)
+            path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+        with tempfile.TemporaryDirectory() as tmp, ep.Playback(block=128) as player:
+            legacy = Path(tmp) / "legacy.wav"
+            standard = Path(tmp) / "standard.wav"
+            copy = Path(tmp) / "packed.wav"
+            write(standard, values << 8)
+            write(legacy, values & 0xffffff)
+            original = legacy.read_bytes()
+            self.assertTrue(audio.info(legacy)["pcm24_in_32"])
+            self.assertTrue(audio.info(standard)["pcm24_in_32"])
+            with self.assertRaisesRegex(ValueError, "low padding"):
+                audio.read(legacy)
+            with self.assertRaisesRegex(ValueError, "low padding"):
+                player.wav(1, legacy)
+            audio.convert_hound_24_in_32(legacy, copy)
+            self.assertEqual(legacy.read_bytes(), original)
+            self.assertEqual(audio.info(copy)["bytes_per_frame"], 6)
+            with self.assertRaises(ValueError):
+                audio.convert_hound_24_in_32(legacy, copy)
+            for key, path in enumerate((standard, copy), 1):
+                np.testing.assert_array_equal(audio.read(path)[1], expected)
+                self.assertEqual(player.wav(key, path), frames)
+                player.audition(0, dict(id=1, bus=0, media=key, start=0, stop=8195, offset=4095))
+                np.testing.assert_array_equal(player.pull(8195), expected[:, 4095:12290])
+
     def test_double_wav_matches_batch_through_offsets_and_eof(self):
         def write_double(path, samples):
             frames, channels = samples.shape

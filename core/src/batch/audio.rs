@@ -338,8 +338,12 @@ impl Playback {
 
 impl Wave {
     pub(super) fn info(&self) -> Value {
-        json!({"rate":self.rate,"frames":self.frames,"channels":self.channels,
-               "bytes_per_frame":self.channels*self.bytes})
+        let mut info = json!({"rate":self.rate,"frames":self.frames,"channels":self.channels,
+               "bytes_per_frame":self.channels*self.bytes});
+        if self.pcm24_in_32 {
+            info["pcm24_in_32"] = json!(true);
+        }
+        info
     }
 
     fn pieces(&self, p: &Value, rate: usize, [a, b]: Span) -> Result<Vec<(usize, usize, usize)>> {

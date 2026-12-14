@@ -79,8 +79,21 @@ def _media(request, data=None, other=None):
 
 
 def info(path):
-    """Inspect WAV rate, channels, frames and bytes_per_frame without decoding samples."""
+    """Inspect a WAV header. pcm24_in_32 is present for that extensible layout.
+
+    The header cannot distinguish a legacy Hound file with right-justified data.
+    """
     return _native.invoke(dict(action="media", op="wav_info", path=str(Path(path))))
+
+
+def convert_hound_24_in_32(source, destination):
+    """Copy known Hound 3.5.1 right-justified PCM to a new packed PCM24 WAV.
+
+    The source stays unchanged. Use only with known provenance. The output
+    preserves samples, rate and channel order, omitting ancillary metadata.
+    """
+    _native.invoke(dict(action="media", op="convert_hound_24_in_32",
+                        path=str(Path(source)), destination=str(Path(destination))))
 
 
 def read(path, *, start=0, stop=None):
