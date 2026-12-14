@@ -19,7 +19,7 @@ airlathe preview PROJECT --start FRAME --stop FRAME [--wav NEW.wav] [OPTIONS]
 airlathe plan PROJECT --window START STOP [--window START STOP]... [OPTIONS]
 airlathe preview PROJECT --window START STOP [--window START STOP]... [--wav NEW.wav]... [OPTIONS]
 airlathe render PROJECT [--wav NEW.wav] [OPTIONS]
-airlathe batch PROJECT... [--jobs N] [OPTIONS]
+airlathe batch PROJECT... [--authorize PROJECT_DIGEST]... [--jobs N] [OPTIONS]
 airlathe sandbox PROJECT [--authorize PROJECT_DIGEST] [--image sha256:ID] [--target NODE] [--start N --stop N] [--wav FILE]
 airlathe analyze WAV
 airlathe compare LEFT.wav RIGHT.wav
@@ -171,7 +171,8 @@ fn parse(
             .with_context(|| format!("missing value after {arg}"))?;
         match key {
             "wav" if op != "preview" => r["wav"] = json!([value]),
-            "retire" | "tap" | "target" | "wav" | "window" => {
+            "authorize" if op != "batch" => r["authorize"] = json!(value),
+            "retire" | "tap" | "target" | "wav" | "window" | "authorize" => {
                 let list = match key {
                     "tap" => "taps",
                     "target" => "targets",

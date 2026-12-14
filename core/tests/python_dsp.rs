@@ -58,6 +58,66 @@ fn render(chain: &Chain, block: usize) -> Result<Vec<[f32; 2]>> {
 }
 
 #[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
+    use airlathe_core::batch;
+    use serde_json::{json, Value};
+    let dir = tempfile::tempdir()?;
+    let voice = build(&arc())?;
+    let mut ids = Vec::new();
+    for (file, freq) in [("a.json", 220.), ("b.json", 330.)] {
+        let instrument = stage(&voice, vec![e(0, 0, freq), e(0, 1, 1.)])?;
+        let project = json!({"version":1,"rate":48000,"frames":513,"output":"out",
+            "nodes":{"out":{"op":"processor","stage":instrument}}});
+        ids.push(batch::digest(&project)?);
+        fs::write(dir.path().join(file), serde_json::to_vec(&project)?)?;
+    }
+    let run = |auth: &[&str]| {
+        let mut cmd = helper(env!("CARGO_BIN_EXE_airlathe"));
+        cmd.current_dir(dir.path())
+            .env("PATH", "")
+            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .args([
+                "batch", "a.json", "b.json", "--store", "runs", "--jobs", "2",
+            ]);
+        for id in auth {
+            cmd.args(["--authorize", id]);
+        }
+        cmd.output()
+    };
+    let (a, b) = (ids[0].as_str(), ids[1].as_str());
+    let wrong = "0".repeat(64);
+    for missing in [
+        vec![],
+        vec![a],
+        vec![b],
+        vec![a, &wrong],
+        vec![&wrong, b],
+        vec![b, b],
+    ] {
+        let failure = run(&missing)?;
+        assert!(!failure.status.success());
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains("processor project not authorized")
+        );
+        assert!(!dir.path().join("runs").exists());
+    }
+    let success = run(&[b, a])?;
+    ensure!(success.status.success(), "{success:?}");
+    let jobs: Value = serde_json::from_slice(&success.stdout)?;
+    for (i, id) in ids.iter().enumerate() {
+        let path = std::path::Path::new(jobs[i]["project"].as_str().unwrap());
+        assert_eq!(&batch::digest(&batch::read_json(path)?)?, id);
+        batch::verify(jobs[i]["manifest"].as_str().unwrap().as_ref(), None, None)?;
+    }
+    assert_ne!(
+        jobs[0]["nodes"]["out"]["sha256"],
+        jobs[1]["nodes"]["out"]["sha256"]
+    );
+    Ok(())
+}
+
+#[test]
 fn inspect_sources_without_tools() -> Result<()> {
     assert_eq!(
         arc().source,

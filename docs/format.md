@@ -37,6 +37,13 @@ The callback receives `Block` and returns `Result<Signal>`. Read planar f32 rows
 
 A `processor` node embeds a complete `stage` object as returned by `processor-build`, with ordered control events. Instruments have no input. Effects take `inputs.audio` (mono broadcast or stereo). Output is stereo. Source, controls and executable remain together. Use `inspect` and independently approve the complete reviewed project identity via `--authorize PROJECT_SHA256` on render or preview. Reapprove after edits. A project cannot grant itself permission. See [processors](processors.md).
 
+For several scores, repeat the flag once per distinct approved digest, in any order.
+Use `airlathe batch a.json b.json --authorize DIGEST_A --authorize DIGEST_B`
+or pass an array of digests in the caller's `authorize` field to
+`batch::jobs::batch`. Airlathe resolves and checks all selected scores before
+it starts any render. A missing approval leaves no partial runs. After
+approval, independent jobs can still fail individually, for example on a missing WAV.
+
 ## Other nodes
 
 These entries form a node map for a project with at least 24,001 frames. Substitute actual asset and module paths. The plugin entry assumes the [stereo CLAP gain fixture](clap.md) and a stereo WAV.

@@ -200,7 +200,7 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
-fn selected(req: &Value) -> Result<Vec<String>> {
+pub(super) fn selected(req: &Value) -> Result<Vec<String>> {
     let p = &req["project"];
     let targets = if req["targets"].is_null() {
         vec![text(p, "output").to_owned()]
