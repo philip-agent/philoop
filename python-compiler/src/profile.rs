@@ -3,7 +3,9 @@
 use anyhow::{bail, ensure, Context, Result};
 use rustpython_parser::{
     ast::{self, CmpOp, Constant, Expr, Operator, Ranged, Stmt, UnaryOp},
-    lexer, Mode, Parse, Tok,
+    lexer::{self, LexicalErrorType},
+    text_size::TextSize,
+    Mode, Parse, ParseErrorType, Tok,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
@@ -198,8 +200,35 @@ fn expand(source: &str, body: &[Stmt], budget: &mut usize) -> Result<ast::Suite>
 // Give all user bindings a private namespace so Waspy resolves helpers
 // such as bool or abs as ordinary functions. This is injective even when
 // authors use our prefix themselves. Keep profile syntax and the ABI entry.
-fn user_name(symbol: &str) -> &str {
-    symbol.strip_prefix("py_").unwrap_or(symbol)
+fn symbol(name: &str) -> String {
+    if matches!(name, "tick" | "float" | "range" | "_") {
+        name.to_owned()
+    } else {
+        format!("py_{name}")
+    }
+}
+
+// Restore the actual lexeme by source offset on structured parser errors.
+// The same binding can have multiple spellings, even within one expression.
+fn diagnostic(
+    source: &str,
+    authored: &BTreeMap<TextSize, String>,
+    mut error: rustpython_parser::ParseError,
+) -> anyhow::Error {
+    match &mut error.error {
+        ParseErrorType::Lexical(
+            LexicalErrorType::DuplicateArgumentError(name)
+            | LexicalErrorType::DuplicateKeywordArgumentError(name),
+        )
+        | ParseErrorType::UnrecognizedToken(Tok::Name { name }, _)
+        | ParseErrorType::ExtraToken(Tok::Name { name }) => {
+            if let Some(original) = authored.get(&error.offset) {
+                name.clone_from(original);
+            }
+        }
+        _ => {}
+    }
+    anyhow::anyhow!("{}: {}", location(source, error.offset.into()), error.error)
 }
 
 pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
@@ -207,6 +236,7 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
     // payload, preserving the reviewed source, comments and original token
     // ranges for errors and the expansion budget. The lexer also accepts
     // some emoji that are not valid Python identifiers.
+    let mut authored = BTreeMap::new();
     let mut tokens = Vec::new();
     for token in lexer::lex(source, Mode::Module) {
         let mut token = token;
@@ -217,20 +247,16 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                     .next()
                     .is_some_and(|ch| ch == '_' || unicode_ident::is_xid_start(ch))
                     && chars.all(unicode_ident::is_xid_continue),
-                "{}: invalid Python identifier",
+                "{}: invalid Python identifier {name}",
                 location(source, span.start().into())
             );
-            if !name.is_ascii() {
-                *name = name.nfkc().collect();
-            }
+            let canonical: String = name.nfkc().collect();
             ensure!(
-                !matches!(name.as_str(), "__debug__" | "True" | "False" | "None"),
+                !matches!(canonical.as_str(), "__debug__" | "True" | "False" | "None"),
                 "{}: reserved Python name {name}",
                 location(source, span.start().into())
             );
-            if !matches!(name.as_str(), "tick" | "float" | "range" | "_") {
-                name.insert_str(0, "py_");
-            }
+            authored.insert(span.start(), std::mem::replace(name, symbol(&canonical)));
         }
         let done = token.is_err();
         tokens.push(token);
@@ -239,7 +265,7 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
         }
     }
     let suite = ast::Suite::parse_tokens(tokens, "processor.py")
-        .map_err(|e| anyhow::anyhow!("{}: {}", location(source, e.offset.into()), e.error))?;
+        .map_err(|e| diagnostic(source, &authored, e))?;
     let mut globals = Names::new();
     let mut functions = BTreeMap::new();
     let mut tick = None;
@@ -273,10 +299,16 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                     functions.len() < 32,
                     "{loc}: limit is 32 functions including tick"
                 );
-                ensure!(
-                    !matches!(id, "range" | "float" | "_"),
-                    "{loc}: reserved helper name {id}"
-                );
+                if matches!(id, "range" | "float" | "_") {
+                    let (at, original) = authored
+                        .range(f.start()..f.end())
+                        .next()
+                        .with_context(|| format!("{loc}: reserved helper name"))?;
+                    bail!(
+                        "{}: reserved helper name {original}",
+                        location(source, (*at).into())
+                    );
+                }
                 ensure!(
                     f.decorator_list.is_empty()
                         && f.type_params.is_empty()
@@ -307,8 +339,8 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                     ensure!(
                         args.args
                             .iter()
-                            .map(|a| user_name(a.def.arg.as_str()))
-                            .eq(expected.iter().copied()),
+                            .map(|a| a.def.arg.as_str())
+                            .eq(expected.iter().map(|s| symbol(s))),
                         "{loc}: expected tick({}) in declared control order",
                         expected.join(", ")
                     );
@@ -322,12 +354,15 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                 };
                 let mut statements = &f.body[..];
                 while let Some((Stmt::Global(g), rest)) = statements.split_first() {
+                    let mut originals = authored.range(g.start()..g.end());
                     for n in &g.names {
+                        let (at, original) = originals
+                            .next()
+                            .with_context(|| format!("{}: missing global name", scope.at(g)))?;
                         ensure!(
                             globals.contains(n.as_str()),
-                            "{}: undeclared state {}",
-                            scope.at(g),
-                            user_name(n.as_str())
+                            "{}: undeclared state {original}",
+                            location(source, (*at).into())
                         );
                         scope.writable.insert(n.to_string());
                     }
@@ -446,4 +481,64 @@ fn reject_reserved_names_and_report_actual_count_limits() {
             .contains("129:1: state limit is 128 float globals"),
         "{err}"
     );
+}
+
+#[test]
+fn diagnostics_quote_the_exact_authored_identifier_at_the_failing_offset() {
+    for (source, expected) in [
+        (
+            "f(py_x=1.0, py_x=2.0)",
+            "1:13: keyword argument repeated: py_x",
+        ),
+        (
+            "def tick(rate: float, x: float, x: float) -> float:\n    return x",
+            "1:33: duplicate argument 'x'",
+        ),
+        (
+            "def attack(k: float, k: float) -> float:\n    return k",
+            "1:22: duplicate argument 'k'",
+        ),
+        (
+            "def tick(rate: float, py_x: float, py_x: float) -> float:\n    return py_x",
+            "1:36: duplicate argument 'py_x'",
+        ),
+        (
+            "def tick(rate: float, x: float) -> float:\n    return x rate",
+            "2:14: invalid syntax. Got unexpected token 'rate'",
+        ),
+        (
+            "def tick(rate: float, x: float) -> float:\n    return x py_rate",
+            "2:14: invalid syntax. Got unexpected token 'py_rate'",
+        ),
+        (
+            "def tick(rate: float, x: float, \u{1d465}: float) -> float:\n    return x",
+            "1:33: duplicate argument '\u{1d465}'",
+        ),
+        (
+            "def tick(rate: float, \u{3bc}: float, \u{b5}: float) -> float:\n    return rate",
+            "1:33: duplicate argument '\u{b5}'",
+        ),
+        (
+            "def tick(rate: float, x: float) -> float:\r\n    return x \u{212a}",
+            "2:14: invalid syntax. Got unexpected token '\u{212a}'",
+        ),
+        (
+            "def tick(rate: float, x: float) -> float:\n    global py_\u{212a}\n    return rate",
+            "2:12: undeclared state py_\u{212a}",
+        ),
+        (
+            "def \u{1d453}loat(x: float) -> float:\n    return x",
+            "1:5: reserved helper name \u{1d453}loat",
+        ),
+        (
+            "def tick(rate: float) -> float:\n    __d\u{1d452}bug__ = rate\n    return rate",
+            "2:5: reserved Python name __d\u{1d452}bug__",
+        ),
+    ] {
+        let err = check(source, &["rate", "x"]).unwrap_err().to_string();
+        assert!(
+            err.starts_with(&format!("processor.py:{expected}")),
+            "{err}"
+        );
+    }
 }
