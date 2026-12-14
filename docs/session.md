@@ -243,7 +243,9 @@ alternative to a cold seek. It needs the same authorized, prepared session.
   cold and cannot inherit an old checkpoint. When an edit changes material
   preceding a future jump or repeat, explicitly Stop and request contextual
   Play again for the edited prefix. The score owner knows which edits affect
-  this material. Preparation uses committed target levels, scheduled events
+  this material. A contextual Start settles earlier bus ramps to their
+  committed targets once. Later changes still ramp across visit boundaries.
+  Preparation uses committed target levels, scheduled events
   and the patch's declared automation. It cannot reconstruct earlier live
   gestures, transient control overrides or in-progress fader ramps.
 * Supported inserts are [scheduled processors](processors.md), `Delay` and

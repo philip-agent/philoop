@@ -378,3 +378,106 @@ fn paced_route_retires_after_completion_and_before_a_stop_restart() -> Result<()
     assert_eq!(samples[start + 119], [0.125; 2]);
     Ok(())
 }
+
+#[test]
+fn contextual_restart_uses_committed_gain_even_without_intervening_pulls() -> Result<()> {
+    let note = |id, start, source| {
+        Edit::Put(Hit {
+            id,
+            bus: 0,
+            start,
+            stop: start + 12000,
+            source: Source::Media(source),
+            offset: 0,
+            fade_in: 0,
+            fade_out: 0,
+            level: [1.; 2],
+        })
+    };
+    let prepare = |level: f32, pitch| -> Result<Session> {
+        let mut s = Session::new(48000, 128, Output::Manual)?;
+        s.pcm(1, vec![[0.125; 2]; 12000])?;
+        // Reproduce the reported first sample with a synthetic source.
+        s.pcm(2, vec![[0.06503486; 2]; 12000])?;
+        s.submit(
+            0,
+            1,
+            vec![
+                Edit::Bus {
+                    id: 0,
+                    parent: None,
+                    level: [level; 2],
+                },
+                Edit::Insert {
+                    id: 0,
+                    effect: Box::new(Delay::new(vec![(20000, [0.5; 2])], 48000, 0)?),
+                },
+                note(1, 4801, pitch),
+                note(2, 22911, pitch),
+            ],
+        )?;
+        Ok(s)
+    };
+    let mut s = prepare(0.9, 1)?;
+    s.play_context_from(0, vec![[5520, 16128]], true, 0, 6012)?;
+    s.pull(512)?;
+    s.submit(
+        1,
+        2,
+        vec![Edit::Level {
+            id: 0,
+            level: [0.5; 2],
+            ramp: 64,
+        }],
+    )?;
+    s.submit(2, 3, vec![note(2, 22911, 2)])?;
+    s.submit(3, 4, vec![note(1, 4801, 2)])?;
+    let epoch = s.stop_handle().stop();
+    assert_eq!(s.pull(128)?, [[0.; 2]; 128]);
+    s.play_context_from(epoch, vec![[15472, 16720]], true, 0, 15472)?;
+    let after = s.pull(1248)?;
+    let mut fresh = prepare(0.5, 2)?;
+    fresh.play(0, vec![[0, 48000]], false)?;
+    let all = fresh.pull(16720)?;
+    assert_eq!(all[15472], [0.03251743; 2]);
+    // A residual ramp yielded 0.058124904 here, a factor of 1.7875.
+    assert_eq!(after[0], all[15472]);
+    assert_eq!(after, all[15472..]);
+    Ok(())
+}
+
+#[test]
+fn only_a_new_context_start_settles_pending_level_ramps() -> Result<()> {
+    let mut s = Session::new(48000, 128, Output::Manual)?;
+    s.pcm(1, vec![[1.; 2]; 512])?;
+    s.submit(0, 1, vec![bus(0, None), hit(Source::Media(1), 512)])?;
+    let ramp = |v| Edit::Level {
+        id: 0,
+        level: [v; 2],
+        ramp: 4,
+    };
+    s.submit(1, 2, vec![ramp(0.5)])?;
+    s.play_from(0, vec![[20, 128]], false, 0, 20)?;
+    assert_eq!(s.pull(1)?, [[0.875; 2]]);
+    // Even a stateless route and a frame-zero entry use committed targets.
+    s.play_context_from(0, vec![[20, 22], [22, 23]], true, 0, 20)?;
+    assert_eq!(s.pull(1)?, [[0.5; 2]]);
+    s.submit(2, 3, vec![ramp(1.)])?;
+    // A live ramp continues across a contiguous visit and a loop wrap.
+    assert_eq!(s.pull(4)?, [[0.625; 2], [0.75; 2], [0.875; 2], [1.; 2]]);
+    s.submit(3, 4, vec![ramp(0.)])?;
+    s.play_context_from(0, vec![[0, 80]], false, 0, 0)?;
+    s.submit(
+        4,
+        5,
+        vec![Edit::Level {
+            id: 0,
+            level: [1.; 2],
+            ramp: 64,
+        }],
+    )?;
+    // An edit queued after the start still ramps.
+    s.pull(17)?;
+    assert_eq!(s.pull(1)?, [[18. / 64.; 2]]);
+    Ok(())
+}

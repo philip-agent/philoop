@@ -247,6 +247,7 @@ impl Event {
 
 #[derive(Default)]
 struct Route {
+    context: bool,
     history: context::History,
     visits: Arc<[[u64; 2]]>,
     solo: Option<Arc<Event>>,
@@ -354,6 +355,14 @@ impl Engine {
                         s.repeat = *repeat;
                         s.playing = true;
                         s.started_at = s.clock;
+                        // The writer prepared this start with committed levels.
+                        // Resolve earlier live ramps once, in command order.
+                        // Later edits and visit boundaries keep their ramps.
+                        if self.route.context {
+                            for bus in &mut self.buses {
+                                bus.settle_level();
+                            }
+                        }
                         self.route.history.apply(&mut self.buses, *frame, true);
                     }
                 }
@@ -893,6 +902,7 @@ impl Session {
         self.start(
             epoch,
             Route {
+                context,
                 history,
                 visits: visits.into(),
                 solo: None,
@@ -915,6 +925,7 @@ impl Session {
         self.start(
             epoch,
             Route {
+                context: false,
                 visits,
                 history: context::History::default(),
                 solo: Some(e),

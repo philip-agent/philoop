@@ -68,6 +68,10 @@ impl Bus {
             sum: [0.; 2],
         }
     }
+    pub fn settle_level(&mut self) {
+        self.current = self.target;
+        self.elapsed = self.length;
+    }
     pub fn add(&mut self, x: Stereo) {
         self.sum[0] += x[0] as f64;
         self.sum[1] += x[1] as f64;
