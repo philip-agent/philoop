@@ -63,6 +63,44 @@ fn fresh(path: &Path, bytes: &[u8]) -> Result<()> {
     f.persist_noclobber(path)?;
     Ok(())
 }
+
+// A new song input needs the same access as a normal file created here.
+// Set creation mode before opening so the parent ACL and umask still apply.
+// Drafts, handoffs and unrelated outputs retain their private staging.
+fn song_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o666))
+            .tempfile_in(dir)?)
+    }
+    #[cfg(not(unix))]
+    Ok(tempfile::NamedTempFile::new_in(dir)?)
+}
+
+// A saved JSON becomes the required origin of any checkout made from it.
+// Endpin's publish operation currently stages private files even with shared
+// set. Keep the seal entirely in Endpin, and verify the sibling we install.
+fn publish_song(path: &Path, token: &str, out: &Path) -> Result<Value> {
+    let root = path.parent().context("Missing song folder")?;
+    ensure!(out.parent() == Some(root), "Save beside the song");
+    let sealed = tempfile::Builder::new()
+        .suffix(".json")
+        .make_in(root, |p| {
+            ep::project(path, json!({"op":"publish","expected":token,"out":p}))
+                .map_err(std::io::Error::other)
+        })?;
+    let mut copy = song_file(root)?;
+    std::io::copy(&mut fs::File::open(sealed.path())?, &mut copy)?;
+    copy.as_file().sync_all()?;
+    let verified = ep::project(
+        copy.path(),
+        json!({"op":"verify","expected":sealed.as_file()["id"]}),
+    )?;
+    copy.persist_noclobber(out)?;
+    Ok(verified)
+}
 fn editable(path: &Path) -> Result<PathBuf> {
     let p = if path.exists() {
         path.canonicalize()?
@@ -239,7 +277,7 @@ impl Desk {
                     if report["id"].is_string() {
                         ep::project(
                             &path,
-                            json!({"op":"checkout","expected":report["id"],"out":out}),
+                            json!({"op":"checkout","expected":report["id"],"out":out,"shared":true}),
                         )?;
                     } else {
                         let verified = ep::project(
@@ -248,7 +286,7 @@ impl Desk {
                         )?;
                         ep::project(
                             &path,
-                            json!({"op":"checkout","expected":report["digest"],"files":verified["files"],"out":out}),
+                            json!({"op":"checkout","expected":report["digest"],"files":verified["files"],"out":out,"shared":true}),
                         )?;
                     }
                     path = out;
@@ -379,12 +417,12 @@ impl Desk {
                     sqlite(&out) && out.parent() == Some(root) && out.symlink_metadata().is_err(),
                     "Choose a new .sqlite beside the song"
                 );
-                run(json!({"op":"fork","out":out}))?;
+                run(json!({"op":"fork","out":out,"shared":true}))?;
                 self.open(out, cmd, desktop)
             }
             "publish" => {
                 let out = target()?;
-                let result = run(json!({"op":"publish","out":out}))?;
+                let result = publish_song(&path, token, &out)?;
                 Ok(
                     json!({"saved":out,"status":format!("Saved {}",out.display()),"id":result["id"]}),
                 )
@@ -492,7 +530,7 @@ impl Desk {
                 let key = Uuid::new_v4().simple().to_string();
                 let name = format!("roomful-{key}.wav");
 
-                let mut copy = tempfile::NamedTempFile::new_in(root)?;
+                let mut copy = song_file(root)?;
                 let before = hash(src)?;
                 std::io::copy(&mut fs::File::open(src)?, &mut copy)?;
                 copy.as_file().sync_all()?;

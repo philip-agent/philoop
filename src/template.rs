@@ -34,7 +34,10 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     let media = format!("roomful-{}", Uuid::new_v4().simple());
     let dir = root.join(&media);
     fs::create_dir(&dir)?;
-    fresh(&dir.join("Starter.rs"), starter::SOURCE.as_bytes())?;
+    let mut source = song_file(&dir)?;
+    source.write_all(starter::SOURCE.as_bytes())?;
+    source.as_file().sync_all()?;
+    source.persist_noclobber(dir.join("Starter.rs"))?;
     let mut files = json!({});
     let mut pin = |name: &str| -> Result<()> {
         files[format!("{media}/{name}")] = json!(hash(&dir.join(name))?);
@@ -68,12 +71,9 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     }
     let view = ep::project(
         path,
-        json!({"op":"create","frames":frames,"rate":RATE,"score":score,"files":files}),
+        json!({"op":"create","frames":frames,"rate":RATE,"score":score,"files":files,"shared":true}),
     )?;
-    ep::project(
-        path,
-        json!({"op":"publish","out":original,"expected":view["token"]}),
-    )?;
+    publish_song(path, field(&view, "token")?, &original)?;
     Ok(())
 }
 fn phrase(score: &mut Value) {

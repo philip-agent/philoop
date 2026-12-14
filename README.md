@@ -44,7 +44,7 @@ Naming sections and importing WAV files use the authoring workspace and can inte
 
 **New take** is optional. Choose a new SQLite name in the same folder. Roomful saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
 
-Roomful creates songs, takes and editable JSON checkouts in Endpin format 2. Each database and its history inherit the song folder's normal file permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. A second editor needs access to the inputs and permission to update the database and create SQLite journals. Its own sandbox still applies.
+Roomful creates songs, takes and editable JSON checkouts in Endpin format 2. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
 
 This alpha works with current format 2 workspaces. Keep older projects intact. The first launch uses a separate demo folder so an older demo cannot block the new starter.
 

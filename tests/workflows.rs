@@ -298,31 +298,121 @@ fn note_clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
-fn windows_workspaces_inherit_the_sibling_acl() -> Result<()> {
+fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
+    // Run with two real umasks without changing any sibling test's process.
+    #[cfg(unix)]
+    if std::env::var_os("ROOMFUL_TEST_MASK").is_none() {
+        for mask in ["0002", "0077"] {
+            let status = std::process::Command::new("/bin/sh")
+                .env("ROOMFUL_TEST_MASK", mask)
+                .args(["-c", r#"umask "$ROOMFUL_TEST_MASK" && exec "$@""#, "sh"])
+                .arg(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "workspaces_and_required_assets_inherit_sibling_access",
+                ])
+                .status()?;
+            assert!(status.success(), "umask {mask}");
+        }
+        return Ok(());
+    }
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let (mut d, v) = song(root, 1)?;
+    fs::write(root.join("sibling.txt"), b"")?;
+    let mut d = Desk::default();
+    let created = d.request(
+        &json!({"op":"new","demo":true,"path":root.join("song.sqlite")}),
+        false,
+    )?;
+    let input = tempfile::NamedTempFile::new_in(root)?;
+    fs::write(input.path(), listen::wav(48000, &[[0.125; 2]; 500], false)?)?;
+    let before = input.as_file().metadata()?.permissions();
+    let v = d.request(
+        &json!({"op":"import","path":input.path(),"token":created["token"],"start":240}),
+        false,
+    )?;
+    assert_eq!(input.as_file().metadata()?.permissions(), before);
+    drop(input);
+    let version = root.join("edited.json");
+    d.request(
+        &json!({"op":"publish","path":version,"token":v["token"]}),
+        false,
+    )?;
     d.request(
         &json!({"op":"fork","path":root.join("take.sqlite"),"token":v["token"]}),
         false,
     )?;
-    let original = root.join("song - original.json");
-    let reviewed = d.request(&json!({"op":"inspect","path":original}), false)?;
-    d.request(
-        &json!({"op":"open","path":original,"digest":reviewed["report"]["project_sha256"]}),
-        false,
-    )?;
-    fs::write(root.join("sibling.txt"), b"")?;
+    let draft = root.join("draft.json");
+    fs::write(&draft, serde_json::to_vec(&v["project"])?)?;
+    let mut paths = vec![root.join("song.sqlite"), root.join("take.sqlite")];
+    for original in [root.join("song - original.json"), version, draft] {
+        let before = fs::read(&original)?;
+        let rights = fs::metadata(&original)?.permissions();
+        let reviewed = d.request(&json!({"op":"inspect","path":original}), false)?;
+        d.request(
+            &json!({"op":"open","path":original,"digest":reviewed["report"]["project_sha256"]}),
+            false,
+        )?;
+        assert_eq!(fs::read(&original)?, before);
+        assert_eq!(fs::metadata(&original)?.permissions(), rights);
+        paths.push(d.path()?.to_owned());
+    }
+    for path in paths {
+        let current = roomful::snapshot(&path, None)?;
+        let db = rusqlite::Connection::open(&path)?;
+        let origin: String = db.query_row("SELECT origin FROM workspace", [], |r| r.get(0))?;
+        let mut files = vec![path.clone(), root.join(origin)];
+        files.extend(
+            current["files"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|s| root.join(s)),
+        );
+        // Exercise creation of the SQLite journal, then a separate writer.
+        db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE journal_probe(x);")?;
+        files.push(path.with_extension("sqlite-journal"));
+        for file in files {
+            assert!(file.is_file(), "{file:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+                let sibling = file.with_file_name("sibling.txt");
+                if !sibling.exists() {
+                    fs::File::create_new(&sibling)?;
+                }
+                assert_eq!(mode(&file), mode(&sibling), "{file:?}");
+            }
+        }
+        db.execute_batch("ROLLBACK")?;
+        drop(db);
+        let other = endpin_session::project(
+            &path,
+            json!({"op":"edit","actor":"other","expected":current["token"],
+            "edits":[{"path":["tracks","backing","gain"],"value":0.37}]}),
+        )?;
+        assert_ne!(other["token"], current["token"]);
+        assert_eq!(
+            roomful::snapshot(&path, None)?["score"]["tracks"]["backing"]["gain"],
+            0.37
+        );
+    }
+    #[cfg(windows)]
+    check_windows_acl(root)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_windows_acl(root: &Path) -> Result<()> {
     let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let output=airlathe_core::helper(powershell).current_dir(root)
     .args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'
         $acl=(Get-Acl -LiteralPath sibling.txt).GetSecurityDescriptorSddlForm('Access')
-        $songs=@(Get-ChildItem -Filter *.sqlite)
-        if ($songs.Count -ne 3) { throw 'missing song' }
-        foreach ($song in $songs) {
+        if (@(Get-ChildItem -Filter *.sqlite).Count -ne 5) { throw 'missing song' }
+        foreach ($song in (Get-ChildItem -Recurse -File)) {
             if ((Get-Acl -LiteralPath $song.FullName).GetSecurityDescriptorSddlForm('Access') -ne $acl) { throw $song.Name }
         }"#]).output()?;
     assert!(
