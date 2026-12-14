@@ -156,12 +156,50 @@ pub fn previous(v: &Value, r: &Value, kind: &str, id: &str) -> Result<()> {
 
 /// Read a verified declaration without exposing executable bytes as source or
 /// invoking either initialization or a toolchain. The view may be a history preview.
-pub fn source(v: &Value, r: &Value) -> Result<Value> {
+pub fn source(v: &Value, r: &Value, root: &std::path::Path) -> Result<Value> {
     let kind = r["kind"].as_str().context("processor kind")?;
     let id = location(r, kind)?;
     let node = v["score"][kind]
         .get(id)
         .with_context(|| format!("unknown {kind}/{id}"))?;
+    if node["op"] == "native" {
+        use std::io::Read;
+        let name = node["source"].as_str().context("native source")?;
+        let hash = v["files"][name]
+            .as_str()
+            .context("missing native source pin")?;
+        ensure!(
+            r.get("previous").is_none_or(|value| value == hash),
+            "{kind}/{id}: native source changed"
+        );
+        // read_base verified the pins. Verify the actual bytes returned to
+        // the reviewer as well, in case a file changed after that check.
+        let path = root.join(name).canonicalize()?;
+        ensure!(
+            path.starts_with(root) && path.is_file(),
+            "invalid native source path"
+        );
+        let mut bytes = Vec::new();
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        std::fs::File::open(path)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= LIMIT as usize, "native source exceeds 4 MiB");
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == hash,
+            "native source changed"
+        );
+        let builtin = crate::starter::DIGESTS
+            .iter()
+            .any(|d| d == hash)
+            .then(|| json!({"name":"starter","version":crate::starter::VERSION}));
+        return Ok(json!({
+            "kind":kind,"id":id,"token":v["token"],"digest":v["digest"],
+            "offset":v.get("offset").unwrap_or(&json!(0)),
+            "op":"native","source":name,"source_digest":hash,"text":String::from_utf8(bytes)?,
+            "params":node["params"],"builtin":builtin
+        }));
+    }
     ensure!(
         node["op"] == "processor",
         "{kind}/{id} has no source processor"

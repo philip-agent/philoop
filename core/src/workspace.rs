@@ -674,6 +674,9 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
                         "abi":1,"typed_python":"AIRLATHE_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
+                    "starter":{"op":"native","version":crate::starter::VERSION,
+                        "voices":["Keys","Pad","Bass","Pluck"],"delay":"frames",
+                        "sha256":&*crate::starter::DIGESTS},
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
                     "modes":["--session","--follow","--pcm"],
                     "tools":{"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
@@ -861,7 +864,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         exact(&v, &r)?;
         v["offset"] = json!(offset);
         if op == "source" {
-            return crate::program::source(&v, &r);
+            return crate::program::source(&v, &r, &root(&path)?);
         }
         return Ok(v);
     }
@@ -872,7 +875,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
     exact(&v, &r)?;
     match op {
         "inspect" => Ok(v),
-        "source" => crate::program::source(&v, &r),
+        "source" => crate::program::source(&v, &r, &root(&path)?),
         "draft" => crate::program::draft(&v, &r),
         "build" => crate::program::build(&v, &r),
         "listen" => {

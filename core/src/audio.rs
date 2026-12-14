@@ -82,6 +82,7 @@ impl Registry {
             .0
             .get(digest)
             .cloned()
+            .or_else(|| crate::starter::resolve(digest))
             .with_context(|| format!("no native processor registered for {name} ({digest})"))?;
         processor.admit(spec, &score.files)?;
         Ok(processor)

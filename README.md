@@ -29,6 +29,8 @@ Use the returned token for `expected` below. The CLI reads one JSON object from 
 {"op":"export","expected":"NEW_TOKEN","out":"answer.wav"}
 ~~~
 
+Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same keys, pad, bass and pluck in Endpin and Roomful. Keep the pinned source file with the song. To read it, send `{"op":"source","expected":"TOKEN","kind":"instruments","id":"02"}` to the workspace.
+
 ## Contracts
 
 * [Authoring](docs/authoring.md) covers Rust `endpin_session::project`, source review, approval, adoption, undo and compiler-free restore. Isolated processors support C, C++, Rust, Faust, Cmajor and optional typed Python DSP compiled by Airlathe's Rust helper.

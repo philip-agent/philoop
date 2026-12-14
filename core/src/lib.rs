@@ -1,10 +1,14 @@
 //! Native arrangement and transport over a verified Endpin workspace.
+// Keep the public import in the v1 instrument file byte-identical to the
+// archived source that earlier clients pinned in their projects.
+extern crate self as endpin_session;
 mod arrange;
 mod tools;
 use tools::batch;
 pub mod alignment;
 pub mod listening;
 pub mod midi;
+pub mod starter;
 pub mod takes;
 pub use alignment::calibrate;
 pub use listening::{analyze, compare_phrases};
