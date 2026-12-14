@@ -28,9 +28,6 @@ enum Tone {
 }
 
 fn tone(spec: &Value) -> Result<Tone> {
-    if spec.get("automation").is_some() || spec.get("inputs").is_some() {
-        bail!("Starter instruments with automation or audio inputs require WAV export.")
-    }
     Ok(match spec["params"]["voice"].as_str() {
         Some("Keys") => Tone::Keys,
         Some("Pad") => Tone::Pad,
@@ -38,6 +35,34 @@ fn tone(spec: &Value) -> Result<Tone> {
         Some("Pluck") => Tone::Pluck,
         _ => bail!("Unknown starter instrument {}", spec["params"]["voice"]),
     })
+}
+
+// Validate the source contract even when there are no notes. The bass
+// generator never reads delay. Additional user parameters are inert.
+fn starter_delay(spec: &Value) -> Result<i64> {
+    let caps = &spec["capabilities"];
+    if caps.get("channels").is_some_and(|n| n != 2)
+        || caps.get("block").is_some()
+        || caps["range"] == true
+    {
+        bail!("Starter instruments require whole-song processing with stereo output.")
+    }
+    if tone(spec)? == Tone::Bass {
+        return Ok(0);
+    }
+    spec["params"]["delay"]
+        .as_i64()
+        .context("Starter delay must be an integer number of frames")
+}
+
+// voices.py never reads the input bus. Only MIDI events can excite it.
+// With no events, its generated signal and every delay tap are exactly zero.
+struct EventlessStarter;
+impl Effect for EventlessStarter {
+    fn tick(&mut self, _position: u64, _input: [f32; 2]) -> [f32; 2] {
+        [0.; 2]
+    }
+    fn reset(&mut self) {}
 }
 
 impl Processor for Starter {
@@ -71,19 +96,25 @@ impl Processor for Starter {
             (((gate + release) * rate).round_ties_even() as u64).saturating_sub(span[1] - span[0]);
         Ok((Arc::new(voice), tail))
     }
+    fn insert(&self, spec: &Value, _rate: u32, _frames: u64) -> Result<Option<Box<dyn Effect>>> {
+        starter_delay(spec)?;
+        if spec
+            .get("events")
+            .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+        {
+            bail!("Starter inserts with explicit events require WAV export.")
+        }
+        Ok(Some(Box::new(EventlessStarter)))
+    }
     fn effect(&self, spec: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
+        let delay = starter_delay(spec)?;
         let mut taps = vec![];
-        if tone(spec)? != Tone::Bass {
-            let delay = spec["params"]["delay"]
-                .as_i64()
-                .context("Starter delay must be an integer number of frames")?;
-            for (i, level) in [0.24, 0.15, 0.09, 0.055].into_iter().enumerate() {
-                let shift = delay.saturating_mul(i as i64 + 1);
-                if shift > 0 && (shift as u64) < frames {
-                    let mut stereo = [0.; 2];
-                    stereo[(i + 1) % 2] = level;
-                    taps.push((usize::try_from(shift)?, stereo));
-                }
+        for (i, level) in [0.24, 0.15, 0.09, 0.055].into_iter().enumerate() {
+            let shift = delay.saturating_mul(i as i64 + 1);
+            if shift > 0 && (shift as u64) < frames {
+                let mut stereo = [0.; 2];
+                stereo[(i + 1) % 2] = level;
+                taps.push((usize::try_from(shift)?, stereo));
             }
         }
         Ok(Some(Box::new(Delay::new(
@@ -143,6 +174,26 @@ impl Voice for Reference {
         let t = age as f64 / self.1 as f64;
         let envelope = (t * 200.).min(1.).min(((0.18 - t) * 100.).max(0.));
         [(0.08 * envelope * (frequency(self.0) * t).sin()) as f32; 2]
+    }
+}
+
+#[test]
+fn both_roles_validate_the_starter_contract_before_any_notes() {
+    use serde_json::json;
+    let supported = json!({"params":{"voice":"Bass"}, "inputs":{}, "automation":{},
+                           "capabilities":{"channels":2}, "events":[]});
+    assert!(Starter.effect(&supported, 48000, 4096).is_ok());
+    assert!(Starter.insert(&supported, 48000, 4096).is_ok());
+    for bad in [
+        json!({"params":{"voice":"Unknown","delay":128}}),
+        json!({"params":{"voice":"Keys"}}),
+        json!({"params":{"voice":"Pad","delay":1.5}}),
+        json!({"params":{"voice":"Bass"},"capabilities":{"channels":1}}),
+        json!({"params":{"voice":"Bass"},"capabilities":{"block":128}}),
+        json!({"params":{"voice":"Bass"},"capabilities":{"range":true}}),
+    ] {
+        assert!(Starter.effect(&bad, 48000, 4096).is_err(), "{bad}");
+        assert!(Starter.insert(&bad, 48000, 4096).is_err(), "{bad}");
     }
 }
 

@@ -1,0 +1,13 @@
+{
+  "abi": 1,
+  "language": "c",
+  "kind": "instrument",
+  "latency": 0,
+  "controls": [
+    {"name":"freq","min":1,"max":24000,"default":440},
+    {"name":"gate","min":0,"max":1,"default":0},
+    {"name":"level","min":0,"max":1,"default":0.25},
+    {"name":"edge","min":0,"max":1,"default":0.3}
+  ],
+  "source": "static float phase, air;\nvoid tick(float rate, const float *k, float *left, float *right) {\n    phase += k[0] / rate;\n    if (phase >= 1) phase -= (int)phase;\n    air += (k[1] - air) * (k[1] > air ? 0.02f : 0.007f);\n    float wave = 4 * __builtin_fabsf(phase - 0.5f) - 1;\n    float overtone = wave * wave * wave - 0.75f * wave;\n    *left = *right = 0.42f * air * k[2] * (wave + k[3] * overtone);\n}\n"
+}

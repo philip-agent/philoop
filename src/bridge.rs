@@ -1,8 +1,8 @@
-//! One private child. Only UTF-8 JSON data crosses the pipes.
+//! One Rust authoring worker. Session gestures and Stop bypass it.
 use eframe::egui::Context;
 use serde::Deserialize;
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
+
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
@@ -64,8 +64,23 @@ pub struct Clip {
     pub wave: Vec<f32>,
     #[serde(default)]
     pub offset: u64,
-    #[serde(default)]
+    #[serde(default = "unit_speed")]
     pub speed: f64,
+}
+
+fn unit_speed() -> f64 {
+    1.
+}
+
+#[test]
+fn omitted_clip_speed_is_distinct_from_a_hold() {
+    let mut row = serde_json::json!({"id":"clip","name":"take","start":0,"end":8,"wave":[]});
+    assert_eq!(
+        serde_json::from_value::<Clip>(row.clone()).unwrap().speed,
+        1.
+    );
+    row["speed"] = 0.into();
+    assert_eq!(serde_json::from_value::<Clip>(row).unwrap().speed, 0.);
 }
 
 #[derive(Clone, Deserialize)]
@@ -103,6 +118,8 @@ pub struct Event {
     pub take: bool,
     pub created: Vec<String>,
     pub report: Option<Value>,
+    pub studio: Option<Value>,
+    pub studio_error: Option<String>,
     pub review: Option<Value>,
     pub reply: Option<String>,
     pub listening: Option<String>,
@@ -152,7 +169,8 @@ pub fn background_command(path: PathBuf) -> Command {
 
 pub struct Bridge {
     #[cfg(test)]
-    writer: std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
+    writer: std::thread::JoinHandle<()>,
+    pub grants: roomful::Grants,
     commands: std::sync::mpsc::Sender<Value>,
     pub events: Receiver<Event>,
     requested: u64,
@@ -164,54 +182,21 @@ impl Bridge {
     #[cfg(test)]
     pub fn shutdown(self) {
         drop(self.commands);
-        assert!(self.writer.join().unwrap().unwrap().success());
+        self.writer.join().unwrap();
     }
 
     pub fn start(ctx: Context) -> std::io::Result<Self> {
-        let mut cmd = python_command();
-        let mut child = cmd
-            .args(["-I", "-u", "-m", "roomful.bridge"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        // Export and agent I/O cannot hold up a Stop or the next drag.
         let (commands, writer) = channel::<Value>();
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let _writer = std::thread::spawn(move || {
-            for cmd in writer {
-                if writeln!(stdin, "{cmd}").is_err() {
-                    break;
-                }
-            }
-            drop(stdin);
-            child.wait()
-        });
         let (tx, events) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let mut event = serde_json::from_str(&line).unwrap_or_else(|err| Event {
-                    error: Some(format!("Invalid response from Endpin bridge. {err}")),
-                    ..Default::default()
-                });
-                if let Some(song) = &mut event.song {
-                    song.reindex()
-                }
-                if tx.send(event).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
-            }
-            let _ = tx.send(Event {
-                closed: true,
-                error: Some("Endpin bridge closed. Check the local Roomful installation.".into()),
-                ..Default::default()
-            });
-            ctx.request_repaint();
-        });
+        let desk = roomful::Desk::default();
+        let grants = desk.grants.clone();
+        let _writer = std::thread::Builder::new()
+            .name("Roomful authoring".into())
+            .spawn(move || author(desk, writer, tx, ctx))?;
         Ok(Self {
             #[cfg(test)]
             writer: _writer,
+            grants,
             commands,
             events,
             requested: 0,
@@ -225,7 +210,7 @@ impl Bridge {
     }
 
     /// The authoring pipe replies to loads in order. Only expose a workspace
-    /// once its following requests have settled. A failed load leaves Python
+    /// once its following requests have settled. A failed load leaves the worker
     /// on the last successful workspace, so retain that exact reply.
     pub fn settle(&mut self, mut event: Event) -> Option<Event> {
         if event.closed {
@@ -270,5 +255,114 @@ impl Bridge {
             self.requested += 1;
         }
         Ok(())
+    }
+}
+
+// The only production Python entry point. No implicit retry or fallback.
+// A separate trusted command can explicitly export an old Python project.
+fn legacy_export(desk: &roomful::Desk, cmd: &Value) -> anyhow::Result<Value> {
+    use std::io::Write;
+    desk.view(cmd)?;
+    let mut child = python_command()
+        .args([
+            "-I",
+            "-c",
+            r#"
+import json,sys
+from pathlib import Path
+import endpin as ep
+from roomful.project import export_wav
+cmd=json.load(sys.stdin.buffer)
+path=Path(cmd['workspace'].removeprefix(chr(92)*2+'?'+chr(92)))
+p=ep.Workspace(path).snapshot(expected=cmd['token'],verify=True)['project']
+bounds,=ep.route(p,cmd['regions'] or [[0,p['frames']]])
+export_wav(p,path.parent,bounds,Path(cmd['path']))
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let mut input = cmd.clone();
+    input["workspace"] = serde_json::json!(desk.path()?);
+    let written = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes());
+    let output = child.wait_with_output()?;
+    written?;
+    anyhow::ensure!(
+        output.status.success(),
+        "Legacy export failed. {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::json!({"exported":true,"status":"Exported legacy WAV"}))
+}
+
+fn author(
+    mut desk: roomful::Desk,
+    rx: Receiver<Value>,
+    tx: std::sync::mpsc::Sender<Event>,
+    ctx: Context,
+) {
+    let mut harness = roomful::harness::Harness::default();
+    let emit = |data: Value| {
+        let mut event = serde_json::from_value(data).unwrap_or_else(|e| Event {
+            error: Some(format!("Invalid authoring response. {e}")),
+            ..Default::default()
+        });
+        if let Some(s) = &mut event.song {
+            s.reindex()
+        }
+        let sent = tx.send(event).is_ok();
+        ctx.request_repaint();
+        sent
+    };
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(160)) {
+            Ok(cmd) => {
+                let op = cmd["op"].as_str().unwrap_or_default();
+                let source = matches!(
+                    op,
+                    "source"
+                        | "change"
+                        | "authorize"
+                        | "processor_undo"
+                        | "processor_redo"
+                        | "controls"
+                );
+                let response = if op == "legacy_export" {
+                    legacy_export(&desk, &cmd)
+                } else {
+                    harness.handle(&mut desk, &cmd)
+                };
+                let result = match response {
+                    Ok(v) if source => serde_json::json!({"studio":v,"status":v["status"]}),
+                    Ok(v) => v,
+                    Err(e) if source => serde_json::json!({"studio_error":format!("{e:#}")}),
+                    Err(e) if matches!(op, "install_harness" | "discover_harnesses") => {
+                        serde_json::json!({
+                            "setup_failed":true,"setup_finished":true,"setup_message":format!("{e:#}")
+                        })
+                    }
+                    Err(e) => serde_json::json!({"error":format!("{e:#}"),"load_id":cmd["load_id"],
+                        "finished":op=="run_harness","exported":matches!(op,"export"|"legacy_export")}),
+                };
+                if !emit(result) {
+                    return;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(_) => {}
+        }
+        let progress = match harness.poll(&mut desk) {
+            Ok(Some(v)) => v,
+            Err(e) => serde_json::json!({"error":format!("{e:#}"),"finished":true}),
+            Ok(None) => continue,
+        };
+        if !emit(progress) {
+            return;
+        }
     }
 }

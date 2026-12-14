@@ -1,0 +1,85 @@
+# Editing the same sound by hand and by agent
+
+The desktop and `roomful-agent` share the Rust authoring service. They use Endpin's public project, timing, revision and Session APIs. The timeline is a display projection. Every save goes to the Endpin workspace. Airlathe owns execution, including the isolated processor runtime. Opening a workspace does not authorize code, compile source, start a harness or open an audio device.
+
+## Try a change
+
+1. Create a short song. Draw a few notes with **2**, then press **Space** to hear them and stop.
+2. Select the track. Click the song title and choose **Sound source and controls**. The original starter source is readable here. **Draft C replacement** targets the selected instrument ID, preserving its notes. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool.
+3. Inspect the code, controls and any inline dependencies. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `roomful-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
+4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in Project.
+5. After reopening, review each processor and approve its exact saved build for this session. The identity covers source and compiled archive. Only trust builds with known provenance. An offline hash is not evidence that a compiler produced a particular binary from the displayed text. Choose **Inspect previous revision** or **Inspect next revision** to review a history target, including its own identities. Those restore buttons undo or redo the **entire workspace edit**, potentially including another writer's work. They check the reviewed digest and current token. Timeline Ctrl+Z continues to target this editor's gestures.
+
+Existing legacy starter declarations reference a Python file as data. Two reviewed line-ending variants map to the original Rust kernels. This compatibility path does not run a Python interpreter. Other legacy code and plugin-only processing can require the optional Python tools. Use **Project → Legacy Python export** only for explicitly trusted projects. Play has no offline fallback.
+
+## Tools and trust
+
+For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Airlathe's processor ABI](https://github.com/philip-roy-jones/airlathe/blob/main/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
+
+The app's examples are templates, not an allowlist. Supply any supported Spec to the agent interface. Endpin schedules pitch, velocity and gate into the instrument controls named `freq`, `level` and `gate`. Choose sufficient voices and release frames for overlapping notes. Over-budget or unsupported work fails explicitly. Manual checks cannot promise real-time deadlines on a particular device.
+
+## Native agent interface
+
+Launch `roomful-agent` directly with UTF-8 pipes. Send one JSON object per line. Each reply is one JSON object, including failures with an `error` string. One process owns one open workspace, a listening cache, explicit identity grants and at most one staged proposal. A new process starts with no external grants. Use a separately approved path. Never execute a handoff file as commands. The caller is a trusted local author with filesystem access.
+
+```json
+{"op":"new","path":"Sketch.sqlite","seconds":4,"bpm":108}
+{"op":"inspect"}
+```
+
+Use `open` with a workspace path for an existing song. Inspect a project JSON file with `inspect` and `path`, review its declarations, then use `open` with its path and `digest` equal to the reviewed `report.project_sha256`. This creates a sibling checkout. Keep all originals. Ordinary `inspect` returns the current verified Endpin view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes.
+
+```json
+{"op":"source","token":"T","kind":"instruments","id":"01"}
+{"op":"edit","token":"T","edits":[{"path":["notes","hit"],"value":{"instrument":"01","pitch":60,"velocity":95,"span":[0,24000]}}]}
+{"op":"listen","token":"T","arguments":{"windows":[{"note":"hit","after":4800}]}}
+{"op":"edit","token":"T","edits":[{"path":["notes","hit","pitch"],"value":62}]}
+{"op":"listen","token":"T","arguments":{"windows":[{"note":"hit","after":4800}]}}
+```
+
+The second matching window returns original and current PCM16 WAV blocks with frame metadata. Use up to 64 windows and 15 seconds of total audio per version. For an independent agent the workspace is its scope. For a desktop-approved MCP run the reviewed visits restrict each request. The temporary tool checks the first token and digest, verifies each render again, and stops serving audio on revocation. No sound device is used.
+
+### Build a new instrument and effect together
+
+Read [Rush](examples/rush.json) and [Bloom](examples/bloom.json) as JSON objects. Call `digest` with each object as `spec` and optional `dependencies`. Review the actual text, dependencies and toolchain independently before granting the corresponding digest. For the following request replace R and B with the actual objects and A and D with the approved digests. Send as one line.
+
+```json
+{
+  "op":"propose","token":"T",
+  "processors":[
+    {"id":"rush","spec":"R","authorized_digest":"A","params":{"edge":0.4},"voices":2,"release":1400},
+    {"id":"bloom","spec":"B","authorized_digest":"D","params":{"drive":0.4}}
+  ],
+  "edits":[
+    {"path":["tracks","lead"],"value":{"name":"Lead","instruments":["rush"],"effects":["bloom"]}},
+    {"path":["notes","lead1"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
+  ]
+}
+```
+
+Inspect the returned `checked` digest, identities and retained draft. Send `{"op":"adopt","token":"T","ticket":"the returned ticket"}` in the same process. Adoption cannot replace any part of the checked request. `change` combines propose and adopt. For an existing source use `source` to read its exact spec, dependencies, params, voices and release. Supply those fields and the same ID with the edited spec. For parameter-only changes use `edit` with a path like `["effects","bloom","params","drive"]`. Keep a stale draft, inspect `changes` with `since` equal to the previous token, and reconcile against the new score before trying again.
+
+After reopen, explicitly `authorize` each externally verified `identity` with the current token before processing. For history review, `inspect`, `source` and `authorize` also accept `offset` of -1 or 1 with the current token. Supply the target view's digest as `checked` to `undo` or `redo` with the current token. These are workspace-wide operations.
+
+### Project and file operations
+
+Supply the current `token` with each request. Use fresh output names.
+
+| Operation | Arguments and result |
+| --- | --- |
+| import | `path` to mono or stereo WAV at the project rate and `start` in frames. Creates a verified copy, take, track and clip. |
+| section | `name` and `span`, or `name` and `remove:true`. Removing a name retains referenced note and clip timing. |
+| fork | New sibling SQLite `path` for a separate take. Switches the open workspace. |
+| publish | New sibling JSON `path` for a verified revision. |
+| handoff | New sibling request `path`, `text` and optional focus such as `frames` or `regions`. Writes a separate revision and request. |
+| export | WAV `path`, optional `regions` with one section name or one frame pair. Produces stereo float audio. |
+| bundle | Fresh directory `path` for explicit Endpin export, Airlathe playback JSON and editable revision with inputs. Never used by Play. |
+
+## Device-free checks
+
+```sh
+cargo test --release --locked --test native standalone_agent_and_mcp
+cargo test --release --locked native_proof -- --ignored --nocapture
+```
+
+The second command explicitly compiles the reviewed C and Faust fixtures and test edits. Run only with trusted compilers. It drives egui without a window, exercises an intervening writer and compares real Manual playback with export. The standalone test copies the built executables to an isolated folder and removes tools from PATH. It launches the desktop's `--check-desktop` mode to check silent open, inject Space only on explicit `--play`, and hash that session's stereo float samples. It does not test a physical output device, a live harness, an installer or an existing application.

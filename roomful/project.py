@@ -202,18 +202,22 @@ class Song:
             return []
         audio_rate, count, data = info
         offset = clip.get("offset", 0)
-        speed = clip.get("speed", 1) * audio_rate / rate
+        speed = float(clip.get("speed", 1))
         # Cover every envelope bin crossed by a display column, even in reverse.
         # Use the same bin width as read_peaks, including a partial last bin.
         step = (count + 4095) // 4096
         edges = np.arange(641) * length // 640
-        first = offset + edges[:-1] * speed
-        last = offset + np.maximum(edges[:-1], edges[1:] - 1) * speed
+        # Follow Airlathe's operation order. Even if later positions overflow
+        # past the take, the first frame must still land on the source offset.
+        elapsed = np.array([edges[:-1], np.maximum(edges[:-1], edges[1:] - 1)], dtype=float)
+        with np.errstate(over="ignore"):
+            first, last = offset + elapsed * audio_rate * speed / rate
         lo, hi = np.minimum(first, last), np.maximum(first, last)
         bins = (np.clip([lo, hi], 0, count - 1) // step).astype(int)
         bins[1] += 1
         peaks = np.maximum.reduceat(np.append(data, 0), bins.T.ravel())[::2]
-        return np.where((hi >= 0) & (lo < count), peaks, 0).round(3).tolist()
+        epsilon = 4 * np.spacing(float(max(count, offset)))
+        return np.where((hi >= -epsilon) & (lo <= count - 1 + epsilon), peaks, 0).round(3).tolist()
 
     def order(self, regions):
         return ep.route(self.view["project"], regions or [[0, self.display["frames"]]])

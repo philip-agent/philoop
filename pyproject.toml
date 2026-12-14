@@ -11,8 +11,8 @@ license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
 dependencies = [
-    "airlathe @ git+https://github.com/philip-roy-jones/airlathe.git@4c08c9a60ffba4901d8fc0f79f4a49e3fa69f249",
-    "endpin @ git+https://github.com/philip-roy-jones/endpin.git@2b50e9b24e051826ca1398fc583548ae74b15b83",
+    "airlathe @ git+https://github.com/philip-roy-jones/airlathe.git@2fcf70150dd3f252af7225a3157239623d5ec102",
+    "endpin @ git+https://github.com/philip-roy-jones/endpin.git@fba908d0b66086f41db99ced2019dec69cfa2e27",
     "numpy>=1.26",
     "soundfile>=0.12,<1"
 ]

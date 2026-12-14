@@ -151,6 +151,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(peaks[0], 1)
         self.assertFalse(any(peaks[1:]))
 
+    def test_waveform_starts_at_source_offset_even_at_extreme_speed(self):
+        for speed in (1e308, -1e308):
+            with self.subTest(speed=speed), np.errstate(all="raise"):
+                peaks = self.bridge.song.waveform("guide.wav", dict(offset=24000, speed=speed), 48000, 640)
+                self.assertAlmostEqual(peaks[0], .5, places=2)
+                self.assertFalse(any(peaks[1:]))
+
+    def test_waveform_silences_fractional_positions_beyond_the_last_sample(self):
+        peaks = self.bridge.song.waveform("guide.wav", dict(offset=47999, speed=.5), 48000, 640)
+        self.assertEqual(peaks[0], 1)
+        self.assertFalse(any(peaks[1:]))
+
     def test_import_rejects_unsupported_wav_without_copying_or_committing(self):
         token = self.ws.current_token()
         for subtype, endian in (("ULAW", "FILE"), ("PCM_16", "BIG")):

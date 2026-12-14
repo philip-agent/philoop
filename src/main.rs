@@ -2,7 +2,9 @@
 
 mod actions;
 mod agent;
+mod bench;
 mod bridge;
+mod check;
 mod editor;
 mod icon;
 mod model;
@@ -10,7 +12,7 @@ mod panels;
 #[cfg(test)]
 mod rehearsal;
 mod session;
-mod starter;
+
 mod style;
 mod timeline;
 mod upgrade;
@@ -35,6 +37,7 @@ fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::R
 enum Dialog {
     None,
     Project,
+    Sources,
     Open(PathBuf, String, String),
     New,
     Range,
@@ -49,6 +52,8 @@ enum Dialog {
 
 struct Studio {
     bridge: Bridge,
+    bench: bench::Bench,
+    last_fader: Option<Id>,
     song: Option<Arc<Song>>,
     playing: bool,
     play_rect: Rect,
@@ -101,6 +106,8 @@ impl Studio {
         bridge.send(open)?;
         Ok(Self {
             bridge,
+            bench: Default::default(),
+            last_fader: None,
             song: None,
             playing: false,
             play_rect: Rect::NOTHING,
@@ -167,6 +174,8 @@ impl Studio {
             }
             self.reloading = false;
             if ev.opened {
+                self.bench = Default::default();
+                self.last_fader = None;
                 self.upgrade = None;
                 self.stop();
                 self.cancel_preview();
@@ -181,6 +190,7 @@ impl Studio {
                         .or_default()
                         .clone(),
                     self.output,
+                    self.bridge.grants.clone(),
                 ));
                 self.save_label = "Opening…".into();
                 s.undo = false;
@@ -257,8 +267,22 @@ impl Studio {
             if stop_order {
                 self.send(json!({"op":"stop"}));
             }
-            if ev.opened {
-                self.scan_harnesses();
+        }
+        if let Some(error) = ev.studio_error {
+            self.bench.busy = false;
+            self.bench.error = error;
+            self.dialog = Dialog::Sources;
+        }
+        if let Some(data) = ev.studio {
+            if let Some(song) = self.song.as_ref() {
+                let loading = data["sources"].is_array();
+                let saved = data["token"].is_string() && !loading;
+                self.bench.receive(data, &song.tracks[self.track]);
+                if loading {
+                    self.dialog = Dialog::Sources
+                } else if saved {
+                    self.dialog = Dialog::None
+                }
             }
         }
         if let Some(catalog) = ev.catalog {
@@ -859,6 +883,16 @@ impl Studio {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--check-desktop")
+    {
+        if let Err(e) = check::desktop() {
+            eprintln!("{e:#}");
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Roomful")

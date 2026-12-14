@@ -219,9 +219,157 @@ fn compare(actual: &[[f32; 2]], reference: &[[f32; 2]]) {
 #[test]
 fn night_bloom_all_voices_and_taps_match_endpin() {
     let mut d = Desktop::open("demo", Output::Manual);
-    d.space();
+    let root = d.dir.path();
+    let path = root.join("test.sqlite");
+    let old = roomful::snapshot(&path, None).unwrap();
     let expected = d.reference();
+    d.space();
     compare(&d.pull(expected.len()), &expected);
+    for (file, pin) in old["files"].as_object().unwrap() {
+        assert_eq!(roomful::hash(&d.dir.path().join(file)).unwrap(), *pin);
+    }
+    let new = d.dir.path().join("new.sqlite");
+    let mut desk = roomful::Desk::default();
+    let native = desk
+        .request(&json!({"op":"new","path":new,"demo":true}), false)
+        .unwrap();
+    for kind in ["notes", "tracks", "regions", "clips", "tempo"] {
+        // JSON records some integral positions as 1 and others as 1.0.
+        fn numbers(v: &mut Value) {
+            match v {
+                Value::Number(n) => *v = json!(n.as_f64().unwrap()),
+                Value::Array(a) => a.iter_mut().for_each(numbers),
+                Value::Object(m) => m.values_mut().for_each(numbers),
+                _ => {}
+            }
+        }
+        let mut a = native["score"][kind].clone();
+        let mut b = old["score"][kind].clone();
+        numbers(&mut a);
+        numbers(&mut b);
+        assert_eq!(a, b, "{kind}");
+    }
+    let rendered = endpin_session::render(
+        &new,
+        native["token"].as_str().unwrap(),
+        0,
+        expected.len() as u64,
+        desk.grants.registry(),
+    )
+    .unwrap();
+    compare(&rendered[..320000], &expected[..320000]);
+    let mut sum = 0.;
+    let mut peak = 0f32;
+    for (a, b) in rendered.iter().flatten().zip(expected.iter().flatten()) {
+        let delta = (a - b).abs();
+        peak = peak.max(delta);
+        sum += f64::from(delta).powi(2);
+    }
+    eprintln!(
+        "New vs saved example, full mix RMS difference {:.8}, peak delta {peak}",
+        (sum / (expected.len() * 2) as f64).sqrt()
+    );
+    let changed = d.dir.path().join("stock/Pocket.wav");
+    std::fs::write(&changed, b"edited by musician").unwrap();
+    assert!(desk
+        .request(&json!({"op":"open","path":path}), false)
+        .is_err());
+    assert_eq!(std::fs::read(&changed).unwrap(), b"edited by musician");
+    std::fs::remove_file(&changed).unwrap();
+    assert!(desk
+        .request(&json!({"op":"open","path":path}), false)
+        .is_err());
+    assert!(!changed.exists());
+}
+
+#[test]
+fn starter_instrument_and_track_insert_use_their_own_inputs() {
+    let mut dry = Desktop::open("starter-dry", Output::Manual);
+    let before = dry.reference();
+    assert!(before.iter().all(|f| f[0] == 0.375));
+    assert!(before.iter().any(|f| f[1].abs() > 0.1));
+    dry.space();
+    compare(&dry.pull(before.len()), &before);
+
+    let mut d = Desktop::open("starter-insert", Output::Manual);
+    let expected = d.reference();
+    assert!(expected.iter().all(|f| f[0] == 0.));
+    assert!(expected.iter().zip(&before).all(|(a, b)| a[1] == b[1]));
+    d.space();
+    compare(&d.pull(expected.len()), &expected);
+}
+
+#[test]
+fn starter_insert_with_events_never_silently_drops_the_performance() {
+    let mut d = Desktop::open("starter-events", Output::Manual);
+    assert!(d.reference().iter().any(|f| f[0].abs() > 0.1));
+    d.space();
+    let error = d.wait_for_error();
+    assert!(
+        error.contains("effect insert") && error.contains("events"),
+        "{error}"
+    );
+    assert!(!d.app.playing);
+    assert!(!d.inspect(|s| s.prepared()));
+}
+
+#[test]
+fn varispeed_clip_keeps_pitch_ratio_and_source_offset_across_transport_and_edits() {
+    let mut d = Desktop::open("varispeed", Output::Manual);
+    let r = d.reference();
+    d.space();
+    let opening = d.pull(1024);
+    compare(&opening, &r[..1024]);
+    // A 3 kHz wave at half speed is 1.5 kHz, or 32 output frames per cycle.
+    // A pitch-preserving stretch would repeat the trough after just 16 frames.
+    assert_eq!(opening[36], [-0.25; 2]);
+    assert_eq!(opening[37], [-0.21875; 2]);
+    assert_eq!(opening[52], [0.25; 2]);
+    assert_eq!(opening[68], opening[36]);
+
+    let p = d.app.probes.clip;
+    let q = d.shift(p, 4800.);
+    d.button(p, true);
+    d.motion(q);
+    let moved = d.pull(4096);
+    let silence = 4800 - opening.len();
+    assert!(moved[..silence].iter().all(|f| *f == [0.; 2]));
+    compare(&moved[silence..], &r[..moved.len() - silence]);
+    d.button(q, false);
+    d.saved();
+    let clip = d.inspect(|s| s.object("clips", "Bass Breakdown"));
+    assert_eq!(clip["span"], json!([4800, 28800]));
+    assert_eq!(clip["value"]["speed"], 0.5);
+    assert_eq!(clip["value"]["offset"], 5);
+
+    let field = d.app.probes.field;
+    let target = field.left_top() + vec2(field.width() / 16., 14.);
+    d.button(target, true);
+    d.button(target, false);
+    compare(&d.pull(128), &r[1200..1328]);
+    d.space();
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+
+    // Wrap from beyond the clip to a fractional source position in the fade.
+    d.app.set_range(Some([28769, 28809]));
+    d.app.repeat = true;
+    d.space();
+    compare(&d.pull(80), &r[23969..24009].repeat(2));
+    d.space();
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+}
+
+#[test]
+fn unsupported_media_names_the_clip_once_and_leaves_the_song_stopped() {
+    let mut d = Desktop::open("wide", Output::Manual);
+    assert_eq!(d.reference()[0], [0.125, 0.25]);
+    d.space();
+    let error = d.wait_for_error();
+    assert!(error.contains("Cannot start song playback"), "{error}");
+    assert_eq!(error.matches("Bass Breakdown").count(), 1, "{error}");
+    assert!(error.contains("mono or stereo"), "{error}");
+    assert!(!d.app.playing);
+    assert!(!d.inspect(|s| s.prepared()));
 }
 
 #[test]
@@ -378,7 +526,7 @@ fn pending_play_can_be_stopped_before_start() {
 fn offline_processor_remains_editable_and_exportable() {
     let mut d = Desktop::open("offline", Output::Manual);
     d.space();
-    d.inspect(|_| ());
+    assert!(!d.inspect(|s| s.prepared()));
     d.app.receive();
     assert!(
         matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("sound.py")&&e.contains("instrument p"))
@@ -406,6 +554,12 @@ fn offline_processor_remains_editable_and_exportable() {
     let path = d.dir.path().join("export.wav");
     d.app.exporting = true;
     d.app.send(json!({"op":"export","regions":[],"path":path}));
+    assert!(d.wait_for_error().contains("sound.py"));
+    assert!(!path.exists());
+    d.app.dialog = Dialog::None;
+    d.app.exporting = true;
+    d.app
+        .send(json!({"op":"legacy_export","regions":[],"path":path}));
     d.wait(|a| !a.exporting);
     assert!(path.metadata().unwrap().len() > 96000);
     assert_eq!(
@@ -416,6 +570,7 @@ fn offline_processor_remains_editable_and_exportable() {
 
 mod editing;
 mod keys;
+mod processors;
 mod shutdown;
 mod sync;
 mod timing;

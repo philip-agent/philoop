@@ -4,22 +4,15 @@ Roomful is a Rust desktop editor for musicians and agents working on the same En
 
 ## Build and open
 
-Use a current Rust toolchain, Git and Python 3.11 or later. From a trusted Roomful checkout, create a fresh virtual environment with `python -m venv .venv`. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `. .venv/bin/activate` in a POSIX shell.
+Use a current Rust toolchain and Git. Build from a trusted checkout with the two pinned dependency revisions available. On Windows run the following in PowerShell with a fresh destination.
 
-Pip and Cargo fetch the same pinned Endpin and Airlathe revisions from GitHub. Pip builds Airlathe's native library and helpers. Cargo builds the desktop with both Rust dependencies pinned in Roomful's root manifest. Leave local Cargo overrides off.
-
-```sh
-python -m pip install -e .
-cargo build --release --locked
+```powershell
+.\package.ps1 -Destination .\dist\Roomful
 ```
 
-For speaker output, copy the matching helper from the installed Airlathe package beside the Roomful binary. Repeat this step when updating Airlathe. Alternatively, set `AIRLATHE_AUDIO` to the helper's full path.
+This builds a portable folder. Open `roomful.exe` there. The matching `roomful-agent.exe` supplies the local authoring CLI and listening tool. Airlathe's `airlathe-audio.exe` provides speaker output. Keep them together. No Python installation, virtual environment or bundled interpreter is required.
 
-```sh
-python -c "import airlathe, shutil, sys; from pathlib import Path; shutil.copy2(Path(airlathe.__file__).with_name('airlathe-audio.exe' if sys.platform == 'win32' else 'airlathe-audio'), 'target/release')"
-```
-
-On Windows, double-click `target/release/roomful.exe`. The app looks for the interpreter in the checkout's `.venv`. Set `ROOMFUL_PYTHON` to choose another Python executable. The installed `roomful` windowed launcher and `python -m roomful` also open the Rust editor from an editable installation.
+For a direct build on other platforms use `cargo build --release --locked --bins -p roomful` and `cargo build --release --locked -p airlathe-core --bin airlathe-audio`. Run `target/release/roomful`. See [native authoring](NATIVE.md) for the optional external compilers used when building new processors.
 
 The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
 
@@ -69,38 +62,23 @@ Keep media, stores, local workspaces, renders and requests out of source control
 
 ## Listen
 
-**Use only trusted projects, processors and writers.** Inspect unfamiliar declarations with `endpin.inspect_project(path)` before opening a project. Explicit exports and agent listening can execute Python processors and native plugins with your permissions. Verification checks file identities and does not isolate executable code.
+**Use only trusted projects, processors and writers.** Review unfamiliar source before authorizing a build. Local compilers have your file access. Reopening a saved build requires approval of its exact identity in **Project → Sound source and controls**. Only authorize builds with independently trusted provenance. The native engine uses isolated, metered processor execution. Legacy Python export is separate and runs trusted code and plugins with your permissions.
 
 **Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change. The playhead follows the position reported by Endpin. You can stop while output is starting or while an edit is being saved. No microphone is used.
 
 **Pitch preview** plays an independent reference tone. Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Use **Play WAV** in the project menu to hear a separate WAV at the song rate without importing it.
 
-The starter instruments remain editable Python source with per-instrument parameters. Roomful registers the exact reviewed source identities with Endpin. Glass Keys, Velvet Pad, Sub Bass and Ripple Arp use the same envelopes, oscillators and final fade as the bundled file. The alternating delays on Keys, Pad and Pluck continue through ordinary edits. Starting from a cue or jumping to a different time can reset effect history, so listen from earlier in a phrase to hear echoes leading into it.
+The four original starters keep the reviewed Python source as project data and play through matching native kernels. No Python runs. Keys, Pad and Pluck keep their alternating delays. Starting mid-song can reset effect history. New Night Bloom songs recreate the 236 notes, four regions, tracks and clip timing. The new generator uses a different deterministic Gaussian noise sequence for drum and swell WAVs. A Windows comparison against the old example over 1,706,667 stereo frames measured RMS difference 0.02816 and peak difference 0.48630. The first 320,000 frames before the noise takes differed by at most 3e-8. Older songs always use their original pinned files. A changed or missing asset causes an error. In a separate legacy fixture, Play matched the Python reference within 9e-8 over the entire song.
 
-Some sounds need offline processing. For example, editing the Python instrument source gives it a new identity. If Endpin cannot play the current arrangement, Roomful shows the reason. You can continue inspecting, editing, versioning, requesting an agent edit or explicitly exporting a WAV. Play never renders in the background, substitutes an instrument or freezes the score. Preserve the original source bytes and refer to the edited copy from a new version.
+To write a sound, choose **Project → Sound source and controls**. Start a C instrument or Faust insert draft or open the actual source of an existing native processor. Edit source and parameters, approve the build and listen using Space. The same source and controls are available to a local agent. See [the walk-through, checked undo and API](NATIVE.md).
+
+If Endpin cannot play the arrangement, Roomful shows the reason. Play never renders in the background, substitutes an instrument or freezes the score. For trusted legacy processors with no native implementation, use **Project → Legacy Python export** with the optional Python dependencies installed. There is no automatic batch playback or Python fallback.
 
 ## Share the score locally
 
-Select **Copy song path** and give the path to a trusted local client. The desktop sends edits and transport actions directly to Endpin's Rust session. Endpin resolves timing, tracks revisions and drives Airlathe. Python handles initial workspace import, structural authoring, versions, explicit exports and optional agent work. The desktop's private authoring pipe rejects playback and gesture commands. There is no network listener.
+Select **Copy song path** and give it to a trusted local client. Use [roomful-agent](NATIVE.md) with UTF-8 JSON lines to open, inspect, edit, listen, publish, bundle and export the same workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
-For example, a client can lower the demo's Glass Keys track using the workspace path approved by the musician.
-
-```python
-import endpin as ep
-
-def lower_keys(workspace_path):
-    workspace = ep.Workspace(workspace_path)
-    before = workspace.snapshot()
-    track = before["score"]["tracks"]["backing"]
-    if track.get("name") != "Glass Keys":
-        raise ValueError("Review the intended track first")
-    return workspace.edit(
-        [{"path": ["tracks", "backing", "gain"], "value": 0.55}],
-        expected=before["token"], actor="producer",
-    )
-```
-
-Roomful refreshes when another client commits an edit. A stale token raises `endpin.Conflict`. Inspect `workspace.changes(before["token"])` and reconsider the edit. A workspace can contain private history. Share only approved versions and their necessary media.
+For optional legacy interoperability, use Python 3.11 or later with a separate virtual environment and `python -m pip install -e .` from a trusted checkout. Set `ROOMFUL_PYTHON` to select its interpreter for an explicit legacy export. The Python examples below apply to projects supported by the legacy API. For new source-backed processor projects use the native interface.
 
 ## Ask for an edit
 
@@ -131,7 +109,7 @@ For file-only workflows, `roomful.preview_region(project, region).export(output)
 
 ### Find or install a harness
 
-Open **Agent → Choose harness**. Roomful checks common installation folders, absolute PATH entries and known npm package locations when you open a song. **Refresh** repeats that check. Detection reads local files without launching any programs, contacting providers or checking your sign-in. Hover over a result for the full path, or use the copy icon.
+Open **Agent → Choose harness**. Roomful checks common installation folders, absolute PATH entries and known npm package locations when you choose a harness. **Refresh** repeats that check. Detection reads local files without launching any programs, contacting providers or checking your sign-in. Hover over a result for the full path, or use the copy icon.
 
 The desktop lists a harness only when its tools can pass audio to a model that understands music directly. Choose **Use** for an existing installation. Roomful shows the model in the Agent pane and requests it explicitly on every run. The choice lasts for this session. A running Orca conversation stays separate.
 
@@ -142,7 +120,7 @@ The desktop lists a harness only when its tools can pass audio to a model that u
 
 Roomful runs `codex exec --model gpt-6.3-astra --sandbox workspace-write --skip-git-repo-check -` or `gemini --model gemini-3.8-flash --prompt "Follow the Roomful JSON request."` in the song folder. Codex requests read and write access there. Selecting a passage narrows the musical request while the folder permissions stay the same. Operating system permissions still apply.
 
-**Installed** means Roomful found an executable. Audio support and model access depend on your CLI version and account. Gemini runs without an interactive terminal. Its [tool approval settings](https://geminicli.com/docs/reference/configuration/) can prevent it from running Python to edit the workspace even when it can listen. Google is [replacing Gemini CLI with Antigravity](https://geminicli.com/). Check your access before installing. Roomful never retries with a default model. For independent clients, **Save file** and the Python API remain separate from the desktop picker.
+**Installed** means Roomful found an executable. Audio support and model access depend on your CLI version and account. Gemini runs without an interactive terminal. Its [tool approval settings](https://geminicli.com/docs/reference/configuration/) can prevent it from running the native editor tool even when it can listen. Google is [replacing Gemini CLI with Antigravity](https://geminicli.com/). Check your access before installing. Roomful never retries with a default model. For independent clients, **Save file** and the native and Python APIs remain separate from the desktop picker.
 
 For a missing program, **Install…** shows the package, destination and local Node.js and npm paths. Confirm to download the latest release and its dependencies from the public npm registry. Package setup scripts can run with your permissions. Installation requires [Node.js with npm](https://nodejs.org/en/download). Roomful stages the installation in its own user data folder and checks for the entry point before listing it. On Windows this folder is `%LOCALAPPDATA%\Roomful\Harnesses`. The install leaves global tools and existing copies in place. Roomful refreshes the list when the installer finishes. Select **Use** to choose the new copy.
 
@@ -173,7 +151,7 @@ def check_workspace(approved_workspace, data):
 
 1. Choose a harness. Select a passage or leave **Whole song** active. A note or clip selection sets the listening interval. A sound selection alone covers the song's duration. The agent hears the **full mix**, including recordings and other sounds in that interval.
 2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” Select **Review**.
-3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Rendering runs trusted project code and plugins. Roomful opens no audio device for this action.
+3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Roomful opens no audio device for this action.
 
 Roomful asks the agent to listen before editing, edit through Endpin, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Roomful returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
 
@@ -202,7 +180,7 @@ For a local comparison without a harness, [Endpin's worked example](https://gith
 
 ## Development
 
-Run `python -m unittest discover -v`, `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. The Rust tests require the matching Python installation. Tests drive the desktop without opening a window or audio device. See [session checks and measurements](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+Run the [native device-free checks](NATIVE.md#device-free-checks) and `cargo clippy --release --locked --all-targets -- -D warnings`. For the full legacy compatibility suite, install the matching optional Python dependencies and run `python -m unittest discover -v` and `cargo test --release --locked`. Tests drive the desktop without opening a window or audio device. See [session checks and measurements](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
 
 ## License
 

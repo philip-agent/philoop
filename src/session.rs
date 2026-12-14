@@ -1,9 +1,9 @@
 //! One Endpin owner per workspace. Nothing here waits on the authoring pipe.
 //! Stop bypasses both queues, including during cold open and output admission.
-use crate::{bridge, starter};
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
 use endpin_session::{Output, Session, Stop};
+use roomful::starter;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -60,7 +60,6 @@ pub struct Control {
     save_serial: u64,
 }
 
-#[cfg(test)]
 type Inspect = Box<dyn FnOnce(&mut Session) + Send>;
 
 struct Request {
@@ -69,7 +68,6 @@ struct Request {
     generation: u64,
     serial: u64,
     sent: Instant,
-    #[cfg(test)]
     inspect: Option<Inspect>,
 }
 
@@ -107,6 +105,7 @@ impl Control {
         actor: String,
         journal: Journal,
         output: Output,
+        grants: roomful::Grants,
     ) -> Self {
         let path = path.to_owned();
         let stop = Stop::default();
@@ -119,8 +118,10 @@ impl Control {
                 ctx.request_repaint();
                 ok
             };
-            match Session::open_with_stop(&path, &bridge::python(), &actor, handle.clone()) {
-                Ok(session) => Worker::new(session, handle, output, journal).run(token, rx, emit),
+            match Session::open_native(&path, &actor, handle.clone()) {
+                Ok(session) => {
+                    Worker::new(session, handle, output, journal, grants).run(token, rx, emit)
+                }
                 Err(e) => {
                     emit(Update {
                         error: Some(format!("Cannot connect to the workspace. {e:#}")),
@@ -169,7 +170,6 @@ impl Control {
                 generation: self.generation,
                 serial,
                 sent: Instant::now(),
-                #[cfg(test)]
                 inspect: None,
             })
             .map_err(|_| anyhow::anyhow!("The session closed. Reopen this song."))?;
@@ -204,7 +204,6 @@ impl Control {
             })
             .unwrap()
     }
-    #[cfg(test)]
     pub fn inspect<R: Send + 'static>(
         &self,
         inspect: impl FnOnce(&mut Session) -> R + Send + 'static,
@@ -237,6 +236,7 @@ impl Drop for Control {
 }
 
 struct Worker {
+    grants: roomful::Grants,
     session: Session,
     // Only a legacy workspace needs this cold read. A gesture never queries
     // the filesystem to decide whether to show the approval panel.
@@ -254,9 +254,16 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(session: Session, stop: Stop, output: Output, journal: Journal) -> Self {
+    fn new(
+        session: Session,
+        stop: Stop,
+        output: Output,
+        journal: Journal,
+        grants: roomful::Grants,
+    ) -> Self {
         Self {
             session,
+            grants,
             preflight: None,
             release: None,
             journal,
@@ -325,7 +332,6 @@ impl Worker {
                         }
                         req = after;
                     }
-                    #[cfg(test)]
                     if let Some(inspect) = req.inspect {
                         inspect(&mut self.session);
                         continue;
@@ -544,7 +550,8 @@ impl Worker {
                 self.session.prepare_audition(128, self.output)?;
             } else if !self.session.prepared() {
                 self.session
-                    .prepare(128, self.output, starter::registry())?;
+                    .prepare(128, self.output, self.grants.registry())
+                    .context("Cannot start song playback")?;
             }
             if epoch != self.stop.epoch() {
                 return Ok(());

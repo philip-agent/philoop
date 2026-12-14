@@ -219,6 +219,7 @@ impl Studio {
         } else if let Some(cmd) = self.agent.review_request(scope) {
             self.send(cmd);
         } else {
+            self.scan_harnesses();
             self.dialog = Dialog::Harness;
         }
     }
@@ -431,6 +432,7 @@ impl Studio {
             QUIET,
         );
         if settings.clicked() {
+            self.scan_harnesses();
             self.dialog = Dialog::Harness;
         }
         let edit = rect(x, composer + 39., w, input_h);
@@ -522,7 +524,7 @@ impl Studio {
                 );
         }
         ui.label(format!("The agent can send mix audio, including recordings, to its provider. Each request can include several excerpts totaling up to {} seconds per version, before and after edits.", plan.seconds));
-        ui.label("Rendering runs project code and plugins. The harness can read and edit files in the song folder.");
+        ui.label("Rendering uses approved processors. The harness can read and edit files in the song folder.");
         ui.separator();
         let height = (ui.ctx().screen_rect().height() - 462.).clamp(110., 290.);
         ScrollArea::vertical().max_height(height).show(ui, |ui| {

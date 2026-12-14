@@ -1,0 +1,10 @@
+{
+  "abi": 1,
+  "language": "faust",
+  "kind": "effect",
+  "latency": 0,
+  "controls": [
+    {"name":"drive","min":0,"max":1,"default":0.35}
+  ],
+  "source": "drive = hslider(\"drive\", 0.35, 0, 1, 0.01);\nsoften(x) = x * (1 + 2 * drive) / (1 + 5 * drive * abs(x));\nprocess = soften, soften;\n"
+}

@@ -1126,6 +1126,9 @@ impl Studio {
             .find(|c| self.canvas.clip.as_ref() == Some(&c.id))
         {
             info = format!("{}    ·    {} – {} frames", clip.name, clip.start, clip.end);
+            if clip.speed != 1. {
+                info = format!("Speed {}×    ·    {info}", clip.speed);
+            }
         }
         p.label(
             pos2(l, y),

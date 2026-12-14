@@ -1,0 +1,430 @@
+//! Shared, device-free authoring service. Only explicit requests can build or listen.
+//! Endpin owns validation, timeline, storage, history, and playback.
+mod display;
+pub mod harness;
+pub mod listen;
+mod sources;
+pub mod starter;
+mod template;
+
+use anyhow::{bail, ensure, Context, Result};
+use endpin_session as ep;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use uuid::Uuid;
+
+pub fn home() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("ROOMFUL_HOME") {
+        return Ok(dir.into());
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| Path::new(&p).join(".local/share")))
+        .context("Set ROOMFUL_HOME to a writable location")?;
+    Ok(base.join("Roomful"))
+}
+pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("Missing {k}"))
+}
+pub fn hash(path: &Path) -> Result<String> {
+    let mut h = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut h)?;
+    Ok(format!("{:x}", h.finalize()))
+}
+fn fresh(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = tempfile::NamedTempFile::new_in(path.parent().context("Missing folder")?)?;
+    f.write_all(bytes)?;
+    f.as_file().sync_all()?;
+    f.persist_noclobber(path)?;
+    Ok(())
+}
+fn editable(path: &Path) -> Result<PathBuf> {
+    let p = if path.exists() {
+        path.canonicalize()?
+    } else {
+        let abs = std::path::absolute(path)?;
+        abs.parent()
+            .context("Missing folder")?
+            .canonicalize()?
+            .join(abs.file_name().context("Missing filename")?)
+    };
+    ensure!(
+        !p.components().any(|c| matches!(
+            c.as_os_str()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str(),
+            ".endpin" | ".airlathe"
+        )),
+        "Check out the snapshot in a writable song folder first."
+    );
+    Ok(p)
+}
+fn sqlite(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
+}
+fn span(view: &Value, interval: &Value) -> Result<[u64; 2]> {
+    ep::span(
+        &view["score"],
+        view["rate"].as_u64().context("Missing rate")? as u32,
+        view["frames"].as_u64().context("Missing duration")?,
+        interval,
+    )
+}
+pub fn snapshot(path: &Path, expected: Option<&str>) -> Result<Value> {
+    let v = ep::project(path, json!({"op":"inspect"}))?;
+    if let Some(t) = expected {
+        ensure!(
+            v["token"] == t,
+            "The workspace changed. Review the latest edit and try again."
+        )
+    }
+    Ok(v)
+}
+
+/// An in-memory grant belongs to the caller. Neither the song nor an agent
+/// request file confers permission. Exact identities may be reused for undo.
+#[derive(Default, Clone)]
+pub struct Grants(Arc<Mutex<BTreeSet<String>>>);
+impl Grants {
+    pub fn allow(&self, identity: &str) -> Result<()> {
+        ensure!(
+            identity.len() == 64 && identity.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid processor identity"
+        );
+        self.0.lock().unwrap().insert(identity.into());
+        Ok(())
+    }
+    pub fn identities(&self) -> Vec<String> {
+        self.0.lock().unwrap().iter().cloned().collect()
+    }
+    pub fn registry(&self) -> ep::Registry {
+        let mut r = starter::registry();
+        for id in self.identities() {
+            r.authorize(&id);
+        }
+        r
+    }
+}
+
+#[derive(Default)]
+pub struct Desk {
+    path: Option<PathBuf>,
+    pub grants: Grants,
+    pending: Option<sources::Proposal>,
+    listener: Option<listen::Listener>,
+}
+
+impl Desk {
+    pub fn path(&self) -> Result<&Path> {
+        self.path.as_deref().context("Open a workspace first.")
+    }
+    pub fn view(&self, cmd: &Value) -> Result<Value> {
+        snapshot(self.path()?, Some(field(cmd, "token")?))
+    }
+    fn open(&mut self, path: PathBuf, cmd: &Value, desktop: bool) -> Result<Value> {
+        let mut view = snapshot(&path, None)?;
+        view["workspace"] = json!(path);
+        let response = if desktop {
+            json!({"song":display::song(&path,&view)?,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
+        } else {
+            view
+        };
+        self.path = Some(path);
+        self.listener = None;
+        self.pending = None;
+        Ok(response)
+    }
+    pub fn request(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
+        let op = field(cmd, "op")?;
+        let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
+        match op {
+            "inspect" if cmd.get("path").is_some() => {
+                let path = target()?;
+                let mut report = ep::project(&path, json!({"op":"inspect_json"}))?;
+                report["executable"] =
+                    json!({"legacy":report["legacy"],"processors":report["authorizations"]});
+                report["files"] = report["file_names"].clone();
+                return Ok(json!({"report":report,"path":path}));
+            }
+            "demo" | "new" | "open" => {
+                let mut path = if op == "demo" {
+                    let dir = home()?.join("Night Bloom");
+                    fs::create_dir_all(&dir)?;
+                    editable(&dir.join("Night Bloom.sqlite"))?
+                } else {
+                    target()?
+                };
+                if op == "new" || (op == "demo" && !path.exists()) {
+                    ensure!(
+                        sqlite(&path) && path.symlink_metadata().is_err(),
+                        "Choose a new .sqlite name"
+                    );
+                    template::create(&path, cmd)?;
+                } else if !sqlite(&path) {
+                    let report = ep::project(&path, json!({"op":"inspect_json"}))?;
+                    let out = path.with_extension(format!("{}.sqlite", Uuid::new_v4()));
+                    ensure!(
+                        field(cmd, "digest")? == field(&report, "project_sha256")?,
+                        "Project changed. Review this JSON before opening"
+                    );
+                    if report["id"].is_string() {
+                        ep::project(
+                            &path,
+                            json!({"op":"checkout","expected":report["id"],"out":out}),
+                        )?;
+                    } else {
+                        let verified = ep::project(
+                            &path,
+                            json!({"op":"verify_json","expected":report["digest"]}),
+                        )?;
+                        ep::project(
+                            &path,
+                            json!({"op":"checkout","expected":report["digest"],"files":verified["files"],"out":out}),
+                        )?;
+                    }
+                    path = out;
+                }
+                return self.open(path, cmd, desktop);
+            }
+            "inspect" if cmd.get("offset").is_some() => {
+                return ep::project(
+                    self.path()?,
+                    json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
+                )
+            }
+            "inspect" => return snapshot(self.path()?, None),
+            "refresh" => {
+                return Ok(
+                    json!({"song":display::song(self.path()?,&snapshot(self.path()?,None)?)?,"status":"Shared edit received"}),
+                )
+            }
+            "digest" => {
+                return ep::project(
+                    self.path()?,
+                    json!({"op":"digest","spec":cmd["spec"],"dependencies":cmd.get("dependencies").cloned().unwrap_or(json!({}))}),
+                )
+            }
+            "propose" | "change" => return self.propose(cmd),
+            "adopt" => return self.adopt(cmd),
+            _ => {}
+        }
+        let path = self.path()?.to_owned();
+        let view = if matches!(op, "source" | "authorize") && cmd.get("offset").is_some() {
+            ep::project(
+                &path,
+                json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
+            )?
+        } else {
+            self.view(cmd)?
+        };
+        let token = field(&view, "token")?;
+        let actor = if desktop { "musician" } else { "agent" };
+        let root = path.parent().context("Missing folder")?;
+        let run = |mut req: Value| {
+            req["expected"] = json!(token);
+            req["actor"] = json!(actor);
+            ep::project_with_registry(&path, req, self.grants.registry())
+        };
+        match op {
+            "changes" => ep::project(&path, json!({"op":"changes","since":field(cmd,"since")?})),
+            "bundle" => run(json!({"op":"bundle","out":target()?})),
+            "source" => sources::read(&view, root, cmd),
+            "authorize" => {
+                let id = field(cmd, "identity")?;
+                ensure!(
+                    view["authorizations"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|i| i == id)),
+                    "Processor changed. Review again."
+                );
+                self.grants.allow(id)?;
+                Ok(json!({"status":"Processor approved for this session"}))
+            }
+            "undo" | "redo" => {
+                let mut action = json!({"op":op,"playable":true});
+                if let Some(digest) = cmd.get("checked") {
+                    action["checked"] = digest.clone()
+                }
+                run(action)
+            }
+            "processor_undo" | "processor_redo" | "controls" => {
+                let result = if op == "controls" {
+                    run(
+                        json!({"op":"edit","edits":[{"path":[cmd["kind"],cmd["id"],"params"],"value":cmd["params"]}],"playable":true}),
+                    )?
+                } else {
+                    let mut action =
+                        json!({"op":op.trim_start_matches("processor_"),"playable":true});
+                    if let Some(digest) = cmd.get("checked") {
+                        action["checked"] = digest.clone()
+                    }
+                    run(action)?
+                };
+                Ok(json!({"token":result["token"],"action":op,"status":"Saved checked revision"}))
+            }
+            "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
+            "fork" => {
+                let out = target()?;
+                ensure!(
+                    sqlite(&out) && out.parent() == Some(root) && out.symlink_metadata().is_err(),
+                    "Choose a new .sqlite beside the song"
+                );
+                run(json!({"op":"fork","out":out}))?;
+                self.open(out, cmd, desktop)
+            }
+            "publish" => {
+                let out = target()?;
+                let result = run(json!({"op":"publish","out":out}))?;
+                Ok(
+                    json!({"saved":out,"status":format!("Saved {}",out.display()),"id":result["id"]}),
+                )
+            }
+            "handoff" => {
+                let out = target()?;
+                ensure!(
+                    out.parent() == Some(root) && out.symlink_metadata().is_err(),
+                    "Choose a new request beside the song"
+                );
+                let mut task = harness::task(&path, &view, cmd)?;
+                let version = out.with_extension("song.json");
+                ensure!(version != out, "Choose a distinct request name");
+                let saved = run(json!({"op":"publish","out":version}))?;
+                let data = task.as_object_mut().unwrap();
+                data.remove("workspace");
+                data.remove("expected_token");
+                task["project"] = json!(version.file_name().unwrap().to_string_lossy());
+                task["revision"] = saved["id"].clone();
+                task["project_sha256"] = saved["project_sha256"].clone();
+                fresh(&out, &serde_json::to_vec_pretty(&task)?)?;
+                Ok(json!({"saved":out,"status":"Saved local request and version"}))
+            }
+            "export" => {
+                let out = target()?;
+                let regions = cmd["regions"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                ensure!(regions.len() <= 1, "Choose one passage");
+                let [a, b] = span(
+                    &view,
+                    &regions
+                        .first()
+                        .cloned()
+                        .unwrap_or(json!([0, view["frames"]])),
+                )?;
+                if a == 0 && view["frames"] == b {
+                    let mut result = run(json!({"op":"export","out":out}))?;
+                    result["exported"] = json!(true);
+                    result["saved"] = json!(out);
+                    result["status"] = json!(format!("Exported {}", out.display()));
+                    return Ok(result);
+                }
+                let audio = ep::render(&path, token, a, b, self.grants.registry())?;
+                let bytes = listen::wav(view["rate"].as_u64().unwrap() as u32, &audio, false)?;
+                snapshot(&path, Some(token))?;
+                fresh(&out, &bytes)?;
+                Ok(
+                    json!({"saved":out,"exported":true,"status":format!("Exported {}",out.display())}),
+                )
+            }
+            "listen" => {
+                let listener = self.listener.get_or_insert_with(|| {
+                    listen::Listener::new(
+                        &path,
+                        &view,
+                        json!([[0, view["frames"]]]),
+                        self.grants.clone(),
+                    )
+                });
+                Ok(listener
+                    .call(
+                        cmd.get("arguments").unwrap_or(&json!({})),
+                        None,
+                        Some(token),
+                    )?
+                    .0)
+            }
+            "section" => {
+                let mut regions = view["score"].get("regions").cloned().unwrap_or(json!({}));
+                let name = field(cmd, "name")?.trim();
+                let mut edits = vec![];
+                if cmd["remove"] == true {
+                    let bounds = regions
+                        .as_object_mut()
+                        .and_then(|r| r.remove(name))
+                        .context("Section missing")?;
+                    for kind in ["notes", "clips"] {
+                        for (key, item) in view["score"][kind].as_object().into_iter().flatten() {
+                            if item["span"] == name {
+                                edits.push(json!({"path":[kind,key,"span"],"value":bounds}))
+                            }
+                        }
+                    }
+                } else {
+                    ensure!(
+                        !name.is_empty() && regions.get(name).is_none(),
+                        "Choose a new section name"
+                    );
+                    regions[name] = json!(span(&view, &cmd["span"])?);
+                }
+                edits.push(json!({"path":["regions"],"value":regions}));
+                run(json!({"op":"edit","edits":edits}))
+            }
+            "import" => {
+                let src = Path::new(field(cmd, "path")?);
+                let start = cmd["start"].as_u64().context("Missing start")?;
+                let frames = view["frames"].as_u64().unwrap();
+                ensure!(start < frames, "Place the playhead inside the song");
+                let key = Uuid::new_v4().simple().to_string();
+                let name = format!("roomful-{key}.wav");
+                let dst = root.join(&name);
+                let mut copy = tempfile::NamedTempFile::new_in(root)?;
+                let before = hash(src)?;
+                std::io::copy(&mut fs::File::open(src)?, &mut copy)?;
+                copy.as_file().sync_all()?;
+                ensure!(
+                    before == hash(copy.path())? && before == hash(src)?,
+                    "WAV changed during import"
+                );
+                let mut wave = airlathe_core::Wave::open(copy.path())?;
+                ensure!(
+                    wave.channels <= 2 && view["rate"] == wave.rate as u64,
+                    "Choose a mono or stereo WAV at {} Hz",
+                    view["rate"]
+                );
+                for i in (0..wave.frames).step_by(65536) {
+                    ensure!(
+                        wave.read(i, (i + 65536).min(wave.frames))?
+                            .iter()
+                            .all(|s| s.is_finite()),
+                        "Non-finite sample"
+                    );
+                }
+                let end = frames.min(start + wave.frames as u64);
+                drop(wave);
+                copy.persist_noclobber(&dst)?;
+                let title = src
+                    .file_stem()
+                    .context("Missing filename")?
+                    .to_string_lossy();
+                run(json!({"op":"edit","files":{name.clone():before},"edits":[
+                    {"path":["tracks",key],"value":{"name":title}},
+                    {"path":["takes",key],"value":name},
+                    {"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}
+                ]}))
+            }
+            _ => bail!("Unknown authoring operation {op}"),
+        }
+    }
+}

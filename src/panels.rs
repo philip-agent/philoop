@@ -55,6 +55,9 @@ impl Studio {
     }
 
     pub fn export(&mut self, s: &Song) {
+        self.export_as(s, "export")
+    }
+    fn export_as(&mut self, s: &Song, op: &str) {
         if self.exporting {
             return;
         }
@@ -79,7 +82,7 @@ impl Studio {
         if let Some(path) = path {
             self.exporting = true;
             self.status = "Exporting WAV…".into();
-            self.send(json!({"op":"export","regions":self.visits(),"path":path}));
+            self.send(json!({"op":op,"regions":self.visits(),"path":path}));
         }
     }
 
@@ -115,6 +118,7 @@ impl Studio {
         let current = std::mem::replace(&mut self.dialog, Dialog::None);
         let title = match current {
             Dialog::New => "New song",
+            Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Range => "Sections and play order",
             Dialog::Harness => "Choose a harness",
@@ -131,7 +135,13 @@ impl Studio {
             current,
             Dialog::Harness | Dialog::Install(_) | Dialog::Review(_)
         );
-        let width = if picker { 512. } else { 425. };
+        let width = if current == Dialog::Sources {
+            660.
+        } else if picker {
+            512.
+        } else {
+            425.
+        };
         let popup = Window::new(title)
             .id(Id::new(("dialog", title)))
             .collapsible(false)
@@ -161,6 +171,7 @@ impl Studio {
     fn panel(&mut self, ui: &mut Ui, song: Option<&Song>, current: &Dialog) -> bool {
         let mut stay = true;
         match current {
+            Dialog::Sources => return song.is_some_and(|s| self.source_panel(ui, s)),
             Dialog::Recovery => {
                 ui.label("Roomful could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
                 let report = serde_json::to_string_pretty(&self.unconfirmed).unwrap();
@@ -209,6 +220,37 @@ impl Studio {
                 if let Some(s) = song {
                     ui.label(RichText::new(&s.title).size(18.));
                     ui.label("Roomful saves edits automatically. Save a version to keep a separate, verified copy.");
+                    ui.horizontal(|ui| {
+                        let ready = !self.playing && !self.pending() && !self.agent.running;
+                        if ui
+                            .add_enabled(ready, Button::new("Sound source and controls…"))
+                            .clicked()
+                        {
+                            self.send(json!({"op":"source"}));
+                            stay = false;
+                        }
+                        for (op, text, enabled) in [
+                            (
+                                "processor_undo",
+                                "Undo sound change",
+                                self.bench.undo.as_ref() == Some(&s.token),
+                            ),
+                            (
+                                "processor_redo",
+                                "Redo sound change",
+                                self.bench.redo.as_ref() == Some(&s.token),
+                            ),
+                        ] {
+                            if enabled && ui.add_enabled(ready, Button::new(text)).clicked() {
+                                self.send(json!({"op":op}));
+                                stay = false
+                            }
+                        }
+                    });
+                    ui.collapsing("Legacy Python export",|ui|{
+                        ui.label("Only for trusted legacy projects. Runs Python and plugins with your permissions.");
+                        if ui.add_enabled(!self.agent.running&&!self.playing,Button::new("Run trusted Python export…")).clicked(){self.export_as(s,"legacy_export");stay=false;}
+                    });
                     if !self.unconfirmed.is_empty()
                         && ui.button("Review unconfirmed edits").clicked()
                     {
@@ -284,7 +326,7 @@ impl Studio {
                     ui.label(details);
                 });
                 ui.separator();
-                ui.label("Open only if you trust the files and all writers. Playback and export can execute Python and native plugins with your permissions.");
+                ui.label("Open only if you trust the files and all writers. Review external processor identities before allowing playback or export.");
                 if !digest.is_empty() {
                     ui.label("Roomful keeps the original and creates a new workspace beside it. Anyone who can read the new database can access copies of the project's audio and processor files.");
                 }

@@ -25,7 +25,9 @@ impl Studio {
     }
 
     pub fn pending(&self) -> bool {
-        self.upgrade.is_some() || self.control.as_ref().is_some_and(Control::busy)
+        self.bench.busy
+            || self.upgrade.is_some()
+            || self.control.as_ref().is_some_and(Control::busy)
     }
 
     pub fn stop(&mut self) {
@@ -132,7 +134,7 @@ impl Studio {
                             "new" | "open" | "demo" | "fork" | "review" | "run_harness"
                         ))
                 {
-                    if op == "export" {
+                    if matches!(op, "export" | "legacy_export") {
                         self.exporting = false
                     }
                     if op == "run_harness" {
@@ -150,10 +152,19 @@ impl Studio {
             self.reloading = true;
             self.status = "Opening song…".into();
         }
+        if matches!(
+            op,
+            "source" | "change" | "controls" | "processor_undo" | "processor_redo" | "authorize"
+        ) {
+            self.bench.busy = true;
+        }
         if let Some(song) = &self.song {
-            cmd["token"] = json!(song.token)
+            if cmd.get("token").is_none() {
+                cmd["token"] = json!(song.token)
+            }
         }
         if let Err(e) = self.bridge.send(cmd) {
+            self.bench.busy = false;
             self.reloading = false;
             self.agent.running = false;
             self.dialog = Dialog::Error(e.to_string());

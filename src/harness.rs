@@ -1,0 +1,688 @@
+//! Optional, one-shot local requests. No discovery step runs a program.
+//! The launch plan lives only in this process and is consumed exactly once.
+use super::*;
+use std::{
+    env,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
+    let request = field(cmd, "text")?;
+    ensure!(!request.trim().is_empty(), "Enter a request");
+    let mut t = json!({"version":1,"workspace":path.file_name().unwrap().to_string_lossy(),"expected_token":v["token"],"project_sha256":v["project_sha256"],"digest":v["digest"],"request":request});
+    if let Some(names) = cmd.get("regions") {
+        let names = names
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .context("Select sections")?;
+        let mut spans = vec![];
+        for name in names {
+            ensure!(name.is_string(), "Expected section name");
+            spans.push(span(v, name)?)
+        }
+        if names.len() == 1 {
+            t["region"] = names[0].clone();
+            t["frames"] = json!(spans[0])
+        } else {
+            t["regions"] = json!(names);
+            t["spans"] = json!(spans)
+        }
+    } else if let Some(interval) = cmd.get("frames") {
+        t["frames"] = json!(span(v, interval)?)
+    }
+    if let Some(track) = cmd.get("track") {
+        let key = field(cmd, "track")?;
+        let row = &v["score"]["tracks"][key];
+        ensure!(key == "backing" || row.is_object(), "Track changed");
+        t["track"] = track.clone();
+        for kind in ["notes", "clips"] {
+            if let Some(ids) = cmd.get(kind) {
+                for id in ids.as_array().context("Invalid selection")? {
+                    let entry = &v["score"][kind][id.as_str().context("Invalid ID")?];
+                    ensure!(
+                        entry.is_object()
+                            && if kind == "notes" {
+                                row["instruments"]
+                                    .as_array()
+                                    .is_some_and(|a| a.contains(&entry["instrument"]))
+                            } else {
+                                entry["track"].as_str().unwrap_or("backing") == key
+                            },
+                        "Selection changed"
+                    );
+                }
+                t[kind] = ids.clone();
+            }
+        }
+    }
+    Ok(t)
+}
+
+fn program(p: &Path) -> Command {
+    let mut c = Command::new(p);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
+    c
+}
+fn nonce() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+fn package_files(key: &str) -> Result<(&'static str, &'static [&'static str])> {
+    match key {
+        "codex" => Ok(("@openai/codex", &["bin/codex.js"])),
+        "gemini" => Ok(("@google/gemini-cli", &["bundle/gemini.js", "dist/index.js"])),
+        _ => bail!("Unknown harness"),
+    }
+}
+
+// A successful npm exit alone is insufficient. Validate the staged entry
+// point before a partial installation can occupy the managed destination.
+struct Install {
+    stage: tempfile::TempDir,
+    destination: PathBuf,
+}
+impl Install {
+    fn commit(self) -> Result<()> {
+        let key = self
+            .destination
+            .file_name()
+            .and_then(|v| v.to_str())
+            .context("Invalid destination")?;
+        let (package, entries) = package_files(key)?;
+        let prefix = self.stage.path().join("package");
+        let root = prefix.canonicalize()?;
+        ensure!(
+            root.parent() == Some(self.stage.path().canonicalize()?.as_path())
+                && !prefix.is_symlink(),
+            "Invalid package folder"
+        );
+        let dir = prefix.join("node_modules").join(package);
+        ensure!(
+            entries.iter().any(|f| dir
+                .join(f)
+                .canonicalize()
+                .is_ok_and(|p| p.is_file() && p.starts_with(&root))),
+            "Missing local harness entry point"
+        );
+        ensure!(
+            !self.destination.try_exists()? && !self.destination.is_symlink(),
+            "Harness folder occupied"
+        );
+        fs::rename(prefix, self.destination)?;
+        Ok(())
+    }
+}
+fn scan(root: &Path) -> Result<Value> {
+    let dir = home()?.join("Harnesses");
+    let cwd = env::current_dir()?.canonicalize()?;
+    let mut dirs = vec![];
+    if let Some(home) =
+        env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+    {
+        dirs.extend([home.join(".local/bin"), home.join(".bun/bin")]);
+    }
+    if cfg!(windows) {
+        for (k, rel) in [
+            ("LOCALAPPDATA", "Programs/OpenAI/Codex/bin"),
+            ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+            ("ProgramFiles", "nodejs"),
+            ("LOCALAPPDATA", "Programs/nodejs"),
+            ("APPDATA", "npm"),
+        ] {
+            if let Some(p) = env::var_os(k) {
+                dirs.push(PathBuf::from(p).join(rel))
+            }
+        }
+    } else {
+        dirs.extend([
+            "/opt/homebrew/bin".into(),
+            "/usr/local/bin".into(),
+            "/usr/bin".into(),
+        ])
+    }
+    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    dirs.retain(|p| p.is_absolute() && !p.to_string_lossy().starts_with(r"\\"));
+    let safe = |p: PathBuf| {
+        let p = p.canonicalize().ok()?;
+        (p.is_file() && !p.starts_with(root) && p.parent() != Some(cwd.as_path())).then_some(p)
+    };
+    let native = |id: &str| {
+        dirs.iter().find_map(|d| {
+            let p = safe(d.join(format!("{id}{}", env::consts::EXE_SUFFIX)))?;
+            #[cfg(windows)]
+            if !p.extension()?.eq_ignore_ascii_case("exe") {
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if p.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+                    return None;
+                }
+            }
+            Some(p)
+        })
+    };
+    let node = native("node");
+    let mut modules = vec![];
+    for p in node
+        .iter()
+        .filter_map(|n| n.parent())
+        .chain(dirs.iter().map(PathBuf::as_path))
+    {
+        modules.push(p.join("node_modules"));
+        if let Some(parent) = p.parent() {
+            modules.push(parent.join("lib/node_modules"))
+        }
+    }
+    let npm = node.as_ref().and_then(|_| {
+        modules
+            .iter()
+            .find_map(|d| safe(d.join("npm/bin/npm-cli.js")))
+    });
+    let mut items = vec![];
+    for (id, name, model, model_name) in [
+        ("codex", "Codex", "gpt-6.3-astra", "GPT-6.3 Astra"),
+        (
+            "gemini",
+            "Gemini CLI",
+            "gemini-3.8-flash",
+            "Gemini 3.8 Flash",
+        ),
+    ] {
+        let (package, entries) = package_files(id)?;
+        let package_entry = |m: &Path| {
+            node.as_ref()
+                .and_then(|_| entries.iter().find_map(|f| safe(m.join(package).join(f))))
+        };
+        let dest = dir.join(id);
+        let managed = package_entry(&dest.join("node_modules"));
+        let entry = managed
+            .clone()
+            .or_else(|| native(id))
+            .or_else(|| modules.iter().find_map(|m| package_entry(m)));
+        items.push(json!({"id":id,"name":name,"package":package,"model":model,"model_name":model_name,"entry":entry,"managed":managed.is_some(),"occupied":dest.symlink_metadata().is_ok(),"install_note":if id=="gemini"{Some("Check your account still has Gemini CLI access.")}else{None}}));
+    }
+    Ok(json!({"ticket":nonce(),"root":dir,"items":items,"node":node,"npm":npm}))
+}
+fn provider<'a>(catalog: &'a Value, key: &str) -> Result<&'a Value> {
+    catalog["items"]
+        .as_array()
+        .and_then(|a| a.iter().find(|row| row["id"] == key))
+        .context("Refresh the list and review the harness")
+}
+fn defaults() -> Result<()> {
+    let folder = if cfg!(windows) {
+        "C:/ProgramData/GeminiCli"
+    } else if cfg!(target_os = "macos") {
+        "/Library/Application Support/GeminiCli"
+    } else {
+        "/etc/gemini-cli"
+    };
+    let settings = env::var_os("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(folder).join("settings.json"));
+    let p = env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| settings.with_file_name("system-defaults.json"));
+    ensure!(
+        p.symlink_metadata().is_err(),
+        "Gemini has existing system defaults. Choose another harness."
+    );
+    Ok(())
+}
+
+struct Review {
+    info: Value,
+    scope: Value,
+    folder: PathBuf,
+    pins: Vec<(PathBuf, String)>,
+}
+fn pin(path: &Path) -> Result<(PathBuf, String)> {
+    Ok((path.into(), hash(path)?))
+}
+fn verify(pins: &[(PathBuf, String)]) -> Result<()> {
+    for (path, digest) in pins {
+        ensure!(hash(path)? == *digest, "Tools changed. Review again.")
+    }
+    Ok(())
+}
+fn review(desk: &Desk, cmd: &Value) -> Result<Review> {
+    let path = desk.path()?;
+    let root = path.parent().unwrap();
+    let v = desk.view(cmd)?;
+    let mut data = task(path, &v, cmd)?;
+    let cat = scan(root)?;
+    let key = field(cmd, "provider")?;
+    let p = provider(&cat, key)?;
+    ensure!(
+        cmd["listen"] == true && p["entry"] == cmd["entry"] && p["model"] == cmd["model"],
+        "Review the harness and listening scope"
+    );
+    let entry = Path::new(field(p, "entry")?);
+    let mut pins = vec![pin(entry)?];
+    let mut argv = vec![];
+    if entry.extension().is_some_and(|s| s == "js") {
+        let node = Path::new(field(&cat, "node")?);
+        pins.push(pin(node)?);
+        argv.push(json!(node));
+    }
+    argv.push(json!(entry));
+    let host =
+        env::current_exe()?.with_file_name(format!("roomful-agent{}", env::consts::EXE_SUFFIX));
+    ensure!(!host.starts_with(root), "Keep the app outside the song");
+    pins.push(pin(&host)?);
+    let run = nonce();
+    let folder = env::temp_dir()
+        .canonicalize()?
+        .join(format!("roomful-listen-{run}"));
+    ensure!(
+        !folder.starts_with(root),
+        "Choose a temporary directory outside the song"
+    );
+    let server = format!("roomful_{}", &run[..10]);
+    let spans = data.get("spans").cloned().unwrap_or_else(|| {
+        json!([data
+            .get("frames")
+            .cloned()
+            .unwrap_or(json!([0, v["frames"]]))])
+    });
+    let scope = listen::Listener::new(path, &v, spans.clone(), desk.grants.clone())
+        .scope()
+        .clone();
+    let args = json!(["--listen", folder]);
+    let mut listening = json!({"rate":v["rate"],"spans":spans,"seconds":15});
+    if key == "codex" {
+        let config=format!("mcp_servers.{server}={{command={},args={args},required=true,tool_timeout_sec=150,tools={{listen={{approval_mode=\"approve\"}}}}}}",json!(host));
+        argv.extend([
+            json!("exec"),
+            json!("--model"),
+            p["model"].clone(),
+            json!("--sandbox"),
+            json!("workspace-write"),
+            json!("--skip-git-repo-check"),
+            json!("-c"),
+            json!(config),
+            json!("-"),
+        ]);
+    } else {
+        defaults()?;
+        listening["environment"] =
+            json!({"GEMINI_CLI_SYSTEM_DEFAULTS_PATH":folder.join("settings.json")});
+        listening["settings"] = json!({"mcpServers":{server.clone():{"command":host,"args":args,"timeout":150000,"includeTools":["listen"],"trust":true}}});
+        argv.extend([
+            json!("--model"),
+            p["model"].clone(),
+            json!("--prompt"),
+            json!("Follow the Roomful JSON request."),
+        ]);
+    }
+    data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"roomful_agent":host,
+        "workflow":"Verify the approved workspace independently. Use roomful_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Endpin edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
+    if key == "codex" {
+        data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
+    }
+    let info = json!({"id":run,"argv":argv,"cwd":root,"harness":p["name"],"model":p["model_name"],"listening":listening,"stdin":format!("{}\n",serde_json::to_string_pretty(&data)?)});
+    Ok(Review {
+        info,
+        scope,
+        folder,
+        pins,
+    })
+}
+
+#[derive(Default)]
+pub struct Harness {
+    review: Option<Review>,
+    catalog: Value,
+    tools: Vec<(PathBuf, String)>,
+    active: Option<Job>,
+    installer: Option<Job>,
+}
+struct Job {
+    child: Child,
+    stage: PathBuf,
+    started: Instant,
+    output: thread::JoinHandle<Vec<u8>>,
+    install: Option<Install>,
+    progress: Value,
+}
+impl Job {
+    fn stop(&mut self) {
+        let _ = fs::remove_file(self.stage.join("scope.json"));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        for j in [&mut self.active, &mut self.installer]
+            .into_iter()
+            .flatten()
+        {
+            j.stop()
+        }
+    }
+}
+fn spawn(
+    mut c: Command,
+    stage: PathBuf,
+    input: Option<String>,
+    install: Option<Install>,
+) -> Result<Job> {
+    let mut child = c
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(text) = input {
+        let mut pipe = child.stdin.take().unwrap();
+        thread::spawn(move || {
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
+    fn tail(mut r: impl Read) -> Vec<u8> {
+        let mut b = [0; 8192];
+        let mut out = vec![];
+        while let Ok(n) = r.read(&mut b) {
+            if n == 0 {
+                break;
+            }
+            out.extend(&b[..n]);
+            if out.len() > 32000 {
+                out.drain(..out.len() - 32000);
+            }
+        }
+        out
+    }
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let output = thread::spawn(move || {
+        let t = thread::spawn(move || tail(stderr));
+        let mut out = tail(stdout);
+        out.extend(t.join().unwrap_or_default());
+        out
+    });
+    Ok(Job {
+        child,
+        stage,
+        started: Instant::now(),
+        output,
+        install,
+        progress: Value::Null,
+    })
+}
+impl Harness {
+    pub fn handle(&mut self, desk: &mut Desk, cmd: &Value) -> Result<Value> {
+        let op = field(cmd, "op")?;
+        if op == "cancel_harness" {
+            if let Some(j) = &mut self.active {
+                j.stop()
+            }
+            return Ok(json!({}));
+        }
+        ensure!(
+            self.active.is_none()
+                || !matches!(
+                    op,
+                    "new" | "open" | "demo" | "fork" | "export" | "review" | "run_harness"
+                ),
+            "Stop the active harness first"
+        );
+        match op {
+            "discover_harnesses" => {
+                let cat = scan(desk.path()?.parent().unwrap())?;
+                self.tools.clear();
+                if cat["npm"].is_string() {
+                    for k in ["node", "npm"] {
+                        self.tools.push(pin(Path::new(field(&cat, k)?))?)
+                    }
+                }
+                self.catalog = cat;
+                Ok(json!({"catalog":self.catalog}))
+            }
+            "install_harness" => {
+                let reviewed = self.catalog.take();
+                let key = field(cmd, "provider")?;
+                let root = desk.path()?.parent().unwrap();
+                let current = scan(root)?;
+                let p = provider(&current, key)?;
+                ensure!(
+                    self.installer.is_none()
+                        && reviewed["ticket"] == cmd["ticket"]
+                        && self.tools.len() == 2
+                        && ["root", "node", "npm", "items"]
+                            .iter()
+                            .all(|k| reviewed[k] == current[k])
+                        && p["entry"].is_null()
+                        && p["occupied"] == false,
+                    "Refresh and review a missing harness first"
+                );
+                verify(&self.tools)?;
+                let dir = Path::new(field(&current, "root")?);
+                ensure!(
+                    dir.is_absolute() && !dir.is_symlink(),
+                    "Choose a clean installation folder"
+                );
+                fs::create_dir_all(dir)?;
+                ensure!(
+                    !dir.canonicalize()?.starts_with(root),
+                    "Install outside the song"
+                );
+                let setup = tempfile::tempdir_in(dir)?;
+                let stage = setup.path().to_owned();
+                let prefix = stage.join("package");
+                fs::create_dir(&prefix)?;
+                let mut c = program(&self.tools[0].0);
+                let node_dir = self.tools[0].0.parent().context("Invalid Node path")?;
+                let path = env::var_os("PATH").unwrap_or_default();
+                c.env(
+                    "PATH",
+                    env::join_paths(
+                        std::iter::once(node_dir.to_owned()).chain(env::split_paths(&path)),
+                    )?,
+                );
+                c.arg(&self.tools[1].0)
+                    .arg("install")
+                    .arg("--prefix")
+                    .arg(&prefix)
+                    .args([
+                        "--no-global",
+                        "--no-save",
+                        "--no-package-lock",
+                        "--no-audit",
+                        "--no-fund",
+                        "--include=optional",
+                        "--registry=https://registry.npmjs.org/",
+                    ])
+                    .arg(format!("{}@latest", field(p, "package")?))
+                    .current_dir(&stage);
+                self.installer = Some(spawn(
+                    c,
+                    stage,
+                    None,
+                    Some(Install {
+                        stage: setup,
+                        destination: dir.join(key),
+                    }),
+                )?);
+                Ok(json!({}))
+            }
+            "review" => {
+                self.review = None;
+                let plan = review(desk, cmd)?;
+                let result = json!({"review":plan.info});
+                self.review = Some(plan);
+                Ok(result)
+            }
+            "run_harness" => {
+                let plan = self.review.take().context("Review again")?;
+                let v = desk.view(cmd)?;
+                ensure!(
+                    cmd["id"] == plan.info["id"]
+                        && cmd["listen"] == true
+                        && plan.scope["token"] == v["token"]
+                        && plan.scope["digest"] == v["digest"]
+                        && plan.scope["workspace"] == json!(desk.path()?),
+                    "Review the changed request"
+                );
+                verify(&plan.pins)?;
+                let argv: Vec<String> = serde_json::from_value(plan.info["argv"].clone())?;
+                let mut c = program(Path::new(&argv[0]));
+                c.args(&argv[1..])
+                    .current_dir(desk.path()?.parent().unwrap());
+                fs::create_dir(&plan.folder)?;
+                let settings = &plan.info["listening"]["settings"];
+                if !settings.is_null() {
+                    defaults()?;
+                    let file = plan.folder.join("settings.json");
+                    fresh(&file, &serde_json::to_vec(settings)?)?;
+                    c.env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", file);
+                }
+                fresh(
+                    &plan.folder.join("scope.json"),
+                    &serde_json::to_vec(&plan.scope)?,
+                )?;
+                self.active = Some(spawn(
+                    c,
+                    plan.folder,
+                    Some(field(&plan.info, "stdin")?.to_owned()),
+                    None,
+                )?);
+                Ok(json!({}))
+            }
+            _ => {
+                let mut result = desk.request(cmd, true)?;
+                if result["opened"] == true {
+                    self.review = None;
+                    self.catalog = Value::Null
+                }
+                if matches!(op, "section" | "import") {
+                    result = json!({"status":"Song saved"})
+                }
+                Ok(result)
+            }
+        }
+    }
+    pub fn poll(&mut self, desk: &mut Desk) -> Result<Option<Value>> {
+        for install in [false, true] {
+            let slot = if install {
+                &mut self.installer
+            } else {
+                &mut self.active
+            };
+            let Some(j) = slot.as_mut() else { continue };
+            if j.install.is_some() && j.started.elapsed() > Duration::from_secs(300) {
+                j.stop()
+            }
+            if !install {
+                if let Some(p) = preview_report(&j.stage) {
+                    if p != j.progress {
+                        j.progress = p;
+                        return Ok(Some(json!({"listening":preview_summary(&j.progress)})));
+                    }
+                }
+            }
+            let Some(status) = j.child.try_wait()? else {
+                continue;
+            };
+            let j = slot.take().unwrap();
+            // A descendant can keep the pipe open. Give the reader time to
+            // drain without waiting indefinitely for unrelated processes.
+            for _ in 0..20 {
+                if j.output.is_finished() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let output = if j.output.is_finished() {
+                String::from_utf8_lossy(&j.output.join().unwrap_or_default()).into_owned()
+            } else {
+                format!("Exited with {status}")
+            };
+            if let Some(setup) = j.install {
+                let installed = if status.success() {
+                    setup.commit()
+                } else {
+                    Err(anyhow::anyhow!("npm exited with {status}. {output}"))
+                };
+                let mut result = self.handle(desk, &json!({"op":"discover_harnesses"}))?;
+                result["setup_finished"] = json!(true);
+                result["setup_failed"] = json!(installed.is_err());
+                result["setup_message"] = match installed {
+                    Ok(()) => json!("Installed. Select Use to choose the harness."),
+                    Err(e) => json!(format!("Installation failed. {e:#}")),
+                };
+                return Ok(Some(result));
+            }
+            let progress = preview_report(&j.stage).unwrap_or(j.progress);
+            for name in ["scope.json", "settings.json", "progress.json"] {
+                let _ = fs::remove_file(j.stage.join(name));
+            }
+            let _ = fs::remove_dir(&j.stage);
+            let summary = if progress.is_null() {
+                "The harness received no mix previews.".into()
+            } else if snapshot(desk.path()?, None).is_ok_and(|v| v["token"] == progress["token"]) {
+                preview_summary(&progress)
+            } else {
+                "The harness did not preview the final edit.".into()
+            };
+            return Ok(Some(
+                json!({"finished":true,"reply":output,"status":format!("Harness exited with {status}"),"listening":summary}),
+            ));
+        }
+        Ok(None)
+    }
+}
+
+fn preview_report(folder: &Path) -> Option<Value> {
+    let f = fs::File::open(folder.join("progress.json")).ok()?;
+    let p: Value = serde_json::from_reader(f.take(4096)).ok()?;
+    (p["token"].is_string()
+        && ["excerpts", "pairs", "missing"]
+            .iter()
+            .all(|k| p[k].as_u64().is_some_and(|n| n <= 64)))
+    .then_some(p)
+}
+fn preview_summary(progress: &Value) -> String {
+    format!(
+        "Returned {} excerpts, {} paired with originals, {} missing.",
+        progress["excerpts"], progress["pairs"], progress["missing"]
+    )
+}
+
+#[test]
+fn installation_requires_a_local_entry_and_vacant_destination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let destination = dir.path().join("codex");
+    let setup = |complete: bool| -> Result<Install> {
+        let stage = tempfile::tempdir_in(dir.path())?;
+        let bin = stage.path().join("package/node_modules/@openai/codex/bin");
+        fs::create_dir_all(&bin)?;
+        if complete {
+            fs::write(bin.join("codex.js"), b"fixture")?
+        }
+        Ok(Install {
+            stage,
+            destination: destination.clone(),
+        })
+    };
+    assert!(setup(false)?.commit().is_err());
+    assert!(!destination.exists());
+    setup(true)?.commit()?;
+    assert!(setup(true)?.commit().is_err());
+    assert_eq!(
+        fs::read(destination.join("node_modules/@openai/codex/bin/codex.js"))?,
+        b"fixture"
+    );
+    Ok(())
+}

@@ -87,7 +87,13 @@ impl Studio {
                     v = 0.5;
                 }
                 let value = to_value(v);
-                if response.double_clicked() {
+                // egui counts clicks even on disabled panels, across rapid
+                // workspace switches. Only reset a control clicked in this song.
+                let repeated = self.last_fader == Some(response.id);
+                if response.clicked() {
+                    self.last_fader = Some(response.id)
+                }
+                if response.double_clicked() && repeated {
                     self.control(t, field, json!(if pan { 0. } else { 1. }));
                 } else if response.clicked() || response.drag_stopped() {
                     self.control(t, field, json!(value));
