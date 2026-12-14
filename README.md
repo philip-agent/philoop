@@ -13,6 +13,8 @@ cargo run --manifest-path core/Cargo.toml --release --locked --example productio
 
 [The example](core/examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, reopens both revisions from the handoff, and checks raw previews against exports.
 
+For a device-free [capture and comp trial](core/examples/comp.rs), set `ENDPIN_AUDIO` to a trusted `airlathe-audio` executable. Run `cargo run --manifest-path core/Cargo.toml --release --locked --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
+
 Put the executable on PATH or invoke it by its full path. No runtime installation, account, DSP compiler, interpreter or audio device is needed to use stock voices, edit scores, audition arrays or export approved builds. In a shell that supports single-quoted strings, run these in a new project directory.
 
 ~~~sh
