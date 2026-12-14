@@ -16,9 +16,9 @@ Follow the [build instructions](README.md) and use a private virtual environment
 
 ```sh
 python -m unittest discover -v
-cargo test --release --locked --config target/local.toml
-cargo clippy --release --locked --config target/local.toml --all-targets -- -D warnings
-cargo test --release --locked --config target/local.toml rehearsal::timing:: -- --ignored --nocapture --test-threads=1
+cargo test --release --locked
+cargo clippy --release --locked --all-targets -- -D warnings
+cargo test --release --locked rehearsal::timing:: -- --ignored --nocapture --test-threads=1
 ```
 
 The last command is opt-in. It includes sustained CPU work. Avoid concurrent builds for comparisons. The threaded output runs independently of UI frames, test captures and saves. Manual pulls check exact positions and silence after the Stop latch. The two outputs answer different questions.
@@ -46,7 +46,7 @@ The three paced tests remain separate. No stress timing run was made for these r
 
 On `2eba722d2d25e5a146e088cab5e2c354f295dc4f`, six of the first seven new input tests failed. A pitch adjustment made during playback could start a tone after Stop, and three Right taps in one frame moved the note by just one sample. The session now receives the listening decision with the original adjustment. It checks the Stop epoch before preparing and sounding the pitch. Applying a reply to the display never starts a reference tone. Each keydown uses its own modifiers and moves the current selection one step at a time.
 
-Run the focused suite with `cargo test --release --locked --config target/local.toml rehearsal::keys`. It drives the desktop through egui with synthetic files and manual output.
+Run the focused suite with `cargo test --release --locked rehearsal::keys`. It drives the desktop through egui with synthetic files and manual output.
 
 - Space and the Stop button each gave silence in the first 128 frames and the following 9,600 frames, both with the worker stalled and with its reply waiting for the UI. The display stayed stopped at the cue. A fresh listening request sounded, and reopening showed one saved change from pitch 60 to 61.
 - A queued pitch request followed by Play and Stop also stayed silent. Enabling the headphones after an adjustment did not retroactively request a tone.
@@ -67,7 +67,7 @@ Each run passed the nine keyboard checks as part of 60 release tests, all 49 Pyt
 The ordinary release suite checks that a structural reset refreshes the track list, name, gain, clip span and section, then checks the new audio on Space. Two additional compatibility tests need a trusted historical writer. Set `ROOMFUL_LEGACY_ENDPIN` to a directory containing the `endpin` package from Endpin `27f15967a2f877148cd417eed1729bd99b6966b0`. A Git archive of that package is sufficient. Keep the current packages in the desktop environment. Run only this group with
 
 ```sh
-cargo test --release --locked --config target/local.toml rehearsal::sync:: -- --include-ignored --nocapture
+cargo test --release --locked rehearsal::sync:: -- --include-ignored --nocapture
 ```
 
 The checks use public workspace edits on synthetic format 1 copies. The historical writer can remove the only stereo source feeding a channel swap. During playback, an external commit that also changed gain to 0.3 reached the display while the channel error was visible. With the broken layout already open, separate gain and repair commits reached the desktop both in separate frames and together in one frame. The latter run observed one native change for the pair. Space prepared playback again in the same session. All 512 restored stereo frames matched [0.3, 0.225] within 0.000001. The desktop left the file byte-identical to the last peer write at each check.
@@ -140,7 +140,7 @@ The isolated repeat used clean Endpin `27f15967a2f877148cd417eed1729bd99b6966b0`
 | airlathe.exe | `47B31AB45751DCC34DC47D0EB0DF38B2B8AA354CD73C98A771E058E918E26454` |
 | airlathe-audio.exe | `9876D9C145721B21FB59408CF9FA26312E3878B4F920E7AB779687FA34693928` |
 
-Run `cargo test --release --locked --config target/local.toml paced_night_bloom -- --ignored --nocapture --test-threads=1` for this case alone. The same two CPU loads ran with the same gain motion. Space to first audible PCM took 24.593 ms. The 2,029 drag frames covered 1,657,984 captured frames, peaking at .780959. The 1,708,160 output frames included 1,152 before Play. Endpin reached project frame 1,706,667 with version 2,031 applied and saved and zero pending. All project samples were finite, with no full silent blocks, gaps, skipped blocks or dropped capture frames. The pan comparison above provides the independent-channel check.
+Run `cargo test --release --locked paced_night_bloom -- --ignored --nocapture --test-threads=1` for this case alone. The same two CPU loads ran with the same gain motion. Space to first audible PCM took 24.593 ms. The 2,029 drag frames covered 1,657,984 captured frames, peaking at .780959. The 1,708,160 output frames included 1,152 before Play. Endpin reached project frame 1,706,667 with version 2,031 applied and saved and zero pending. All project samples were finite, with no full silent blocks, gaps, skipped blocks or dropped capture frames. The pan comparison above provides the independent-channel check.
 
 | Measurement in ms | Median | p95 | p99 | Maximum |
 | --- | ---: | ---: | ---: | ---: |

@@ -25,3 +25,7 @@ winresource = "0.1"
 [dev-dependencies]
 tempfile = "3"
 sha2 = "0.10"
+
+[patch.crates-io]
+endpin-session = { git = "https://github.com/philip-roy-jones/endpin.git", rev = "2b50e9b24e051826ca1398fc583548ae74b15b83" }
+airlathe-core = { git = "https://github.com/philip-roy-jones/airlathe.git", rev = "4c08c9a60ffba4901d8fc0f79f4a49e3fa69f249" }

@@ -4,23 +4,22 @@ Roomful is a Rust desktop editor for musicians and agents working on the same En
 
 ## Build and open
 
-Use a current Rust toolchain, Python 3.11 or later and the matching native session sources for Endpin and Airlathe. The two Rust packages are unpublished. In this checkout create `target/local.toml` with local Cargo overrides. These example paths assume sibling checkouts named `endpin` and `airlathe`. Adjust them to your own layout. Keep the file out of Git.
+Use a current Rust toolchain, Git and Python 3.11 or later. From a trusted Roomful checkout, create a fresh virtual environment with `python -m venv .venv`. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `. .venv/bin/activate` in a POSIX shell.
 
-```toml
-[patch.crates-io]
-endpin-session = { path = "../endpin/core" }
-airlathe-core = { path = "../airlathe/core" }
-```
-
-From a trusted Roomful checkout with an active virtual environment, build the matching engine and desktop.
+Pip and Cargo fetch the same pinned Endpin and Airlathe revisions from GitHub. Pip builds Airlathe's native library and helpers. Cargo builds the desktop with both Rust dependencies pinned in Roomful's root manifest. Leave local Cargo overrides off.
 
 ```sh
-cargo build --manifest-path ../airlathe/core/Cargo.toml --release --locked
-python -m pip install -e ../airlathe -e ../endpin -e .
-cargo build --release --locked --config target/local.toml
+python -m pip install -e .
+cargo build --release --locked
 ```
 
-For speaker output copy the matching `airlathe-audio` executable from Airlathe's `core/target/release` beside the Roomful binary, or set `AIRLATHE_AUDIO` to its full path. On Windows both binaries end in `.exe`. Double-click `target/release/roomful.exe`. The app looks for the interpreter in the checkout's `.venv`. Set `ROOMFUL_PYTHON` to choose another Python executable. The installed `roomful` windowed launcher and `python -m roomful` also open the Rust editor from an editable installation.
+For speaker output, copy the matching helper from the installed Airlathe package beside the Roomful binary. Repeat this step when updating Airlathe. Alternatively, set `AIRLATHE_AUDIO` to the helper's full path.
+
+```sh
+python -c "import airlathe, shutil, sys; from pathlib import Path; shutil.copy2(Path(airlathe.__file__).with_name('airlathe-audio.exe' if sys.platform == 'win32' else 'airlathe-audio'), 'target/release')"
+```
+
+On Windows, double-click `target/release/roomful.exe`. The app looks for the interpreter in the checkout's `.venv`. Set `ROOMFUL_PYTHON` to choose another Python executable. The installed `roomful` windowed launcher and `python -m roomful` also open the Rust editor from an editable installation.
 
 The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
 
@@ -203,7 +202,7 @@ For a local comparison without a harness, [Endpin's worked example](https://gith
 
 ## Development
 
-Run `python -m unittest discover -v`, `cargo test --release --locked --config target/local.toml` and `cargo clippy --release --locked --config target/local.toml --all-targets -- -D warnings`. The Rust tests require the matching Python installation. Tests drive the desktop without opening a window or audio device. See [session checks and measurements](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+Run `python -m unittest discover -v`, `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. The Rust tests require the matching Python installation. Tests drive the desktop without opening a window or audio device. See [session checks and measurements](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
 
 ## License
 
