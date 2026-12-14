@@ -315,6 +315,31 @@ fn run(req: Request) -> Result<String> {
 fn execute() -> Result<String> {
     match std::env::args().nth(1).as_deref() {
         #[cfg(feature = "devices")]
+        Some("output-v1") => {
+            use airlathe_core::session::bridge::Receiver;
+            use cpal::traits::StreamTrait;
+            let (receiver, rate) = Receiver::connect()?;
+            let mut sink = receiver.clone();
+            let failed = Arc::new(AtomicBool::new(false));
+            let stream = device::output(None, rate, 2, failed.clone(), move |data, starts| {
+                sink.consume(data, starts);
+            })?;
+            stream.play()?;
+            receiver.ready();
+            // Closing the parent's lifetime pipe also terminates orphaned streams.
+            let closed = Arc::new(AtomicBool::new(false));
+            let eof = closed.clone();
+            std::thread::spawn(move || {
+                let _ = std::io::stdin().read(&mut [0u8]);
+                eof.store(true, Relaxed);
+            });
+            while !closed.load(Relaxed) {
+                ensure!(!failed.load(Relaxed), "output stream error");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(String::new())
+        }
+        #[cfg(feature = "devices")]
         Some("devices") => Ok(device::devices()?.to_string()),
         #[cfg(not(feature = "devices"))]
         Some("devices") => bail!("built without audio device support"),

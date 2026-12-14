@@ -1,0 +1,310 @@
+# Persistent stereo playback
+
+Use one session to audition changes against continuing signals. A producer resolves
+its own time units, events, stereo levels and routing before submission. The
+session accepts an executable schedule in memory. Keep the editable score,
+processor code, input identities and decisions separately. Airlathe [projects](format.md),
+[Batch](design.md) and the existing [Live transport](transport.md) work without
+creating a session. A Python node that needs the entire song can still be
+edited, saved, inspected, rendered, verified and checked out. A failed
+playback admission never prints, replaces, bypasses or changes that node.
+
+## Getting started
+
+Use a stable Rust toolchain and build both executables and the library with
+`cargo build --manifest-path core/Cargo.toml --release --locked`. For a
+headless build add `--no-default-features`. Linux device builds require ALSA
+development headers. Use package `airlathe-core` from the checkout's `core`
+directory. In a local application manifest use a relative path to that
+directory, or resolve a versioned dependency with Cargo's local
+`patch.crates-io.airlathe-core.path` configuration. No Python runtime is
+required by this Rust interface.
+
+```rust
+use airlathe_core::session::{Edit, Hit, Output, Session, Source, Stop};
+
+fn example() -> anyhow::Result<()> {
+    let stop = Stop::default();
+    let epoch = stop.epoch(); // capture at request time
+    let mut s = Session::with_stop(48000, 128, Output::Manual, stop.clone())?;
+    s.pcm(8, vec![[0.25, 0.5]; 1024])?;
+    s.submit(0, 1, vec![
+        Edit::Bus { id: 1, parent: None, level: [1.; 2] },
+        Edit::Put(Hit {
+            id: 3, bus: 1, start: 0, stop: 1024, offset: 0,
+            fade_in: 0, fade_out: 0, level: [1.; 2], source: Source::Media(8)
+        })
+    ])?;
+    s.play(epoch, vec![[0, 1024]], true)?;
+    assert_eq!(s.pull(128)?[0], [0.25, 0.5]);
+    s.submit(1, 2, vec![Edit::Level { id: 1, level: [1., 0.], ramp: 64 }])?;
+    assert_eq!(s.pull(128)?[63], [0.25, 0.]);
+    assert_eq!(s.status().applied_at, 128);
+    stop.stop();
+    assert_eq!(s.pull(128)?, [[0.; 2]; 128]);
+    Ok(())
+}
+```
+
+`Session::new(rate, block, output)` creates its own handle. Clone it with
+`stop_handle()`. Use a single owner for scheduling. Share `Stop` with any
+thread that needs to cut output, including before startup. Only one device
+session at a time may attach to a handle.
+
+Python exposes the same engine via the packaged library. The control
+binding serializes requests on the caller. The urgent Stop call bypasses
+that serialization and the session mutex. As with all Python calls, the
+interpreter must schedule the caller. No render thread calls Python.
+
+```python
+import airlathe as ep
+
+with ep.Playback(rate=48000, block=128, output="manual") as s:
+    epoch = s.epoch()
+    s.pcm(8, [[.25] * 1024, [.5] * 1024])
+    hit = dict(id=3, bus=1, start=0, stop=1024, media=8)
+    s.submit(0, 1, [{"bus": {"id": 1}}, {"put": hit}])
+    s.play(epoch, [[0, 1024]], repeat=True)
+    a = s.pull(128)
+    s.submit(1, 2, [{"put": dict(hit, start=256)},
+                    {"level": {"id": 1, "level": [1, 0], "ramp": 64}}])
+    assert not s.pull(128).any()
+    assert s.status()["applied_at"] == 128
+    s.stop()
+```
+
+Run `airlathe describe --section playback` to inspect limits. Python's
+`describe --section api` includes callable signatures. Rust samples are
+interleaved pairs of f32. Python arrays have shape (2, frames). All spans
+are absolute integer [start, stop) frames, all identifiers are u64, and
+bus, hit and media IDs have independent namespaces.
+
+## Revisions and controls
+
+`submit(base, revision, edits)` accepts a strictly increasing revision against
+the last **accepted** revision, initially zero. A rejected revision changes
+neither schedule nor base. Wait for `status().revision` to observe application.
+The engine consumes an ordered batch at a writable block boundary. Multiple
+revisions may apply at the same clock value. Status reports the newest one.
+Keep a producer log or wait between submissions if intermediate receipts
+matter. Replaying a final schedule from zero cannot recover the history of
+edits heard during a gesture. The existing transport and Batch replay APIs
+retain their separate applied journals and dry capture.
+
+| Rust edit | Python payload under the named key | Behavior |
+| --- | --- | --- |
+| `Bus` | `bus` with id, optional parent, level | Insert once. Create parents first. Unparented buses sum to stereo. |
+| `Level` | `level` with id, level, optional ramp | Two linear amplitudes after the insert. Resolve pan, mute and gain into the pair. |
+| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, fade_in, fade_out, level | Insert or replace by hit ID, including a change of start, bus, source or end. |
+| `Remove(id)` | `remove` with the integer hit ID | Remove only that interval. Unknown IDs fail. |
+| `Insert` | `patch` with id, graph, frames | Install a [Live graph](live.md) compiled with two inputs, no backing and stereo output. A mono output broadcasts. |
+| `Insert` | `delay` with id, taps, end, optional fade | Add taps [positive frame delay, [left, right]] to the dry stereo input. Optional final fade to zero at end minus one. |
+| `Control` | `control` with id, name, value and optional ramp | Set a named insert control without replacing the processor or restarting its history. |
+| `Bypass` | `bypass` with the bus ID | Remove the insert and discard that insert's history. |
+
+Defaults for Python hits and buses are unity level, zero offsets and zero fades.
+Fades are linear with inclusive endpoints, each zero or at least two frames,
+and must fit without overlap. A ramp of N frames reaches its target on the Nth
+processed sample. An interrupted trim starts from the last actual value.
+Consecutive commands at the same boundary have no intervening ticks.
+Upstream sums use f64 before conversion to f32. Process buses in reverse
+insertion order. Use parent buses for chains. State continues even while
+an input is silent or a downstream level is zero. A bus's insert changes
+only on explicit replacement or bypass. Routing is append-only. General
+rewiring or removal of a bus requires a new schedule.
+
+Rust callers can implement a seekable `Voice` for each opaque event, with
+all parameters, identities and dependencies resolved by their host.
+`Source::Voice(Arc<dyn Voice>)` receives age = position − start + offset.
+Include any release in the scheduled duration. Stateful processors implement
+`Effect` with `tick` and a bounded logical `reset`. Return a stable optional
+`Controls` interface to expose named parameters. Name discovery runs during
+submission. Only integer slots reach the render thread. `Patch::new` and
+`Delay::new` are ready-made inserts. Patch sets follow Live semantics until
+the next automation point or reset. A pending set can override the first
+tick after a discontinuity.
+
+These are trusted native extensions. Keep samples deterministic and bound all
+render-time work, including reset and set. No allocation, locks, file access,
+panics or foreign runtime calls. A caller can prepare new kernels and compile
+patches on another thread before submission. The host is responsible for
+verifying equivalence, trust and CPU cost. No automatic interpretation of
+custom Python or plugin code occurs. Use the [monitor worker](monitor.md)
+for eligible isolated effects on the recording transport.
+
+## Output, positioning and cancellation
+
+* Manual output advances on `pull(frames)` only, split into chunks of at most
+  block frames. A pull is limited to 16,777,216 frames. The caller can service
+  pages synchronously before each chunk.
+* Paced output owns a separate worker, with the same block renderer and an
+  absolute wall-clock schedule. Drain `capture()` regularly. It returns the
+  oldest queued stereo frames, including stopped silence. Four seconds fit at
+  the session rate, with a minimum of one block. If a whole block will not
+  fit, it is dropped from capture
+  and counted in `capture_dropped`. Playback still advances. Other outputs
+  return an empty capture.
+* Device output requires the devices feature and matching `airlathe-audio`
+  beside the executable, or set `AIRLATHE_AUDIO` to its trusted path. Python
+  selects the packaged helper by default. Only this output opens the default
+  stereo device. CPAL runs in a separate process. A bounded shared-memory
+  ring carries PCM and per-frame epochs. The callback reads atomic words and
+  copies or converts samples. It never runs the graph, calls Python, waits on
+  pipes or takes a lock. The producer runs ahead by the observed buffer size
+  plus about two blocks, with initial silence of at least 2048 frames and a
+  16,384-frame ring. Normal edits cannot replace already queued PCM.
+  Status advances through completed consumed blocks. A device underrun
+  latches failure. Device buffering and speaker latency need hardware tests.
+
+Use `play(epoch, visits, repeat)` or Rust
+`play_from(epoch, visits, repeat, visit, frame)` for Play, seek or complete
+route replacement. Python accepts visit and frame as keywords. The starting
+frame must lie inside that visit. `set_repeat` changes wrapping in place.
+`audition(epoch, hit)` plays one dry interval in place of the route, honoring
+level, offset and fades but ignoring the bus. Resume with a new Play.
+A repeated Play starts cold. Contiguous visits preserve history. Discontinuous
+jumps and wraps reset effects, including oscillator phase and delay lines.
+There is no implicit pre-roll. Extend the route to include a tail. A moved
+hit supplies its current age if already sounding and never emits its replaced
+future attack. Audio already rendered cannot be recalled. Local edits do not
+crossfade or restart other signals.
+
+Call `stop.stop()` in Rust or `s.stop()` in Python. It increments the epoch
+independently of the queue and writer. The next writable block is silent.
+On hardware the receiver also rejects previously rendered PCM with an old
+epoch. An already executing callback or a device-owned buffer cannot be
+revoked. A stale queued start cannot revive playback. Edits may still apply
+while stopped. Only a new start with the current epoch can sound. Capture the
+token when the caller requests Play, before any slow preparation.
+
+`clock` counts completed output frames monotonically, including stopped
+silence. `position` is the next project frame, `visit` is zero-based and
+`iteration` counts completed wraps since start. `starting` distinguishes a
+pending Play from `playing`. `applied_at` and `started_at` are output frames.
+A failure silences output and requires reopening. Inspect `failed`, `fault`,
+`fault_at` and `gaps`. Missing pages, non-finite signals, device underruns
+and lost workers are distinct. A failed block counts its unwritten tail
+as a gap. Worker loss reports the last known clock. No missing page is
+treated as valid silence.
+
+## Admission and ownership
+
+The scheduling owner maintains a hit ID map and a persistent AVL index of start
+and end edges. Updates copy affected paths. Subtree endpoint sums give the
+exact peak overlap and maximum end times bound lookup. The renderer traverses
+only candidate paths for the current position. A trim needs no event scan.
+A pair of 128-entry single-producer rings moves prepared commands in and
+displaced ownership out. Each accepted command reserves retirement capacity.
+The scheduler reclaims old trees, processors, visit lists and page leases on
+its next submission or at teardown. A busy queue rejects work. Stop has
+no queue dependency.
+
+At most 256 buses, 1024 bus changes per revision, 1,000,000 hits, 512
+overlapping hits, 65,536 visits, 4096 media IDs and 1 through 4096 frames
+per block. Delays allow 64 taps up to 4,194,304 frames. These are structural
+limits. Measure the actual CPU load before deployment.
+Session rate is 1 through 384,000 Hz. Choose
+a realistic period for paced and device outputs.
+
+Register each source once. `wav(id, path)` returns exact source duration.
+Only mono and stereo WAV at session rate, unit stride. Mono duplicates.
+Beyond EOF an interval contributes zero until its scheduled end, with
+effect tails and other signals still ticking. Reading fails on truncated
+or invalid files. PCM and small WAVs share 33,554,432 stereo frames of
+resident capacity. Files over 262,144 frames or exceeding remaining
+resident space decode once to private temporary stereo float storage.
+Keep enough disk space for eight bytes per frame. Original paths are no
+longer needed after admission. IDs stay bound until session teardown.
+
+Allow up to 128 spooled files and 128 scheduled streamed intervals. Each
+streamed hit has four rolling pages and sixteen potential pinned pages of
+4096 frames, with at most 256 read heads including unretired changes.
+Prime the destination page and its successor for each visit entry into a
+hit and the current seek or edit point. Up to eight distinct head pages
+per hit per route. Further rapid seeks may exhaust pending lease capacity.
+Admission fails explicitly before installation. Moving a streamed hit
+within the same source reuses its cursor. Page service follows actual
+read positions on a separate thread. A disk stall beyond the lookahead
+can still fail playback. Registration, seek preparation and streamed
+edits can wait on the scheduling caller. Neither Stop nor the sink waits.
+
+## Measuring the sink
+
+`Session::timing()` and `Playback.timing()` return cumulative counters for
+paced output, all zero for Manual and Device. The snapshot is independent
+of `status()` and may differ by a block during concurrent playback.
+`blocks` counts all blocks. `active_blocks` counts blocks playing before
+or after rendering, including a start and finish in the same block. Other
+statistics use only active blocks.
+
+| Field | Measurement |
+| --- | --- |
+| max_wake_late_ns, max_wake_gap_ns | Largest wall-clock lateness relative to intended start, and largest gap from the previous actual wake |
+| process_ns, max_process_ns | Total and peak elapsed time through engine rendering, including command application |
+| capture_ns, max_capture_ns | Total and peak elapsed time through the capture ring push |
+| missed_before, missed_process, missed_capture | First boundary strictly past deadline, respectively wake, end of processing, end of capture |
+| over_budget | Processing itself took longer than one full period |
+| streaks, longest_streak | Number and maximum length of consecutive missed runs |
+
+The absolute deadline advances by exactly one block period each time.
+A late wake spanning multiple periods can count multiple missed blocks
+while catching up. The three exclusive miss counters sum to `misses`
+at the same completed block. Elapsed times include thread preemption.
+A paced miss need not lose capture samples. These measurements do not
+measure hardware latency or distinguish CPU time from OS scheduling.
+
+Run device-free checks from the repository root.
+
+```sh
+cargo test --manifest-path core/Cargo.toml --locked
+cargo test --manifest-path core/Cargo.toml --locked --no-default-features
+cargo test --manifest-path core/Cargo.toml --release --locked --test playback -- --include-ignored --nocapture --test-threads=1
+cargo run --manifest-path core/Cargo.toml --release --locked --example session_latency
+python -m unittest discover -v
+```
+
+The latency example schedules two independent signals and 1k, 10k or 50k
+future events. It moves a hit, observes a 64-frame stereo trim and its next
+adjustment through captured PCM, checks every independent sample and repeats
+Stop and Play 100 times per size. Observations include control polling.
+
+### Measurements
+
+A Windows x64 release run at 48 kHz and 128 frames with the timing counters
+enabled gave the following milliseconds. The three PCM columns cover
+100 observations each. Move time measures acceptance of a
+future change, whose audible opportunity comes later.
+
+| Future events | Cold preparation | First Play | Move submit p95 | Trim PCM p95 / max | Next PCM p95 / max | Stop PCM p99 / max |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.59 | 3.05 | 0.014 | 3.06 / 3.12 | 2.97 / 3.12 | 3.38 / 3.39 |
+| 10,000 | 4.75 | 0.94 | 0.014 | 3.08 / 3.10 | 3.08 / 3.12 | 3.11 / 3.12 |
+| 50,000 | 28.83 | 1.36 | 0.017 | 3.07 / 3.55 | 3.04 / 3.15 | 3.29 / 3.38 |
+
+Across 4425 active blocks, peak processing time was 0.0582 ms and peak
+capture time was 0.0102 ms. That run had zero active misses, gaps and
+capture drops. The separate
+86-stream test decoded distinct synthetic files, started them together,
+wrapped after 48,000 frames and compared captured samples to the exact
+sum. One run counted two missed deadlines. A second counted zero, with
+0.358 ms peak render plus capture time. The final instrumented run had
+zero misses and 0.675 ms peak processing time. All three preserved samples.
+These short
+device-free runs do not establish sustained reliability under contention.
+Physical devices and loopback remain unverified.
+
+In a separate six-case desktop comparison at the same rate and block size,
+both baselines were clean. A full arrangement ran for 13,334 active blocks
+per case, with and without continuous pan edits and with zero or two CPU
+loads. Unloaded pan crossed one deadline during rendering. Loaded idle
+woke past one deadline. Both were isolated. The other two cases were
+clean. The largest measured wake gap was 5.3824 ms, lateness 2.715789 ms,
+engine time 1.8468 ms and capture time 0.1825 ms. No processing interval
+exceeded one period, no deadline was first crossed during capture and
+the comparison found no missing blocks or reference mismatches.
+
+Earlier runs with only aggregate counters reported 461 and 748 misses
+in different desktop workloads. A longer loaded drag reported ten.
+Those counts alone cannot distinguish scheduling, preemption, rendering
+cost or catch-up. No cause has been established for them. Use the stage
+counters alongside PCM checks and preserve the original deadline.

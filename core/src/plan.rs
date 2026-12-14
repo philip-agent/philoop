@@ -57,7 +57,11 @@ pub struct Audio {
 
 impl Audio {
     pub fn read(path: &Path) -> Result<Self> {
-        let mut reader = hound::WavReader::open(path).context("cannot open WAV")?;
+        let reader = hound::WavReader::open(path).context("cannot open WAV")?;
+        Self::decode(reader)
+    }
+
+    pub(crate) fn decode(mut reader: hound::WavReader<impl std::io::Read>) -> Result<Self> {
         let spec = reader.spec();
         let channels = usize::from(spec.channels);
         ensure!(

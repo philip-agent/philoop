@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from . import _native
+from .playback import Playback
 from .monitor import monitor_project
 from .performance import backing_slices, performance_project
 from .incremental import Audition, Preview, PreviewBatch, _base_path, _project, plan, preview
@@ -16,7 +17,7 @@ from .storage import collect, guard, inventory
 from .sandbox import _load_project, sandbox
 
 __all__ = ["render", "batch", "plan", "preview", "Preview", "PreviewBatch", "Audition",
-           "backing_slices",
+           "backing_slices", "Playback",
            "performance_project", "monitor_project",
            "collect", "inventory", "inspect_project", "sandbox", "run",
            "open_run", "probe", "scan", "validate", "save", "load",
@@ -160,7 +161,10 @@ def describe():
            audio.info, audio.read, audio.write, audio.compare, audio.analyze, midi.read, midi.write,
            devices, perform, play, record, rehearse, Session.running, Session.stop, Session.wait,
            Session.status, Session.set, Session.replace, Session.read_tap, Session.seek,
-           backing_slices, performance_project, monitor_project]
+           backing_slices, performance_project, monitor_project,
+           Playback, Playback.submit, Playback.wav, Playback.pcm, Playback.epoch, Playback.stop,
+           Playback.status, Playback.play, Playback.set_repeat, Playback.audition, Playback.pull,
+           Playback.capture, Playback.timing, Playback.close]
 
     def api_name(f):
         # The public sandbox function occupies the implementation module's name.

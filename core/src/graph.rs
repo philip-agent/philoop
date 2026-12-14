@@ -195,6 +195,7 @@ enum Op {
         input: usize,
         ring: Vec<f32>,
         cursor: usize,
+        filled: usize,
         feedback: f32,
     },
 }
@@ -322,6 +323,7 @@ impl Graph {
                         input: edge(&input)?,
                         ring: vec![0.0; frames],
                         cursor: 0,
+                        filled: 0,
                         feedback,
                     }
                 }
@@ -375,6 +377,27 @@ impl Graph {
         }
     }
 
+    pub(crate) fn reset(&mut self, frame: u64) {
+        for op in &mut self.ops {
+            match op {
+                Op::Control(control) => {
+                    // A queued set belongs to the first writable sample,
+                    // including a start or seek in the same block.
+                    let pending = control.pending.take();
+                    control.seek(frame);
+                    control.pending = pending;
+                }
+                Op::Sine { phase, .. } => *phase = 0.0,
+                Op::Lowpass { state, .. } => *state = 0.0,
+                Op::Delay { cursor, filled, .. } => {
+                    *cursor = 0;
+                    *filled = 0;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Last change wins for the next sample, including over a static event.
     pub fn set(&mut self, index: usize, value: f32, ramp: u64) {
         if let Some(Op::Control(control)) = self.ops.get_mut(index) {
@@ -416,9 +439,15 @@ impl Graph {
                     input,
                     ring,
                     cursor,
+                    filled,
                     feedback,
                 } => {
-                    let delayed = ring[*cursor];
+                    let delayed = if *filled == ring.len() {
+                        ring[*cursor]
+                    } else {
+                        *filled += 1;
+                        0.0
+                    };
                     let next = v[*input] + delayed * *feedback;
                     let result = if next.is_finite() {
                         ring[*cursor] = next;

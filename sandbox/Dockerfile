@@ -4,6 +4,7 @@ WORKDIR /src
 COPY core/Cargo.toml core/Cargo.lock ./
 COPY core/src/*.rs ./src/
 COPY core/src/batch/*.rs ./src/batch/
+COPY core/src/session/*.rs ./src/session/
 COPY airlathe/project.schema.json airlathe/capabilities.json /airlathe/
 RUN cargo build --release --locked --no-default-features --lib --bins
 

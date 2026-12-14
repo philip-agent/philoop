@@ -7,6 +7,12 @@ Airlathe has two [execution modes](docs/design.md#execution-modes). Both work wi
 * **Live** follows the audio device clock. Play an instrument, process a WAV or monitor a dry recording through a [Rust signal graph](docs/live.md). Schedule controls, replace the graph with a crossfade and read intermediate samples while it runs.
 * **Batch** processes audio at the pace the computer allows. Preview a few frames, render one project or compare many variations. Combine the same Rust graph with arbitrary Python processors, samples, mixes and native effects. Rust runs the graph and calls Python for custom processors.
 
+For ongoing edits, open a [persistent stereo session](docs/session.md) from
+Rust or Python. Move a scheduled hit, adjust one bus during a delay tail,
+seek and repeat visits, or interrupt queued starts through a separate Stop
+handle. Manual and independently paced outputs work without a device.
+Playback admission leaves Batch, project validation and authoring unchanged.
+
 For example, render a backing track in Batch, loop a phrase in Live and record three passes into one dry take. Reconstruct the monitor signal from the session report and the original inputs. A committed render saves the project, declared sources and assets, and a manifest. By default it also preserves intermediate buffers and available plugin state.
 
 ## Working with a producer

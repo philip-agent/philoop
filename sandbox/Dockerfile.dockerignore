@@ -8,6 +8,8 @@ core/src/**
 !core/src/*.rs
 !core/src/batch/
 !core/src/batch/*.rs
+!core/src/session/
+!core/src/session/*.rs
 !airlathe/
 airlathe/**
 !airlathe/*.py

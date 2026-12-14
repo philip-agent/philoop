@@ -5,6 +5,7 @@ mod graph;
 pub mod monitor;
 pub mod plan;
 pub mod record;
+pub mod session;
 pub mod transport;
 pub const LINE_LIMIT: usize = 16 * 1024 * 1024;
 

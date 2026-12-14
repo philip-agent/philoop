@@ -1,4 +1,25 @@
 {
+  "playback": {
+    "rust": "airlathe_core::session::Session",
+    "python": "airlathe.Playback",
+    "outputs": ["manual", "paced", "device (requires devices feature and matching airlathe-audio)"],
+    "channels": 2,
+    "transport": ["play", "play_from (Python play with visit and frame)", "set_repeat", "audition", "stop"],
+    "feedback": ["status", "timing (paced, nanoseconds)", "capture (paced)", "pull (manual)"],
+    "on_failure": "Silence and reopen. Inspect status.fault and status.fault_at.",
+    "edits": ["bus", "level", "put", "remove", "patch", "control", "delay", "bypass"],
+    "sources": ["same-rate mono/stereo WAV", "stereo PCM", "trusted native Rust Voice"],
+    "inserts": ["stereo Live graph", "stereo delay taps", "trusted native Rust Effect"],
+    "limits": {
+      "rate": [1, 384000], "block": [1, 4096], "queue": 128, "buses": 256,
+      "bus_changes_per_revision": 1024, "hits": 1000000, "overlap": 512,
+      "visits": 65536, "media": 4096, "resident_stereo_frames": 33554432,
+      "streamed_files": 128, "streamed_intervals": 128,
+      "jump_pages_per_interval": 8, "page_frames": 4096, "capture_seconds": 4
+    },
+    "scope": "Playback admission only. Batch projects including Python and plugins remain independently editable and renderable.",
+    "contract": "docs/session.md"
+  },
   "example": {
     "version": 1,
     "rate": 48000,
