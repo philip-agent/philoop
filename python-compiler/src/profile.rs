@@ -195,6 +195,13 @@ fn expand(source: &str, body: &[Stmt], budget: &mut usize) -> Result<ast::Suite>
     Ok(expanded)
 }
 
+// Give all user bindings a private namespace so Waspy resolves helpers
+// such as bool or abs as ordinary functions. This is injective even when
+// authors use our prefix themselves. Keep profile syntax and the ABI entry.
+fn user_name(symbol: &str) -> &str {
+    symbol.strip_prefix("py_").unwrap_or(symbol)
+}
+
 pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
     // Python compares names after NFKC normalization. Change only the lexer
     // payload, preserving the reviewed source, comments and original token
@@ -215,6 +222,14 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
             );
             if !name.is_ascii() {
                 *name = name.nfkc().collect();
+            }
+            ensure!(
+                !matches!(name.as_str(), "__debug__" | "True" | "False" | "None"),
+                "{}: reserved Python name {name}",
+                location(source, span.start().into())
+            );
+            if !matches!(name.as_str(), "tick" | "float" | "range" | "_") {
+                name.insert_str(0, "py_");
             }
         }
         let done = token.is_err();
@@ -238,17 +253,42 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                 let Some(key) = name(&a.target) else {
                     bail!("{loc}: expected a float state name")
                 };
-                ensure!(typed(Some(&a.annotation)) && a.value.as_deref().is_some_and(literal) && functions.is_empty()
-                    && !matches!(key,"range"|"float"|"tick"|"_") && globals.insert(key.to_owned()) && globals.len()<=128,
-                    "{loc}: declare up to 128 unique float globals initialized to float literals before functions");
+                ensure!(
+                    globals.len() < 128,
+                    "{loc}: state limit is 128 float globals"
+                );
+                ensure!(
+                    typed(Some(&a.annotation))
+                        && a.value.as_deref().is_some_and(literal)
+                        && functions.is_empty()
+                        && !matches!(key, "range" | "float" | "tick" | "_")
+                        && globals.insert(key.to_owned()),
+                    "{loc}: declare unique float globals initialized to float literals before functions"
+                );
             }
             Stmt::FunctionDef(f) => {
                 let id = f.name.as_str();
                 let args = &f.args;
-                ensure!(f.decorator_list.is_empty() && f.type_params.is_empty() && typed(f.returns.as_deref())
-                    && args.posonlyargs.is_empty() && args.kwonlyargs.is_empty() && args.vararg.is_none() && args.kwarg.is_none()
-                    && !functions.contains_key(id) && !globals.contains(id) && !matches!(id,"range"|"float"|"_") && functions.len()<32,
-                    "{loc}: expected a unique float function without decorators, generics or variable arguments");
+                ensure!(
+                    functions.len() < 32,
+                    "{loc}: limit is 32 functions including tick"
+                );
+                ensure!(
+                    !matches!(id, "range" | "float" | "_"),
+                    "{loc}: reserved helper name {id}"
+                );
+                ensure!(
+                    f.decorator_list.is_empty()
+                        && f.type_params.is_empty()
+                        && typed(f.returns.as_deref())
+                        && args.posonlyargs.is_empty()
+                        && args.kwonlyargs.is_empty()
+                        && args.vararg.is_none()
+                        && args.kwarg.is_none()
+                        && !functions.contains_key(id)
+                        && !globals.contains(id),
+                    "{loc}: expected a unique float function without decorators, generics or variable arguments"
+                );
                 let mut defined = Names::new();
                 for a in &args.args {
                     let k = a.def.arg.as_str();
@@ -267,7 +307,7 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                     ensure!(
                         args.args
                             .iter()
-                            .map(|a| a.def.arg.as_str())
+                            .map(|a| user_name(a.def.arg.as_str()))
                             .eq(expected.iter().copied()),
                         "{loc}: expected tick({}) in declared control order",
                         expected.join(", ")
@@ -285,8 +325,9 @@ pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
                     for n in &g.names {
                         ensure!(
                             globals.contains(n.as_str()),
-                            "{}: undeclared state {n}",
-                            scope.at(g)
+                            "{}: undeclared state {}",
+                            scope.at(g),
+                            user_name(n.as_str())
                         );
                         scope.writable.insert(n.to_string());
                     }
@@ -345,4 +386,64 @@ fn normalized_duplicates_and_errors_use_original_token_positions() {
         let err = check(src, &["rate"]).unwrap_err().to_string();
         assert!(err.starts_with(&format!("processor.py:{loc}:")), "{err}");
     }
+}
+
+#[test]
+fn reject_reserved_names_and_report_actual_count_limits() {
+    for (src, loc) in [
+        ("__debug__: float = 0.25", "1:1"),
+        ("def __debug__(v: float) -> float:\n    return v", "1:5"),
+        (
+            "def tick(__debug__: float) -> float:\n    return 0.0",
+            "1:10",
+        ),
+        (
+            "def tick(rate: float) -> float:\n    __debug__ = 0.0\n    return rate",
+            "2:5",
+        ),
+        (
+            "def tick(rate: float) -> float:\n    global __debug__\n    return rate",
+            "2:12",
+        ),
+    ] {
+        let msg = check(src, &["rate"]).unwrap_err().to_string();
+        assert!(
+            msg.contains(&format!("{loc}: reserved Python name __debug__")),
+            "{msg}"
+        );
+    }
+    for name in ["range", "float", "_"] {
+        let src = format!("def {name}(a: float) -> float:\n    return a");
+        assert!(check(&src, &["rate"])
+            .unwrap_err()
+            .to_string()
+            .contains("reserved helper"));
+    }
+    let mut helpers = String::new();
+    let mut globals = String::new();
+    for i in 0..32 {
+        helpers.push_str(&format!("def h{i}(a: float) -> float:\n    return a\n"));
+    }
+    for i in 0..128 {
+        globals.push_str(&format!("v{i}: float = 0.0\n"));
+    }
+    let tick = "def tick(rate: float) -> float:\n    return rate";
+    let max = helpers.rfind("def h31").unwrap();
+    check(&format!("{globals}{}{tick}", &helpers[..max]), &["rate"]).unwrap();
+    let err = check(&format!("{helpers}{tick}"), &["rate"]).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("65:1: limit is 32 functions including tick"),
+        "{err}"
+    );
+    let err = check(
+        &format!("{globals}overflow: float = 0.0\n{tick}"),
+        &["rate"],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("129:1: state limit is 128 float globals"),
+        "{err}"
+    );
 }

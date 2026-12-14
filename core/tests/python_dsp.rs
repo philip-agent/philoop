@@ -583,3 +583,17 @@ fn render_all_numeric_comparisons() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn builtin_shadowing_resolves_to_the_authored_helpers() -> Result<()> {
+    let spec = scalar(
+        "def bool(v: float) -> float:\n    return v + 0.125\ndef py_bool(v: float) -> float:\n    return v - 0.25\ndef abs(v: float) -> float:\n    return v * 0.5\ndef tick(rate: float, x: float) -> float:\n    return abs(py_bool(bool(x)))\n".into()
+    );
+    let mut frames = [[0.; 2]; 2];
+    build(&spec)?
+        .instantiate(48000)?
+        .process(0, &mut frames, &[e(1, 0, -0.25)])?;
+    assert_eq!(frames, [[-0.0625; 2], [-0.1875; 2]]);
+    Ok(())
+}
