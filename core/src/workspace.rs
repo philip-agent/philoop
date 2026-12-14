@@ -76,6 +76,51 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
     }
     Ok(())
 }
+
+// Log what actually changed, including implicit parents. Followers must be
+// able to replay this list on the unmodified score. Preserve whole processor
+// changes as a unit, but keep ordinary control edits incremental.
+fn difference(before: &Value, after: &Value) -> Vec<Value> {
+    fn visit(old: &Value, new: &Value, path: &mut Vec<String>, edits: &mut Vec<Value>) {
+        let keys = old
+            .as_object()
+            .unwrap()
+            .keys()
+            .chain(new.as_object().unwrap().keys())
+            .collect::<BTreeSet<_>>();
+        for key in keys {
+            let (a, b) = (old.get(key), new.get(key));
+            if a == b {
+                continue;
+            }
+            path.push(key.clone());
+            let processor = matches!(path[0].as_str(), "instruments" | "effects");
+            let expand = match path.len() {
+                1 => true,
+                2 => {
+                    !processor
+                        || (old[key]["op"] == "processor"
+                            && old[key]["identity"] == new[key]["identity"])
+                }
+                3 => processor && key == "params",
+                _ => false,
+            };
+            if expand && old[key].is_object() && new[key].is_object() {
+                visit(&old[key], &new[key], path, edits);
+            } else {
+                let mut e = json!({"path":path});
+                if let Some(value) = b {
+                    e["value"] = value.clone();
+                }
+                edits.push(e);
+            }
+            path.pop();
+        }
+    }
+    let mut edits = vec![];
+    visit(before, after, &mut vec![], &mut edits);
+    edits
+}
 fn checkpoint(tx: &Transaction, mut cursor: i64) -> Result<Value> {
     let mut groups: Vec<Vec<Value>> = vec![];
     let mut query =
@@ -115,6 +160,17 @@ fn cursor(tx: &Transaction) -> Result<i64> {
     Ok(tx.query_row("SELECT cursor FROM workspace", [], |r| r.get(0))?)
 }
 fn read(path: &Path, shift: i64) -> Result<(Value, Value)> {
+    let (view, pins, _) = read_base(path, shift)?;
+    Ok((view, pins))
+}
+fn project_score(base: &Value, score: &Value) -> Result<Value> {
+    if score == &base["score"] {
+        Ok(base["project"].clone())
+    } else {
+        arrange(&base["project"], score)
+    }
+}
+fn read_base(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     let mut db = connect(path, false)?;
     let tx = db.transaction()?;
     let token = token(&tx)?;
@@ -142,29 +198,23 @@ fn read(path: &Path, shift: i64) -> Result<(Value, Value)> {
         base.parent() == Some(root.as_path()) && base.file_name() == Some(name.as_ref()),
         "expected sibling revision"
     );
-    let mut base = revision(&base, Some(&json!(id)), false)?;
-    let mut v = if score == base["score"] {
-        // The origin was already recompiled and every asset was hashed.
-        for (name, hash) in object(&base["files"])? {
-            ensure!(&pins[name] == hash, "workspace origin pin changed: {name}");
-        }
-        let info = base.as_object_mut().unwrap();
-        for key in ["id", "parent", "decision"] {
-            info.remove(key);
-        }
-        base["project_sha256"] = json!(crate::arrange::digest(&base["project"])?);
-        base
+    let base = revision(&base, Some(&json!(id)), false)?;
+    for (name, hash) in object(&base["files"])? {
+        ensure!(&pins[name] == hash, "workspace origin pin changed: {name}");
+    }
+    let p = project_score(&base, &score)?;
+    let files = if score == base["score"] {
+        base["files"].clone()
     } else {
-        let p = arrange(&base["project"], &score)?;
-        let files = check_files(&p, &root, &pins)?;
-        view(p, files)?
+        check_files(&p, &root, &pins)?
     };
+    let mut v = view(p, files)?;
     v["origin"] = json!(id);
     v["token"] = json!(token);
     v["schema"] = json!(schema);
     v["can_undo"] = json!(position > 0);
     v["can_redo"] = json!(position < end);
-    Ok((v, pins))
+    Ok((v, pins, base))
 }
 pub(crate) fn load(path: &Path) -> Result<Value> {
     let path = path.canonicalize()?;
@@ -184,7 +234,16 @@ fn archive(tx: &Transaction, root: &Path, files: &Value) -> Result<()> {
             migration::verify((!saved).then_some(tx), root, name, hash, &mut [0; 65536])?,
             "workspace input changed: {name}"
         );
-        tx.execute("INSERT INTO files VALUES(?,?)", params![name, hash])?;
+        tx.execute(
+            "INSERT INTO files VALUES(?,?) ON CONFLICT(name) DO NOTHING",
+            params![name, hash],
+        )?;
+        ensure!(
+            tx.query_row("SELECT digest FROM files WHERE name=?", [name], |r| r
+                .get::<_, String>(0))?
+                == hash,
+            "cannot replace pinned asset {name}"
+        );
     }
     Ok(())
 }
@@ -251,6 +310,9 @@ fn save(
     let mut db = connect(path, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(token(&tx)? == r["expected"], "stale workspace token");
+    if shift == 0 && edits.is_empty() {
+        return Ok(v.clone());
+    }
     let (_, seq) = store::head(&tx)?;
     migration::upgrade(&tx, path, seq, None)?;
     let mut pos = cursor(&tx)?;
@@ -311,13 +373,14 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         "redo" => 1,
         _ => 0,
     };
-    let (mut v, mut pins) = read(path, shift)?;
+    let (mut v, mut pins, base) = read_base(path, shift)?;
     exact(&v, r)?;
     ensure!(
         v["schema"] == 2,
         "upgrade requires explicit session approval or fork"
     );
     let mut admissions = vec![];
+    let mut candidates;
     let mut edits = vec![];
     let mut added = json!({});
     let dir = root(path)?;
@@ -326,17 +389,14 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         let mut built = BTreeMap::new();
         let adoption = matches!(op, "check" | "adopt");
         if adoption {
-            let candidates = match r.get("candidates") {
-                Some(c) => c
-                    .as_array()
-                    .context("expected candidates")?
-                    .iter()
-                    .collect::<Vec<_>>(),
-                None => vec![&r["candidate"]],
+            candidates = match r.get("candidates") {
+                Some(c) => c.as_array().context("expected candidates")?.clone(),
+                None => vec![r["candidate"].clone()],
             };
             ensure!(!candidates.is_empty(), "missing candidate");
-            for c in candidates {
+            for c in &mut candidates {
                 exact(&v, c)?;
+                crate::program::normalize_candidate(c)?;
                 let kind = string(c, "kind")?;
                 let id = string(c, "id")?;
                 ensure!(
@@ -375,7 +435,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                 }
             }
         }
-        let p = arrange(&v["project"], &raw)?;
+        let p = project_score(&base, &raw)?;
         for (name, hash) in rows(r, "files")? {
             ensure!(
                 valid_hash(hash) && graph::files(&p).contains(name.as_str()),
@@ -385,33 +445,24 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                 ensure!(old == hash, "cannot replace pinned asset {name}");
             } else {
                 pins[name] = hash.clone();
+            }
+            // A migrated historical pin may have no retained evidence. Only
+            // archive reintroduced bytes when this writer supplies their pin.
+            if v["files"].get(name).is_none() {
                 added[name] = hash.clone();
             }
         }
         let files = check_files(&p, &dir, &pins)?;
         let mut next = view(p, files)?;
-        for k in ["token", "schema", "origin"] {
+        edits = difference(&v["score"], &next["score"]);
+        for k in ["token", "schema", "origin", "can_undo", "can_redo"] {
             next[k] = v[k].clone();
         }
         v = next;
     } else {
-        // Global undo can move across a structural checkpoint. Force followers
-        // to reload and expose the complete change to independent clients.
         let (prior, _) = read(path, 0)?;
         exact(&prior, r)?;
-        for k in object(&prior["score"])?
-            .keys()
-            .chain(object(&v["score"])?.keys())
-            .collect::<BTreeSet<_>>()
-        {
-            if prior["score"].get(k) != v["score"].get(k) {
-                let mut e = json!({"path":[k]});
-                if let Some(value) = v["score"].get(k) {
-                    e["value"] = value.clone();
-                }
-                edits.push(e);
-            }
-        }
+        edits = difference(&prior["score"], &v["score"]);
     }
     if let Some(checked) = r.get("checked") {
         ensure!(checked == &v["digest"], "checked proposal changed");

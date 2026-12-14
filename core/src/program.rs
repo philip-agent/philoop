@@ -42,6 +42,31 @@ fn spec(request: &Value) -> Result<Spec> {
 pub fn source_digest(r: &Value) -> Result<Value> {
     Ok(json!({"digest":spec(r)?.digest()}))
 }
+/// JavaScript serializes e.g. a 440.0 Hz default as 440. Restore the
+/// wire representation of *typed* integral controls at candidate ingress.
+/// Leave every other number (including v1 graph data) and hash untouched.
+pub fn normalize_candidate(candidate: &mut Value) -> Result<()> {
+    let spec = candidate
+        .pointer_mut("/node/spec")
+        .context("missing candidate spec")?;
+    let typed = serde_json::to_value(serde_json::from_value::<Spec>(spec.clone())?)?;
+    for (i, c) in spec["controls"]
+        .as_array_mut()
+        .context("controls")?
+        .iter_mut()
+        .enumerate()
+    {
+        for key in ["min", "max", "default"] {
+            if let Some(integer) = c[key].as_i64() {
+                let canonical = &typed["controls"][i][key];
+                if integer.unsigned_abs() < 1 << 53 && canonical.as_f64() == Some(integer as f64) {
+                    c[key] = canonical.clone();
+                }
+            }
+        }
+    }
+    Ok(())
+}
 fn identity(node: &Value) -> Result<String> {
     let mut declaration = json!({"spec":node["spec"],"artifact":node["artifact"]});
     if !object(&node["dependencies"])?.is_empty() {
@@ -148,6 +173,23 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
     let mut lanes = vec![initial(node, &s)?; count];
     if s.kind == Kind::Effect {
         return Ok(lanes);
+    }
+    // Every lane, including one whose last note was deleted, starts closed.
+    // An explicit gate parameter on a free-running source remains in charge.
+    if node["params"].get("gate").is_none() {
+        if let Some(index) = s
+            .controls
+            .iter()
+            .position(|c| c.name == "gate" && c.default != 0.)
+        {
+            for events in &mut lanes {
+                events.push(Event {
+                    frame: 0,
+                    index: index as u32,
+                    value: 0.,
+                });
+            }
+        }
     }
     let mut notes = vec![];
     for key in score

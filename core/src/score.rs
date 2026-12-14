@@ -406,13 +406,15 @@ impl Score {
             if let Some(inst) = old_instrument {
                 if let Some(notes) = self.scheduled_notes.get_mut(&inst) {
                     notes.remove(id);
-                    keys.insert(("instruments".into(), inst));
+                    // Keep dependencies distinct from explicit edits. A neutral
+                    // parameter in the same gesture cannot cancel a note change.
+                    keys.insert(("schedules".into(), inst));
                 }
             }
             if let Some(inst) = self.raw[kind][id]["instrument"].as_str() {
                 if let Some(notes) = self.scheduled_notes.get_mut(inst) {
                     notes.insert(id.into());
-                    keys.insert(("instruments".into(), inst.into()));
+                    keys.insert(("schedules".into(), inst.into()));
                 }
             }
         }
@@ -446,7 +448,14 @@ impl Score {
                 inverse.push(self.swap(edit, keys)?);
             }
             for (kind, id) in keys.iter() {
-                self.validate(kind, id)?;
+                self.validate(
+                    if kind == "schedules" {
+                        "instruments"
+                    } else {
+                        kind
+                    },
+                    id,
+                )?;
             }
             self.layout.refresh();
             Ok(())

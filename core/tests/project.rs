@@ -81,6 +81,114 @@ fn two_writers_and_revision_checkout() -> Result<()> {
     Ok(())
 }
 #[test]
+fn implicit_backing_and_net_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("live.db");
+    let initial = project(&db, json!({"op":"create","frames":96000}))?;
+    let mut musician = Session::open_native(&db, "artist", Stop::default())?;
+    musician.prepare(128, Output::Manual, Registry::default())?;
+    musician.command(json!({"op":"play","epoch":0}))?;
+    musician.pull(256)?;
+    let path = json!(["tracks", "backing", "gain"]);
+    let edit = |v: &Value, edits: Value| {
+        project(
+            &db,
+            json!({"op":"edit","expected":v["token"],"actor":"producer","edits":edits}),
+        )
+    };
+    let saved = edit(&initial, json!([{"path":path,"value":0.8}]))?;
+    let start = Instant::now();
+    while musician.status()["token"] != saved["token"] {
+        ensure!(start.elapsed().as_secs() < 4, "follower did not converge");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        for event in musician.poll() {
+            assert_eq!(event["kind"], "external");
+        }
+    }
+    musician.pull(128)?;
+    assert_eq!(musician.status()["frame"], 384);
+    let changes = project(&db, json!({"op":"changes","since":initial["token"]}))?;
+    assert_eq!(
+        changes["changes"][0]["edits"],
+        json!([{"path":["tracks","backing"],"value":{"gain":0.8}}])
+    );
+    musician.command(json!({"op":"commit","version":musician.status()["version"],"gesture":"gain","edits":[{"path":path,"value":0.51}]}))?;
+    drain(&mut musician)?;
+    let current = project(&db, json!({"op":"inspect"}))?;
+    assert_eq!(
+        edit(&current, json!([{"path":path,"value":0.51}]))?["token"],
+        current["token"]
+    );
+    musician.command(json!({"op":"undo","version":musician.status()["version"]}))?;
+    drain(&mut musician)?;
+    assert_eq!(
+        project(&db, json!({"op":"inspect"}))?["score"]["tracks"]["backing"]["gain"],
+        0.8
+    );
+    drop(musician);
+    let current = project(&db, json!({"op":"inspect"}))?;
+    let other = edit(&current, json!([{"path":path,"value":0.25}]))?;
+    let undone = project(
+        &db,
+        json!({"op":"undo","actor":"producer","expected":other["token"]}),
+    )?;
+    let neutral = edit(
+        &undone,
+        json!([{"path":path,"value":0.6},{"path":path,"value":0.8}]),
+    )?;
+    assert_eq!(neutral["token"], undone["token"]);
+    assert_eq!(neutral["can_redo"], true);
+    let redo = project(
+        &db,
+        json!({"op":"redo","actor":"producer","expected":neutral["token"]}),
+    )?;
+    assert_eq!(redo["digest"], other["digest"]);
+    Ok(())
+}
+
+fn drain(session: &mut Session) -> Result<()> {
+    let start = Instant::now();
+    while session.status()["pending"] != 0 {
+        ensure!(start.elapsed().as_secs() < 4, "pending write");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        session.poll();
+    }
+    Ok(())
+}
+
+#[test]
+fn plain_legacy_projection_agrees_with_preflight() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let draft = d.path().join("plain.json");
+    let db = d.path().join("plain.db");
+    let graph = json!({"version":1,"frames":512,"rate":48000,"output":"quiet","nodes":{"quiet":{"op":"patch","graph":{"nodes":{"zero":{"op":"control","value":0}},"outputs":["zero","zero"]}}}});
+    std::fs::write(&draft, graph.to_string())?;
+    let expected = project(&draft, json!({"op":"inspect_json"}))?;
+    let plain = project(
+        &draft,
+        json!({"op":"checkout","expected":expected["digest"],"out":db}),
+    )?;
+    let one = project(
+        &db,
+        json!({"op":"edit","expected":plain["token"],"actor":"a","edits":[{"path":["tracks"],"value":{}}]}),
+    )?;
+    let mut remove = json!({"op":"edit","expected":one["token"],"actor":"a","playable":true,"edits":[{"path":["tracks"]}]});
+    assert!(project(&db, remove.clone()).is_err());
+    assert_eq!(
+        project(&db, json!({"op":"inspect"}))?["token"],
+        one["token"]
+    );
+    remove["playable"] = json!(false);
+    let two = project(&db, remove)?;
+    assert_eq!(two["project"]["output"], "quiet");
+    assert_eq!(
+        two["digest"],
+        project(&db, json!({"op":"inspect"}))?["digest"]
+    );
+    Ok(())
+}
+
+#[test]
 fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("w.sqlite");
@@ -125,6 +233,20 @@ fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
         &db,
         json!({"op":"undo","actor":"a","expected":next["token"]}),
     )?;
+    // Reproduce schema-1 migration with an unavailable historical file.
+    // Only a fresh explicit reactivation may retain the returned bytes.
+    rusqlite::Connection::open(&db)?.execute("DELETE FROM evidence", [])?;
+    let prior = project(
+        &db,
+        json!({"op":"edit","actor":"a","expected":prior["token"],"edits":[{"path":["tracks","backing","gain"],"value":0.8}]}),
+    )?;
+    assert!(project(&db,json!({"op":"recover","name":"dry.wav","out":d.path().join("missing.wav"),"expected":prior["token"]})).is_err());
+    edit["expected"] = prior["token"].clone();
+    let again = project(&db, edit.clone())?;
+    let prior = project(
+        &db,
+        json!({"op":"undo","actor":"a","expected":again["token"]}),
+    )?;
     std::fs::write(&wav, "different")?;
     let recovered = d.path().join("restored.wav");
     let receipt = project(
@@ -152,6 +274,81 @@ fn build(db: &Path, token: &Value, id: &str, spec: &Value) -> Result<Value> {
     )?;
     Ok(result["candidate"].clone())
 }
+#[test]
+#[ignore = "explicitly build the reviewed C reed fixture"]
+fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("lanes.sqlite");
+    let v = project(&db, json!({"op":"create","frames":8192}))?;
+    let mut spec: Value =
+        serde_json::from_str(include_str!("../../examples/processors/reed.json"))?;
+    spec["controls"][1]["default"] = json!(1);
+    let mut reed = build(&db, &v["token"], "reed", &spec)?;
+    reed["node"]["params"] = json!({"level":0.5});
+    // JSON.stringify emits 440, 1 and 0 for integral floating-point numbers.
+    for c in reed["node"]["spec"]["controls"].as_array_mut().unwrap() {
+        for field in ["min", "max", "default"] {
+            let n = c[field].as_f64().unwrap();
+            if n.fract() == 0. {
+                c[field] = json!(n as i64);
+            }
+        }
+    }
+    let mut second = reed.clone();
+    second["id"] = json!("second");
+    second["node"]["params"]["level"] = json!(0.25);
+    let mut req = json!({"op":"check","actor":"artist","expected":v["token"],"candidates":[reed,second],"authorized":[reed["node"]["identity"]],"edits":[
+        {"path":["tracks","lead"],"value":{"instruments":["reed","second"]}},
+        {"path":["notes","a"],"value":{"instrument":"reed","pitch":60,"velocity":86,"span":[2048,4096]}}
+    ]});
+    let mut bad = req.clone();
+    bad["candidates"][0]["node"]["spec"]["controls"][0]["default"] = json!(440.00000001);
+    assert!(project(&db, bad).is_err());
+    req["checked"] = project(&db, req.clone())?["digest"].clone();
+    req["op"] = json!("adopt");
+    project(&db, req)?;
+    let mut reg = Registry::default();
+    reg.authorize(reed["node"]["identity"].as_str().unwrap());
+    let mut player = Session::open_native(&db, "artist", Stop::default())?;
+    player.prepare(128, Output::Manual, reg.clone())?;
+    player.command(json!({"op":"play","epoch":0}))?;
+    let mut prior = player.pull(8192)?;
+    assert!(prior[..2048].iter().flatten().all(|&v| v == 0.));
+    assert!(prior[2048..4096].iter().flatten().any(|v| v.abs() > 0.01));
+    assert!(prior[7600..].iter().flatten().all(|v| v.abs() < 1e-6));
+    for (i, edit) in [
+        json!({"path":["notes","a","pitch"],"value":72}),
+        json!({"path":["notes","a","instrument"],"value":"second"}),
+        json!({"path":["notes","a"]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        player.command(json!({"op":"commit","version":player.status()["version"],"gesture":format!("step{i}"),"edits":[edit,
+            {"path":["instruments","reed","params","level"],"value":0.5},
+            {"path":["instruments","second","params","level"],"value":0.25}
+        ]}))?;
+        drain(&mut player)?;
+        let current = cli(&db, json!({"op":"inspect"}))?;
+        player.command(json!({"op":"play","epoch":0}))?;
+        let heard = player.pull(8192)?;
+        assert_ne!(prior, heard);
+        assert_eq!(
+            heard,
+            render(
+                &db,
+                current["token"].as_str().unwrap(),
+                0,
+                8192,
+                reg.clone()
+            )?
+        );
+        prior = heard;
+    }
+    assert!(prior.iter().flatten().all(|&v| v == 0.));
+    Ok(())
+}
+
 #[test]
 #[ignore = "explicitly build reviewed C and Faust fixtures with local compilers"]
 fn native_proof() -> Result<()> {

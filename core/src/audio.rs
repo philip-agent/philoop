@@ -533,7 +533,9 @@ impl Audio {
             }
         }
         for ((kind, id), buses) in &self.scheduled {
-            if keys.contains(&(kind.clone(), id.clone())) {
+            if keys.contains(&(kind.clone(), id.clone()))
+                || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
+            {
                 for (&id, events) in buses
                     .iter()
                     .zip(crate::program::schedules(score, kind, id)?)
@@ -543,7 +545,10 @@ impl Audio {
             }
         }
         for (kind, key) in keys {
-            if matches!(kind.as_str(), "tracks" | "instruments" | "effects") {
+            if matches!(
+                kind.as_str(),
+                "tracks" | "instruments" | "effects" | "schedules"
+            ) {
                 continue;
             } else if score.raw[kind].get(key).is_some()
                 && !(kind == "notes" && self.is_scheduled(score, key)?)
