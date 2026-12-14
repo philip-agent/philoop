@@ -140,7 +140,15 @@ fn native_proof() {
     let source = field_text(&rush["spec"]["source"]);
     assert_eq!(d.app.bench.source, source);
     d.app.bench.source = "invalid C draft".into();
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
     d.click(d.app.bench.save.unwrap().center());
+    assert!(
+        d.app.bench.busy || !d.app.bench.error.is_empty(),
+        "missed build {:?}",
+        d.app.bench.save
+    );
     d.wait(|a| !a.bench.busy && !a.bench.error.is_empty());
     assert!(
         d.app.bench.error.contains("Draft retained"),
@@ -148,6 +156,20 @@ fn native_proof() {
         d.app.bench.error
     );
     assert_eq!(d.app.bench.source, "invalid C draft");
+    d.app.bench.source.clear();
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    d.click(d.app.bench.save.unwrap().center());
+    d.key(Key::Escape, Modifiers::NONE);
+    d.wait(|a| !a.bench.busy && !a.bench.error.is_empty());
+    assert!(d.app.dialog == Dialog::Sources);
+    assert!(
+        d.app.bench.error.contains("Draft retained"),
+        "{}",
+        d.app.bench.error
+    );
+    assert!(d.app.bench.source.is_empty());
     assert_eq!(
         request(&mut agent, json!({"op":"inspect"}))["token"],
         human["token"]
@@ -159,7 +181,15 @@ fn native_proof() {
     d.frame(vec![]);
     let edited = source.replace("0.42f", "0.22f");
     d.app.bench.source = edited.clone();
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
     d.click(d.app.bench.save.unwrap().center());
+    assert!(
+        d.app.bench.busy || !d.app.bench.error.is_empty(),
+        "missed build {:?}",
+        d.app.bench.save
+    );
     d.wait(|a| !a.bench.busy);
     assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
     d.wait(|a| !a.reloading && a.bench.undo.as_ref() == Some(&a.song.as_ref().unwrap().token));
@@ -185,7 +215,11 @@ fn native_proof() {
     assert_eq!(reopened["token"], saved["token"]);
     let undo = request(
         &mut check,
-        json!({"op":"source","offset":-1,"token":saved["token"],"id":"rush"}),
+        json!({"op":"source","offset":-1,"token":saved["token"],"kind":"instruments","id":"rush"}),
+    );
+    assert_eq!(
+        undo["sources"][0]["review"]["identity"],
+        built["identities"][0]
     );
     assert_eq!(undo["sources"][0]["node"]["spec"]["source"], source);
     assert!(check
@@ -206,32 +240,80 @@ fn native_proof() {
             false
         )
         .is_err());
+    // A neutral parameter alongside a real note change must not suppress
+    // rebuilding the prepared schedule. Reverse our sound, not their note.
+    let peer = request(
+        &mut agent,
+        json!({"op":"edit","token":saved["token"],"edits":[
+            {"path":["notes","hit","pitch"],"value":64},
+            {"path":["instruments","rush","params","edge"],"value":0.4}
+        ]}),
+    );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == peer["token"]);
+    let revised = hear(&mut d);
+    assert_ne!(revised, after);
+    assert_eq!(
+        revised,
+        endpin_session::render(
+            &path,
+            peer["token"].as_str().unwrap(),
+            0,
+            48000,
+            agent.grants.registry()
+        )
+        .unwrap()
+    );
+    assert_eq!(d.app.bench.undo.as_deref(), saved["token"].as_str());
     d.app
-        .send(json!({"op":"processor_undo","checked":undo["digest"]}));
+        .send(json!({"op":"processor_undo","target":d.app.bench.undo}));
     d.wait(|a| {
         !a.pending()
             && !a.reloading
             && a.bench.redo.as_ref() == Some(&a.song.as_ref().unwrap().token)
     });
-    assert_eq!(hear(&mut d), before);
+    let reversed = request(&mut agent, json!({"op":"inspect"}));
+    assert_eq!(reversed["score"]["notes"]["hit"]["pitch"], 64);
+    assert_eq!(
+        reversed["score"]["instruments"]["rush"]["spec"]["source"],
+        source
+    );
+    assert_ne!(hear(&mut d), revised);
     let redo = request(
         &mut check,
-        json!({"op":"source","offset":1,"token":d.status()["token"],"id":"rush"}),
+        json!({"op":"preview_revert","token":d.status()["token"],"target":d.app.bench.redo}),
     );
-    assert_eq!(redo["sources"][0]["node"]["spec"]["source"], edited);
+    assert_eq!(
+        redo["score"]["instruments"]["rush"]["spec"]["source"],
+        edited
+    );
     d.app
-        .send(json!({"op":"processor_redo","checked":redo["digest"]}));
+        .send(json!({"op":"processor_redo","target":d.app.bench.redo}));
     d.wait(|a| {
         !a.pending()
             && !a.reloading
             && a.bench.undo.as_ref() == Some(&a.song.as_ref().unwrap().token)
     });
+    assert_eq!(hear(&mut d), revised);
+    let mut rapid = request(&mut agent, json!({"op":"inspect"}));
+    for pitch in [66, 65, 61] {
+        rapid = request(
+            &mut agent,
+            json!({"op":"edit","token":rapid["token"],"edits":[{"path":["notes","hit","pitch"],"value":pitch}]}),
+        );
+    }
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == rapid["token"]);
     assert_eq!(hear(&mut d), after);
     let now = request(&mut agent, json!({"op":"inspect"}));
     let proposal = request(
         &mut agent,
         json!({"op":"propose","token":now["token"],"processors":[rush],"edits":[{"path":["notes","hit","pitch"],"value":70}]}),
     );
+    assert!(agent
+        .request(
+            &json!({"op":"adopt","ticket":proposal["ticket"],"token":now["token"],"edits":[]}),
+            false
+        )
+        .is_err());
     d.app
         .send(json!({"op":"nudge","kind":"notes","ids":["hit"],"dx":0,"dy":1}));
     d.saved();
@@ -256,6 +338,50 @@ fn native_proof() {
     d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == modified["token"]);
     let adjusted = hear(&mut d);
     assert_ne!(adjusted, edited_audio);
+    assert_eq!(modified["reversible"], true);
+    assert!(agent
+        .request(
+            &json!({"op":"preview_revert","target":d.app.bench.undo,"token":modified["token"]}),
+            false
+        )
+        .is_err());
+    let prior = request(
+        &mut agent,
+        json!({"op":"source","token":modified["token"],"offset":-1}),
+    );
+    assert!(prior["differences"].to_string().contains("0.8"));
+    assert!(prior["differences"].to_string().contains("0.4"));
+    d.app
+        .send(json!({"op":"workspace_undo","checked":prior["digest"]}));
+    d.wait(|a| !a.reloading && !a.pending() && a.song.as_ref().unwrap().token != modified["token"]);
+    let previous = request(&mut agent, json!({"op":"inspect"}));
+    assert_eq!(previous["can_redo"], true);
+    d.app.send(json!({"op":"source"}));
+    d.saved();
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    let (button, enabled) = d.app.bench.save_controls.unwrap();
+    assert!(!enabled);
+    assert!(d.app.bench.level.is_some());
+    d.click(button.center());
+    d.frame(vec![]);
+    assert!(!d.app.pending());
+    assert_eq!(
+        request(&mut agent, json!({"op":"inspect"}))["token"],
+        previous["token"]
+    );
+    d.app.dialog = Dialog::None;
+    let next = request(
+        &mut agent,
+        json!({"op":"source","token":previous["token"],"offset":1}),
+    );
+    assert_eq!(next["digest"], modified["digest"]);
+    d.app
+        .send(json!({"op":"workspace_redo","checked":next["digest"]}));
+    d.wait(|a| !a.reloading && !a.pending() && a.song.as_ref().unwrap().token != previous["token"]);
+    let modified = request(&mut agent, json!({"op":"inspect"}));
+    assert_eq!(hear(&mut d), adjusted);
     let mut wet = bloom;
     wet["spec"]["source"] =
         json!(field_text(&wet["spec"]["source"]).replace("2 * drive", "1 * drive"));
@@ -282,6 +408,67 @@ fn native_proof() {
     )
     .unwrap();
     assert_eq!(expected, altered);
+    // The opposite direction. Undo an agent's effect change after a human
+    // note edit and prove the same source cannot be reverted over a peer.
+    d.app
+        .send(json!({"op":"nudge","kind":"notes","ids":["hit"],"dx":0,"dy":1}));
+    d.saved();
+    let current = request(&mut agent, json!({"op":"inspect"}));
+    let preview = request(
+        &mut agent,
+        json!({"op":"preview_revert","token":current["token"],"target":fx["token"]}),
+    );
+    assert!(agent.request(&json!({"op":"revert","token":current["token"],"target":fx["token"],"checked":current["digest"]}),false).is_err());
+    let undone = request(
+        &mut agent,
+        json!({"op":"revert","token":current["token"],"target":fx["token"],"checked":preview["digest"]}),
+    );
+    assert_eq!(undone["digest"], preview["digest"]);
+    assert_eq!(undone["score"]["notes"]["hit"]["pitch"], 63);
+    assert_eq!(
+        undone["score"]["effects"]["bloom"],
+        modified["score"]["effects"]["bloom"]
+    );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == undone["token"]);
+    assert_eq!(
+        hear(&mut d),
+        endpin_session::render(
+            &path,
+            undone["token"].as_str().unwrap(),
+            0,
+            48000,
+            agent.grants.registry()
+        )
+        .unwrap()
+    );
+    // A second writer replaces the same effect at the new token. An
+    // attempted redo of ours must fail, even though the last note is intact.
+    let mut other = Desk::default();
+    let head = request(&mut other, json!({"op":"open","path":path}));
+    for id in head["authorizations"].as_array().unwrap() {
+        assert!(agent.grants.identities().contains(&field_text(id)));
+        request(
+            &mut other,
+            json!({"op":"authorize","identity":id,"token":head["token"]}),
+        );
+    }
+    let mut replacement = wet.clone();
+    replacement["params"]["drive"] = json!(0.55);
+    replacement["previous"] = head["score"]["effects"]["bloom"]["identity"].clone();
+    let replaced = request(
+        &mut other,
+        json!({"op":"change","processors":[replacement],"token":head["token"]}),
+    );
+    assert!(agent
+        .request(
+            &json!({"op":"preview_revert","token":replaced["token"],"target":undone["token"]}),
+            false
+        )
+        .is_err());
+    assert_eq!(
+        request(&mut agent, json!({"op":"inspect"}))["token"],
+        replaced["token"]
+    );
     let mut reopened = Desk::default();
     let report = request(&mut reopened, json!({"op":"inspect","path":revision}));
     let back = request(

@@ -5,6 +5,7 @@ use anyhow::{ensure, Result};
 #[derive(Default)]
 pub struct Bench {
     view: Value,
+    track_id: String,
     selected: usize,
     pub source: String,
     original: String,
@@ -16,6 +17,10 @@ pub struct Bench {
     pub redo: Option<String>,
     #[cfg(test)]
     pub save: Option<Rect>,
+    #[cfg(test)]
+    pub save_controls: Option<(Rect, bool)>,
+    #[cfg(test)]
+    pub level: Option<Rect>,
 }
 
 impl Bench {
@@ -25,22 +30,46 @@ impl Bench {
         if let Some(items) = data["sources"].as_array() {
             let selected = items
                 .iter()
-                .position(|s| s["id"] == self.item["id"] && s["kind"] == self.item["kind"])
+                .position(|s| {
+                    self.track_id == track.id
+                        && s["id"] == self.item["id"]
+                        && s["kind"] == self.item["kind"]
+                })
                 .or_else(|| {
                     items.iter().position(|s| {
                         s["kind"] == "instruments"
                             && track.instrument.as_deref() == s["id"].as_str()
                     })
                 })
-                .unwrap_or(0);
+                .or_else(|| {
+                    items.iter().position(|s| {
+                        data["tracks"][&track.id][s["kind"].as_str().unwrap()]
+                            .as_array()
+                            .is_some_and(|ids| ids.contains(&s["id"]))
+                    })
+                })
+                .unwrap_or(items.len());
+            self.track_id = track.id.clone();
             self.view = data;
             self.select(selected);
         } else if let Some(t) = data["token"].as_str() {
-            if data["action"] == "processor_undo" {
+            if data["changed"] == false {
+                // A neutral control write has no receipt and must leave the
+                // previous selective undo/redo available.
+            } else if data["reversible"] != true {
+                self.undo = None;
+                self.redo = None;
+            } else if data["action"] == "processor_undo" {
                 self.redo = Some(t.into());
                 self.undo = None
-            } else {
+            } else if data["action"].is_null()
+                || data["action"] == "processor_redo"
+                || data["action"] == "controls"
+            {
                 self.undo = Some(t.into());
+                self.redo = None
+            } else {
+                self.undo = None;
                 self.redo = None
             }
             self.view = Value::Null;
@@ -89,12 +118,27 @@ impl Bench {
         let approval = endpin_session::project(
             &song.workspace,
             json!({"op":"digest","spec":spec,"dependencies":dependencies}),
-        )?;
-        Ok(
-            json!({"op":"change","token":song.token,"id":self.item["id"],"spec":spec,
+        );
+        let mut request = json!({"op":"change","token":song.token,"id":self.item["id"],"spec":spec,
             "voices":node["voices"],"release":node["release"],"params":node["params"],"dependencies":dependencies,
-            "authorized_digest":approval["digest"],"edits":self.edits}),
-        )
+            "edits":self.edits});
+        match approval {
+            Ok(v) => request["authorized_digest"] = v["digest"].clone(),
+            Err(e) => request["validation_error"] = json!(format!("{e:#}")),
+        }
+        let old = self.view["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["kind"] == self.item["kind"] && row["id"] == self.item["id"]);
+        match old {
+            Some(row) if row["node"]["op"] == "processor" => {
+                request["previous"] = row["node"]["identity"].clone()
+            }
+            None => request["previous"] = Value::Null,
+            _ => {}
+        }
+        Ok(request)
     }
     fn panel(
         &mut self,
@@ -115,7 +159,7 @@ impl Bench {
         }
         if self.busy {
             ui.spinner();
-            ui.label("Checking the complete revision…");
+            ui.label("Saving or checking this revision. Keep this panel open until Roomful reports the result.");
             return None;
         }
         if !current {
@@ -142,9 +186,9 @@ impl Bench {
                         command = Some(json!({"op":"source"}))
                     }
                     let (op, label) = if offset < 0 {
-                        ("processor_undo", "Undo entire last workspace edit")
+                        ("workspace_undo", "Undo entire last workspace edit")
                     } else {
-                        ("processor_redo", "Redo entire workspace edit")
+                        ("workspace_redo", "Redo entire workspace edit")
                     };
                     if ui.button(label).clicked() {
                         command =
@@ -154,6 +198,15 @@ impl Bench {
             });
             if offset != 0 {
                 ui.colored_label(ACCENT,"History preview. Restoring changes the whole score, including other writers’ edits.");
+                ui.label("Current → proposed");
+                ScrollArea::vertical()
+                    .id_salt("differences")
+                    .max_height(95.)
+                    .show(ui, |ui| {
+                        for line in self.view["differences"].as_array().into_iter().flatten() {
+                            ui.monospace(line.as_str().unwrap_or_default());
+                        }
+                    });
             }
         }
         ui.horizontal(|ui| {
@@ -196,16 +249,62 @@ impl Bench {
                 }
             });
         }
+        if self.item.is_null() {
+            ui.label("No sound on this track. Choose a source or draft an insert.");
+            return command;
+        }
+        let kind = self.item["kind"].as_str().unwrap_or_default();
+        let routes = self.view["tracks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, t)| {
+                t[kind]
+                    .as_array()?
+                    .iter()
+                    .position(|id| id == &self.item["id"])
+                    .map(|i| {
+                        format!(
+                            "{} ({key}) · {} {}",
+                            t["name"].as_str().unwrap_or(key),
+                            if kind == "effects" {
+                                "insert"
+                            } else {
+                                "instrument"
+                            },
+                            i + 1
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        let route = if !self.edits.is_empty() {
+            format!("New insert on {}", track.name)
+        } else if routes.is_empty() {
+            "Unassigned".to_owned()
+        } else {
+            routes.join(", ")
+        };
+        ui.label(format!("{}   ·   {route}", label(&self.item)));
         let instrument = self.item["kind"] == "instruments";
-        let node = &mut self.item["node"];
+        let stored = &self.view["sources"][self.selected]["node"];
+        let build_same = |n: &Value| {
+            ["voices", "release", "dependencies"]
+                .iter()
+                .all(|k| n[k] == stored[k])
+        };
+        let node = &self.item["node"];
         let editable = node["op"] == "processor" && offset == 0;
         let id = node["identity"].as_str().map(str::to_owned);
         if let Some(ref hash) = id {
             ui.monospace(hash);
+            ui.collapsing("Compiler recipe and artifact digest", |ui| {
+                ui.monospace(self.item["artifact_digest"].as_str().unwrap_or_default());
+                ui.monospace(self.item["recipe"].to_string());
+            });
             if !grants.identities().contains(hash)
                 && ui
                     .add_enabled(
-                        current && self.original == self.source,
+                        current && self.original == self.source && build_same(node),
                         Button::new("Trust this saved build for this session"),
                     )
                     .clicked()
@@ -215,18 +314,53 @@ impl Bench {
                 );
             }
         }
+        let node = &mut self.item["node"];
         if node["op"] == "processor" {
+            ui.monospace(format!("Saved controls   {}", stored["params"]));
             if node["dependencies"]
                 .as_object()
                 .is_some_and(|m| !m.is_empty())
             {
                 ui.collapsing("Inline dependencies compiled before this source", |ui| {
                     ScrollArea::both().max_height(110.).show(ui, |ui| {
-                        for (name, source) in node["dependencies"].as_object().unwrap() {
+                        for (name, source) in node["dependencies"].as_object_mut().unwrap() {
                             ui.strong(name);
-                            ui.monospace(source.as_str().unwrap_or_default());
+                            let mut text = source.as_str().unwrap_or_default().to_owned();
+                            if ui
+                                .add(
+                                    TextEdit::multiline(&mut text)
+                                        .id_salt(name)
+                                        .desired_rows(3)
+                                        .code_editor()
+                                        .interactive(editable),
+                                )
+                                .changed()
+                            {
+                                *source = json!(text);
+                            }
                         }
                     });
+                });
+            }
+            if editable && instrument {
+                ui.horizontal(|ui| {
+                    for (k, label, limit) in [
+                        ("voices", "Voices", 16),
+                        ("release", "Release frames", song.frames),
+                    ] {
+                        let mut v = node[k].as_u64().unwrap_or_default();
+                        ui.label(label);
+                        if ui
+                            .add(
+                                DragValue::new(&mut v)
+                                    .range(u64::from(k == "voices")..=limit)
+                                    .clamp_existing_to_range(false),
+                            )
+                            .changed()
+                        {
+                            node[k] = json!(v)
+                        }
+                    }
                 });
             }
             ui.label(format!(
@@ -238,7 +372,7 @@ impl Bench {
         }
         ScrollArea::both()
             .id_salt("source_text")
-            .max_height(220.)
+            .max_height(175.)
             .show(ui, |ui| {
                 ui.add(
                     TextEdit::multiline(&mut self.source)
@@ -249,6 +383,7 @@ impl Bench {
                 );
             });
         if editable {
+            let node = &mut self.item["node"];
             ScrollArea::vertical()
                 .id_salt("controls")
                 .max_height(85.)
@@ -261,28 +396,33 @@ impl Bench {
                         let Some(name) = c["name"].as_str() else {
                             continue;
                         };
-                        if instrument && matches!(name, "freq" | "gate" | "level") {
+                        if instrument && matches!(name, "freq" | "gate") {
                             continue;
                         }
                         let mut value = node["params"][name]
                             .as_f64()
+                            .or_else(|| (instrument && name == "level").then_some(1.0))
                             .or_else(|| c["default"].as_f64())
                             .unwrap_or_default();
-                        if ui
-                            .add(
-                                Slider::new(
-                                    &mut value,
-                                    c["min"].as_f64().unwrap_or(0.)
-                                        ..=c["max"].as_f64().unwrap_or(1.),
-                                )
-                                .text(name),
+                        let slider = ui.add(
+                            Slider::new(
+                                &mut value,
+                                c["min"].as_f64().unwrap_or(0.)..=c["max"].as_f64().unwrap_or(1.),
                             )
-                            .changed()
-                        {
+                            .text(name),
+                        );
+                        #[cfg(test)]
+                        if name == "level" {
+                            self.level = Some(slider.rect);
+                        }
+                        if slider.changed() {
                             node["params"][name] = json!(value);
                         }
                     }
                 });
+            let can_save_controls =
+                current && id.is_some() && self.source == self.original && build_same(node);
+            let dirty = node["params"] != stored["params"];
             ui.label("Build only trusted source. The compiler runs locally. A successful check saves the change. Close and press Space to listen.");
             let build = ui.add_enabled(current, Button::new("Trust source, build, check and save"));
             #[cfg(test)]
@@ -295,14 +435,17 @@ impl Bench {
                     Err(e) => self.error = format!("{e:#}"),
                 }
             }
-            if current
-                && id.is_some()
-                && self.source == self.original
-                && ui.button("Check and save controls only").clicked()
-            {
-                command = Some(
-                    json!({"op":"controls","kind":self.item["kind"],"id":self.item["id"],"params":self.item["node"]["params"],"token":song.token}),
-                );
+            if can_save_controls {
+                let controls = ui.add_enabled(dirty, Button::new("Check and save controls only"));
+                #[cfg(test)]
+                {
+                    self.save_controls = Some((controls.rect, controls.enabled()));
+                }
+                if controls.clicked() {
+                    command = Some(
+                        json!({"op":"controls","kind":self.item["kind"],"id":self.item["id"],"params":self.item["node"]["params"],"token":song.token}),
+                    );
+                }
             }
         }
         command

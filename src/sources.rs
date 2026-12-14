@@ -8,7 +8,8 @@ pub(crate) struct Proposal {
     identities: Vec<String>,
     draft: PathBuf,
 }
-pub fn read(view: &Value, root: &Path, cmd: &Value) -> Result<Value> {
+pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
+    let root = path.parent().context("Missing folder")?;
     let mut items = vec![];
     for kind in ["instruments", "effects"] {
         for (id, node) in view["score"][kind].as_object().into_iter().flatten() {
@@ -38,15 +39,84 @@ pub fn read(view: &Value, root: &Path, cmd: &Value) -> Result<Value> {
                 );
                 data["text"] = json!(String::from_utf8(bytes)?);
             }
-            items.push(json!({"id":id,"kind":kind,"node":data}));
+            let mut item = json!({"id":id,"kind":kind,"node":data});
+            if node["op"] == "processor" {
+                item["recipe"] = node["artifact"]["recipe"].clone();
+                item["artifact_digest"] = node["artifact"]["digest"].clone();
+                // A single-source request also returns Endpin's complete
+                // review. Avoid re-reading the workspace for every menu row.
+                if cmd["id"] == *id && cmd["kind"] == kind {
+                    let review = ep::project(
+                        path,
+                        json!({"op":"source","expected":cmd["token"],"kind":kind,"id":id,"offset":cmd.get("offset").cloned().unwrap_or(json!(0))}),
+                    )?;
+                    ensure!(
+                        review["digest"] == view["digest"]
+                            && review["identity"] == node["identity"],
+                        "Source changed during review"
+                    );
+                    item["review"] = review;
+                }
+            }
+            items.push(item);
+        }
+    }
+    ensure!(
+        cmd.get("id").is_none() || !items.is_empty(),
+        "Unknown source"
+    );
+    let mut differences = vec![];
+    if cmd["offset"].as_i64().is_some_and(|n| n != 0) {
+        let current = snapshot(path, Some(field(cmd, "token")?))?;
+        for kind in [
+            "instruments",
+            "effects",
+            "tracks",
+            "notes",
+            "clips",
+            "regions",
+            "takes",
+            "tempo",
+        ] {
+            let (a, b) = (&current["score"][kind], &view["score"][kind]);
+            if a == b {
+                continue;
+            }
+            let keys = [a, b]
+                .into_iter()
+                .flat_map(|v| v.as_object().into_iter().flat_map(|m| m.keys()))
+                .collect::<BTreeSet<_>>();
+            if keys.is_empty() {
+                differences.push(format!("{kind}   {a} → {b}"))
+            }
+            for id in keys {
+                if a[id] == b[id] {
+                    continue;
+                }
+                let summary = |v: &Value| {
+                    if v["op"] == "processor" {
+                        format!(
+                            "{}   {}   voices {}   release {}",
+                            v["identity"], v["params"], v["voices"], v["release"]
+                        )
+                    } else {
+                        v.to_string()
+                    }
+                };
+                differences.push(format!(
+                    "{kind}/{id}   {} → {}",
+                    summary(&a[id]),
+                    summary(&b[id])
+                ));
+            }
         }
     }
     Ok(
-        json!({"sources":items,"offset":view["offset"],"digest":view["digest"],"can_undo":view["can_undo"],"can_redo":view["can_redo"],"token":view["token"],"tracks":view["score"]["tracks"],"authorizations":view["authorizations"]}),
+        json!({"sources":items,"differences":differences,"offset":view["offset"],"digest":view["digest"],"can_undo":view["can_undo"],"can_redo":view["can_redo"],"token":view["token"],"tracks":view["score"]["tracks"],"authorizations":view["authorizations"]}),
     )
 }
 impl Desk {
-    pub(crate) fn propose(&mut self, cmd: &Value) -> Result<Value> {
+    pub(crate) fn propose(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
         self.pending = None;
         let path = self.path()?.to_owned();
         let draft = path.with_file_name(format!("roomful-{}.draft.json", Uuid::new_v4()));
@@ -68,7 +138,7 @@ impl Desk {
             )?,
         )?;
         let pending = self
-            .build(cmd, &path, &draft)
+            .build(cmd, &path, &draft, desktop)
             .with_context(|| format!("Draft retained at {}", draft.display()))?;
         let response = json!({"ticket":pending.ticket,"checked":pending.request["checked"],"identities":pending.identities,"draft":draft,"status":"Checked complete revision"});
         self.pending = Some(pending);
@@ -77,7 +147,7 @@ impl Desk {
         }
         Ok(response)
     }
-    fn build(&self, cmd: &Value, path: &Path, draft: &Path) -> Result<Proposal> {
+    fn build(&self, cmd: &Value, path: &Path, draft: &Path, desktop: bool) -> Result<Proposal> {
         self.view(cmd)?;
         let token = field(cmd, "token")?;
         let specs = match cmd.get("processors") {
@@ -89,9 +159,19 @@ impl Desk {
         let mut identities = vec![];
         let mut registry = self.grants.registry();
         for item in specs {
+            if let Some(message) = item["validation_error"].as_str() {
+                bail!("{message}")
+            }
             let mut request = json!({"op":"build","expected":token,"spec":item["spec"],"id":field(item,"id")?,
                 "authorized_digest":field(item,"authorized_digest")?});
-            for k in ["voices", "release", "params", "dependencies", "kind"] {
+            for k in [
+                "voices",
+                "release",
+                "params",
+                "dependencies",
+                "kind",
+                "previous",
+            ] {
                 if let Some(value) = item.get(k) {
                     request[k] = value.clone()
                 }
@@ -103,7 +183,8 @@ impl Desk {
             identities.push(id.to_owned());
             candidates.push(candidate.clone());
         }
-        let mut request = json!({"op":"check","expected":token,"actor":"author","candidates":candidates,
+        let actor = if desktop { "musician" } else { "agent" };
+        let mut request = json!({"op":"check","expected":token,"actor":actor,"candidates":candidates,
             "edits":cmd.get("edits").cloned().unwrap_or(json!([]))});
         // Endpin resolves the final score (including simultaneous edits), then
         // runs the same 128-frame Manual engine as desktop Play through the end.
@@ -117,9 +198,19 @@ impl Desk {
         })
     }
     pub(crate) fn adopt(&mut self, cmd: &Value) -> Result<Value> {
+        ensure!(
+            cmd.as_object().is_some_and(|m| m
+                .keys()
+                .all(|k| matches!(k.as_str(), "token" | "ticket" | "op" | "checked"))),
+            "Adoption accepts only the original token, ticket and checked digest"
+        );
         let mut proposal = self.pending.take().context("Check the draft again")?;
         ensure!(
-            cmd["ticket"] == proposal.ticket && cmd["token"] == proposal.request["expected"],
+            cmd["ticket"] == proposal.ticket
+                && cmd["token"] == proposal.request["expected"]
+                && cmd
+                    .get("checked")
+                    .is_none_or(|d| d == &proposal.request["checked"]),
             "Draft or song changed"
         );
         let mut registry = self.grants.registry();
@@ -139,7 +230,7 @@ impl Desk {
             self.grants.allow(id)?
         }
         Ok(
-            json!({"token":saved["token"],"checked":saved["digest"],"previous":previous,"identities":proposal.identities,"draft":proposal.draft,"status":"Saved checked processor revision"}),
+            json!({"token":saved["token"],"changed":saved["token"]!=cmd["token"],"reversible":saved["reversible"],"checked":saved["digest"],"previous":previous,"identities":proposal.identities,"draft":proposal.draft,"status":"Saved checked processor revision"}),
         )
     }
 }

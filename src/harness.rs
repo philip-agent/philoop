@@ -9,9 +9,42 @@ use std::{
 };
 
 pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
+    ensure!(
+        cmd.as_object()
+            .is_some_and(|obj| obj.keys().all(|key| matches!(
+                key.as_str(),
+                "op" | "token"
+                    | "path"
+                    | "text"
+                    | "track"
+                    | "frames"
+                    | "regions"
+                    | "notes"
+                    | "clips"
+                    | "provider"
+                    | "model"
+                    | "entry"
+                    | "listen"
+            ))),
+        "Use frames or regions to select a passage"
+    );
+    if cmd.get("notes").is_some() || cmd.get("clips").is_some() {
+        ensure!(
+            cmd["frames"].is_array(),
+            "Supply the exact frame range of the selected items"
+        );
+    }
     let request = field(cmd, "text")?;
     ensure!(!request.trim().is_empty(), "Enter a request");
     let mut t = json!({"version":1,"workspace":path.file_name().unwrap().to_string_lossy(),"expected_token":v["token"],"project_sha256":v["project_sha256"],"digest":v["digest"],"request":request});
+    ensure!(
+        cmd.get("regions").is_none() || cmd.get("frames").is_none(),
+        "Choose frames or sections"
+    );
+    ensure!(
+        cmd.get("track").is_some() || (cmd.get("notes").is_none() && cmd.get("clips").is_none()),
+        "Include the selected track"
+    );
     if let Some(names) = cmd.get("regions") {
         let names = names
             .as_array()
@@ -30,6 +63,7 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
             t["spans"] = json!(spans)
         }
     } else if let Some(interval) = cmd.get("frames") {
+        ensure!(interval.is_array(), "Supply a frame pair");
         t["frames"] = json!(span(v, interval)?)
     }
     if let Some(track) = cmd.get("track") {
@@ -39,7 +73,11 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         t["track"] = track.clone();
         for kind in ["notes", "clips"] {
             if let Some(ids) = cmd.get(kind) {
-                for id in ids.as_array().context("Invalid selection")? {
+                for id in ids
+                    .as_array()
+                    .filter(|ids| !ids.is_empty())
+                    .context("Invalid selection")?
+                {
                     let entry = &v["score"][kind][id.as_str().context("Invalid ID")?];
                     ensure!(
                         entry.is_object()
@@ -51,6 +89,12 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                                 entry["track"].as_str().unwrap_or("backing") == key
                             },
                         "Selection changed"
+                    );
+                    let [left, right] = span(v, &entry["span"])?;
+                    let [start, end] = span(v, &cmd["frames"])?;
+                    ensure!(
+                        start <= left && right <= end,
+                        "Selection outside the approved interval"
                     );
                 }
                 t[kind] = ids.clone();
@@ -242,6 +286,7 @@ struct Review {
     scope: Value,
     folder: PathBuf,
     pins: Vec<(PathBuf, String)>,
+    epoch: u64,
 }
 fn pin(path: &Path) -> Result<(PathBuf, String)> {
     Ok((path.into(), hash(path)?))
@@ -333,6 +378,7 @@ fn review(desk: &Desk, cmd: &Value) -> Result<Review> {
         scope,
         folder,
         pins,
+        epoch: 0,
     })
 }
 
@@ -343,24 +389,58 @@ pub struct Harness {
     tools: Vec<(PathBuf, String)>,
     active: Option<Job>,
     installer: Option<Job>,
+    fence: Fence,
+}
+
+/// Independent of the serial authoring queue. Dropping the exclusive lock
+/// revokes both existing and freshly started listeners, even after a crash.
+#[derive(Default, Clone)]
+pub struct Fence(Arc<Mutex<Run>>);
+#[derive(Default)]
+struct Run {
+    epoch: u64,
+    lease: Option<(fs::File, PathBuf, Arc<Mutex<Child>>)>,
+}
+impl Fence {
+    pub fn revoke(&self) {
+        let mut run = self.0.lock().unwrap();
+        run.epoch += 1;
+        if let Some((file, scope, child)) = run.lease.take() {
+            drop(file);
+            let _ = fs::remove_file(scope);
+            let _ = child.lock().unwrap().kill();
+        }
+    }
+}
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        for file in ["scope.json", "owner.lock", "settings.json", "progress.json"] {
+            let _ = fs::remove_file(self.0.join(file));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
 }
 struct Job {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stage: PathBuf,
     started: Instant,
     output: thread::JoinHandle<Vec<u8>>,
     install: Option<Install>,
     progress: Value,
+    cleanup: Option<Staging>,
 }
 impl Job {
     fn stop(&mut self) {
         let _ = fs::remove_file(self.stage.join("scope.json"));
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 impl Drop for Harness {
     fn drop(&mut self) {
+        self.fence.revoke();
         for j in [&mut self.active, &mut self.installer]
             .into_iter()
             .flatten()
@@ -413,18 +493,23 @@ fn spawn(
         out
     });
     Ok(Job {
-        child,
+        child: Arc::new(Mutex::new(child)),
         stage,
         started: Instant::now(),
         output,
         install,
         progress: Value::Null,
+        cleanup: None,
     })
 }
 impl Harness {
+    pub fn fence(&self) -> Fence {
+        self.fence.clone()
+    }
     pub fn handle(&mut self, desk: &mut Desk, cmd: &Value) -> Result<Value> {
         let op = field(cmd, "op")?;
         if op == "cancel_harness" {
+            self.fence.revoke();
             if let Some(j) = &mut self.active {
                 j.stop()
             }
@@ -519,7 +604,8 @@ impl Harness {
             }
             "review" => {
                 self.review = None;
-                let plan = review(desk, cmd)?;
+                let mut plan = review(desk, cmd)?;
+                plan.epoch = self.fence.0.lock().unwrap().epoch;
                 let result = json!({"review":plan.info});
                 self.review = Some(plan);
                 Ok(result)
@@ -541,6 +627,9 @@ impl Harness {
                 c.args(&argv[1..])
                     .current_dir(desk.path()?.parent().unwrap());
                 fs::create_dir(&plan.folder)?;
+                let stage = Staging(plan.folder.clone());
+                let lease = fs::File::create_new(plan.folder.join("owner.lock"))?;
+                lease.try_lock()?;
                 let settings = &plan.info["listening"]["settings"];
                 if !settings.is_null() {
                     defaults()?;
@@ -548,16 +637,22 @@ impl Harness {
                     fresh(&file, &serde_json::to_vec(settings)?)?;
                     c.env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", file);
                 }
+                let scope = plan.folder.join("scope.json");
                 fresh(
                     &plan.folder.join("scope.json"),
                     &serde_json::to_vec(&plan.scope)?,
                 )?;
-                self.active = Some(spawn(
+                let mut run = self.fence.0.lock().unwrap();
+                ensure!(plan.epoch == run.epoch, "Listening request cancelled");
+                let mut job = spawn(
                     c,
                     plan.folder,
                     Some(field(&plan.info, "stdin")?.to_owned()),
                     None,
-                )?);
+                )?;
+                run.lease = Some((lease, scope, job.child.clone()));
+                job.cleanup = Some(stage);
+                self.active = Some(job);
                 Ok(json!({}))
             }
             _ => {
@@ -584,7 +679,8 @@ impl Harness {
             if j.install.is_some() && j.started.elapsed() > Duration::from_secs(300) {
                 j.stop()
             }
-            if !install {
+            let status = j.child.lock().unwrap().try_wait()?;
+            if !install && status.is_none() {
                 if let Some(p) = preview_report(&j.stage) {
                     if p != j.progress {
                         j.progress = p;
@@ -592,9 +688,12 @@ impl Harness {
                     }
                 }
             }
-            let Some(status) = j.child.try_wait()? else {
+            let Some(status) = status else {
                 continue;
             };
+            if !install {
+                self.fence.revoke();
+            }
             let j = slot.take().unwrap();
             // A descendant can keep the pipe open. Give the reader time to
             // drain without waiting indefinitely for unrelated processes.
@@ -625,10 +724,7 @@ impl Harness {
                 return Ok(Some(result));
             }
             let progress = preview_report(&j.stage).unwrap_or(j.progress);
-            for name in ["scope.json", "settings.json", "progress.json"] {
-                let _ = fs::remove_file(j.stage.join(name));
-            }
-            let _ = fs::remove_dir(&j.stage);
+            drop(j.cleanup);
             let summary = if progress.is_null() {
                 "The harness received no mix previews.".into()
             } else if snapshot(desk.path()?, None).is_ok_and(|v| v["token"] == progress["token"]) {
@@ -684,5 +780,53 @@ fn installation_requires_a_local_entry_and_vacant_destination() -> Result<()> {
         fs::read(destination.join("node_modules/@openai/codex/bin/codex.js"))?,
         b"fixture"
     );
+    Ok(())
+}
+
+#[test]
+fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()> {
+    const ROOT: &str = "ROOMFUL_TEST_HARNESS_ROOT";
+    if let Some(p) = env::var_os(ROOT) {
+        let dir = PathBuf::from(p);
+        fs::write(dir.join("running"), b"")?;
+        thread::sleep(Duration::from_secs(4));
+        fs::write(dir.join("finished"), b"")?;
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let stage = root.join("run");
+    fs::create_dir(&stage)?;
+    let owner = fs::File::create_new(stage.join("owner.lock"))?;
+    owner.try_lock()?;
+    let scope = stage.join("scope.json");
+    fs::write(&scope, b"{}")?;
+    let mut c = program(&env::current_exe()?);
+    c.env(ROOT, root).args([
+        "--exact",
+        "harness::revoke_stops_the_selected_child_without_waiting_for_authoring",
+    ]);
+    let mut job = spawn(c, stage.clone(), None, None)?;
+    let child = job.child.clone();
+    job.cleanup = Some(Staging(stage.clone()));
+    let mut h = Harness::default();
+    h.active = Some(job);
+    let fence = h.fence();
+    fence.0.lock().unwrap().lease = Some((owner, scope.clone(), child.clone()));
+    let start = Instant::now();
+    while !root.join("running").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(5));
+    }
+    fence.revoke();
+    assert!(!scope.exists());
+    assert!(fs::File::open(stage.join("owner.lock"))?.try_lock().is_ok());
+    drop(h);
+    assert!(child
+        .lock()
+        .unwrap()
+        .try_wait()?
+        .is_some_and(|status| !status.success()));
+    assert!(!stage.exists() && !root.join("finished").exists());
     Ok(())
 }

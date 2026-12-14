@@ -36,6 +36,8 @@ pub struct Track {
     pub instrument: Option<String>,
     #[serde(default)]
     pub instruments: Vec<String>,
+    #[serde(default)]
+    pub processors: Vec<String>,
     #[serde(skip)]
     pub index: crate::model::Index,
     pub gain: f32,
@@ -108,6 +110,8 @@ pub struct Catalog {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Event {
+    #[serde(skip)]
+    completed: bool,
     pub load_id: Option<u64>,
     closed: bool,
     pub song: Option<Song>,
@@ -168,21 +172,37 @@ pub fn background_command(path: PathBuf) -> Command {
 }
 
 pub struct Bridge {
-    #[cfg(test)]
-    writer: std::thread::JoinHandle<()>,
+    writer: Option<std::thread::JoinHandle<()>>,
+    pending: usize,
+    fence: roomful::harness::Fence,
     pub grants: roomful::Grants,
-    commands: std::sync::mpsc::Sender<Value>,
+    commands: Option<std::sync::mpsc::Sender<Value>>,
     pub events: Receiver<Event>,
     requested: u64,
     received: u64,
     candidate: Option<Event>,
 }
 
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.fence.revoke();
+        self.commands.take();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
 impl Bridge {
     #[cfg(test)]
     pub fn shutdown(self) {
-        drop(self.commands);
-        self.writer.join().unwrap();
+        drop(self)
+    }
+    pub fn unsettled(&self) -> bool {
+        self.pending > 0
+    }
+    pub fn revoke(&self) {
+        self.fence.revoke()
     }
 
     pub fn start(ctx: Context) -> std::io::Result<Self> {
@@ -190,14 +210,17 @@ impl Bridge {
         let (tx, events) = channel();
         let desk = roomful::Desk::default();
         let grants = desk.grants.clone();
-        let _writer = std::thread::Builder::new()
+        let harness = roomful::harness::Harness::default();
+        let fence = harness.fence();
+        let owner = std::thread::Builder::new()
             .name("Roomful authoring".into())
-            .spawn(move || author(desk, writer, tx, ctx))?;
+            .spawn(move || author(desk, harness, writer, tx, ctx))?;
         Ok(Self {
-            #[cfg(test)]
-            writer: _writer,
+            writer: Some(owner),
+            pending: 0,
+            fence,
             grants,
-            commands,
+            commands: Some(commands),
             events,
             requested: 0,
             received: 0,
@@ -213,6 +236,9 @@ impl Bridge {
     /// once its following requests have settled. A failed load leaves the worker
     /// on the last successful workspace, so retain that exact reply.
     pub fn settle(&mut self, mut event: Event) -> Option<Event> {
+        if event.completed {
+            self.pending -= 1;
+        }
         if event.closed {
             self.received = self.requested;
             self.candidate = None;
@@ -248,9 +274,13 @@ impl Bridge {
         if load {
             message["load_id"] = Value::from(self.requested + 1);
         }
-        self.commands.send(message).map_err(|_| {
+        if message["op"] == "cancel_harness" {
+            self.revoke()
+        }
+        self.commands.as_ref().unwrap().send(message).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Authoring bridge closed")
         })?;
+        self.pending += 1;
         if load {
             self.requested += 1;
         }
@@ -262,7 +292,18 @@ impl Bridge {
 // A separate trusted command can explicitly export an old Python project.
 fn legacy_export(desk: &roomful::Desk, cmd: &Value) -> anyhow::Result<Value> {
     use std::io::Write;
-    desk.view(cmd)?;
+    let view = desk.view(cmd)?;
+    let [start, stop] = roomful::export_bounds(&view, cmd)?;
+    let out = std::path::absolute(roomful::field(cmd, "path")?)?;
+    anyhow::ensure!(
+        !out.try_exists()? && !out.is_symlink(),
+        "Choose a fresh WAV name"
+    );
+    let folder = tempfile::tempdir_in(
+        out.parent()
+            .ok_or_else(|| anyhow::anyhow!("Missing folder"))?,
+    )?;
+    let staged = folder.path().join("mix.wav");
     let mut child = python_command()
         .args([
             "-I",
@@ -284,6 +325,8 @@ export_wav(p,path.parent,bounds,Path(cmd['path']))
         .stdout(Stdio::null())
         .spawn()?;
     let mut input = cmd.clone();
+    input["path"] = serde_json::json!(staged);
+    input["regions"] = serde_json::json!([[start, stop]]);
     input["workspace"] = serde_json::json!(desk.path()?);
     let written = child
         .stdin
@@ -297,17 +340,57 @@ export_wav(p,path.parent,bounds,Path(cmd['path']))
         "Legacy export failed. {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    validate_legacy_wav(&staged, &view, stop - start)?;
+    desk.view(cmd)?;
+    std::fs::hard_link(&staged, &out)?;
     Ok(serde_json::json!({"exported":true,"status":"Exported legacy WAV"}))
 }
 
+fn validate_legacy_wav(staged: &std::path::Path, view: &Value, frames: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        staged.is_file() && !staged.is_symlink(),
+        "Legacy export produced no WAV"
+    );
+    let mut wave = airlathe_core::Wave::open(staged)?;
+    anyhow::ensure!(
+        wave.rate as u64 == view["rate"] && wave.frames as u64 == frames && wave.channels == 2,
+        "Legacy WAV has unexpected format or duration"
+    );
+    for i in (0..wave.frames).step_by(65536) {
+        anyhow::ensure!(
+            wave.read(i, (i + 65536).min(wave.frames))?
+                .iter()
+                .all(|x| x.is_finite()),
+            "Invalid legacy WAV samples"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_export_requires_a_complete_new_wave() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.wav");
+    let v = serde_json::json!({"rate":48000});
+    assert!(validate_legacy_wav(&path, &v, 16).is_err());
+    std::fs::write(&path, b"RIFF").unwrap();
+    assert!(validate_legacy_wav(&path, &v, 16).is_err());
+    std::fs::write(
+        &path,
+        roomful::listen::wav(48000, &[[0.; 2]; 16], false).unwrap(),
+    )
+    .unwrap();
+    assert!(validate_legacy_wav(&path, &v, 16).is_ok());
+    assert!(validate_legacy_wav(&path, &v, 17).is_err());
+}
 fn author(
     mut desk: roomful::Desk,
+    mut harness: roomful::harness::Harness,
     rx: Receiver<Value>,
     tx: std::sync::mpsc::Sender<Event>,
     ctx: Context,
 ) {
-    let mut harness = roomful::harness::Harness::default();
-    let emit = |data: Value| {
+    let emit = |data: Value, completed| {
         let mut event = serde_json::from_value(data).unwrap_or_else(|e| Event {
             error: Some(format!("Invalid authoring response. {e}")),
             ..Default::default()
@@ -315,6 +398,7 @@ fn author(
         if let Some(s) = &mut event.song {
             s.reindex()
         }
+        event.completed = completed;
         let sent = tx.send(event).is_ok();
         ctx.request_repaint();
         sent
@@ -326,6 +410,8 @@ fn author(
                 let source = matches!(
                     op,
                     "source"
+                        | "workspace_undo"
+                        | "workspace_redo"
                         | "change"
                         | "authorize"
                         | "processor_undo"
@@ -349,7 +435,7 @@ fn author(
                     Err(e) => serde_json::json!({"error":format!("{e:#}"),"load_id":cmd["load_id"],
                         "finished":op=="run_harness","exported":matches!(op,"export"|"legacy_export")}),
                 };
-                if !emit(result) {
+                if !emit(result, true) {
                     return;
                 }
             }
@@ -361,7 +447,7 @@ fn author(
             Err(e) => serde_json::json!({"error":format!("{e:#}"),"finished":true}),
             Ok(None) => continue,
         };
-        if !emit(progress) {
+        if !emit(progress, false) {
             return;
         }
     }

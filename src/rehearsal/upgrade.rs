@@ -77,6 +77,14 @@ fn inspection_play_export_and_cancel_do_not_touch_legacy_bytes() {
         .send(json!({"op":"export","path":path,"regions":[[0,1024]]}));
     d.wait(|a| a.status.contains("Exported"));
     assert!(path.is_file());
+    d.app.send(json!({"op":"import","path":path,"start":10}));
+    assert!(d.wait_for_error().contains("upgrade"));
+    assert!(!std::fs::read_dir(d.dir.path())
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("roomful-")));
+    d.app.dialog = Dialog::None;
+    d.unchanged();
     // Same-value release goes through Endpin's no-op check.
     let song = d.app.song.clone().unwrap();
     d.app.control(&song.tracks[0], "gain", json!(1));

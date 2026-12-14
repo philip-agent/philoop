@@ -1,5 +1,6 @@
 //! Exercise the two shipping executables copied out of the checkout.
 use anyhow::{ensure, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -96,6 +97,26 @@ fn verify_mix(root: &Path, path: &Path, ids: &[String], wav: &Path) -> Result<()
     Ok(())
 }
 
+fn verify_listen(heard: &Value, token: &Value, wav: &Path) -> Result<()> {
+    let meta: Value = serde_json::from_str(heard["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(meta["token"], *token);
+    let audio = heard["content"].as_array().unwrap().last().unwrap();
+    assert_eq!(audio["mimeType"], "audio/wav");
+    let mut clip = hound::WavReader::new(std::io::Cursor::new(
+        STANDARD.decode(audio["data"].as_str().unwrap())?,
+    ))?;
+    let mut export = hound::WavReader::open(wav)?;
+    assert_eq!(clip.duration(), export.duration());
+    assert_eq!(clip.spec().sample_rate, export.spec().sample_rate);
+    assert!(clip
+        .samples::<i16>()
+        .map(Result::unwrap)
+        .eq(export
+            .samples::<f32>()
+            .map(|v| (v.unwrap() * 32768.).round() as i16)));
+    Ok(())
+}
+
 #[test]
 fn standalone_agent_and_mcp() -> Result<()> {
     let dir = package()?;
@@ -119,6 +140,8 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let scope =
         roomful::listen::Listener::new(&path, &edited, json!([[0, 1200]]), Default::default());
     let file = root.join("scope.json");
+    let owner = fs::File::create_new(root.join("owner.lock"))?;
+    owner.try_lock()?;
     fs::write(&file, serde_json::to_vec(scope.scope())?)?;
     let mut cmd = app(root, "roomful-agent");
     cmd.arg("--listen").arg(root);
@@ -161,6 +184,14 @@ fn standalone_agent_and_mcp() -> Result<()> {
         mcp.call(call(json!({})))?["result"]["content"][2]["type"],
         "audio"
     );
+    // Simulate a host dying before it could remove the scope file.
+    drop(owner);
+    assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
+    let mut next = app(root, "roomful-agent");
+    next.arg("--listen").arg(root);
+    let mut fresh = Client::new(next)?;
+    fresh.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
+    assert_eq!(fresh.call(call(json!({})))?["result"]["isError"], true);
     fs::remove_file(file)?;
     assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
     Ok(())
@@ -204,23 +235,29 @@ fn native_proof_standalone() -> Result<()> {
         let spec: airlathe_core::processor::Spec = serde_json::from_str(source).unwrap();
         json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":params})
     });
-    let built=cli.call(json!({"op":"change","token":new["token"],"processors":processors,"edits":[
+    let proposal=cli.call(json!({"op":"propose","token":new["token"],"processors":processors,"edits":[
         {"path":["tracks","lead"],"value":{"instruments":["rush"],"effects":["bloom"]}},
         {"path":["notes","hit"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
     ]}))?;
+    // JSON clients round-trip only an opaque ticket and an exact digest.
+    // Candidate numbers and compiled bytes stay inside the authoring worker.
+    let built=cli.call(json!({"op":"adopt","ticket":proposal["ticket"],"token":new["token"],"checked":proposal["checked"]}))?;
+    assert_eq!(built["checked"], proposal["checked"]);
     drop(cli);
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(desktop(root, &path, &[], false)?["token"], built["token"]);
     assert!(desktop(root, &path, &[], true).is_err());
     let mut cli = Client::new(app(root, "roomful-agent"))?;
     let saved = cli.call(json!({"op":"open","path":path}))?;
+    assert_eq!(saved["digest"], proposal["checked"]);
+    assert_eq!(saved["token"], built["token"]);
     for id in &ids {
         cli.call(json!({"op":"authorize","token":saved["token"],"identity":id}))?;
     }
     let wav: PathBuf = root.join("mix.wav");
     cli.call(json!({"op":"export","token":saved["token"],"path":wav}))?;
     let heard = cli.call(json!({"op":"listen","token":saved["token"]}))?;
-    assert_eq!(heard["content"][1]["mimeType"], "audio/wav");
+    verify_listen(&heard, &saved["token"], &wav)?;
     verify_mix(root, &path, &ids, &wav)?;
     let version = root.join("editable.json");
     cli.call(json!({"op":"publish","token":saved["token"],"path":version}))?;
@@ -235,11 +272,20 @@ fn native_proof_standalone() -> Result<()> {
         fresh.call(json!({"op":"authorize","token":copy["token"],"identity":id}))?;
     }
     let before = desktop(root, checkout, &ids, true)?;
+    let initial = fresh.call(json!({"op":"listen","token":copy["token"]}))?;
+    verify_listen(&initial, &copy["token"], &wav)?;
     let edited=fresh.call(json!({"op":"edit","token":copy["token"],"edits":[
         {"path":["notes","hit","pitch"],"value":66},{"path":["effects","bloom","params","drive"],"value":0.75}
     ]}))?;
     let after = desktop(root, checkout, &ids, true)?;
+    assert_eq!(after["token"], edited["token"]);
     assert_ne!(after["pcm_sha256"], before["pcm_sha256"]);
+    let edited_wav = root.join("edited.wav");
+    fresh.call(json!({"op":"export","token":edited["token"],"path":edited_wav}))?;
+    verify_mix(root, checkout, &ids, &edited_wav)?;
+    let paired = fresh.call(json!({"op":"listen","token":edited["token"]}))?;
+    assert_eq!(paired["content"][1], initial["content"][1]);
+    verify_listen(&paired, &edited["token"], &edited_wav)?;
     eprintln!("Checked-out editable revision after note and drive edits on isolated PATH: {after}");
     let previous = fresh.call(json!({"op":"inspect","token":edited["token"],"offset":-1}))?;
     fresh.call(json!({"op":"undo","token":edited["token"],"checked":previous["digest"]}))?;
@@ -249,8 +295,91 @@ fn native_proof_standalone() -> Result<()> {
     );
     let bundle = root.join("bundle");
     let current = fresh.call(json!({"op":"inspect"}))?;
+    let neutral=fresh.call(json!({"op":"edit","token":current["token"],"edits":[{"path":["effects","bloom","params","drive"],"value":0.4}]}))?;
+    assert_eq!(neutral["token"], current["token"]);
+    for spelling in ["0.400", "4.0e-01"] {
+        let equivalent: Value = serde_json::from_str(spelling)?;
+        let write=fresh.call(json!({"op":"edit","token":current["token"],"edits":[{"path":["effects","bloom","params","drive"],"value":equivalent}]}))?;
+        assert_eq!(write["token"], current["token"]);
+        assert_ne!(write["reversible"], true);
+    }
+    assert_eq!(
+        fresh.call(json!({"op":"inspect","token":neutral["token"],"offset":1}))?["digest"],
+        edited["digest"]
+    );
     fresh.call(json!({"op":"bundle","token":current["token"],"path":bundle}))?;
     assert!(bundle.join("play.json").is_file() && bundle.join("edit/revision.json").is_file());
     assert_eq!(fs::read(&wav)?, fs::read(bundle.join("mix.wav"))?);
+    Ok(())
+}
+
+#[test]
+fn exact_section_scope_and_checked_global_history() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    let mut cli = Client::new(app(root, "roomful-agent"))?;
+    let path = root.join("agent.sqlite");
+    let sound = cli.call(json!({"op":"new","path":path,"seconds":2,"bpm":120}))?;
+    let wav = root.join("tone.wav");
+    cli.call(json!({"op":"export","token":sound["token"],"path":wav}))?;
+    let imported = cli.call(json!({"op":"import","token":sound["token"],"path":wav,"start":0}))?;
+    let clip = imported["score"]["clips"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    let section = json!([{"beat":0.25},{"beat":1.25}]);
+    let original=cli.call(json!({"op":"edit","token":imported["token"],"edits":[
+      {"path":["regions"],"value":{"Turn":[1000,12800]," Turn ":section}},
+      {"path":["notes","bare"],"value":{"pitch":56,"velocity":88,"instrument":"01","span":"Turn"}},
+      {"path":["notes","second"],"value":{"pitch":65,"velocity":90,"instrument":"01","span":" Turn "}},
+      {"path":["clips",clip,"span"],"value":" Turn "}
+    ]}))?;
+    let portion = root.join("exact.wav");
+    cli.call(json!({"op":"export","path":portion,"token":original["token"],"regions":[" Turn "]}))?;
+    assert_eq!(hound::WavReader::open(portion)?.duration(), 24000);
+    let bad = root.join("wrong.wav");
+    for fields in [
+        json!({"regions":"Turn"}),
+        json!({"span":[12,18]}),
+        json!({"regions":[1,2]}),
+        json!({"regions":[["a",7]]}),
+    ] {
+        let mut cmd = json!({"op":"export","token":original["token"],"path":bad});
+        cmd.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert!(cli.call(cmd).is_err());
+        assert!(!bad.exists());
+    }
+    let task = root.join("bad.json");
+    assert!(cli.call(json!({"op":"handoff","token":original["token"],"text":"Change pitch","path":task,"notes":["bare"],"frames":[1000,12800]})).is_err());
+    assert!(!task.exists() && !root.join("bad.song.json").exists());
+    let removed =
+        cli.call(json!({"op":"section","token":original["token"],"name":" Turn ","remove":true}))?;
+    assert_eq!(removed["score"]["regions"], json!({"Turn":[1000,12800]}));
+    assert_eq!(removed["score"]["notes"]["bare"]["span"], "Turn");
+    assert_eq!(removed["score"]["notes"]["second"]["span"], section);
+    assert_eq!(removed["score"]["clips"][clip]["span"], section);
+    let mut head = removed.clone();
+    for (op, offset, expected) in [("undo", -1, &original), ("redo", 1, &removed)] {
+        let reviewed = cli.call(json!({"op":"inspect","token":head["token"],"offset":offset}))?;
+        assert_eq!(reviewed["digest"], expected["digest"]);
+        for extra in [
+            json!({}),
+            json!({"checked":"wrong"}),
+            json!({"checked":reviewed["digest"],"target":original["token"]}),
+            json!({"checked":reviewed["digest"],"global":false}),
+        ] {
+            let mut cmd = json!({"op":op,"token":head["token"]});
+            cmd.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert!(cli.call(cmd).is_err());
+        }
+        head = cli.call(json!({"op":op,"token":head["token"],"checked":reviewed["digest"]}))?;
+        assert_eq!(head["score"], expected["score"]);
+    }
     Ok(())
 }

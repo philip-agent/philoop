@@ -81,6 +81,23 @@ fn span(view: &Value, interval: &Value) -> Result<[u64; 2]> {
         interval,
     )
 }
+pub fn export_bounds(view: &Value, cmd: &Value) -> Result<[u64; 2]> {
+    ensure!(
+        cmd.as_object().is_some_and(|obj| obj
+            .keys()
+            .all(|key| matches!(key.as_str(), "op" | "token" | "path" | "regions"))),
+        "Use regions with one section name or one frame pair"
+    );
+    let regions = match cmd.get("regions") {
+        Some(v) => v
+            .as_array()
+            .context("Expected a list of passages")?
+            .as_slice(),
+        None => &[],
+    };
+    ensure!(regions.len() <= 1, "Choose one passage");
+    span(view, regions.first().unwrap_or(&json!([0, view["frames"]])))
+}
 pub fn snapshot(path: &Path, expected: Option<&str>) -> Result<Value> {
     let v = ep::project(path, json!({"op":"inspect"}))?;
     if let Some(t) = expected {
@@ -215,12 +232,37 @@ impl Desk {
                     json!({"op":"digest","spec":cmd["spec"],"dependencies":cmd.get("dependencies").cloned().unwrap_or(json!({}))}),
                 )
             }
-            "propose" | "change" => return self.propose(cmd),
+            "propose" | "change" => return self.propose(cmd, desktop),
             "adopt" => return self.adopt(cmd),
             _ => {}
         }
         let path = self.path()?.to_owned();
-        let view = if matches!(op, "source" | "authorize") && cmd.get("offset").is_some() {
+        let keys: &[&str] = match op {
+            "undo" | "redo" | "workspace_undo" | "workspace_redo" => &["op", "token", "checked"],
+            "processor_undo" | "processor_redo" | "preview_revert" => &["op", "token", "target"],
+            "revert" => &["op", "token", "target", "checked"],
+            "authorize" => {
+                ensure!(
+                    cmd.get("offset").is_none() || cmd.get("target").is_none(),
+                    "Review one destination at a time"
+                );
+                &["op", "token", "identity", "target", "offset"]
+            }
+            _ => &[],
+        };
+        if !keys.is_empty() {
+            ensure!(
+                cmd.as_object()
+                    .is_some_and(|m| m.keys().all(|k| keys.contains(&k.as_str()))),
+                "Unexpected fields for {op}"
+            );
+        }
+        let view = if matches!(op, "preview_revert" | "authorize") && cmd.get("target").is_some() {
+            ep::project(
+                &path,
+                json!({"op":"preview_revert","expected":field(cmd,"token")?,"target":field(cmd,"target")?}),
+            )?
+        } else if matches!(op, "source" | "authorize") && cmd.get("offset").is_some() {
             ep::project(
                 &path,
                 json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
@@ -237,9 +279,16 @@ impl Desk {
             ep::project_with_registry(&path, req, self.grants.registry())
         };
         match op {
+            "preview_revert" => {
+                field(cmd, "target")?;
+                Ok(view)
+            }
+            "revert" => run(
+                json!({"op":"revert","target":field(cmd,"target")?,"checked":field(cmd,"checked")?}),
+            ),
             "changes" => ep::project(&path, json!({"op":"changes","since":field(cmd,"since")?})),
             "bundle" => run(json!({"op":"bundle","out":target()?})),
-            "source" => sources::read(&view, root, cmd),
+            "source" => sources::read(&view, &path, cmd),
             "authorize" => {
                 let id = field(cmd, "identity")?;
                 ensure!(
@@ -252,26 +301,35 @@ impl Desk {
                 Ok(json!({"status":"Processor approved for this session"}))
             }
             "undo" | "redo" => {
-                let mut action = json!({"op":op,"playable":true});
-                if let Some(digest) = cmd.get("checked") {
-                    action["checked"] = digest.clone()
-                }
-                run(action)
+                run(json!({"op":op,"playable":true,"checked":field(cmd,"checked")?}))
             }
-            "processor_undo" | "processor_redo" | "controls" => {
-                let result = if op == "controls" {
-                    run(
+            "processor_undo" | "processor_redo" | "workspace_undo" | "workspace_redo"
+            | "controls"
+                if desktop =>
+            {
+                let result = match op {
+                    "controls" => run(
                         json!({"op":"edit","edits":[{"path":[cmd["kind"],cmd["id"],"params"],"value":cmd["params"]}],"playable":true}),
-                    )?
-                } else {
-                    let mut action =
-                        json!({"op":op.trim_start_matches("processor_"),"playable":true});
-                    if let Some(digest) = cmd.get("checked") {
-                        action["checked"] = digest.clone()
+                    )?,
+                    "workspace_undo" | "workspace_redo" => run(
+                        json!({"op":op.trim_start_matches("workspace_"), "playable":true,"checked":field(cmd,"checked")?}),
+                    )?,
+                    _ => {
+                        // Reverse our exact change only. Endpin verifies
+                        // intervening edits and rejects overlapping writes.
+                        let target = field(cmd, "target")?;
+                        let preview = ep::project(
+                            &path,
+                            json!({"op":"preview_revert","expected":token,"target":target}),
+                        )?;
+                        run(
+                            json!({"op":"revert","target":target,"checked":field(&preview,"digest")?}),
+                        )?
                     }
-                    run(action)?
                 };
-                Ok(json!({"token":result["token"],"action":op,"status":"Saved checked revision"}))
+                Ok(
+                    json!({"token":result["token"],"action":op,"changed":result["token"]!=token,"reversible":result["reversible"],"status":"Saved checked revision"}),
+                )
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "fork" => {
@@ -311,18 +369,7 @@ impl Desk {
             }
             "export" => {
                 let out = target()?;
-                let regions = cmd["regions"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                ensure!(regions.len() <= 1, "Choose one passage");
-                let [a, b] = span(
-                    &view,
-                    &regions
-                        .first()
-                        .cloned()
-                        .unwrap_or(json!([0, view["frames"]])),
-                )?;
+                let [a, b] = export_bounds(&view, cmd)?;
                 if a == 0 && view["frames"] == b {
                     let mut result = run(json!({"op":"export","out":out}))?;
                     result["exported"] = json!(true);
@@ -357,7 +404,12 @@ impl Desk {
             }
             "section" => {
                 let mut regions = view["score"].get("regions").cloned().unwrap_or(json!({}));
-                let name = field(cmd, "name")?.trim();
+                let name = field(cmd, "name")?;
+                let name = if cmd["remove"] == true {
+                    name
+                } else {
+                    name.trim()
+                };
                 let mut edits = vec![];
                 if cmd["remove"] == true {
                     let bounds = regions
@@ -382,6 +434,10 @@ impl Desk {
                 run(json!({"op":"edit","edits":edits}))
             }
             "import" => {
+                ensure!(
+                    view["schema"] == 2,
+                    "Approve the workspace upgrade or fork before importing audio"
+                );
                 let src = Path::new(field(cmd, "path")?);
                 let start = cmd["start"].as_u64().context("Missing start")?;
                 let frames = view["frames"].as_u64().unwrap();
@@ -418,11 +474,23 @@ impl Desk {
                     .file_stem()
                     .context("Missing filename")?
                     .to_string_lossy();
-                run(json!({"op":"edit","files":{name.clone():before},"edits":[
+                let result = run(json!({"op":"edit","files":{name.clone():before},"edits":[
                     {"path":["tracks",key],"value":{"name":title}},
                     {"path":["takes",key],"value":name},
                     {"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}
-                ]}))
+                ]}));
+                // Never delete an ambiguous or replaced recording. Clean only
+                // a verified private copy if a fresh read confirms rejection.
+                if result.is_err()
+                    && snapshot(&path, None).is_ok_and(|fresh| fresh["files"].get(&name).is_none())
+                    && !dst.is_symlink()
+                    && hash(&dst).is_ok_and(|d| d == before)
+                {
+                    fs::remove_file(&dst).with_context(|| {
+                        format!("Import rejected. The copy remains at {}", dst.display())
+                    })?;
+                }
+                result
             }
             _ => bail!("Unknown authoring operation {op}"),
         }

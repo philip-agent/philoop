@@ -106,8 +106,24 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             )
         });
         ids.insert(id, tracks.len());
+        let mut processors = vec![];
+        for kind in ["instruments", "effects"] {
+            for key in row[kind].as_array().into_iter().flatten() {
+                let name = field_str(key)?;
+                let n = &score[kind][&name];
+                if let Some(hash) = n["identity"].as_str() {
+                    processors.push(format!(
+                        "{kind}/{name} {}  {} voices, {} release  {}",
+                        hash.get(..12).unwrap_or(hash),
+                        n["voices"],
+                        n["release"],
+                        n["params"]
+                    ));
+                }
+            }
+        }
         tracks.push(
-            json!({"name":name,"id":id,"instrument":instrument,"instruments":instruments,
+            json!({"name":name,"id":id,"instrument":instrument,"instruments":instruments,"processors":processors,
             "gain":row["gain"].as_f64().unwrap_or(1.),"pan":row["pan"].as_f64().unwrap_or_default(),
             "mute":row["mute"]==true,"solo":row["solo"]==true,"notes":[],"clips":[]}),
         );

@@ -90,6 +90,12 @@ impl Listener {
     ) -> Result<(Value, Value)> {
         let permitted = || -> Result<()> {
             if let Some(p) = permission {
+                let owner =
+                    fs::File::open(p.with_file_name("owner.lock")).context("Listening ended")?;
+                ensure!(
+                    matches!(owner.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                    "Listening ended"
+                );
                 ensure!(
                     serde_json::from_slice::<Value>(&fs::read(p)?)? == self.scope,
                     "Listening ended"

@@ -108,6 +108,14 @@ impl Agent {
             if t.name != old.name {
                 changes.push(format!("{} → {}", old.name, t.name));
             }
+            if t.processors != old.processors {
+                changes.push(format!(
+                    "{}   Sound\n{} → {}",
+                    t.name,
+                    old.processors.join(", "),
+                    t.processors.join(", ")
+                ));
+            }
             if t.gain != old.gain {
                 changes.push(format!("{}   {} → {}", t.name, db(old.gain), db(t.gain)));
             }

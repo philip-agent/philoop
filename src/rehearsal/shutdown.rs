@@ -118,3 +118,56 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn accepted_export_and_section_survive_process_exit() {
+    const ROOT: &str = "ROOMFUL_TEST_EXPORT_ROOT";
+    if let Some(parent) = std::env::var_os(ROOT) {
+        let dir = tempfile::tempdir_in(parent).unwrap();
+        let path = dir.path().join("song.sqlite");
+        let app = Studio::start(
+            &Context::default(),
+            json!({"op":"new","seconds":2,"path":path}),
+            Output::Manual,
+        )
+        .unwrap();
+        let mut d = Desktop { app, dir };
+        d.wait(|a| !a.opening());
+        d.frame(vec![]);
+        let out = d.dir.path().join("song.wav");
+        d.app.probes.wav_path = Some(out.clone());
+        d.key(Key::E, Modifiers::COMMAND);
+        d.check();
+        assert!(d.app.exporting || out.is_file());
+        d.app
+            .send(json!({"op":"section","span":[123,456],"name":"Return"}));
+        assert!(d.draw_frame(vec![], true) || !d.app.bridge.unsettled());
+        d.check();
+        let _ = d.dir.keep();
+        return;
+    }
+    let parent = tempfile::tempdir().unwrap();
+    assert!(bridge::background_command(std::env::current_exe().unwrap())
+        .env(ROOT, parent.path())
+        .args([
+            "--exact",
+            "rehearsal::shutdown::accepted_export_and_section_survive_process_exit"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let song = std::fs::read_dir(parent.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        hound::WavReader::open(song.join("song.wav"))
+            .unwrap()
+            .duration(),
+        96000
+    );
+    let read = roomful::snapshot(&song.join("song.sqlite"), None).unwrap();
+    assert_eq!(read["score"]["regions"]["Return"], json!([123, 456]));
+}

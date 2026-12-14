@@ -127,6 +127,9 @@ impl Studio {
             }
             _ => {
                 if self.pending()
+                    || (self.bridge.unsettled()
+                        && !self.bridge.opening()
+                        && matches!(op, "new" | "open" | "fork" | "demo"))
                     || self.gesture.is_some()
                     || (self.playing
                         && matches!(
@@ -154,7 +157,14 @@ impl Studio {
         }
         if matches!(
             op,
-            "source" | "change" | "controls" | "processor_undo" | "processor_redo" | "authorize"
+            "source"
+                | "change"
+                | "controls"
+                | "processor_undo"
+                | "processor_redo"
+                | "authorize"
+                | "workspace_undo"
+                | "workspace_redo"
         ) {
             self.bench.busy = true;
         }
@@ -381,6 +391,9 @@ impl Studio {
         };
         if input.viewport().close_requested() {
             self.stop();
+            if self.agent.running {
+                self.bridge.revoke();
+            }
         }
         // We consume a Stop before egui can record the physical keydown.
         // Keep that edge ourselves. Some backends omit the repeat bit.

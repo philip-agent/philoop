@@ -801,7 +801,7 @@ impl Studio {
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
-        if !self.pending() && !self.opening() {
+        if !self.pending() && !self.opening() && !self.bridge.unsettled() && !self.agent.running {
             self.closing = false;
         }
         let song = self.song.clone();
@@ -868,10 +868,24 @@ impl Studio {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.stop();
             self.abort();
-            if self.opening() || self.pending() || matches!(self.dialog, Dialog::Error(_)) {
+            if self.agent.running {
+                self.bridge.revoke();
+            }
+            if self.opening()
+                || self.pending()
+                || self.bridge.unsettled()
+                || self.agent.running
+                || self.exporting
+                || matches!(self.dialog, Dialog::Error(_))
+                || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
+            {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.closing = true;
-                if self.pending() && self.upgrade.is_none() {
+                if self.agent.running {
+                    self.status = "Listening revoked. Waiting for the harness to exit.".into();
+                } else if (self.pending() || self.bridge.unsettled() || self.exporting)
+                    && self.upgrade.is_none()
+                {
                     self.status = "Waiting for edits to save. Close again when saved.".into();
                 }
             } else if !self.unconfirmed.is_empty() {

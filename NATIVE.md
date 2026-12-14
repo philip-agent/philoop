@@ -6,8 +6,8 @@ The desktop and `roomful-agent` share the Rust authoring service. They use Endpi
 
 1. Create a short song. Draw a few notes with **2**, then press **Space** to hear them and stop.
 2. Select the track. Click the song title and choose **Sound source and controls**. The original starter source is readable here. **Draft C replacement** targets the selected instrument ID, preserving its notes. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool.
-3. Inspect the code, controls and any inline dependencies. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `roomful-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
-4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in Project.
+3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `roomful-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
+4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in Project. These buttons remember this window's latest sound change. Later note edits survive. If another writer changed that same sound, review the new version before continuing.
 5. After reopening, review each processor and approve its exact saved build for this session. The identity covers source and compiled archive. Only trust builds with known provenance. An offline hash is not evidence that a compiler produced a particular binary from the displayed text. Choose **Inspect previous revision** or **Inspect next revision** to review a history target, including its own identities. Those restore buttons undo or redo the **entire workspace edit**, potentially including another writer's work. They check the reviewed digest and current token. Timeline Ctrl+Z continues to target this editor's gestures.
 
 Existing legacy starter declarations reference a Python file as data. Two reviewed line-ending variants map to the original Rust kernels. This compatibility path does not run a Python interpreter. Other legacy code and plugin-only processing can require the optional Python tools. Use **Project → Legacy Python export** only for explicitly trusted projects. Play has no offline fallback.
@@ -59,7 +59,22 @@ Read [Rush](examples/rush.json) and [Bloom](examples/bloom.json) as JSON objects
 
 Inspect the returned `checked` digest, identities and retained draft. Send `{"op":"adopt","token":"T","ticket":"the returned ticket"}` in the same process. Adoption cannot replace any part of the checked request. `change` combines propose and adopt. For an existing source use `source` to read its exact spec, dependencies, params, voices and release. Supply those fields and the same ID with the edited spec. For parameter-only changes use `edit` with a path like `["effects","bloom","params","drive"]`. Keep a stale draft, inspect `changes` with `since` equal to the previous token, and reconcile against the new score before trying again.
 
-After reopen, explicitly `authorize` each externally verified `identity` with the current token before processing. For history review, `inspect`, `source` and `authorize` also accept `offset` of -1 or 1 with the current token. Supply the target view's digest as `checked` to `undo` or `redo` with the current token. These are workspace-wide operations.
+Use `source` with both `kind` and `id` for the full Endpin review, including source digest and compiler provenance. On replacement, include `previous` with the exact reviewed processor identity. Use null to require a vacant ID. Omit for a legacy starter replacement.
+
+The optional `checked` on `adopt` must match the staged digest exactly. The ticket always binds that digest, even if a JSON client changes how it writes numbers.
+
+### Undo a sound while keeping someone else's note
+
+Save the token returned by a reversible adoption, control edit or reversal as R. Inspect the workspace again to get the current token T. Request the resulting whole score before committing. Replace D below with the reviewed preview's digest.
+
+```json
+{"op":"preview_revert","token":"T","target":"R"}
+{"op":"revert","token":"T","target":"R","checked":"D"}
+```
+
+This reverses the exact transaction including any bundled assignment or note edits. It preserves later disjoint edits and fails on a conflicting change. For redo use the new reversal token as R. On reopen, explicitly `authorize` each independently verified `identity` with the current token before processing. To review an identity only in the proposed reversal, supply `target` with R on `authorize`. These approvals never come from the song.
+
+**Whole-workspace navigation** is a separate action. For history review, `inspect`, `source` and `authorize` accept `offset` of -1 or 1 with the current token. Supply that target view's digest as `checked` to `undo` or `redo` with the current token. This can undo another writer's edit. The destination is required in both directions. Do not pass a selective target or a global flag here. A selective reversal never falls back to global history.
 
 ### Project and file operations
 

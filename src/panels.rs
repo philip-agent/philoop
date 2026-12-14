@@ -111,7 +111,8 @@ impl Studio {
         if self.dialog == Dialog::None {
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        let saving = self.dialog == Dialog::Sources && self.bench.busy;
+        if !saving && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.dialog = Dialog::None;
             return;
         }
@@ -146,6 +147,13 @@ impl Studio {
             .id(Id::new(("dialog", title)))
             .collapsible(false)
             .resizable(false)
+            .default_height(if current == Dialog::Sources {
+                (ctx.screen_rect().height() - 100.).max(260.)
+            } else {
+                420.
+            })
+            .vscroll(current == Dialog::Sources)
+            .max_height((ctx.screen_rect().height() - 100.).max(260.))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .default_width(width);
         let mut stay = true;
@@ -158,7 +166,7 @@ impl Studio {
                     self.dialog = Dialog::Harness;
                     stay = false;
                 }
-                if ui.button("Close").clicked() {
+                if ui.add_enabled(!saving, Button::new("Close")).clicked() {
                     stay = false;
                 }
             });
@@ -229,20 +237,22 @@ impl Studio {
                             self.send(json!({"op":"source"}));
                             stay = false;
                         }
-                        for (op, text, enabled) in [
+                        for (op, text, target) in [
                             (
                                 "processor_undo",
                                 "Undo sound change",
-                                self.bench.undo.as_ref() == Some(&s.token),
+                                self.bench.undo.clone(),
                             ),
                             (
                                 "processor_redo",
                                 "Redo sound change",
-                                self.bench.redo.as_ref() == Some(&s.token),
+                                self.bench.redo.clone(),
                             ),
                         ] {
-                            if enabled && ui.add_enabled(ready, Button::new(text)).clicked() {
-                                self.send(json!({"op":op}));
+                            if target.is_some()
+                                && ui.add_enabled(ready, Button::new(text)).clicked()
+                            {
+                                self.send(json!({"op":op,"target":target}));
                                 stay = false
                             }
                         }
