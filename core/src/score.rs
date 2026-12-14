@@ -199,26 +199,6 @@ fn solo(v: &Value) -> usize {
 }
 
 impl Score {
-    /// Materialize the first mixer field as one ordinary parent edit. The
-    /// inverse removes the row, so replay never leaves an explicit default.
-    pub fn expand_backing(&self, edits: &mut [Value]) {
-        let mut exists = self.raw["tracks"].get("backing").is_some();
-        for edit in edits {
-            let p = &edit["path"];
-            if p[0] != "tracks" || p[1] != "backing" || !supported(edit) {
-                continue;
-            }
-            if p.as_array().unwrap().len() == 2 {
-                exists = edit.get("value").is_some();
-            } else if !exists && edit.get("value").is_some() {
-                let mut row = json!({});
-                row[p[2].as_str().unwrap()] = edit["value"].clone();
-                edit["path"] = json!(["tracks", "backing"]);
-                edit["value"] = row;
-                exists = true;
-            }
-        }
-    }
     pub fn load(mut data: Value) -> Result<Self> {
         let raw = data["score"].take();
         let rate = data["rate"].as_u64().context("rate")?.try_into()?;

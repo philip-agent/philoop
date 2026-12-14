@@ -435,26 +435,18 @@ impl Session {
             .map(|p| p.edits.as_slice())
             .unwrap_or_default();
         self.score.restore_with_keys(&diff, &mut keys);
-        self.score.expand_backing(&mut edits);
-        // Compare the final objects to the state before the whole gesture.
-        // Parent replacement, deletion and repeated leaf writes may overlap.
-        let mut before = std::collections::BTreeMap::new();
-        if op == "commit" {
-            for edit in &edits {
-                let p = &edit["path"];
-                if let (Some(kind), Some(key)) = (p[0].as_str(), p[1].as_str()) {
-                    before
-                        .entry((kind, key))
-                        .or_insert_with(|| self.score.raw[kind].get(key).cloned());
-                }
+        // Compose before applying. Every discarded path must keep its exact
+        // stored representation, including decimal beats near frame boundaries.
+        let final_group = (|| {
+            if op == "cancel" {
+                return Ok(Vec::new());
             }
-        }
-        let final_group = if op == "cancel" {
-            Ok(Vec::new())
-        } else {
+            if matches!(op, "commit" | "audition") {
+                edits = workspace::gesture(&self.score, &edits)?;
+            }
             self.score.apply(&edits, &mut keys)
-        };
-        let mut inverse = match final_group {
+        })();
+        let inverse = match final_group {
             Ok(inv) => inv,
             Err(e) => {
                 self.score.restore(restore_preview);
@@ -469,27 +461,6 @@ impl Session {
             }
         };
         let same = self.preview.as_ref().is_some_and(|p| p.edits == edits);
-        // Neutral rows in a mixed release must not become dependencies of
-        // targeted Undo. Every swap has one inverse in reverse order.
-        before.retain(|&(kind, key), old| score::same(self.score.raw[kind].get(key), old.as_ref()));
-        if op == "commit" {
-            let keep: Vec<_> = edits
-                .iter()
-                .zip(inverse.iter().rev())
-                .map(|(e, prior)| {
-                    let p = &e["path"];
-                    !before.contains_key(&(p[0].as_str().unwrap(), p[1].as_str().unwrap()))
-                        && !score::same(e.get("value"), prior.get("value"))
-                })
-                .collect();
-            if self.preview.is_none() {
-                keys.retain(|(kind, key)| !before.contains_key(&(kind.as_str(), key.as_str())));
-            }
-            let mut forward = keep.iter();
-            let mut backward = keep.iter().rev();
-            edits.retain(|_| *forward.next().unwrap());
-            inverse.retain(|_| *backward.next().unwrap());
-        }
         let noop = op == "commit" && edits.is_empty();
         if noop && self.preview.is_none() {
             return Ok(self.reply(&[], None));

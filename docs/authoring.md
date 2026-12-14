@@ -87,6 +87,19 @@ The project API restores integral floats in typed processor control
 declarations and generated event values for editable JSON input, then
 verifies the existing identities and arrangement signature.
 
+The clock integrates decimal beats exactly. An edit returning the same
+binary64 float keeps the existing digits at that position, even when
+the other endpoint of a span changes. At 48 kHz and 120 bpm the saved
+`{"beat":0.0088124999999999992}` starts at frame 211. Returning it as
+`{"beat":0.0088125}` with a gain edit keeps frame 211. To move deliberately
+to frame 212 use `{"beat":"141/16000"}` or the frame number. Use fractions
+when exact beat values must survive transfer to a new song.
+
+Each atomic gesture records only its net changes. A drag back to the
+starting pitch with a new velocity saves only velocity, so a selective
+source reversal can still restore a previous pitch. Two separate saved
+pitch edits each count as changes even if the second restores the first.
+
 JavaScript Number cannot preserve arbitrary v1 graphs. A parse/stringify
 cycle may turn `1.0` into `1`, lose a negative zero or round a large
 integer. For an exact copy use `fork` or `publish` and `checkout` with

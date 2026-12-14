@@ -192,6 +192,117 @@ fn drain(session: &mut Session) -> Result<()> {
 }
 
 #[test]
+fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("beats.db");
+    let wav = d.path().join("tap.wav");
+    let mut f = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    for i in 0..1024 {
+        f.write_sample(if i == 0 { 16384i16 } else { 0 })?;
+    }
+    f.finalize()?;
+    // Two decimal spellings of one JS Number straddle the rounding boundary.
+    let exact: Value = serde_json::from_str("0.0088124999999999992")?;
+    let js = json!(0.0088125);
+    assert_eq!(exact.as_f64(), js.as_f64());
+    let initial = cli(
+        &db,
+        json!({"op":"create","frames":1024,"files":{"tap.wav":airlathe_core::batch::sha(&wav)?},
+        "score":{"tracks":{"clicks":{}},"takes":{"dry":"tap.wav"},
+            "clips":{"tap":{"track":"clicks","take":"dry","span":[{"beat":exact},500]}}}}),
+    )?;
+    let open = || -> Result<Session> {
+        let mut s = Session::open_native(&db, "player", Stop::default())?;
+        s.prepare(128, Output::Manual, Registry::default())?;
+        Ok(s)
+    };
+    let check = |s: &mut Session, beat: &Value, frame: usize| -> Result<()> {
+        drain(s)?;
+        let v = cli(&db, json!({"op":"inspect"}))?;
+        assert_eq!(v["token"], s.status()["token"]);
+        assert_eq!(
+            s.object("clips", "tap")["value"],
+            v["score"]["clips"]["tap"]
+        );
+        assert_eq!(&v["score"]["clips"]["tap"]["span"][0]["beat"], beat);
+        assert_eq!(
+            v["project"]["nodes"]["score/clip/tap"]["params"]["start"],
+            frame
+        );
+        s.command(json!({"op":"play","epoch":s.status()["epoch"]}))?;
+        let heard = s.pull(1024)?;
+        assert_eq!(heard.iter().position(|x| x[0] != 0.), Some(frame));
+        assert!(
+            heard
+                == render(
+                    &db,
+                    v["token"].as_str().unwrap(),
+                    0,
+                    1024,
+                    Registry::default()
+                )?
+        );
+        Ok(())
+    };
+    let mut s = open()?;
+    check(&mut s, &exact, 211)?;
+    let span = |beat: &Value, stop: u64| json!({"path":["clips","tap","span"],"value":[{"beat":beat},stop]});
+    let peer = |edits: Value| {
+        cli(
+            &db,
+            json!({"op":"edit","actor":"peer","expected":initial["token"],"edits":edits}),
+        )
+    };
+    assert_eq!(peer(json!([span(&js, 500)]))?["token"], initial["token"]);
+    let gain = json!({"path":["tracks","clicks","gain"],"value":0.5});
+    let saved = peer(json!([span(&js, 500), gain]))?;
+    let start = Instant::now();
+    while s.status()["token"] != saved["token"] {
+        ensure!(start.elapsed().as_secs() < 4, "peer edit not delivered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.poll();
+    }
+    let log = project(&db, json!({"op":"changes","since":initial["token"]}))?;
+    assert_eq!(log["changes"][0]["edits"], json!([gain]));
+    check(&mut s, &exact, 211)?;
+    let commit = |s: &mut Session, id: &str, e: Value| {
+        s.command(json!({"op":"commit","version":s.status()["version"],"gesture":id,"edits":[e]}))
+    };
+    assert!(commit(&mut s, "noop", span(&js, 500))?["operation"].is_null());
+    commit(
+        &mut s,
+        "gain",
+        json!({"path":["tracks","clicks","gain"],"value":0.25}),
+    )?;
+    check(&mut s, &exact, 211)?;
+    // The unchanged endpoint of a genuinely different span is still exact.
+    commit(&mut s, "shorten", span(&js, 212))?;
+    check(&mut s, &exact, 211)?;
+    let boundary = json!("141/16000");
+    commit(&mut s, "exact", span(&boundary, 500))?;
+    check(&mut s, &boundary, 212)?;
+    for (op, beat, frame) in [("undo", &exact, 211), ("redo", &boundary, 212)] {
+        s.command(json!({"op":op,"version":s.status()["version"]}))?;
+        check(&mut s, beat, frame)?;
+    }
+    drop(s);
+    let mut s = open()?;
+    check(&mut s, &boundary, 212)?;
+    let above: Value = serde_json::from_str("0.008812500000000002")?;
+    commit(&mut s, "above", span(&above, 500))?;
+    check(&mut s, &above, 212)?;
+    Ok(())
+}
+
+#[test]
 fn plain_legacy_projection_agrees_with_preflight() -> Result<()> {
     let d = tempfile::tempdir()?;
     let draft = d.path().join("plain.json");
@@ -309,6 +420,86 @@ fn build(db: &Path, token: &Value, id: &str, spec: &Value) -> Result<Value> {
     )?;
     Ok(result["candidate"].clone())
 }
+#[test]
+#[ignore = "explicitly compile reviewed reed variants"]
+fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut spec: Value =
+        serde_json::from_str(include_str!("../../examples/processors/reed.json"))?;
+    let seed = d.path().join("seed.db");
+    let v = project(&seed, json!({"op":"create","frames":2000}))?;
+    let original = build(&seed, &v["token"], "reed", &spec)?;
+    let start = project(
+        &seed,
+        json!({"op":"adopt_direct","expected":v["token"],"actor":"writer","candidate":original,"authorized":[original["node"]["identity"]],"edits":[
+            {"path":["tracks","lead"],"value":{"instruments":["reed"]}},
+            {"path":["notes","a"],"value":{"instrument":"reed","pitch":60,"velocity":72,"span":[0,1600]}}
+        ]}),
+    )?;
+    spec["source"] = json!(spec["source"].as_str().unwrap().replace("1.3f", "0.95f"));
+    for live in [false, true] {
+        let db = d.path().join(format!("{live}.db"));
+        let copy = project(
+            &db,
+            json!({"op":"create","score":start["score"],"frames":2000}),
+        )?;
+        let changed = build(&db, &copy["token"], "reed", &spec)?;
+        let saved = project(
+            &db,
+            json!({"op":"adopt_direct","expected":copy["token"],"actor":"writer","candidate":changed,"authorized":[changed["node"]["identity"]],"edits":[
+                {"path":["notes","a","pitch"],"value":72}
+            ]}),
+        )?;
+        let pitch = json!(["notes", "a", "pitch"]);
+        let velocity = json!(["notes", "a", "velocity"]);
+        let edits = json!([{"path":pitch,"value":73},{"path":velocity,"value":90},{"path":pitch,"value":72}]);
+        if live {
+            let mut s = Session::open_native(&db, "other", Stop::default())?;
+            s.command(json!({"op":"commit","version":s.status()["version"],"gesture":"drag","edits":edits}))?;
+            drain(&mut s)?;
+            for op in ["undo", "redo"] {
+                s.command(json!({"op":op,"version":s.status()["version"]}))?;
+                drain(&mut s)?;
+            }
+        } else {
+            project(
+                &db,
+                json!({"op":"edit","expected":saved["token"],"actor":"other","edits":edits}),
+            )?;
+        }
+        let log = cli(&db, json!({"op":"changes","since":saved["token"]}))?;
+        assert_eq!(
+            log["changes"].as_array().unwrap().len(),
+            if live { 3 } else { 1 }
+        );
+        for (i, row) in log["changes"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                row["edits"],
+                json!([{"path":velocity,"value":if i==1 {72}else{90}}])
+            );
+        }
+        let head = cli(&db, json!({"op":"inspect"}))?;
+        let undone = reverse(&db, &head, &saved)?;
+        assert_eq!(undone["score"]["notes"]["a"]["pitch"], 60);
+        assert_eq!(undone["score"]["notes"]["a"]["velocity"], 90);
+        let redone = reverse(&db, &undone, &undone)?;
+        assert_eq!(redone["digest"], head["digest"]);
+        let mut v = redone.clone();
+        for n in [73, 72] {
+            v = project(
+                &db,
+                json!({"op":"edit","expected":v["token"],"actor":"other","edits":[{"path":pitch,"value":n}]}),
+            )?;
+        }
+        assert!(project(
+            &db,
+            json!({"op":"preview_revert","target":redone["token"],"expected":v["token"]})
+        )
+        .is_err());
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "explicitly build the reviewed C reed fixture"]
 fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result<()> {

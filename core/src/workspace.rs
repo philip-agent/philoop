@@ -78,6 +78,65 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
     Ok(())
 }
 
+// Decimal beat arithmetic integrates exact digits. A JSON Number client may
+// return a different spelling of the same binary64 float. If a field will
+// be omitted from history, its replacement must not reach the score. Recurse
+// even into a changed span so editing one endpoint preserves the other.
+fn preserve_numbers(before: &Value, after: &mut Value) {
+    match (before, after) {
+        (Value::Object(old), Value::Object(new)) => {
+            for (key, value) in new {
+                if let Some(prior) = old.get(key) {
+                    preserve_numbers(prior, value);
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(new)) => {
+            for (prior, value) in old.iter().zip(new) {
+                preserve_numbers(prior, value);
+            }
+        }
+        (old @ Value::Number(_), new @ Value::Number(_))
+            if old != new && crate::score::same(Some(old), Some(new)) =>
+        {
+            *new = old.clone();
+        }
+        _ => {}
+    }
+}
+
+// Compute the same net fields as a cold transaction on just the touched
+// rows. A control gesture needs only its parameter map, never module bytes.
+pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
+    let mut before = json!({});
+    for e in edits {
+        ensure!(crate::score::supported(e), "unsupported edit path");
+        let path = &e["path"];
+        let (kind, id) = (path[0].as_str().unwrap(), path[1].as_str().unwrap());
+        ensure!(score.raw[kind].is_object(), "missing parent");
+        if before.get(kind).is_none() {
+            before[kind] = json!({});
+        }
+        if before[kind].get(id).is_some() {
+            continue;
+        }
+        if matches!(kind, "instruments" | "effects") {
+            let node = &score.raw[kind][id];
+            ensure!(
+                node["op"] == "processor",
+                "incremental controls require an isolated processor"
+            );
+            before[kind][id] = json!({"op":"processor","params":node["params"]});
+        } else if let Some(row) = score.raw[kind].get(id) {
+            before[kind][id] = row.clone();
+        }
+    }
+    let mut next = before.clone();
+    apply(&mut next, edits)?;
+    preserve_numbers(&before, &mut next);
+    Ok(difference(&before, &next))
+}
+
 // Log what actually changed, including implicit parents. Followers must be
 // able to replay this list on the unmodified score. Preserve whole processor
 // changes as a unit, but keep ordinary control edits incremental.
@@ -165,7 +224,7 @@ fn read(path: &Path, shift: i64) -> Result<(Value, Value)> {
     Ok((view, pins))
 }
 fn project_score(base: &Value, score: &Value) -> Result<Value> {
-    if crate::score::same(Some(score), base.get("score")) {
+    if score == &base["score"] {
         Ok(base["project"].clone())
     } else {
         arrange(&base["project"], score)
@@ -491,6 +550,9 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                     );
                 }
             }
+        }
+        if !reversing {
+            preserve_numbers(&v["score"], &mut raw);
         }
         let p = project_score(&base, &raw)?;
         for (name, hash) in rows(r, "files")? {
