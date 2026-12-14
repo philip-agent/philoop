@@ -16,6 +16,7 @@ const JUMP_PAGES: usize = 8;
 // additional pages to cover an unaligned 16k device burst. Keep two
 // generations. Storage is allocated lazily by the writer or page service.
 const HEADS: usize = 40;
+const _: () = assert!(HEADS <= u64::BITS as usize);
 const ROLL: usize = 6;
 const STREAMS: usize = 128;
 const RESIDENT: usize = 32 * 1024 * 1024;
@@ -75,13 +76,16 @@ pub(super) struct Disk {
     file: Mutex<File>,
     len: u64,
 }
-pub(super) struct Cursor {
+struct Cursor {
     source: Arc<Disk>,
     heads: [Page; HEADS],
     rolling: [Page; ROLL],
     wanted: AtomicU64,
     loaded: AtomicU64,
+    loaded_pages: AtomicU64,
     lookahead: AtomicU64,
+    #[cfg(feature = "devices")]
+    worker: Arc<Service>,
     service: Mutex<()>,
 }
 
@@ -96,32 +100,123 @@ impl Cursor {
             .read(n, i)
             .or_else(|| self.heads.iter().find_map(|p| p.read(n, i)))
     }
+    fn service_demand(&self) -> Result<()> {
+        let wanted = self.wanted.load(SeqCst);
+        let loaded = self.loaded.load(SeqCst);
+        if wanted == EMPTY
+            || (wanted == loaded && self.loaded_pages.load(SeqCst) == self.lookahead.load(SeqCst))
+        {
+            return Ok(());
+        }
+        // A sequential fill has a spare slot. All pages in the published
+        // window stay readable while the next page is being loaded.
+        if loaded != EMPTY && (wanted == loaded || wanted == loaded + 1) {
+            return self.fill(wanted);
+        }
+        // Invalidate before sampling the demand again. A renderer that
+        // has published n and then sees a completed fill can rely on its
+        // rolling pages: no older, incompatible fill is still in flight.
+        self.loaded.store(EMPTY, SeqCst);
+        self.fill(self.wanted.load(SeqCst))
+    }
     fn fill(&self, n: u64) -> Result<()> {
-        if n >= self.source.len.div_ceil(PAGE as u64) || self.loaded.load(SeqCst) == n {
+        let width = self.lookahead.load(SeqCst);
+        if n >= self.source.len.div_ceil(PAGE as u64)
+            || (self.loaded.load(SeqCst) == n && self.loaded_pages.load(SeqCst) == width)
+        {
             return Ok(());
         }
         let _guard = self.service.lock().unwrap();
-        for k in n..n + self.lookahead.load(SeqCst) {
+        for k in n..n + width {
             if k * PAGE as u64 >= self.source.len {
                 break;
             }
             self.rolling[k as usize % ROLL].load(&self.source, k)?;
         }
+        self.loaded_pages.store(width, SeqCst);
         self.loaded.store(n, SeqCst);
         Ok(())
     }
 }
 
+// Moving an interval can reuse its disk cursor. Pin ownership, however,
+// belongs to a particular event and applied route. Do not rely on pages
+// left behind by a retired lease or held by a still speculative revision.
+pub(super) struct Head {
+    cursor: Arc<Cursor>,
+    active: AtomicU64,
+}
+
+#[cfg(all(test, feature = "devices"))]
+impl Head {
+    pub(super) fn delay_pages(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.cursor.service.lock().unwrap()
+    }
+}
+
+#[cfg(feature = "devices")]
+impl Event {
+    pub(super) fn device_ready(&self, pos: u64, span: u64, burst: usize) -> bool {
+        let Sound::Stream(head) = &self.sound else {
+            return true;
+        };
+        let c = &head.cursor;
+        let source = pos - self.start + self.offset;
+        if source >= c.source.len || c.worker.failed.load(SeqCst) {
+            // EOF is valid zero extension. A failed service is terminal:
+            // leave exact fault-frame reporting to the normal sample path.
+            return true;
+        }
+        let count = span.min(self.stop - pos).min(c.source.len - source);
+        let first = source / PAGE as u64;
+        let last = (source + count - 1) / PAGE as u64;
+        c.lookahead
+            .fetch_max((1 + burst.div_ceil(PAGE)) as u64, SeqCst);
+        c.wanted.store(first, SeqCst);
+        let loaded = c.loaded.load(SeqCst);
+        let active = head.active.load(SeqCst);
+        (first..=last).all(|n| {
+            if n >= loaded
+                && n - loaded < (ROLL - 1) as u64
+                && c.rolling[n as usize % ROLL].number.load(SeqCst) == n
+            {
+                return true;
+            }
+            let mut mask = active;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                if c.heads[i].number.load(SeqCst) == n {
+                    return true;
+                }
+                mask &= mask - 1;
+            }
+            false
+        })
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Pins(Vec<(Arc<Cursor>, usize)>);
+pub(super) struct Pins {
+    head: Option<Arc<Head>>,
+    mask: u64,
+}
 impl Drop for Pins {
     fn drop(&mut self) {
-        for (c, i) in &self.0 {
-            c.heads[*i].users.fetch_sub(1, SeqCst);
+        if let Some(head) = &self.head {
+            while self.mask != 0 {
+                let i = self.mask.trailing_zeros() as usize;
+                head.cursor.heads[i].users.fetch_sub(1, SeqCst);
+                self.mask &= self.mask - 1;
+            }
         }
     }
 }
 impl Pins {
+    pub fn activate(&self) {
+        if let Some(head) = &self.head {
+            head.active.store(self.mask, SeqCst);
+        }
+    }
     pub fn reserve(
         &mut self,
         event: &Event,
@@ -129,9 +224,11 @@ impl Pins {
         frame: u64,
         burst: usize,
     ) -> Result<()> {
-        let Sound::Stream(c) = &event.sound else {
+        let Sound::Stream(stream) = &event.sound else {
             return Ok(());
         };
+        self.head = Some(stream.clone());
+        let c = &stream.cursor;
         let mut pages = BTreeSet::new();
         let mut ahead = BTreeSet::new();
         let mut head = |pos: u64| {
@@ -175,7 +272,7 @@ impl Pins {
                 .context("streamed seeks pending; retry after application")?;
             c.heads[i].load(&c.source, n)?;
             c.heads[i].users.fetch_add(1, SeqCst);
-            self.0.push((c.clone(), i));
+            self.mask |= 1 << i;
         }
         Ok(())
     }
@@ -183,7 +280,7 @@ impl Pins {
 
 pub(super) enum Sound {
     Pcm(Arc<[Stereo]>),
-    Stream(Arc<Cursor>),
+    Stream(Arc<Head>),
     Voice(Arc<dyn Voice>),
 }
 impl Sound {
@@ -195,7 +292,8 @@ impl Sound {
                 [0.; 2]
             }),
             Self::Voice(v) => Some(v.sample(pos)),
-            Self::Stream(c) => {
+            Self::Stream(head) => {
+                let c = &head.cursor;
                 if pos < c.source.len {
                     c.read(pos)
                 } else {
@@ -321,7 +419,7 @@ impl Bank {
                     while !service.quit.load(SeqCst) {
                         let work = service.cursors.lock().unwrap().clone();
                         for c in work.iter().filter_map(Weak::upgrade) {
-                            if c.fill(c.wanted.load(SeqCst)).is_err() {
+                            if c.service_demand().is_err() {
                                 service.failed.store(true, SeqCst);
                                 return;
                             }
@@ -337,7 +435,10 @@ impl Bank {
             rolling: std::array::from_fn(|_| Page::new()),
             wanted: AtomicU64::new(EMPTY),
             loaded: AtomicU64::new(EMPTY),
+            loaded_pages: AtomicU64::new(3),
             lookahead: AtomicU64::new(3),
+            #[cfg(feature = "devices")]
+            worker: shared.clone(),
             service: Mutex::new(()),
         });
         let mut list = shared.cursors.lock().unwrap();
@@ -369,13 +470,19 @@ impl Bank {
                         .streams
                         .get(&h.id)
                         .and_then(|event| match &event.sound {
-                            Sound::Stream(c) if Arc::ptr_eq(&c.source, x) => Some(c.clone()),
+                            Sound::Stream(h) if Arc::ptr_eq(&h.cursor.source, x) => {
+                                Some(h.cursor.clone())
+                            }
                             _ => None,
                         });
-                    Sound::Stream(match existing {
+                    let cursor = match existing {
                         Some(c) => c,
                         None => self.cursor(x.clone())?,
-                    })
+                    };
+                    Sound::Stream(Arc::new(Head {
+                        cursor,
+                        active: AtomicU64::new(0),
+                    }))
                 }
             },
         };
@@ -430,6 +537,8 @@ impl Bank {
             if let Some(e) = streams.get(id) {
                 let mut pins = Pins::default();
                 pins.reserve(e, visits, frame, burst)?;
+                // Changed events have a private head until publication.
+                pins.activate();
                 leases.insert(*id, Arc::new(pins));
             } else {
                 leases.remove(id);
@@ -460,7 +569,8 @@ impl Bank {
         }
         let pos = e.state.position;
         let fill = |ev: &Event| -> Result<()> {
-            if let Sound::Stream(c) = &ev.sound {
+            if let Sound::Stream(head) = &ev.sound {
+                let c = &head.cursor;
                 if (ev.start..ev.stop).contains(&pos) {
                     c.fill((pos - ev.start + ev.offset) / PAGE as u64)?;
                 }

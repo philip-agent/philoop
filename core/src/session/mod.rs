@@ -221,6 +221,7 @@ enum Command {
         visit: usize,
         frame: u64,
         _previous: media::Leases,
+        activate: Option<media::Leases>,
     },
     Repeat(u64, bool),
 }
@@ -252,7 +253,7 @@ impl Engine {
             bus.reset();
         }
     }
-    fn boundary(&mut self, frames: usize) {
+    fn claim(&mut self) {
         let s = &mut self.state;
         let count = self.horizon.claim();
         debug_assert!(count <= self.retired.slots());
@@ -291,10 +292,16 @@ impl Engine {
                     repeat,
                     visit,
                     frame,
+                    activate,
                     ..
                 } => {
                     self.started = *serial;
                     if epoch == *e && !s.failed {
+                        if let Some(leases) = activate {
+                            for pins in leases.values() {
+                                pins.activate();
+                            }
+                        }
                         self.played_epoch = Some(epoch);
                         std::mem::swap(&mut self.route, route);
                         s.position = *frame;
@@ -317,8 +324,41 @@ impl Engine {
             // The only other endpoint frees slots.
             self.retired.push(cmd).unwrap_or_else(|_| unreachable!());
         }
+    }
+    fn project(&self, frames: usize) {
         self.horizon
-            .open(s, &self.route.visits, self.started, frames);
+            .open(&self.state, &self.route.visits, self.started, frames);
+    }
+    fn boundary(&mut self, frames: usize) {
+        self.claim();
+        self.project(frames);
+    }
+    #[cfg(feature = "devices")]
+    fn device_block(&mut self, out: &mut [Stereo], burst: usize) -> bool {
+        self.claim();
+        if self.state.playing {
+            let pos = self.state.position;
+            let span = (self.route.visits[self.state.visit][1] - pos).min(out.len() as u64);
+            // A block is at most one page long. Every later entry into an
+            // interval or visit is already pinned through the rest of this
+            // block. Only the streams sounding at its start may need more.
+            let mut ready = true;
+            let mut check = |event: &Event| ready &= event.device_ready(pos, span, burst);
+            if let Some(solo) = &self.route.solo {
+                check(solo);
+            } else {
+                self.timeline.active(pos, &mut check);
+            }
+            if !ready {
+                // Keep this boundary writable. A seek, edit or Stop may
+                // supersede the outstanding demand on the next pass.
+                self.project(0);
+                return false;
+            }
+        }
+        self.project(out.len());
+        self.render(out);
+        true
     }
     fn sample(&mut self) -> Result<Stereo, Fault> {
         let pos = self.state.position;
@@ -360,6 +400,9 @@ impl Engine {
     }
     fn process(&mut self, out: &mut [Stereo]) {
         self.boundary(out.len());
+        self.render(out);
+    }
+    fn render(&mut self, out: &mut [Stereo]) {
         out.fill([0.; 2]);
         let len = out.len();
         for (i, dst) in out.iter_mut().enumerate() {
@@ -731,6 +774,7 @@ impl Session {
         let e = self.media.resolve(0, hit)?;
         let mut pins = media::Pins::default();
         pins.reserve(&e, &visits, frame, self.burst())?;
+        pins.activate();
         self.start(
             epoch,
             Route {
@@ -766,6 +810,7 @@ impl Session {
             visit,
             frame,
             _previous: self.media.leases(),
+            activate: leases.clone(),
         })?;
         self.serial = serial;
         self.requested = epoch;

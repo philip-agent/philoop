@@ -104,7 +104,9 @@ impl Device {
             assert!(!a.failed, "{a:?}");
             let size = self.link().size.load(SeqCst);
             let ahead = self.written() - self.read;
-            a.clock == self.read / block * block && ahead >= size + 2 * block
+            a.clock == self.read / block * block
+                && ahead >= size
+                && (ahead >= size + 2 * block || ahead + block > CAP as u64)
         });
     }
     fn request(&mut self, n: usize, fragment: usize) -> Result<std::path::PathBuf> {
@@ -117,6 +119,11 @@ impl Device {
         Ok(dir.join(format!("{i}.response")))
     }
     fn callback(&mut self, n: usize, fragment: usize, expected: impl Fn(u64) -> f32) -> Result<()> {
+        self.consume(n, fragment, expected)?;
+        self.refilled();
+        Ok(())
+    }
+    fn consume(&mut self, n: usize, fragment: usize, expected: impl Fn(u64) -> f32) -> Result<()> {
         let learning = self.next == 0;
         let path = self.request(n, fragment)?;
         wait(|| path.exists());
@@ -135,12 +142,16 @@ impl Device {
             self.read += n as u64;
         }
         assert_eq!(self.link().read.load(SeqCst), self.read);
-        self.refilled();
+        let block = self.writer.block as u64;
+        wait(|| self.writer.status().clock == self.read / block * block);
         let s = self.writer.status();
         assert_eq!((s.fault, s.misses, s.gaps), (None, 0, 0));
         Ok(())
     }
     fn play(&mut self) -> Result<()> {
+        self.play_at(0)
+    }
+    fn play_at(&mut self, offset: u64) -> Result<()> {
         self.writer.submit(
             0,
             1,
@@ -150,24 +161,189 @@ impl Device {
                     parent: None,
                     level: [1.; 2],
                 },
-                clip(50000),
+                offset_clip(50000, offset),
             ],
         )?;
         self.writer.play(0, vec![[50000, 200000]], false)
     }
+    fn head(&self) -> Arc<media::Head> {
+        let media::Sound::Stream(head) = &self.writer.events[&7].sound else {
+            unreachable!()
+        };
+        head.clone()
+    }
 }
 fn clip(start: u64) -> Edit {
+    offset_clip(start, 0)
+}
+fn offset_clip(start: u64, offset: u64) -> Edit {
     Edit::Put(Hit {
         id: 7,
         bus: 1,
         start,
         stop: 270000,
         level: [1.; 2],
-        offset: 0,
+        offset,
         fade_in: 0,
         fade_out: 0,
         source: Source::Media(1),
     })
+}
+
+#[test]
+fn large_first_measurement_before_and_after_play_with_delayed_pages() -> Result<()> {
+    for play_first in [true, false] {
+        let mut d = Device::open(128)?;
+        if !play_first {
+            d.callback(12288, 12288, |_| 0.)?;
+        }
+        let start = d.written();
+        assert_eq!(start, if play_first { 2048 } else { 12544 });
+        d.play_at(4095)?;
+        let head = d.head();
+        let hold = head.delay_pages();
+        if play_first {
+            assert_eq!(d.link().size.load(SeqCst), 0);
+        }
+        d.callback(12288, 12288, |_| 0.)?;
+        let expected = |x: u64| {
+            if x < start {
+                0.
+            } else {
+                (4096 + x - start) as f32
+            }
+        };
+        d.consume(12288, 12288, expected)?;
+        // There are 16385 pinned source samples, four whole pages plus
+        // one sample. Do not start the block that would run past them.
+        wait(|| d.written() >= start + 16384);
+        assert_eq!(d.written(), start + 16384);
+        assert_eq!(d.writer.status().started_at, start);
+        drop(hold);
+        d.refilled();
+        for _ in 0..3 {
+            d.callback(12288, 12288, expected)?;
+        }
+        assert_eq!(d.writer.status().position, 50000 + d.read - start);
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_requests_near_ring_capacity_keep_partial_render_blocks() -> Result<()> {
+    for size in [CAP, CAP - 1, CAP - 63] {
+        let mut d = Device::open(128)?;
+        d.play_at(4095)?;
+        d.callback(size, 1024, |_| 0.)?;
+        for _ in 0..5 {
+            d.callback(size, 1024, |x| {
+                if x < 2048 {
+                    0.
+                } else {
+                    (4096 + x - 2048) as f32
+                }
+            })?;
+        }
+        let epoch = d.writer.stop_handle().stop();
+        for _ in 0..2 {
+            d.callback(size, 1024, |_| 0.)?;
+        }
+        assert_eq!(d.writer.status().epoch, epoch);
+    }
+    Ok(())
+}
+
+#[test]
+fn revision_replaces_unready_demand_at_the_same_output_boundary() -> Result<()> {
+    let mut d = Device::open(4096)?;
+    d.callback(4096, 4096, |_| 0.)?;
+    d.callback(4096, 4096, |_| 0.)?;
+    let start = d.written();
+    d.play_at(4095)?;
+    let head = d.head();
+    let hold = head.delay_pages();
+    d.consume(12288, 12288, |_| 0.)?;
+    let at = start + 12288;
+    wait(|| d.written() >= at);
+    d.writer.submit(1, 2, vec![offset_clip(50000, 100000)])?;
+    d.refilled();
+    d.callback(12288, 12288, |x| (4096 + x - start) as f32)?;
+    drop(hold);
+    d.callback(12288, 12288, |x| (100001 + x - start) as f32)?;
+    let s = d.writer.status();
+    assert_eq!(
+        (s.applied_at, s.revision, s.position),
+        (at, 2, 50000 + d.read - start)
+    );
+    Ok(())
+}
+
+#[test]
+fn real_shortage_during_page_delay_is_an_underrun() -> Result<()> {
+    let mut d = Device::open(128)?;
+    d.play_at(4095)?;
+    let head = d.head();
+    let _hold = head.delay_pages();
+    d.callback(12288, 12288, |_| 0.)?;
+    d.consume(12288, 12288, |x| {
+        if x < 2048 {
+            0.
+        } else {
+            (4096 + x - 2048) as f32
+        }
+    })?;
+    wait(|| d.written() >= 18432);
+    let _ = d.request(12288, 12288)?;
+    wait(|| d.writer.status().failed);
+    let s = d.writer.status();
+    assert_eq!(
+        (s.fault, s.fault_at, s.gaps, s.misses),
+        (Some(Fault::Underrun), 12288, 12288, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn growing_requests_allow_stop_and_pending_seek_edits_during_page_delay() -> Result<()> {
+    let mut d = Device::open(4096)?;
+    d.callback(4096, 4096, |_| 0.)?;
+    d.callback(4096, 4096, |_| 0.)?;
+    d.play_at(4095)?;
+    let head = d.head();
+    let hold = head.delay_pages();
+    let start = d.written();
+    // A 4096 request left exactly 12288 queued. The new request grows
+    // the desired lead to 16384 but the original pins cover only 12289.
+    d.consume(12288, 12288, |_| 0.)?;
+    wait(|| d.written() >= start + 12288);
+    assert_eq!(d.written(), start + 12288);
+    let epoch = d.writer.stop_handle().stop();
+    d.refilled();
+    d.callback(12288, 12288, |_| 0.)?;
+    let s = d.writer.status();
+    assert!(!s.playing && !s.starting);
+    assert_eq!((s.epoch, s.position, s.started_at), (epoch, 0, 0));
+    let seek = d.written();
+    d.writer
+        .play_from(epoch, vec![[50000, 200000]], false, 0, 120000)?;
+    d.writer.submit(1, 2, vec![offset_clip(50000, 8191)])?;
+    d.callback(12288, 12288, |_| 0.)?;
+    drop(hold);
+    let expected = |x: u64| {
+        if x < seek {
+            0.
+        } else {
+            (120000 - 50000 + 8192 + x - seek) as f32
+        }
+    };
+    d.callback(12288, 12288, expected)?;
+    d.callback(12288, 12288, expected)?;
+    let s = d.writer.status();
+    assert_eq!(
+        (s.revision, s.applied_at, s.started_at, s.position),
+        (2, seek, seek, 120000 + d.read - seek)
+    );
+    Ok(())
 }
 
 #[test]

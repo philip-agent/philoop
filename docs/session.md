@@ -158,7 +158,10 @@ for eligible isolated effects on the recording transport.
   silent and outside the output clock until a measured request fits in the
   queued audio. After arming, every shortage latches an underrun.
   The producer targets the largest request observed plus about two blocks,
-  bounded by whole blocks in a 16,384-frame ring. The ring starts with at
+  bounded by a 16,384-frame ring. The initial request must fit in the
+  whole blocks that fit in this ring. On later refills a partial block
+  can cross the ring boundary. Its remaining samples keep the original
+  epoch and its status is published at block end. The ring starts with at
   least 2048 frames of clocked silence. Normal edits cannot replace queued PCM.
   Status advances through completed consumed blocks. A device underrun
   latches failure. Device buffering and speaker latency need hardware tests.
@@ -237,8 +240,9 @@ at most 256 read heads including unretired changes. Each head uses lazily
 allocated pages of 4096 frames. Prime the destination page and its successor
 for each visit entry into a hit and the current seek or edit point. The
 limit is eight distinct pages for these pairs per interval per route.
-For larger device requests, also pin any further pages reachable in one
-refill of the observed lead, up to the ring capacity. Each cursor has
+Before the first clocked callback the device lead is unknown. Prepare
+up to one initial ring fill for each entry. After startup, pin any further
+pages reachable in one refill of the observed lead. Each cursor has
 space for 40 pinned pages including pending changes and six rolling
 pages. Rapid seeks can exhaust pending lease capacity.
 
@@ -251,6 +255,14 @@ the new position. After 16 lost races or 20 ms waiting for an open boundary
 it rejects the revision. These bounds exclude the time spent reading pages.
 The caller can retry with the same base. The renderer never waits for I/O
 or publication. Replaced page leases survive until command retirement.
+
+The device producer checks the next block against the active page leases
+and completed rolling reads. It updates sequential demand when requests
+grow. If a refill reaches pages still in flight, it leaves that block
+writable, without advancing clocks or DSP. New edits, seeks and Stop can
+take effect at that same boundary. The receiver still reports an underrun
+if it exhausts queued audio. A page service failure still surfaces on
+the first unavailable sample. No disk operation runs on either audio path.
 
 Admission fails explicitly before installation. Moving a streamed hit
 within the same source reuses its cursor. Page service follows actual
@@ -337,6 +349,10 @@ source frame 66384. Previously this latched a missing page with 4096 gaps.
 The test checks every sample across the move, seek and Stop. It also
 checks 128-frame rendering with 480-frame requests, a canceled start,
 large initial float and split requests, and a deliberate underrun.
+With source offset 4095, a 12,288-frame first request previously exceeded
+the startup pins at clock 6145. Tests hold the page service while checking
+both orderings of Play and measurement, a growing request, cancellation,
+replacement of a waiting edit and repeated near-capacity requests.
 These functional checks and short paced runs do not establish sustained
 reliability under contention.
 Physical devices and loopback remain unverified.

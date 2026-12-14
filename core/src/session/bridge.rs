@@ -45,7 +45,13 @@ impl Link {
     }
     pub(super) fn burst(&self, block: usize) -> usize {
         let size = self.data().size.load(SeqCst).min(CAP as u64) as usize;
-        (size + 2 * block).next_multiple_of(block).min(CAP)
+        if self.data().read.load(SeqCst) == 0 {
+            // An accepted Start can precede the first device request.
+            // Allow any initial fill that fits in this ring.
+            CAP / block * block
+        } else {
+            (size + 2 * block).next_multiple_of(block).min(CAP)
+        }
     }
     fn create() -> Result<Self> {
         Self::map(
@@ -301,7 +307,7 @@ fn start_with(
         f.store(0, SeqCst);
     }
     let mut buf = vec![[0.; 2]; block];
-    let mut replies = std::collections::VecDeque::with_capacity(CAP / block + 1);
+    let mut replies = std::collections::VecDeque::with_capacity(CAP / block + 2);
     while d.write.load(SeqCst) < 2048 {
         e.process(&mut buf);
         enqueue(d, e.state.epoch, &buf);
@@ -336,6 +342,7 @@ fn start_with(
             let mut last = 0;
             let mut progress = Instant::now();
             let mut applied = feedback.read();
+            let mut tail = block;
             while !feedback.quit.load(SeqCst) {
                 let read = d.read.load(SeqCst);
                 if read != last {
@@ -387,10 +394,25 @@ fn start_with(
                 }
                 let target = size + (block * 2) as u64;
                 let ahead = d.write.load(SeqCst) - read;
-                if ahead < target && ahead <= (CAP - block) as u64 {
+                let available = CAP - ahead as usize;
+                if tail < block && available > 0 {
+                    // Retain the rest of a rendered block across a ring
+                    // boundary. Its status is consumed only at block end.
+                    let end = (tail + available).min(block);
+                    enqueue(d, e.state.epoch, &buf[tail..end]);
+                    tail = end;
+                } else if (ahead < target && available >= block) || (ahead < size && available > 0)
+                {
                     let begin = Instant::now();
-                    e.process(&mut buf);
-                    enqueue(d, e.state.epoch, &buf);
+                    if !e.device_block(&mut buf, lease.burst(block)) {
+                        // No PCM was committed. Poll the independent page
+                        // service alongside Stop, new commands, and genuine
+                        // receiver underruns, exactly as for a full ring.
+                        thread::sleep(Duration::from_micros(250));
+                        continue;
+                    }
+                    tail = available.min(block);
+                    enqueue(d, e.state.epoch, &buf[..tail]);
                     e.state.max_process_ns = e
                         .state
                         .max_process_ns
