@@ -33,4 +33,21 @@ The pre-migration revision `84c2ddc` had 137 scripting test methods and 235 Rust
 
 ## Decisions to revisit
 
+The Glass producer compares the three saved scores sequentially. Its gain
+correction follows the existing print envelope on a new mix bus. It measures
+the print after any bass change, with a target peak between 0.859 and 0.861.
+The earlier experiment regenerated the scores, rendered two variants in
+parallel and adjusted the original print automation from the sum peak.
+Seven Steps omits the former third plugin and preset arrangement. Native
+plugin state and automation have separate tests.
+
+Registered Rust kernels execute inside the calling application. They have
+no disposable supervisor, CLI registration or isolated preview. Use
+`batch::local::run` for previews with a baseline. The verified audition
+workflow is available via the lower-level `host_audition` request protocol.
+Custom archived monitor stages accept mono or stereo and produce stereo.
+Arbitrary multichannel custom inserts require a compatible CLAP layout.
+Planar f32 audio and f64 measurements do not preserve exact integer
+comparisons above 2^53 or rational rate annotations.
+
 Old arbitrary host callbacks require a port. Retain original material in a separate checkout and compare against authorized references. The Glass examples retain the three editable score variants. The Rust producer uses deterministic index-addressed noise and a radix-two FFT. Fresh output is tested within this implementation. Random textures and rounding can differ from historical prints. The straight and swung trial renders produce the deck before any optional plugin. Archive separate native plugin modules and state if that coloration matters. Use the artist's judgment for comparisons.

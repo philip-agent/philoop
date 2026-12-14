@@ -55,10 +55,13 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let input = args
         .next()
-        .context("studio SCORE.json|trial NEW_DIRECTORY")?;
+        .context("studio SCORE.json|glass|trial|live|revisit NEW_DIRECTORY")?;
     let dest = args.next().context("need new output directory")?;
     let out = Path::new(&dest);
     fs::create_dir(out)?;
+    if input == "glass" {
+        return glass(Path::new("examples/glass"), out);
+    }
     if input == "live" {
         return takes::live(
             out,
@@ -90,6 +93,43 @@ fn main() -> Result<()> {
     }
     experiment(Path::new(&input), out)
 }
+
+fn glass(scores: &Path, out: &Path) -> Result<()> {
+    let mut kick = None;
+    for variant in ["project", "sparse", "woven"] {
+        let destination = out.join(variant);
+        experiment(&scores.join(format!("{variant}.json")), &destination)?;
+        let result = batch::read_json(&destination.join("experiment.json"))?;
+        let nodes = &result["original"]["nodes"];
+        let hash = nodes["kick"]["sha256"].as_str().context("missing kick")?;
+        ensure!(
+            kick.get_or_insert_with(|| hash.to_owned()) == hash,
+            "kick changed in {variant}"
+        );
+        ensure!(
+            nodes[if variant == "project" {
+                "print"
+            } else {
+                "preview"
+            }]["stats"]["over"]
+                == 0,
+            "clipped {variant} mix"
+        );
+    }
+    let diff = batch::media::compare(&out.join("sparse/mix.wav"), &out.join("woven/mix.wav"))?;
+    ensure!(
+        diff["equal"] == false,
+        "sparse and woven mixes are identical"
+    );
+    let result = json!({"kick_sha256":kick,"sparse_vs_woven":diff});
+    fs::write(
+        out.join("comparison.json"),
+        serde_json::to_vec_pretty(&result)?,
+    )?;
+    println!("{result}");
+    Ok(())
+}
+
 fn experiment(path: &Path, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let p = batch::read_json(path)?;
@@ -125,7 +165,9 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
     let work = tempfile::tempdir_in(out)?;
     let writable = batch::checkout(&out.join("store"), &run, &work.path().join("candidate"))?;
     let mut revised = p.clone();
-    if name == "print" {
+    let orchard = name == "print" && p["metadata"]["title"] == "Glass Orchard";
+    let mut gain = 0.9;
+    if orchard {
         let data = local::audio(m, name, [0, frames])?;
         let fraction = space::bass_fraction(&data, num(&p["rate"]));
         if fraction > 0.45 {
@@ -135,6 +177,17 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
                 json!(x(&p["nodes"]["sum"]["params"]["h"]) * 1.18);
         }
         revised["metadata"]["bass_fraction"] = json!(fraction);
+        // Measure after rebalancing. Keep the editable print envelope and
+        // apply the correction on its own bus so reversing it is trivial.
+        let (measured, _) = local::run(
+            &json!({"action":"render","project":revised,"root":writable.parent(),
+                "store":out.join("store"),"base":m}),
+            process,
+        )?;
+        let peak = x(&measured["nodes"][name]["stats"]["peak"]);
+        ensure!(peak > 0., "silent Glass print");
+        gain = (860_000. / peak).round() / 1_000_000.;
+        revised["metadata"]["print_peak_before_gain"] = json!(peak);
     }
     let mut id = "revision".to_owned();
     let mut number = 1;
@@ -142,12 +195,20 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
         number += 1;
         id = format!("revision-{number}");
     }
-    revised["nodes"][&id] = json!({"op":"mix","inputs":{"bus":name},"params":{"bus":0.9}});
+    revised["nodes"][&id] = json!({"op":"mix","inputs":{"bus":name},"params":{"bus":gain}});
     revised["output"] = json!(id);
     fs::write(&writable, serde_json::to_vec_pretty(&revised)?)?;
     let mut revision =
         json!({"action":"render","path":writable,"store":out.join("store"),"base":m});
     let (edit, _) = local::run(&revision, process)?;
+    if orchard {
+        let stats = &edit["nodes"][&id]["stats"];
+        let peak = x(&stats["peak"]);
+        ensure!(
+            stats["over"] == 0 && peak > 0.859 && peak < 0.861,
+            "Glass print missed peak target: {peak}"
+        );
+    }
     revision["fresh"] = json!(true);
     let (replay, _) = local::run(&revision, process)?;
     for (id, node) in edit["nodes"].as_object().unwrap() {

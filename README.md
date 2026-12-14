@@ -28,10 +28,19 @@ From the root after the build above, use new directories. Each run saves scores,
 cargo build --locked --release --manifest-path core/Cargo.toml --example studio
 core/target/release/examples/studio examples/pulse/project.json artifacts-pulse
 core/target/release/examples/studio examples/glass/project.json artifacts-glass
+core/target/release/examples/studio glass artifacts-variations
 core/target/release/examples/studio trial artifacts-trial
 core/target/release/examples/studio live artifacts-live core/target/release/airlathe-audio 12
 core/target/release/examples/studio revisit artifacts-grains stereo.wav notes.mid
 ~~~
+
+Use `studio artifacts-pulse/revision/project.json next-edit` with the same
+executable to edit a published revision again. Each revision adds an unused
+mix node and checks its fresh render before exposing a writable project.
+The `glass` command renders all three scores from the checkout root, measures
+the rebalanced print and trims the Orchard revision to a 0.86 peak. Read
+`comparison.json` for the shared kick hash and differences between the
+sparse and woven mixes.
 
 Use the platform executable suffix for the audio helper. `revisit` takes authorized material and creates alternating reversed grains from [MIDI](docs/midi.md) onsets. Send the resulting mix to [CLAP](docs/clap.md) or [VST3](docs/vst3.md) in a separate sample project. `studio` is a Rust producer for the example kernels. Edit its Rust sources and rebuild when changing algorithms. The generic CLI never compiles project files.
 
