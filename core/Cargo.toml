@@ -20,6 +20,8 @@ path = "src/cli.rs"
 
 [features]
 default = ["devices"]
+# Exercise feature unification with an embedding application's JSON maps.
+preserve-order = ["serde_json/preserve_order"]
 devices = ["dep:cpal"]
 
 [dependencies]

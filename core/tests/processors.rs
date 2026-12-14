@@ -110,6 +110,27 @@ fn more_languages() -> Result<()> {
         let spec: Spec = serde_json::from_str(text)?;
         eprintln!("{:?}", spec.language);
         let base = build(&spec)?;
+        if spec.language == Language::Cmajor {
+            let mut reversed = spec.clone();
+            reversed.source = reversed
+                .source
+                .replace("    output stream float<2> audioOut;", "")
+                .replace(
+                    "    input stream",
+                    "    output stream float<2> audioOut;\n    input stream",
+                );
+            assert_ne!(reversed.source, spec.source);
+            let mut stereo = [[0.25, -0.375], [0.75, 0.5], [0., 0.], [0., 0.]];
+            build(&reversed)?.instantiate(44100)?.process(
+                0,
+                &mut stereo,
+                &[ev(1, 0, 0.125), ev(2, 0, 1.)],
+            )?;
+            assert_eq!(
+                stereo,
+                [[0.25, -0.375], [0.78125, 0.453125], [0.75, 0.5], [0., 0.]]
+            );
+        }
         let mut p = base.instantiate(48000)?;
         let mut edit = spec.clone();
         let (before, after) = match spec.language {

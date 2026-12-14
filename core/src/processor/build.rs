@@ -281,6 +281,55 @@ impl Toolchain {
             (state..=state.saturating_add(32768)).contains(&io),
             "Cmajor state budget exceeded"
         );
+        // The one-frame IO struct follows declaration order, even though
+        // the endpoint manifest groups streams by direction. Read the actual
+        // offsets from the same non-SIMD layout as advanceOneFrame.
+        let offset = |prefix: &str, marker: &str| -> Result<u32> {
+            let body = js
+                .rsplit_once(prefix)
+                .context("missing Cmajor stream layout")?
+                .1;
+            let text = body
+                .split_once(marker)
+                .context("unknown Cmajor stream layout")?
+                .1;
+            let address = text
+                .split([' ', ';'])
+                .next()
+                .unwrap()
+                .parse::<u32>()
+                .context("invalid Cmajor stream address")?;
+            let bytes = address
+                .checked_sub(io)
+                .context("stream precedes Cmajor IO")?;
+            ensure!(
+                bytes == 0 || (n == 1 && bytes == 8),
+                "expected adjacent Cmajor stereo streams"
+            );
+            Ok(bytes / 4)
+        };
+        let output = offset(
+            &format!(
+                "this._getOutputFrameInternal_{} =",
+                outs[0]["endpointID"]
+                    .as_str()
+                    .context("missing output ID")?
+            ),
+            "this._unpack_V2_f32 (",
+        )?;
+        let input = if n == 1 {
+            let pos = offset(
+                &format!(
+                    "this._setInputFramesInternal_{} =",
+                    ins[0]["endpointID"].as_str().context("missing input ID")?
+                ),
+                "let dest = ",
+            )?;
+            ensure!(pos != output, "Cmajor stereo streams overlap");
+            pos
+        } else {
+            2
+        };
         Ok(format!(
             r#"
         {decl}
@@ -290,9 +339,10 @@ impl Toolchain {
         static int setup(int rate) {{ initialise(state,scratch,1,rate); return 1; }}
         static void tick(float rate,const float *knobs,float *l,float *r) {{
             {calls}
-            float io[4]={{*l,*r,0,0}};
+            float io[4]={{0}};
+            io[{input}]=*l; io[{input}+1]=*r;
             advanceOneFrame(state,io);
-            *l=io[2*{n}]; *r=io[2*{n}+1];
+            *l=io[{output}]; *r=io[{output}+1];
         }}"#
         ))
     }

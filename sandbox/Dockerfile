@@ -3,6 +3,9 @@ FROM rust:1.94-slim-bookworm AS native
 WORKDIR /src
 COPY core/Cargo.toml core/Cargo.lock ./
 COPY core/src/*.rs ./src/
+COPY core/src/processor/*.rs core/src/processor/*.h core/src/processor/*.rs.in ./src/processor/
+COPY core/examples/processors/*.json ./examples/processors/
+COPY LICENSE-MIT LICENSE-APACHE /licenses/
 COPY core/src/batch/*.rs ./src/batch/
 COPY core/src/session/*.rs ./src/session/
 COPY airlathe/project.schema.json airlathe/capabilities.json /airlathe/

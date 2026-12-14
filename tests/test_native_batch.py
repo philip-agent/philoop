@@ -35,6 +35,12 @@ class BatchInteropTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
         return json.loads(proc.stdout if ok else proc.stderr)
 
+    def test_processor_discovery_matches_cli(self):
+        result = _process.check_output(
+            [sys.executable, "-m", "airlathe", "describe", "--section", "processors"],
+            cwd=ROOT, timeout=20)
+        self.assertEqual(json.loads(result), self.cli("describe", "--section", "processors"))
+
     def test_python_and_standalone_can_read_each_others_runs(self):
         p = ep.load(ROOT / "examples/native.json")
         p["metadata"] = {

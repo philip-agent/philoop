@@ -13,9 +13,14 @@ def _describe(args):
     # the first build, even when the selected native backend is unavailable.
     info = describe()
     parser = argparse.ArgumentParser(prog="airlathe describe")
-    parser.add_argument("--section", choices=sorted(info))
+    parser.add_argument("--section", choices=sorted({*info, "processors"}))
     parser.add_argument("--pretty", action="store_true")
     opts = parser.parse_args(args)
+    if opts.section == "processors":
+        raw = subprocess.check_output(
+            [_native.WORKER, "describe", "--section", "processors"],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        info["processors"] = json.loads(raw)
     print(json.dumps(info[opts.section] if opts.section else info, indent=2 if opts.pretty else None))
 
 

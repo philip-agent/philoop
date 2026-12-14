@@ -263,7 +263,7 @@ impl Job {
         let store = PathBuf::from(text(&request, "store"));
         let work = PathBuf::from(text(&request, "job"));
         let fresh = request["fresh"] == true;
-        let environment = request["environment"].take();
+        let environment = identity::current(request["environment"].take());
         let hashes = if request["action"] == "pinned" {
             request["hashes"].take()
         } else {

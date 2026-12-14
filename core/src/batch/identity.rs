@@ -92,11 +92,28 @@ pub fn digest(v: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(canonical(v)?.as_bytes())))
 }
 
+// Stamp new jobs only. Reconstructing old keys for manifest verification
+// must continue to use the environment that actually rendered them.
+pub(super) fn current(mut env: Value) -> Value {
+    if env.is_null() {
+        env = json!({});
+    }
+    if let Some(map) = env.as_object_mut() {
+        map.insert("mix_port_order".into(), json!("sorted-v1"));
+    }
+    env
+}
+
 pub(super) fn environment(env: &Value, op: &str) -> Value {
     let mut e = env.clone();
     if op != "patch" {
         if let Some(map) = e.as_object_mut() {
             map.remove("patch_sha256");
+        }
+    }
+    if !op.is_empty() && op != "mix" {
+        if let Some(map) = e.as_object_mut() {
+            map.remove("mix_port_order");
         }
     }
     e

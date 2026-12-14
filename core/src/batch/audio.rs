@@ -176,7 +176,11 @@ pub(super) fn mix(n: &Value, span: Span, inputs: &BTreeMap<&str, Signal>) -> Res
         .max()
         .context("empty mix")?;
     let mut bus = vec![0.; width.checked_mul(frames).context("mix too large")?];
-    for (port, src) in fields(&n["inputs"]) {
+    // A downstream host can enable serde_json/preserve_order. Accumulate
+    // by the same canonical port order used by the recipe and snapshot.
+    let mut ports: Vec<_> = fields(&n["inputs"]).iter().collect();
+    ports.sort_unstable_by_key(|(port, _)| *port);
+    for (port, src) in ports {
         let s = &inputs[src.as_str().unwrap()];
         ensure!(
             (s.channels == 1 || s.channels == width) && s.frames == frames,

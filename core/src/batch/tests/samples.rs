@@ -472,6 +472,42 @@ fn native_rate_preserves_signed_zero_in_both_directions() -> Result<()> {
     Ok(())
 }
 
+// Also run with --features preserve-order to simulate an embedded host.
+#[test]
+fn mix_recipe_order_matches_cached_and_fresh_audio() -> Result<()> {
+    let mut f = Fixture::new(
+        json!({"version":1,"rate":48000,"frames":17,"output":"out","nodes":{
+            "voice":{"op":"patch","graph":{"nodes":{"v":{"op":"control","value":0.5}},"outputs":["v"]}},
+            "out":{"op":"mix","inputs":{"a":"voice","b":"voice","c":"voice"},"params":{"a":1_u64<<60,"b":-(1_i64<<60),"c":1}}
+        }}),
+    )?;
+    let cold = f.native("render", json!({}))?;
+    let legacy = identity::recipes(
+        &f.project,
+        &["voice".into(), "out".into()],
+        &json!({}),
+        &json!({"mix":{"backend":"rust"}}),
+        false,
+        false,
+    )?;
+    assert_ne!(cold["nodes"]["out"]["key"], legacy["out"]);
+    assert_eq!(cold["nodes"]["voice"]["key"], legacy["voice"]);
+    f.project["nodes"]["out"]["inputs"] = json!({"a":"voice","c":"voice","b":"voice"});
+    let warm = f.native("render", json!({}))?;
+    let fresh = f.native("render", json!({"fresh":true}))?;
+    assert_eq!(warm["nodes"]["out"]["cached"], true);
+    assert_eq!(cold["snapshot"], warm["snapshot"]);
+    for run in [&cold, &warm, &fresh] {
+        assert_eq!(run["nodes"]["out"]["stats"]["peak"], 0.5);
+        assert_eq!(
+            run["nodes"]["out"]["sha256"],
+            cold["nodes"]["out"]["sha256"]
+        );
+        f.save_run(run)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn mix_uses_port_order_and_broadcasts_absolute_gain_curves() -> Result<()> {
     let mut mono = Signal::new(1, 4)?;

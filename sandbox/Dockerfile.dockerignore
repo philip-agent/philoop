@@ -6,6 +6,16 @@ core/**
 !core/src/
 core/src/**
 !core/src/*.rs
+!core/src/processor/
+!core/src/processor/*.rs
+!core/src/processor/*.h
+!core/src/processor/*.rs.in
+!core/examples/
+core/examples/**
+!core/examples/processors/
+!core/examples/processors/*.json
+!LICENSE-MIT
+!LICENSE-APACHE
 !core/src/batch/
 !core/src/batch/*.rs
 !core/src/session/

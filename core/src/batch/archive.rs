@@ -429,7 +429,7 @@ pub(super) fn dispatch(req: &Value) -> Result<Value> {
                 return Ok(json!(true));
             };
             let mut pinned = json!({});
-            if *env == identity::environment(&m["environment"], "") {
+            if identity::current(env.clone()) == identity::environment(&m["environment"], "") {
                 for (name, info) in fields(&m["nodes"]) {
                     if let Some(key) = recipes[name].as_str() {
                         if info["retained"] != false
