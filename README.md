@@ -52,7 +52,17 @@ Naming sections and importing WAV files use the authoring workspace and can inte
 
 **New take** is optional. Choose a new SQLite name in the same folder. Roomful saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
 
-Roomful creates songs, takes and editable JSON checkouts with Endpin's `shared=True`. Each database and its history inherit the song folder's normal file permissions. Use a folder whose writers you trust. A second editor needs access to the inputs and permission to update the database and create SQLite journals. Its own sandbox still applies.
+Roomful creates songs, takes and editable JSON checkouts in Endpin format 2 with `shared=True`. Each database and its history inherit the song folder's normal file permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. A second editor needs access to the inputs and permission to update the database and create SQLite journals. Its own sandbox still applies.
+
+### Editing older workspaces
+
+Open an older workspace, inspect it, play it or export a WAV without upgrading it. The first mixer, note or clip edit that needs the new format opens a choice when you release the control. The proposed edit stays audible during playback. **Cancel** or **Esc** restores the original and keeps the old database unchanged.
+
+Before choosing **Upgrade and save**, close older editors. Expand **Review files** to see current and historical inputs. Endpin copies verified current sources and available historical material, including discarded recordings and code, into the database. Files that were private may become readable to everyone with database access. Missing or changed historical inputs are skipped. A competing edit invalidates the choice. Review the current song before trying again.
+
+Older tools need a separate format 1 copy. Keep the upgraded workspace. For a new file beside it, Endpin's `workspace.export_v1(path, expected=workspace.current_token(), before_upgrade=True)` recovers the pre-upgrade state and its redo history. Omit `before_upgrade` for a copy of the current state.
+
+If you close during a save, Roomful stays open until you can review the result. Close again after it finishes. On a failed write, use **Project → Review unconfirmed edits** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
 
 **Older Windows songs** keep their original permissions. If a local agent gets Access Denied on an older workspace, use **New take** beside the song. The new take starts from the current score with the folder's permissions. The old workspace keeps its history and access rules. See [Endpin's guidance on shared workspaces](https://github.com/philip-roy-jones/endpin/blob/main/docs/workspace.md#share-with-another-local-account).
 

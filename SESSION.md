@@ -23,6 +23,25 @@ cargo test --release --locked --config target/local.toml rehearsal::timing:: -- 
 
 The last command is opt-in. It includes sustained CPU work. Avoid concurrent builds for comparisons. The threaded output runs independently of UI frames, test captures and saves. Manual pulls check exact positions and silence after the Stop latch. The two outputs answer different questions.
 
+## Desktop review follow-up
+
+Roomful `90b02a2e9c797741c52726c2a791962a024a2dcc` follows the reviewed base `1996d5b700e167789a83a172b31e52460415d164`. The 14 December follow-up used clean Endpin `f2505aae887c690e76c2ac5372c3f5768e6fe66f` and Airlathe `aeaed08af0b363814b8dfe39f122d78b64db33eb`. Cargo resolved both local source overrides and rebuilt both libraries for the desktop. The private Python package used all three Windows release artifacts below. Standard and isolated Python both loaded the DLL from that package.
+
+| File | SHA-256 |
+| --- | --- |
+| airlathe_core.dll | `586C7FEC57454E044DD618B1A316510AF7DC7F497596AF06B92AB03C6F91A05F` |
+| airlathe.exe | `B285922DD920997D566C4EC351D0F923D85ED090693A20132C3D3EA6F086EE2E` |
+| airlathe-audio.exe | `32E8165EEB254E38A348224ACC4FAC1666B1486D228E626640D9D86A79B13D6C` |
+
+The locked release build, Clippy with warnings denied, format check, 51 Rust tests, 49 Python tests and `python -m pip check` passed. The test interpreter's shared package search path exposed an old setuptools during an initial wheel attempt. A separate build using `python -m pip wheel --no-deps . -w target/wheels` in the private project environment passed. Contents included the current bridge and instrument source and excluded the removed transport module.
+
+- Legacy copies used Endpin's format 1 creator with input retention disabled. A WAV used only in redo history exercised the historical archive. Opening, playback, explicit export, a no-op, Escape and declining the release left the database byte-identical. Approval kept the release, saved it once, preserved the old redo branch in a format 1 recovery copy, and allowed recovery of verified audio and code. Another writer, a changed file manifest and a reply for a previous gesture could not authorize a new release. Changing an active file before the write rolled back the database and left the unconfirmed edit available in the window.
+- Two genuine bridge replies were delivered on different frames. The editor admitted no fader click between them. The last successful project received the next edit, even when the second load failed. Separate readers checked all three files. In a hidden child process a stalled session received Close and a release to gain 0.32 in one frame. Close was deferred. After process exit an independent Endpin reader saw one saved change and the intended gain.
+- Space repeats stayed silent during playback and queued startup until a new physical press. A cancelled handle drag restored the original cue and passage. Three queued single-frame nudges moved a beat note from frame 24,000 to 24,003, including after reopening. A first gain change created a missing backing row, and Undo removed it.
+- An offline Python instrument accepted pencil input with headphones enabled. Standalone listening worked and a failed audition preserved a pending stroke. The DOUBLE WAV case supplied temporary paths in place of the operating-system chooser. Sidebar input, Space, Ctrl+E and the pencil eraser drove import, monitoring, export and removal. The copied file remained byte-identical. After removal all 128 compared frames matched the original signal exactly. Night Bloom's maximum absolute error across 1,706,667 frames was 0.000000089407.
+
+The three paced tests remain separate. No stress timing run was made for these review commits. All timing tables below refer to earlier builds. To repeat the scale, idle and pan matrix and continuous gain checks together during an isolated window, run the final command under **Run locally**. None of these tests starts a physical device or establishes hardware startup reliability.
+
 ## Measurement method
 
 All observations below are device-free Windows release runs on 14 December 2026. They measure software output, with neither speaker latency nor window-system event delivery. The harness runs headless egui layout and input, without a GPU present. Timing is measured from submitting the input frame until the test receives matching samples. The observer can add queueing and polling delay. A fader threshold crossing is an upper bound on first sample change. Save receipt means the desktop worker observed a durable acknowledgement. UI means the editor consumed it. Neither measures screen presentation.
