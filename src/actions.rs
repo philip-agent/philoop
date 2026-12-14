@@ -32,7 +32,7 @@ impl Studio {
             || self.control.as_ref().is_some_and(Control::busy)
     }
 
-    pub fn stop(&mut self) {
+    fn stop_transport(&mut self) {
         if let Some(control) = &self.control {
             control.stop()
         }
@@ -40,7 +40,24 @@ impl Studio {
         self.playing_file = false;
         self.position = self.song.as_ref().map_or(0, |s| self.cue(s));
         self.visit = 0;
+    }
+
+    pub fn stop(&mut self) {
+        self.stop_transport();
         self.status = "Stopped".into();
+    }
+
+    // Close still fences queued starts when idle. It must not replace a
+    // result that just arrived (including in this very input frame).
+    pub fn stop_for_close(&mut self) {
+        if self.playing {
+            self.stop();
+        } else {
+            self.stop_transport();
+        }
+        if self.agent.running {
+            self.bridge.revoke();
+        }
     }
 
     pub(crate) fn native(&mut self, cmd: Value) {
@@ -472,10 +489,7 @@ impl Studio {
             None
         };
         if input.viewport().close_requested() {
-            self.stop();
-            if self.agent.running {
-                self.bridge.revoke();
-            }
+            self.stop_for_close();
         }
         // We consume a Stop before egui can record the physical keydown.
         // Keep that edge ourselves. Some backends omit the repeat bit.

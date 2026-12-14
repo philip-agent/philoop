@@ -40,6 +40,162 @@ fn escape() -> Vec<Input> {
         .to_vec()
 }
 
+// Read what the musician sees in the bottom left of a 1536 x 960 frame.
+fn footer(d: &mut Desktop) -> String {
+    d.frame_output(vec![], false)
+        .shapes
+        .into_iter()
+        .find_map(|s| match s.shape {
+            Shape::Text(t) if t.pos.y > 928. && t.pos.x < 100. => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .expect("missing footer")
+}
+
+// Withhold real results until Close has been deferred, then release up to
+// one frame's worth at a time. No more input until the wait has cleared.
+fn finish_after_close(d: &mut Desktop, count: usize, close: impl FnOnce(&mut Desktop) -> bool) {
+    let (send, events) = std::sync::mpsc::channel();
+    let original = std::mem::replace(&mut d.app.bridge.events, events);
+    assert!(close(d));
+    for start in (0..count).step_by(8) {
+        assert!(d.app.closing && d.app.bridge.unsettled());
+        let waiting = footer(d);
+        assert!(waiting.starts_with("Waiting for"), "{waiting}");
+        if d.app.bench.busy {
+            assert!(waiting.contains("sound request"), "{waiting}");
+        }
+        for _ in start..(start + 8).min(count) {
+            send.send(original.recv_timeout(Duration::from_secs(10)).unwrap())
+                .unwrap();
+        }
+        d.frame(vec![]);
+    }
+    d.app.bridge.events = original;
+    assert!(!d.app.closing && !d.app.close_pending());
+    let idle = footer(d);
+    assert!(
+        !idle.contains("Waiting") && !idle.contains("Close again"),
+        "{idle}"
+    );
+    assert_eq!(idle, d.app.status);
+}
+
+#[test]
+fn close_during_read_only_source_preserves_completed_version_path() {
+    let mut d = new_song();
+    let path = d.dir.path().join("version.json");
+    d.app.send(json!({"op":"publish","path":path}));
+    finish_after_close(&mut d, 1, |d| d.draw_frame(vec![], true));
+    let saved = footer(&mut d);
+    assert!(path.exists() && saved.contains("version.json"), "{saved}");
+    d.app.send(json!({"op":"source"}));
+    finish_after_close(&mut d, 1, |d| d.draw_frame(vec![], true));
+    assert!(d.app.dialog == Dialog::Sources);
+    d.frame(escape());
+    assert_eq!(footer(&mut d), saved);
+    assert!(!d.draw_frame(vec![], true));
+}
+
+#[test]
+fn close_during_failed_publish_or_multiple_reply_batches() {
+    for count in [1, 11] {
+        let mut d = new_song();
+        let path = d.dir.path().join("occupied.json");
+        fs::write(&path, b"original").unwrap();
+        let mut expected = Vec::new();
+        for i in 0..count {
+            if count == 1 || i % 2 == 1 {
+                d.app.send(json!({"op":"publish","path":path}));
+                expected.push("Save version failed");
+            } else {
+                d.app
+                    .send(json!({"op":"section","name":"missing","remove":true}));
+                expected.push("Section missing");
+            }
+        }
+        if count > 1 {
+            d.app.send(json!({"op":"source"}));
+        }
+        finish_after_close(&mut d, count + usize::from(count > 1), |d| {
+            d.draw_frame(vec![], true)
+        });
+        for &message in &expected {
+            assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains(message)));
+            d.frame(vec![]);
+            d.frame(escape());
+        }
+        if count > 1 {
+            assert!(d.app.dialog == Dialog::Sources);
+            d.frame(escape());
+        }
+        assert!(d.app.dialog == Dialog::None);
+        assert_eq!(footer(&mut d), *expected.last().unwrap());
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert!(!d.draw_frame(vec![], true));
+    }
+}
+
+fn failed_draft_on_close(text: &str) {
+    let mut d = new_song();
+    let token = d.app.song.as_ref().unwrap().token.clone();
+    d.app.send(json!({"op":"source"}));
+    d.saved();
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    let replacement = d
+        .frame_output(vec![], false)
+        .shapes
+        .into_iter()
+        .find_map(|s| match s.shape {
+            Shape::Text(t) if t.galley.text().starts_with("Draft C replacement") => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .unwrap();
+    d.click(replacement);
+    d.app.bench.source = text.into();
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    let build = d.app.bench.save.unwrap().center();
+    d.motion(build);
+    d.button(build, true);
+    finish_after_close(&mut d, 1, |d| d.close_and_release(build));
+    assert!(d.app.dialog == Dialog::Sources);
+    assert!(
+        d.app.bench.error.contains("Draft retained"),
+        "{}",
+        d.app.bench.error
+    );
+    if !text.is_empty() {
+        assert!(
+            d.app.bench.error.contains("error:"),
+            "{}",
+            d.app.bench.error
+        );
+    }
+    assert_eq!(d.app.bench.source, text);
+    assert_eq!(d.app.song.as_ref().unwrap().token, token);
+    d.frame(escape());
+    assert!(d.app.dialog == Dialog::None);
+    assert_eq!(footer(&mut d), "Sound change failed");
+    assert!(!d.draw_frame(vec![], true));
+}
+
+#[test]
+fn close_on_empty_draft_release_clears_the_wait() {
+    failed_draft_on_close("");
+}
+
+#[test]
+#[ignore = "compile a deliberately malformed C fixture with approved tools"]
+fn close_on_failed_compile_release_clears_the_wait() {
+    failed_draft_on_close("this is a malformed C draft");
+}
+
 #[test]
 fn failed_export_survives_source_and_another_failure_in_one_frame() {
     let mut d = new_song();

@@ -430,20 +430,36 @@ fn author(
                         serde_json::json!({"studio":v,"status":v["status"]})
                     }
                     Ok(v) => v,
-                    Err(e) if source => serde_json::json!({"studio_error":format!("{e:#}")}),
+                    Err(e) if source => {
+                        let status = match op {
+                            "change" => "Sound change failed",
+                            "source" => "Could not load sound source",
+                            _ => "Sound request failed",
+                        };
+                        serde_json::json!({"studio_error":format!("{e:#}"),"status":status})
+                    }
                     Err(e) if matches!(op, "install_harness" | "discover_harnesses") => {
                         serde_json::json!({
                             "setup_failed":true,"setup_finished":true,"setup_message":format!("{e:#}")
                         })
                     }
                     Err(e) => {
-                        let message = match op {
-                            "export" | "legacy_export" => format!("WAV export failed. {e:#}"),
-                            "publish" => format!("Save version failed. {e:#}"),
-                            _ => format!("{e:#}"),
+                        let title = match op {
+                            "export" | "legacy_export" => Some("WAV export failed"),
+                            "publish" => Some("Save version failed"),
+                            _ => None,
                         };
-                        serde_json::json!({"error":message,"load_id":cmd["load_id"],
-                        "finished":op=="run_harness","exported":matches!(op,"export"|"legacy_export")})
+                        let message = match title {
+                            Some(title) => format!("{title}. {e:#}"),
+                            None => format!("{e:#}"),
+                        };
+                        let status = title
+                            .or_else(|| message.lines().next())
+                            .unwrap_or("Request failed");
+                        serde_json::json!({
+                            "error":message, "status":status, "load_id":cmd["load_id"],
+                            "finished":op=="run_harness", "exported":matches!(op,"export"|"legacy_export")
+                        })
                     }
                 };
                 if !emit(result, true) {

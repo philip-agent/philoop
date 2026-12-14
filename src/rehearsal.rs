@@ -85,6 +85,12 @@ impl Desktop {
         self.draw_frame(events, false);
     }
     fn draw_frame(&mut self, events: Vec<Input>, close: bool) -> bool {
+        self.frame_output(events, close).viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, ViewportCommand::CancelClose))
+    }
+    fn frame_output(&mut self, events: Vec<Input>, close: bool) -> FullOutput {
         let ctx = self.app.ctx.clone();
         let mut raw = RawInput {
             screen_rect: Some(rect(0., 0., 1536., 960.)),
@@ -99,11 +105,7 @@ impl Desktop {
                 .push(ViewportEvent::Close);
         }
         eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
-        let output = ctx.run(raw, |ctx| self.app.draw(ctx));
-        output.viewport_output[&ViewportId::ROOT]
-            .commands
-            .iter()
-            .any(|c| matches!(c, ViewportCommand::CancelClose))
+        ctx.run(raw, |ctx| self.app.draw(ctx))
     }
     fn wait(&mut self, ready: impl Fn(&Studio) -> bool) {
         let start = Instant::now();

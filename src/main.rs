@@ -335,9 +335,6 @@ impl Studio {
             if self.dialog == Dialog::Sources {
                 self.failures.resume = Some(Dialog::Sources);
             }
-            if ev.exported {
-                self.status = "WAV export failed".into();
-            }
             self.dialog = Dialog::Error(e);
         }
         if let Some(report) = ev.report {
@@ -785,7 +782,7 @@ impl Studio {
         p.with_clip_rect(rect(30., foot, w - 395., 32.)).label(
             pos2(33., foot + 15.),
             Align2::LEFT_CENTER,
-            &self.status,
+            self.display_status(),
             13.,
             rgb(0xb2b4be),
         );
@@ -833,10 +830,39 @@ impl eframe::App for Studio {
     }
 }
 impl Studio {
+    fn close_pending(&self) -> bool {
+        self.opening()
+            || self.pending()
+            || self.bridge.unsettled()
+            || self.agent.running
+            || self.exporting
+    }
+
+    // Waiting is temporary. Keep the actual outcome even when the final
+    // reply in a batch is a read-only refresh with no status of its own.
+    fn display_status(&self) -> &str {
+        if !self.closing || !self.close_pending() || self.upgrade.is_some() {
+            return &self.status;
+        }
+        if self.agent.running {
+            "Listening revoked. Waiting for the harness to exit."
+        } else if self.exporting {
+            "Waiting for WAV export. Close again when it finishes."
+        } else if self.opening() {
+            "Waiting for the song to open. Close again when ready."
+        } else if self.control.as_ref().is_some_and(session::Control::busy) {
+            "Waiting for edits to save. Close again when finished."
+        } else if self.bench.busy {
+            "Waiting for the sound request. Close again when it finishes."
+        } else {
+            "Waiting for the current task. Close again when it finishes."
+        }
+    }
+
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
-        if !self.pending() && !self.opening() && !self.bridge.unsettled() && !self.agent.running {
+        if !self.close_pending() {
             self.closing = false;
         }
         let song = self.song.clone();
@@ -868,7 +894,7 @@ impl Studio {
                     ui.painter().label(
                         c + vec2(0., 22.),
                         Align2::CENTER_CENTER,
-                        &self.status,
+                        self.display_status(),
                         16.,
                         QUIET,
                     );
@@ -901,28 +927,15 @@ impl Studio {
         // A release or an upgrade decision can occur in the Close frame.
         // Let every widget finish before deciding whether it is safe to exit.
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.stop();
+            self.stop_for_close();
             self.abort();
-            if self.agent.running {
-                self.bridge.revoke();
-            }
-            if self.opening()
-                || self.pending()
-                || self.bridge.unsettled()
-                || self.agent.running
-                || self.exporting
+            self.closing = self.close_pending();
+            if self.closing
                 || matches!(self.dialog, Dialog::Error(_))
                 || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.closing = true;
-                if self.agent.running {
-                    self.status = "Listening revoked. Waiting for the harness to exit.".into();
-                } else if (self.pending() || self.bridge.unsettled() || self.exporting)
-                    && self.upgrade.is_none()
-                {
-                    self.status = "Waiting for edits to save. Close again when saved.".into();
-                }
+                ctx.request_repaint();
             } else if !self.unconfirmed.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Dialog::Recovery;
