@@ -6,7 +6,7 @@ use anyhow::{ensure, Result};
 pub struct Bench {
     view: Value,
     track_id: String,
-    selected: usize,
+    insert_template: Option<Value>,
     pub source: String,
     original: String,
     item: Value,
@@ -90,8 +90,24 @@ impl Bench {
             self.view = Value::Null;
         }
     }
+    // A draft can target a different processor from the one the musician
+    // was inspecting. A new insert has no counterpart in the saved score.
+    fn selected(&self) -> Option<usize> {
+        self.view["sources"]
+            .as_array()?
+            .iter()
+            .position(|row| row["kind"] == self.item["kind"] && row["id"] == self.item["id"])
+    }
+    fn reset(&mut self) {
+        if let Some(template) = &self.insert_template {
+            self.item = template.clone();
+            self.source = self.original.clone();
+        } else if let Some(i) = self.selected() {
+            self.select(i);
+        }
+    }
     fn select(&mut self, i: usize) {
-        self.selected = i;
+        self.insert_template = None;
         self.item = self.view["sources"][i].clone();
         self.edits.clear();
         let n = &self.item["node"];
@@ -110,6 +126,7 @@ impl Bench {
         };
         self.source = spec["source"].as_str().unwrap().into();
         self.edits.clear();
+        self.insert_template = None;
         self.item = json!({"kind":"instruments","id":id,"node":{"op":"processor","spec":spec,"voices":8,"release":1400,"params":{"edge":0.3}}});
     }
     fn effect(&mut self, track: &str, typed: bool) {
@@ -122,6 +139,8 @@ impl Bench {
         let id = format!("{name}-{}", uuid::Uuid::new_v4().simple());
         self.source = spec["source"].as_str().unwrap().into();
         self.item = json!({"kind":"effects","id":id,"node":{"op":"processor","spec":spec,"voices":1,"release":0,"params":{"drive":0.35}}});
+        self.insert_template = Some(self.item.clone());
+        self.original = self.source.clone();
         let mut row = self.view["tracks"][track].clone();
         let mut effects = row["effects"].as_array().cloned().unwrap_or_default();
         effects.push(json!(id));
@@ -150,11 +169,7 @@ impl Bench {
             Ok(v) => request["authorized_digest"] = v["digest"].clone(),
             Err(e) => request["validation_error"] = json!(format!("{e:#}")),
         }
-        let old = self.view["sources"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| row["kind"] == self.item["kind"] && row["id"] == self.item["id"]);
+        let old = self.selected().map(|i| &self.view["sources"][i]);
         match old {
             Some(row) if row["node"]["op"] == "processor" => {
                 request["previous"] = row["node"]["identity"].clone()
@@ -234,25 +249,29 @@ impl Bench {
             }
         }
         ui.horizontal(|ui| {
-            let mut selected = self.selected;
+            let current = self.selected();
+            let mut selected = current;
             ComboBox::from_id_salt("processor")
                 .width(230.)
                 .selected_text(label(&self.item))
                 .show_ui(ui, |ui| {
+                    if self.insert_template.is_some() {
+                        ui.selectable_value(&mut selected, None, label(&self.item));
+                    }
                     for (i, s) in self.view["sources"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .enumerate()
                     {
-                        ui.selectable_value(&mut selected, i, label(s));
+                        ui.selectable_value(&mut selected, Some(i), label(s));
                     }
                 });
-            if selected != self.selected {
-                self.select(selected)
+            if let Some(i) = selected.filter(|_| current != selected) {
+                self.select(i)
             }
             if ui.button("Reset draft").clicked() {
-                self.select(self.selected)
+                self.reset()
             }
             if ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(self.source.clone())
@@ -331,7 +350,9 @@ impl Bench {
         };
         ui.label(format!("{}   ·   {route}", label(&self.item)));
         let instrument = self.item["kind"] == "instruments";
-        let stored = &self.view["sources"][self.selected]["node"];
+        let stored = self
+            .selected()
+            .map_or(&Value::Null, |i| &self.view["sources"][i]["node"]);
         let build_same = |n: &Value| {
             ["voices", "release", "dependencies"]
                 .iter()
@@ -361,7 +382,13 @@ impl Bench {
         }
         let node = &mut self.item["node"];
         if node["op"] == "processor" {
-            ui.monospace(format!("Saved controls   {}", stored["params"]));
+            if self.insert_template.is_some() {
+                ui.label("Unsaved insert. No saved controls yet.");
+            } else if !stored["params"].is_null() {
+                ui.monospace(format!("Saved controls   {}", stored["params"]));
+            } else {
+                ui.label("This instrument has no saved controls.");
+            }
             if node["dependencies"]
                 .as_object()
                 .is_some_and(|m| !m.is_empty())
@@ -547,5 +574,44 @@ impl Studio {
             self.send(cmd)
         }
         true
+    }
+}
+
+#[test]
+fn replacement_and_insert_have_independent_picker_controls_and_reset() {
+    let mut bench = Bench {
+        view: json!({
+            "sources":[
+                {"kind":"effects","id":"01","node":{"spec":{"source":"effect"},"params":{"drive":0.61}}},
+                {"kind":"instruments","id":"01","node":{"spec":{"source":"instrument"},"params":{"edge":0.49}}}
+            ],
+            "tracks":{"backing":{"name":"Glass Keys","effects":["01"]}}
+        }),
+        ..Default::default()
+    };
+    for typed in [false, true] {
+        bench.select(0);
+        bench.instrument("01", typed);
+        assert_eq!(bench.selected(), Some(1));
+        assert_eq!(label(&bench.item), "instruments / 01");
+        bench.reset();
+        assert_eq!(bench.source, "instrument");
+        assert_eq!(bench.item["node"]["params"], json!({"edge":0.49}));
+        bench.effect("backing", typed);
+        assert!(bench.selected().is_none());
+        let id = bench.item["id"].clone();
+        let original = bench.source.clone();
+        bench.source.clear();
+        bench.item["node"]["params"]["drive"] = json!(0.9);
+        bench.reset();
+        assert!(bench.selected().is_none());
+        assert_eq!(bench.item["kind"], "effects");
+        assert_eq!(bench.item["id"], id);
+        assert_eq!(bench.edits[0]["value"]["effects"], json!(["01", id]));
+        assert_eq!(bench.source, original);
+        assert_eq!(bench.item["node"]["params"], json!({"drive":0.35}));
+        bench.select(1);
+        bench.reset();
+        assert_eq!(bench.source, "instrument");
     }
 }
