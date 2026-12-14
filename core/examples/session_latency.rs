@@ -1,4 +1,5 @@
-//! Measure requests through observed PCM at the independent sink.
+//! Measure trim and Stop through observed PCM at the independent sink.
+//! The moved hit stays outside the route. Its timer covers submission only.
 //! cargo run --release --locked --example session_latency
 use airlathe_core::session::*;
 use anyhow::{ensure, Result};
@@ -137,7 +138,7 @@ fn run(n: u64) -> Result<()> {
         s.play(epoch, vec![[0, 960000]], true)?;
         wait(&s, |a| a.playing)?;
     }
-    report("move submit", moves);
+    report("out-of-route move submit", moves);
     report("trim submit", submit);
     report("trim PCM", gains);
     report("next PCM", next);

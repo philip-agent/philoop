@@ -18,6 +18,7 @@ mod binding;
 pub mod bridge;
 mod driver;
 mod dsp;
+mod horizon;
 mod media;
 mod timeline;
 pub use driver::Timing;
@@ -210,7 +211,7 @@ enum Command {
         revision: u64,
         timeline: Timeline,
         changes: Vec<Change>,
-        pins: Option<media::Leases>,
+        preparation: Option<Preparation>,
     },
     Start {
         epoch: u64,
@@ -219,11 +220,21 @@ enum Command {
         repeat: bool,
         visit: usize,
         frame: u64,
+        _previous: media::Leases,
     },
     Repeat(u64, bool),
 }
 
+// New stream leases live on the writer. Replaced leases accompany the
+// command until retirement, so even a stalled writer cannot release pages
+// from under the renderer. A rejected preparation returns as a no-op.
+struct Preparation {
+    _previous: media::Leases,
+    canceled: Arc<AtomicBool>,
+}
+
 struct Engine {
+    horizon: Arc<horizon::Horizon>,
     stop: Stop,
     buses: Vec<Bus>,
     timeline: Timeline,
@@ -232,6 +243,7 @@ struct Engine {
     retired: Producer<Command>,
     state: Status,
     started: u64,
+    played_epoch: Option<u64>,
 }
 
 impl Engine {
@@ -240,9 +252,10 @@ impl Engine {
             bus.reset();
         }
     }
-    fn boundary(&mut self) {
+    fn boundary(&mut self, frames: usize) {
         let s = &mut self.state;
-        let count = self.pending.slots().min(self.retired.slots());
+        let count = self.horizon.claim();
+        debug_assert!(count <= self.retired.slots());
         let epoch = self.stop.epoch();
         if epoch != s.epoch {
             s.playing = false;
@@ -251,27 +264,25 @@ impl Engine {
         // Snapshot the queue once. Every consumed envelope returns through
         // the reverse ring with all displaced ownership, even stale starts.
         for _ in 0..count {
-            let Ok(mut cmd) = self.pending.pop() else {
-                break;
-            };
+            let mut cmd = self.pending.pop().expect("published command");
             match &mut cmd {
                 Command::Revision {
                     revision,
                     timeline,
                     changes,
-                    pins,
+                    preparation,
                 } => {
-                    if self.route.solo.is_none() {
-                        if let Some(p) = pins {
-                            std::mem::swap(&mut self.route.pins, p);
+                    if !preparation
+                        .as_ref()
+                        .is_some_and(|p| p.canceled.load(SeqCst))
+                    {
+                        std::mem::swap(&mut self.timeline, timeline);
+                        for change in changes {
+                            change.apply(&mut self.buses);
                         }
+                        s.revision = *revision;
+                        s.applied_at = s.clock;
                     }
-                    std::mem::swap(&mut self.timeline, timeline);
-                    for change in changes {
-                        change.apply(&mut self.buses);
-                    }
-                    s.revision = *revision;
-                    s.applied_at = s.clock;
                 }
                 Command::Start {
                     epoch: e,
@@ -280,9 +291,11 @@ impl Engine {
                     repeat,
                     visit,
                     frame,
+                    ..
                 } => {
                     self.started = *serial;
                     if epoch == *e && !s.failed {
+                        self.played_epoch = Some(epoch);
                         std::mem::swap(&mut self.route, route);
                         s.position = *frame;
                         s.visit = *visit;
@@ -304,28 +317,33 @@ impl Engine {
             // The only other endpoint frees slots.
             self.retired.push(cmd).unwrap_or_else(|_| unreachable!());
         }
+        self.horizon
+            .open(s, &self.route.visits, self.started, frames);
     }
-    fn sample(&mut self) -> Option<Stereo> {
+    fn sample(&mut self) -> Result<Stereo, Fault> {
         let pos = self.state.position;
         if let Some(event) = &self.route.solo {
-            return event.sample(pos);
+            return event.sample(pos).ok_or(Fault::MissingPage);
         }
         let buses = &mut self.buses;
-        let mut ok = true;
+        let mut result = Ok(());
         self.timeline.active(pos, &mut |e| {
-            if let Some(x) = e.sample(pos) {
-                buses[e.bus].add(x);
-            } else {
-                ok = false;
+            if result.is_ok() {
+                match e.sample(pos) {
+                    Some(x) if finite(x) => buses[e.bus].add(x),
+                    Some(_) => result = Err(Fault::NonFinite),
+                    None => result = Err(Fault::MissingPage),
+                }
             }
         });
-        if !ok {
-            return None;
-        }
+        result?;
         let mut total = [0.0f64; 2];
         for i in (0..buses.len()).rev() {
             let bus = &mut buses[i];
             let y = bus.tick(pos);
+            if !finite(y) {
+                return Err(Fault::NonFinite);
+            }
             if let Some(p) = bus.parent {
                 buses[p].add(y);
             } else {
@@ -333,30 +351,15 @@ impl Engine {
                 total[1] += y[1] as f64;
             }
         }
-        Some(total.map(|x| x as f32))
+        Ok(total.map(|x| x as f32))
     }
     fn advance(&mut self) {
-        let s = &mut self.state;
-        s.position += 1;
-        if s.position == self.route.visits[s.visit][1] {
-            if s.visit + 1 < self.route.visits.len() {
-                s.visit += 1;
-            } else if s.repeat {
-                s.iteration += 1;
-                s.visit = 0;
-            } else {
-                s.playing = false;
-                return;
-            }
-            let next = self.route.visits[s.visit][0];
-            if s.position != next {
-                s.position = next;
-                self.reset();
-            }
+        if self.state.advance_by(&self.route.visits, 1) {
+            self.reset();
         }
     }
     fn process(&mut self, out: &mut [Stereo]) {
-        self.boundary();
+        self.boundary(out.len());
         out.fill([0.; 2]);
         let len = out.len();
         for (i, dst) in out.iter_mut().enumerate() {
@@ -364,15 +367,11 @@ impl Engine {
                 break;
             }
             match self.sample() {
-                Some(x) if finite(x) => *dst = x,
+                Ok(x) if finite(x) => *dst = x,
                 other => {
                     self.state.failed = true;
                     self.state.playing = false;
-                    self.state.fault = Some(if other.is_none() {
-                        Fault::MissingPage
-                    } else {
-                        Fault::NonFinite
-                    });
+                    self.state.fault = Some(other.err().unwrap_or(Fault::NonFinite));
                     self.state.fault_at = self.state.clock + i as u64;
                     self.state.gaps += (len - i) as u64;
                     break;
@@ -390,6 +389,7 @@ fn finite(x: Stereo) -> bool {
 
 /// Single scheduling owner. Clone only the independent stop handle.
 pub struct Session {
+    horizon: Arc<horizon::Horizon>,
     block: usize,
     stop: Stop,
     revision: u64,
@@ -432,7 +432,9 @@ impl Session {
         let (send, pending) = RingBuffer::new(QUEUE);
         let (back, retired) = RingBuffer::new(QUEUE);
         let feedback = Arc::new(driver::Feedback::default());
+        let horizon = Arc::new(horizon::Horizon::default());
         let mut engine = Engine {
+            horizon: horizon.clone(),
             stop: stop.clone(),
             buses: Vec::with_capacity(MAX_BUSES),
             timeline: Timeline::default(),
@@ -441,10 +443,12 @@ impl Session {
             retired: back,
             state: Status::default(),
             started: 0,
+            played_epoch: None,
         };
         engine.state.epoch = stop.epoch();
         feedback.publish(&engine);
         let mut session = Self {
+            horizon,
             block,
             stop,
             revision: 0,
@@ -513,6 +517,13 @@ impl Session {
     pub fn pcm(&mut self, id: u64, data: Vec<Stereo>) -> Result<()> {
         self.media.pcm(id, data)
     }
+    fn burst(&self) -> usize {
+        #[cfg(feature = "devices")]
+        if let Some(link) = self.stop.0.link.get() {
+            return link.burst(self.block);
+        }
+        self.block
+    }
 
     fn ready(&mut self) -> Result<()> {
         // Count envelopes in both directions, including the one currently
@@ -524,11 +535,16 @@ impl Session {
         ensure!(self.outstanding < QUEUE, "session submission queue full");
         Ok(())
     }
-    fn queue(&mut self, cmd: Command) -> Result<()> {
+    fn enqueue(&mut self, cmd: Command) -> Result<()> {
         self.send
             .push(cmd)
             .map_err(|_| anyhow::anyhow!("session submission queue full"))?;
         self.outstanding += 1;
+        Ok(())
+    }
+    fn queue(&mut self, cmd: Command) -> Result<()> {
+        self.enqueue(cmd)?;
+        self.horizon.publish();
         Ok(())
     }
     /// Atomic acceptance. No mutation to the running graph on error.
@@ -617,19 +633,48 @@ impl Session {
             "event or polyphony budget exceeded"
         );
         ensure!(changes.len() <= 1024, "too many bus changes");
-        let current = self.status();
-        let frame = if current.starting {
-            self.requested_frame
-        } else {
-            current.position
-        };
-        let (streams, pins) = self.media.stage(&delta, &self.visits, frame)?.unzip();
-        self.queue(Command::Revision {
+        let streams = self.media.stage(&delta)?;
+        let preparation = streams.as_ref().map(|_| Preparation {
+            _previous: self.media.leases(),
+            canceled: Arc::default(),
+        });
+        let canceled = preparation.as_ref().map(|p| p.canceled.clone());
+        let command = Command::Revision {
             revision,
             timeline: tree.clone(),
             changes,
-            pins: pins.clone(),
-        })?;
+            preparation,
+        };
+        // The renderer sees only published commands. If a block starts
+        // during I/O, refresh just the changed heads at the new frontier.
+        if let (Some(streams), Some(canceled)) = (streams, canceled) {
+            let mut pending = Some(command);
+            let mut queued = false;
+            let horizon = self.horizon.clone();
+            let result = horizon.prepare(self.serial, self.requested_frame, |frame| {
+                let pins =
+                    self.media
+                        .prepare(&streams, &delta, &self.visits, frame, self.burst())?;
+                // A failed first preparation costs no submission slot.
+                if let Some(cmd) = pending.take() {
+                    self.enqueue(cmd)?;
+                    queued = true;
+                }
+                Ok(pins)
+            });
+            match result {
+                Ok(pins) => self.media.commit(Some(streams), Some(pins)),
+                Err(err) => {
+                    if queued {
+                        canceled.store(true, SeqCst);
+                        self.horizon.publish();
+                    }
+                    return Err(err);
+                }
+            }
+        } else {
+            self.queue(command)?;
+        }
         self.timeline = tree;
         self.revision = revision;
         self.buses.extend(added);
@@ -641,7 +686,6 @@ impl Session {
                 self.events.remove(&id);
             }
         }
-        self.media.commit(streams, pins);
         Ok(())
     }
     pub fn play(&mut self, epoch: u64, visits: Vec<[u64; 2]>, repeat: bool) -> Result<()> {
@@ -666,7 +710,7 @@ impl Session {
                     .is_some_and(|[a, b]| (*a..*b).contains(&frame)),
             "invalid route or start"
         );
-        let pins = self.media.prime(&visits, frame)?;
+        let pins = self.media.prime(&visits, frame, self.burst())?;
         self.start(
             epoch,
             Route {
@@ -686,7 +730,7 @@ impl Session {
         let visits: Arc<[[u64; 2]]> = Arc::from([[frame, hit.stop]]);
         let e = self.media.resolve(0, hit)?;
         let mut pins = media::Pins::default();
-        pins.reserve(&e, &visits, frame)?;
+        pins.reserve(&e, &visits, frame, self.burst())?;
         self.start(
             epoch,
             Route {
@@ -702,14 +746,17 @@ impl Session {
     fn start(
         &mut self,
         epoch: u64,
-        route: Route,
+        mut route: Route,
         repeat: bool,
         visit: usize,
         frame: u64,
     ) -> Result<()> {
         let serial = self.serial + 1;
         let visits = route.visits.clone();
-        let leases = route.solo.is_none().then(|| route.pins.clone());
+        let leases = route
+            .solo
+            .is_none()
+            .then(|| std::mem::take(&mut route.pins));
         ensure!(epoch == self.stop.epoch(), "start cancelled");
         self.queue(Command::Start {
             epoch,
@@ -718,6 +765,7 @@ impl Session {
             repeat,
             visit,
             frame,
+            _previous: self.media.leases(),
         })?;
         self.serial = serial;
         self.requested = epoch;
@@ -739,7 +787,7 @@ impl Session {
         ensure!(frames <= 16 * 1024 * 1024, "pull too large");
         let mut out = vec![[0.; 2]; frames];
         for part in out.chunks_mut(self.block) {
-            e.boundary();
+            e.boundary(0);
             if let Err(error) = self.media.sync(e) {
                 e.state.failed = true;
                 e.state.playing = false;

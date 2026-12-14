@@ -103,8 +103,11 @@ retain their separate applied journals and dry capture.
 | `Bypass` | `bypass` with the bus ID | Remove the insert and discard that insert's history. |
 
 Defaults for Python hits and buses are unity level, zero offsets and zero fades.
-Fades are linear with inclusive endpoints, each zero or at least two frames,
-and must fit without overlap. A ramp of N frames reaches its target on the Nth
+Hit fades are linear with inclusive endpoints, each zero or at least two
+frames, and must fit without overlap. The delay's final fade is clamped to
+its end frame. Zero disables it and one silences just the final frame.
+Longer delay fades run from unity to zero, inclusive.
+A ramp of N frames reaches its target on the Nth
 processed sample. An interrupted trim starts from the last actual value.
 Consecutive commands at the same boundary have no intervening ticks.
 Upstream sums use f64 before conversion to f32. Process buses in reverse
@@ -150,9 +153,13 @@ for eligible isolated effects on the recording transport.
   stereo device. CPAL runs in a separate process. A bounded shared-memory
   ring carries PCM and per-frame epochs. The callback reads atomic words and
   copies or converts samples. It never runs the graph, calls Python, waits on
-  pipes or takes a lock. The producer runs ahead by the observed buffer size
-  plus about two blocks, with initial silence of at least 2048 frames and a
-  16,384-frame ring. Normal edits cannot replace already queued PCM.
+  pipes or takes a lock. The first callback measures the complete request,
+  including all fragments of an integer conversion. Startup callbacks are
+  silent and outside the output clock until a measured request fits in the
+  queued audio. After arming, every shortage latches an underrun.
+  The producer targets the largest request observed plus about two blocks,
+  bounded by whole blocks in a 16,384-frame ring. The ring starts with at
+  least 2048 frames of clocked silence. Normal edits cannot replace queued PCM.
   Status advances through completed consumed blocks. A device underrun
   latches failure. Device buffering and speaker latency need hardware tests.
 
@@ -162,8 +169,9 @@ route replacement. Python accepts visit and frame as keywords. The starting
 frame must lie inside that visit. `set_repeat` changes wrapping in place.
 `audition(epoch, hit)` plays one dry interval in place of the route, honoring
 level, offset and fades but ignoring the bus. Resume with a new Play.
-A repeated Play starts cold. Contiguous visits preserve history. Discontinuous
-jumps and wraps reset effects, including oscillator phase and delay lines.
+A repeated Play starts cold. At every visit boundary, including a wrap,
+history continues if the next start equals the preceding exclusive end.
+Other jumps reset effects, including oscillator phase and delay lines.
 There is no implicit pre-roll. Extend the route to include a tail. A moved
 hit supplies its current age if already sounding and never emits its replaced
 future attack. Audio already rendered cannot be recalled. Local edits do not
@@ -173,8 +181,11 @@ Call `stop.stop()` in Rust or `s.stop()` in Python. It increments the epoch
 independently of the queue and writer. The next writable block is silent.
 On hardware the receiver also rejects previously rendered PCM with an old
 epoch. An already executing callback or a device-owned buffer cannot be
-revoked. A stale queued start cannot revive playback. Edits may still apply
-while stopped. Only a new start with the current epoch can sound. Capture the
+revoked. A stale queued start cannot revive playback or move the reported
+playhead. Device feedback keeps the last consumed transport position and
+start time across the fence until a fresh start reaches the sink. Clock
+and edit acknowledgments still advance while stopped.
+Only a new start with the current epoch can sound. Capture the
 token when the caller requests Play, before any slow preparation.
 
 `clock` counts completed output frames monotonically, including stopped
@@ -185,7 +196,8 @@ A failure silences output and requires reopening. Inspect `failed`, `fault`,
 `fault_at` and `gaps`. Missing pages, non-finite signals, device underruns
 and lost workers are distinct. A failed block counts its unwritten tail
 as a gap. Worker loss reports the last known clock. No missing page is
-treated as valid silence.
+treated as valid silence. Events, bus inputs and bus outputs must all be
+finite even when a later processor discards its input.
 
 ## Admission and ownership
 
@@ -216,12 +228,26 @@ resident space decode once to private temporary stereo float storage.
 Keep enough disk space for eight bytes per frame. Original paths are no
 longer needed after admission. IDs stay bound until session teardown.
 
-Allow up to 128 spooled files and 128 scheduled streamed intervals. Each
-streamed hit has four rolling pages and sixteen potential pinned pages of
-4096 frames, with at most 256 read heads including unretired changes.
-Prime the destination page and its successor for each visit entry into a
-hit and the current seek or edit point. Up to eight distinct head pages
-per hit per route. Further rapid seeks may exhaust pending lease capacity.
+Allow up to 128 spooled files and 128 scheduled streamed intervals, with
+at most 256 read heads including unretired changes. Each head uses lazily
+allocated pages of 4096 frames. Prime the destination page and its successor
+for each visit entry into a hit and the current seek or edit point. The
+limit is eight distinct pages for these pairs per interval per route.
+For larger device requests, also pin any further pages reachable in one
+refill of the observed lead, up to the ring capacity. Each cursor has
+space for 40 pinned pages including pending changes and six rolling
+pages. Rapid seeks can exhaust pending lease capacity.
+
+The writer prepares changed read heads at the next writable project frame.
+This accounts for queued PCM, the block being rendered, visit boundaries
+and a pending seek. The consumed position remains separate. A single atomic
+operation publishes only against the same render boundary used to prepare
+the pages. If rendering advanced during preparation the writer retries at
+the new position. After 16 lost races or 20 ms waiting for an open boundary
+it rejects the revision. These bounds exclude the time spent reading pages.
+The caller can retry with the same base. The renderer never waits for I/O
+or publication. Replaced page leases survive until command retirement.
+
 Admission fails explicitly before installation. Moving a streamed hit
 within the same source reuses its cursor. Page service follows actual
 read positions on a separate thread. A disk stall beyond the lookahead
@@ -264,7 +290,8 @@ python -m unittest discover -v
 ```
 
 The latency example schedules two independent signals and 1k, 10k or 50k
-future events. It moves a hit, observes a 64-frame stereo trim and its next
+events beyond the played route. It times moving one of those events on the
+writer, observes a 64-frame stereo trim and its next
 adjustment through captured PCM, checks every independent sample and repeats
 Stop and Play 100 times per size. Observations include control polling.
 
@@ -272,8 +299,8 @@ Stop and Play 100 times per size. Observations include control polling.
 
 A Windows x64 release run at 48 kHz and 128 frames with the timing counters
 enabled gave the following milliseconds. The three PCM columns cover
-100 observations each. Move time measures acceptance of a
-future change, whose audible opportunity comes later.
+100 observations each. Move time measures submission only. The moved hit
+never sounds in this example.
 
 | Future events | Cold preparation | First Play | Move submit p95 | Trim PCM p95 / max | Next PCM p95 / max | Stop PCM p99 / max |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

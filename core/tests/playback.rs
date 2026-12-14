@@ -376,6 +376,104 @@ fn cut_short_wav_is_not_treated_as_zero_extension() -> Result<()> {
 }
 
 #[test]
+fn invalid_signals_cannot_be_hidden_by_an_insert() -> Result<()> {
+    use serde_json::json;
+    for overflow in ["patch", "event", "sum"] {
+        let mut s = manual()?;
+        let mut edits = vec![
+            bus(1),
+            Edit::Bus {
+                id: 2,
+                parent: Some(1),
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(Patch::new(
+                    json!({
+                        "nodes":{"fixed":{"op":"control","value":0.25}},
+                        "outputs":["fixed"]
+                    }),
+                    48000,
+                    32,
+                )?),
+            },
+        ];
+        if overflow == "patch" {
+            edits.push(Edit::Insert {
+                id: 2,
+                effect: Box::new(Patch::new(
+                    json!({
+                        "nodes":{"big":{"op":"control","value":1e30},
+                                 "bad":{"op":"mul","a":"big","b":"big"}},
+                        "outputs":["bad"]
+                    }),
+                    48000,
+                    32,
+                )?),
+            });
+        } else {
+            s.pcm(1, vec![[f32::MAX; 2]; 32])?;
+            let mut event = hit(1, 1, 0, 32, Source::Media(1));
+            if overflow == "event" {
+                event.level = [2.; 2];
+            } else {
+                edits.push(Edit::Put(hit(2, 1, 0, 32, Source::Media(1))));
+            }
+            edits.push(Edit::Put(event));
+        }
+        s.submit(0, 1, edits)?;
+        s.play(0, vec![[0, 32]], false)?;
+        assert!(s.pull(16).is_err(), "{overflow}");
+        let a = s.status();
+        assert!(a.failed && !a.playing);
+        assert_eq!(
+            (a.fault, a.fault_at, a.position, a.gaps),
+            (Some(Fault::NonFinite), 0, 0, 16)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn delay_fade_reaches_zero_even_with_only_one_frame() -> Result<()> {
+    for (fade, expected) in [
+        (0, [1., 2., 2., 2., 0., 0.]),
+        (1, [1., 2., 2., 0., 0., 0.]),
+        (2, [1., 2., 2., 0., 0., 0.]),
+        (3, [1., 2., 1., 0., 0., 0.]),
+    ] {
+        let mut delay = Delay::new(vec![(1, [1.; 2])], 4, fade)?;
+        for (i, x) in expected.into_iter().enumerate() {
+            assert_eq!(delay.tick(i as u64, [1.; 2]), [x; 2]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn contiguous_wrap_keeps_history_and_discontinuity_resets_it() -> Result<()> {
+    let mut s = manual()?;
+    s.pcm(1, vec![[1.; 2]; 4])?;
+    s.submit(
+        0,
+        1,
+        vec![
+            bus(1),
+            Edit::Put(hit(1, 1, 0, 4, Source::Media(1))),
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(Delay::new(vec![(1, [1.; 2])], 4, 0)?),
+            },
+        ],
+    )?;
+    s.play(0, vec![[2, 4], [0, 2]], true)?;
+    assert_eq!(s.pull(5)?, [[1.; 2], [2.; 2], [1.; 2], [2.; 2], [2.; 2]]);
+    assert_eq!(s.status().iteration, 1);
+    Ok(())
+}
+
+#[test]
 fn nonfinite_kernel_reports_first_bad_output_and_latches_failure() -> Result<()> {
     struct Invalid;
     impl Voice for Invalid {

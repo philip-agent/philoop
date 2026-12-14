@@ -43,6 +43,10 @@ impl Link {
     pub(super) fn fence(&self, next: u64) {
         self.data().epoch.fetch_max(next, SeqCst);
     }
+    pub(super) fn burst(&self, block: usize) -> usize {
+        let size = self.data().size.load(SeqCst).min(CAP as u64) as usize;
+        (size + 2 * block).next_multiple_of(block).min(CAP)
+    }
     fn create() -> Result<Self> {
         Self::map(
             format!("al{}", &uuid::Uuid::new_v4().simple().to_string()[..24]),
@@ -170,11 +174,21 @@ impl Drop for Link {
 }
 
 #[derive(Clone)]
-pub struct Receiver(Arc<Link>, u64);
+pub struct Receiver {
+    link: Arc<Link>,
+    request: u64,
+    priming: bool,
+}
 impl Receiver {
     pub fn connect() -> Result<(Self, u32)> {
         let mut args = env::args().skip(2);
         let key = args.next().context("missing device mapping")?;
+        Ok((
+            Self::attach(key)?,
+            args.next().context("missing rate")?.parse()?,
+        ))
+    }
+    fn attach(key: String) -> Result<Self> {
         ensure!(
             key.len() == 26
                 && key.starts_with("al")
@@ -186,24 +200,40 @@ impl Receiver {
             link.data().version.load(SeqCst) == MAGIC,
             "device protocol mismatch"
         );
-        Ok((Self(link, 0), args.next().context("missing rate")?.parse()?))
+        Ok(Self {
+            link,
+            request: 0,
+            priming: true,
+        })
     }
     pub fn ready(&self) {
-        self.0.data().ready.store(1, SeqCst);
+        self.link.data().ready.store(1, SeqCst);
     }
     pub fn consume(&mut self, out: &mut [f32], starts: bool) {
-        let d = self.0.data();
+        let d = self.link.data();
         let epoch = d.epoch.load(SeqCst);
         let read = d.read.load(SeqCst);
         let frames = (out.len() / 2) as u64;
         // The integer converter may split a single request. Budget for
         // the entire callback, not only its final conversion fragment.
         if starts {
-            self.1 = 0;
+            // Learn one complete request before consuming the ring. Keep
+            // every fragment of a startup callback silent, outside the
+            // stream clock. Once armed, a shortage is always an underrun.
+            if self.priming && self.request > 0 && d.write.load(SeqCst) >= self.request {
+                self.priming = false;
+            }
+            self.request = 0;
         }
-        self.1 += frames;
-        d.size.fetch_max(self.1, SeqCst);
+        self.request += frames;
+        d.size.fetch_max(self.request, SeqCst);
         out.fill(0.);
+        if self.priming {
+            if self.request > CAP as u64 {
+                d.underrun.store(self.request, SeqCst);
+            }
+            return;
+        }
         if d.underrun.load(SeqCst) != 0 || d.write.load(SeqCst).saturating_sub(read) < frames {
             d.underrun.fetch_add(frames, SeqCst);
             return;
@@ -231,9 +261,28 @@ fn enqueue(d: &Shared, epoch: u64, pcm: &[Stereo]) {
 pub(super) fn start(
     rate: u32,
     block: usize,
-    mut e: Engine,
+    e: Engine,
     feedback: Arc<driver::Feedback>,
     binary: Option<std::path::PathBuf>,
+) -> Result<JoinHandle<()>> {
+    let path = if let Some(path) = binary.or_else(|| env::var_os("AIRLATHE_AUDIO").map(Into::into))
+    {
+        path
+    } else {
+        env::current_exe()?.with_file_name(format!("airlathe-audio{}", env::consts::EXE_SUFFIX))
+    };
+    start_with(block, e, feedback, |name| {
+        let mut child = crate::helper(path);
+        child.arg("output-v1").arg(name).arg(rate.to_string());
+        child
+    })
+}
+
+fn start_with(
+    block: usize,
+    mut e: Engine,
+    feedback: Arc<driver::Feedback>,
+    launch: impl FnOnce(&str) -> std::process::Command,
 ) -> Result<JoinHandle<()>> {
     let slot = &e.stop.0.link;
     if slot.get().is_none() {
@@ -256,18 +305,9 @@ pub(super) fn start(
     while d.write.load(SeqCst) < 2048 {
         e.process(&mut buf);
         enqueue(d, e.state.epoch, &buf);
-        replies.push_back((e.state, e.started));
+        replies.push_back((e.state, e.started, e.played_epoch));
     }
-    let path = if let Some(path) = binary.or_else(|| env::var_os("AIRLATHE_AUDIO").map(Into::into))
-    {
-        path
-    } else {
-        env::current_exe()?.with_file_name(format!("airlathe-audio{}", env::consts::EXE_SUFFIX))
-    };
-    let child = crate::helper(path)
-        .arg("output-v1")
-        .arg(&lease.name)
-        .arg(rate.to_string())
+    let child = launch(&lease.name)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -301,24 +341,36 @@ pub(super) fn start(
                 if read != last {
                     last = read;
                     progress = Instant::now();
-                    while replies.front().is_some_and(|(s, _)| s.clock <= read) {
-                        let (mut state, started) = replies.pop_front().unwrap();
-                        if state.epoch != d.epoch.load(SeqCst) {
+                    let current = d.epoch.load(SeqCst);
+                    while replies.front().is_some_and(|(s, _, _)| s.clock <= read) {
+                        let (mut state, started, played_epoch) = replies.pop_front().unwrap();
+                        // A stopped renderer can still carry a speculative
+                        // position from before the fence. Only an accepted
+                        // start in this epoch can move the consumed head.
+                        if played_epoch != Some(current) {
                             state.playing = false;
                             state.position = applied.0.position;
                             state.visit = applied.0.visit;
                             state.iteration = applied.0.iteration;
+                            state.started_at = applied.0.started_at;
+                            state.repeat = applied.0.repeat;
                         }
                         applied = (state, started);
                     }
-                    let current = d.epoch.load(SeqCst);
                     if applied.0.epoch != current {
                         applied.0.epoch = current;
                         applied.0.playing = false;
                     }
                     feedback.write(applied.0, applied.1);
                 }
-                let gaps = d.underrun.load(SeqCst);
+                let size = d.size.load(SeqCst);
+                // The initial fill can contain only whole render blocks.
+                // An impossible request must not hang in silent startup.
+                let gaps = if read == 0 && size > (CAP / block * block) as u64 {
+                    size
+                } else {
+                    d.underrun.load(SeqCst)
+                };
                 if gaps > 0 {
                     applied.0.gaps += gaps;
                     applied.0.failed = true;
@@ -333,8 +385,9 @@ pub(super) fn start(
                 {
                     break;
                 }
-                let target = (d.size.load(SeqCst) as usize + block * 2).min(CAP - block);
-                if d.write.load(SeqCst) - read < target as u64 {
+                let target = size + (block * 2) as u64;
+                let ahead = d.write.load(SeqCst) - read;
+                if ahead < target && ahead <= (CAP - block) as u64 {
                     let begin = Instant::now();
                     e.process(&mut buf);
                     enqueue(d, e.state.epoch, &buf);
@@ -342,7 +395,7 @@ pub(super) fn start(
                         .state
                         .max_process_ns
                         .max(begin.elapsed().as_nanos() as u64);
-                    replies.push_back((e.state, e.started));
+                    replies.push_back((e.state, e.started, e.played_epoch));
                 } else {
                     thread::sleep(Duration::from_micros(250));
                 }
@@ -355,7 +408,11 @@ pub(super) fn start(
 #[test]
 fn isolation_ring_fences_pcm_already_queued() {
     let parent = Link::create().unwrap();
-    let mut child = Receiver(Arc::new(Link::map(parent.name.clone(), false).unwrap()), 0);
+    let mut child = Receiver {
+        link: Arc::new(Link::map(parent.name.clone(), false).unwrap()),
+        request: 0,
+        priming: false,
+    };
     enqueue(parent.data(), 0, &[[1., -1.]; 3]);
     let mut frame = [0.; 2];
     child.consume(&mut frame, true);
@@ -378,13 +435,17 @@ fn isolation_ring_fences_pcm_already_queued() {
 fn cross_process_cutoff() -> Result<()> {
     const KEY: &str = "AIRLATHE_TEST_OUTPUT_LINK";
     if let Ok(name) = env::var(KEY) {
-        let mut receiver = Receiver(Arc::new(Link::map(name, false)?), 0);
+        let mut receiver = Receiver {
+            link: Arc::new(Link::map(name, false)?),
+            request: 0,
+            priming: false,
+        };
         let mut frame = [0.; 2];
         receiver.consume(&mut frame, true);
         assert_eq!(frame, [0.25, 0.5]);
         receiver.ready();
         let start = Instant::now();
-        while receiver.0.data().epoch.load(SeqCst) == 0 {
+        while receiver.link.data().epoch.load(SeqCst) == 0 {
             ensure!(start.elapsed() < Duration::from_secs(5), "no cutoff");
             thread::sleep(Duration::from_millis(1));
         }
@@ -412,3 +473,11 @@ fn cross_process_cutoff() -> Result<()> {
     assert_eq!(parent.data().read.load(SeqCst), 2);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "horizon_tests.rs"]
+mod horizon;
+
+#[cfg(test)]
+#[path = "receiver_tests.rs"]
+mod receiver;

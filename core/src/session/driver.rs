@@ -185,12 +185,16 @@ impl Feedback {
         self.seq.fetch_add(1, SeqCst);
     }
     pub fn read(&self) -> (Status, u64) {
+        self.snapshot(|| {})
+    }
+    fn snapshot(&self, mut after_fields: impl FnMut()) -> (Status, u64) {
         loop {
             let before = self.seq.load(SeqCst);
             let [revision, clock, position, visit, iteration, repeat, playing, epoch, applied_at, misses, gaps, capture_dropped, started_at, started, fault, fault_at, max_process_ns] =
                 std::array::from_fn(|i| self.fields[i].load(SeqCst));
+            after_fields();
+            let failed = self.failed.load(SeqCst);
             if before.is_multiple_of(2) && self.seq.load(SeqCst) == before {
-                let failed = self.failed.load(SeqCst);
                 return (
                     Status {
                         revision,
@@ -227,6 +231,42 @@ impl Feedback {
             }
         }
     }
+}
+
+#[test]
+fn fault_published_during_snapshot_retries_all_fields() {
+    let feedback = Feedback::default();
+    let barrier = std::sync::Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            feedback.write(
+                Status {
+                    failed: true,
+                    clock: 128,
+                    fault: Some(Fault::NonFinite),
+                    fault_at: 7,
+                    gaps: 121,
+                    ..Status::default()
+                },
+                1,
+            );
+            barrier.wait();
+        });
+        let mut first = true;
+        let (s, serial) = feedback.snapshot(|| {
+            if first {
+                first = false;
+                barrier.wait();
+                barrier.wait();
+            }
+        });
+        assert!(s.failed);
+        assert_eq!(
+            (s.clock, s.fault, s.fault_at, s.gaps, serial),
+            (128, Some(Fault::NonFinite), 7, 121, 1)
+        );
+    });
 }
 
 pub(super) fn paced(

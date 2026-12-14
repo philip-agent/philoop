@@ -68,6 +68,11 @@ impl Bus {
     pub fn tick(&mut self, pos: u64) -> Stereo {
         let mut x = self.sum.map(|v| v as f32);
         self.sum = [0.; 2];
+        // Casting a finite f64 sum to stereo f32 can overflow. An insert
+        // may discard its input entirely, so validate before calling it.
+        if !finite(x) {
+            return x;
+        }
         if let Some(e) = &mut self.effect {
             x = e.tick(pos, x);
         }
@@ -131,7 +136,7 @@ impl Effect for Delay {
         self.cursor = (self.cursor + 1) % n;
         self.filled = (self.filled + 1).min(n);
         let left = self.end.saturating_sub(position);
-        let scale = if left == 0 {
+        let scale = if left == 0 || (left == 1 && self.fade > 0) {
             0.0
         } else if left < self.fade {
             (left - 1) as f64 / (self.fade - 1) as f64
@@ -187,4 +192,72 @@ impl Controls for Patch {
     fn set(&mut self, index: usize, value: f32, ramp: u32) {
         self.graph.set(index, value, ramp.into());
     }
+}
+
+#[test]
+fn child_patch_failure_silences_the_first_invalid_frame_before_parent_can_mask_it() -> Result<()> {
+    use serde_json::json;
+    let mut s = Session::new(48000, 128, Output::Manual)?;
+    let child = Patch::new(
+        json!({
+            "nodes":{"x":{"op":"control","value":1.0},
+                "square":{"op":"mul","a":"x","b":"x"}},
+            "outputs":["square"]
+        }),
+        48000,
+        32,
+    )?;
+    let parent = Patch::new(
+        json!({
+            "nodes":{"fixed":{"op":"control","value":0.25}},
+            "outputs":["fixed"]
+        }),
+        48000,
+        32,
+    )?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Bus {
+                id: 2,
+                parent: Some(1),
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(parent),
+            },
+            Edit::Insert {
+                id: 2,
+                effect: Box::new(child),
+            },
+        ],
+    )?;
+    s.play(0, vec![[0, 32]], false)?;
+    assert_eq!(s.pull(3)?, [[0.25; 2]; 3]);
+    s.submit(
+        1,
+        2,
+        vec![Edit::Control {
+            id: 2,
+            name: "x".into(),
+            value: 1e30,
+            ramp: 0,
+        }],
+    )?;
+    let mut out = [[1.; 2]; 8];
+    let e = s.manual.as_mut().unwrap();
+    e.process(&mut out);
+    assert_eq!(out, [[0.; 2]; 8]);
+    assert_eq!(
+        (e.state.fault, e.state.fault_at, e.state.gaps),
+        (Some(Fault::NonFinite), 3, 8)
+    );
+    Ok(())
 }

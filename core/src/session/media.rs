@@ -6,13 +6,17 @@ use std::{
     collections::BTreeSet,
     fs::File,
     io::{BufWriter, Read, Seek, SeekFrom, Write},
-    sync::{Mutex, Weak},
+    sync::{Mutex, OnceLock, Weak},
     thread,
     time::Duration,
 };
 const PAGE: usize = 4096;
-const HEADS: usize = 16;
-const ROLL: usize = 4;
+const JUMP_PAGES: usize = 8;
+// Up to four disjoint two-page destinations, each with at most three
+// additional pages to cover an unaligned 16k device burst. Keep two
+// generations. Storage is allocated lazily by the writer or page service.
+const HEADS: usize = 40;
+const ROLL: usize = 6;
 const STREAMS: usize = 128;
 const RESIDENT: usize = 32 * 1024 * 1024;
 const EMPTY: u64 = u64::MAX;
@@ -21,7 +25,7 @@ struct Page {
     number: AtomicU64,
     generation: AtomicU64,
     users: AtomicU64,
-    data: Box<[AtomicU64]>,
+    data: OnceLock<Box<[AtomicU64]>>,
 }
 impl Page {
     fn new() -> Self {
@@ -29,7 +33,7 @@ impl Page {
             number: AtomicU64::new(EMPTY),
             users: AtomicU64::new(0),
             generation: AtomicU64::new(0),
-            data: (0..PAGE).map(|_| AtomicU64::new(0)).collect(),
+            data: OnceLock::new(),
         }
     }
     fn load(&self, source: &Disk, n: u64) -> Result<()> {
@@ -38,13 +42,17 @@ impl Page {
         }
         let first = n * PAGE as u64;
         let count = (source.len - first).min(PAGE as u64) as usize;
-        let mut f = source.file.lock().unwrap();
         let mut data = vec![[0f32; 2]; count];
+        let mut f = source.file.lock().unwrap();
         f.seek(SeekFrom::Start(first * 8))?;
         f.read_exact(bytemuck::cast_slice_mut(&mut data))?;
+        drop(f);
         self.number.store(EMPTY, SeqCst);
         self.generation.fetch_add(1, SeqCst);
-        for (dst, x) in self.data.iter().zip(data) {
+        let cells = self
+            .data
+            .get_or_init(|| (0..PAGE).map(|_| AtomicU64::new(0)).collect());
+        for (dst, x) in cells.iter().zip(data) {
             dst.store(bytemuck::cast(x), SeqCst);
         }
         self.number.store(n, SeqCst);
@@ -55,7 +63,7 @@ impl Page {
         if self.number.load(SeqCst) != n {
             return None;
         }
-        let value = self.data[index].load(SeqCst);
+        let value = self.data.get()?[index].load(SeqCst);
         // A reinstalled page always has identical bytes. A generation
         // counter also detects A -> B -> A with a B sample in the middle.
         (self.number.load(SeqCst) == n && self.generation.load(SeqCst) == before)
@@ -73,6 +81,7 @@ pub(super) struct Cursor {
     rolling: [Page; ROLL],
     wanted: AtomicU64,
     loaded: AtomicU64,
+    lookahead: AtomicU64,
     service: Mutex<()>,
 }
 
@@ -92,7 +101,7 @@ impl Cursor {
             return Ok(());
         }
         let _guard = self.service.lock().unwrap();
-        for k in n..n + 3 {
+        for k in n..n + self.lookahead.load(SeqCst) {
             if k * PAGE as u64 >= self.source.len {
                 break;
             }
@@ -113,20 +122,35 @@ impl Drop for Pins {
     }
 }
 impl Pins {
-    pub fn reserve(&mut self, event: &Event, visits: &[[u64; 2]], frame: u64) -> Result<()> {
+    pub fn reserve(
+        &mut self,
+        event: &Event,
+        visits: &[[u64; 2]],
+        frame: u64,
+        burst: usize,
+    ) -> Result<()> {
         let Sound::Stream(c) = &event.sound else {
             return Ok(());
         };
         let mut pages = BTreeSet::new();
+        let mut ahead = BTreeSet::new();
         let mut head = |pos: u64| {
             if (event.start..event.stop).contains(&pos)
                 && pos - event.start + event.offset < c.source.len
             {
-                let n = (pos - event.start + event.offset) / PAGE as u64;
+                let source = pos - event.start + event.offset;
+                let n = source / PAGE as u64;
                 pages.insert(n);
                 if (n + 1) * (PAGE as u64) < c.source.len {
                     pages.insert(n + 1);
                 }
+                // A device can refill several blocks without giving the
+                // service thread a turn. Cover only samples it can reach.
+                let count = (burst as u64)
+                    .min(event.stop - pos)
+                    .min(c.source.len - source);
+                let last = (source + count - 1) / PAGE as u64;
+                ahead.extend(n + 2..=last);
             }
         };
         head(frame);
@@ -136,9 +160,12 @@ impl Pins {
             }
         }
         ensure!(
-            pages.len() <= HEADS / 2,
+            pages.len() <= JUMP_PAGES,
             "too many distinct streamed jump pages"
         );
+        pages.extend(ahead);
+        c.lookahead
+            .fetch_max((1 + burst.div_ceil(PAGE)) as u64, SeqCst);
         for n in pages {
             let i = c
                 .heads
@@ -319,17 +346,18 @@ impl Bank {
                 },
             )?);
         }
-        let mut list = shared.cursors.lock().unwrap();
-        list.retain(|w| w.strong_count() > 0);
-        ensure!(list.len() < STREAMS * 2, "stream cache admission exhausted");
         let c = Arc::new(Cursor {
             source,
             heads: std::array::from_fn(|_| Page::new()),
             rolling: std::array::from_fn(|_| Page::new()),
             wanted: AtomicU64::new(EMPTY),
             loaded: AtomicU64::new(EMPTY),
+            lookahead: AtomicU64::new(3),
             service: Mutex::new(()),
         });
+        let mut list = shared.cursors.lock().unwrap();
+        list.retain(|w| w.strong_count() > 0);
+        ensure!(list.len() < STREAMS * 2, "stream cache admission exhausted");
         list.push(Arc::downgrade(&c));
         Ok(c)
     }
@@ -378,12 +406,7 @@ impl Bank {
         }))
     }
 
-    pub fn stage(
-        &self,
-        delta: &BTreeMap<u64, Option<Arc<Event>>>,
-        visits: &[[u64; 2]],
-        frame: u64,
-    ) -> Result<Option<(Streams, Leases)>> {
+    pub fn stage(&self, delta: &BTreeMap<u64, Option<Arc<Event>>>) -> Result<Option<Streams>> {
         let mut staged = None;
         for (&id, e) in delta {
             if e.as_ref()
@@ -402,19 +425,32 @@ impl Bank {
             return Ok(None);
         };
         ensure!(streams.len() <= STREAMS, "too many streamed intervals");
+        Ok(Some(streams))
+    }
+    pub fn leases(&self) -> Leases {
+        self.leases.clone()
+    }
+    pub fn prepare(
+        &self,
+        streams: &Streams,
+        delta: &BTreeMap<u64, Option<Arc<Event>>>,
+        visits: &[[u64; 2]],
+        frame: u64,
+        burst: usize,
+    ) -> Result<Leases> {
         // Preserve unrelated cursors and pinned pages. Only changed read
         // heads need I/O, even when several visits are in flight.
         let mut leases = (*self.leases).clone();
         for id in delta.keys() {
             if let Some(e) = streams.get(id) {
                 let mut pins = Pins::default();
-                pins.reserve(e, visits, frame)?;
+                pins.reserve(e, visits, frame, burst)?;
                 leases.insert(*id, Arc::new(pins));
             } else {
                 leases.remove(id);
             }
         }
-        Ok(Some((streams, Arc::new(leases))))
+        Ok(Arc::new(leases))
     }
     pub fn commit(&mut self, streams: Option<Streams>, leases: Option<Leases>) {
         if let Some(s) = streams {
@@ -424,11 +460,11 @@ impl Bank {
             self.leases = p;
         }
     }
-    pub fn prime(&self, visits: &[[u64; 2]], frame: u64) -> Result<Leases> {
+    pub fn prime(&self, visits: &[[u64; 2]], frame: u64, burst: usize) -> Result<Leases> {
         let mut leases = BTreeMap::new();
         for (&id, e) in &self.streams {
             let mut pins = Pins::default();
-            pins.reserve(e, visits, frame)?;
+            pins.reserve(e, visits, frame, burst)?;
             leases.insert(id, Arc::new(pins));
         }
         Ok(Arc::new(leases))
