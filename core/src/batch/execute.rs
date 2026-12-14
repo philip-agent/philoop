@@ -1,15 +1,10 @@
-//! One traversal per job. Only custom Python processors and the optional
-//! NumPy reference mixer enter the worker callback.
+//! One traversal per job, including registered offline kernels.
 use super::*;
 use audio::Signal;
 use planning::{interval, span, spans, Baseline};
 use project::parents;
 use std::io::Seek;
 use store::Product;
-
-fn reference_mix(job: &Job) -> bool {
-    job.environment["mix"]["backend"] == "numpy" && job.request["action"] != "pinned"
-}
 
 struct Processor<'a> {
     job: &'a Job,
@@ -34,10 +29,16 @@ impl Processor<'_> {
                 audio::Wave::open(&self.source.join(text(&n["files"], "audio")))?
                     .sample(n, j.rate, range)?,
             ),
-            "mix" if !reference_mix(j) => Product::new(audio::mix(n, range, inputs)?),
+            "mix" => Product::new(audio::mix(n, range, inputs)?),
             "patch" => Product::new(audio::patch(n, j.rate, j.frames, inputs)?),
             "plugin" => plugin::process(j, n, self.source, &inputs[text(&n["inputs"], "audio")])?,
-            _ => self.foreign(inputs, host)?,
+            "processor" => {
+                let mut stage = stage::Runner::new(n, j.rate, j.frames)?;
+                let input = n["inputs"]["audio"].as_str().map(|src| &inputs[src]);
+                Product::new(stage.process(0, j.frames, input)?)
+            }
+            "kernel" => self.kernel(inputs, host)?,
+            _ => bail!("unknown node"),
         };
         product.signal.check()?;
         if let Some(prefix) = self.row["resume"].get("prefix") {
@@ -75,17 +76,23 @@ impl Processor<'_> {
         Ok((base.store.join("objects").join(key), info))
     }
 
-    fn foreign(&self, inputs: &BTreeMap<&str, Signal>, host: &mut Host) -> Result<Product> {
+    fn kernel(&self, inputs: &BTreeMap<&str, Signal>, host: &mut Host) -> Result<Product> {
         let j = self.job;
         let n = j.node(self.name);
         let [a, b] = self.ranges[0];
         let dir = tempfile::tempdir_in(&j.work)?;
         let tmp = dir.path();
-        let mut paths = self.mapped.clone();
+        let mut paths = json!({});
+        let mut widths = json!({});
+        for (id, mapping) in fields(&self.mapped) {
+            paths[id] = mapping["path"].clone();
+            widths[id] = mapping["channels"].clone();
+        }
         for (i, (name, input)) in inputs.iter().enumerate() {
             let path = tmp.join(format!("input-{i}.npy"));
             store::write_npy(&path, input)?;
             paths[*name] = json!(path);
+            widths[*name] = json!(input.channels);
         }
         let caps = &n["capabilities"];
         let step = num(&caps["block"]).saturating_mul(num(&caps["checkpoint_every"]));
@@ -141,7 +148,7 @@ impl Processor<'_> {
         } else {
             frames
         };
-        let mut task = json!({"input_frames":input_frames,"checkpoint_step":step,"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
+        let mut task = json!({"input_frames":input_frames,"checkpoint_step":step,"name":self.name,"node":n,"inputs":paths,"widths":widths,"directory":tmp,"root":self.source,"rate":j.rate,
             "frames":j.frames,"start":a,"stop":b,"seed":j.p().get("seed").unwrap_or(&json!(0)),"width":width,"save":save});
         if self.ranges.len() > 1 {
             task["spans"] = json!(self.ranges);
@@ -260,8 +267,8 @@ pub fn commit(
             let [a, b] = span(row);
             let mut inputs = BTreeMap::new();
             let mut mapped = json!({});
-            let python = n["op"] == "python" && a == 0;
-            let opaque = python
+            let kernel = n["op"] == "kernel" && a == 0;
+            let opaque = kernel
                 && n["capabilities"]["range"] != true
                 && n["capabilities"].get("block").is_none();
             for src in parents(n) {
@@ -270,13 +277,13 @@ pub fn commit(
                 let tmp = scratch.join(format!("{key}.npy"));
                 // Lend existing NPY files directly. A chunked input to an opaque
                 // processor is assembled once, then shared by its consumers.
-                if python && (tmp.is_file() || info.get("chunks").is_none()) {
+                if kernel && (tmp.is_file() || info.get("chunks").is_none()) {
                     let path = if tmp.is_file() {
                         tmp
                     } else {
                         objects.join(key).join("audio.npy")
                     };
-                    mapped[src] = json!(path);
+                    mapped[src] = json!({"path":path,"channels":info["stats"]["channels"]});
                     continue;
                 }
                 let signal = if tmp.is_file() {
@@ -286,7 +293,7 @@ pub fn commit(
                 };
                 if opaque {
                     store::write_npy(&tmp, &signal)?;
-                    mapped[src] = json!(tmp);
+                    mapped[src] = json!({"path":tmp,"channels":signal.channels});
                     account(src, tmp, signal.data.len() * 4);
                     continue;
                 }
@@ -587,11 +594,7 @@ pub fn preview(
             };
             // Share a single exchange of planar inputs and outputs with the
             // host. Native DSP still runs directly on one interval at a time.
-            let group = if n["op"] == "python" || (n["op"] == "mix" && reference_mix(job)) {
-                work.len()
-            } else {
-                1
-            };
+            let group = if n["op"] == "kernel" { work.len() } else { 1 };
             for ranges in work.chunks(group) {
                 let mut inputs = BTreeMap::new();
                 let input = row.get("input_span").map(interval);

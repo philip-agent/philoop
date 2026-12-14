@@ -1,4 +1,4 @@
-//! Store collection must be safe without a Python installation or audio device.
+//! Store collection must be safe without a compiler or audio device.
 mod common;
 
 use airlathe_core::batch;

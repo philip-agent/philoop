@@ -8,7 +8,7 @@ publish = false
 [lib]
 name = "airlathe_core"
 path = "src/lib.rs"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "airlathe-audio"
@@ -17,6 +17,10 @@ path = "src/main.rs"
 [[bin]]
 name = "airlathe"
 path = "src/cli.rs"
+
+[[example]]
+name = "studio"
+path = "../examples/studio.rs"
 
 [features]
 default = ["devices"]

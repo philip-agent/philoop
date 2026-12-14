@@ -178,7 +178,7 @@ fn check_lock(file: &fs::File, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The Python API and earlier v1 binaries lock the same file. Dropping the
+/// Earlier v1 binaries lock the same file. Dropping the
 /// returned handle releases this client's lock.
 pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<fs::File>> {
     let root = directory(root)?;
@@ -201,55 +201,6 @@ pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<fs::Fil
     Ok(Some(file))
 }
 
-/// Acquire a guard spanning Python calls, including time spent in a worker.
-/// A read of a legacy or missing store succeeds with a null guard.
-///
-/// # Safety
-/// `path` must address `length` readable bytes. `guard` must point to a writable,
-/// initially null pointer. Release the returned guard exactly once. The error
-/// callback may read the message only during the call and must not unwind.
-#[no_mangle]
-pub unsafe extern "C" fn airlathe_store_lock_v1(
-    path: *const u8,
-    length: usize,
-    create: bool,
-    exclusive: bool,
-    guard: *mut *mut fs::File,
-    error: Callback,
-) -> i32 {
-    if path.is_null() || length > isize::MAX as usize || guard.is_null() {
-        return -1;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let bytes = unsafe { std::slice::from_raw_parts(path, length) };
-        lock(Path::new(std::str::from_utf8(bytes)?), create, exclusive)
-    });
-    let message = match result {
-        Ok(Ok(file)) => {
-            if let Some(file) = file {
-                unsafe { *guard = Box::into_raw(Box::new(file)) };
-            }
-            return 0;
-        }
-        Ok(Err(e)) => format!("{e:#}"),
-        Err(_) => "internal store lock error".to_owned(),
-    };
-    error(1, message.as_ptr(), message.len());
-    1
-}
-
-/// # Safety
-/// Pass only a null or unreleased guard from `airlathe_store_lock_v1`.
-#[no_mangle]
-pub unsafe extern "C" fn airlathe_store_unlock_v1(guard: *mut fs::File) {
-    if !guard.is_null() {
-        drop(unsafe { Box::from_raw(guard) });
-    }
-}
-
-// The regular project reader accepts ordinary JSON last-key-wins semantics.
-// Collection must reject duplicate keys, including escaped spellings. The
-// bounded decoder validates all strings and delimiters before this pass.
 fn strict_json(path: &Path) -> Result<Value> {
     let bytes = fs::read(path)?;
     let mut value = decode(&bytes, false)?;

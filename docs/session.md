@@ -5,7 +5,7 @@ its own time units, events, stereo levels and routing before submission. The
 session accepts an executable schedule in memory. Keep the editable score,
 processor code, input identities and decisions separately. Airlathe [projects](format.md),
 [Batch](design.md) and the existing [Live transport](transport.md) work without
-creating a session. A Python node that needs the entire song can still be
+creating a session. A Rust kernel that needs the entire song can still be
 edited, saved, inspected, rendered, verified and checked out. A failed
 playback admission never prints, replaces, bypasses or changes that node.
 
@@ -17,8 +17,7 @@ headless build add `--no-default-features`. Linux device builds require ALSA
 development headers. Use package `airlathe-core` from the checkout's `core`
 directory. In a local application manifest use a relative path to that
 directory, or resolve a versioned dependency with Cargo's local
-`patch.crates-io.airlathe-core.path` configuration. No Python runtime is
-required by this Rust interface.
+`patch.crates-io.airlathe-core.path` configuration.
 
 ```rust
 use airlathe_core::session::{Edit, Hit, Output, Session, Source, Stop};
@@ -51,31 +50,7 @@ fn example() -> anyhow::Result<()> {
 thread that needs to cut output, including before startup. Only one device
 session at a time may attach to a handle.
 
-Python exposes the same engine via the packaged library. The control
-binding serializes requests on the caller. The urgent Stop call bypasses
-that serialization and the session mutex. As with all Python calls, the
-interpreter must schedule the caller. No render thread calls Python.
-
-```python
-import airlathe as ep
-
-with ep.Playback(rate=48000, block=128, output="manual") as s:
-    epoch = s.epoch()
-    s.pcm(8, [[.25] * 1024, [.5] * 1024])
-    hit = dict(id=3, bus=1, start=0, stop=1024, media=8)
-    s.submit(0, 1, [{"bus": {"id": 1}}, {"put": hit}])
-    s.play(epoch, [[0, 1024]], repeat=True)
-    a = s.pull(128)
-    s.submit(1, 2, [{"put": dict(hit, start=256)},
-                    {"level": {"id": 1, "level": [1, 0], "ramp": 64}}])
-    assert not s.pull(128).any()
-    assert s.status()["applied_at"] == 128
-    s.stop()
-```
-
-Run `airlathe describe --section playback` to inspect limits. Python's
-`describe --section api` includes callable signatures. Rust samples are
-interleaved pairs of f32. Python arrays have shape (2, frames). All spans
+Run `airlathe describe --section playback` to inspect limits. Rust samples are interleaved pairs of f32. All spans
 are absolute integer [start, stop) frames, all identifiers are u64, and
 bus, hit and media IDs have independent namespaces.
 
@@ -91,7 +66,7 @@ matter. Replaying a final schedule from zero cannot recover the history of
 edits heard during a gesture. The existing transport and Batch replay APIs
 retain their separate applied journals and dry capture.
 
-| Rust edit | Python payload under the named key | Behavior |
+| Rust edit | Operation and inputs | Behavior |
 | --- | --- | --- |
 | `Bus` | `bus` with id, optional parent, level | Insert once. Create parents first. Unparented buses sum to stereo. |
 | `Level` | `level` with id, level, optional ramp | Two linear amplitudes after the insert. Resolve pan, mute and gain into the pair. |
@@ -105,8 +80,7 @@ retain their separate applied journals and dry capture.
 ### Playback rate
 
 For a half-speed hit, use `source: Source::Varispeed { media: 8, speed: 0.5 }`
-in Rust or add `speed=0.5` to the Python hit. `Source::Media(8)` and an
-omitted speed both mean 1. Existing hit literals still work. Rust callers
+in Rust. `Source::Media(8)` means unit speed. Existing hit literals still work. Rust callers
 matching every `Source` variant must handle `Varispeed` too.
 
 Every finite signed f64 speed is valid. Pitch follows speed. Negative speed
@@ -131,7 +105,7 @@ retain the original f32 gain and fade arithmetic.
 
 ### Levels and inserts
 
-Defaults for Python hits and buses are unity level, zero offsets and zero fades.
+For unity playback set both levels to one and offsets and fades to zero.
 Hit fades are linear with inclusive endpoints, each zero or at least two
 frames, and must fit without overlap. The delay's final fade is clamped to
 its end frame. Zero disables it and one silences just the final frame.
@@ -161,7 +135,7 @@ render-time work, including reset and set. No allocation, locks, file access,
 panics or foreign runtime calls. A caller can prepare new kernels and compile
 patches on another thread before submission. The host is responsible for
 verifying equivalence, trust and CPU cost. No automatic interpretation of
-custom Python or plugin code occurs. Use the [monitor worker](monitor.md)
+external plugin code occurs. Use the [monitor worker](monitor.md)
 for eligible isolated effects on the recording transport.
 
 ## Output, positioning and cancellation
@@ -177,11 +151,10 @@ for eligible isolated effects on the recording transport.
   and counted in `capture_dropped`. Playback still advances. Other outputs
   return an empty capture.
 * Device output requires the devices feature and matching `airlathe-audio`
-  beside the executable, or set `AIRLATHE_AUDIO` to its trusted path. Python
-  selects the packaged helper by default. Only this output opens the default
+  beside the executable, or set `AIRLATHE_AUDIO` to its trusted path. Only this output opens the default
   stereo device. CPAL runs in a separate process. A bounded shared-memory
   ring carries PCM and per-frame epochs. The callback reads atomic words and
-  copies or converts samples. It never runs the graph, calls Python, waits on
+  copies or converts samples. It never runs the graph, calls plugins, waits on
   pipes or takes a lock. The first callback measures the complete request,
   including all fragments of an integer conversion. Startup callbacks are
   silent and outside the output clock until a measured request fits in the
@@ -197,7 +170,7 @@ for eligible isolated effects on the recording transport.
 
 Use `play(epoch, visits, repeat)` or Rust
 `play_from(epoch, visits, repeat, visit, frame)` for Play, seek or complete
-route replacement. Python accepts visit and frame as keywords. The starting
+route replacement. The starting
 frame must lie inside that visit. `set_repeat` changes wrapping in place.
 `audition(epoch, hit)` plays one dry interval in place of the route, honoring
 level, offset, speed and fades but ignoring the bus. Resume with a new Play.
@@ -271,7 +244,7 @@ checks. The [optional typed tests](processors.md#verification) compare
 post-release and sustained windows with full-song slices, check paced
 capture and report cold and cached start latency 30 seconds into four voices.
 
-Call `stop.stop()` in Rust or `s.stop()` in Python. It increments the epoch
+Call `stop.stop()`. It increments the epoch
 independently of the queue and writer. The next writable block is silent.
 On hardware the receiver also rejects previously rendered PCM with an old
 epoch. An already executing callback or a device-owned buffer cannot be
@@ -396,10 +369,6 @@ For a **known** right-justified Hound source, make a new packed PCM24 copy
 before importing it. Point a new project revision or playback registration
 at that copy. Keep the source and existing archived revisions intact.
 
-```python
-from airlathe import audio
-audio.convert_hound_24_in_32("legacy.wav", "legacy-packed.wav")
-```
 
 Rust offers `airlathe_core::convert_hound_24_in_32(source, destination)?`
 with two path references. The converter checks the header and high padding,
@@ -441,7 +410,7 @@ cargo test --manifest-path core/Cargo.toml --locked
 cargo test --manifest-path core/Cargo.toml --locked --no-default-features
 cargo test --manifest-path core/Cargo.toml --release --locked --test playback -- --include-ignored --nocapture --test-threads=1
 cargo run --manifest-path core/Cargo.toml --release --locked --example session_latency
-python -m unittest discover -v
+cargo test --locked --manifest-path core/Cargo.toml --test context
 ```
 
 The latency example schedules two independent signals and 1k, 10k or 50k

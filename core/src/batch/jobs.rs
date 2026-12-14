@@ -1,18 +1,48 @@
-//! Render and batch lifecycle shared by standalone and scripting hosts.
+//! Render and batch lifecycle shared by CLI and library.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Attach a trusted CLI, runtime identity and operator's VST3 adapter to a
+/// render, batch, iteration or probe request. Never use paths from scores.
+pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
+    ensure!(
+        r.is_object() && binary.is_absolute(),
+        "expected request object and absolute worker path"
+    );
+    let hash = sha(binary)?;
+    r["standalone"] = json!(true);
+    r["_host"] = json!({"binary":binary,"patch_binary":binary});
+    r["environment"] = json!({"runtime":hash,"system":std::env::consts::OS,"machine":std::env::consts::ARCH,
+            "mix":{"backend":"rust","sha256":hash},"core_sha256":hash,"worker_sha256":hash});
+    if let Some(adapter) = std::env::var_os("AIRLATHE_VST3_ADAPTER") {
+        let path = std::path::absolute(adapter)?;
+        r["environment"]["vst3_sha256"] = json!(sha(&path)?);
+        r["_host"]["vst3"] = json!(path);
+    }
+    if probe {
+        r["_host"]["timeout"] = json!(15);
+        r["_host"]["memory_mb"] = json!(1024);
+        if r["index"].is_null() {
+            r["index"] = json!(0);
+        }
+    }
+    for opt in ["timeout", "memory_mb"] {
+        if let Some(value) = r.as_object_mut().unwrap().remove(opt) {
+            r["_host"][opt] = value;
+        }
+    }
+    Ok(())
+}
 
 pub fn render(req: &Value) -> Result<Value> {
     let start = Instant::now();
     let mut job = iteration::project_request(req)?;
     job["action"] = json!("render");
     worker::limits(&job["_host"])?;
-    if worker::needs_python(&job)? {
-        ensure!(
-            job["_host"]["python"].is_string(),
-            "selected nodes require the Python host. Run python -m airlathe render"
-        );
-    }
+    ensure!(
+        !worker::needs_kernel(&job)?,
+        "kernel requires a registered Rust callback"
+    );
     let store = PathBuf::from(text(&job, "store"));
     let _locks = iteration::locks(&job, true)?;
     let mut result = worker::host(job)?;

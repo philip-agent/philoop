@@ -196,7 +196,7 @@ pub fn preview_files(job: &Job, plan: &Value, source: &Path) -> Result<(usize, B
     Ok((copied, waves))
 }
 
-// NumPy format 1.0. The public audio hash covers this header even for chunks.
+// NPY format 1.0. The public audio hash covers this header even for chunks.
 fn header(channels: usize, frames: usize) -> [u8; 128] {
     let spec =
         format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({channels}, {frames}), }}");
@@ -218,13 +218,19 @@ pub fn write_npy(path: &Path, s: &Signal) -> Result<()> {
 }
 
 pub fn read_npy(path: &Path, channels: usize, frames: usize, [a, b]: Span) -> Result<Signal> {
+    reader_npy(path, channels, frames)?([a, b])
+}
+
+pub(super) fn reader_npy(
+    path: &Path,
+    channels: usize,
+    frames: usize,
+) -> Result<impl FnMut(Span) -> Result<Signal>> {
     let mut file = fs::File::open(path)?;
     let mut h = [0u8; 128];
     file.read_exact(&mut h)?;
     ensure!(
-        a < b
-            && b <= frames
-            && h == header(channels, frames)
+        h == header(channels, frames)
             && Some(file.metadata()?.len() as usize)
                 == channels
                     .checked_mul(frames)
@@ -232,13 +238,16 @@ pub fn read_npy(path: &Path, channels: usize, frames: usize, [a, b]: Span) -> Re
                     .and_then(|n| n.checked_add(128)),
         "invalid cached signal"
     );
-    let mut signal = Signal::new(channels, b - a)?;
-    for c in 0..channels {
-        file.seek(SeekFrom::Start(128 + ((c * frames + a) * 4) as u64))?;
-        file.read_exact(bytemuck::cast_slice_mut(signal.row_mut(c)))?;
-    }
-    signal.check()?;
-    Ok(signal)
+    Ok(move |[a, b]: Span| {
+        ensure!(a < b && b <= frames, "invalid cached signal range");
+        let mut signal = Signal::new(channels, b - a)?;
+        for c in 0..channels {
+            file.seek(SeekFrom::Start(128 + ((c * frames + a) * 4) as u64))?;
+            file.read_exact(bytemuck::cast_slice_mut(signal.row_mut(c)))?;
+        }
+        signal.check()?;
+        Ok(signal)
+    })
 }
 
 fn checksum(s: &Signal) -> String {
@@ -610,7 +619,7 @@ mod tests {
     fn job(root: &Path, label: usize) -> Result<Job> {
         Job::new(json!({
             "project": {"version":1,"frames":19,"rate":7,"output":"voice","metadata":label,
-                "nodes":{"voice":{"op":"python","source":"source.py"}}},
+                "nodes":{"voice":{"op":"kernel","source":"source.rs"}}},
             "root":root, "store":root.join("store"), "action":"render"
         }))
     }
@@ -618,7 +627,7 @@ mod tests {
     #[test]
     fn copies_without_links_and_counts_only_new_snapshots() -> Result<()> {
         let root = tempfile::tempdir()?;
-        fs::write(root.path().join("source.py"), b"code")?;
+        fs::write(root.path().join("source.rs"), b"code")?;
         let mut paths = Vec::new();
         for (label, added, fallback) in [(0, 4, 4), (1, 0, 4), (1, 0, 0)] {
             let job = job(root.path(), label)?;
@@ -634,7 +643,7 @@ mod tests {
                 job.store
                     .join("projects")
                     .join(job.snapshot)
-                    .join("source.py"),
+                    .join("source.rs"),
             );
         }
         fs::write(&paths[0], b"edit")?;
@@ -645,7 +654,7 @@ mod tests {
     #[test]
     fn unsupported_links_allow_npy_and_disk_errors_leave_no_partial_chunk() -> Result<()> {
         let root = tempfile::tempdir()?;
-        fs::write(root.path().join("source.py"), b"code")?;
+        fs::write(root.path().join("source.rs"), b"code")?;
         let job = job(root.path(), 1)?;
         let signal = Signal::new(2, 19)?;
         let fail = |kind: ErrorKind| {

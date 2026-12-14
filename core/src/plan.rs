@@ -43,7 +43,7 @@ pub struct Request {
 #[serde(deny_unknown_fields)]
 pub struct Effects {
     pub root: PathBuf,
-    // Python owns these parameters, including integers wider than u64.
+    // The DSP kernel owns these parameters, including integers wider than u64.
     pub chain: Box<serde_json::value::RawValue>,
 }
 

@@ -1,5 +1,5 @@
 //! Batch owns graph traversal, provenance, planning, audio and publication.
-//! The host supplies a synchronous callback for foreign processors and returning preview buffers.
+//! The host supplies a synchronous callback for Rust kernels and returning preview buffers.
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -20,19 +20,23 @@ mod identity;
 pub mod intake;
 pub mod iteration;
 pub mod jobs;
+pub mod local;
 pub mod media;
-mod network;
+pub mod network;
+pub use audio::{write_wave, Signal};
+pub use store::read_npy;
 mod planning;
 mod plugin;
 pub mod project;
 mod replay;
 pub mod sandbox;
 pub mod session;
+mod stage;
 mod store;
 #[cfg(test)]
 mod tests;
 pub mod worker;
-use audio::write_wave;
+
 pub use identity::{digest, sha};
 pub use plugin::serve_clap;
 
@@ -40,7 +44,8 @@ type Map = serde_json::Map<String, Value>;
 type Span = [usize; 2];
 type Host<'a> = dyn FnMut(&Value) -> Result<()> + 'a;
 
-pub use archive::{checkout, export, publish, verify};
+pub use archive::{checkout, export, publish, read_bytes, verify};
+pub use plugin::insert::process as process_plugin;
 
 pub fn export_clip(info: &Value, dest: &Path, replace: bool) -> Result<()> {
     export_range(info, [0, num(&info["frames"])], dest, replace)
@@ -100,9 +105,9 @@ fn is_hash(s: &str) -> bool {
         && s.bytes()
             .all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase())
 }
-// Arbitrary precision preserves integer payloads in Python events. It also
+// Arbitrary precision preserves integer payloads in kernel events. It also
 // keeps the spelling of floats. Normalize those at every JSON boundary so
-// a Python manifest and a Rust object can use different exponent notation.
+// a saved manifest and a Rust object can use different exponent notation.
 fn normalize(v: &mut Value) -> Result<()> {
     match v {
         Value::Number(n) if n.as_str().contains(['.', 'e', 'E']) => {
@@ -245,6 +250,14 @@ impl Job {
         let windows = iteration::windows(&request, frames)?;
         let partial = !windows.is_empty();
         let action = text(&request, "action");
+        if matches!(action, "render" | "preview" | "pinned")
+            && order.iter().any(|k| p["nodes"][k]["op"] == "processor")
+        {
+            ensure!(
+                request["authorize"] == digest(p)?,
+                "processor project not authorized"
+            );
+        }
         ensure!(
             action == "plan"
                 || (matches!(action, "render" | "snapshot" | "inspect") && !partial)
@@ -325,6 +338,7 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
         "sandbox" => return sandbox::run(&request),
         "session" => return session::run(&request),
         "inventory" | "collect" => return collection::run(&request),
+        "plugin_insert" => return plugin::isolated(&request),
         "plugin_probe" => return plugin::dispatch(&request),
         "open_run" | "verify" | "checkout" | "publish" | "declarations" | "scan"
         | "pinned_inputs" => return archive::dispatch(&request),
@@ -369,49 +383,5 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
         "plan" => Ok(plan),
         "render" => execute::commit(&job, plan, base.as_ref(), host, storage, snapshot_seconds),
         _ => execute::preview(&job, &mut plan, base.as_ref(), host),
-    }
-}
-
-type Callback = extern "C" fn(u32, *const u8, usize) -> i32;
-
-/// UTF-8 JSON requests. Events: 0 JSON result, 1 error, 2 synchronous processor or array callback,
-/// 3 missing file, 4 binary result (audio or checkpoint), 5 missing checkpoint, 7 worker failure.
-///
-/// # Safety
-/// The host must keep the request readable until return. The callback may
-/// only read the supplied bytes during the call and must never unwind.
-#[no_mangle]
-pub unsafe extern "C" fn airlathe_batch_v1(ptr: *const u8, len: usize, callback: Callback) -> i32 {
-    if ptr.is_null() || len > isize::MAX as usize {
-        return -1;
-    }
-    let send = |event, bytes: &[u8]| callback(event, bytes.as_ptr(), bytes.len());
-    let result = std::panic::catch_unwind(|| -> Result<i32> {
-        let mut request = decode(unsafe { std::slice::from_raw_parts(ptr, len) }, true)?;
-        if matches!(
-            text(&request, "action"),
-            "read_signal" | "read_state" | "checkpoint"
-        ) {
-            normalize(&mut request)?;
-            return archive::read_bytes(&request, send);
-        }
-        let value = run(request, &mut |task| {
-            ensure!(send(2, &serde_json::to_vec(task)?) == 0, "processor failed");
-            Ok(())
-        })?;
-        Ok(send(0, &serde_json::to_vec(&value)?))
-    });
-    match result {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            if error.is::<worker::Failure>() {
-                return send(7, format!("{error:#}").as_bytes());
-            }
-            let missing = error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            send(if missing { 3 } else { 1 }, format!("{error:#}").as_bytes())
-        }
-        Err(_) => send(1, b"internal Batch error"),
     }
 }

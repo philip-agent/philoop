@@ -72,7 +72,7 @@ $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path python-compiler/target/release/air
 .\core\target\release\airlathe.exe describe --section processors
 ```
 
-On Unix use the executable without the .exe suffix. Both full and section discovery in the native CLI and optional Python API expose `processors`. The `python.compiler_found` flag reports a file, without starting it. Playback of authorized archives needs only the host (`archive_playback`). Select `arc` and `glaze` in the first render example after reviewing those files. To edit an external .py, read its UTF-8 text into `spec.source` and save that new Spec before review. The .py examples match the JSON sources with LF endings. Only the inline source participates in the identity.
+On Unix use the executable without the .exe suffix. Both full and section discovery in the native CLI expose `processors`. The `python.compiler_found` flag reports a file, without starting it. Playback of authorized archives needs only the host (`archive_playback`). Select `arc` and `glaze` in the first render example after reviewing those files. To edit an external .py, read its UTF-8 text into `spec.source` and save that new Spec before review. The .py examples match the JSON sources with LF endings. Only the inline source participates in the identity.
 
 * Use `def tick(rate: float, freq: float, gate: float, level: float) -> float:` for Arc. Instruments return one value copied to both channels. Effects like Glaze use `def tick(rate: float, sample: float, drive: float) -> float:` with independent state per channel. After rate and any input sample, name each control in the exact order in the Spec. Choose ordinary Python identifiers. Scalar calculations use float64 with float32 audio and control boundaries.
 * Python identifier tokens compare after Unicode NFKC normalization. For example, the micro sign and Greek lowercase mu name one variable. Diagnostics keep the original token positions. The archive keeps the exact reviewed source bytes and compiler provenance. A compiler predating normalization can give different audio for equivalent spellings. Older approved artifacts keep their original sound. Review the source, explicitly authorize a rebuild, compare the two renders and approve the new artifact identity before switching.
@@ -101,10 +101,10 @@ For typed Python after selecting the compiler, run the following from the reposi
 
 ```sh
 cargo test --manifest-path python-compiler/Cargo.toml --release --locked
-cargo test --manifest-path core/Cargo.toml --release --locked --test python_dsp -- --include-ignored --skip reference_440 --nocapture --test-threads 1
+cargo test --manifest-path core/Cargo.toml --release --locked --test python_dsp -- --include-ignored --nocapture --test-threads 1
 ```
 
-This checks both source examples, a different feedback algorithm, time-varying controls, checkpoint recovery, rejection paths, a cold process with an empty PATH and 128-frame costs with concurrent voices. To compare 48,000 stereo frames with trusted CPython, set `AIRLATHE_REFERENCE_PYTHON` to its absolute path and run `cargo test --manifest-path core/Cargo.toml --release --locked --test python_dsp -- --ignored --exact reference_440`. This separate oracle executes only the two embedded, reviewed example files.
+This checks both source examples, a different feedback algorithm, time-varying controls, checkpoint recovery, rejection paths, a cold process with an empty PATH and 128-frame costs with concurrent voices. The independent Rust reference reproduces all 48,000 stereo frames from the scalar equations, including control quantization at frame 18003. The archived Stage test checks equivalent Batch, session and monitor output.
 
 ## Other routes, untested
 
@@ -114,6 +114,6 @@ This checks both source examples, a different feedback algorithm, time-varying c
 * [libpd](https://github.com/libpd/libpd) could host Pure Data in an isolated worker with a fixed block adapter and restricted externals. [hvcc](https://github.com/Wasted-Audio/hvcc) offers C/C++ generation for a subset but uses Python at build time. It is outside this authoring path.
 * Faust and Cmajor also offer other export targets. Native CLAP or proprietary tool exports would need their own ABI, permission, state, licensing and latency checks. Loading an existing plugin does not provide source authoring for its original language.
 
-## Migration inventory
+## Batch and monitor playback
 
-The Rust library and CLI own this build, playback, inspection, listening and export path. Batch v1, the shared store, CLAP, WAV conversion, Live patches and recording retain their existing contracts. Existing Batch Python processors still require Python and NumPy, as do the Python API, script launcher, custom monitor workers and reference mixer. Python experiment generators and wheel packaging remain optional. There is no automatic translation of arbitrary Python DSP or insertion of these new stages into a Batch v1 node. Preserve legacy projects and their environment. For migration, rebuild a chosen processor from reviewed source, compare it against an authorized reference, then save its versioned Stage alongside the original materials.
+A [processor node](format.md#archived-stages) carries a Stage. Put an instrument on its own bus and feed one or more effects from its output. The authorization for `processor-build` covers the Spec. A distinct approval covers the rendered project or session request, including the executable artifacts and events. Store that decision separately. For an end-to-end Rust example see `approved_batch_and_monitor_match_session` in [the DSP suite](../core/tests/python_dsp.rs).

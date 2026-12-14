@@ -3,9 +3,9 @@ use super::*;
 fn assets() -> Result<Fixture> {
     let f = Fixture::new(
         json!({"version":1,"rate":48000,"frames":11,"output":"voice",
-        "nodes":{"voice":{"op":"python","source":"code.py","files":{"audio":"asset.dat"}}}}),
+        "nodes":{"voice":{"op":"kernel","source":"code.rs","files":{"audio":"asset.dat"}}}}),
     )?;
-    fs::write(f.root.path().join("code.py"), b"unexecuted")?;
+    fs::write(f.root.path().join("code.rs"), b"unexecuted")?;
     fs::write(
         f.root.path().join("asset.dat"),
         (0..=255u8).collect::<Vec<_>>().repeat(256),
@@ -106,7 +106,7 @@ fn inspection_pins_plugins_without_publishing_and_rejects_directories() -> Resul
     assert!(!f.store.exists());
     assert_eq!(
         inspected["files"],
-        json!({"code.py":sha(&f.root.path().join("code.py"))?,
+        json!({"code.rs":sha(&f.root.path().join("code.rs"))?,
         "asset.dat":sha(&f.root.path().join("asset.dat"))?})
     );
     f.project = inspected["project"].clone();
@@ -143,7 +143,7 @@ fn legacy_snapshots_without_blobs_still_require_original_inputs() -> Result<()> 
     let (actual, info) = freeze(&f, 1)?;
     assert_eq!(old, actual);
     assert_eq!(info["added_bytes"], 0);
-    fs::write(old.join("code.py"), b"changed")?;
+    fs::write(old.join("code.rs"), b"changed")?;
     assert!(freeze(&f, 1)
         .unwrap_err()
         .to_string()

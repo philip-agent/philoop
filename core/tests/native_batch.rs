@@ -1,4 +1,4 @@
-//! Exercise the standalone binaries without a Python installation or audio device.
+//! Exercise the standalone binaries without a compiler or audio device.
 mod common;
 
 use airlathe_core::batch;
@@ -87,11 +87,11 @@ fn inspect_does_not_open_inputs_or_load_modules() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let p = json!({"version":1,"rate":48000,"frames":10,"output":"x","nodes":{
-        "x":{"op":"python","source":"missing.py","files":{"resource":"absent.wav"}}
+        "x":{"op":"kernel","source":"missing.rs","files":{"resource":"absent.wav"}}
     }});
     save(root, &p)?;
     let report = cli(root, &["inspect", "score.json"])?;
-    assert_eq!(report["files"], json!(["absent.wav", "missing.py"]));
+    assert_eq!(report["files"], json!(["absent.wav", "missing.rs"]));
     assert_eq!(report["executed"], false);
     assert_eq!(report["executable"][0]["node"], "x");
     assert!(!root.join(".airlathe").exists());
@@ -184,7 +184,7 @@ fn controls_must_fit_f64_but_custom_payloads_can_use_wide_integers() -> Result<(
     let root = tmp.path();
     let huge: Value = serde_json::from_str(&format!("1{}", "0".repeat(400)))?;
     let mut p = json!({"version":1,"rate":48000,"frames":8,"output":"x",
-        "nodes":{"x":{"op":"python","source":"custom.py","params":{"big":huge},
+        "nodes":{"x":{"op":"kernel","source":"custom.rs","params":{"big":huge},
                       "events":[{"frame":0,"big":huge}]}}});
     save(root, &p)?;
     assert_eq!(cli(root, &["check", "score.json"])?["order"], json!(["x"]));
@@ -201,18 +201,15 @@ fn controls_must_fit_f64_but_custom_payloads_can_use_wide_integers() -> Result<(
 }
 
 #[test]
-fn selected_native_target_skips_python_but_checks_unreachable_cycles() -> Result<()> {
+fn selected_native_target_skips_kernel_but_checks_unreachable_cycles() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    fs::write(
-        root.join("custom.py"),
-        "raise AssertionError('not requested')",
-    )?;
+    fs::write(root.join("custom.rs"), "// not requested")?;
     let mut p: Value = serde_json::from_str(EXAMPLE)?;
-    p["nodes"]["external"] = json!({"op":"python","source":"custom.py"});
+    p["nodes"]["external"] = json!({"op":"kernel","source":"custom.rs"});
     p["output"] = json!("external");
     save(root, &p)?;
-    fails(root, &["render", "score.json"], "Python")?;
+    fails(root, &["render", "score.json"], "kernel")?;
     assert!(!root.join(".airlathe").exists());
     let run = cli(
         root,
@@ -317,6 +314,26 @@ fn clap_recalls_state_checks_pins_and_recovers_from_worker_death() -> Result<()>
     assert_eq!(plan["totals"]["full_fallbacks"], json!(["wet"]));
     assert_eq!(plan["nodes"]["dry"]["span"], json!([0, 1031]));
     let run = cli(root, &["render", "score.json", "--wav", "wet.wav"])?;
+    let mut mixed = p.clone();
+    fs::write(root.join("voice.rs"), include_bytes!("native_batch.rs"))?;
+    mixed["nodes"]["dry"] = json!({"op":"kernel","source":"voice.rs"});
+    let (combined, _) = batch::local::run(
+        &json!({"action":"render","project":mixed,"root":root,"store":root.join("mixed"),"plugin_worker":env!("CARGO_BIN_EXE_airlathe")}),
+        |c| {
+            let mut s = batch::Signal::new(2, c.stop - c.start)?;
+            s.data.fill(1.);
+            Ok(s)
+        },
+    )?;
+    for key in ["state_sha256", "sha256"] {
+        assert_eq!(combined["nodes"]["wet"][key], run["nodes"]["wet"][key]);
+    }
+    assert!(batch::local::state(
+        Path::new(combined["manifest"].as_str().unwrap()),
+        "wet",
+        None
+    )?
+    .is_some());
     let mut expected = [0.75; 2 * 1031];
     expected[..2 * 511].fill(0.25);
     expected[2 * 511..2 * 513].fill(1.5);
@@ -405,7 +422,7 @@ fn rehearse_clap(root: &Path, gain: &Path, crash: &Path, expected: &[f32]) -> Re
 
 #[test]
 #[cfg(windows)]
-fn checkout_discovers_local_vst3_build_without_python() -> Result<()> {
+fn checkout_discovers_local_vst3_build_without_compilers() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let bin = root.join("core/target/release");
@@ -421,7 +438,6 @@ fn checkout_discovers_local_vst3_build_without_python() -> Result<()> {
             .current_dir(root)
             .args(["/d", "/c", "airlathe.cmd", "describe"])
             .args(args.split_whitespace())
-            .env("AIRLATHE_PYTHON", "missing-interpreter")
             .env_remove("AIRLATHE_VST3_ADAPTER")
             .output()?;
         ensure!(result.status.success(), "{result:?}");
@@ -443,12 +459,9 @@ fn discovery_batch_and_pcm_export_need_no_interpreter() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let info = cli(root, &["describe"])?;
-    let checkout = cli(root, &["--from-checkout", "describe"])?;
+    let checkout = cli(root, &["describe"])?;
     for name in ["example", "example_files", "plugins", "transport"] {
-        assert_eq!(
-            cli(root, &["--from-checkout", "describe", "--section", name])?,
-            checkout[name]
-        );
+        assert_eq!(cli(root, &["describe", "--section", name])?, checkout[name]);
     }
     assert_eq!(checkout["example"], info["example"]);
     assert_eq!(checkout["example_files"], json!({}));
@@ -475,14 +488,87 @@ fn discovery_batch_and_pcm_export_need_no_interpreter() -> Result<()> {
         wave.samples::<i16>().collect::<Result<Vec<_>, _>>()?.len(),
         97
     );
-    assert_eq!(
-        cli(root, &["--from-checkout", "render", "short.json"])?["frames"],
-        97
-    );
+    assert_eq!(cli(root, &["render", "short.json"])?["frames"], 97);
     fails(
         root,
         &["batch", "short.json", "--jobs", "0"],
         "jobs must be positive",
     )?;
+    Ok(())
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires trusted AIRLATHE_VST3_ADAPTER and AIRLATHE_MSED_VST3"]
+fn vst3_steps_bad_index_and_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let plugin = std::env::var("AIRLATHE_MSED_VST3")?;
+    let run = |args: &[&str], success: bool| -> Result<Value> {
+        let result = airlathe_core::helper(env!("CARGO_BIN_EXE_airlathe"))
+            .current_dir(root)
+            .args(args)
+            .output()?;
+        ensure!(result.status.success() == success, "{result:?}");
+        Ok(serde_json::from_slice(if success {
+            &result.stdout
+        } else {
+            &result.stderr
+        })?)
+    };
+    fs::write(root.join("empty.vst3"), [])?;
+    run(&["probe", "empty.vst3"], false)?;
+    let info = run(&["probe", &plugin], true)?;
+    assert_eq!(info["name"], "MSED");
+    assert_eq!(info["inputs"], 2);
+    assert_eq!(info["outputs"], 2);
+    assert_eq!(info["state"], true);
+    let (mid, param) = info["params"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, p)| p["name"] == "MidMute")
+        .unwrap();
+    assert_eq!(param["min"].as_f64(), Some(0.));
+    assert_eq!(param["max"].as_f64(), Some(1.));
+    run(
+        &["probe", &plugin, "--index", &info["count"].to_string()],
+        false,
+    )?;
+    common::write(&root.join("mid.wav"), 2, &vec![0.25; 2 * 96035])?;
+    let mut p = json!({"version":1,"rate":48000,"frames":96035,"output":"wet","nodes":{
+        "dry":{"op":"sample","files":{"audio":"mid.wav"}},
+        "wet":{"op":"plugin","path":plugin,"binary_sha256":info["binary_sha256"],"inputs":{"audio":"dry"},
+               "automation":{(mid):{"mode":"step","points":[[0,0],[48007,1]]}}}
+    }});
+    save(root, &p)?;
+    let first = run(&["render", "score.json"], true)?;
+    let path = Path::new(first["manifest"].as_str().unwrap());
+    let output = batch::local::audio(path, "wet", [0, 96035])?;
+    for ch in 0..2 {
+        assert!(output.row(ch)[..48007]
+            .iter()
+            .all(|s| (*s - 0.25).abs() < 1e-6));
+        assert!(output.row(ch)[50000..].iter().all(|s| s.abs() < 1e-6));
+    }
+    let bytes = batch::local::state(path, "wet", None)?.unwrap();
+    assert!(!bytes.is_empty());
+    fs::write(root.join("mid.state"), bytes)?;
+    p["nodes"]["wet"]
+        .as_object_mut()
+        .unwrap()
+        .remove("automation");
+    p["nodes"]["wet"]["files"] = json!({"state":"mid.state"});
+    save(root, &p)?;
+    let second = run(&["render", "score.json", "--fresh"], true)?;
+    let restored = batch::local::audio(
+        Path::new(second["manifest"].as_str().unwrap()),
+        "wet",
+        [0, 96035],
+    )?;
+    assert!(restored.data.iter().all(|s| s.abs() < 1e-6));
+    p["nodes"]["wet"]["params"] = json!({"4294967295":1});
+    save(root, &p)?;
+    run(&["render", "score.json"], false)?;
     Ok(())
 }

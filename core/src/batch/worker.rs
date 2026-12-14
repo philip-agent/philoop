@@ -146,7 +146,7 @@ pub(crate) fn supervise(
     Ok((status, bytes))
 }
 
-fn launch(
+pub(super) fn launch(
     mut cmd: Command,
     dir: &Path,
     request: Value,
@@ -227,24 +227,13 @@ pub(super) fn prepare(req: &mut Value) -> Result<()> {
     Ok(())
 }
 
-pub fn needs_python(req: &Value) -> Result<bool> {
-    if req["action"] == "plugin_probe" {
-        return Ok(false);
-    }
-    let numpy = req["environment"]["mix"]["backend"] == "numpy";
-    Ok(selected(req)?.iter().any(|name| {
-        let op = text(&req["project"]["nodes"][name], "op");
-        op == "python" || (op == "mix" && numpy)
-    }))
+pub fn needs_kernel(req: &Value) -> Result<bool> {
+    Ok(selected(req)?
+        .iter()
+        .any(|name| req["project"]["nodes"][name]["op"] == "kernel"))
 }
 
 pub(super) fn limits(config: &Value) -> Result<(Duration, Option<usize>)> {
-    if config["python"].is_string() {
-        ensure!(
-            !config["timeout"].is_null() && !config["memory_mb"].is_null(),
-            "timeout and memory_mb must be positive"
-        );
-    }
     let seconds = if config["timeout"].is_null() {
         120.0
     } else {
@@ -272,7 +261,7 @@ pub(super) fn limits(config: &Value) -> Result<(Duration, Option<usize>)> {
 pub(super) fn host(mut request: Value) -> Result<Value> {
     let (timeout, memory) = limits(&request["_host"])?;
     prepare(&mut request)?;
-    let python = needs_python(&request)?;
+
     let config = request
         .as_object_mut()
         .and_then(|m| m.remove("_host"))
@@ -284,7 +273,6 @@ pub(super) fn host(mut request: Value) -> Result<Value> {
         && config["timeout"].is_null()
         && memory.is_none()
         && request["action"] != "plugin_probe"
-        && !python
         && !selected(&request)?
             .iter()
             .any(|n| request["project"]["nodes"][n]["op"] == "plugin")
@@ -292,15 +280,7 @@ pub(super) fn host(mut request: Value) -> Result<Value> {
         request["job"] = json!(dir.path());
         return super::run(request, &mut |_| bail!("processor host unavailable"));
     }
-    let mut cmd = if python {
-        let mut cmd = crate::helper(
-            config["python"]
-                .as_str()
-                .context("selected nodes require a Python processor host")?,
-        );
-        cmd.args(["-P", text(&config, "script")]);
-        cmd
-    } else {
+    let mut cmd = {
         let binary = Path::new(text(&config, "binary"));
         ensure!(
             request["environment"]["worker_sha256"] == sha(binary)?,

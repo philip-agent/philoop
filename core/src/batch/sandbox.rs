@@ -317,7 +317,18 @@ pub fn run(req: &Value) -> Result<Value> {
             selected["root"] = json!(path.parent().context("invalid project path")?);
         }
     }
-    let header = intake::sandbox_request(&selected)?;
+    let mut header = intake::sandbox_request(&selected)?;
+    // Bind explicit approval of the complete document to the redacted subset.
+    if fields(&header["project"]["nodes"])
+        .values()
+        .any(|n| n["op"] == "processor")
+    {
+        ensure!(
+            req["authorize"] == digest(&selected["project"])?,
+            "sandbox processor project not authorized"
+        );
+        header["authorize"] = json!(digest(&header["project"])?);
+    }
     let mut input = tempfile::tempfile()?;
     let hashes = packet(&header, &selected["root"], &mut input)?;
     input.rewind()?;

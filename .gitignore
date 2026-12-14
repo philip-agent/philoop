@@ -1,11 +1,6 @@
-__pycache__/
-*.py[cod]
 .airlathe/
 .endpin/
-.uv-cache/
 .deps/
-.venv/
-*.egg-info/
 build/
 /core/target/
 /python-compiler/target/
@@ -33,7 +28,6 @@ examples/trial/generated/
 *.flp
 *.dylib
 *.so
-*.pyd
 *.pdb
 *.log
 .env

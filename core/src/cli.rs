@@ -1,4 +1,3 @@
-//! Command grammar and dispatch for both the native and Python entry points.
 use airlathe_core::batch;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -21,7 +20,7 @@ airlathe plan PROJECT --window START STOP [--window START STOP]... [OPTIONS]
 airlathe preview PROJECT --window START STOP [--window START STOP]... [--wav NEW.wav]... [OPTIONS]
 airlathe render PROJECT [--wav NEW.wav] [OPTIONS]
 airlathe batch PROJECT... [--jobs N] [OPTIONS]
-airlathe sandbox PROJECT [--image sha256:ID] [--target NODE] [--start N --stop N] [--wav FILE]
+airlathe sandbox PROJECT [--authorize PROJECT_DIGEST] [--image sha256:ID] [--target NODE] [--start N --stop N] [--wav FILE]
 airlathe analyze WAV
 airlathe compare LEFT.wav RIGHT.wav
 airlathe scan [DIR...]
@@ -44,7 +43,9 @@ Preview WAVs:  provide one path per window in request order for the first target
 Live options:  --graph FILE (play, record, rehearse)  --tap NAME (repeatable)
 Capture:       --backing WAV  --backing-gain X  --monitor-gain X
                --output-channels N  --block N  --slots N
-Only render trusted projects. Use python -m airlathe for custom processors.";
+Only render trusted projects. Archived Batch stages require --authorize PROJECT_DIGEST.
+airlathe request FILE [--authorize REQUEST_DIGEST]  (see describe --section api)
+airlathe digest FILE";
 
 fn get<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().with_context(|| format!("missing {k}"))
@@ -71,7 +72,7 @@ fn worker(dir: &Path) -> Result<()> {
         request["job"] == json!(dir)
             && matches!(
                 request["action"].as_str(),
-                Some("preview" | "render" | "plugin_probe")
+                Some("preview" | "render" | "plugin_probe" | "plugin_insert")
             ),
         "invalid worker request"
     );
@@ -81,7 +82,9 @@ fn worker(dir: &Path) -> Result<()> {
             "Batch worker binary changed"
         );
     }
-    let result = if request["action"] == "plugin_probe" {
+    let result = if request["action"] == "plugin_insert" {
+        direct(request)
+    } else if request["action"] == "plugin_probe" {
         fs::write(dir.join("stage"), format!("probe {}", request["path"]))?;
         direct(request)
     } else {
@@ -102,7 +105,8 @@ fn worker(dir: &Path) -> Result<()> {
 fn options(op: &str) -> Result<&'static str> {
     Ok(match op {
         "describe"=>"section",
-        "processor-inspect"=>"",
+        "request"=>"authorize",
+        "digest"|"processor-inspect"=>"",
         "processor-build"=>"authorize",
         "processor-render"=>"authorize wav",
         "verify"|"checkout"|"analyze"|"compare"|"scan"|"devices"=>"",
@@ -112,10 +116,10 @@ fn options(op: &str) -> Result<&'static str> {
         "export"=>"node pcm16",
         "probe"=>"index timeout memory-mb",
         "plan"=>"target start stop window base retain store fresh",
-        "render"=>"target base retain store fresh wav timeout memory-mb",
-        "preview"=>"target start stop window base retain store fresh wav timeout memory-mb",
-        "batch"=>"target retain store fresh jobs timeout memory-mb",
-        "sandbox"=>"image start stop target wav timeout memory-mb",
+        "render"=>"authorize target base retain store fresh wav timeout memory-mb",
+        "preview"=>"authorize target start stop window base retain store fresh wav timeout memory-mb",
+        "batch"=>"authorize target retain store fresh jobs timeout memory-mb",
+        "sandbox"=>"authorize image start stop target wav timeout memory-mb",
         "perform"=>"tap frames rate output-device output-channels",
         "play"=>"graph tap gain output-device output-channels",
         "record"=>"graph tap frames rate channels input-device output-device output-channels backing monitor-gain backing-gain block slots",
@@ -235,7 +239,7 @@ fn audio_binary() -> Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(format!("airlathe-audio{}", env::consts::EXE_SUFFIX)))
 }
 
-fn describe(options: &Value, checkout: bool) -> Result<Value> {
+fn describe(options: &Value) -> Result<Value> {
     let mut info: Value = serde_json::from_str(include_str!("../../airlathe/capabilities.json"))?;
     info["schema"] = serde_json::from_str(include_str!("../../airlathe/project.schema.json"))?;
     info["execution"]["core"]["present"] = json!(true);
@@ -261,45 +265,17 @@ fn describe(options: &Value, checkout: bool) -> Result<Value> {
         "example":serde_json::from_str::<Value>(include_str!("../examples/processors/reed.json"))?
     });
     let section = options["section"].as_str();
-    if checkout {
-        let mode = env::var("AIRLATHE_MIX").unwrap_or_else(|_| "auto".into());
-        info["transport"]["mixer"] = match mode.as_str() {
-            "auto" | "rust" => json!("rust"),
-            "numpy" => json!("numpy"),
-            _ => Value::Null,
-        };
-        // Only installed Python callables need introspection. A native checkout
-        // still has a complete native catalog when there is no interpreter.
-        if matches!(section, None | Some("api")) {
-            match checkout_python(&["describe", "--section", "api"]) {
-                Ok(api) => info["api"] = api,
-                Err(e)
-                    if section.is_none()
-                        && e.downcast_ref::<std::io::Error>()
-                            .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) => {}
-                Err(e) => return Err(e),
-            }
-        }
-    }
     if let Some(section) = section {
-        ensure!(info.get(section).is_some(),"unknown section {section}. Python callable signatures are available through python -m airlathe describe --section api");
+        ensure!(info.get(section).is_some(), "unknown section {section}");
         return Ok(info[section].take());
     }
     Ok(info)
 }
 
-fn live_request(op: &str, mut r: Value, paths: &[String], host: &Value) -> Result<Value> {
+fn live_request(op: &str, mut r: Value, paths: &[String]) -> Result<Value> {
     r["mode"] = json!(op);
     r["wait"] = json!(true);
     r["binary"] = json!(audio_binary()?);
-    for key in ["env", "python"] {
-        if let Some(value) = host.get(key) {
-            r[key] = value.clone();
-        }
-    }
-    if let Some(script) = host["script"].as_str() {
-        r["script"] = json!(Path::new(script).with_file_name("_monitor.py"));
-    }
     match op {
         "perform" => r["graph"] = json!(paths[0]),
         "play" => r["wav"] = json!(paths[0]),
@@ -324,77 +300,10 @@ fn live_request(op: &str, mut r: Value, paths: &[String], host: &Value) -> Resul
     Ok(r)
 }
 
-fn configure(r: &mut Value, host: &Value, probe: bool) -> Result<()> {
-    if host.is_null() {
-        let binary = env::current_exe()?;
-        let hash = batch::sha(&binary)?;
-        r["standalone"] = json!(true);
-        r["_host"] = json!({"binary":binary,"patch_binary":binary});
-        r["environment"] = json!({"runtime":hash,"system":env::consts::OS,"machine":env::consts::ARCH,
-            "mix":{"backend":"rust","sha256":hash},"core_sha256":hash,"worker_sha256":hash});
-        if let Some(adapter) = env::var_os("AIRLATHE_VST3_ADAPTER") {
-            let path = std::path::absolute(adapter)?;
-            r["environment"]["vst3_sha256"] = json!(batch::sha(&path)?);
-            r["_host"]["vst3"] = json!(path);
-        }
-    } else {
-        r["_host"] = host["_host"].clone();
-        r["environment"] = host["environment"].clone();
-    }
-    if probe {
-        r["_host"]["timeout"] = json!(15);
-        if host.is_null() {
-            r["_host"]["memory_mb"] = json!(1024);
-        }
-        if r["index"].is_null() {
-            r["index"] = json!(0);
-        }
-    }
-    for opt in ["timeout", "memory_mb"] {
-        if let Some(value) = r.as_object_mut().unwrap().remove(opt) {
-            r["_host"][opt] = value;
-        }
-    }
-    Ok(())
+fn configure(r: &mut Value, probe: bool) -> Result<()> {
+    batch::jobs::configure(r, &env::current_exe()?, probe)
 }
 
-fn checkout_python(args: &[&str]) -> Result<Value> {
-    let python = env::var_os("AIRLATHE_PYTHON").context("missing checkout Python host")?;
-    let output = airlathe_core::helper(python)
-        .args(["-m", "airlathe"])
-        .args(args)
-        .output()
-        .context("this request requires Python")?;
-    ensure!(
-        output.status.success(),
-        "Python host failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(serde_json::from_slice(&output.stdout)?)
-}
-
-// The checkout launcher knows how to find Python, but a native graph can
-// run without it. Decide before scheduling any jobs, including a mixed batch.
-// Inspection and sandbox requests never enter this trusted selection path.
-fn checkout_host(r: &Value, paths: &[String]) -> Result<Value> {
-    let mode = env::var("AIRLATHE_MIX").unwrap_or_else(|_| "auto".into());
-    ensure!(
-        matches!(mode.as_str(), "auto" | "numpy" | "rust"),
-        "AIRLATHE_MIX must be auto, numpy or rust"
-    );
-    for path in paths {
-        let p = batch::read_json(Path::new(path))?;
-        let job =
-            json!({"project":p,"targets":r["targets"],"environment":{"mix":{"backend":mode}}});
-        if batch::worker::needs_python(&job)? {
-            return checkout_python(&["--host-info"]);
-        }
-    }
-    Ok(Value::Null)
-}
-
-// Resolve directory aliases before running any trusted code. A Python host
-// may create missing output directories, so allow the new suffix to be absent.
 fn wav_key(dest: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(dest)?;
     let parent = path.parent().context("missing WAV parent")?;
@@ -416,11 +325,7 @@ fn wav_key(dest: &Path) -> Result<PathBuf> {
     Ok(key)
 }
 
-fn command(
-    mut args: impl Iterator<Item = String>,
-    pretty: &mut bool,
-    host: Value,
-) -> Result<Value> {
+fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<Value> {
     let mut op = args.next().context(USAGE)?;
     if op == "--pretty" {
         *pretty = true;
@@ -428,22 +333,7 @@ fn command(
     }
     let op = op.as_str();
     let (mut r, paths) = parse(op, args, pretty)?;
-    let replace = !host.is_null();
-    let checkout = host["checkout"] == true;
-    let host = if checkout {
-        if matches!(op, "render" | "plan" | "preview" | "batch") {
-            if op != "plan" {
-                let opts = r.as_object_mut().unwrap();
-                opts.entry("timeout").or_insert(json!(120));
-                opts.entry("memory_mb").or_insert(json!(2048));
-            }
-            checkout_host(&r, &paths)?
-        } else {
-            Value::Null
-        }
-    } else {
-        host
-    };
+    let replace = false;
     let wavs: Vec<PathBuf> = r
         .as_object_mut()
         .unwrap()
@@ -472,7 +362,45 @@ fn command(
         }
     }
     match op {
-        "describe" => describe(&r, checkout),
+        "describe" => describe(&r),
+        "digest" => Ok(json!({"digest":batch::digest(&batch::read_json(Path::new(&paths[0]))?)?})),
+        "request" => {
+            let mut q = batch::read_json(Path::new(&paths[0]))?;
+            match get(&q, "action")? {
+                "session" => {
+                    ensure!(
+                        r["authorize"] == batch::digest(&q)?,
+                        "session request not authorized"
+                    );
+                    ensure!(
+                        q["wait"] != false && q.get("control").is_none(),
+                        "use Rust session API for asynchronous control"
+                    );
+                    let chain = if q["effects"].is_object() {
+                        &q["effects"]["chain"]
+                    } else {
+                        &q["effects"]
+                    };
+                    if chain.is_array() {
+                        q["authorize"] = json!(batch::digest(chain)?);
+                    }
+                    q["binary"] = json!(audio_binary()?);
+                    batch::session::run_cli(&q)
+                }
+                "media"
+                | "backing_slices"
+                | "performance_project"
+                | "monitor_project"
+                | "network_plan"
+                | "validate"
+                | "declarations"
+                | "load_project"
+                | "project_files"
+                | "project_dependencies"
+                | "open_run" => direct(q),
+                _ => bail!("unsupported action, see describe --section api"),
+            }
+        }
         "processor-inspect" | "processor-build" | "processor-render" => {
             use airlathe_core::processor::{Chain, Spec, Toolchain};
             let mut bytes = Vec::new();
@@ -508,7 +436,7 @@ fn command(
             }
         }
         "devices" | "record" | "play" | "perform" | "rehearse" => {
-            batch::session::run_cli(&live_request(op, r, &paths, &host["_host"])?)
+            batch::session::run_cli(&live_request(op, r, &paths)?)
         }
         "inventory" | "collect" => {
             r["action"] = json!(op);
@@ -524,7 +452,7 @@ fn command(
         "compare" => batch::media::compare(Path::new(&paths[0]), Path::new(&paths[1])),
         "scan" => direct(json!({"action":"scan","directories":paths})),
         "probe" => {
-            configure(&mut r, &host, true)?;
+            configure(&mut r, true)?;
             r["path"] = json!(paths[0]);
             batch::jobs::probe(r)
         }
@@ -562,7 +490,7 @@ fn command(
             }
         }
         "batch" => {
-            configure(&mut r, &host, false)?;
+            configure(&mut r, false)?;
             let jobs = r["jobs"].as_u64().unwrap_or(2).try_into()?;
             let inputs = paths.into_iter().map(|path| json!({"path":path})).collect();
             Ok(Value::Array(batch::jobs::batch(r, inputs, jobs)?))
@@ -571,7 +499,7 @@ fn command(
             if op == "sandbox" {
                 r["project"] = json!(paths[0]);
             } else {
-                configure(&mut r, &host, false)?;
+                configure(&mut r, false)?;
                 r["path"] = json!(paths[0]);
             }
             r["action"] = json!(format!("host_{op}"));
@@ -608,7 +536,7 @@ fn command(
 }
 
 fn entry() -> Result<()> {
-    let mut args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args().skip(1).collect();
     if args.len() == 2 {
         match args[0].as_str() {
             "--batch-worker" => return worker(Path::new(&args[1])),
@@ -616,17 +544,6 @@ fn entry() -> Result<()> {
             _ => (),
         }
     }
-    // A Python installation supplies interpreter paths and cache identity on a
-    // private pipe. Only the explicit entry point reads this configuration.
-    let host = if args.first().is_some_and(|s| s == "--python-host") {
-        args.remove(0);
-        serde_json::from_reader(std::io::stdin().lock())?
-    } else if args.first().is_some_and(|s| s == "--from-checkout") {
-        args.remove(0);
-        json!({"checkout":true})
-    } else {
-        Value::Null
-    };
     if args.is_empty()
         || args.first().is_some_and(|s| s == "--help" || s == "-h")
         || (args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h"))
@@ -635,7 +552,7 @@ fn entry() -> Result<()> {
         return Ok(());
     }
     let mut pretty = false;
-    let result = command(args.into_iter(), &mut pretty, host)?;
+    let result = command(args.into_iter(), &mut pretty)?;
     if pretty {
         println!("{result:#}");
     } else {
@@ -704,13 +621,13 @@ mod tests {
                     }
                 });
             let (body, paths) = parse(op, args, &mut false)?;
-            let r = live_request(op, body, &paths, &Value::Null)?;
+            let r = live_request(op, body, &paths)?;
             assert_eq!(r["graph"], graph);
             assert_eq!(r["taps"], json!(["amp", "second"]));
             assert_eq!(r["mode"], op);
         }
         fs::write(&g, "null")?;
-        assert!(live_request("play", json!({"graph":g}), &["x.wav".into()], &Value::Null).is_err());
+        assert!(live_request("play", json!({"graph":g}), &["x.wav".into()]).is_err());
         Ok(())
     }
 }

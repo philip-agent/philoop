@@ -70,9 +70,7 @@ fn example(root: &Path, work: &Path) -> Value {
 }
 
 fn native(request: Value) -> Result<Value> {
-    run(request, &mut |_| {
-        panic!("native graph requested a Python interpreter")
-    })
+    run(request, &mut |_| panic!("native graph requested a kernel"))
 }
 
 #[test]
@@ -156,10 +154,10 @@ fn custom_dsp_is_only_entered_after_planning_and_never_on_a_cache_hit() -> Resul
     let root = tempfile::tempdir()?;
     let work = tempfile::tempdir()?;
     fs::write(root.path().join("context.md"), b"notes")?;
-    fs::write(root.path().join("voice.py"), b"never run")?;
+    fs::write(root.path().join("voice.rs"), b"never run")?;
     let mut req = example(root.path(), work.path());
     req["project"]["nodes"]["voice"] =
-        json!({"op":"python","source":"voice.py","capabilities":{"channels":1}});
+        json!({"op":"kernel","source":"voice.rs","capabilities":{"channels":1}});
     req["action"] = json!("plan");
     assert_eq!(native(req.clone())?["totals"]["compute_frames"], 34);
     assert!(!root.path().join("store").exists());

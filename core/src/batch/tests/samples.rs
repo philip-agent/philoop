@@ -543,27 +543,12 @@ fn mix_rejects_mismatched_widths_or_frame_counts() -> Result<()> {
 }
 
 #[test]
-fn mix_abi_rejects_null_overflow_aliasing_and_misalignment_before_writing() {
-    use std::ptr::{null, null_mut};
-    let input = [1_f32; 8];
+fn mix_safe_slices_reject_overflow_and_broadcast_mono() {
+    assert!(Signal::new(2, usize::MAX / 2 + 1).is_err());
+    assert!(Signal::new(0, 8).is_err());
     let mut output = [0_f64; 16];
-    let x = input.as_ptr();
-    let y = output.as_mut_ptr();
-    for (src, frames, curve, dest) in [
-        (null(), 8, null(), y),
-        (x, 8, null(), null_mut()),
-        (x, usize::MAX / 2 + 1, null(), y),
-        (x, 8, y.cast_const(), y),
-        (y.cast::<f32>().cast_const(), 8, null(), y),
-        (x, 8, null(), y.wrapping_byte_add(1)),
-    ] {
-        // The ABI validates these layouts before forming any slices.
-        let status = unsafe { crate::airlathe_mix_add_v1(src, 1, frames, 1., curve, dest, 2) };
-        assert_ne!(status, 0);
-        assert_eq!(output, [0.; 16]);
-    }
-    // Valid disjoint buffers of the declared sizes must still succeed.
-    let status = unsafe { crate::airlathe_mix_add_v1(x, 1, 8, 0.25, null(), y, 2) };
-    assert_eq!(status, 0);
+    crate::accumulate(&[1.; 8], 8, 0.25, None, &mut output);
     assert_eq!(output, [0.25; 16]);
+    crate::accumulate(&[1.; 8], 8, 0., Some(&[-0.25; 8]), &mut output);
+    assert_eq!(output, [0.; 16]);
 }

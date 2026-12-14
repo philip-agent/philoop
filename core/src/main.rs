@@ -212,12 +212,6 @@ fn run(req: Request) -> Result<String> {
         let mut args = std::env::args_os().skip(2);
         let (worker, ports) = match args.next().as_deref().and_then(|v| v.to_str()) {
             Some("--clap-monitor") => monitor::Monitor::start_clap(&plan, Arc::clone(&clock))?,
-            Some("--monitor") => monitor::Monitor::start(
-                &plan,
-                Arc::clone(&clock),
-                args.next().context("missing Python")?,
-                args.next().context("missing monitor worker")?,
-            )?,
             _ => bail!("monitor effects require explicit worker launch"),
         };
         (Some(worker), Some(ports))

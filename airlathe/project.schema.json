@@ -24,7 +24,7 @@
       "propertyNames": {"$ref": "#/$defs/name"},
       "additionalProperties": {
         "oneOf": [
-          {"$ref": "#/$defs/python"},
+          {"$ref": "#/$defs/kernel"}, {"$ref": "#/$defs/processor"},
           {"$ref": "#/$defs/sample"},
           {"$ref": "#/$defs/mix"},
           {"$ref": "#/$defs/patch"},
@@ -83,14 +83,25 @@
     },
     "empty": {"type": "object", "maxProperties": 0},
     "cache": {"type": "boolean", "description": "Allow reuse of a deterministic result. False also invalidates downstream keys for this render."},
-    "python": {
-      "title": "Python processor",
-      "description": "Execute trusted source in a fresh namespace. By default function(context) returns real [channels, frames] or mono [frames] for the whole timeline. A block processor returns (audio, next_state_bytes) per block.",
+    "processor": {
+      "type": "object", "additionalProperties": false, "required": ["op", "stage"],
+      "properties": {
+        "op": {"const":"processor"},
+        "inputs": {"type":"object","additionalProperties":false,"properties":{"audio":{"$ref":"#/$defs/name"}}},
+        "stage": {"type":"object","additionalProperties":false,"required":["spec","artifact"],"properties":{
+          "spec":{"type":"object"}, "artifact":{"type":"object"}, "events":{"type":"array","items":{"type":"object","required":["index","frame","value"]}}
+        }},
+        "cache":{"$ref":"#/$defs/cache"}
+      }
+    },
+    "kernel": {
+      "title": "Registered Rust callback",
+      "description": "Source is archived as data. Rust callers supply a matching kernel for each declared function.",
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "source"],
       "properties": {
-        "op": {"const": "python"},
+        "op": {"const": "kernel"},
         "source": {"$ref": "#/$defs/file"},
         "function": {"type": "string", "default": "process"},
         "capabilities": {
@@ -121,7 +132,7 @@
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/name"},
           "additionalProperties": {"$ref": "#/$defs/file"},
-          "description": "Snapshot dependencies keyed by local alias. Values in context.files are pathlib.Path objects."
+          "description": "Snapshot dependencies keyed by local alias. Values in context.files are relative paths."
         },
         "cache": {"$ref": "#/$defs/cache", "default": true}
       }

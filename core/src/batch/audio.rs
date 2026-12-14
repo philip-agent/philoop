@@ -136,7 +136,7 @@ impl Levels {
     }
 }
 
-fn gains(node: &Value, port: &str, [a, b]: Span) -> Result<(f64, Option<Vec<f64>>)> {
+pub(super) fn gains(node: &Value, port: &str, [a, b]: Span) -> Result<(f64, Option<Vec<f64>>)> {
     let c = &node["automation"][port];
     if c.is_null() {
         let gain = match node["params"].get(port) {

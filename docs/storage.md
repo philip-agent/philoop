@@ -1,12 +1,12 @@
 # Storage budgets and garbage collection
 
-Each run manifest under `STORE/runs/` protects its project snapshot, declared assets and retained signals. Signals can share content-addressed chunks. A run that retains only metrics still protects its editable project and declared files. A run that retains only targets protects those signals and their stored state. Removing a baseline can make a later preview slower if that baseline held the only relevant checkpoints.
+Use `airlathe inventory` and `airlathe collect` on a trusted local store. Close writers before collection.
 
 ## Check usage
 
 ~~~sh
-python -m airlathe inventory --store .airlathe --budget-bytes 2000000000
-python -m airlathe collect --store .airlathe
+airlathe inventory --store .airlathe --budget-bytes 2000000000
+airlathe collect --store .airlathe
 ~~~
 
 `inventory` checks store structure and metadata without reading the audio payload. `collect` also verifies the stored content, including snapshot inputs, audio, plugin state and checkpoint hashes. Both return JSON. A collection is a dry run by default.
@@ -25,24 +25,13 @@ python -m airlathe collect --store .airlathe
 The budget is advisory. Callers decide whether to retain more work, cancel a job or retire particular runs. The estimate excludes filesystem allocation overhead, files outside the store, temporary job data and unrelated files. An external hard link or an open file can keep filesystem space in use after removal.
 
 ## Review and retire runs
-
-~~~python
-import airlathe as ep
-
-store = ".airlathe"
-print(ep.inventory(store, budget_bytes=2_000_000_000))
-# Supply the manifest paths returned by renders you intend to retire.
-def retirement_plan(paths):
-    return ep.collect(store, retire=paths, budget_bytes=2_000_000_000)
-~~~
-
 To review one run from the shell, substitute its complete manifest path below. Repeat `--retire` to select more runs.
 
 ~~~sh
-python -m airlathe collect --store .airlathe --retire .airlathe/runs/RUN_ID.json
+airlathe collect --store .airlathe --retire .airlathe/runs/RUN_ID.json
 ~~~
 
-Review the candidate list. After confirming that you no longer need those runs, add `--apply` to the same command or pass `apply=True` to `ep.collect`. Applying a plan is irreversible. Each invocation recomputes reachability from the current manifests. Without any `retire` paths, applying collection removes only unreferenced content, such as completed objects left by an interrupted render. A manifest copied outside `STORE/runs/` offers no protection. Use `run.checkout(directory)` and keep reference exports before retiring a performance whose exact sound may be hard to reproduce.
+Review the candidate list. After confirming that you no longer need those runs, add `--apply` to the same command. Applying a plan is irreversible. Each invocation recomputes reachability from the current manifests. Without any `retire` paths, applying collection removes only unreferenced content, such as completed objects left by an interrupted render. A manifest copied outside `STORE/runs/` offers no protection. Use `airlathe checkout MANIFEST NEW_DIRECTORY` and keep reference exports before retiring a performance whose exact sound may be hard to reproduce.
 
 ## Operational limits
 

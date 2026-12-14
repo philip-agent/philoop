@@ -1,5 +1,5 @@
 //! The same block functions drive file rehearsals and native callbacks.
-//! Neither block function waits for disk, allocates, or calls Python.
+//! Neither block function waits for disk, allocates, or calls external code.
 use crate::control::Processor;
 use crate::plan::{Audio, Plan};
 use crate::record::Capture;

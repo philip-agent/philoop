@@ -1,4 +1,4 @@
-//! Buffer bridge for Python's direct plugin API.
+//! Direct processing for trusted native modules.
 //! PCM and component state never pass through JSON or the filesystem.
 use super::*;
 use crate::batch::clap;
@@ -27,7 +27,11 @@ fn ordered(changes: Value, frames: usize, vst3: bool) -> Result<Vec<Change>> {
     }
 }
 
-fn handle(mut req: Value, pcm: &[f32], state: Option<&[u8]>, callback: Callback) -> Result<()> {
+pub fn process(
+    mut req: Value,
+    pcm: &[f32],
+    state: Option<&[u8]>,
+) -> Result<(Vec<f32>, Option<Vec<u8>>)> {
     ensure!(req["op"] == "process", "unknown plugin operation");
     let channels = num(&req["channels"]);
     let frames = num(&req["frames"]);
@@ -55,71 +59,12 @@ fn handle(mut req: Value, pcm: &[f32], state: Option<&[u8]>, callback: Callback)
             adapter.render(path, index, &input, rate, &changes, state)?
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        bail!("VST3 needs Windows x64 and native/build_vst3.py")
+        bail!("VST3 needs Windows x64 and the native VST3 adapter")
     } else {
         clap::render(path, index, &input, rate, changes, state)?
     };
     out.check()?;
-    let pcm: &[u8] = bytemuck::cast_slice(&out.data);
-    ensure!(
-        callback(4, pcm.as_ptr(), pcm.len()) == 0,
-        "audio transfer failed"
-    );
-    if let Some(bytes) = saved {
-        ensure!(
-            callback(6, bytes.as_ptr(), bytes.len()) == 0,
-            "state transfer failed"
-        );
-    }
-    Ok(())
-}
-
-/// Synchronous calls from a trusted worker. Emit 4 for planar float32 audio,
-/// 6 for state bytes, and 1 for errors. No memory is retained from the caller.
-///
-/// # Safety
-/// The caller must supply valid readable buffers for the indicated lengths
-/// throughout this call. Audio length is in f32 elements. Callbacks may only
-/// read the returned bytes during the callback, and may never unwind.
-#[no_mangle]
-pub unsafe extern "C" fn airlathe_plugin_v1(
-    request: *const u8,
-    len: usize,
-    audio: *const f32,
-    samples: usize,
-    state: *const u8,
-    size: usize,
-    callback: Callback,
-) -> i32 {
-    let result = std::panic::catch_unwind(|| -> Result<()> {
-        ensure!(
-            !request.is_null() && len <= isize::MAX as usize,
-            "invalid plugin request"
-        );
-        let req = decode(unsafe { std::slice::from_raw_parts(request, len) }, true)?;
-        let pcm = if samples == 0 {
-            &[][..]
-        } else {
-            ensure!(
-                crate::span(audio, samples).is_some(),
-                "invalid audio buffer"
-            );
-            unsafe { std::slice::from_raw_parts(audio, samples) }
-        };
-        ensure!(
-            size <= MAX_STATE && (!state.is_null() || size == 0),
-            "invalid or oversized plugin state"
-        );
-        let state = (!state.is_null()).then(|| unsafe { std::slice::from_raw_parts(state, size) });
-        handle(req, pcm, state, callback)
-    });
-    let message = match result {
-        Ok(Ok(())) => return 0,
-        Ok(Err(error)) => format!("{error:#}"),
-        Err(_) => "internal plugin error".to_owned(),
-    };
-    callback(1, message.as_ptr(), message.len());
-    1
+    Ok((out.data, saved))
 }
 
 #[cfg(test)]

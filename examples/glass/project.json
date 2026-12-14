@@ -513,8 +513,8 @@
         }
       ],
       "function": "air",
-      "op": "python",
-      "source": "instruments.py"
+      "op": "kernel",
+      "source": "instruments.rs"
     },
     "duck": {
       "automation": {
@@ -545,8 +545,8 @@
         "music": "harmony",
         "trigger": "kick"
       },
-      "op": "python",
-      "source": "space.py"
+      "op": "kernel",
+      "source": "space.rs"
     },
     "harmony": {
       "inputs": {
@@ -667,8 +667,8 @@
         }
       ],
       "function": "drum",
-      "op": "python",
-      "source": "instruments.py"
+      "op": "kernel",
+      "source": "instruments.rs"
     },
     "low": {
       "events": [
@@ -774,8 +774,8 @@
         }
       ],
       "function": "bass",
-      "op": "python",
-      "source": "instruments.py"
+      "op": "kernel",
+      "source": "instruments.rs"
     },
     "pad": {
       "automation": {
@@ -801,8 +801,8 @@
       "inputs": {
         "quad": "quad"
       },
-      "op": "python",
-      "source": "space.py"
+      "op": "kernel",
+      "source": "space.rs"
     },
     "print": {
       "automation": {
@@ -913,8 +913,8 @@
         }
       ],
       "function": "bloom",
-      "op": "python",
-      "source": "instruments.py"
+      "op": "kernel",
+      "source": "instruments.rs"
     },
     "send": {
       "inputs": {
@@ -934,8 +934,8 @@
       "inputs": {
         "send": "send"
       },
-      "op": "python",
-      "source": "space.py"
+      "op": "kernel",
+      "source": "space.rs"
     },
     "sum": {
       "inputs": {
@@ -1277,8 +1277,8 @@
         }
       ],
       "function": "strike",
-      "op": "python",
-      "source": "instruments.py"
+      "op": "kernel",
+      "source": "instruments.rs"
     }
   },
   "output": "print",

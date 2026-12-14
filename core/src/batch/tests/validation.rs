@@ -13,7 +13,7 @@ fn validate(p: &Value) -> Result<Vec<String>> {
 
 #[test]
 fn processor_capabilities_are_checked_without_opening_sources() -> Result<()> {
-    let mut p = project_with(json!({"op":"python","source":"fx.py"}));
+    let mut p = project_with(json!({"op":"kernel","source":"fx.rs"}));
     for caps in [
         json!({}),
         json!({"channels":1}),
@@ -76,7 +76,7 @@ fn capability_counts_require_integers_and_positive_sizes() {
             }
             caps[field] = bad;
             let p =
-                project_with(json!({"op":"python","source":"processor.py","capabilities":caps}));
+                project_with(json!({"op":"kernel","source":"processor.rs","capabilities":caps}));
             let err = validate(&p).unwrap_err();
             assert!(format!("{err:#}").contains(field), "{caps}: {err:#}");
         }
@@ -86,7 +86,7 @@ fn capability_counts_require_integers_and_positive_sizes() {
 #[test]
 fn deep_chains_are_sorted_and_cycles_rejected() -> Result<()> {
     let names: Vec<_> = (0..2000).map(|i| i.to_string()).collect();
-    let mut nodes = json!({"0":{"op":"python","source":"source.py"}});
+    let mut nodes = json!({"0":{"op":"kernel","source":"source.rs"}});
     for pair in names.windows(2) {
         nodes[&pair[1]] = json!({"op":"mix","inputs":{"prev":pair[0]}});
     }
@@ -99,14 +99,14 @@ fn deep_chains_are_sorted_and_cycles_rejected() -> Result<()> {
 
 #[test]
 fn unused_branches_are_validated_before_execution() -> Result<()> {
-    let mut p = project_with(json!({"op":"python","source":"fx.py","inputs":{"in":"dry"}}));
+    let mut p = project_with(json!({"op":"kernel","source":"fx.rs","inputs":{"in":"dry"}}));
     p["nodes"]["bus"] = json!({"op":"mix","inputs":{"wet":"fx"}});
     let targets = ["dry".into()];
     assert_eq!(project::validate(&p, &targets)?, ["dry"]);
     for (node, key, invalid) in [
         ("fx", "inputs", json!({"loop":"bus"})),
         ("fx", "inputs", json!({"bad":"missing"})),
-        ("fx", "source", json!("../escape.py")),
+        ("fx", "source", json!("../escape.rs")),
         ("fx", "events", json!([{"frame":73}])),
         ("fx", "events", json!([{"frame":true}])),
         ("fx", "cache", json!(1)),
@@ -126,7 +126,7 @@ fn unused_branches_are_validated_before_execution() -> Result<()> {
 
 #[test]
 fn attachment_names_and_paths_are_validated() -> Result<()> {
-    let mut p = project_with(json!({"op":"python","source":"fx.py"}));
+    let mut p = project_with(json!({"op":"kernel","source":"fx.rs"}));
     p["attachments"] = json!({"notes":"folder/notes.txt"});
     validate(&p)?;
     for bad in [

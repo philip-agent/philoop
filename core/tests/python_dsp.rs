@@ -1,5 +1,5 @@
 //! The standard host suite is interpreter-free. These trusted compiler tests
-//! require explicit opt-in. Only the separate parity test invokes CPython.
+//! require explicit opt-in.
 use airlathe_core::{
     helper,
     processor::*,
@@ -123,7 +123,7 @@ fn python_edits_and_cold_archive() -> Result<()> {
         assert_ne!(render(&changed, 64)?, a);
     }
     let mut invalid = arc();
-    invalid.source = "import numpy as np\n".to_string() + &invalid.source;
+    invalid.source = "import os\n".to_string() + &invalid.source;
     let err = build(&invalid).err().unwrap();
     assert!(
         err.to_string()
@@ -150,7 +150,6 @@ fn python_edits_and_cold_archive() -> Result<()> {
         .current_dir(dir.path())
         .env("PATH", "")
         .env_remove("AIRLATHE_PYTHON_COMPILER")
-        .env("AIRLATHE_PYTHON", "missing")
         .args(["processor-render"])
         .arg(&file)
         .args(["--authorize", &old, "--wav"])
@@ -271,45 +270,24 @@ fn voice_cost_128() -> Result<()> {
     Ok(())
 }
 
-// The reference consists exclusively of the two trusted test fixtures
-// embedded at compile time. Never evaluate a supplied Spec or a project here.
+// Independent scalar recurrence. Controls and inter-stage audio are f32,
+// oscillator and filter accumulators are f64.
 #[test]
-#[ignore = "separate opt-in CPython parity oracle for reviewed example files"]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
 fn reference_440() -> Result<()> {
-    let source = concat!(
-        include_str!("../examples/processors/arc.py"),
-        "\nvoice = tick\n",
-        include_str!("../examples/processors/glaze.py"),
-        r#"
-import sys, struct
-def f32(x):
-    return struct.unpack('<f', struct.pack('<f', x))[0]
-for i in range(48000):
-    gate = 1.0 if 13 <= i < 47000 else 0.0
-    dry = f32(voice(48000.0, 440.0, gate, 0.25))
-    drive = f32(0.4) if i < 18003 else 0.875
-    y = tick(48000.0, dry, drive)
-    sys.stdout.buffer.write(struct.pack('<ff', y, y))
-"#
-    );
-    let python = std::env::var_os("AIRLATHE_REFERENCE_PYTHON")
-        .expect("set AIRLATHE_REFERENCE_PYTHON to trusted CPython");
-    let result = helper(python)
-        .args(["-I", "-B", "-S", "-c", source])
-        .output()?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
     let audio = render(&patch()?, 128)?;
-    assert_eq!(result.stdout.len(), audio.len() * 8);
-    for (i, frame) in audio.iter().enumerate() {
-        assert_eq!(
-            bytemuck::bytes_of(frame),
-            &result.stdout[8 * i..8 * i + 8],
-            "frame {i}"
-        );
+    assert_eq!(audio.len(), 48000);
+    let (mut phase, mut breath, mut tail) = (0f64, 0f64, 0f64);
+    for (i, pair) in audio.iter().enumerate() {
+        phase = (phase + 440. / 48000.).fract();
+        let gate = if (13..47000).contains(&i) { 1. } else { 0. };
+        breath += (gate - breath) / 80.;
+        let x = 2. * phase - 1.;
+        let dry = f64::from((x * (1.5 - 0.5 * x * x) * breath * 0.25) as f32);
+        let drive = if i < 18003 { f64::from(0.4f32) } else { 0.875 };
+        tail += (dry - tail) * (0.1 + drive / 2.);
+        let reference = (dry + drive * (tail - dry)) as f32;
+        assert_eq!(*pair, [reference; 2], "frame {i}");
     }
     Ok(())
 }
@@ -595,5 +573,98 @@ fn builtin_shadowing_resolves_to_the_authored_helpers() -> Result<()> {
         .instantiate(48000)?
         .process(0, &mut frames, &[e(1, 0, -0.25)])?;
     assert_eq!(frames, [[-0.0625; 2], [-0.1875; 2]]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn approved_batch_and_monitor_match_session() -> Result<()> {
+    use airlathe_core::batch;
+    use serde_json::{json, Value};
+    let dir = tempfile::tempdir()?;
+    let chain = patch()?;
+    let reference = render(&chain, 96)?;
+    let project = json!({"version":1,"rate":48000,"frames":48000,"output":"wet","nodes":{
+        "dry":{"op":"processor","stage":chain.chain[0]},
+        "wet":{"op":"processor","stage":chain.chain[1],"inputs":{"audio":"dry"}}
+    }});
+    fs::write(dir.path().join("song.json"), serde_json::to_vec(&project)?)?;
+    let cli = |args: &[&str]| -> Result<Value> {
+        let r = helper(env!("CARGO_BIN_EXE_airlathe"))
+            .current_dir(dir.path())
+            .env("PATH", "")
+            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .args(args)
+            .output()?;
+        ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        Ok(serde_json::from_slice(&r.stdout)?)
+    };
+    let auth = cli(&["inspect", "song.json"])?["project_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(cli(&["render", "song.json", "--authorize", "wrong"]).is_err());
+    let run = cli(&[
+        "render",
+        "song.json",
+        "--authorize",
+        &auth,
+        "--timeout",
+        "60",
+    ])?;
+    let m = std::path::Path::new(run["manifest"].as_str().unwrap());
+    let samples = batch::local::audio(m, "wet", [0, 48000])?;
+    assert_eq!(
+        samples.row(0),
+        reference.iter().map(|p| p[0]).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        cli(&["render", "song.json", "--authorize", &auth])?["nodes"]["wet"]["cached"],
+        true
+    );
+    cli(&[
+        "preview",
+        "song.json",
+        "--start",
+        "503",
+        "--stop",
+        "1507",
+        "--fresh",
+        "--authorize",
+        &auth,
+        "--wav",
+        "clip.wav",
+    ])?;
+    let clip = hound::WavReader::open(dir.path().join("clip.wav"))?
+        .into_samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        clip,
+        reference[503..1507]
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    batch::export(m, &dir.path().join("dry.wav"), Some("dry"), false, false)?;
+    batch::export(m, &dir.path().join("wet.wav"), Some("wet"), false, false)?;
+    let q = json!({"action":"session","mode":"rehearse","source":"dry.wav","take":"take.wav","monitor_file":"monitor.wav",
+        "effects":[{"op":"processor","stage":chain.chain[1]}]});
+    fs::write(dir.path().join("session.json"), serde_json::to_vec(&q)?)?;
+    assert!(cli(&["request", "session.json"]).is_err());
+    let report = cli(&[
+        "request",
+        "session.json",
+        "--authorize",
+        &batch::digest(&q)?,
+    ])?;
+    assert_eq!(report["effects"]["processed_frames"], 48000);
+    for (a, b) in [("dry", "take"), ("wet", "monitor")] {
+        let result = batch::media::compare(
+            &dir.path().join(format!("{a}.wav")),
+            &dir.path().join(format!("{b}.wav")),
+        )?;
+        assert_eq!(result["equal"], true, "{result}");
+    }
     Ok(())
 }

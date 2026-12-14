@@ -272,7 +272,6 @@ fn revise_replay_and_export() -> Result<()> {
     let render = |auth: &str| {
         helper(env!("CARGO_BIN_EXE_airlathe"))
             .env("PATH", "")
-            .env("AIRLATHE_PYTHON", "missing")
             .env("AIRLATHE_FAUST", "missing")
             .args(["processor-render"])
             .arg(&file)

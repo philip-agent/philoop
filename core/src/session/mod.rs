@@ -12,7 +12,6 @@ use std::{
     thread::JoinHandle,
 };
 
-mod binding;
 #[cfg(feature = "devices")]
 #[doc(hidden)]
 pub mod bridge;

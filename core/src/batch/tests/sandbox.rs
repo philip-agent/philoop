@@ -11,7 +11,7 @@ fn fixture() -> Result<Value> {
             "metadata":{"private":"text"},"attachments":{"private":"sibling"},
             "nodes":{"src":{"op":"patch","graph":{"nodes":{"x":{"op":"control","value":0.125}},"outputs":["x"]}},
             "mix":{"op":"mix","inputs":{"main":"src"},"params":{"main":0.25}},
-            "unused":{"op":"python","source":"absent.py"}}},
+            "unused":{"op":"kernel","source":"absent.rs"}}},
         "targets":["mix","src"],"start":3,"stop":11
     }))
 }

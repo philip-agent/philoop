@@ -4,7 +4,7 @@ use crate::{plan::Plan, transport::Clock};
 use anyhow::{ensure, Context, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde_json::{json, Value};
-use std::ffi::OsString;
+
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{
@@ -90,15 +90,6 @@ impl Drop for Monitor {
 }
 
 impl Monitor {
-    pub fn start(
-        plan: &Plan,
-        clock: Arc<Clock>,
-        python: OsString,
-        script: OsString,
-    ) -> Result<(Self, Ports)> {
-        Self::launch(plan, clock, crate::helper(python).arg("-P").arg(script))
-    }
-
     pub fn start_clap(plan: &Plan, clock: Arc<Clock>) -> Result<(Self, Ports)> {
         Self::launch(
             plan,

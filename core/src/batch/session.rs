@@ -22,13 +22,11 @@ fn default(body: &mut Value, key: &str, value: Value) {
 }
 
 // Resolve host-only options before sending a strict plan. Never use a path
-// from the graph or a monitor node to select the interpreter or worker.
+// from the graph or a monitor node to select the worker.
 fn prepare(request: &Value) -> Result<Value> {
     let mut body = request.clone();
     let map = body.as_object_mut().context("expected a session request")?;
-    for key in [
-        "action", "binary", "wait", "token", "env", "python", "script",
-    ] {
+    for key in ["action", "binary", "wait", "token", "env", "authorize"] {
         map.remove(key);
     }
     if let Some(path) = map.remove("wav") {
@@ -108,6 +106,12 @@ fn prepare(request: &Value) -> Result<Value> {
             (&effects, &root)
         };
         let root = std::path::absolute(root.as_str().unwrap_or("."))?;
+        if list(chain).iter().any(|node| node["op"] == "processor") {
+            ensure!(
+                request["authorize"] == digest(chain)?,
+                "monitor chain not authorized"
+            );
+        }
         let chain = replay::dispatch(&json!({"action":"pin_effects","chain":chain}))?;
         body["effects"] = json!({"root":root,"chain":chain});
     } else {
@@ -120,21 +124,8 @@ fn prepare(request: &Value) -> Result<Value> {
 fn launch_command(request: &Value, body: &Value) -> Result<Command> {
     let mut cmd = crate::helper(text(request, "binary"));
     cmd.arg("run");
-    if let Some(chain) = body["effects"]["chain"].as_array() {
-        if chain.iter().all(|n| n["op"] == "plugin") {
-            cmd.arg("--clap-monitor");
-        } else {
-            let python = request["python"]
-                .as_str()
-                .context("Python monitor requires an interpreter")?;
-            let script = request["script"]
-                .as_str()
-                .context("Python monitor requires a worker")?;
-            cmd.args(["--monitor", python, script]);
-            for (name, value) in fields(&request["env"]) {
-                cmd.env(name, value.as_str().context("invalid monitor environment")?);
-            }
-        }
+    if body["effects"]["chain"].is_array() {
+        cmd.arg("--clap-monitor");
     }
     #[cfg(unix)]
     {

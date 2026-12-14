@@ -1,4 +1,4 @@
-//! File and NumPy adapters. No file operation runs on a device thread.
+//! File and planar audio adapters. No file operation runs on a device thread.
 use super::*;
 use std::io::BufWriter;
 
@@ -26,7 +26,7 @@ pub(super) fn dispatch(request: &Value) -> Result<Value> {
                         .context("expected MIDI events")?,
                     rate,
                 )?;
-                fs::write(path, bytes)?;
+                fs::File::create_new(path)?.write_all(&bytes)?;
                 Ok(json!(true))
             }
         }
@@ -86,7 +86,7 @@ pub fn compare(left: &Path, right: &Path) -> Result<Value> {
     Ok(diff.finish())
 }
 
-fn measure<T: bytemuck::Pod + Into<f64>>(
+pub fn measure<T: bytemuck::Pod + Into<f64>>(
     request: &Value,
     left: &[u8],
     right: &[u8],
@@ -117,7 +117,11 @@ fn measure<T: bytemuck::Pod + Into<f64>>(
     }
 }
 
-fn read_wav(path: &Path, request: &Value, send: impl Fn(u32, &[u8]) -> Result<()>) -> Result<()> {
+pub fn read_wav(
+    path: &Path,
+    request: &Value,
+    mut send: impl FnMut(u32, &[u8]) -> Result<()>,
+) -> Result<()> {
     let mut wav = audio::Wave::open(path)?;
     let mut info = wav.info();
     let start = request["start"]
@@ -142,9 +146,9 @@ fn read_wav(path: &Path, request: &Value, send: impl Fn(u32, &[u8]) -> Result<()
     })
 }
 
-// The scripting API atomically replaces an existing WAV. Keep its exact RIFF
+// The explicit file API atomically replaces an existing WAV. Keep its exact RIFF
 // header (including the float fact chunk) for archived v1 project inputs.
-fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
+pub fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
     let channels = u16::try_from(num(&request["channels"]))?;
     let frames = u32::try_from(num(&request["frames"]))?;
     let rate = u32::try_from(num(&request["rate"]))?;
@@ -208,84 +212,6 @@ fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
     drop(out);
     tmp.persist(path)?;
     Ok(())
-}
-
-/// Read a wave in bounded blocks (event 0 gives the shape, 4 gives interleaved
-/// f32 samples) or write one from an interleaved little-endian f32 array
-/// (f64 for PCM16). Analyze and compare take one or two native-endian
-/// planar arrays of floats (32 or 64 bits) and return JSON via event 0.
-/// Events 1 and 3 report errors.
-///
-/// # Safety
-/// All input ranges must remain readable and immutable for the entire call.
-/// The callback can read each event only until it returns and must not unwind.
-#[no_mangle]
-pub unsafe extern "C" fn airlathe_media_v1(
-    ptr: *const u8,
-    len: usize,
-    data: *const u8,
-    size: usize,
-    other: *const u8,
-    other_size: usize,
-    callback: Callback,
-) -> i32 {
-    if ptr.is_null()
-        || len > isize::MAX as usize
-        || size > isize::MAX as usize
-        || (size > 0 && data.is_null())
-        || other_size > isize::MAX as usize
-        || (other_size > 0 && other.is_null())
-    {
-        return -1;
-    }
-    let send = |event, bytes: &[u8]| callback(event, bytes.as_ptr(), bytes.len());
-    let result = std::panic::catch_unwind(|| -> Result<()> {
-        let request: Value =
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(ptr, len) })?;
-        let path = Path::new(text(&request, "path"));
-        match text(&request, "op") {
-            "read" => read_wav(path, &request, |event, bytes| {
-                ensure!(send(event, bytes) == 0, "WAV receiver failed");
-                Ok(())
-            }),
-            "write" if size > 0 => write_wav(path, &request, unsafe {
-                std::slice::from_raw_parts(data, size)
-            }),
-            "analyze" | "compare" if size > 0 => {
-                let left = unsafe { std::slice::from_raw_parts(data, size) };
-                let right = if other_size == 0 {
-                    &[][..]
-                } else {
-                    unsafe { std::slice::from_raw_parts(other, other_size) }
-                };
-                let value = match num(&request["bits"]) {
-                    32 => measure::<f32>(&request, left, right)?,
-                    64 => measure::<f64>(&request, left, right)?,
-                    _ => bail!("invalid input precision"),
-                };
-                ensure!(
-                    send(0, &serde_json::to_vec(&value)?) == 0,
-                    "measurement receiver failed"
-                );
-                Ok(())
-            }
-            _ => bail!("invalid media request"),
-        }
-    });
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(err)) => {
-            let missing = err
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            send(if missing { 3 } else { 1 }, format!("{err:#}").as_bytes());
-            1
-        }
-        Err(_) => {
-            send(1, b"internal media error");
-            1
-        }
-    }
 }
 
 mod midi {

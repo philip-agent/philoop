@@ -1,4 +1,4 @@
-//! Hash exactly the v1 Python canonical JSON, including ASCII escapes, the
+//! Hash exactly the v1 canonical JSON, including ASCII escapes, the
 //! distinction between 1 and 1.0, and the exponent spelling of finite floats.
 use super::*;
 use std::fmt::Write as _;

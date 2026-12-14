@@ -1,21 +1,21 @@
-//! Drive the foreign-processor contract in Rust. A step source feeds an
+//! Drive the offline kernel contract in Rust. A step source feeds an
 //! accumulator with two frames of lookahead, so a wrong resume point is audible.
 use super::*;
 
 fn session() -> Result<Fixture> {
     let f = Fixture::new(
         json!({"version":1,"frames":83,"rate":48000,"seed":4,"output":"out","nodes":{
-            "voice":{"op":"python","source":"dsp.py","capabilities":{"range":true,"event_causal":true},
+            "voice":{"op":"kernel","source":"dsp.rs","capabilities":{"range":true,"event_causal":true},
                 "events":[{"frame":3,"level":0.125},{"frame":53,"level":0.25}]},
             "send":{"op":"mix","inputs":{"bus":"voice"},"params":{"bus":0.75}},
-            "fx":{"op":"python","source":"dsp.py","inputs":{"dry":"send"},
+            "fx":{"op":"kernel","source":"dsp.rs","inputs":{"dry":"send"},
                 "capabilities":{"block":8,"lookahead":2,"checkpoint_every":2},
                 "events":[{"frame":8,"reset":-0.25},{"frame":8,"reset":0.125}],
                 "automation":{"gain":{"mode":"linear","points":[[1,0.5],[70,0.125]]}}},
             "out":{"op":"mix","inputs":{"wet":"fx","parallel":"voice"}}
         }}),
     )?;
-    fs::write(f.root.path().join("dsp.py"), b"callback fixture")?;
+    fs::write(f.root.path().join("dsp.rs"), b"callback fixture")?;
     Ok(f)
 }
 
@@ -247,7 +247,7 @@ fn unsafe_changes_force_a_cold_start() -> Result<()> {
     let mut p = f.project.clone();
     p["nodes"]["fx"]["events"].as_array_mut().unwrap().reverse();
     check(p)?;
-    fs::write(f.root.path().join("dsp.py"), b"changed")?;
+    fs::write(f.root.path().join("dsp.rs"), b"changed")?;
     check(f.project.clone())
 }
 

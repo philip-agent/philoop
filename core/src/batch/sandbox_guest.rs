@@ -122,6 +122,10 @@ fn unpack(mut packet: impl Read, source: &Path) -> Result<Value> {
         );
     }
     ensure!(packet.read(&mut [0])? == 0, "trailing sandbox input");
+    let mut request = request;
+    if let Some(auth) = header.get("authorize") {
+        request["authorize"] = auth.clone();
+    }
     Ok(request)
 }
 
@@ -131,23 +135,12 @@ pub(super) fn process(packet: impl Read, mut output: impl Write, job: &Path) -> 
     let mut req = json!({"action":"preview","root":source,"store":job.join("store"),
         "targets":header["targets"],"start":header["start"],"stop":header["stop"],
         "fresh":true,"retain":"targets","destination":job});
+    req["authorize"] = header["authorize"].take();
     req["project"] = header["project"].take();
     // Guest runs are always fresh, with no shared cache or published identity.
     req["job"] = json!(job);
     req["environment"] = json!({"mix":{"backend":"rust"}});
-    if worker::needs_python(&req)? {
-        serde_json::to_writer(fs::File::create_new(job.join("request.json"))?, &req)?;
-        let status = crate::helper("/usr/local/bin/python")
-            .args(["-I", "-B", "/opt/airlathe/airlathe/_sandbox_worker.py"])
-            .arg(job)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        ensure!(status.success(), "Python processor failed");
-    } else {
-        super::super::run(req, &mut |_| bail!("unexpected foreign processor"))?;
-    }
+    super::super::run(req, &mut |_| bail!("no Rust kernels in sandbox"))?;
     // This process is also untrusted by the host. It exports no executable
     // files, manifests, metadata or plugin state.
     let frames = num(&header["stop"]) - num(&header["start"]);

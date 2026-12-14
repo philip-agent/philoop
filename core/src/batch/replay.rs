@@ -10,13 +10,7 @@ fn chain(nodes: &Value) -> Result<&[Value]> {
             "expected a monitor effect node without inputs"
         );
         match text(node, "op") {
-            "python" => {
-                let caps = &node["capabilities"];
-                ensure!(
-                    caps["block"] == 512 && caps.get("lookahead").is_none_or(|n| n == 0),
-                    "monitor Python effects require block=512 and zero lookahead"
-                );
-            }
+            "processor" => {}
             "plugin" => {
                 let path = Path::new(text(node, "path"));
                 ensure!(
@@ -27,7 +21,7 @@ fn chain(nodes: &Value) -> Result<&[Value]> {
                     "monitor plugins require an absolute .clap file path"
                 );
             }
-            _ => bail!("monitor effects support only Python blocks and CLAP plugins"),
+            _ => bail!("monitor effects support only stereo processor stages and CLAP plugins"),
         }
     }
     Ok(nodes)
@@ -60,14 +54,8 @@ pub(super) fn monitor(config: &Value, source: &Value) -> Result<Value> {
     for (i, spec) in chain(&config["chain"])?.iter().enumerate() {
         let mut node = spec.clone();
         let name = format!("fx{}", i + 1);
-        if node["op"] == "python" {
-            ensure!(
-                node["capabilities"]
-                    .get("channels")
-                    .is_none_or(|v| v == channels),
-                "{name}: monitor effect must preserve channel count"
-            );
-            node["capabilities"]["channels"] = channels.clone();
+        if node["op"] == "processor" {
+            ensure!(channels == 2, "stereo monitor required");
         }
         node["inputs"] = json!({"audio":previous});
         nodes[&name] = node;
@@ -234,12 +222,11 @@ mod tests {
     }
     #[test]
     fn monitor_chain_preserves_width_and_order() {
-        let node = json!({"op":"python","source":"echo.py","capabilities":{"block":512}});
+        let node = json!({"op":"plugin","path":std::env::temp_dir().join("effect.clap")});
         let mut cfg = json!({"rate":48000,"frames":1000,"channels":2,"chain":vec![node;11]});
         let p = monitor(&cfg, &json!("dry.wav")).unwrap();
         assert_eq!(p["nodes"]["fx10"]["inputs"]["audio"], "fx9");
-        assert_eq!(p["nodes"]["fx1"]["capabilities"]["channels"], 2);
-        cfg["chain"][1]["capabilities"]["channels"] = json!(1);
+        cfg["channels"] = json!(0);
         assert!(monitor(&cfg, &json!("dry.wav")).is_err());
     }
 }

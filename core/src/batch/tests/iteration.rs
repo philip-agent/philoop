@@ -182,9 +182,9 @@ fn audition_transfers_the_union_once_per_target() -> Result<()> {
 #[test]
 fn nested_ranges_propagate_history_lookahead_and_fanout() -> Result<()> {
     let mut f = chain()?;
-    fs::write(f.root.path().join("fir.py"), b"not executable")?;
+    fs::write(f.root.path().join("fir.rs"), b"not executable")?;
     for (name, src) in [("fir", "voice"), ("twice", "fir")] {
-        f.project["nodes"][name] = json!({"op":"python","source":"fir.py","inputs":{"in":src},
+        f.project["nodes"][name] = json!({"op":"kernel","source":"fir.rs","inputs":{"in":src},
             "capabilities":{"range":true,"history":3,"lookahead":2,"channels":1}});
     }
     let options = json!({"start":61,"stop":70,"targets":["out","voice","twice","fir"]});

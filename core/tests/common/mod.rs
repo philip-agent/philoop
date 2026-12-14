@@ -9,8 +9,6 @@ fn invoke(root: &Path, args: &[&str], status: i32) -> Result<Value> {
         .current_dir(root)
         .args(args)
         .env("PATH", "")
-        .env("PYTHONPATH", "")
-        .env("AIRLATHE_PYTHON", "missing-interpreter")
         .env_remove("AIRLATHE_VST3_ADAPTER")
         .output()?;
     ensure!(

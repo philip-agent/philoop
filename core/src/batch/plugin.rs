@@ -7,7 +7,7 @@ pub(super) const MAX_STATE: usize = 64 << 20;
 pub(super) type Change = (usize, u32, f64);
 
 #[path = "insert.rs"]
-mod insert;
+pub(super) mod insert;
 
 fn index(n: &Value) -> Result<u32> {
     Ok(serde_json::from_value(
@@ -115,26 +115,15 @@ fn open_insert(
     )
 }
 
-/// Called only in the explicitly launched CLAP worker, after detaching stdio.
+/// Called only in the explicitly launched monitor worker, after detaching stdio.
 /// Reuse Batch validation, dependency resolution and the stateful CLAP host.
 pub fn serve_clap(source: impl std::io::BufRead, sink: impl Write) -> Result<()> {
-    serve(source, sink, None)
-}
-
-type MonitorCallback = extern "C" fn(u32, usize, usize, *mut u8, usize) -> i32;
-
-enum Insert {
-    Clap(Box<super::clap::Stream>),
-    Python(usize, MonitorCallback),
-}
-
-// The same worker protocol, validation and block clock drive both kinds of
-// monitor. The only foreign calls prepare and execute custom Python nodes.
-fn serve(
-    mut source: impl std::io::BufRead,
-    mut sink: impl Write,
-    host: Option<MonitorCallback>,
-) -> Result<()> {
+    enum Insert {
+        Clap(Box<super::clap::Stream>),
+        Stage(Box<stage::Runner>),
+    }
+    let mut source = source;
+    let mut sink = sink;
     use std::io::BufRead;
 
     let mut line = Vec::new();
@@ -144,20 +133,7 @@ fn serve(
         .take(2 * crate::LINE_LIMIT as u64)
         .read_until(b'\n', &mut line)?;
     ensure!(line.last() == Some(&b'\n'), "invalid monitor configuration");
-    let mut config = decode(&line, true)?;
-    if host.is_some() {
-        // Recheck every pin before running user Python. The native worker
-        // always requires a controller-supplied pin at open_insert.
-        let nodes = config["chain"].take();
-        config["chain"] = replay::dispatch(&json!({"action":"pin_effects","chain":nodes}))?;
-    } else {
-        ensure!(
-            list(&config["chain"])
-                .iter()
-                .all(|node| node["op"] == "plugin"),
-            "expected a CLAP-only monitor chain"
-        );
-    }
+    let config = decode(&line, true)?;
     let project = replay::monitor(&config, &json!("dry.wav"))?;
     let root = Path::new(text(&config, "root")).canonicalize()?;
     let channels = num(&config["channels"]);
@@ -167,19 +143,8 @@ fn serve(
     for i in 1..=list(&config["chain"]).len() {
         let name = format!("fx{i}");
         let node = &project["nodes"][&name];
-        let step = if node["op"] == "python" {
-            let callback = host.context("missing Python host")?;
-            for input in project::dependencies(node) {
-                store::input(&root, input)?;
-            }
-            let mut spec =
-                serde_json::to_vec(&json!({"name":name,"node":node,"root":config["root"],
-                "frames":frames,"rate":rate,"channels":channels}))?;
-            ensure!(
-                callback(0, i, 0, spec.as_mut_ptr(), spec.len()) == 0,
-                "cannot open {name}"
-            );
-            Insert::Python(i, callback)
+        let step = if node["op"] == "processor" {
+            Insert::Stage(Box::new(stage::Runner::new(node, rate, frames)?))
         } else {
             Insert::Clap(Box::new(open_insert(node, &root, channels, frames, rate)?))
         };
@@ -204,13 +169,7 @@ fn serve(
         for step in &mut chain {
             match step {
                 Insert::Clap(stream) => signal = stream.process(&signal)?,
-                Insert::Python(index, call) => {
-                    let data: &mut [u8] = bytemuck::cast_slice_mut(&mut signal.data);
-                    ensure!(
-                        call(4, *index, start, data.as_mut_ptr(), data.len()) == 0,
-                        "fx{index} failed"
-                    );
-                }
+                Insert::Stage(stage) => signal = stage.process(start, count, Some(&signal))?,
             }
             signal.check()?;
         }
@@ -223,41 +182,34 @@ fn serve(
     Ok(())
 }
 
-/// Drive the trusted mixed monitor from Python, after redirecting its stdio.
-/// The callback gets node setup JSON (0), errors (1) or one mutable planar
-/// native float32 block (4). The extra arguments are effect index and frame.
-///
-/// # Safety
-/// Both handles must remain open throughout the call. The callback must not
-/// unwind, retain any pointer, or write outside the supplied block.
-#[no_mangle]
-pub unsafe extern "C" fn airlathe_monitor_v1(
-    input: isize,
-    output: isize,
-    callback: MonitorCallback,
-) -> i32 {
-    fn duplicate(handle: isize) -> Result<fs::File> {
-        // SAFETY: the caller keeps its private pipe open until we return.
-        #[cfg(unix)]
-        let file = unsafe { std::os::fd::BorrowedFd::borrow_raw(handle.try_into()?) };
-        #[cfg(windows)]
-        let file = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle as _) };
-        Ok(fs::File::from(file.try_clone_to_owned()?))
-    }
-    let result = std::panic::catch_unwind(|| -> Result<()> {
-        serve(
-            std::io::BufReader::new(duplicate(input)?),
-            duplicate(output)?,
-            Some(callback),
-        )
-    });
-    let mut message = match result {
-        Ok(Ok(())) => return 0,
-        Ok(Err(err)) => format!("{err:#}").into_bytes(),
-        Err(_) => b"internal monitor error".to_vec(),
+pub(super) fn isolated(req: &Value) -> Result<Value> {
+    let work = Path::new(text(req, "job"));
+    let path = module(req)?;
+    let expected = text(req, "binary_sha256");
+    ensure!(sha(path)? == expected, "plugin binary changed");
+    let frames = num(&req["frames"]);
+    let input = store::read_npy(
+        &work.join("input.npy"),
+        num(&req["channels"]),
+        frames,
+        [0, frames],
+    )?;
+    let preset = work.join("preset");
+    let initial = if preset.try_exists()? {
+        Some(read_state(&preset)?)
+    } else {
+        None
     };
-    callback(1, 0, 0, message.as_mut_ptr(), message.len());
-    1
+    let (data, state) = insert::process(req.clone(), &input.data, initial.as_deref())?;
+    ensure!(
+        sha(path)? == expected,
+        "plugin binary changed during processing"
+    );
+    store::write_npy(&work.join("output.npy"), &Signal { data, ..input })?;
+    if let Some(bytes) = &state {
+        fs::File::create_new(work.join("state.bin"))?.write_all(bytes)?;
+    }
+    Ok(json!({"state":state.is_some()}))
 }
 
 pub fn process(j: &Job, n: &Value, source: &Path, input: &Signal) -> Result<Product> {
@@ -273,6 +225,37 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: &Signal) -> Result<Prod
     };
     let changes = changes(n)?;
     let index = index(n)?;
+    if let Some(binary) = j.request["plugin_worker"].as_str() {
+        let dir = tempfile::tempdir_in(&j.work)?;
+        let work = dir.path();
+        store::write_npy(&work.join("input.npy"), input)?;
+        if let Some(bytes) = &state {
+            fs::write(work.join("preset"), bytes)?;
+        }
+        let req = json!({"action":"plugin_insert","job":work,"environment":j.environment,"vst3":j.request["vst3"],
+            "op":"process","path":path,"binary_sha256":n["binary_sha256"],"index":index,
+            "changes":changes,"channels":input.channels,"frames":input.frames,"rate":j.rate});
+        let mut command = crate::helper(binary);
+        command.arg("--batch-worker");
+        let (timeout, memory) = worker::limits(&j.request)?;
+        let result = worker::launch(command, work, req, timeout, memory)?;
+        let signal = store::read_npy(
+            &work.join("output.npy"),
+            input.channels,
+            input.frames,
+            [0, input.frames],
+        )?;
+        let state = if result["state"] == true {
+            Some(read_state(&work.join("state.bin"))?)
+        } else {
+            None
+        };
+        return Ok(Product {
+            signal,
+            state,
+            checkpoints: None,
+        });
+    }
     let (signal, state) = if path.extension().unwrap().eq_ignore_ascii_case("clap") {
         super::clap::render(path, index, input, j.rate, changes, state.as_deref())?
     } else {

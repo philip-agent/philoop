@@ -5,14 +5,14 @@
   "output": "echo",
   "nodes": {
     "voice": {
-      "op": "python",
-      "source": "sound.py",
+      "op": "kernel",
+      "source": "sound.rs",
       "capabilities": {"range": true, "channels": 1},
       "events": [{"frame": 0, "hz": 330}, {"frame": 13204, "hz": 495}, {"frame": 39817, "hz": 440}]
     },
     "echo": {
-      "op": "python",
-      "source": "sound.py",
+      "op": "kernel",
+      "source": "sound.rs",
       "function": "echo",
       "capabilities": {"range": true, "history": 13779, "channels": 2},
       "inputs": {"dry": "voice"},

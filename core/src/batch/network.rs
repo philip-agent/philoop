@@ -1,4 +1,4 @@
-//! Validate and schedule the delayed networks hosted by Python processors.
+//! Validate and schedule the delayed networks hosted by Rust kernel processors.
 use super::*;
 
 type Node = (String, usize, Vec<(String, String, Value)>);
@@ -105,6 +105,58 @@ pub(super) fn plan(req: &Value) -> Result<Value> {
     }
     let order: Vec<_> = order.into_iter().map(|i| &nodes[i].0).collect();
     Ok(json!({"order":order,"block":block}))
+}
+
+/// Execute a delay network using the same layout as network_plan. Each
+/// callback receives planar f64 channels and returns exactly one block.
+pub type Channels = Vec<Vec<f64>>;
+pub type Ports = BTreeMap<String, Channels>;
+pub fn run(
+    req: &Value,
+    mut process: impl FnMut(&str, std::ops::Range<usize>, &Ports) -> Result<Channels>,
+) -> Result<Ports> {
+    let schedule = plan(req)?;
+    let frames = num(&req["frames"]);
+    let nodes: Vec<Node> = serde_json::from_value(req["nodes"].clone())?;
+    let mut audio = Ports::new();
+    let mut edges = BTreeMap::new();
+    for (name, width, inputs) in nodes {
+        audio.insert(name.clone(), vec![vec![0.; frames]; width]);
+        edges.insert(name, inputs);
+    }
+    for a in (0..frames).step_by(num(&schedule["block"])) {
+        let b = frames.min(a.saturating_add(num(&schedule["block"])));
+        for key in list(&schedule["order"]) {
+            let id = key.as_str().unwrap();
+            let mut ports = Ports::new();
+            for (port, src, delay) in &edges[id] {
+                let d = duration(delay).unwrap();
+                let input = audio[src]
+                    .iter()
+                    .map(|row| {
+                        (a..b)
+                            .map(|i| if i >= d { row[i - d] } else { 0. })
+                            .collect()
+                    })
+                    .collect();
+                ensure!(
+                    ports.insert(port.clone(), input).is_none(),
+                    "duplicate port {port}"
+                );
+            }
+            let block = process(id, a..b, &ports)?;
+            let dest = audio.get_mut(id).unwrap();
+            ensure!(block.len() == dest.len(), "{id}: invalid block width");
+            for (row, data) in dest.iter_mut().zip(block) {
+                ensure!(
+                    data.len() == b - a && data.iter().all(|x| x.is_finite()),
+                    "{id}: invalid samples"
+                );
+                row[a..b].copy_from_slice(&data);
+            }
+        }
+    }
+    Ok(audio)
 }
 
 #[cfg(test)]

@@ -238,9 +238,9 @@ mod tests {
             "version":1, "frames":16, "rate":48000, "seed":123, "output":"mix",
             "attachments":{"private":"other.txt"}, "metadata":{"note":"secret"},
             "nodes":{
-                "src":{"op":"python","source":"src/tone.py"},
+                "src":{"op":"kernel","source":"src/tone.rs"},
                 "mix":{"op":"mix","inputs":{"a":"src"}},
-                "unused":{"op":"python","source":"absent.py"}
+                "unused":{"op":"kernel","source":"absent.rs"}
             }
         }})
     }
@@ -273,7 +273,7 @@ mod tests {
         let root = tmp.path().canonicalize()?;
         fs::create_dir(root.join("src"))?;
         let bytes = vec![42; MIB + 17];
-        fs::write(root.join("src/tone.py"), &bytes)?;
+        fs::write(root.join("src/tone.rs"), &bytes)?;
         let mut req = request(&root);
         req["targets"] = json!(["src"]);
         let mut packet = sandbox_request(&req)?;
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(packet["project"]["nodes"].as_object().unwrap().len(), 1);
         assert!(packet["project"].get("metadata").is_none());
         assert!(packet["project"].get("attachments").is_none());
-        assert_eq!(packet["files"], json!(["src/tone.py"]));
+        assert_eq!(packet["files"], json!(["src/tone.rs"]));
         packet["root"] = json!(root);
         let mut result = Vec::new();
         let hashes = stream_inputs(&packet, |data| {
@@ -292,7 +292,7 @@ mod tests {
         })?;
         assert_eq!(&result[..4], &(bytes.len() as u32).to_le_bytes());
         assert_eq!(&result[4..], bytes);
-        assert_eq!(hashes["src/tone.py"], sha(&root.join("src/tone.py"))?);
+        assert_eq!(hashes["src/tone.rs"], sha(&root.join("src/tone.rs"))?);
         packet["files"] = json!(["other.txt"]);
         assert!(stream_inputs(&packet, |_| panic!("read an unselected file")).is_err());
         Ok(())
@@ -307,7 +307,7 @@ mod tests {
             "LPT\u{b9}.txt",
             "com\u{b3}/voice",
             "aux .yaml",
-            "tone.py.",
+            "tone.rs.",
             "project.JSON/a",
             "../outside",
             "a\\b",
@@ -350,7 +350,7 @@ mod tests {
         fs::create_dir(root.join("src"))?;
         let outside = root.join("private");
         fs::write(&outside, b"private")?;
-        symlink(&outside, root.join("src/tone.py"))?;
+        symlink(&outside, root.join("src/tone.rs"))?;
         let mut packet = sandbox_request(&request(&root))?;
         packet["root"] = json!(root);
         assert!(stream_inputs(&packet, |_| panic!("followed a symlink")).is_err());

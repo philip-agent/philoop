@@ -39,7 +39,7 @@ pub fn export(
     Ok(())
 }
 
-// Python passes its in-memory manifest so alterations cannot be masked by reopening the file.
+// The caller passes its in-memory manifest so alterations cannot be masked by reopening the file.
 fn verify_manifest(
     store: &Path,
     m: &Value,
@@ -173,7 +173,7 @@ pub fn checkout(store: &Path, m: &Value, destination: &Path) -> Result<PathBuf> 
 }
 
 // Validate metadata before using any dimensions, offsets or chunk names supplied by the caller.
-pub(super) fn read_bytes(request: &Value, send: impl Fn(u32, &[u8]) -> i32) -> Result<i32> {
+pub fn read_bytes(request: &Value, mut send: impl FnMut(u32, &[u8]) -> i32) -> Result<i32> {
     let key = text(&request["info"], "key");
     ensure!(is_hash(key), "invalid object identifier");
     let folder = Path::new(text(request, "store")).join("objects").join(key);
@@ -250,7 +250,7 @@ fn declarations(req: &Value) -> Result<Value> {
     for (name, node) in fields(&p["nodes"]) {
         let op = text(node, "op");
         ops.insert(op);
-        if matches!(op, "python" | "plugin") {
+        if matches!(op, "kernel" | "processor" | "plugin") {
             code.push(json!({"node":name,"op":op,"selected":selected.contains(name),
                 "path":node.get("source").unwrap_or(&node["path"]), "files":fields(&node["files"])}));
         }

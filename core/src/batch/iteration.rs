@@ -171,7 +171,7 @@ fn audition(r: &mut Value, directory: &Path) -> Result<(Option<Value>, Value)> {
 }
 
 /// Keep the store locked and the destination private until the consumer copies
-/// the clips. This callback receives NumPy paths in target order, never DSP tasks.
+/// the clips. This callback receives NPY paths in target order, never DSP tasks.
 pub fn dispatch(request: &Value, host: &mut Host) -> Result<Value> {
     let start = Instant::now();
     let pinned = match text(request, "action") {
