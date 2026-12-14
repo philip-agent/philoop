@@ -362,6 +362,24 @@ fn python_bindings_preserve_literal_source_and_comparison() -> Result<()> {
         json!({"op":"check","actor":"author","expected":v["token"],"candidate":candidate,
         "authorized":approved,"edits":[{"path":["tracks","test"],"value":{"instruments":["binding"]}}]}),
     )?;
+    // The diagnostic should point at the second authored name even though
+    // Python binds it to the same identifier as the first.
+    let mut invalid = spec.clone();
+    invalid["source"] = json!(
+        "def tick(rate: float, \u{3bc}: float, \u{b5}: float) -> float:\r\n    return rate\r\n"
+    );
+    let bad = cold(
+        &db,
+        &[
+            json!({"op":"draft","expected":built["token"],"id":"binding",
+        "previous":approved[0],"spec":invalid}),
+        ],
+    )?;
+    let err = project(&db, build_request(&bad)).unwrap_err().to_string();
+    ensure!(
+        err.contains("processor.py:1:33: duplicate argument '\u{b5}'"),
+        "{err}"
+    );
     let read = cold(
         &db,
         &[json!({"op":"source","expected":built["token"],"kind":"instruments","id":"binding"})],

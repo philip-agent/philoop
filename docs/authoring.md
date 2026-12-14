@@ -215,7 +215,8 @@ recursion fail. The compiler reports line and column in the combined
 No CPython interpreter, package resolver or external linker is involved.
 
 The [reviewed compiler](native.md) resolves Python identifiers using
-Unicode NFKC and supports `!=`. The project still retains every byte of
+Unicode NFKC and supports `!=`. Diagnostics identify the authored spelling
+and position of a duplicate argument. The project retains every byte of
 the original source, including distinct spellings of the same name.
 Previously approved builds retain their original behavior and recipe.
 To use a compiler correction, review the source, build a new candidate
