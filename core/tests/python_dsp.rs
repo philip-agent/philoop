@@ -507,3 +507,50 @@ fn cli_reports_fault_and_frame_without_publishing() -> Result<()> {
     }
     Ok(())
 }
+
+fn scalar(source: String) -> Spec {
+    let mut s = arc();
+    s.controls.truncate(1);
+    let x = &mut s.controls[0];
+    x.name = "x".into();
+    x.default = 0.;
+    x.min = -1.;
+    x.max = 1.;
+    s.source = source;
+    s
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn python_identifier_equivalence_preserves_source_and_bindings() -> Result<()> {
+    for (a, b) in [
+        ("\u{b5}", "\u{3bc}"),  // micro sign and Greek mu
+        ("K", "\u{212a}"),      // Kelvin sign
+        ("amp", "\u{1d44e}mp"), // italic a
+        ("x", "\u{1d465}"),     // italic x, also an argument
+    ] {
+        let spec = scalar(format!(
+            "def tick(rate: float, x: float) -> float:\r\n    {a} = 0.125\r\n    {b} = 0.25\r\n    return {a} + {b}\r\n"
+        ));
+        let p = build(&spec)?;
+        assert_eq!(p.spec().source.as_bytes(), spec.source.as_bytes());
+        let mut canonical = spec.clone();
+        canonical.source = canonical.source.replace(b, a);
+        assert_ne!(spec.digest(), canonical.digest());
+        assert!(Program::restore(&canonical, &p.archive()?).is_err());
+        let mut frames = [[0.; 2]; 4];
+        Program::restore(&spec, &p.archive()?)?
+            .instantiate(48000)?
+            .process(0, &mut frames, &[])?;
+        assert_eq!(frames, [[0.5; 2]; 4]);
+    }
+    let spec = scalar(
+        "\u{b5}: float = 0.25\ndef \u{212a}(v: float) -> float:\n    global \u{3bc}\n    \u{b5} = \u{3bc} + v\n    return \u{3bc}\ndef tick(rate: float, \u{1d465}: float) -> float:\n    return K(x)\n".into()
+    );
+    let mut block = [[0.; 2]; 2];
+    build(&spec)?
+        .instantiate(48000)?
+        .process(0, &mut block, &[e(0, 0, 0.125)])?;
+    assert_eq!(block, [[0.375; 2], [0.5; 2]]);
+    Ok(())
+}

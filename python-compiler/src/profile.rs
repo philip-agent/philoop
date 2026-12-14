@@ -3,9 +3,10 @@
 use anyhow::{bail, ensure, Context, Result};
 use rustpython_parser::{
     ast::{self, CmpOp, Constant, Expr, Operator, Ranged, Stmt, UnaryOp},
-    Parse,
+    lexer, Mode, Parse, Tok,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 
 type Names = BTreeSet<String>;
 
@@ -195,7 +196,34 @@ fn expand(source: &str, body: &[Stmt], budget: &mut usize) -> Result<ast::Suite>
 }
 
 pub fn check(source: &str, expected: &[&str]) -> Result<(String, ast::Suite)> {
-    let suite = ast::Suite::parse(source, "processor.py")
+    // Python compares names after NFKC normalization. Change only the lexer
+    // payload, preserving the reviewed source, comments and original token
+    // ranges for errors and the expansion budget. The lexer also accepts
+    // some emoji that are not valid Python identifiers.
+    let mut tokens = Vec::new();
+    for token in lexer::lex(source, Mode::Module) {
+        let mut token = token;
+        if let Ok((Tok::Name { name }, span)) = &mut token {
+            let mut chars = name.chars();
+            ensure!(
+                chars
+                    .next()
+                    .is_some_and(|ch| ch == '_' || unicode_ident::is_xid_start(ch))
+                    && chars.all(unicode_ident::is_xid_continue),
+                "{}: invalid Python identifier",
+                location(source, span.start().into())
+            );
+            if !name.is_ascii() {
+                *name = name.nfkc().collect();
+            }
+        }
+        let done = token.is_err();
+        tokens.push(token);
+        if done {
+            break;
+        }
+    }
+    let suite = ast::Suite::parse_tokens(tokens, "processor.py")
         .map_err(|e| anyhow::anyhow!("{}: {}", location(source, e.offset.into()), e.error))?;
     let mut globals = Names::new();
     let mut functions = BTreeMap::new();
@@ -302,5 +330,19 @@ fn reject_dynamic_and_unbounded_sources_at_author_locations() {
     ] {
         let msg = check(src, &["rate"]).unwrap_err().to_string();
         assert!(msg.starts_with("processor.py:") && msg.contains(at), "{msg}");
+    }
+}
+
+#[test]
+fn normalized_duplicates_and_errors_use_original_token_positions() {
+    for (src, loc) in [
+        ("def tick(rate: float, x: float, \u{1d465}: float) -> float:\n    return x", "1:33"),
+        ("K: float = 0.0\n\u{212a}: float = 1.0", "2:1"),
+        ("def K(v: float) -> float:\n    return v\ndef \u{212a}(v: float) -> float:\n    return v", "3:1"),
+        ("def tick(rate: float) -> float:\r\n    \u{1d465} = 1.0 + bad\r\n    return x", "2:15"),
+        ("def tick(rate: float) -> float:\n    \u{1f600} = 1.0\n    return rate", "2:5"),
+    ] {
+        let err = check(src, &["rate"]).unwrap_err().to_string();
+        assert!(err.starts_with(&format!("processor.py:{loc}:")), "{err}");
     }
 }
