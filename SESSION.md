@@ -2,7 +2,7 @@
 
 ## Integration build
 
-Use a disposable clone or a fresh workspace for local integration. This branch targets Endpin's `native` score operation with an authenticated source and Rust kernel registry. The old published Endpin pin cannot play these new workspaces. Until newer public pins are available, put these lines in the **ignored** `.cargo/config.toml` in that disposable workspace. Replace both placeholders with the absolute forward-slash paths of reviewed Rust-only checkouts.
+Use a disposable clone or a fresh workspace for local integration. This branch requires `endpin_session::starter` with Starter v1 in Endpin's default registry. The old published pin cannot compile this branch. Until newer public pins are available, put these lines in the **ignored** `.cargo/config.toml` in that disposable workspace. Replace both placeholders with the absolute forward-slash paths of reviewed Rust-only checkouts.
 
 ```toml
 [patch.crates-io]
@@ -19,7 +19,7 @@ The base at `98a1b5f` had 98 Rust tests and 51 interpreter-driven tests (32 desk
 | Former responsibility | Current owner | Repeatable evidence |
 | --- | --- | --- |
 | Package launcher, desktop pipe and shutdown | Native desktop, bridge and session threads | `rehearsal::shutdown`, `editing`, `processors::feedback`, `standalone_agent_and_mcp` |
-| New song, Night Bloom and voices | `template`, `starter`, `voices` and Endpin native source pins | Independent A4 levels, release lengths and alternating echo checks, full deterministic 1,706,667-frame comparison, pinned file tamper and deletion, instrument and insert routing, starter panel and independent fader tests |
+| New song, Night Bloom and voices | `template` and Endpin's shared `starter` | Endpin covers A4 levels, release lengths and alternating echoes. Roomful checks frozen stereo samples, the full Windows x64 1,706,667-frame hash, pin tampering and deletion, default registry rendering, instrument and insert routing, starter panel and independent faders. |
 | Song view, time and waveform | `display`, `model`, Endpin beat and span APIs | `display` reverse, fractional, extreme-speed and transient checks, varispeed transport, ordered regions and exact section deletion |
 | Note, mixer, clip and section edits | Session gestures, Desk, Endpin transactions | Desktop pencil, erase, drag, undo, peer conflict, queued changes, writer lock, interrupted close and receipt recovery |
 | Import, fork, checkout, archive and export | `Desk::request` and Endpin projects | `tests/workflows.rs`, float64 desktop import, sibling ACLs, failed copy cleanup, missing and invalid media, stale paths, checked-out and bundled audio in `tests/native.rs` |

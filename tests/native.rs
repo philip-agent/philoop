@@ -152,13 +152,51 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let demo = desktop(root, Path::new("--demo"), &[], true)?;
     assert!(demo["peak"].as_f64().unwrap() > 0.1);
     assert_eq!(demo["frames"], 1706667);
+    // Frozen stereo f32 data from the Windows x64 8d12a74 build.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    assert_eq!(
+        demo["pcm_sha256"],
+        "fe1548ac379f2f84d71d28fec2f7f25a16b3288d5b975ecfebd9d2af5b0ea125"
+    );
     let path = root.join("test.sqlite");
     let mut cli = Client::new(app(root, "roomful-agent"))?;
     let new = cli.call(json!({"op":"new","seconds":1,"path":path}))?;
     let edited=cli.call(json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
+    let request = json!({"op":"source","token":edited["token"],"kind":"instruments","id":"01"});
+    let from_room = cli.call(request)?;
+    let from_endpin = endpin_session::project(
+        &path,
+        json!({"op":"source","expected":edited["token"],"kind":"instruments","id":"01"}),
+    )?;
+    assert_eq!(
+        from_endpin["builtin"],
+        json!({"name":"starter","version":1})
+    );
+    assert_eq!(from_endpin["text"], roomful::starter::SOURCE);
+    assert_eq!(from_room["sources"][0]["node"]["text"], from_endpin["text"]);
+    let source = root.join(from_endpin["source"].as_str().unwrap());
+    assert_eq!(roomful::hash(&source)?, from_endpin["source_digest"]);
     let wav = root.join("test.wav");
     cli.call(json!({"op":"export","token":edited["token"],"path":wav}))?;
     verify_mix(root, &path, &[], &wav)?;
+    let standalone = endpin_session::render(
+        &path,
+        edited["token"].as_str().unwrap(),
+        0,
+        48000,
+        Default::default(),
+    )?;
+    assert!(standalone
+        .into_iter()
+        .flatten()
+        .eq(hound::WavReader::open(&wav)?
+            .samples::<f32>()
+            .map(Result::unwrap)));
+    fs::write(&source, format!("{}\n// edited", roomful::starter::SOURCE))?;
+    assert!(desktop(root, &path, &[], false).is_err());
+    assert!(cli.call(json!({"op":"inspect"})).is_err());
+    fs::write(&source, roomful::starter::SOURCE)?;
+    assert_eq!(cli.call(json!({"op":"inspect"}))?["token"], edited["token"]);
     let handoff = root.join("edit.roomful.json");
     cli.call(json!({"op":"handoff","path":handoff,"text":"Lift the second half","token":edited["token"],"frames":[0,1200]}))?;
     let task: Value = serde_json::from_slice(&fs::read(handoff)?)?;

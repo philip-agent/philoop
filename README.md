@@ -4,7 +4,7 @@ Roomful is a Rust desktop editor for musicians and agents working on the same En
 
 ## Build and open
 
-Use current Rust and Git from a trusted checkout. **Integration branch** — the published Endpin pin in Cargo.toml predates native source registration. Before building this branch use matching Rust-only Endpin and Airlathe checkouts as described in [the integration instructions](SESSION.md). Once both upstream revisions are published, update the pins and lock together. On Windows run this in PowerShell with a fresh destination.
+Use current Rust and Git from a trusted checkout. **Integration branch** — the published pin in Cargo.toml predates Endpin's shared Starter v1 and cannot build this branch. Use matching Rust-only Endpin and Airlathe checkouts as described in [the integration instructions](SESSION.md). Once both upstream revisions are published, update the pins and lock together. On Windows run this in PowerShell with a fresh destination.
 
 ```powershell
 .\package.ps1 -Destination .\dist\Roomful
@@ -69,6 +69,8 @@ If Endpin cannot play the arrangement, Roomful shows the reason. Play never rend
 ## Share the score locally
 
 Select **Copy song path** and give it to a trusted local client. Use [roomful-agent](NATIVE.md) with UTF-8 JSON lines to open, inspect, edit, listen, publish, bundle and export the same workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
+
+Matching standalone Endpin plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. An Endpin `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
 
 ## Ask for an edit
 

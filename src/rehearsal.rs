@@ -202,6 +202,39 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
     let path = root.join("test.sqlite");
     let old = roomful::snapshot(&path, None).unwrap();
     let expected = d.reference();
+    // Frozen Night Bloom from Roomful 8d12a74, before moving the voices
+    // into Endpin. Check the echo taps, later sections and final release
+    // independently of today's template, registry and render path.
+    assert_eq!(expected.len(), 1_706_667);
+    assert_eq!(
+        old["score"]["notes"]["n133"],
+        json!({
+            "instrument":"04","pitch":72,"velocity":55,"span":[{"beat":34.5},{"beat":34.82}]
+        })
+    );
+    assert_eq!(
+        old["score"]["notes"]["n235"],
+        json!({
+            "instrument":"01","pitch":72,"velocity":84,"span":[{"beat":61.5},{"beat":63.5}]
+        })
+    );
+    for (frame, sample) in [
+        (777, [0.04261041, 0.04201905]),
+        (20_004, [-0.04062312, -0.03319357]),
+        (40_004, [-0.05737282, -0.06064672]),
+        (60_004, [-0.06705946, -0.07121374]),
+        (80_004, [0.04534424, 0.03505260]),
+        (107_318, [0.14131760, 0.15869740]),
+        (430_123, [0.05266069, 0.07428564]),
+        (621_221, [0.11721390, 0.16961470]),
+        (867_777, [0.09822389, 0.08180690]),
+        (1_003_000, [-0.07002458, -0.11823350]),
+        (1_399_222, [0.05604398, 0.06204756]),
+        (1_654_777, [0.03123896, 0.03129603]),
+        (1_699_890, [-0.00674203, -0.01108743]),
+    ] {
+        compare(&expected[frame..=frame], &[sample]);
+    }
     d.space();
     compare(&d.pull(expected.len()), &expected);
     for (file, pin) in old["files"].as_object().unwrap() {

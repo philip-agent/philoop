@@ -4,7 +4,7 @@ mod display;
 pub mod harness;
 pub mod listen;
 mod sources;
-pub mod starter;
+pub use endpin_session::starter;
 mod template;
 pub mod typed;
 
