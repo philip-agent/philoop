@@ -177,6 +177,10 @@ impl Listener {
             let [left, right]: [u64; 2] =
                 serde_json::from_value(self.scope["spans"][visit as usize - 1].clone())
                     .context("Choose a reviewed visit")?;
+            ensure!(
+                left < right && right <= view["frames"].as_u64().context("Missing duration")?,
+                "Invalid listening scope"
+            );
             let mut info = json!({"token":token,"rate":rate,"visit":visit});
             let (key, bounds) = if batch && (w.get("clip").is_some() || w.get("note").is_some()) {
                 let kind = if w.get("clip").is_some() {

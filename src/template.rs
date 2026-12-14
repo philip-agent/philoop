@@ -34,13 +34,13 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     let media = format!("roomful-{}", Uuid::new_v4().simple());
     let dir = root.join(&media);
     fs::create_dir(&dir)?;
-    fresh(&dir.join("Keys.py"), include_bytes!("../roomful/voices.py"))?;
+    fresh(&dir.join("Starter.rs"), starter::SOURCE.as_bytes())?;
     let mut files = json!({});
     let mut pin = |name: &str| -> Result<()> {
         files[format!("{media}/{name}")] = json!(hash(&dir.join(name))?);
         Ok(())
     };
-    pin("Keys.py")?;
+    pin("Starter.rs")?;
     for (id, voice, name, gain, pan) in [
         ("01", "Keys", "Glass Keys", 0.9, 0.),
         ("02", "Pad", "Velvet Pad", 0.72, -0.12),
@@ -49,7 +49,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     ] {
         score["tracks"][if id == "01" { "backing" } else { id }] =
             json!({"name":name,"instruments":[id],"gain":gain,"pan":pan});
-        score["instruments"][id] = json!({"op":"python","source":format!("{media}/Keys.py"),"params":{"voice":voice,"delay":beat(0.75)?}});
+        score["instruments"][id] = json!({"op":"native","source":format!("{media}/Starter.rs"),"params":{"voice":voice,"delay":beat(0.75)?}});
     }
     if demo {
         phrase(&mut score);
@@ -165,7 +165,7 @@ fn samples(dir: &Path, beat: impl Fn(f64) -> Result<u64>) -> Result<()> {
         w.finalize()?;
         Ok(())
     };
-    // A fixed Gaussian sequence, independent of Python and system RNGs.
+    // A fixed Gaussian sequence, independent of system RNGs.
     // As in the original arrangement, every drum hit reuses one sample.
     let mut state = 41u32;
     let mut uniform = || {

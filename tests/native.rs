@@ -19,9 +19,7 @@ fn app(root: &Path, name: &str) -> Command {
         .env("USERPROFILE", root)
         .env("LOCALAPPDATA", root)
         .env("APPDATA", root)
-        .env("PATH", root)
-        .env_remove("ROOMFUL_PYTHON")
-        .env_remove("PYTHONPATH");
+        .env("PATH", root);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("AIRLATHE_") {
             cmd.env_remove(k);
@@ -35,10 +33,10 @@ fn package() -> Result<tempfile::TempDir> {
         env!("CARGO_BIN_EXE_roomful"),
         env!("CARGO_BIN_EXE_roomful-agent"),
     ] {
-        fs::copy(
-            program,
-            dir.path().join(Path::new(program).file_name().unwrap()),
-        )?;
+        let name = Path::new(program).file_name().unwrap();
+        let source = std::env::var_os("ROOMFUL_PACKAGE")
+            .map_or_else(|| PathBuf::from(program), |p| PathBuf::from(p).join(name));
+        fs::copy(source, dir.path().join(name))?;
     }
     Ok(dir)
 }
@@ -65,8 +63,20 @@ impl Drop for Client {
     }
 }
 fn desktop(root: &Path, path: &Path, ids: &[String], play: bool) -> Result<Value> {
+    run_desktop(root, path, ids, play, None)
+}
+fn run_desktop(
+    root: &Path,
+    path: &Path,
+    ids: &[String],
+    play: bool,
+    repeat: Option<[u64; 2]>,
+) -> Result<Value> {
     let mut cmd = app(root, "roomful");
     cmd.arg("--check-desktop").arg(path);
+    if let Some([a, b]) = repeat {
+        cmd.arg("--loop").arg(a.to_string()).arg(b.to_string());
+    }
     for id in ids {
         cmd.arg("--authorize").arg(id);
     }
@@ -96,6 +106,21 @@ fn verify_mix(root: &Path, path: &Path, ids: &[String], wav: &Path) -> Result<()
     }
     assert!(report["peak"].as_f64().unwrap() > 0.01);
     assert_eq!(report["pcm_sha256"], format!("{:x}", digest.finalize()));
+    // Straddle the 24,000-frame release and compare both visits. A new
+    // oscillator/filter at the left edge cannot reproduce this reference.
+    let window = run_desktop(root, path, ids, true, Some([23936, 24448]))?;
+    assert_eq!(window["captured_frames"], 1024);
+    let mut reader = hound::WavReader::open(wav)?;
+    reader.seek(23936)?;
+    let passage = reader
+        .samples::<f32>()
+        .take(512 * 2)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut twice = Sha256::new();
+    for x in passage.iter().chain(&passage) {
+        twice.update(x.to_le_bytes());
+    }
+    assert_eq!(window["pcm_sha256"], format!("{:x}", twice.finalize()));
     eprintln!("Standalone desktop on isolated PATH matched WAV: {report}");
     Ok(())
 }
@@ -124,7 +149,8 @@ fn verify_listen(heard: &Value, token: &Value, wav: &Path) -> Result<()> {
 fn standalone_agent_and_mcp() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
-    let demo = desktop(root, Path::new("--demo"), &[], false)?;
+    let demo = desktop(root, Path::new("--demo"), &[], true)?;
+    assert!(demo["peak"].as_f64().unwrap() > 0.1);
     assert_eq!(demo["frames"], 1706667);
     let path = root.join("test.sqlite");
     let mut cli = Client::new(app(root, "roomful-agent"))?;
@@ -136,6 +162,9 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let handoff = root.join("edit.roomful.json");
     cli.call(json!({"op":"handoff","path":handoff,"text":"Lift the second half","token":edited["token"],"frames":[0,1200]}))?;
     let task: Value = serde_json::from_slice(&fs::read(handoff)?)?;
+    let approved = root.join("edit.roomful.song.json");
+    roomful::harness::verify_request(&approved, &task)?;
+    assert!(roomful::harness::verify_request(&path, &task).is_err());
     assert_eq!(task["frames"], json!([0, 1200]));
     let revision =
         endpin_session::project(&root.join("edit.roomful.song.json"), json!({"op":"verify"}))?;
@@ -304,6 +333,17 @@ fn checked_build(typed: bool) -> Result<()> {
         })
         .to_vec()
     };
+    if typed {
+        let mut bad = processors[0].clone();
+        bad["spec"]["source"] = json!("# rejected DSP draft\nimport numpy\n");
+        let spec: airlathe_core::processor::Spec = serde_json::from_value(bad["spec"].clone())?;
+        bad["authorized_digest"] = json!(spec.digest());
+        let error = cli
+            .call(json!({"op":"propose","token":new["token"],"processors":[bad]}))
+            .unwrap_err();
+        assert!(error.to_string().contains("processor.py:2:1"), "{error}");
+        assert_eq!(cli.call(json!({"op":"inspect"}))?["token"], new["token"]);
+    }
     let proposal=cli.call(json!({"op":"propose","token":new["token"],"processors":processors,"edits":[
         {"path":["tracks","lead"],"value":{"instruments":["rush"],"effects":["bloom"]}},
         {"path":["notes","hit"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
@@ -355,12 +395,20 @@ fn checked_build(typed: bool) -> Result<()> {
     for id in &ids {
         fresh.call(json!({"op":"authorize","token":copy["token"],"identity":id}))?;
     }
+    let mut peer = Client::new(app(root, "roomful-agent"))?;
+    let peer_view = peer.call(json!({"op":"open","path":checkout}))?;
     let before = desktop(root, checkout, &ids, true)?;
     let initial = fresh.call(json!({"op":"listen","token":copy["token"]}))?;
     verify_listen(&initial, &copy["token"], &wav)?;
     let edited=fresh.call(json!({"op":"edit","token":copy["token"],"edits":[
         {"path":["notes","hit","pitch"],"value":66},{"path":["effects","bloom","params","drive"],"value":0.75}
     ]}))?;
+    assert!(peer.call(json!({"op":"edit","token":peer_view["token"],"edits":[{"path":["notes","hit","pitch"],"value":70}]})).is_err());
+    assert_eq!(
+        peer.call(json!({"op":"inspect"}))?["score"]["notes"]["hit"]["pitch"],
+        66
+    );
+    drop(peer);
     let after = desktop(root, checkout, &ids, true)?;
     assert_eq!(after["token"], edited["token"]);
     assert_ne!(after["pcm_sha256"], before["pcm_sha256"]);
@@ -465,5 +513,87 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
         head = cli.call(json!({"op":op,"token":head["token"],"checked":reviewed["digest"]}))?;
         assert_eq!(head["score"], expected["score"]);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit builds with all six trusted toolchains"]
+fn six_language_project() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    let path = root.join("six.sqlite");
+    let mut cmd = app(root, "roomful-agent");
+    for (key, v) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("AIRLATHE_") {
+            cmd.env(key, v);
+        }
+    }
+    let mut agent = Client::new(cmd)?;
+    let song = agent.call(json!({"op":"new","path":path,"seconds":1}))?;
+    let mut processors = Vec::new();
+    for (id, source) in [
+        ("rush", include_str!("../examples/rush.json")),
+        ("bloom", include_str!("../examples/bloom.json")),
+        ("lift", include_str!("../examples/lift.json")),
+        ("dusk", include_str!("../examples/dusk.json")),
+        ("cross", include_str!("../examples/cross.json")),
+    ] {
+        let spec: airlathe_core::processor::Spec = serde_json::from_str(source)?;
+        processors.push(json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":{}}));
+    }
+    for (id, kind) in [("flare", "instrument"), ("veil", "effect")] {
+        let spec: airlathe_core::processor::Spec =
+            serde_json::from_value(roomful::typed::template(kind)?)?;
+        processors.push(json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":{}}));
+    }
+    let built=agent.call(json!({"op":"change","token":song["token"],"processors":processors,"edits":[
+ {"path":["tracks","lead"],"value":{"instruments":["rush","flare"],"effects":["bloom","lift","dusk","cross","veil"]}},
+ {"path":["notes","first"],"value":{"instrument":"rush","pitch":57,"velocity":87,"span":[0,16500]}},
+ {"path":["notes","last"],"value":{"instrument":"flare","pitch":64,"velocity":88,"span":[16400,45000]}}
+ ]}))?;
+    drop(agent);
+    let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
+    assert_eq!(ids.len(), 7);
+    let mut replay = Client::new(app(root, "roomful-agent"))?;
+    let saved = replay.call(json!({"op":"open","path":path}))?;
+    for id in &ids {
+        replay.call(json!({"op":"authorize","identity":id,"token":saved["token"]}))?;
+    }
+    let review = replay.call(json!({"op":"source","token":saved["token"]}))?;
+    for p in &processors {
+        let row = review["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == p["id"])
+            .unwrap();
+        assert_eq!(row["node"]["spec"]["source"], p["spec"]["source"]);
+    }
+    let wav = root.join("six.wav");
+    replay.call(json!({"op":"export","path":wav,"token":saved["token"]}))?;
+    verify_mix(root, &path, &ids, &wav)?;
+    verify_listen(
+        &replay.call(json!({"op":"listen","token":saved["token"]}))?,
+        &saved["token"],
+        &wav,
+    )
+}
+
+#[test]
+fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    let home = root.join("data");
+    fs::create_dir_all(&home)?;
+    let occupied = home.join("Night Bloom - Studio");
+    fs::write(&occupied, b"untouched")?;
+    let mut agent = Client::new(app(root, "roomful-agent"))?;
+    assert!(agent.call(json!({"op":"demo"})).is_err());
+    let path = root.join("first.sqlite");
+    let new = agent.call(json!({"op":"new","seconds":1,"path":path}))?;
+    drop(agent.0.stdin.take());
+    assert!(agent.0.wait()?.success());
+    assert_eq!(new["token"], roomful::snapshot(&path, None)?["token"]);
+    assert_eq!(fs::read(occupied)?, b"untouched");
     Ok(())
 }

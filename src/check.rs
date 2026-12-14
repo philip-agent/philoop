@@ -25,9 +25,19 @@ pub fn desktop() -> Result<()> {
     let ctx = Context::default();
     let mut app = Studio::start(&ctx, open, endpin_session::Output::Manual)?;
     let mut play = false;
+    let mut repeat: Option<[u64; 2]> = None;
     while let Some(option) = args.next() {
         if option == "--play" {
             play = true
+        } else if option == "--loop" {
+            let mut next = || -> Result<u64> {
+                Ok(args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Supply start and stop frames"))?
+                    .to_string_lossy()
+                    .parse()?)
+            };
+            repeat = Some([next()?, next()?]);
         } else if option == "--authorize" {
             let Some(id) = args.next() else {
                 bail!("Missing approved identity")
@@ -67,6 +77,21 @@ pub fn desktop() -> Result<()> {
         "Unexpected playback on open"
     );
     let mut result = json!({"silent_open":true,"token":status["token"],"frames":status["frames"]});
+    let duration = status["frames"].as_u64().unwrap();
+    let capture = if let Some([a, b]) = repeat {
+        ensure!(
+            play && a < b && b <= duration,
+            "Use --play with a valid --loop start stop"
+        );
+        app.set_range(repeat);
+        app.repeat = true;
+        app.position = a;
+        (b - a)
+            .checked_mul(2)
+            .ok_or_else(|| anyhow::anyhow!("Loop too long"))?
+    } else {
+        duration
+    };
     if play {
         frame(
             &mut app,
@@ -80,21 +105,25 @@ pub fn desktop() -> Result<()> {
                 })
                 .to_vec(),
         );
-        let playback = app.control.as_ref().unwrap().inspect(|s| -> Result<_> {
-            let mut digest = Sha256::new();
-            let mut peak = 0f32;
-            let mut remaining = s.status()["frames"].as_u64().unwrap();
-            while remaining > 0 {
-                let n = remaining.min(128);
-                for &x in s.pull(n as usize)?.iter().flatten() {
-                    ensure!(x.is_finite(), "Invalid sample");
-                    peak = peak.max(x.abs());
-                    digest.update(x.to_le_bytes())
+        let playback = app
+            .control
+            .as_ref()
+            .unwrap()
+            .inspect(move |s| -> Result<_> {
+                let mut digest = Sha256::new();
+                let mut peak = 0f32;
+                let mut remaining = capture;
+                while remaining > 0 {
+                    let n = remaining.min(128);
+                    for &x in s.pull(n as usize)?.iter().flatten() {
+                        ensure!(x.is_finite(), "Invalid sample");
+                        peak = peak.max(x.abs());
+                        digest.update(x.to_le_bytes())
+                    }
+                    remaining -= n;
                 }
-                remaining -= n;
-            }
-            Ok((format!("{:x}", digest.finalize()), peak, s.status()))
-        });
+                Ok((format!("{:x}", digest.finalize()), peak, s.status()))
+            });
         app.receive();
         if let Dialog::Error(ref e) = app.dialog {
             bail!("{e}")
@@ -111,6 +140,7 @@ pub fn desktop() -> Result<()> {
         app.send(json!({"op":"stop"}));
         let silence = app.control.as_ref().unwrap().inspect(|s| s.pull(128))?;
         ensure!(silence == vec![[0.; 2]; 128], "Audio after Stop");
+        result["captured_frames"] = json!(capture);
         result["silent_stop"] = json!(true);
         result["pcm_sha256"] = json!(digest);
         result["peak"] = json!(peak);

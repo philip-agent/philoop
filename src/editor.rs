@@ -363,8 +363,6 @@ impl Studio {
         let y = r.bottom() - 25.;
         let state = if self.opening() {
             "Opening…"
-        } else if self.upgrade.is_some() {
-            "Awaiting approval"
         } else if self.gesture.is_some() {
             "Auditioning"
         } else if self.pending() {

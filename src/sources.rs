@@ -22,7 +22,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
             data.as_object_mut()
                 .context("Invalid declaration")?
                 .remove("artifact");
-            if node["op"] == "python" {
+            if node["op"] == "native" {
                 let file = field(node, "source")?;
                 let path = root.join(file).canonicalize()?;
                 ensure!(

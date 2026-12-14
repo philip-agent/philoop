@@ -15,7 +15,6 @@ mod session;
 
 mod style;
 mod timeline;
-mod upgrade;
 
 use bridge::{Bridge, Event, Note, Song};
 use eframe::egui::*;
@@ -80,7 +79,6 @@ struct Studio {
     track: usize,
     dialog: Dialog,
     failures: Failures,
-    upgrade: Option<upgrade::Review>,
     canvas: Canvas,
     velocity: i32,
     name: String,
@@ -135,7 +133,6 @@ impl Studio {
             track: 0,
             dialog: Dialog::None,
             failures: Failures::default(),
-            upgrade: None,
             canvas: Canvas::default(),
             velocity: 86,
             name: String::new(),
@@ -185,7 +182,6 @@ impl Studio {
             if ev.opened {
                 self.bench = Default::default();
                 self.last_fader = None;
-                self.upgrade = None;
                 self.stop();
                 self.cancel_preview();
                 self.reference_epoch = None;
@@ -841,7 +837,7 @@ impl Studio {
     // Waiting is temporary. Keep the actual outcome even when the final
     // reply in a batch is a read-only refresh with no status of its own.
     fn display_status(&self) -> &str {
-        if !self.closing || !self.close_pending() || self.upgrade.is_some() {
+        if !self.closing || !self.close_pending() {
             return &self.status;
         }
         if self.agent.running {
@@ -918,13 +914,9 @@ impl Studio {
                     }
                 }
             });
-        if let Some(review) = self.upgrade.clone() {
-            self.review_upgrade(ctx, &review);
-        } else {
-            self.dialogs(ctx, song.as_deref());
-        }
+        self.dialogs(ctx, song.as_deref());
         self.end_input(ctx);
-        // A release or an upgrade decision can occur in the Close frame.
+        // A release can occur in the Close frame.
         // Let every widget finish before deciding whether it is safe to exit.
         if ctx.input(|i| i.viewport().close_requested()) {
             self.stop_for_close();

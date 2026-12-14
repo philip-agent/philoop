@@ -19,11 +19,7 @@ impl Desktop {
         self.button(p, false);
     }
     fn verify_take(&self, name: &str, gain: &str, sequence: &str) {
-        assert!(fixture(self.dir.path())
-            .args(["verify-take", name, gain, sequence])
-            .status()
-            .unwrap()
-            .success());
+        fixtures::verify_gain(&self.dir.path().join(name), gain.parse().unwrap(), sequence);
     }
 }
 
@@ -214,7 +210,7 @@ fn offline_instrument_can_draw_with_headphones_and_listen_independently() {
     d.space();
     d.inspect(|_| ());
     d.app.receive();
-    assert!(matches!(d.app.dialog, Dialog::Error(ref e) if e.contains("sound.py")));
+    assert!(matches!(d.app.dialog, Dialog::Error(ref e) if e.contains("sound.rs")));
 }
 
 #[test]
@@ -287,11 +283,7 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     d.key(Key::E, Modifiers::COMMAND);
     assert!(d.app.probes.wav_path.is_none());
     d.wait(|a| !a.exporting);
-    assert!(fixture(d.dir.path())
-        .arg("verify-double")
-        .status()
-        .unwrap()
-        .success());
+    fixtures::verify_double(d.dir.path()).unwrap();
     d.app.set_range(None);
     d.key(Key::Num2, Modifiers::NONE);
     let pos = d.app.probes.imported_clip;
@@ -309,4 +301,16 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     d.space();
     compare(&d.pull(128), &original);
     assert!(path.is_file());
+}
+
+#[test]
+fn missing_erase_hit_never_partially_removes_a_clip() {
+    let mut d = Desktop::open("basic", Output::Manual);
+    let before = d.status()["token"].clone();
+    d.app
+        .send(json!({"op":"erase","notes":["hit","absent"],"clips":["moving"]}));
+    assert!(!d.wait_for_error().is_empty());
+    assert_eq!(d.status()["token"], before);
+    assert!(d.inspect(|s| s.snapshot()["score"]["clips"]["moving"].is_object()));
+    assert!(d.inspect(|s| s.snapshot()["score"]["notes"]["hit"].is_object()));
 }

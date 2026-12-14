@@ -57,7 +57,6 @@ pub struct Control {
     pub pending: usize,
     pub blocked: bool,
     pub ready: bool,
-    pub upgrade_required: bool,
     save_serial: u64,
     // This flag lives for the duration of one queued/active pre-roll only.
     // It never represents ordinary playback or playback after an edit.
@@ -91,7 +90,6 @@ pub struct Change {
 
 #[derive(Default)]
 pub struct Update {
-    pub upgrade: Option<crate::upgrade::Review>,
     pub generation: u64,
     pub serial: u64,
     pub status: Value,
@@ -154,7 +152,6 @@ impl Control {
             pending: 0,
             blocked: false,
             ready: false,
-            upgrade_required: false,
             save_serial: 0,
             priming: None,
             invalidated_at: None,
@@ -174,17 +171,7 @@ impl Control {
         }
         let durable = matches!(
             input["op"].as_str(),
-            Some(
-                "track"
-                    | "notes"
-                    | "note"
-                    | "clip"
-                    | "erase"
-                    | "nudge"
-                    | "undo"
-                    | "redo"
-                    | "upgrade_choice"
-            )
+            Some("track" | "notes" | "note" | "clip" | "erase" | "nudge" | "undo" | "redo")
         ) && input["preview"] != true;
         self.tx
             .send(Request {
@@ -231,9 +218,6 @@ impl Control {
     }
     pub fn busy(&self) -> bool {
         !self.blocked && (self.received < self.save_serial || self.pending != 0)
-    }
-    pub fn reviewing(&self) -> bool {
-        self.upgrade_required && self.received < self.save_serial
     }
     #[cfg(test)]
     pub fn block_for_test(&self, block: impl FnOnce() + Send + 'static) {
@@ -284,10 +268,6 @@ impl Drop for Control {
 struct Worker {
     grants: roomful::Grants,
     session: Session,
-    // Only a legacy workspace needs this cold read. A gesture never queries
-    // the filesystem to decide whether to show the approval panel.
-    preflight: Option<Result<Arc<Value>>>,
-    release: Option<Value>,
     journal: Journal,
     stop: Stop,
     output: Output,
@@ -310,8 +290,6 @@ impl Worker {
         Self {
             session,
             grants,
-            preflight: None,
-            release: None,
             journal,
             stop,
             output,
@@ -325,7 +303,6 @@ impl Worker {
 
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
         let mut update = Update::default();
-        self.read_preflight();
         match self.journal.recover(&self.session) {
             Ok(report) => update.recovered = report,
             Err(e) => update.error = Some(format!("Could not verify pending edits. {e:#}")),
@@ -422,7 +399,6 @@ impl Worker {
                         changed = true;
                         match receipt["kind"].as_str() {
                             Some("saved") => {
-                                self.preflight = None;
                                 if let Some(id) = receipt["operation"].as_str() {
                                     update.confirmed.push(id.to_owned());
                                 }
@@ -430,12 +406,7 @@ impl Worker {
                             }
                             Some("external" | "reset" | "error") => {
                                 self.generation += 1;
-                                if self.release.is_some() {
-                                    update.upgrade = None;
-                                    update.error = Some("The workspace changed. The proposed edit was cancelled. Review the current song before trying again.".into());
-                                }
                                 self.cancel();
-                                self.read_preflight();
                                 update.external = true;
                                 update.reset |= receipt["kind"] == "reset";
                                 if receipt["kind"] == "error" {
@@ -462,60 +433,11 @@ impl Worker {
     }
 
     fn cancel(&mut self) {
-        self.release = None;
         let _ = self
             .session
             .command(json!({"op":"cancel","version":self.session.status()["version"]}));
         self.touched.clear();
         self.created.clear();
-    }
-
-    fn read_preflight(&mut self) {
-        self.preflight = (self.session.status()["upgrade_required"] == true)
-            .then(|| self.session.preflight().map(Arc::new));
-    }
-
-    fn plan(&self) -> Result<Arc<Value>> {
-        let plan = self
-            .preflight
-            .as_ref()
-            .context("Reopen the workspace to review the upgrade.")?
-            .as_ref()
-            .map_err(|e| anyhow::anyhow!("Cannot verify the upgrade. {e:#}"))?;
-        ensure!(
-            plan["token"] == self.session.status()["token"],
-            "The song changed. Review the current version before saving."
-        );
-        Ok(plan.clone())
-    }
-
-    fn decide(&mut self, choice: &Value, update: &mut Update) -> Result<()> {
-        // A delayed reply must never approve a later gesture, even on the
-        // same version of the same song.
-        if !self
-            .release
-            .as_ref()
-            .is_some_and(|cmd| cmd["gesture"] == choice["id"])
-        {
-            return Ok(());
-        }
-        let cmd = self.release.take().unwrap();
-        if choice["approved"] != true {
-            self.cancel();
-            return Ok(());
-        }
-        ensure!(
-            cmd["version"] == self.session.status()["version"],
-            "The edit has changed. Review the current song."
-        );
-        let plan = self.plan()?;
-        if let Err(err) = self.session.authorize_upgrade(&plan) {
-            self.read_preflight();
-            return Err(err.context("The upgrade was not approved. Check the current workspace."));
-        }
-        let result = self.session.command(cmd)?;
-        self.accept(result, false, update);
-        Ok(())
     }
 
     fn collect(&mut self, result: &Value) {
@@ -572,17 +494,6 @@ impl Worker {
         update: &mut Update,
     ) -> Result<()> {
         let op = input["op"].as_str().context("Missing action")?;
-        if op == "upgrade_choice" {
-            if self.generation == generation {
-                self.decide(&input, update)?;
-            }
-            return Ok(());
-        }
-        if self.release.is_some() && !matches!(op, "play" | "seek" | "repeat") {
-            // Input already in flight when the confirmation appeared cannot
-            // replace its gesture. Stop always bypasses this queue.
-            return Ok(());
-        }
         if op == "cancel" {
             self.cancel();
             return Ok(());
@@ -640,7 +551,7 @@ impl Worker {
         let version = &state["version"];
         let preview = input["preview"] == true;
         let mut reference_pitch = None;
-        let mut cmd = if matches!(op, "undo" | "redo") {
+        let cmd = if matches!(op, "undo" | "redo") {
             // Bind to the latest accepted group on this serial owner, including
             // releases queued before Undo but not yet acknowledged by the UI.
             json!({"op":op,"version":version,"target":state[format!("{op}_target")],"gesture":Uuid::new_v4().to_string()})
@@ -652,33 +563,8 @@ impl Worker {
             };
             json!({"op":if preview {"audition"}else{"commit"},"version":version,"gesture":input["gesture"],"edits":edits})
         };
-        let result = if state["upgrade_required"] == true && !preview {
-            // Keep the exact release audible while the choice is open,
-            // including the last pointer movement and click-only edits.
-            if cmd["op"] == "commit" {
-                cmd["op"] = json!("audition");
-                let heard = self.session.command(cmd.clone())?;
-                self.collect(&heard);
-                cmd["version"] = heard["version"].clone();
-                cmd["op"] = json!("commit");
-            }
-            match self.session.command(cmd.clone()) {
-                Err(e) if e.is::<endpin_session::UpgradeRequired>() => {
-                    update.upgrade = Some(crate::upgrade::Review {
-                        id: cmd["gesture"].as_str().context("Missing gesture")?.into(),
-                        plan: self.plan()?,
-                    });
-                    self.release = Some(cmd);
-                    None
-                }
-                other => Some(other?),
-            }
-        } else {
-            Some(self.session.command(cmd)?)
-        };
-        if let Some(result) = result {
-            self.accept(result, preview, update);
-        }
+        let result = self.session.command(cmd)?;
+        self.accept(result, preview, update);
         if let Some(pitch) = reference_pitch {
             if let Err(e) = self.reference(&input, epoch, pitch) {
                 // A failed optional tone cannot invalidate the note change.

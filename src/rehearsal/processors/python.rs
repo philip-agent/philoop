@@ -33,8 +33,8 @@ fn typed_python_panel() {
     let new = request(&mut agent, json!({"op":"new","seconds":1,"path":path}));
     let mut d = desktop(dir);
     let old_source = field_text(&new["score"]["instruments"]["01"]["source"]);
-    let legacy = path.parent().unwrap().join(&old_source);
-    let old_bytes = fs::read(&legacy).unwrap();
+    let starter_file = path.parent().unwrap().join(&old_source);
+    let old_bytes = fs::read(&starter_file).unwrap();
     let note = request(
         &mut agent,
         json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","attack"],"value":{"pitch":58,"instrument":"01","span":[2400,24000],"velocity":104}}]}),
@@ -167,7 +167,7 @@ fn typed_python_panel() {
     d.wait(|a| !a.playing);
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     assert_eq!(d.status()["playing"], false);
-    assert_eq!(fs::read(legacy).unwrap(), old_bytes);
+    assert_eq!(fs::read(starter_file).unwrap(), old_bytes);
     assert_eq!(fs::read(file).unwrap(), original.as_bytes());
     let texts: Vec<_> = fs::read_dir(d.dir.path())
         .unwrap()
@@ -180,4 +180,39 @@ fn typed_python_panel() {
         assert!(texts.iter().any(|s| s == text));
     }
     eprintln!("Python (typed) panel compiled Flare and Veil, rejected NumPy at 2:1 and verbatim duplicate name at 1:33, preserved {} .py drafts, compared 48000 filter frames and matched WAV",texts.len());
+}
+
+#[test]
+fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let mut agent = Desk::default();
+    let first = request(&mut agent, json!({"op":"new","seconds":1,"path":path}));
+    let original = request(
+        &mut agent,
+        json!({"op":"edit","token":first["token"],"edits":[
+            {"path":["notes","n"],"value":{"pitch":57,"velocity":96,"instrument":"01","span":[128,8000]}}
+        ]}),
+    );
+    let mut d = desktop(dir);
+    let keys = hear(&mut d);
+    panel(&mut d);
+    assert_eq!(d.app.bench.source, roomful::starter::SOURCE);
+    d.click(d.app.bench.bass.unwrap().center());
+    d.frame(vec![]);
+    let (rect, enabled) = d.app.bench.save_controls.unwrap();
+    assert!(enabled);
+    d.click(rect.center());
+    let changed = follow(&mut d, &mut agent);
+    assert_eq!(
+        changed["score"]["instruments"]["01"]["params"]["voice"],
+        "Bass"
+    );
+    assert_eq!(changed["files"], original["files"]);
+    assert_ne!(keys, hear(&mut d));
+    let undo = d.app.bench.undo.clone().unwrap();
+    d.app.send(json!({"op":"processor_undo","target":undo}));
+    let restored = follow(&mut d, &mut agent);
+    assert_eq!(restored["score"], original["score"]);
+    assert_eq!(keys, hear(&mut d));
 }

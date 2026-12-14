@@ -4,7 +4,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+#[cfg(test)]
+use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Deserialize)]
@@ -135,32 +136,7 @@ pub struct Event {
     pub path: PathBuf,
 }
 
-pub fn python() -> PathBuf {
-    if let Some(path) = std::env::var_os("ROOMFUL_PYTHON") {
-        return path.into();
-    }
-    let exe = std::env::current_exe().unwrap_or_default();
-    for root in exe.ancestors().skip(1).take(if cfg!(test) { 4 } else { 3 }) {
-        let interpreter = root.join(if cfg!(windows) {
-            ".venv/Scripts/python.exe"
-        } else {
-            ".venv/bin/python"
-        });
-        if interpreter.is_file() {
-            return interpreter;
-        }
-    }
-    PathBuf::from(if cfg!(windows) {
-        "python.exe"
-    } else {
-        "python3"
-    })
-}
-
-pub fn python_command() -> Command {
-    background_command(python())
-}
-
+#[cfg(test)]
 pub fn background_command(path: PathBuf) -> Command {
     let mut cmd = Command::new(path);
     #[cfg(windows)]
@@ -288,101 +264,6 @@ impl Bridge {
     }
 }
 
-// The only production Python entry point. No implicit retry or fallback.
-// A separate trusted command can explicitly export an old Python project.
-fn legacy_export(desk: &roomful::Desk, cmd: &Value) -> anyhow::Result<Value> {
-    use std::io::Write;
-    let view = desk.view(cmd)?;
-    let [start, stop] = roomful::export_bounds(&view, cmd)?;
-    let out = std::path::absolute(roomful::field(cmd, "path")?)?;
-    anyhow::ensure!(
-        !out.try_exists()? && !out.is_symlink(),
-        "Choose a fresh WAV name"
-    );
-    let folder = tempfile::tempdir_in(
-        out.parent()
-            .ok_or_else(|| anyhow::anyhow!("Missing folder"))?,
-    )?;
-    let staged = folder.path().join("mix.wav");
-    let mut child = python_command()
-        .args([
-            "-I",
-            "-c",
-            r#"
-import json,sys
-from pathlib import Path
-import endpin as ep
-from roomful.project import export_wav
-cmd=json.load(sys.stdin.buffer)
-path=Path(cmd['workspace'].removeprefix(chr(92)*2+'?'+chr(92)))
-p=ep.Workspace(path).snapshot(expected=cmd['token'],verify=True)['project']
-bounds,=ep.route(p,cmd['regions'] or [[0,p['frames']]])
-export_wav(p,path.parent,bounds,Path(cmd['path']))
-"#,
-        ])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()?;
-    let mut input = cmd.clone();
-    input["path"] = serde_json::json!(staged);
-    input["regions"] = serde_json::json!([[start, stop]]);
-    input["workspace"] = serde_json::json!(desk.path()?);
-    let written = child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes());
-    let output = child.wait_with_output()?;
-    written?;
-    anyhow::ensure!(
-        output.status.success(),
-        "Legacy export failed. {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    validate_legacy_wav(&staged, &view, stop - start)?;
-    desk.view(cmd)?;
-    std::fs::hard_link(&staged, &out)?;
-    Ok(serde_json::json!({"exported":true,"status":"Exported legacy WAV"}))
-}
-
-fn validate_legacy_wav(staged: &std::path::Path, view: &Value, frames: u64) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        staged.is_file() && !staged.is_symlink(),
-        "Legacy export produced no WAV"
-    );
-    let mut wave = airlathe_core::Wave::open(staged)?;
-    anyhow::ensure!(
-        wave.rate as u64 == view["rate"] && wave.frames as u64 == frames && wave.channels == 2,
-        "Legacy WAV has unexpected format or duration"
-    );
-    for i in (0..wave.frames).step_by(65536) {
-        anyhow::ensure!(
-            wave.read(i, (i + 65536).min(wave.frames))?
-                .iter()
-                .all(|x| x.is_finite()),
-            "Invalid legacy WAV samples"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn legacy_export_requires_a_complete_new_wave() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("missing.wav");
-    let v = serde_json::json!({"rate":48000});
-    assert!(validate_legacy_wav(&path, &v, 16).is_err());
-    std::fs::write(&path, b"RIFF").unwrap();
-    assert!(validate_legacy_wav(&path, &v, 16).is_err());
-    std::fs::write(
-        &path,
-        roomful::listen::wav(48000, &[[0.; 2]; 16], false).unwrap(),
-    )
-    .unwrap();
-    assert!(validate_legacy_wav(&path, &v, 16).is_ok());
-    assert!(validate_legacy_wav(&path, &v, 17).is_err());
-}
 fn author(
     mut desk: roomful::Desk,
     mut harness: roomful::harness::Harness,
@@ -419,11 +300,7 @@ fn author(
                         | "processor_redo"
                         | "controls"
                 );
-                let response = if op == "legacy_export" {
-                    legacy_export(&desk, &cmd)
-                } else {
-                    harness.handle(&mut desk, &cmd)
-                };
+                let response = harness.handle(&mut desk, &cmd);
                 let result = match response {
                     Ok(mut v) if source => {
                         v["base"] = cmd["token"].clone();
@@ -445,7 +322,7 @@ fn author(
                     }
                     Err(e) => {
                         let title = match op {
-                            "export" | "legacy_export" => Some("WAV export failed"),
+                            "export" => Some("WAV export failed"),
                             "publish" => Some("Save version failed"),
                             _ => None,
                         };
@@ -458,7 +335,7 @@ fn author(
                             .unwrap_or("Request failed");
                         serde_json::json!({
                             "error":message, "status":status, "load_id":cmd["load_id"],
-                            "finished":op=="run_harness", "exported":matches!(op,"export"|"legacy_export")
+                            "finished":op=="run_harness", "exported":op=="export"
                         })
                     }
                 };

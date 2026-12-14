@@ -13,8 +13,6 @@ impl Studio {
             || self.bench.retired.is_some()
             || self.opening()
             || self.dialog != Dialog::None
-            || self.upgrade.is_some()
-            || self.control.as_ref().is_some_and(Control::reviewing)
     }
 
     pub fn refresh_projection(&mut self) {
@@ -28,7 +26,6 @@ impl Studio {
     pub fn pending(&self) -> bool {
         self.bench.busy
             || self.bench.retired.is_some()
-            || self.upgrade.is_some()
             || self.control.as_ref().is_some_and(Control::busy)
     }
 
@@ -185,7 +182,7 @@ impl Studio {
                             "new" | "open" | "demo" | "fork" | "review" | "run_harness"
                         ))
                 {
-                    if matches!(op, "export" | "legacy_export") {
+                    if op == "export" {
                         self.exporting = false;
                         self.status = "WAV export cancelled".into();
                     }
@@ -218,7 +215,7 @@ impl Studio {
         ) {
             self.bench.busy = true;
         }
-        let export = matches!(op, "export" | "legacy_export");
+        let export = op == "export";
         if let Some(song) = &self.song {
             if cmd.get("token").is_none() {
                 cmd["token"] = json!(song.token)
@@ -271,7 +268,6 @@ impl Studio {
         }
         let aborted = control.generation != update.generation;
         control.blocked = state["blocked"] == true;
-        control.upgrade_required = state["upgrade_required"] == true;
         control.generation = update.generation;
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
@@ -283,21 +279,10 @@ impl Studio {
             && control.last_start <= update.serial;
         control.invalidated_at = invalidated;
         if aborted {
-            if self.upgrade.take().is_some() {
-                self.dialog = Dialog::Error(
-                    "The song changed before approval. The proposed edit was cancelled. Review the current song before editing again.".into(),
-                );
-            }
             self.abort();
             if !current && self.playing {
                 self.stop()
             }
-        }
-        if let Some(review) = update.upgrade {
-            self.canvas.abort(&mut self.position);
-            self.gesture = None;
-            self.suppressed = true;
-            self.upgrade = Some(review);
         }
         if current && self.playing {
             if state["starting"] == true {
@@ -429,7 +414,6 @@ impl Studio {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(_) => {
                     self.stop();
-                    self.upgrade = None;
                     self.control = None;
                     self.save_label = "Save unconfirmed".into();
                     if self.dialog == Dialog::None {
@@ -540,7 +524,7 @@ impl Studio {
                 } if self.play_rect.contains(*pos)
             )
         });
-        if self.upgrade.is_none() && self.dialog == Dialog::None && pressed_stop {
+        if self.dialog == Dialog::None && pressed_stop {
             self.stop();
             self.stop_pressed = true;
         }
@@ -559,10 +543,7 @@ impl Studio {
             )
         });
         if press {
-            self.suppressed = self.opening()
-                || self.closing
-                || self.upgrade.is_some()
-                || self.control.as_ref().is_some_and(Control::reviewing);
+            self.suppressed = self.opening() || self.closing;
         }
         if (lost || escape || self.dialog != Dialog::None || self.opening())
             && (self.gesture.is_some() || self.canvas.dragging())

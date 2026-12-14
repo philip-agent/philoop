@@ -16,18 +16,18 @@ fn report(name: &str, values: &mut [Duration]) {
 }
 
 impl Desktop {
-    fn lock(&self) -> std::process::Child {
-        let mut child = fixture(self.dir.path())
-            .arg("lock")
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert_eq!(line.trim(), "locked");
-        child
+    fn lock(&self) -> thread::JoinHandle<()> {
+        let path = self.dir.path().join("test.sqlite");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lock = thread::spawn(move || {
+            let db = rusqlite::Connection::open(path).unwrap();
+            db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            tx.send(()).unwrap();
+            thread::sleep(Duration::from_secs(2));
+            db.execute_batch("ROLLBACK").unwrap();
+        });
+        rx.recv().unwrap();
+        lock
     }
     fn until_audio(&mut self, predicate: impl Fn([f32; 2]) -> bool) {
         let start = Instant::now();
@@ -53,7 +53,7 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     let mut d = Desktop::open("0", Output::Manual);
     d.space();
     d.pull(128);
-    let mut lock = d.lock();
+    let lock = d.lock();
     let p = d.level(0.5);
     let q = d.level(0.25);
     d.button(p, true);
@@ -72,8 +72,8 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     d.space();
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     eprintln!("Stop to first writable silent block {:?}", start.elapsed());
-    assert!(lock.try_wait().unwrap().is_none());
-    assert!(lock.wait().unwrap().success());
+    assert!(!lock.is_finished());
+    lock.join().unwrap();
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
     assert!(d.app.song.as_ref().unwrap().redo);
@@ -128,14 +128,14 @@ fn paced_desktop() {
             let up = Instant::now();
             d.button(end, false);
             d.until_audio(|a| a[0] > 0.14);
-            if let Some(mut lock) = lock.take() {
-                assert!(lock.try_wait().unwrap().is_none());
+            if let Some(lock) = lock.take() {
+                assert!(!lock.is_finished());
                 assert!(d.app.pending());
                 let start = Instant::now();
                 d.space();
                 d.until_audio(|a| a == [0.; 2]);
                 stops.push(start.elapsed());
-                assert!(lock.wait().unwrap().success());
+                lock.join().unwrap();
                 d.saved();
                 eprintln!("2s lock release to saved UI {:?}", release.elapsed());
                 d.space();
@@ -260,8 +260,7 @@ fn paced_night_bloom() {
         assert_eq!(state["capture_dropped"], 0);
         assert_eq!(state["gaps"], 0);
     });
-    // Measure shutdown separately from rendering, including the authoring
-    // child's exit and removal of the disposable workspace.
+    // Measure shutdown separately from rendering, including the authoring\n    // worker's exit and removal of the disposable workspace.
     let shutdown = Instant::now();
     let worker = d.app.control.as_mut().unwrap().worker.take().unwrap();
     drop(d.app.control.take());

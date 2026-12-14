@@ -31,6 +31,8 @@ pub struct Bench {
     #[cfg(test)]
     pub python_instrument: Option<Rect>,
     #[cfg(test)]
+    pub bass: Option<Rect>,
+    #[cfg(test)]
     pub python_insert: Option<Rect>,
     #[cfg(test)]
     pub slider: Option<Rect>,
@@ -130,15 +132,24 @@ impl Bench {
         self.item = json!({"kind":"instruments","id":id,"node":{"op":"processor","spec":spec,"voices":8,"release":1400,"params":{"edge":0.3}}});
     }
     fn effect(&mut self, track: &str, typed: bool) {
-        let spec: Value = if typed {
-            roomful::typed::template("effect").unwrap()
+        if typed {
+            self.insert(track, "Veil", roomful::typed::template("effect").unwrap());
         } else {
-            serde_json::from_str(include_str!("../examples/bloom.json")).unwrap()
-        };
-        let name = if typed { "Veil" } else { "Bloom" };
+            self.insert(
+                track,
+                "Bloom",
+                serde_json::from_str(include_str!("../examples/bloom.json")).unwrap(),
+            );
+        }
+    }
+    fn insert(&mut self, track: &str, name: &str, spec: Value) {
+        let mut params = json!({});
+        for c in spec["controls"].as_array().unwrap() {
+            params[c["name"].as_str().unwrap()] = c["default"].clone();
+        }
         let id = format!("{name}-{}", uuid::Uuid::new_v4().simple());
         self.source = spec["source"].as_str().unwrap().into();
-        self.item = json!({"kind":"effects","id":id,"node":{"op":"processor","spec":spec,"voices":1,"release":0,"params":{"drive":0.35}}});
+        self.item = json!({"kind":"effects","id":id,"node":{"op":"processor","spec":spec,"voices":1,"release":0,"params":params}});
         self.insert_template = Some(self.item.clone());
         self.original = self.source.clone();
         let mut row = self.view["tracks"][track].clone();
@@ -291,6 +302,18 @@ impl Bench {
                     self.effect(&track.id, false)
                 }
             });
+            ui.menu_button("More insert drafts", |ui| {
+                for (name, language, source) in [
+                    ("Dusk", "Rust", include_str!("../examples/dusk.json")),
+                    ("Lift", "C++", include_str!("../examples/lift.json")),
+                    ("Cross", "Cmajor", include_str!("../examples/cross.json")),
+                ] {
+                    if ui.button(format!("{name} ({language})")).clicked() {
+                        self.insert(&track.id, name, serde_json::from_str(source).unwrap());
+                        ui.close_menu();
+                    }
+                }
+            });
             ui.horizontal(|ui| {
                 ui.strong("Python (typed)");
                 if let Some(id) = &track.instrument {
@@ -380,6 +403,7 @@ impl Bench {
                 );
             }
         }
+        let (kind, key) = (self.item["kind"].clone(), self.item["id"].clone());
         let node = &mut self.item["node"];
         if node["op"] == "processor" {
             if self.insert_template.is_some() {
@@ -467,10 +491,53 @@ impl Bench {
                     node["voices"], node["release"]
                 ));
             }
-        } else if node["op"] == "python" {
-            ui.label("Legacy Python source. Keep the original file. Use trusted legacy tools to edit it, or choose a native replacement above.");
+        } else if node["op"] == "native"
+            && node["text"]
+                .as_str()
+                .unwrap_or_default()
+                .replace("\r\n", "\n")
+                == roomful::starter::SOURCE.replace("\r\n", "\n")
+        {
+            ui.label(
+                "Built-in Rust instrument. Review its source below or start a new draft above.",
+            );
+            ui.add_enabled_ui(current && offset == 0, |ui| {
+                ui.horizontal(|ui| {
+                    for voice in ["Keys", "Pad", "Bass", "Pluck"] {
+                        let _choice =
+                            ui.selectable_value(&mut node["params"]["voice"], json!(voice), voice);
+                        #[cfg(test)]
+                        if voice == "Bass" {
+                            self.bass = Some(_choice.rect);
+                        }
+                    }
+                });
+                if node["params"]["voice"] != "Bass" {
+                    let mut delay = node["params"]["delay"].as_u64().unwrap_or_default();
+                    let slider = Slider::new(&mut delay, 0..=song.rate * 2)
+                        .text("Echo spacing (frames)")
+                        .clamping(SliderClamping::Never);
+                    if ui.add(slider).changed() {
+                        node["params"]["delay"] = json!(delay);
+                    }
+                }
+                let save = ui.add_enabled(
+                    node["params"] != stored["params"],
+                    Button::new("Check and save controls only"),
+                );
+                #[cfg(test)]
+                {
+                    self.save_controls = Some((save.rect, save.enabled()));
+                }
+                if save.clicked() {
+                    command = Some(json!({
+                        "op": "controls", "kind": kind, "id": key,
+                        "params": node["params"], "token": song.token
+                    }));
+                }
+            });
         } else {
-            ui.label("Legacy declaration. Use the optional authoring tools to edit it or start a native draft.");
+            ui.label("Score declaration. Review the saved definition below.");
         }
         ScrollArea::both()
             .id_salt("source_text")

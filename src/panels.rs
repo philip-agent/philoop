@@ -55,9 +55,6 @@ impl Studio {
     }
 
     pub fn export(&mut self, s: &Song) {
-        self.export_as(s, "export")
-    }
-    fn export_as(&mut self, s: &Song, op: &str) {
         if self.exporting {
             return;
         }
@@ -82,7 +79,7 @@ impl Studio {
         if let Some(path) = path {
             self.exporting = true;
             self.status = "Exporting WAV…".into();
-            self.send(json!({"op":op,"regions":self.visits(),"path":path}));
+            self.send(json!({"op":"export","regions":self.visits(),"path":path}));
         }
     }
 
@@ -278,10 +275,6 @@ impl Studio {
                                 stay = false
                             }
                         }
-                    });
-                    ui.collapsing("Legacy Python export",|ui|{
-                        ui.label("Only for trusted legacy projects. Runs Python and plugins with your permissions.");
-                        if ui.add_enabled(!self.agent.running&&!self.playing,Button::new("Run trusted Python export…")).clicked(){self.export_as(s,"legacy_export");stay=false;}
                     });
                     if !self.unconfirmed.is_empty()
                         && ui.button("Review unconfirmed edits").clicked()

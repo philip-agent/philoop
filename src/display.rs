@@ -102,7 +102,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         let instrument = instruments.as_array().into_iter().flatten().find(|key| {
             matches!(
                 score["instruments"][key.as_str().unwrap_or_default()]["op"].as_str(),
-                Some("python" | "processor")
+                Some("native" | "stock" | "processor")
             )
         });
         ids.insert(id, tracks.len());
@@ -190,4 +190,19 @@ fn display_matches_source_boundaries_and_reverse() {
         &peaks.cut(&json!({"speed":-1,"offset":2}), 640, 48000)[..4],
         &[1., 0.5, 0.25, 0.]
     );
+}
+
+#[test]
+fn waveform_keeps_an_isolated_transient_between_columns() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut samples = vec![[0.; 2]; 48000];
+    samples[21644][1] = 0.7;
+    fs::write(
+        dir.path().join("hit.wav"),
+        listen::wav(48000, &samples, false)?,
+    )?;
+    let cut = Peaks::read(&dir.path().canonicalize()?, "hit.wav")?.cut(&json!({}), 48000, 48000);
+    assert_eq!(cut[21644 * 640 / 48000], 1.);
+    assert_eq!(cut[0], 0.);
+    Ok(())
 }

@@ -1,0 +1,28 @@
+name: Rust desktop and authoring
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and rehearse without an interpreter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = ($env:PATH.Split(';') | Where-Object {
+            $dir = $_
+            $dir -and !(@("python", "python3", "py") | Where-Object { Test-Path -LiteralPath "$dir/$_.exe" })
+          }) -join ';'
+          if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
+          cargo fmt --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --release --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./package.ps1 -Destination ./dist/Roomful
+          $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Roomful/airlathe-python.exe).Path
+          cargo test --locked --release --bin roomful typed_python -- --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

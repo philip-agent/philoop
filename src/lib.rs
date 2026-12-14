@@ -167,6 +167,10 @@ impl Desk {
     }
     fn open(&mut self, path: PathBuf, cmd: &Value, desktop: bool) -> Result<Value> {
         let mut view = snapshot(&path, None)?;
+        ensure!(
+            view["schema"] == 2,
+            "Open a current Endpin workspace or check out a new copy from a reviewed project."
+        );
         view["workspace"] = json!(path);
         let response = if desktop {
             json!({"song":display::song(&path,&view)?,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
@@ -178,6 +182,19 @@ impl Desk {
         self.pending = None;
         Ok(response)
     }
+    /// Render one named section or frame pair, preserving in-song state.
+    /// Returns stereo frames without opening an output device.
+    pub fn preview(&self, token: &str, section: &Value) -> Result<Vec<[f32; 2]>> {
+        let path = self.path()?;
+        let view = snapshot(path, Some(token))?;
+        let [left, right] = span(&view, section)?;
+        let frames = ep::render(path, token, left, right, self.grants.registry())?;
+        snapshot(path, Some(token))?;
+        Ok(frames)
+    }
+
+    /// Execute one local authoring operation. For the standalone JSON-lines
+    /// interface pass false. The desktop requests display projections with true.
     pub fn request(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
         let op = field(cmd, "op")?;
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
@@ -187,14 +204,20 @@ impl Desk {
             "inspect" if cmd.get("path").is_some() => {
                 let path = target()?;
                 let mut report = ep::project(&path, json!({"op":"inspect_json"}))?;
-                report["executable"] =
-                    json!({"legacy":report["legacy"],"processors":report["authorizations"]});
+                let mut executable =
+                    json!({"processors":report["authorizations"],"native":[],"plugin":[]});
+                for (id, node) in report["project"]["nodes"].as_object().into_iter().flatten() {
+                    if let Some(op @ ("native" | "plugin")) = node["op"].as_str() {
+                        executable[op].as_array_mut().unwrap().push(json!(id));
+                    }
+                }
+                report["executable"] = executable;
                 report["files"] = report["file_names"].clone();
                 return Ok(json!({"report":report,"path":path}));
             }
             "demo" | "new" | "open" => {
                 let mut path = if op == "demo" {
-                    let dir = home()?.join("Night Bloom");
+                    let dir = home()?.join("Night Bloom - Studio");
                     fs::create_dir_all(&dir)?;
                     editable(&dir.join("Night Bloom.sqlite"))?
                 } else {
@@ -378,6 +401,7 @@ impl Desk {
                 let saved = run(json!({"op":"publish","out":version}))?;
                 let data = task.as_object_mut().unwrap();
                 data.remove("workspace");
+                data.remove("digest");
                 data.remove("expected_token");
                 task["project"] = json!(version.file_name().unwrap().to_string_lossy());
                 task["revision"] = saved["id"].clone();
@@ -454,7 +478,7 @@ impl Desk {
             "import" => {
                 ensure!(
                     view["schema"] == 2,
-                    "Approve the workspace upgrade or fork before importing audio"
+                    "Open a current workspace before importing audio"
                 );
                 let src = Path::new(field(cmd, "path")?);
                 let start = cmd["start"].as_u64().context("Missing start")?;
@@ -462,7 +486,7 @@ impl Desk {
                 ensure!(start < frames, "Place the playhead inside the song");
                 let key = Uuid::new_v4().simple().to_string();
                 let name = format!("roomful-{key}.wav");
-                let dst = root.join(&name);
+
                 let mut copy = tempfile::NamedTempFile::new_in(root)?;
                 let before = hash(src)?;
                 std::io::copy(&mut fs::File::open(src)?, &mut copy)?;
@@ -487,30 +511,77 @@ impl Desk {
                 }
                 let end = frames.min(start + wave.frames as u64);
                 drop(wave);
-                copy.persist_noclobber(&dst)?;
+
                 let title = src
                     .file_stem()
                     .context("Missing filename")?
                     .to_string_lossy();
-                let result = run(json!({"op":"edit","files":{name.clone():before},"edits":[
-                    {"path":["tracks",key],"value":{"name":title}},
-                    {"path":["takes",key],"value":name},
-                    {"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}
-                ]}));
-                // Never delete an ambiguous or replaced recording. Clean only
-                // a verified private copy if a fresh read confirms rejection.
-                if result.is_err()
-                    && snapshot(&path, None).is_ok_and(|fresh| fresh["files"].get(&name).is_none())
-                    && !dst.is_symlink()
-                    && hash(&dst).is_ok_and(|d| d == before)
-                {
-                    fs::remove_file(&dst).with_context(|| {
-                        format!("Import rejected. The copy remains at {}", dst.display())
-                    })?;
-                }
-                result
+                finish_import(&path, &name, &before, copy, || {
+                    run(json!({"op":"edit","files":{name.clone():before},"edits":[
+                        {"path":["tracks",key],"value":{"name":title}},
+                        {"path":["takes",key],"value":name},
+                        {"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}
+                    ]}))
+                })
             }
             _ => bail!("Unknown authoring operation {op}"),
         }
     }
+}
+
+fn finish_import(
+    path: &Path,
+    name: &str,
+    before: &str,
+    copy: tempfile::NamedTempFile,
+    commit: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
+    let dst = path.parent().context("Missing song folder")?.join(name);
+    copy.persist_noclobber(&dst)?;
+    let result = commit();
+    // Never delete an ambiguous or replaced recording. Clean only a
+    // verified private copy when a fresh read confirms rejection.
+    if result.is_err()
+        && snapshot(path, None).is_ok_and(|fresh| fresh["files"].get(name).is_none())
+        && !dst.is_symlink()
+        && hash(&dst).is_ok_and(|d| d == before)
+    {
+        fs::remove_file(&dst)
+            .with_context(|| format!("Import rejected. The copy remains at {}", dst.display()))?;
+    }
+    result
+}
+
+#[test]
+fn rejected_import_removes_only_its_own_unchanged_copy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let path = root.join("song.sqlite");
+    let mut peer = Desk::default();
+    let original = peer.request(&json!({"op":"new","path":path,"seconds":1}), false)?;
+    let dst = root.join("test.wav");
+    for replaced in [false, true] {
+        let mut copy = tempfile::NamedTempFile::new_in(root)?;
+        copy.write_all(&listen::wav(48000, &[[0.5; 2]; 16], false)?)?;
+        let before = hash(copy.path())?;
+        let result = finish_import(&path, "test.wav", &before, copy, || {
+            if replaced {
+                fs::write(&dst, b"independent recording")?;
+            } else {
+                peer.request(&json!({"op":"section","name":"other","span":[0,100],"token":original["token"]}),false)?;
+            }
+            peer.request(
+                &json!({"op":"section","name":"stale","span":[0,100],"token":original["token"]}),
+                false,
+            )
+        });
+        assert!(result.is_err());
+        assert_eq!(dst.exists(), replaced);
+    }
+    assert_eq!(fs::read(dst)?, b"independent recording");
+    assert_eq!(
+        snapshot(&path, None)?["score"]["regions"],
+        json!({"other":[0,100]})
+    );
+    Ok(())
 }

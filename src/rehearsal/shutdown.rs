@@ -112,11 +112,7 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         .unwrap()
         .unwrap()
         .path();
-    assert!(fixture(&song)
-        .arg("verify-release")
-        .status()
-        .unwrap()
-        .success());
+    fixtures::verify_gain(&song.join("test.sqlite"), 0.32, "1");
 }
 
 #[test]

@@ -104,6 +104,84 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
     Ok(t)
 }
 
+/// Send a literal workspace request to an explicitly chosen local program.
+/// This Rust-only entry point grants folder access, never a listening lease.
+/// Choose the executable and arguments independently of all project data.
+pub fn ask(
+    desk: &Desk,
+    request: &Value,
+    executable: &Path,
+    args: &[String],
+) -> Result<std::process::ExitStatus> {
+    ensure!(
+        executable.is_absolute() && executable.is_file(),
+        "Choose a trusted absolute executable path"
+    );
+    let path = desk.path()?;
+    let payload = task(path, &desk.view(request)?, request)?;
+    let mut child = program(executable)
+        .args(args)
+        .current_dir(path.parent().context("Missing project folder")?)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let written = writeln!(
+        child.stdin.take().context("Missing input pipe")?,
+        "{payload}"
+    );
+    let status = child.wait()?;
+    written?;
+    ensure!(status.success(), "Harness exited with {status}");
+    Ok(status)
+}
+
+/// Authenticate a request against a path supplied independently by the musician.
+/// Reconstruct all focus fields through Endpin. Never follow a path in a request.
+pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
+    let path = editable(approved)?;
+    let workspace = sqlite(&path);
+    let view = if workspace {
+        snapshot(&path, Some(field(data, "expected_token")?))?
+    } else {
+        ep::project(
+            &path,
+            json!({"op":"verify","expected":field(data,"revision")?}),
+        )?
+    };
+    let mut cmd = json!({"text":field(data,"request")?});
+    for k in ["track", "notes", "clips"] {
+        if let Some(v) = data.get(k) {
+            cmd[k] = v.clone();
+        }
+    }
+    if let Some(region) = data.get("region") {
+        cmd["regions"] = json!([region]);
+    } else if let Some(regions) = data.get("regions") {
+        cmd["regions"] = regions.clone();
+    } else if let Some(frames) = data.get("frames") {
+        cmd["frames"] = frames.clone();
+    }
+    let mut expected = task(&path, &view, &cmd)?;
+    let mut received = data.clone();
+    if workspace {
+        received
+            .as_object_mut()
+            .context("Expected a request")?
+            .remove("listening");
+    } else {
+        let fields = expected.as_object_mut().unwrap();
+        fields.remove("expected_token");
+        fields.remove("digest");
+        let name = fields.remove("workspace").unwrap();
+        expected["project"] = name;
+        expected["revision"] = view["id"].clone();
+    }
+    ensure!(
+        received == expected,
+        "Check the requested project, revision and selection"
+    );
+    Ok(view)
+}
+
 fn program(p: &Path) -> Command {
     let mut c = Command::new(p);
     #[cfg(windows)]

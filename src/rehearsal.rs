@@ -1,11 +1,9 @@
 //! Drive the same egui input, private authoring bridge and native session as
-//! the desktop. No window or device. The fixture author is a separate process.
+//! the desktop. No window or device. Use independent Endpin readers and writers.
 use super::*;
 use eframe::egui::Event as Input;
 use endpin_session::{Output, Session};
 use std::{
-    io::{BufRead, BufReader},
-    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -17,8 +15,6 @@ pub struct Probes {
     pub field: Rect,
     pub fader: Rect,
     pub pan: Rect,
-    pub accept: Rect,
-    pub decline: Rect,
     pub import: Pos2,
     pub headphones: Pos2,
     pub imported_clip: Pos2,
@@ -34,8 +30,6 @@ impl Default for Probes {
             field: Rect::NOTHING,
             fader: Rect::NOTHING,
             pan: Rect::NOTHING,
-            accept: Rect::NOTHING,
-            decline: Rect::NOTHING,
             import: Pos2::ZERO,
             headphones: Pos2::ZERO,
             imported_clip: Pos2::ZERO,
@@ -49,19 +43,14 @@ struct Desktop {
     app: Studio,
     dir: TempDir,
 }
-fn fixture(root: &std::path::Path) -> Command {
-    let mut cmd = bridge::python_command();
-    cmd.args(["-I", "tests/session_fixture.py"])
-        .arg(root.join("test.sqlite"));
-    cmd
-}
+mod fixtures;
 impl Desktop {
     fn open(mode: &str, output: Output) -> Self {
         Self::open_in(mode, output, tempfile::tempdir().unwrap())
     }
     fn open_in(mode: &str, output: Output, dir: TempDir) -> Self {
         assert_ne!(output, Output::Device);
-        assert!(fixture(dir.path()).arg(mode).status().unwrap().success());
+        fixtures::create(dir.path(), mode).unwrap();
         let ctx = Context::default();
         let app = Studio::start(
             &ctx,
@@ -170,41 +159,29 @@ impl Desktop {
     }
     fn peer(&mut self, track: &str, gain: &str) {
         let token = self.app.song.as_ref().unwrap().token.clone();
-        let mut peer = fixture(self.dir.path())
-            .args(["peer", track, "gain", gain])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(peer.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        fixtures::gain(self.dir.path(), track, gain);
         let observed = Instant::now();
-        assert_eq!(line.trim(), "saved");
         self.wait(|a| a.song.as_ref().unwrap().token != token);
         eprintln!(
             "Peer save notification to updated editor {:?}",
             observed.elapsed()
         );
-        assert!(peer.wait().unwrap().success());
     }
     fn saved(&mut self) {
         self.wait(|a| !a.pending());
         self.check();
     }
     fn reference(&self) -> Vec<[f32; 2]> {
-        std::fs::read(self.dir.path().join("reference.f32"))
-            .unwrap()
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| {
-                [
-                    f32::from_le_bytes(b[..4].try_into().unwrap()),
-                    f32::from_le_bytes(b[4..].try_into().unwrap()),
-                ]
-            })
-            .collect()
+        let path = self.dir.path().join("test.sqlite");
+        let v = roomful::snapshot(&path, None).unwrap();
+        endpin_session::render(
+            &path,
+            v["token"].as_str().unwrap(),
+            0,
+            v["frames"].as_u64().unwrap(),
+            roomful::starter::registry(),
+        )
+        .unwrap()
     }
 }
 fn compare(actual: &[[f32; 2]], reference: &[[f32; 2]]) {
@@ -236,20 +213,7 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
         .request(&json!({"op":"new","path":new,"demo":true}), false)
         .unwrap();
     for kind in ["notes", "tracks", "regions", "clips", "tempo"] {
-        // JSON records some integral positions as 1 and others as 1.0.
-        fn numbers(v: &mut Value) {
-            match v {
-                Value::Number(n) => *v = json!(n.as_f64().unwrap()),
-                Value::Array(a) => a.iter_mut().for_each(numbers),
-                Value::Object(m) => m.values_mut().for_each(numbers),
-                _ => {}
-            }
-        }
-        let mut a = native["score"][kind].clone();
-        let mut b = old["score"][kind].clone();
-        numbers(&mut a);
-        numbers(&mut b);
-        assert_eq!(a, b, "{kind}");
+        assert_eq!(native["score"][kind], old["score"][kind], "{kind}");
     }
     let rendered = endpin_session::render(
         &new,
@@ -259,19 +223,13 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
         desk.grants.registry(),
     )
     .unwrap();
-    compare(&rendered[..320000], &expected[..320000]);
-    let mut sum = 0.;
-    let mut peak = 0f32;
-    for (a, b) in rendered.iter().flatten().zip(expected.iter().flatten()) {
-        let delta = (a - b).abs();
-        peak = peak.max(delta);
-        sum += f64::from(delta).powi(2);
-    }
-    eprintln!(
-        "New vs saved example, full mix RMS difference {:.8}, peak delta {peak}",
-        (sum / (expected.len() * 2) as f64).sqrt()
-    );
-    let changed = d.dir.path().join("stock/Pocket.wav");
+    compare(&rendered, &expected);
+    assert_eq!(old["score"]["notes"].as_object().unwrap().len(), 236);
+    assert_eq!(rendered, expected);
+    let changed = d
+        .dir
+        .path()
+        .join(old["score"]["takes"]["Pocket"].as_str().unwrap());
     std::fs::write(&changed, b"edited by musician").unwrap();
     assert!(desk
         .request(&json!({"op":"open","path":path}), false)
@@ -304,7 +262,13 @@ fn starter_instrument_and_track_insert_use_their_own_inputs() {
 #[test]
 fn starter_insert_with_events_never_silently_drops_the_performance() {
     let mut d = Desktop::open("starter-events", Output::Manual);
-    assert!(d.reference().iter().any(|f| f[0].abs() > 0.1));
+    assert_eq!(
+        d.inspect(|s| s.snapshot()["score"]["effects"]["insert"]["events"]
+            .as_array()
+            .unwrap()
+            .len()),
+        2
+    );
     d.space();
     let error = d.wait_for_error();
     assert!(
@@ -364,7 +328,7 @@ fn varispeed_clip_keeps_pitch_ratio_and_source_offset_across_transport_and_edits
 #[test]
 fn unsupported_media_names_the_clip_once_and_leaves_the_song_stopped() {
     let mut d = Desktop::open("wide", Output::Manual);
-    assert_eq!(d.reference()[0], [0.125, 0.25]);
+    assert_eq!(d.app.song.as_ref().unwrap().frames, 128);
     d.space();
     let error = d.wait_for_error();
     assert!(error.contains("Cannot start song playback"), "{error}");
@@ -469,6 +433,7 @@ fn repeated_visits_seek_and_loop_follow_applied_position() {
 #[test]
 fn escape_aborts_drag_release_commits_once_and_undo_targets_our_group() {
     let mut d = Desktop::open("basic", Output::Manual);
+    let original = d.reference();
     let token = d.status()["token"].clone();
     d.space();
     d.pull(128);
@@ -476,10 +441,10 @@ fn escape_aborts_drag_release_commits_once_and_undo_targets_our_group() {
     let q = d.level(0.25);
     d.button(p, true);
     d.motion(q);
-    assert!((d.pull(128)[127][0] - d.reference()[255][0] * 0.125).abs() < 1e-6);
+    assert!((d.pull(128)[127][0] - original[255][0] * 0.125).abs() < 1e-6);
     d.key(Key::Escape, Modifiers::NONE);
     d.button(q, false);
-    assert_eq!(d.pull(128)[127], d.reference()[383]);
+    assert_eq!(d.pull(128)[127], original[383]);
     assert_eq!(d.status()["token"], token);
     d.button(p, true);
     d.motion(q);
@@ -488,7 +453,7 @@ fn escape_aborts_drag_release_commits_once_and_undo_targets_our_group() {
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
     d.peer("right", "0.5");
     let sample = d.pull(128)[127];
-    let reference = d.reference()[511];
+    let reference = original[511];
     assert_eq!(sample, [reference[0] * 0.125, reference[1] * 0.5]);
     d.key(Key::Z, Modifiers::COMMAND);
     d.saved();
@@ -525,13 +490,13 @@ fn pending_play_can_be_stopped_before_start() {
 }
 
 #[test]
-fn offline_processor_remains_editable_and_exportable() {
+fn unknown_kernel_remains_editable_but_cannot_export_audio() {
     let mut d = Desktop::open("offline", Output::Manual);
     d.space();
     assert!(!d.inspect(|s| s.prepared()));
     d.app.receive();
     assert!(
-        matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("sound.py")&&e.contains("instrument p"))
+        matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("sound.rs")&&e.contains("instrument p"))
     );
     assert!(!d.app.playing);
     d.app.dialog = Dialog::None;
@@ -541,29 +506,23 @@ fn offline_processor_remains_editable_and_exportable() {
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.5);
     let version = d.dir.path().join("copy.json");
-    let source = std::fs::read(d.dir.path().join("sound.py")).unwrap();
+    let source = std::fs::read(d.dir.path().join("sound.rs")).unwrap();
     d.app.send(json!({"op":"publish","path":version}));
     d.wait(|app| app.status.contains("copy.json"));
     let published: Value = serde_json::from_slice(&std::fs::read(&version).unwrap()).unwrap();
     let score = &published["metadata"]["arrangement"]["score"];
     assert_eq!(score["tracks"]["backing"]["gain"], 0.5);
     assert_eq!(score["instruments"]["p"]["params"]["depth"], 0.05);
-    assert_eq!(score["instruments"]["p"]["source"], "sound.py");
+    assert_eq!(score["instruments"]["p"]["source"], "sound.rs");
     assert_eq!(
-        std::fs::read(d.dir.path().join("sound.py")).unwrap(),
+        std::fs::read(d.dir.path().join("sound.rs")).unwrap(),
         source
     );
     let path = d.dir.path().join("export.wav");
     d.app.exporting = true;
     d.app.send(json!({"op":"export","regions":[],"path":path}));
-    assert!(d.wait_for_error().contains("sound.py"));
+    assert!(d.wait_for_error().contains("sound.rs"));
     assert!(!path.exists());
-    d.app.dialog = Dialog::None;
-    d.app.exporting = true;
-    d.app
-        .send(json!({"op":"legacy_export","regions":[],"path":path}));
-    d.wait(|a| !a.exporting);
-    assert!(path.metadata().unwrap().len() > 96000);
     assert_eq!(
         d.inspect(|s| s.object("instruments", "p")["value"]["params"]["depth"].clone()),
         0.05
@@ -576,7 +535,6 @@ mod processors;
 mod shutdown;
 mod sync;
 mod timing;
-mod upgrade;
 
 #[test]
 fn reconnect_checks_the_lost_receipt_without_replaying_or_undoing_the_peer() {
@@ -595,11 +553,7 @@ fn reconnect_checks_the_lost_receipt_without_replaying_or_undoing_the_peer() {
     }
     assert_ne!(d.status()["token"], original);
     d.app.control.take();
-    assert!(fixture(d.dir.path())
-        .args(["peer", "right", "gain", "0.5"])
-        .status()
-        .unwrap()
-        .success());
+    fixtures::gain(d.dir.path(), "right", "0.5");
     d.app.send(json!({"op":"open","path":workspace}));
     d.wait(|a| a.control.is_some());
     d.inspect(|_| ());
@@ -764,4 +718,20 @@ fn structural_authoring_reconciles_then_play_and_stop_buttons_share_the_session(
         .tracks
         .iter()
         .any(|t| t.name == "left" && !t.clips[0].wave.is_empty()));
+}
+impl Desktop {
+    pub(super) fn wait_for_error(&mut self) -> String {
+        let start = Instant::now();
+        loop {
+            self.frame(vec![]);
+            if let Dialog::Error(message) = &self.app.dialog {
+                return message.clone();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "expected a visible error"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
