@@ -2,6 +2,8 @@
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    roomful::use_bundled_compiler();
     if let Some(folder) = std::env::args_os().nth(1) {
         anyhow::ensure!(folder == "--listen", "Use JSON lines on stdin");
         return roomful::listen::serve(&std::path::PathBuf::from(

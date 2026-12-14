@@ -33,5 +33,5 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 winresource = "0.1"
 
 [patch.crates-io]
-endpin-session = { git = "https://github.com/philip-roy-jones/endpin.git", rev = "91b162b4d9834b32c09ff65403d616b146825ef4" }
+endpin-session = { git = "https://github.com/philip-roy-jones/endpin.git", rev = "0d4d522664bf24867fa43906040110be28c608e0" }
 airlathe-core = { git = "https://github.com/philip-roy-jones/airlathe.git", rev = "84c2ddc3173b47c51366400f9ba172792a9291fb" }

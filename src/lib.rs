@@ -21,6 +21,21 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Called at Windows startup, before creating workers. Prefer an explicit
+/// compiler path and never look in the opened song or working directory.
+#[cfg(windows)]
+pub fn use_bundled_compiler() {
+    const KEY: &str = "AIRLATHE_PYTHON_COMPILER";
+    if std::env::var_os(KEY).is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            let compiler = exe.with_file_name("airlathe-python.exe");
+            if compiler.is_file() {
+                std::env::set_var(KEY, compiler);
+            }
+        }
+    }
+}
+
 pub fn home() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("ROOMFUL_HOME") {
         return Ok(dir.into());

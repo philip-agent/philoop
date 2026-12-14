@@ -10,7 +10,7 @@ Use a current Rust toolchain and Git. Build from a trusted checkout with the two
 .\package.ps1 -Destination .\dist\Roomful
 ```
 
-This builds a portable folder. Open `roomful.exe` there. The matching `roomful-agent.exe` supplies the local authoring CLI and listening tool. Airlathe's `airlathe-audio.exe` provides speaker output. Keep them together. No Python installation, virtual environment or bundled interpreter is required.
+This builds a portable folder. Open `roomful.exe` there. The matching `roomful-agent.exe` supplies the local authoring CLI and listening tool. Airlathe's `airlathe-audio.exe` provides speaker output. The package includes `airlathe-python.exe` for building typed instruments and effects. Keep all four executables together. No Python installation, virtual environment or bundled interpreter is required.
 
 For a direct build on other platforms use `cargo build --release --locked --bins -p roomful` and `cargo build --release --locked -p airlathe-core --bin airlathe-audio`. Run `target/release/roomful`. See [native authoring](NATIVE.md) for the optional external compilers used when building new processors.
 

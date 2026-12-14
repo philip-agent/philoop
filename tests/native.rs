@@ -81,6 +81,9 @@ fn desktop(root: &Path, path: &Path, ids: &[String], play: bool) -> Result<Value
     );
     let report: Value = serde_json::from_slice(&output.stdout)?;
     ensure!(report["silent_open"] == true, "Unexpected launch playback");
+    if play {
+        ensure!(report["silent_stop"] == true, "Unexpected audio after Stop");
+    }
     Ok(report)
 }
 fn verify_mix(root: &Path, path: &Path, ids: &[String], wav: &Path) -> Result<()> {
@@ -229,14 +232,17 @@ fn checked_build(typed: bool) -> Result<()> {
     let root = dir.path();
     let path = root.join("test.sqlite");
     let mut cmd = app(root, "roomful-agent");
-    // Supply compiler locations explicitly. Even the build has an empty
-    // search path apart from the two copied binaries.
     if typed {
-        cmd.env(
-            "AIRLATHE_PYTHON_COMPILER",
-            std::env::var_os("AIRLATHE_PYTHON_COMPILER")
-                .expect("Supply a reviewed Airlathe compiler"),
-        );
+        let compiler = std::env::var_os("AIRLATHE_PYTHON_COMPILER")
+            .expect("Supply a reviewed Airlathe compiler");
+        #[cfg(windows)]
+        {
+            fs::copy(compiler, root.join("airlathe-python.exe"))?;
+            cmd.env("PATH", "").current_dir(root.join("data"));
+            fs::create_dir_all(root.join("data"))?;
+        }
+        #[cfg(not(windows))]
+        cmd.env("AIRLATHE_PYTHON_COMPILER", compiler);
     } else {
         let tc = airlathe_core::processor::Toolchain::discover();
         for (key, value) in [
@@ -318,6 +324,10 @@ fn checked_build(typed: bool) -> Result<()> {
         }
     }
     drop(cli);
+    #[cfg(windows)]
+    if typed {
+        fs::remove_file(root.join("airlathe-python.exe"))?;
+    }
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(desktop(root, &path, &[], false)?["token"], built["token"]);
     assert!(desktop(root, &path, &[], true).is_err());

@@ -108,6 +108,10 @@ pub fn desktop() -> Result<()> {
                 && state["fault"].is_null(),
             "Unexpected change or gap {state}"
         );
+        app.send(json!({"op":"stop"}));
+        let silence = app.control.as_ref().unwrap().inspect(|s| s.pull(128))?;
+        ensure!(silence == vec![[0.; 2]; 128], "Audio after Stop");
+        result["silent_stop"] = json!(true);
         result["pcm_sha256"] = json!(digest);
         result["peak"] = json!(peak);
     }

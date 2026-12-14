@@ -945,6 +945,8 @@ impl Studio {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    roomful::use_bundled_compiler();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--check-desktop")
