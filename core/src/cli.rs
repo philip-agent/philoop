@@ -341,7 +341,7 @@ fn configure(r: &mut Value, host: &Value, probe: bool) -> Result<()> {
 
 fn checkout_python(args: &[&str]) -> Result<Value> {
     let python = env::var_os("AIRLATHE_PYTHON").context("missing checkout Python host")?;
-    let output = std::process::Command::new(python)
+    let output = airlathe_core::helper(python)
         .args(["-m", "airlathe"])
         .args(args)
         .output()

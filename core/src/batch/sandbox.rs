@@ -99,7 +99,7 @@ fn commands(cli: &Path, config: &Path, name: &str, limits: &Limits) -> (Command,
         "unix:///var/run/docker.sock"
     };
     let command = || {
-        let mut cmd = Command::new(cli);
+        let mut cmd = crate::helper(cli);
         cmd.arg("--config")
             .arg(config)
             .args(["--host", host])

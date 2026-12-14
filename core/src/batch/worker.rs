@@ -283,7 +283,7 @@ pub(super) fn host(mut request: Value) -> Result<Value> {
         return super::run(request, &mut |_| bail!("processor host unavailable"));
     }
     let mut cmd = if python {
-        let mut cmd = Command::new(
+        let mut cmd = crate::helper(
             config["python"]
                 .as_str()
                 .context("selected nodes require a Python processor host")?,
@@ -296,7 +296,7 @@ pub(super) fn host(mut request: Value) -> Result<Value> {
             request["environment"]["worker_sha256"] == sha(binary)?,
             "Batch worker binary changed"
         );
-        let mut cmd = Command::new(binary);
+        let mut cmd = crate::helper(binary);
         cmd.arg("--batch-worker");
         cmd
     };

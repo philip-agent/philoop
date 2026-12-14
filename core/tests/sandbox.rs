@@ -1,7 +1,7 @@
 //! A failed standalone sandbox request must never become a trusted render.
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::{fs, process::Command};
+use std::fs;
 
 #[test]
 fn missing_local_engine_rejects_native_preview_before_export() -> Result<()> {
@@ -14,7 +14,7 @@ fn missing_local_engine_rejects_native_preview_before_export() -> Result<()> {
     fs::write(root.join("score.json"), serde_json::to_vec(&p)?)?;
     let image = format!("sha256:{}", "3".repeat(64));
     for (id, reason) in [("latest", "image"), (image.as_str(), "local Docker")] {
-        let output = Command::new(env!("CARGO_BIN_EXE_airlathe"))
+        let output = airlathe_core::helper(env!("CARGO_BIN_EXE_airlathe"))
             .current_dir(&root)
             .env("PATH", "")
             .env("AIRLATHE_SANDBOX_IMAGE", id)

@@ -2,11 +2,12 @@
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests import _process
 
 from airlathe import _mix
 
@@ -47,7 +48,7 @@ assert expected["mix"]["backend"] == "rust"
 assert actual["core_sha256"] == expected["mix"]["sha256"]
 assert ep._mix.LIBRARY.parent == repo / "airlathe"
 """
-        subprocess.run([sys.executable, "-c", code, self.other], check=True, cwd=ROOT,
+        _process.run([sys.executable, "-c", code, self.other], check=True, cwd=ROOT,
                        env=dict(os.environ, AIRLATHE_MIX="auto", PYTHONPATH=str(ROOT)), timeout=20)
 
     def test_cli_schema_works_when_forced_rust_is_missing_but_render_fails(self):
@@ -55,7 +56,7 @@ assert ep._mix.LIBRARY.parent == repo / "airlathe"
             env = dict(os.environ, AIRLATHE_MIX="rust")
             env.pop("PYTHONSAFEPATH", None)
             env.pop("PYTHONPATH", None)
-            return subprocess.run([sys.executable, "-m", "airlathe", *args], cwd=self.other,
+            return _process.run([sys.executable, "-m", "airlathe", *args], cwd=self.other,
                                   env=env, capture_output=True, timeout=20)
 
         schema = cli("describe", "--section", "schema")
@@ -92,7 +93,7 @@ assert r.audio().tolist() == [[.125, .125]]
         # A module beside the selected install must not shadow a processor's
         # working-directory helper. Both directories also contain Airlathe.
         (selected / "local_helper.py").write_text("value = 0.75\n")
-        subprocess.run([sys.executable, "-c", code, selected], check=True,
+        _process.run([sys.executable, "-c", code, selected], check=True,
                        cwd=self.other, env=env, timeout=20)
 
     def test_v1_processor_imports_do_not_shadow_producer_in_caller(self):
@@ -125,7 +126,7 @@ assert (again.store / ".endpin.lock").is_file()
 assert again.audio().tolist() == r.audio().tolist() == [[.25] * 4]
 assert sys.modules["endpin"] is endpin and "endpin.network" not in sys.modules
 """
-        subprocess.run([sys.executable, "-c", code, ROOT], cwd=self.other, check=True, timeout=20)
+        _process.run([sys.executable, "-c", code, ROOT], cwd=self.other, check=True, timeout=20)
 
     def test_safe_path_does_not_prepend_working_directory(self):
         helpers = self.other.parent / "trusted"
@@ -147,6 +148,6 @@ print(airlathe.render(p).audio()[0, 0])
             with self.subTest(flags=flags, setting=setting):
                 env = dict(os.environ, AIRLATHE_MIX="numpy", PYTHONSAFEPATH=setting,
                            PYTHONPATH=str(helpers))
-                out = subprocess.check_output([sys.executable, *flags, "-c", code, ROOT],
+                out = _process.check_output([sys.executable, *flags, "-c", code, ROOT],
                                               cwd=self.other, env=env, timeout=20)
                 self.assertEqual(float(out), .25)

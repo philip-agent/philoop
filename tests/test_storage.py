@@ -1,11 +1,12 @@
 """Collection exercises only throwaway stores containing synthetic signals."""
 
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests import _process
 
 import airlathe as ep
 from airlathe import storage
@@ -114,7 +115,7 @@ else:
             with storage.guard(self.store, create=False):
                 with self.assertRaisesRegex(RuntimeError, "busy"):
                     storage.collect(self.store, apply=True)
-            subprocess.run([sys.executable, "-c", code, str(self.store)], check=True, timeout=10,
+            _process.run([sys.executable, "-c", code, str(self.store)], check=True, timeout=10,
                            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])))
         with storage._locked(self.store, create=False, exclusive=True):
             with self.assertRaisesRegex(RuntimeError, "busy"):

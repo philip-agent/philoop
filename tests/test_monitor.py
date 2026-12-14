@@ -1,11 +1,12 @@
 """Insert worker protocol, persistent processor state and Batch equivalence."""
 
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests import _process
 
 import numpy as np
 
@@ -52,7 +53,7 @@ class MonitorTests(unittest.TestCase):
     def worker(self, raw=None):
         if raw is None:
             raw = self.x.T.tobytes()
-        return subprocess.run([sys.executable, "-P", str(WORKER)], cwd=self.root,
+        return _process.run([sys.executable, "-P", str(WORKER)], cwd=self.root,
                               input=json.dumps(self.config).encode() + b"\n" + raw,
                               capture_output=True, timeout=15)
 

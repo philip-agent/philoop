@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
@@ -27,7 +27,7 @@ fn start(root: &Path, options: Value) -> Result<Child> {
     req.as_object_mut()
         .unwrap()
         .extend(options.as_object().unwrap().clone());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_airlathe-audio"))
+    let mut child = airlathe_core::helper(env!("CARGO_BIN_EXE_airlathe-audio"))
         .current_dir(root)
         .arg("run")
         .stdin(Stdio::piped())

@@ -1,9 +1,10 @@
 """Run all CLAP module calls in disposable processes, even during tests."""
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests import _process
 
 from tests.clap_fixture import build_plugin
 
@@ -27,7 +28,7 @@ plugin = sys.argv[1]
 test = unittest.TestCase()
 a = np.array([np.linspace(0, 1, 1031), np.linspace(1, -1, 1031)], dtype=np.float32)
 """
-        result = subprocess.run(
+        result = _process.run(
             [sys.executable, "-c", preamble + script, str(self.plugin)], cwd=ROOT,
             capture_output=True, text=True, timeout=15,
         )

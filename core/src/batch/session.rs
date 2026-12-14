@@ -118,7 +118,7 @@ fn prepare(request: &Value) -> Result<Value> {
 }
 
 fn launch_command(request: &Value, body: &Value) -> Result<Command> {
-    let mut cmd = Command::new(text(request, "binary"));
+    let mut cmd = crate::helper(text(request, "binary"));
     cmd.arg("run");
     if let Some(chain) = body["effects"]["chain"].as_array() {
         if chain.iter().all(|n| n["op"] == "plugin") {
@@ -152,7 +152,8 @@ fn launch_command(request: &Value, body: &Value) -> Result<Command> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
     Ok(cmd)
 }
@@ -160,7 +161,7 @@ fn launch_command(request: &Value, body: &Value) -> Result<Command> {
 fn devices(binary: &str) -> Result<Value> {
     let mut output = tempfile::tempfile()?;
     let mut diagnostic = tempfile::tempfile()?;
-    let process = Command::new(binary)
+    let process = crate::helper(binary)
         .arg("devices")
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)

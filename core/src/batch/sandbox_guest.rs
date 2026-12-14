@@ -137,7 +137,7 @@ pub(super) fn process(packet: impl Read, mut output: impl Write, job: &Path) -> 
     req["environment"] = json!({"mix":{"backend":"rust"}});
     if worker::needs_python(&req)? {
         serde_json::to_writer(fs::File::create_new(job.join("request.json"))?, &req)?;
-        let status = Command::new("/usr/local/bin/python")
+        let status = crate::helper("/usr/local/bin/python")
             .args(["-I", "-B", "/opt/airlathe/airlathe/_sandbox_worker.py"])
             .arg(job)
             .stdin(Stdio::null())

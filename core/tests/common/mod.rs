@@ -2,10 +2,10 @@
 use anyhow::{ensure, Context, Result};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde_json::Value;
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 fn invoke(root: &Path, args: &[&str], status: i32) -> Result<Value> {
-    let output = Command::new(env!("CARGO_BIN_EXE_airlathe"))
+    let output = airlathe_core::helper(env!("CARGO_BIN_EXE_airlathe"))
         .current_dir(root)
         .args(args)
         .env("PATH", "")

@@ -19,9 +19,11 @@ class BuildRuntime(build_py):
         super().run()
         manifest = Path(__file__).resolve().parent / "core" / "Cargo.toml"
         options = ["--manifest-path", str(manifest), "--locked"]
-        subprocess.run(["cargo", "build", "--release", *options], check=True)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(["cargo", "build", "--release", *options], check=True, creationflags=flags)
         metadata = subprocess.check_output(
-            ["cargo", "metadata", "--no-deps", "--format-version", "1", *options])
+            ["cargo", "metadata", "--no-deps", "--format-version", "1", *options],
+            creationflags=flags)
         release = Path(json.loads(metadata)["target_directory"]) / "release"
         dest = Path(self.build_lib) / "airlathe"
         dest.mkdir(parents=True, exist_ok=True)

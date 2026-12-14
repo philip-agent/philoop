@@ -1,11 +1,12 @@
 """Cross-language manifest, store lock and NumPy reference checks."""
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests import _process
 
 import numpy as np
 
@@ -30,7 +31,7 @@ class BatchInteropTests(unittest.TestCase):
     def cli(self, *args, ok=True):
         env = os.environ.copy()
         env.pop("AIRLATHE_VST3_ADAPTER", None)
-        proc = subprocess.run([CLI, *args], cwd=self.root, env=env, capture_output=True, timeout=20)
+        proc = _process.run([CLI, *args], cwd=self.root, env=env, capture_output=True, timeout=20)
         self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
         return json.loads(proc.stdout if ok else proc.stderr)
 

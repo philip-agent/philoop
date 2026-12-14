@@ -96,14 +96,14 @@ impl Monitor {
         python: OsString,
         script: OsString,
     ) -> Result<(Self, Ports)> {
-        Self::launch(plan, clock, Command::new(python).arg("-P").arg(script))
+        Self::launch(plan, clock, crate::helper(python).arg("-P").arg(script))
     }
 
     pub fn start_clap(plan: &Plan, clock: Arc<Clock>) -> Result<(Self, Ports)> {
         Self::launch(
             plan,
             clock,
-            Command::new(std::env::current_exe()?).arg("clap-monitor"),
+            crate::helper(std::env::current_exe()?).arg("clap-monitor"),
         )
     }
 

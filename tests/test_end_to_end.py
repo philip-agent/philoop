@@ -2,12 +2,13 @@
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
 import wave
 from pathlib import Path
+
+from tests import _process
 
 import numpy as np
 import airlathe as ep
@@ -83,7 +84,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cli_checkout_and_integrity(self):
         def cli(*args, ok=True):
-            proc = subprocess.run([sys.executable, "-m", "airlathe", *args],
+            proc = _process.run([sys.executable, "-m", "airlathe", *args],
                                   capture_output=True, timeout=15)
             self.assertEqual(proc.returncode, 0 if ok else 1, proc.stderr)
             return json.loads(proc.stdout if ok else proc.stderr)

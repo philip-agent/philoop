@@ -207,7 +207,7 @@ fn docker_receives_local_socket_private_settings_and_no_mounts() {
 fn cli_overflow_timeout_and_failure_close_without_retry() -> Result<()> {
     let exe = env::current_exe()?;
     let command = |flag: &str| {
-        let mut cmd = Command::new(&exe);
+        let mut cmd = crate::helper(&exe);
         cmd.arg(flag).stderr(Stdio::null()).stdout(Stdio::null());
         cmd
     };

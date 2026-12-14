@@ -1,6 +1,6 @@
 //! Build the optional Windows x64 VST3 adapter against external SDK headers.
 use anyhow::{bail, ensure, Context, Result};
-use std::{env, path::Path, process::Command};
+use std::{env, path::Path};
 
 const USAGE: &str = "cargo run --manifest-path core/Cargo.toml --locked --example build_vst3 -- \
     [--sdk SDK_DIRECTORY] [--compiler g++]";
@@ -34,7 +34,7 @@ fn main() -> Result<()> {
         .unwrap()
         .join("native");
     let target = native.join("airlathe_vst3.dll");
-    let status = Command::new(&compiler)
+    let status = airlathe_core::helper(&compiler)
         .args(["-std=c++17", "-O2", "-Wall", "-Wextra", "-isystem"])
         .arg(sdk)
         .args(["-shared", "-static", "-s"])

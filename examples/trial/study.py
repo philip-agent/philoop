@@ -13,6 +13,7 @@ from airlathe import audio
 
 
 HERE = Path(__file__).resolve().parent
+BACKGROUND = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROJECTS = HERE / "generated"
 OUT = HERE.parents[1] / "artifacts/local/trial"
 STORE = ".airlathe/trial"
@@ -31,7 +32,7 @@ def prepare():
     module = build / "gain.clap"
     flags = ["-Wl,--no-insert-timestamp"] if sys.platform == "win32" else []
     subprocess.run(["gcc", "-std=c11", "-shared", "-fPIC", "-O2", *flags,
-                    "-o", module, "tests/fixture.clap.c"], check=True)
+                    "-o", module, "tests/fixture.clap.c"], check=True, creationflags=BACKGROUND)
     digest = hashlib.sha256(module.read_bytes()).hexdigest()
     pinned = OUT / f"{digest}.clap"
     shutil.copyfile(module, pinned)
@@ -152,7 +153,7 @@ def compose():
             run.export(OUT / f"{label}-tines.wav", "tines")
     (OUT / "runs.json").write_text(json.dumps({k: str(r.path) for k, r in runs.items()}))
     sys.stdout.flush()
-    subprocess.run([sys.executable, __file__, "verify"], check=True)
+    subprocess.run([sys.executable, __file__, "verify"], check=True, creationflags=BACKGROUND)
 
 
 if __name__ == "__main__":

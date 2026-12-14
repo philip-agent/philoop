@@ -8,6 +8,21 @@ pub mod record;
 pub mod transport;
 pub const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
+/// Construct a background helper with explicit standard streams supplied by
+/// the caller. A Windows GUI host must not open a console per worker.
+#[doc(hidden)]
+pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let command = std::process::Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut child = command;
+        child.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        child
+    };
+    command
+}
+
 use std::mem::size_of;
 use std::ops::Range;
 use std::slice;

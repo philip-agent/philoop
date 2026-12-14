@@ -2,12 +2,13 @@
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from tests import _process
 
 import numpy as np
 
@@ -53,7 +54,7 @@ class MixTests(unittest.TestCase):
             self.assertIsNone(info["transport"]["mixer"])
             self.assertEqual(info["transport"]["mixer_requested"], "invalid")
             self.assertNotIn(mode, json.dumps(info))
-            schema = subprocess.check_output(
+            schema = _process.check_output(
                 [sys.executable, "-B", "-m", "airlathe", "describe", "--section", "schema"],
                 cwd=Path(__file__).resolve().parents[1])
             self.assertEqual(json.loads(schema), info["schema"])

@@ -8,6 +8,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from tests import _process
+
 import numpy as np
 import airlathe as ep
 from airlathe import audio, transport
@@ -27,7 +29,7 @@ class TransportTests(unittest.TestCase):
         audio.write(self.src, np.linspace(-1, .9, 101), 44100, pcm16=True)
         args = [sys.executable, "-m", "airlathe", "rehearse", self.src, self.take,
                 "--monitor-file", self.monitor, "--block", "32"]
-        first = subprocess.run(args, capture_output=True, check=True)
+        first = _process.run(args, capture_output=True, check=True)
         self.assertEqual(json.loads(first.stdout)["rate"], 44100)
         mono = audio.read(self.src)[1]
         np.testing.assert_array_equal(audio.read(self.monitor)[1], np.repeat(mono, 2, axis=0))

@@ -5,11 +5,7 @@ use airlathe_core::batch;
 use anyhow::{ensure, Result};
 use common::{check_audio, cli, fails, read};
 use serde_json::{json, Value};
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{fs, path::Path, process::Stdio};
 
 const EXAMPLE: &str = include_str!("../../examples/native.json");
 
@@ -143,7 +139,7 @@ fn option_like_names_and_private_json_keys_survive_graph_replacement() -> Result
 
     // The audio executable has its own request parser for the same graph.
     let request = json!({"graph":graph,"edits":edits,"rate":48000,"frames":4,"output":"patch.wav"});
-    let mut child = Command::new(env!("CARGO_BIN_EXE_airlathe-audio"))
+    let mut child = airlathe_core::helper(env!("CARGO_BIN_EXE_airlathe-audio"))
         .current_dir(root)
         .arg("process")
         .stdin(Stdio::piped())
@@ -264,7 +260,7 @@ fn exclusive_store_lock_and_timeout_prevent_publication_then_allow_retry() -> Re
 #[test]
 fn clap_recalls_state_checks_pins_and_recovers_from_worker_death() -> Result<()> {
     let Some(cc) = ["gcc", "clang"].into_iter().find(|cc| {
-        Command::new(cc)
+        airlathe_core::helper(cc)
             .arg("--version")
             .output()
             .is_ok_and(|out| out.status.success())
@@ -281,7 +277,7 @@ fn clap_recalls_state_checks_pins_and_recovers_from_worker_death() -> Result<()>
         (&gain, "-DTEST_WORKER_OUTPUT"),
         (&crash, "-DTEST_WORKER_DEATH"),
     ] {
-        let mut compiler = Command::new(cc);
+        let mut compiler = airlathe_core::helper(cc);
         if !cfg!(windows) {
             compiler.arg("-fPIC");
         }
@@ -367,7 +363,7 @@ fn rehearse_clap(root: &Path, gain: &Path, crash: &Path, expected: &[f32]) -> Re
         let request = json!({"mode":"rehearse","source":"dry.wav","take":format!("{name}.wav"),
             "monitor_file":format!("{name}-wet.wav"),"output_channels":2,"block":512,"slots":8,
             "monitor_gain":1,"backing_gain":1,"effects":{"root":root,"chain":[node]}});
-        let mut child = Command::new(env!("CARGO_BIN_EXE_airlathe-audio"))
+        let mut child = airlathe_core::helper(env!("CARGO_BIN_EXE_airlathe-audio"))
             .current_dir(root)
             .env("PATH", "")
             .args(["run", "--clap-monitor"])
@@ -421,7 +417,7 @@ fn checkout_discovers_local_vst3_build_without_python() -> Result<()> {
     )?;
     fs::create_dir(root.join("native"))?;
     let probe = |args: &str| -> Result<Value> {
-        let result = Command::new("cmd.exe")
+        let result = airlathe_core::helper("cmd.exe")
             .current_dir(root)
             .args(["/d", "/c", "airlathe.cmd", "describe"])
             .args(args.split_whitespace())

@@ -1,11 +1,12 @@
 """Python Live CLI and Session interoperability with the native transport."""
 import json
-import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+
+from tests import _process
 
 import numpy as np
 
@@ -57,7 +58,7 @@ class LiveTests(unittest.TestCase):
         audio.write(self.src, np.zeros(101), 48000)
         graph = self.root / "graph.json"
         graph.write_text(json.dumps(ep.describe()["live"]["example"]))
-        result = subprocess.run([sys.executable, "-m", "airlathe", "rehearse", self.src, self.take,
+        result = _process.run([sys.executable, "-m", "airlathe", "rehearse", self.src, self.take,
                                  "--monitor-file", self.wet, "--graph", graph, "--tap", "wave"],
                                 capture_output=True, check=True, timeout=15)
         self.assertEqual(json.loads(result.stdout)["graph"]["taps"], ["wave"])

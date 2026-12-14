@@ -1,13 +1,14 @@
 """Committed incremental DSP, shared chunks and execution policy routing."""
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
+
+from tests import _process
 
 import numpy as np
 
@@ -170,7 +171,7 @@ class RevisionTests(unittest.TestCase):
         base = ep.render(self.p, **self.opts)
         path = ep.save(self.edit, self.root/"project.json")
         def cli(*args):
-            result = subprocess.check_output([sys.executable, "-m", "airlathe", *args,
+            result = _process.check_output([sys.executable, "-m", "airlathe", *args,
                                               "--store", self.store], timeout=30)
             return json.loads(result)
         self.assertIn("resume", cli("render",path,"--base",base.path)["nodes"]["delay"])
@@ -189,7 +190,7 @@ class RevisionTests(unittest.TestCase):
             self.assertFalse(report["executed"])
             self.assertIn("missing.py", report["files"])
             self.assertTrue(any(n["op"] == "plugin" and not n["selected"] for n in report["executable"]))
-            self.assertEqual(json.loads(subprocess.check_output(
+            self.assertEqual(json.loads(_process.check_output(
                 [sys.executable, "-m", "airlathe", "inspect", path])), report)
             with self.assertRaises(ValueError):
                 ep.run(path, policy="unknown")

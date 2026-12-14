@@ -29,7 +29,14 @@ def main():
         if args == ["--host-info"]:
             sys.stdout.buffer.write(canonical(config))
             return 0
-        with subprocess.Popen([_native.WORKER, "--python-host", *args], stdin=subprocess.PIPE) as proc:
+        flags = 0
+        if sys.platform == "win32":
+            import ctypes
+            # Keep the console group for Ctrl-C in an interactive terminal.
+            if not ctypes.windll.kernel32.GetConsoleWindow():
+                flags = subprocess.CREATE_NO_WINDOW
+        with subprocess.Popen([_native.WORKER, "--python-host", *args],
+                              creationflags=flags, stdin=subprocess.PIPE) as proc:
             try:
                 proc.communicate(canonical(config))
             except KeyboardInterrupt:

@@ -2,12 +2,13 @@
 
 import json
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+
+from tests import _process
 
 import numpy as np
 
@@ -153,7 +154,7 @@ class CheckpointTests(unittest.TestCase):
     def test_cli_preview_accepts_a_manifest_path(self):
         run = ep.render(self.p, **self.opts)
         path = ep.save(self.edit(), self.root / "edited.json")
-        result = subprocess.run([sys.executable, "-m", "airlathe", "preview", path, "--base", run.path,
+        result = _process.run([sys.executable, "-m", "airlathe", "preview", path, "--base", run.path,
                                  "--start", "55", "--stop", "59", "--store", self.store],
                                 check=True, timeout=30, capture_output=True)
         m = json.loads(result.stdout)
