@@ -474,3 +474,36 @@ fn fault_in_prefix_rejects_only_the_new_start() -> Result<()> {
     assert!(!s.status().failed);
     Ok(())
 }
+
+#[test]
+#[ignore = "trusted intentional typed processor faults"]
+fn cli_reports_fault_and_frame_without_publishing() -> Result<()> {
+    for (body, reason, at) in [
+        ("for _ in range(16):\n        for _ in range(16):\n            level = (level * level + 0.125) / (level + 1.125)\n    return level", "ProcessorFuel", 0),
+        ("return 0.5 / level", "ProcessorTrap", 1),
+    ] {
+        let mut spec = arc();
+        spec.source = format!(
+            "def tick(rate: float, freq: float, gate: float, level: float) -> float:\n    {body}\n"
+        );
+        let p = build(&spec)?;
+        let chain = Chain {
+            version: 1,
+            rate: 48000,
+            frames: 3,
+            chain: vec![stage(&p, vec![e(1, 2, 0.)])?],
+        };
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("chain.json"), serde_json::to_vec(&chain)?)?;
+        let out = helper(env!("CARGO_BIN_EXE_airlathe"))
+            .current_dir(dir.path())
+            .env("PATH", "")
+            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .args(["processor-render", "chain.json", "--authorize", &chain.inspect()?, "--wav", "out.wav"])
+            .output()?;
+        assert!(!out.status.success() && !dir.path().join("out.wav").exists());
+        let err: serde_json::Value = serde_json::from_slice(&out.stderr)?;
+        assert!(err["message"].as_str().unwrap().contains(&format!("{reason} at project frame {at} (output frame {at})")), "{err}");
+    }
+    Ok(())
+}

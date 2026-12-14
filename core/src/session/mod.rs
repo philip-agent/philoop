@@ -963,15 +963,26 @@ impl Session {
                 e.state.fault = Some(Fault::MissingPage);
                 e.state.fault_at = e.state.clock;
                 self.feedback.publish(e);
-                return Err(error);
+                return Err(error).with_context(|| {
+                    format!(
+                        "MissingPage at project frame {} (output frame {})",
+                        e.state.position, e.state.fault_at
+                    )
+                });
             }
             e.process(part);
             self.feedback.publish(e);
-            ensure!(
-                !e.state.failed,
-                "invalid signal or missing source page at {}",
-                e.state.position
-            );
+            if e.state.failed {
+                let fault = e
+                    .state
+                    .fault
+                    .context("manual render failed without a reported cause")?;
+                anyhow::bail!(
+                    "{fault:?} at project frame {} (output frame {})",
+                    e.state.position,
+                    e.state.fault_at
+                );
+            }
         }
         Ok(out)
     }
