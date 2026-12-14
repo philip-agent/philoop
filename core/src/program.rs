@@ -467,9 +467,39 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
 
 /// Expand polyphony into independent Airlathe stages with the original
 /// approved sources, compiled images and schedules. No compilation or DSP.
-pub(crate) fn stages(project: &Value, registry: &crate::Registry) -> Result<Value> {
+pub(crate) fn stages(
+    project: &Value,
+    registry: &crate::Registry,
+    request: &Value,
+) -> Result<Value> {
+    // Airlathe validates every node. Keep alternatives in the verified
+    // revision, then lower only the requested outputs of the playback copy.
+    let mut roots = if request.get("targets").is_some() {
+        crate::arrange::names(request, "targets")?.collect::<Vec<_>>()
+    } else {
+        vec![project["output"].as_str().context("output")?]
+    };
+    let first = *roots.first().context("expected at least one target")?;
+    let mut reachable = std::collections::BTreeSet::new();
+    let nodes = object(&project["nodes"])?;
+    while let Some(name) = roots.pop() {
+        if reachable.insert(name) {
+            let node = nodes
+                .get(name)
+                .with_context(|| format!("unknown target {name}"))?;
+            roots.extend(airlathe_core::batch::project::parents(node));
+        }
+    }
     let mut result = project.clone();
-    for (name, node) in object(&project["nodes"])? {
+    result["nodes"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|id, _| reachable.contains(id.as_str()));
+    if !reachable.contains(project["output"].as_str().context("output")?) {
+        result["output"] = json!(first);
+    }
+    for name in reachable {
+        let node = &nodes[name];
         ensure!(
             !matches!(node["op"].as_str(), Some("native" | "stock")),
             "{name} requires the native session"

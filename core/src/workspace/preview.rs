@@ -209,7 +209,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
             matches!(op, "render" | "preview" | "play_graph"),
             "engine is for Batch preview/render only"
         );
-        let graph = crate::program::stages(&v["project"], &registry)?;
+        let graph = crate::program::stages(&v["project"], &registry, r)?;
         if op == "play_graph" {
             return Ok(json!({"authorize":digest(&graph)?,"project":graph}));
         }

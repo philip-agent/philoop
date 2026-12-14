@@ -388,7 +388,7 @@ impl Audio {
         }
         for kind in ["clips", "notes"] {
             for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
-                if kind == "notes" && a.is_scheduled(score, id)? {
+                if kind == "notes" && !a.direct_voice(score, id)? {
                     continue;
                 }
                 let hit = a.hit(score, kind, id)?;
@@ -427,19 +427,14 @@ impl Audio {
         self.scheduled.insert((kind.into(), key.into()), ids);
         Ok(())
     }
-    fn is_scheduled(&self, score: &Score, key: &str) -> Result<bool> {
+    // Only routed native and stock instruments create individual hits.
+    // Compiled instruments use their schedules. A disconnected alternative
+    // stays in the score and has no destination, even on a live note edit.
+    fn direct_voice(&self, score: &Score, key: &str) -> Result<bool> {
         let inst = score.raw["notes"][key]["instrument"]
             .as_str()
             .context("note instrument")?;
-        if score.raw["instruments"][inst]["op"] != "processor" {
-            return Ok(false);
-        }
-        ensure!(
-            self.scheduled
-                .contains_key(&("instruments".into(), inst.into())),
-            "unassigned instrument {inst}"
-        );
-        Ok(true)
+        Ok(self.instruments.contains_key(inst))
     }
     fn hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
         self.build_hit(score, kind, key)
@@ -558,7 +553,7 @@ impl Audio {
             ) {
                 continue;
             } else if score.raw[kind].get(key).is_some()
-                && !(kind == "notes" && self.is_scheduled(score, key)?)
+                && (kind != "notes" || self.direct_voice(score, key)?)
             {
                 let hit = self.hit(score, kind, key)?;
                 active.push((hit.id, true));
