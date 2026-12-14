@@ -734,9 +734,13 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         | "analyze"
         | "analyze_wav"
         | "compare_wav" => return crate::tools::tool(op, path, &r),
-        "save_revision" | "branch" => return handoff::save(path, &r),
+        "save_revision" | "branch" => return handoff::save(path, &r, shared),
         "export_session" => {
-            return export_session(r["revisions"].as_array().context("revisions")?, path)
+            return handoff::export_access(
+                r["revisions"].as_array().context("revisions")?,
+                path,
+                shared,
+            )
         }
         "open_session" => return Ok(json!(open_session(path)?)),
         "diff" => {
@@ -934,11 +938,12 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             if op == "fork" {
                 new_workspace(out()?, &v, &v["origin"], shared)
             } else {
-                publish(
+                revision::publish_access(
                     out()?,
                     &v,
                     &v["origin"],
                     r.get("decision").unwrap_or(&json!({})),
+                    shared,
                 )
             }
         }

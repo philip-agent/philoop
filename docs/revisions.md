@@ -1,5 +1,13 @@
 # Handoff and revision identity
 
+For a collaborative folder, `shared:true` on `create`, `fork`, `checkout`,
+`publish`, `save_revision`, `branch` and `export_session` requests normal
+creation permissions for the new workspaces, origins, revision JSONs and
+session index. Unix applies the process umask to mode 0666. Windows uses
+inherited directory permissions. Existing files, access rules and original
+assets stay unchanged. Choose new names and a folder already accessible
+to the collaborators. Sharing grants no processor execution rights.
+
 The seal at metadata.endpin binds the version, parent ID or null, a decision object, relative file SHA-256 pins and the complete graph. The ID uses Airlathe's canonical graph digest before insertion of the ID. Renaming a sibling JSON file preserves its ID. The project hash also covers the ID. Verify the ID from an independent trusted channel.
 
 Version 1 preserves the existing ID when all clock values survive canonical JSON. Airlathe hashes decimals as binary64. If an exact beat or tempo has additional precision, Endpin uses seal version 2 and adds a `timing` digest of those additional rational values by score location, including unused regions. The review digest and diff also account for that precision. The generated graph and arrangement digest stay v1. A legacy seal with unbound extra digits cannot prove its timing and fails verification. To recover such an alpha project, review the original score and asset pins independently and create a new sibling from those trusted declarations. Use fraction strings for deliberate exact edits. Editable proposals preserve the existing digits of a decimal resubmitted as the same binary64 value.

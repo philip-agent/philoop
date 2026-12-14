@@ -1,5 +1,8 @@
 //! Immutable revisions, including unarranged Airlathe graphs.
-use super::{arrange, check_files, object, publish, revision, root, string, view};
+use super::{
+    arrange, check_files, object, revision, revision::publish_access, root, staged_file, string,
+    view,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -7,7 +10,6 @@ use std::{
     fs,
     path::Path,
 };
-use tempfile::NamedTempFile;
 
 fn keys(a: &Value, b: &Value) -> BTreeSet<String> {
     a.as_object()
@@ -57,7 +59,7 @@ pub fn diff(a: &Value, b: &Value) -> Value {
     changes
 }
 
-pub(super) fn save(path: &Path, r: &Value) -> Result<Value> {
+pub(super) fn save(path: &Path, r: &Value, shared: bool) -> Result<Value> {
     let parent = if r["op"] == "branch" {
         revision(&path.canonicalize()?, Some(&r["expected"]), false)?
     } else {
@@ -91,11 +93,12 @@ pub(super) fn save(path: &Path, r: &Value) -> Result<Value> {
         }
     }
     let files = check_files(&graph, &root(&dest)?, &pins)?;
-    publish(
+    publish_access(
         &dest,
         &view(graph, files)?,
         &parent["id"],
         r.get("decision").unwrap_or(&json!({})),
+        shared,
     )
 }
 
@@ -129,6 +132,10 @@ pub fn open_session(dir: &Path) -> Result<Vec<Value>> {
 }
 
 pub fn export_session(entries: &[Value], out: &Path) -> Result<Value> {
+    export_access(entries, out, false)
+}
+
+pub(super) fn export_access(entries: &[Value], out: &Path, shared: bool) -> Result<Value> {
     ensure!(!entries.is_empty(), "expected revisions");
     let staging = tempfile::tempdir_in(root(out)?)?;
     let dir = staging.path();
@@ -154,12 +161,12 @@ pub fn export_session(entries: &[Value], out: &Path) -> Result<Value> {
             ensure!(src.starts_with(base), "input escapes root");
             std::io::copy(&mut fs::File::open(src)?, &mut fs::File::create_new(dest)?)?;
         }
-        let saved = publish(&dir.join(name), &v, &v["parent"], &v["decision"])?;
+        let saved = publish_access(&dir.join(name), &v, &v["parent"], &v["decision"], shared)?;
         ensure!(saved["id"] == v["id"], "revision changed");
         index.push(json!({"project":name,"id":v["id"]}));
     }
     let manifest = json!({"version":1,"revisions":index});
-    let mut file = NamedTempFile::new_in(dir)?;
+    let mut file = staged_file(dir, shared)?;
     serde_json::to_writer(&mut file, &manifest)?;
     file.persist_noclobber(dir.join("session.json"))?;
     open_session(dir)?;
