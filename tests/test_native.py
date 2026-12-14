@@ -368,6 +368,96 @@ class Native(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "conflict"):
                 s.command("redo", version=s.status()["version"])
 
+    def test_first_backing_field_and_peer_solo_are_disjoint_in_both_orders(self):
+        solo = dict(path=["tracks", "one", "solo"], value=True)
+        for field, value in (("name", "Guide"), ("gain", .6)):
+            backing = dict(path=["tracks", "backing", field], value=value)
+            for solo_first in (False, True):
+                with self.subTest(field=field, solo_first=solo_first):
+                    path = self.root / f"disjoint-{field}-{solo_first}.sqlite"
+                    w = ep.create_workspace(self.root / "start.json", path, schema=2)
+                    first, second = (solo, backing) if solo_first else (backing, solo)
+                    with ep.NativeSession(path, actor="A") as a, ep.NativeSession(path, actor="B") as b:
+                        target = edit(a, "mine", first)["operation"]
+                        wait(a, "saved")
+                        wait(b, "external")
+                        edit(b, "other", second)
+                        wait(b, "saved")
+                        wait(a, "external")
+                        self.assertTrue(a.status()["can_undo"])
+                    with ep.NativeSession(path, actor="A") as a:
+                        self.assertTrue(a.status()["can_undo"])
+                        a.command("undo", target=target, version=1)
+                        wait(a, "saved")
+                        self.assertEqual(w.snapshot()["score"], ep.apply_edits(self.initial["score"], [second]))
+                    with ep.NativeSession(path, actor="A") as a:
+                        self.assertTrue(a.status()["can_redo"])
+                        a.command("redo", target=target, version=1)
+                        wait(a, "saved")
+                        child = w.publish(path.with_suffix(".json"), expected=w.current_token())
+                        reference = child.render(fresh=True, store=self.root / "store").audio(stop=128)
+                        a.prepare()
+                        a.command("play", epoch=0)
+                        np.testing.assert_array_equal(a.pull(128), reference)
+
+    def test_solo_dependencies_use_effective_changes_of_each_group(self):
+        solo = dict(path=["tracks", "one", "solo"], value=True)
+        flag = dict(path=["tracks", "backing", "solo"], value=True)
+        with self.session("A") as a:
+            target = edit(a, "solo", solo)["operation"]
+            wait(a, "saved")
+            with self.session("B") as b:
+                # Creating the parent, enabling solo and disabling it in the
+                # same group has no net effect on other solo decisions.
+                edit(b, "neutral", gain(.8, "backing"), flag, dict(flag, value=False))
+                wait(b, "saved")
+                wait(a, "external")
+                self.assertTrue(a.status()["can_undo"])
+                # Two separate transactions still conflict if delivered in one poll.
+                edit(b, "on", flag)
+                edit(b, "off", dict(path=["tracks", "backing"], value={"name": "Guide"}))
+                wait(b, "saved", 2)
+                wait(a, "external")
+                self.assertFalse(a.status()["can_undo"])
+        with self.session("A") as a:
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                a.command("undo", target=target, version=1)
+
+    def test_whole_backing_removal_of_initial_solo_still_conflicts(self):
+        score = self.initial["score"]
+        score["tracks"]["backing"] = {"solo": True}
+        revision = ep.open_revision(self.root / "start.json").branch(self.root / "solo.json", score=score)
+        self.work = ep.create_workspace(revision, self.root / "solo.sqlite", schema=2)
+        with self.session("A") as a:
+            edit(a, "solo", dict(path=["tracks", "one", "solo"], value=True))
+            wait(a, "saved")
+            self.work.edit([dict(path=["tracks", "backing"])], expected=self.work.current_token(),
+                           actor="agent")
+            wait(a, "external")
+            self.assertFalse(a.status()["can_undo"])
+        with self.session("A") as a:
+            self.assertFalse(a.status()["can_undo"])
+
+    def test_real_backing_solo_fences_redo_in_both_orders(self):
+        one = dict(path=["tracks", "one", "solo"], value=True)
+        backing = dict(path=["tracks", "backing", "solo"], value=True)
+        for first, second in ((one, backing), (backing, one)):
+            with self.subTest(first=first):
+                path = self.root / (first["path"][1] + "-redo.sqlite")
+                w = ep.create_workspace(self.root / "start.json", path, schema=2)
+                with ep.NativeSession(path, actor="A") as a:
+                    target = edit(a, "solo", first)["operation"]
+                    a.command("undo", target=target, version=a.status()["version"])
+                    wait(a, "saved", 2)
+                    self.assertTrue(a.status()["can_redo"])
+                    w.edit([second], expected=w.current_token(), actor="agent")
+                    wait(a, "external")
+                    self.assertFalse(a.status()["can_redo"])
+                with ep.NativeSession(path, actor="A") as a:
+                    with self.assertRaisesRegex(ValueError, "conflict"):
+                        a.command("redo", target=target, version=1)
+                self.assertEqual(w.snapshot()["score"], ep.apply_edits(self.initial["score"], [second]))
+
     def test_external_edits_while_adjusting_and_structural_reset(self):
         with self.session() as s:
             s.prepare()

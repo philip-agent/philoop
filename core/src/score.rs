@@ -24,6 +24,7 @@ struct Layout {
     rules: Value,
     counts: BTreeMap<String, BTreeMap<u64, usize>>,
     dirty: BTreeSet<String>,
+    invalid: BTreeMap<String, String>,
 }
 
 impl Layout {
@@ -40,8 +41,9 @@ impl Layout {
         }
         let mut layout = Self {
             rules,
+            dirty: counts.keys().cloned().collect(),
             counts,
-            dirty: BTreeSet::new(),
+            invalid: BTreeMap::new(),
         };
         for clip in raw["clips"]
             .as_object()
@@ -57,6 +59,7 @@ impl Layout {
                     .or_default() += 1;
             }
         }
+        layout.refresh();
         Ok(layout)
     }
     fn route(&self, clip: &Value) -> Option<(String, u64)> {
@@ -85,7 +88,18 @@ impl Layout {
             self.dirty.insert(key);
         }
     }
-    fn check(&self, key: &str) -> Result<()> {
+    // Older workspaces can already contain invalid buses. Keep their errors
+    // resident so a repair can be applied without rescanning unaffected tracks.
+    fn refresh(&mut self) {
+        for key in std::mem::take(&mut self.dirty) {
+            if let Some(error) = self.error(&key) {
+                self.invalid.insert(key, error);
+            } else {
+                self.invalid.remove(&key);
+            }
+        }
+    }
+    fn error(&self, key: &str) -> Option<String> {
         let counts = &self.counts[key];
         let mut wide = counts.range(2..);
         let width = wide
@@ -93,15 +107,13 @@ impl Layout {
             .or_else(|| counts.first_key_value())
             .map_or(2, |(w, _)| *w);
         if wide.next().is_some() {
-            return Err(LayoutConflict(format!(
+            return Some(format!(
                 "score/source/{key}: mix expects matched channels or mono"
-            ))
-            .into());
+            ));
         }
-        if let Some(msg) = self.rules["tracks"][key]["errors"][width.to_string()].as_str() {
-            return Err(LayoutConflict(msg.into()).into());
-        }
-        Ok(())
+        self.rules["tracks"][key]["errors"][width.to_string()]
+            .as_str()
+            .map(str::to_owned)
     }
 }
 
@@ -201,10 +213,10 @@ impl Score {
         })
     }
     pub fn validate_layout(&self) -> Result<()> {
-        self.layout
-            .counts
-            .keys()
-            .try_for_each(|key| self.layout.check(key))
+        if let Some((_, msg)) = self.layout.invalid.first_key_value() {
+            return Err(LayoutConflict(msg.clone()).into());
+        }
+        Ok(())
     }
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.clock.span(&self.raw, v)
@@ -359,10 +371,8 @@ impl Score {
             for (kind, id) in keys.iter() {
                 self.validate(kind, id)?;
             }
-            for track in std::mem::take(&mut self.layout.dirty) {
-                self.layout.check(&track)?;
-            }
-            Ok(())
+            self.layout.refresh();
+            self.validate_layout()
         })();
         inverse.reverse();
         if let Err(e) = result {
@@ -372,11 +382,14 @@ impl Score {
         Ok(inverse)
     }
     pub fn restore(&mut self, inverse: &[Value]) {
-        let mut keys = Keys::new();
+        self.restore_with_keys(inverse, &mut Keys::new());
+    }
+    /// An exact inverse can restore a legacy draft that fails current
+    /// admission. Maintain the indexes without treating it as a new edit.
+    pub fn restore_with_keys(&mut self, inverse: &[Value], keys: &mut Keys) {
         for edit in inverse {
-            self.swap(edit, &mut keys)
-                .expect("inverse of accepted edit");
+            self.swap(edit, keys).expect("inverse of accepted edit");
         }
-        self.layout.dirty.clear();
+        self.layout.refresh();
     }
 }

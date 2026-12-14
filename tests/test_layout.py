@@ -9,7 +9,8 @@ import numpy as np
 
 import endpin as ep
 from endpin.native import _library_path
-from .test_native import edit, wait
+from .legacy import producer
+from .test_native import edit, gain, wait
 
 ERROR = "score/effect/swap: invalid graph input channel"
 
@@ -46,6 +47,125 @@ class Layout(unittest.TestCase):
         name = self.w.current_token() + ".json"
         child = self.w.publish(self.root / name, expected=self.w.current_token())
         return self.render(ep.open_revision(child.path, expected=child.id))
+
+    def python_node(self, channels):
+        source = self.root / "source.py"
+        source.write_text("import numpy as np\n"
+                          "def process(c):\n"
+                          "    return np.full(c.frames, .25)\n")
+        return dict(op="python", source=source.name, capabilities=dict(channels=channels))
+
+    def test_declared_mono_instrument_and_atomic_repatch(self):
+        score = self.initial["score"]
+        del score["clips"]["mono"]
+        score["instruments"]["source"] = self.python_node(1)
+        score["tracks"]["one"]["instruments"] = ["source"]
+        valid = self.w.edit(score, actor="agent", expected=self.initial["token"])
+        np.testing.assert_array_equal(self.fresh(), np.array([[1.] * 512, [.75] * 512]))
+        if _library_path().is_file():
+            with ep.NativeSession(self.w.path, actor="editor") as s:
+                with self.assertRaisesRegex(ValueError, ERROR):
+                    edit(s, "remove", self.remove)
+                self.assertFalse(s.status()["pending"])
+                self.assertIsNone(self.w.receipt(s.operation_id("remove")))
+        with self.assertRaisesRegex(ValueError, ERROR):
+            self.w.edit([self.remove], expected=valid["token"], actor="agent")
+        self.assertEqual(self.w.snapshot(verify=True), valid)
+        if _library_path().is_file():
+            # The old clip disappears before its replacement is inserted.
+            # Only the final dry layout is observable by the insert.
+            replacement = dict(path=["clips", "other"], value=score["clips"]["stereo"])
+            with ep.NativeSession(self.w.path, actor="editor") as s:
+                edit(s, "replace", self.remove, replacement)
+                wait(s, "saved")
+            np.testing.assert_array_equal(self.fresh(), np.array([[1.] * 512, [.75] * 512]))
+            self.w.undo(expected=self.w.current_token(), actor="agent")
+        mono = dict(path=["effects", "swap"], value=patch(["0"], 1))
+        self.w.edit([self.remove, mono], expected=self.w.current_token(), actor="agent")
+        np.testing.assert_array_equal(self.fresh(), np.full((2, 512), .25))
+
+    def test_python_insert_declares_output_and_opaque_code_stays_editable(self):
+        # A declared mono insert narrows even a stereo input. No processor
+        # needs to run to decide if the downstream patch is valid.
+        node = self.python_node(1)
+        first = dict(path=["effects", "trim"], value=node)
+        with self.assertRaisesRegex(ValueError, ERROR):
+            self.w.edit([first], expected=self.initial["token"], actor="agent")
+        mono = dict(path=["effects", "swap"], value=patch(["0"], 1))
+        self.w.edit([mono, first], expected=self.initial["token"], actor="agent")
+        np.testing.assert_array_equal(self.fresh(), np.full((2, 512), .25))
+        # The output width of this third-party processor is unknown.
+        (self.root / "opaque.py").write_text("raise RuntimeError('authoring must not execute me')\n")
+        opaque = dict(path=["effects", "trim"], value=dict(op="python", source="opaque.py"))
+        swap = dict(path=["effects", "swap"], value=patch(["1", "0"]))
+        self.w.edit([opaque, swap, self.remove], expected=self.w.current_token(), actor="agent")
+        if _library_path().is_file():
+            with ep.NativeSession(self.w.path, actor="editor") as s:
+                edit(s, "insert", dict(path=["clips", "stereo"],
+                                       value=self.initial["score"]["clips"]["stereo"]))
+                wait(s, "saved")
+        self.assertEqual(ep.Workspace(self.w.path).snapshot(verify=True)["score"]["effects"]["trim"],
+                         opaque["value"])
+
+    @unittest.skipUnless(_library_path().is_file(), "build endpin-session")
+    def test_declared_python_insert_conflict_in_unprepared_session(self):
+        score = self.initial["score"]
+        score["effects"]["trim"] = self.python_node(1)
+        invalid = self.base.branch(self.root / "mono-insert.json", score=score)
+        w = ep.create_workspace(invalid, self.root / "insert.sqlite", schema=2)
+        with ep.NativeSession(w.path, actor="editor") as s:
+            with self.assertRaisesRegex(ValueError, ERROR):
+                s.prepare()
+            with self.assertRaisesRegex(ValueError, ERROR):
+                edit(s, "remove", self.remove)
+            with self.assertRaisesRegex(ValueError, ERROR):
+                edit(s, "unrelated", gain(.4, "two"))
+            self.assertFalse(s.status()["pending"])
+        with self.assertRaisesRegex(ValueError, ERROR):
+            w.edit([gain(.4, "two")], expected=w.current_token(), actor="agent")
+        with self.assertRaisesRegex(WorkerError, "(?s)score/effect/swap:.*invalid graph input channel"):
+            self.render(invalid)
+        self.assertEqual(w.current_token().rsplit(".", 1)[1], "0")
+
+    @unittest.skipUnless(_library_path().is_file(), "build endpin-session")
+    def test_repair_a_real_legacy_layout_after_preview(self):
+        legacy = producer("27f15967a2f877148cd417eed1729bd99b6966b0", self.addCleanup)
+        clip = self.initial["score"]["clips"]["stereo"]
+        repair = dict(path=["clips", "stereo"], value=clip)
+        for prepared in (False, True):
+            for cancel in (False, True):
+                with self.subTest(prepared=prepared, cancel=cancel):
+                    old = legacy.create_workspace(self.base.path, self.root / f"old-{prepared}-{cancel}.sqlite")
+                    broken = old.edit([self.remove], expected=old.current_token(), actor="legacy")
+                    self.w = ep.Workspace(old.path)
+                    with ep.NativeSession(old.path, actor="editor") as s:
+                        s.authorize_upgrade(s.preflight())
+                        edit(s, "repair", repair, action="audition")
+                        if prepared:
+                            s.prepare()
+                            s.command("play", epoch=s.status()["epoch"], repeat=True)
+                            np.testing.assert_array_equal(s.pull(128), np.array([[1.] * 128, [.75] * 128]))
+                        if cancel:
+                            s.command("cancel", version=s.status()["version"])
+                            self.assertEqual(s.snapshot()["score"], broken["score"])
+                            self.assertEqual(self.w.snapshot(verify=True), broken)
+                            self.assertFalse(s.status()["playing"])
+                            self.assertFalse(s.status()["pending"])
+                            with self.assertRaisesRegex(ValueError, ERROR):
+                                s.prepare()
+                            # Retry with another gesture and a different final group.
+                            edit(s, "retry", repair, action="audition")
+                            edit(s, "retry", repair, gain(.5))
+                        else:
+                            edit(s, "repair", repair)
+                        wait(s, "saved")
+                        self.assertEqual(s.snapshot()["score"], self.w.snapshot(verify=True)["score"])
+                    fresh = self.fresh()
+                    with ep.NativeSession(old.path, actor="editor") as s:
+                        s.prepare()
+                        s.command("play", epoch=s.status()["epoch"])
+                        np.testing.assert_array_equal(s.pull(512), fresh)
+                        self.assertIsNotNone(self.w.receipt(s.operation_id("retry" if cancel else "repair")))
 
     def test_standalone_validation_rejects_only_proven_conflicts(self):
         reference = self.render(self.base)

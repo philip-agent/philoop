@@ -10,12 +10,22 @@ from airlathe import audio
 from .revisions import _input
 
 
+def _declared_output(spec):
+    # Airlathe enforces Python capabilities.channels on the returned signal.
+    # Processors need not preserve the number of channels in their inputs.
+    if spec["op"] == "python":
+        return spec.get("capabilities", {}).get("channels", 0)
+    if spec["op"] == "patch":
+        return len(spec["graph"]["outputs"])
+    return 0
+
+
 def _channel_error(effects, track, width):
     for key, spec in effects:
         if spec["op"] == "mix":
             continue
         if spec["op"] != "patch":
-            width = 0
+            width = _declared_output(spec)
             continue
         graphs = [spec["graph"]] + [e["graph"] for e in spec.get("edits", []) if "graph" in e]
         for graph in graphs:
@@ -25,7 +35,7 @@ def _channel_error(effects, track, width):
                             f"on track {track!r} with {width} input channel(s)")
                 if node["op"] == "backing":
                     return f"score/effect/{key}: invalid graph backing channel"
-        width = len(spec["graph"]["outputs"])
+        width = _declared_output(spec)
     if width > 2:
         return f"score/stem/{track}: mix expects matched channels or mono"
 
@@ -52,9 +62,7 @@ def layout(project, root):
     def source(spec):
         if spec["op"] == "sample":
             return channels(spec["files"]["audio"])
-        if spec["op"] == "patch":
-            return len(spec["graph"]["outputs"])
-        return 0
+        return _declared_output(spec)
 
     takes = {key: channels(name) for key, name in score.get("takes", {}).items()}
     widths = {0, 1, 2, *takes.values()}

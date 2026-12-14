@@ -39,9 +39,9 @@ built `endpin_session.dll`, `libendpin_session.so` or `libendpin_session.dylib`.
 Set it when using a wheel or a custom target directory. The library loads
 only when opening a NativeSession.
 
-The migration tests extract the real v1 producer from Endpin `770ea2f`
-into a temporary directory. Run them in a checkout with that commit
-available. They skip when the historical source is unavailable.
+The migration and repair tests extract earlier producers from Endpin
+`770ea2f` and `27f1596` into temporary directories. Run them in a checkout
+with those commits available. They skip when the historical source is unavailable.
 
 A Rust host adds `endpin-session = "0.1.0"` to its dependencies and
 `endpin-session = { path = "/path/to/endpin/core" }` to the same local
@@ -125,6 +125,10 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
   a null operation, including a compound release that returns every object
   to its original state. A channel layout conflict cancels that gesture's
   previous audition. Other rejected commands leave the audition intact.
+  A legacy draft with an invalid layout can be repaired in one group.
+  Preview and commit the entire repair. Cancel restores the original
+  draft. If the restored score cannot play, the session stops and releases
+  song playback. Prepare again after fixing the layout.
 * Paths are literal keys as in `Workspace.edit`. Change gain, pan, mute,
   solo or name on an existing track. The first mixer field on an implicit
   backing track creates the row. Undo removes it again. Change individual fields of a note or
@@ -246,7 +250,11 @@ recovery. They act on the editor's latest eligible group, including a
 pending release. They append conditional inverse or forward edits.
 Disjoint intervening objects survive. A competing edit of the same object,
 overlapping solo operations or unknown structural dependencies fence the
-target. A stale write invalidates its dependents. Inspect the new head.
+target. Solo overlap depends on which tracks actually enter or leave the
+solo set in each transaction. Naming an implicit backing track or setting
+its gain leaves an unrelated solo eligible. Separate competing solo changes
+still count when a later change restores the previous mix.
+A stale write invalidates its dependents. Inspect the new head.
 Standalone Workspace undo and redo still traverse global history.
 
 ## Playback eligibility
@@ -268,9 +276,11 @@ verification. Dry track sums retain their channel count through inserts.
 The stereo stem broadcasts mono after the inserts. Header and patch facts
 are collected during import. Native routing changes update per-track
 source counts and check affected layouts as one group before submission.
-Standalone workspace edits check the same constraints. Arbitrary processor
-outputs with unknown channel counts still require an actual offline render
-to establish compatibility.
+Standalone workspace edits check the same constraints. Python instruments
+and inserts can declare their output width with `capabilities.channels`.
+Layout checks use these declarations without executing the code. An
+undeclared processor remains editable and its output width stays unknown
+until execution. Use a fresh offline render to verify the result.
 
 For a trusted native kernel use `Registry::register` with an exact source
 SHA-256 and an `Arc<dyn Processor>`. See the Rust trial for a complete

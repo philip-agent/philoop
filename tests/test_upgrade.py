@@ -1,20 +1,18 @@
 """Exercise the actual v1 producer, live old clients, migration and crash recovery."""
 from contextlib import closing
-import importlib.util
 from pathlib import Path
-import shutil
 import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from zipfile import ZipFile
 
 from airlathe import audio
 import numpy as np
 
 import endpin as ep
 from endpin.native import _library_path
+from .legacy import producer
 from .test_native import edit, gain, wait
 
 V1 = "770ea2f4d5ff30e6260ba1c50ce9715f6233cf33"
@@ -25,27 +23,7 @@ HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 class Upgrade(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Run both APIs side by side without installing or changing either checkout.
-        if not shutil.which("git"):
-            raise unittest.SkipTest("git required for historical producer")
-        temp = TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        root = Path(temp.name)
-        archive = root / "producer.zip"
-        result = subprocess.run(["git", "archive", "--format=zip", "-o", archive, V1, "endpin"],
-                                cwd=Path(__file__).resolve().parents[1], capture_output=True,
-                                creationflags=HIDDEN)
-        if result.returncode:
-            raise unittest.SkipTest(f"v1 history required for compatibility checks: {result.stderr!r}")
-        with ZipFile(archive) as files:
-            files.extractall(root)
-        spec = importlib.util.spec_from_file_location("_endpin_v1", root / "endpin" / "__init__.py")
-        cls.old = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = cls.old
-        spec.loader.exec_module(cls.old)
-        for name in list(sys.modules):
-            if name == spec.name or name.startswith(spec.name + "."):
-                cls.addClassCleanup(sys.modules.pop, name, None)
+        cls.old = producer(V1, cls.addClassCleanup)
 
     def setUp(self):
         temp = TemporaryDirectory()

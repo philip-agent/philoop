@@ -64,6 +64,8 @@ def describe():
                        "to allow a real native release to retain approved inputs and migrate. "
                        "Close legacy clients first. Use Workspace.export_v1 for a separate fork.",
                        edit=[dict(path=["tracks", "voice", "gain"], value=0.75)],
+                       channels="Declare capabilities.channels for known Python source or insert output widths. "
+                       "Apply a routing change and any required repatch together in one edit.",
                        observe="changes(token) returns ordered events. Use apply_edits on each event's edits.",
                        trust="Workspaces are trusted local drafts. Verify with snapshot(verify=True) "
                        "before preview or prepare_mix. Keep the source files stable.",

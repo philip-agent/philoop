@@ -228,6 +228,7 @@ class Workspace:
 
     def __init__(self, path):
         self.path = Path(path).resolve(strict=True)
+        self._validated_layout = None
         self._uri = self.path.as_uri() + "?mode=rw"
         with self._transaction() as db:
             self._identity, name, revision = db.execute(
@@ -462,10 +463,14 @@ class Workspace:
         if action == "edit" and not changes:
             return self.snapshot(expected=token)
         paths = [e["path"] for e in changes]
-        if any(path[0] in ("takes", "instruments", "effects")
-               or path[0] == "clips" and (len(path) < 3 or path[2] in ("track", "take"))
-               or path[0] == "tracks" and (len(path) < 3 or path[2] in ("instruments", "effects"))
-               for path in paths):
+        # Older clients can have saved a known invalid layout. Check the
+        # first proposal against each new head, then reuse that check while
+        # this writer makes changes that leave all routing intact.
+        if self._validated_layout != token or any(
+                path[0] in ("takes", "instruments", "effects")
+                or path[0] == "clips" and (len(path) < 3 or path[2] in ("track", "take"))
+                or path[0] == "tracks" and (len(path) < 3 or path[2] in ("instruments", "effects"))
+                for path in paths):
             validate_layout(project, self.path.parent)
         new_files = {}
         # A previously discarded input can re-enter the score with the same
@@ -501,6 +506,7 @@ class Workspace:
                 db.execute("UPDATE workspace SET cursor=?", (cursor,))
             seq = db.execute("INSERT INTO changes(action,actor,gesture,edits) VALUES (?,?,?,?)",
                              (action, actor, gesture, _encode(changes))).lastrowid
+        self._validated_layout = self._token(seq)
         return self._view(self._token(seq), project, cursor, end)
 
     def publish(self, path, *, expected, decision=None):

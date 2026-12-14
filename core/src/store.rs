@@ -3,6 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::Value;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
@@ -16,19 +17,65 @@ pub struct Group {
     pub edits: Vec<Value>,
     pub inverse: Vec<Value>,
     pub sequence: u64,
+    pub changes_solo: bool,
 }
 #[derive(Default)]
 pub struct History {
     // The latest competing write per literal score object. Unknown structure
     // fences every older operation, even if a later edit restores the value.
     fence: u64,
-    touched: std::collections::BTreeMap<(String, String), u64>,
+    touched: BTreeMap<(String, String), u64>,
     solo: u64,
-    pub seen: std::collections::BTreeSet<String>,
+    soloed: BTreeSet<String>,
+    pub seen: BTreeSet<String>,
     pub undo: Vec<Group>,
     pub redo: Vec<Group>,
 }
+fn soloed(tracks: &Value) -> BTreeSet<String> {
+    tracks
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, row)| row["solo"] == true)
+        .map(|(key, _)| key.clone())
+        .collect()
+}
 impl History {
+    // Compare solo membership at transaction boundaries. A whole-row
+    // replacement may preserve a solo, clear it, or create an ordinary
+    // backing track. A missing flag and an explicit false sound the same.
+    fn apply_solos(&mut self, edits: &[Value]) -> bool {
+        let mut before = BTreeMap::new();
+        for e in edits {
+            let p = &e["path"];
+            if p[0] != "tracks" {
+                continue;
+            }
+            let Some(key) = p[1].as_str() else {
+                // A structural replacement already fences all older groups.
+                self.soloed = soloed(&e["value"]);
+                continue;
+            };
+            let enabled = if p.get(2).is_none() {
+                e["value"]["solo"] == true
+            } else if p[2] == "solo" {
+                e["value"] == true
+            } else {
+                continue;
+            };
+            before
+                .entry(key)
+                .or_insert_with(|| self.soloed.contains(key));
+            if enabled {
+                self.soloed.insert(key.into());
+            } else {
+                self.soloed.remove(key);
+            }
+        }
+        before
+            .into_iter()
+            .any(|(key, old)| self.soloed.contains(key) != old)
+    }
     pub fn availability(&self) -> (bool, bool) {
         (
             self.undo.last().is_some_and(|g| self.eligible(g)),
@@ -36,15 +83,15 @@ impl History {
         )
     }
     pub fn observe(&mut self, edits: &[Value], seq: u64) {
+        if self.apply_solos(edits) {
+            self.solo = seq;
+        }
         for e in edits {
             if !crate::score::supported(e) {
                 self.fence = seq;
                 continue;
             }
             let p = &e["path"];
-            if p[2] == "solo" || (p[0] == "tracks" && p.get(2).is_none()) {
-                self.solo = seq;
-            }
             self.touched.insert(
                 (p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()),
                 seq,
@@ -53,17 +100,16 @@ impl History {
     }
     pub fn eligible(&self, g: &Group) -> bool {
         self.fence < g.sequence
+            && (!g.changes_solo || self.solo < g.sequence)
             && g.edits.iter().all(|edit| {
                 let p = &edit["path"];
-                ((p[2] != "solo" && !(p[0] == "tracks" && p.get(2).is_none()))
-                    || self.solo < g.sequence)
-                    && self
-                        .touched
-                        .get(&(p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()))
-                        .is_none_or(|seq| *seq < g.sequence)
+                self.touched
+                    .get(&(p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()))
+                    .is_none_or(|seq| *seq < g.sequence)
             })
     }
-    pub fn reject(&mut self, action: &str, redo: Vec<Group>) {
+    pub fn reject(&mut self, action: &str, redo: Vec<Group>, inverse: &[Value]) {
+        self.apply_solos(inverse);
         match action {
             "undo" => self.undo.push(self.redo.pop().unwrap()),
             "redo" => self.redo.push(self.undo.pop().unwrap()),
@@ -74,7 +120,12 @@ impl History {
         }
     }
 
-    pub fn advance(&mut self, action: &str, group: Group) {
+    pub fn advance(&mut self, action: &str, mut group: Group) {
+        group.changes_solo = self.apply_solos(if action == "undo" {
+            &group.inverse
+        } else {
+            &group.edits
+        });
         match action {
             "undo" => {
                 self.undo.pop();
@@ -104,7 +155,7 @@ pub struct Request {
 
 pub enum Event {
     Saved(String, u64),
-    External(Vec<Value>, u64, Option<History>, u32),
+    External(Vec<Vec<Value>>, u64, Option<History>, u32),
     Reset(Value, History),
     Failed(String),
     Fatal(String),
@@ -135,9 +186,15 @@ fn head(db: &Connection) -> Result<(String, u64)> {
 
 fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
     let mut h = History::default();
-    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1 {
-        return Ok(h);
-    }
+    // Seed replay from the original checkpoint, not today's cursor. Only
+    // extract solo IDs on this cold path, even for a very large initial score.
+    let mut initial = db.prepare(
+        "SELECT t.key FROM history h, json_each(h.score,'$.tracks') t
+        WHERE h.position=0 AND json_extract(t.value,'$.solo')=1",
+    )?;
+    h.soloed = initial
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut query = db.prepare(
         "SELECT c.sequence,c.edits,o.action,o.id,o.target,o.inverse
          FROM changes c LEFT JOIN operations o ON c.sequence=o.sequence AND o.actor=?
@@ -163,6 +220,7 @@ fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
                     edits,
                     inverse: serde_json::from_str(&row.get::<_, String>(5)?)?,
                     sequence: expected,
+                    changes_solo: false,
                 },
             };
             ensure!(
@@ -230,7 +288,15 @@ impl Db {
         let backing = &data["score"]["tracks"]["backing"];
         self.routed_backing =
             backing.get("instruments").is_some() || backing.get("effects").is_some();
-        Ok((data, history(&tx, &self.actor, imported)?))
+        let h = if data["schema"] == 1 || imported == 0 {
+            History {
+                soloed: soloed(&data["score"]["tracks"]),
+                ..History::default()
+            }
+        } else {
+            history(&tx, &self.actor, imported)?
+        };
+        Ok((data, h))
     }
 
     fn write(&mut self, req: &Request) -> Result<()> {
@@ -331,14 +397,14 @@ impl Db {
                 let (data, h) = self.load()?;
                 return Ok(Some(Event::Reset(data, h)));
             }
-            edits.extend(batch);
+            edits.push(batch);
         }
         ensure!(expected == seq, "incomplete history");
-        let h = same_actor
+        let schema = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let h = (same_actor && schema == 2)
             .then(|| history(&tx, &self.actor, seq))
             .transpose()?;
         self.seq = seq;
-        let schema = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         Ok(Some(Event::External(edits, seq, h, schema)))
     }
     fn run(&mut self, rx: Receiver<Request>, tx: &Sender<Event>) -> Result<()> {

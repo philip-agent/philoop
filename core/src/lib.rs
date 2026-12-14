@@ -372,7 +372,14 @@ impl Session {
             .as_ref()
             .map(|p| p.inverse.clone())
             .unwrap_or_default();
-        let restore_preview = self.score.apply(&diff, &mut keys)?;
+        // Undo the transient draft without validating an intermediate state.
+        // A repair can be the only thing making an old score playable.
+        let restore_preview = self
+            .preview
+            .as_ref()
+            .map(|p| p.edits.as_slice())
+            .unwrap_or_default();
+        self.score.restore_with_keys(&diff, &mut keys);
         self.score.expand_backing(&mut edits);
         // Compare the final objects to the state before the whole gesture.
         // Parent replacement, deletion and repeated leaf writes may overlap.
@@ -387,21 +394,21 @@ impl Session {
                 }
             }
         }
-        let mut inverse = match self.score.apply(&edits, &mut keys) {
+        let final_group = if op == "cancel" {
+            Ok(Vec::new())
+        } else {
+            self.score.apply(&edits, &mut keys)
+        };
+        let mut inverse = match final_group {
             Ok(inv) => inv,
             Err(e) => {
-                self.score.restore(&restore_preview);
+                self.score.restore(restore_preview);
                 // An invalid channel layout must never keep an earlier audible
                 // preview of this gesture active after the release failed.
                 if e.is::<score::LayoutConflict>()
                     && self.preview.as_ref().is_some_and(|p| p.id == id)
                 {
-                    let cancel = json!({"op":"cancel","version":self.version});
-                    if self.command(cancel.clone()).is_err() {
-                        self.stop.stop();
-                        self.audio = None;
-                        self.command(cancel)?;
-                    }
+                    self.command(json!({"op":"cancel","version":self.version}))?;
                 }
                 return Err(e);
             }
@@ -437,6 +444,10 @@ impl Session {
         } else if !noop {
             diff.extend_from_slice(&edits)
         }
+        if op == "cancel" && self.prepared() && self.score.validate_layout().is_err() {
+            self.stop.stop();
+            self.audio = None;
+        }
         if let Some(audio) = &mut self.audio {
             if same {
                 keys.clear()
@@ -448,14 +459,21 @@ impl Session {
                 self.version + 1,
                 needs_approval,
             ) {
-                self.score.restore(&inverse);
-                self.score.restore(&restore_preview);
-                return Err(e);
+                if op == "cancel" {
+                    // Cancelling must always discard the draft, even if a
+                    // newly prepared sink cannot admit the prior media.
+                    self.stop.stop();
+                    self.audio = None;
+                } else {
+                    self.score.restore(&inverse);
+                    self.score.restore(restore_preview);
+                    return Err(e);
+                }
             }
         }
         if needs_approval {
             self.score.restore(&inverse);
-            self.score.restore(&restore_preview);
+            self.score.restore(restore_preview);
             return Err(UpgradeRequired.into());
         }
         self.version += 1;
@@ -468,6 +486,7 @@ impl Session {
                 edits: edits.clone(),
                 inverse: inverse.clone(),
                 sequence: self.store.seq + self.pending.len() as u64 + 1,
+                changes_solo: false,
             });
             let req = Request {
                 approval: if self.pending.is_empty() {
@@ -511,20 +530,29 @@ impl Session {
         }
         Ok(self.reply(&diff, None))
     }
-    fn external(&mut self, mut edits: Vec<Value>, seq: u64, h: Option<History>) -> Result<Value> {
+    fn external(
+        &mut self,
+        batches: Vec<Vec<Value>>,
+        seq: u64,
+        h: Option<History>,
+    ) -> Result<Value> {
         let mut all = self.preview.take().map(|p| p.inverse).unwrap_or_default();
         for p in self.pending.drain(..).rev() {
             self.history.seen.remove(&p.id);
-            self.history.reject(&p.action, p.redo);
+            self.history.reject(&p.action, p.redo, &p.inverse);
             all.extend(p.inverse)
         }
         if let Some(history) = h {
             self.history = history;
         } else {
-            self.history.observe(&edits, seq);
+            // Multiple peer transactions can arrive in a single poll. A
+            // later reversal must not hide an intervening solo change.
+            for (sequence, edits) in (self.store.seq + 1..=seq).zip(&batches) {
+                self.history.observe(edits, sequence);
+            }
         }
         self.eligible = self.history.availability();
-        all.append(&mut edits);
+        all.extend(batches.into_iter().flatten());
         let mut keys = Keys::new();
         let was_solo = self.score.solos > 0;
         self.score.apply(&all, &mut keys)?;
