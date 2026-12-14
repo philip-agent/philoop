@@ -49,7 +49,9 @@ def describe():
         score_example=dict(tempo=[[0, 120]], regions={"line": [0, {"beat": 1}]},
                            tracks={"voice": {"name": "Lead"}}, takes={"a": "dry.wav"},
                            clips={"phrase": {"take": "a", "track": "voice", "span": "line"}}),
-        timing="Integer project frames or beat objects. Spans are half-open.",
+        timing="Integer project frames or beat objects. Spans are half-open. Clip offset counts source "
+               "frames and fades count project frames. Signed speed defaults to 1 and changes pitch. "
+               "Zero holds the offset sample and negative speed reverses playback.",
         compile="arrange(project, score) returns an Airlathe v1 project with metadata.arrangement.score",
         capture="Pass route(project, visits) to Airlathe. Map a dry take with calibrate and punch.",
         workspace=dict(version=1, native_history_version=2, workflow="create_workspace(revision, path), then Workspace(path) "

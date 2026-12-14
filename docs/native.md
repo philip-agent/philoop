@@ -9,20 +9,20 @@ captured samples. Both run without a device.
 ## Build from two trusted checkouts
 
 Use the Python environment and Airlathe release build in the README.
-Airlathe must provide its public Rust `session` module. For 64-bit float
-WAVs use the shared media decoder in Airlathe `aeaed08` or a compatible
-build. Use matching sources, Python library and helper binaries. The Python package
+Airlathe must provide `session::Source::Varispeed`, mixed-rate WAV support
+and `Session::media_duration`. Use matching sources, Python library and
+helper binaries. The Python package
 alone supports independent authoring, inspection, revision management,
 offline transforms and render. Python wheels do not embed the optional
 Endpin native library.
 
-For unpublished Rust dependencies, create a local `.deps/local.toml`
-in the directory where you invoke Cargo. Use absolute paths to the two
-checkout core directories. Keep this override outside version control.
+Until the locked Airlathe revision includes these APIs, use a compatible
+checkout with the same Cargo dependencies. Create a local `.deps/local.toml`
+in the directory where you invoke Cargo. Use an absolute path and keep this
+override outside version control.
 
 ```toml
-[patch.crates-io]
-airlathe-core = { path = "/path/to/airlathe/core" }
+paths = ["/path/to/airlathe/core"]
 ```
 
 ```sh
@@ -44,8 +44,9 @@ The migration and repair tests extract earlier producers from Endpin
 with those commits available. They skip when the historical source is unavailable.
 
 A Rust host adds `endpin-session = "0.1.0"` to its dependencies and
-`endpin-session = { path = "/path/to/endpin/core" }` to the same local
-patch table alongside Airlathe. Build the host with `cargo --config
+overrides both crates in the host's local `[patch.crates-io]` table with
+`endpin-session = { path = "/path/to/endpin/core" }` and
+`airlathe-core = { path = "/path/to/airlathe/core" }`. Build the host with `cargo --config
 .deps/local.toml build --release`. Enable `endpin-session/devices` for a
 host that explicitly requests hardware. Put the matching `airlathe-audio`
 executable beside the host or set `AIRLATHE_AUDIO`. Default builds use
@@ -270,8 +271,14 @@ Standalone Workspace undo and redo still traverse global history.
 
 Admission uses the compiled backing and verified score. The session can
 route stereo track sums, pre-fader inserts, registered instruments,
-compatible stereo patches and mono/stereo project-rate WAVs with unit
-speed, offsets, clip gains and fades. Mixer changes ramp over 64 frames.
+compatible patches with mono or stereo outputs and mono/stereo WAVs.
+Clips, sample instruments and sample backing use the same signed
+[varispeed](arrangement.md#time-and-audio) at the WAV's own rate.
+Offsets count source frames. Spans and fades count project frames.
+An edit, seek or loop reads from the position relative to the clip start.
+For example, at 48 kHz, a 24 kHz take with `offset=2` and `speed=-0.5`
+reaches source frame 1 four project frames into the clip. Existing scores
+need no migration. Mixer changes ramp over 64 frames.
 An edit replaces only affected hits and levels. Independent delay history
 advances across edits. Airlathe resets stream effects on transport starts
 and discontinuities. Seeking into a delay does not reconstruct pre-roll.
@@ -303,7 +310,8 @@ sample and reset methods bounded and free of allocation, locks and I/O.
 The host is responsible for proving semantic agreement with the source.
 
 Explicit instrument event streams, unregistered code, arbitrary downstream
-graphs, plugin inserts, time stretching and unsupported media or engine
+graphs, plugin inserts, sample slices, sample or mix automation outside
+the built-in clip envelope, patch edits or input gaps, and media or engine
 budgets can prevent preparation. No fallback voice or batch render is
 selected. These projects remain available to the independent Python API
 and CLI. Use the original graph and its declared inputs for offline work.

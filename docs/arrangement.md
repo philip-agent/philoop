@@ -66,9 +66,12 @@ excerpt.export(root / "alternative.wav")
 * `takes` maps names to project-relative WAV paths. Each named entry in
   `clips` requires a `take` name and a `span`. Overlapping clips sum.
   `offset` is a nonnegative integer frame in the source (default zero).
-  `speed` and linear `gain` default to one. Playback uses the sample node's
-  rate conversion, interpolation and silence outside the file. A tempo edit
-  can move a cut without stretching the source.
+  `speed` and linear `gain` default to one. For elapsed project frames `t`,
+  the sample node reads `offset + t * source_rate * speed / project_rate`
+  with linear interpolation and silence outside the file. Speed is signed
+  varispeed. Pitch follows speed, zero holds the offset sample and a negative
+  value reads backwards. For example, `speed=0.5` plays an octave lower
+  over the same clip span. A tempo edit can move a cut without changing speed.
 * `fade_in` and `fade_out` count project frames. Each defaults to zero or
   accepts at least two frames. Together they must fit in the clip. Each
   linear fade includes both endpoint samples. Overlap by the fade length

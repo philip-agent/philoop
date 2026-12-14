@@ -70,6 +70,118 @@ class Authoring(unittest.TestCase):
 
 
 @unittest.skipUnless(_library_path().is_file(), "build Rust endpin-session to exercise native controls")
+class Varispeed(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def reference(self, project, name):
+        base = ep.save_revision(ep.arrange(project, project["metadata"]["arrangement"]["score"]),
+                                self.root / (name + ".json"))
+        expected = np.array(base.render(fresh=True, store=self.root / "store").audio())
+        return base, expected
+
+    def test_bass_breakdown_legacy_play_seek_and_loop(self):
+        audio.write(self.root / "x.wav", np.arange(1, 9) / 16, 48000)
+        project = ep.new_song(frames=16)
+        score = project["metadata"]["arrangement"]["score"]
+        score["takes"]["x"] = "x.wav"
+        score["clips"]["Bass Breakdown"] = dict(take="x", span=[2, 14], offset=2,
+                                                 speed=.5, fade_in=3, fade_out=3)
+        base, expected = self.reference(project, "base")
+        self.assertEqual(expected[0, 11], .46875)
+        work = ep.create_workspace(base, self.root / "legacy.sqlite", schema=1)
+        before = work.path.read_bytes()
+        with ep.NativeSession(work.path, actor="listener") as s:
+            s.prepare(block=7)
+            s.command("play", epoch=0, repeat=True)
+            np.testing.assert_array_equal(s.pull(16), expected)
+            s.command("seek", epoch=0, frame=7)
+            np.testing.assert_array_equal(s.pull(19), np.tile(expected, 2)[:, 7:26])
+        self.assertEqual(work.path.read_bytes(), before)
+        self.assertEqual(work.snapshot(verify=True)["score"], score)
+
+    def test_signed_speed_boundaries_and_reverse_entry(self):
+        # A reverse clip may start in silence beyond the file and enter it
+        # later. Even a speed that overflows on the next frame starts at offset.
+        speeds = [-1, 0, -1e-307, .75, 2.5, 1e308, -1e308]
+        project = ep.new_song(frames=16 * len(speeds))
+        score = project["metadata"]["arrangement"]["score"]
+        audio.write(self.root / "x.wav", np.arange(1, 9) / 16, 96000)
+        score["takes"]["x"] = "x.wav"
+        for i, speed in enumerate(speeds):
+            score["clips"][str(i)] = dict(take="x", span=[16 * i, 16 * (i + 1)],
+                                          speed=speed, offset=9 if i == 0 else 2)
+        base, expected = self.reference(project, "base")
+        np.testing.assert_array_equal(expected[0, :6], [0, .5, .375, .25, .125, 0])
+        work = ep.create_workspace(base, self.root / "song.sqlite")
+        with ep.NativeSession(work.path, actor="listener") as s:
+            s.prepare()
+            s.command("play", epoch=0)
+            np.testing.assert_array_equal(s.pull(project["frames"]), expected)
+
+    def test_streamed_rate_edit_cancel_history_and_unaffected_track(self):
+        project = ep.new_song(frames=8201)
+        score = project["metadata"]["arrangement"]["score"]
+        # Exceed the resident threshold and cross several source page boundaries.
+        audio.write(self.root / "long.wav", (np.arange(300000) % 127) / 128, 44100)
+        audio.write(self.root / "taps.wav", (np.arange(8201) % 13 == 0) * .25, 48000)
+        score["takes"].update(long="long.wav", taps="taps.wav")
+        score["tracks"].update(left=dict(pan=-1), right=dict(pan=1))
+        score["clips"]["taps"] = dict(track="right", take="taps", span=[0, 8201])
+        clip = dict(track="left", take="long", span=[5, 8200], offset=16385, gain=.5,
+                    speed=1.00000001, fade_in=3, fade_out=5)
+        score["clips"]["sample"] = clip
+        base, forward = self.reference(project, "base")
+        work = ep.create_workspace(base, self.root / "song.sqlite", schema=2)
+        clip["speed"] = -1.5
+        _, reverse = self.reference(project, "reverse")
+        np.testing.assert_array_equal(forward[1], reverse[1])
+        change = dict(path=["clips", "sample", "speed"], value=-1.5)
+        with ep.NativeSession(work.path, actor="editor") as s:
+            s.prepare()
+            s.command("play", epoch=0, repeat=True)
+            np.testing.assert_array_equal(s.pull(321), forward[:, :321])
+            edit(s, "test", change, action="audition")
+            np.testing.assert_array_equal(s.pull(4000), reverse[:, 321:4321])
+            s.command("cancel", version=s.status()["version"])
+            np.testing.assert_array_equal(s.pull(3880), forward[:, 4321:])
+            edit(s, "hold", dict(change, value=0), action="audition")
+            np.testing.assert_array_equal(s.pull(50)[0, 7:], (16385 % 127) / 256)
+            s.command("cancel", version=s.status()["version"])
+            edit(s, "reverse", change)
+            wait(s, "saved")
+            s.command("seek", epoch=0, frame=8190)
+            np.testing.assert_array_equal(s.pull(25), np.tile(reverse, 2)[:, 8190:8215])
+        with ep.NativeSession(work.path, actor="editor") as s:
+            s.prepare()
+            s.command("play", epoch=0, repeat=True)
+            np.testing.assert_array_equal(s.pull(8201), reverse)
+            for op, expected in [("undo", forward), ("redo", reverse)]:
+                s.command(op, version=s.status()["version"])
+                wait(s, "saved")
+                np.testing.assert_array_equal(s.pull(8201), expected)
+
+    def test_backing_instrument_and_unit_speed_clip_share_mixed_rate_media(self):
+        audio.write(self.root / "x.wav", np.arange(1, 9) / 16, 24000)
+        project = ep.new_song(frames=23)
+        sample = dict(op="sample", files=dict(audio="x.wav"))
+        project["nodes"]["silence"] = dict(sample, params=dict(start=2, offset=7, speed=-2))
+        score = project["metadata"]["arrangement"]["score"]
+        score["instruments"]["half"] = dict(sample, params=dict(start=3, offset=1, speed=.5))
+        score["tracks"]["lead"] = dict(instruments=["half"])
+        score["takes"]["x"] = "x.wav"
+        score["clips"]["normal"] = dict(take="x", span=[5, 23])
+        base, expected = self.reference(project, "base")
+        work = ep.create_workspace(base, self.root / "song.sqlite")
+        with ep.NativeSession(work.path, actor="listener") as s:
+            s.prepare()
+            s.command("play", epoch=0)
+            np.testing.assert_array_equal(s.pull(23), expected)
+
+
+@unittest.skipUnless(_library_path().is_file(), "build Rust endpin-session to exercise native controls")
 class Native(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -162,27 +274,41 @@ class Native(unittest.TestCase):
         self.assertEqual(self.work.edit([level], expected=state["token"], actor="author")["score"],
                          expected)
 
-    def test_unreachable_media_and_standalone_reference(self):
-        # Unsupported sample rate is a live admission issue only. Removing
-        # its last hit keeps the library entry and all archived source bytes.
+    def test_mixed_rate_standalone_reference(self):
         extra = self.root / "other-rate.wav"
         audio.write(extra, np.full(128, .5), 24000)
+        with self.session() as s:
+            s.prepare_audition()
+            s.audition_wav(extra, epoch=0)
+            # The last source frame lands at project frame 254. Position
+            # 127.5 is beyond the last sample and must not extend it.
+            np.testing.assert_array_equal(s.pull(255), np.full((2, 255), .5))
+            self.assertFalse(s.pull(1).any())
+            s.audition_wav(self.root / "dry.wav", epoch=0)
+            np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .25))
+
+    def test_unreachable_media_and_failed_edit(self):
+        # Removing the last hit keeps the library entry and archived bytes.
+        extra = self.root / "unsupported.wav"
+        extra.write_bytes(b"not a WAV")
         score = self.initial["score"]
         score["takes"]["alt"] = extra.name
         score["clips"]["alt"] = dict(take="alt", span=[0, 256])
         self.work.edit(score, expected=self.initial["token"], actor="agent")
         with self.session() as s:
-            with self.assertRaisesRegex(ValueError, "other-rate.wav"):
+            with self.assertRaisesRegex(ValueError, "unsupported.wav") as error:
                 s.prepare()
+            self.assertEqual(str(error.exception).count("clips alt"), 1)
             s.prepare_audition()
             with self.assertRaises(ValueError):
                 s.audition_wav(extra, epoch=0)
-            s.audition_wav(self.root / "dry.wav", epoch=0)
-            np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .25))
             edit(s, "remove", dict(path=["clips", "alt"]))
             wait(s, "saved")
             s.prepare()
             s.command("play", epoch=0)
+            with self.assertRaisesRegex(ValueError, "unsupported.wav") as error:
+                edit(s, "try", dict(path=["clips", "alt"], value=score["clips"]["alt"]))
+            self.assertEqual(str(error.exception).count("clips alt"), 1)
             np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .25))
         with self.session() as s:
             s.prepare()

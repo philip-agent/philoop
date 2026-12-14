@@ -148,6 +148,20 @@ impl Audio {
         self.media.insert(name.into(), id);
         Ok(id)
     }
+    // Leave the WAV rate with Airlathe. Speed is the signed score multiplier,
+    // and Hit.offset always counts source frames, even on a mixed-rate bus.
+    fn sample_source(&mut self, score: &Score, name: &str, params: &Value) -> Result<Source> {
+        let speed = match params.get("speed") {
+            Some(value) => value.as_f64().context("invalid sample speed")?,
+            None => 1.,
+        };
+        let media = self.media(score, name)?;
+        Ok(if speed == 1. {
+            Source::Media(media)
+        } else {
+            Source::Varispeed { media, speed }
+        })
+    }
     fn sample(
         &mut self,
         score: &Score,
@@ -157,15 +171,15 @@ impl Audio {
         edits: &mut Vec<Edit>,
     ) -> Result<()> {
         let p = &spec["params"];
+        ensure!(p.get("slices").is_none(), "unsupported sample slices");
         ensure!(
-            p.get("slices").is_none()
-                && spec.get("automation").is_none()
-                && p.get("speed").is_none_or(|v| v.as_f64() == Some(1.)),
-            "sample requires unit speed without automation or slices"
+            spec.get("automation").is_none(),
+            "unsupported sample automation"
         );
-        let media = self.media(
+        let source = self.sample_source(
             score,
             spec["files"]["audio"].as_str().context("sample file")?,
+            p,
         )?;
         let start = p["start"].as_u64().unwrap_or(0);
         if start < score.frames {
@@ -178,7 +192,7 @@ impl Audio {
                 fade_in: 0,
                 fade_out: 0,
                 level: [(level * p["gain"].as_f64().unwrap_or(1.)) as f32; 2],
-                source: Source::Media(media),
+                source,
             }));
         }
         Ok(())
@@ -314,20 +328,20 @@ impl Audio {
                     effect: patch(backing, score).context("backing patch")?,
                 });
             }
-            Some("sample") => a.sample(
-                score,
-                backing,
-                bus,
-                raw["backing_gain"].as_f64().unwrap_or(1.),
-                &mut edits,
-            )?,
+            Some("sample") => a
+                .sample(
+                    score,
+                    backing,
+                    bus,
+                    raw["backing_gain"].as_f64().unwrap_or(1.),
+                    &mut edits,
+                )
+                .context("backing sample")?,
             _ => bail!("unsupported backing {}", backing["op"]),
         }
         for kind in ["clips", "notes"] {
             for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
-                let hit = a
-                    .hit(score, kind, id)
-                    .with_context(|| format!("{kind} {id}"))?;
+                let hit = a.hit(score, kind, id)?;
                 a.active.insert(hit.id);
                 edits.push(Edit::Put(hit));
             }
@@ -337,6 +351,10 @@ impl Audio {
         Ok(a)
     }
     fn hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
+        self.build_hit(score, kind, key)
+            .with_context(|| format!("{kind} {key}"))
+    }
+    fn build_hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
         let v = &score.raw[kind][key];
         let [start, stop] = score.span(&v["span"])?;
         let id = *self
@@ -355,10 +373,6 @@ impl Audio {
             let name = score.raw["takes"][v["take"].as_str().context("take")?]
                 .as_str()
                 .context("media")?;
-            ensure!(
-                v.get("speed").is_none_or(|n| n.as_f64() == Some(1.)),
-                "clip {key}: non-unit speed needs offline rendering"
-            );
             Ok(Hit {
                 id,
                 bus,
@@ -368,7 +382,7 @@ impl Audio {
                 fade_in: v["fade_in"].as_u64().unwrap_or(0),
                 fade_out: v["fade_out"].as_u64().unwrap_or(0),
                 level: [v["gain"].as_f64().unwrap_or(1.) as f32; 2],
-                source: Source::Media(self.media(score, name)?),
+                source: self.sample_source(score, name, v)?,
             })
         } else {
             let name = v["instrument"].as_str().context("instrument")?;
@@ -483,7 +497,8 @@ impl Audio {
     }
     pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {
         let id = self.id();
-        let frames = self.engine.wav(id, path)?;
+        self.engine.wav(id, path)?;
+        let frames = self.engine.media_duration(id)?;
         self.audition(epoch, Source::Media(id), frames)
     }
 }
