@@ -1,5 +1,20 @@
 # Edit a song while it plays
 
+`endpin-native describe` lists command paths and required and optional
+fields in `commands`. Use `--session` to hold a single actor open. During
+a drag, send `audition` for temporary changes then one durable `commit`.
+Use a unique gesture for each commit. To recover after a lost reply,
+open the same workspace with the same actor and the current token.
+
+~~~json
+{"op":"operation_id","gesture":"fader-27"}
+{"op":"receipt","gesture":"fader-27"}
+~~~
+
+The operation ID can also be computed before committing. Either that ID
+in `id` or the original `gesture` works for receipt lookup. Null means
+there is no durable receipt yet. Poll and inspect before retrying.
+
 ## Build with Cargo
 
 Run `cargo build --manifest-path core/Cargo.toml --release --locked`. Use [authoring](authoring.md) for cold project operations and [session](session.md) for the line protocol.

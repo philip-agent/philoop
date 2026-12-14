@@ -60,6 +60,10 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
   Continue from `next` until it matches the returned head token.
 * `edit` accepts an `actor` and an atomic list of `edits`. Each has an
   object-key `path` and a `value`. Omit value to remove a key.
+  Consecutive cold writes from the same actor with the same nonempty
+  `gesture` form one global Undo step. Every changed sample has a distinct
+  token in `changes` and can be reconstructed with `historical`. Use a
+  fresh gesture for each drag. An intervening peer write ends the group.
   Edits log net changes. A no-op checks the token and keeps both history
   branches intact. Reintroduce a previously unavailable recording by
   supplying its original pin explicitly so Endpin can archive its bytes.

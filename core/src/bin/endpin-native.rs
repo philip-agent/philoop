@@ -78,9 +78,20 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
             s.authorize_upgrade(&cmd["preflight"])?;
             Ok(s.status())
         }
+        "operation_id" => Ok(json!({"operation":s.operation_id(gesture(&cmd)?)})),
+        "receipt" if cmd.get("gesture").is_some() => {
+            ensure!(cmd.get("id").is_none(), "use either id or gesture");
+            s.receipt(&s.operation_id(gesture(&cmd)?))
+        }
         "receipt" => s.receipt(cmd["id"].as_str().context("operation id")?),
         _ => s.command(cmd),
     }
+}
+fn gesture(cmd: &Value) -> Result<&str> {
+    cmd["gesture"]
+        .as_str()
+        .filter(|g| !g.trim().is_empty())
+        .context("gesture")
 }
 fn follower(path: &Path, cmd: &Value) -> Result<Playback> {
     let mut registry = Registry::default();

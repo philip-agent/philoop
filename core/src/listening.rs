@@ -8,19 +8,30 @@ fn measurements(samples: &[f32], rate: u64, width: usize) -> Value {
     let mut sum = 0.;
     let mut clipped = 0usize;
     let mut channels = vec![0f64; width];
+    let mut dc = vec![0f64; width];
     for (i, &x) in samples.iter().enumerate() {
         let x = x as f64;
         sum += x;
         energy += x * x;
         peak = peak.max(x.abs());
         channels[i % width] += x * x;
+        dc[i % width] += x;
         clipped += usize::from(x.abs() > 1.);
     }
     let n = samples.len() as f64;
     let frames = samples.len() / width;
-    json!({"rate":rate,"channels":width,"frames":frames,"seconds":frames as f64/rate as f64,
+    let mut stats = json!({"rate":rate,"channels":width,"frames":frames,"seconds":frames as f64/rate as f64,
     "peak":peak,"rms":(energy/n).sqrt(),"dc":sum/n,"clipped":clipped,
-    "channel_rms":channels.iter().map(|e|(e/frames as f64).sqrt()).collect::<Vec<_>>()})
+    "channel_dc":dc.iter().map(|x|x/frames as f64).collect::<Vec<_>>(),
+    "channel_rms":channels.iter().map(|e|(e/frames as f64).sqrt()).collect::<Vec<_>>()});
+    if width == 2 && channels[0] > 0. && channels[1] > 0. {
+        let dot = samples
+            .chunks_exact(2)
+            .map(|x| f64::from(x[0]) * f64::from(x[1]))
+            .sum::<f64>();
+        stats["lr_cosine"] = json!(dot / (channels[0] * channels[1]).sqrt());
+    }
+    stats
 }
 
 fn samples(v: &Value, frames: u64) -> Result<(usize, Vec<f32>)> {
@@ -77,13 +88,23 @@ pub fn compare_phrases(clips: &[Value], target: Option<&str>, matched: bool) -> 
             clip["rate"] == rate && clip["start"] == start && clip["stop"] == stop,
             "incompatible clocks or intervals"
         );
-        let node = target.or(clip["target"].as_str()).unwrap_or("score/mix");
+        let only = clip["targets"]
+            .as_object()
+            .filter(|m| m.len() == 1)
+            .and_then(|m| m.keys().next())
+            .map(String::as_str);
+        let node = target
+            .or(clip["target"].as_str())
+            .or(only)
+            .unwrap_or("score/mix");
         let audio = if clip.get("targets").is_some() {
-            &clip["targets"][node]
+            clip["targets"]
+                .get(node)
+                .with_context(|| format!("{id}: missing target {node}"))?
         } else {
             ensure!(
                 node == clip["target"].as_str().unwrap_or("score/mix"),
-                "missing target"
+                "{id}: missing target {node}"
             );
             &clip["audio"]
         };

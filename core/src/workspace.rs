@@ -1,6 +1,7 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
 mod follow;
+mod help;
 pub use follow::Playback;
 mod handoff;
 mod preview;
@@ -416,13 +417,40 @@ fn save(
     }
     migration::upgrade(&tx, path, seq, None)?;
     let mut pos = cursor(&tx)?;
+    let gesture = if r["op"] == "edit" && r.get("gesture").is_some() {
+        Some(string(r, "gesture")?)
+    } else {
+        None
+    };
     let action = if shift == 0 {
         tx.execute("DELETE FROM history WHERE position>?", [pos])?;
-        pos += 1;
-        tx.execute(
-            "INSERT INTO history VALUES(?,?)",
-            params![pos, v["score"].to_string()],
-        )?;
+        // Consecutive cold drag samples share one cursor position. Keep
+        // every durable delta, token and receipt in the append-only log.
+        let extend =
+            if let Some(label) = gesture {
+                pos>0 && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM changes c WHERE c.sequence=? AND c.action='edit'
+                 AND c.actor=? AND c.gesture=? AND NOT EXISTS
+                 (SELECT 1 FROM operations o WHERE o.sequence=c.sequence))",
+                params![seq,actor,label], |row|row.get::<_,bool>(0))?
+            } else {
+                false
+            };
+        if extend {
+            ensure!(
+                tx.execute(
+                    "UPDATE history SET score=? WHERE position=?",
+                    params![v["score"].to_string(), pos]
+                )? == 1,
+                "missing gesture checkpoint"
+            );
+        } else {
+            pos += 1;
+            tx.execute(
+                "INSERT INTO history VALUES(?,?)",
+                params![pos, v["score"].to_string()],
+            )?;
+        }
         "edit"
     } else {
         pos += shift;
@@ -447,7 +475,7 @@ fn save(
                 seq + 1,
                 action,
                 actor,
-                r["gesture"].as_str(),
+                gesture,
                 serde_json::to_string(edits)?
             ]
         )? == 1,
@@ -684,6 +712,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                         "sha256":&*crate::starter::DIGESTS},
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
                     "modes":["--session","--follow","--pcm"],
+                    "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
                     "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
                     "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},

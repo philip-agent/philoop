@@ -172,7 +172,7 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
         Ok(())
     })?;
     Ok(
-        json!({"targets":targets,"manifest":answer["manifest"],"rate":v["rate"],"start":start,"stop":stop,"digest":v["digest"]}),
+        json!({"targets":targets,"target":r["targets"].get(0).unwrap_or(&v["project"]["output"]),"manifest":answer["manifest"],"rate":v["rate"],"start":start,"stop":stop,"digest":v["digest"]}),
     )
 }
 
@@ -340,5 +340,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         let id = name.as_str().context("target")?;
         targets.insert(id, native(path, &v, [a, b], id, registry.clone())?);
     }
-    Ok(json!({"targets":targets,"rate":v["rate"],"start":a,"stop":b,"digest":v["digest"]}))
+    Ok(
+        json!({"targets":targets,"target":r["targets"].get(0).unwrap_or(&v["project"]["output"]),"rate":v["rate"],"start":a,"stop":b,"digest":v["digest"]}),
+    )
 }

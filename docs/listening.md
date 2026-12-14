@@ -1,5 +1,11 @@
 # Compare the same phrase
 
+Previews record their first requested target. For each named clip,
+`compare_phrases` uses an explicit target, the recorded target, a sole
+available target, then `score/mix` in that order. Specify a common target
+when comparing the same signal across versions. `analyze` reports
+`channel_dc`, `channel_rms` and stereo `lr_cosine` when both channels have energy.
+
 To park an alternative, remove its instrument ID from the track assignment. Its notes, declaration and verified pins stay in the editable revision. Reassign it to hear it again. The native session prepares all assigned instruments including idle ones. Independent Batch playback lowers only the graph reachable from the requested targets (defaulting to the project output). A requested native-only branch still requires native playback. Input verification covers the full revision in either case.
 
 Use a workspace path and expected token or a sealed revision path and expected ID. Native preview warms from frame zero, returns raw frame-major stereo arrays and limits the requested interval to one million frames. Pass authorized identities for isolated processors. Edits in preview are temporary. The following requests use the production example.
