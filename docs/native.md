@@ -10,7 +10,7 @@ captured samples. Both run without a device.
 
 For the [native authoring API](authoring.md) use stable Rust, a platform
 linker and a matching Airlathe checkout. The tested Airlathe commit is
-`a43f4a52e40628a614c3f86aa8b00173da0218ce`. Verify its checkout separately.
+`d89e20d5132aff5624a3f088ef32c700c660932f`. Verify its checkout separately.
 The lockfile pins registry packages. The integration revision is local,
 so supply its source using a private `.deps/local.toml` in the directory
 where you invoke Cargo. Use an absolute path outside version control.
@@ -227,6 +227,9 @@ checkpoints within the revision. File reads or an in-flight processor
 call can delay cancellation. A failed start never substitutes a cold jump.
 
 * Faders follow track inserts, so fader changes can remain live.
+  A fresh contextual start uses the latest submitted fader targets
+  immediately, even if no samples were pulled after the last gesture.
+  During playback the normal ramp continues across visits and loops.
   A committed change to a processor control, note or clip affecting
   the prefix of a future visit or repeat stops that context route.
   Status reports `context_invalidated:true` and the local version in

@@ -1031,7 +1031,7 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
     let v = project(
         &db,
         json!({"op":"adopt_direct","actor":"author","expected":head["token"],"candidates":[a,b],"authorized":[a["node"]["identity"],b["node"]["identity"]],"edits":[
-            {"path":["tracks","lead"],"value":{"instruments":["reed"],"effects":["fold"]}},
+            {"path":["tracks","lead"],"value":{"instruments":["reed"],"effects":["fold"],"gain":0.9}},
             {"path":["notes","a"],"value":{"instrument":"reed","pitch":60,"velocity":85,"span":[300,9900]}},
             {"path":["notes","b"],"value":{"instrument":"reed","pitch":67,"velocity":52,"span":[4900,15472]}},
             {"path":["notes","future"],"value":{"instrument":"reed","pitch":69,"velocity":71,"span":[17777,21500]}}
@@ -1083,6 +1083,41 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         registry.clone(),
     )?;
     assert!(revised != tail && revised == s.pull(1248)?);
+    // A contextual restart is independent of how often the device pulled
+    // between fader and note gestures. The 64-frame live ramp from 0.9
+    // must not leak into the first sample of the next selection.
+    s.command(json!({"op":"seek","context":true,"epoch":s.status()["epoch"],"version":s.status()["version"],"visits":[[15472,16720],[5520,16128]],"visit":1,"frame":6012,"repeat":true}))?;
+    s.pull(512)?;
+    for (id, edit) in [
+        ("trim", json!({"path":["tracks","lead","gain"],"value":0.5})),
+        (
+            "future",
+            json!({"path":["notes","future","pitch"],"value":72}),
+        ),
+        ("prefix", json!({"path":["notes","b","pitch"],"value":68})),
+    ] {
+        s.command(
+            json!({"op":"commit","version":s.status()["version"],"gesture":id,"edits":[edit]}),
+        )?;
+        drain(&mut s)?;
+        assert_eq!(s.status()["context_invalidated"], id == "prefix");
+    }
+    assert!(s.pull(128)?.iter().flatten().all(|&x| x == 0.));
+    play(&mut s)?;
+    let expected = render(
+        &db,
+        s.status()["token"].as_str().unwrap(),
+        15472,
+        16720,
+        registry.clone(),
+    )?;
+    let fresh = s.pull(1248)?;
+    eprintln!(
+        "queued fader restart first sample {:?}, expected {:?}",
+        fresh[0], expected[0]
+    );
+    assert!(expected[0][0].abs() > 1e-6);
+    assert!(fresh == expected);
     let peer = project(
         &db,
         json!({"op":"edit","actor":"agent","expected":s.status()["token"],"edits":[{"path":["notes","a","span"],"value":[23000,24500]}]}),
