@@ -1,7 +1,9 @@
 """Regressions for native dry-bus layout and the authoritative Batch graph."""
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch as replace
 
 from airlathe import audio
 from airlathe.isolation import WorkerError
@@ -166,6 +168,111 @@ class Layout(unittest.TestCase):
                         s.command("play", epoch=s.status()["epoch"])
                         np.testing.assert_array_equal(s.pull(512), fresh)
                         self.assertIsNotNone(self.w.receipt(s.operation_id("retry" if cancel else "repair")))
+
+    def follow(self, session, before, sequence):
+        events = wait(session, "external")
+        change, = (e for e in events if e["kind"] == "external")
+        durable = self.w.snapshot(verify=True)
+        state = session.snapshot()
+        self.assertTrue(durable["token"].endswith(f".{sequence}"))
+        self.assertEqual(change["token"], durable["token"])
+        self.assertEqual(state["token"], durable["token"])
+        self.assertEqual(state["score"], durable["score"])
+        self.assertEqual(ep.apply_edits(before, change["edits"]), durable["score"])
+        self.assertEqual(state["version"], state["saved"])
+        self.assertFalse(state["pending"])
+        self.assertFalse(state["blocked"])
+        self.assertTrue(state["upgrade_required"])
+        return events
+
+    @unittest.skipUnless(_library_path().is_file(), "build endpin-session")
+    def test_follow_legacy_gain_and_repair_separately_and_together(self):
+        legacy = producer("27f15967a2f877148cd417eed1729bd99b6966b0", self.addCleanup)
+        repair = dict(path=["clips", "stereo"], value=self.initial["score"]["clips"]["stereo"])
+        for together in (False, True):
+            with self.subTest(together=together):
+                old = legacy.create_workspace(self.base.path, self.root / f"follow-{together}.sqlite")
+                old.edit([gain(1)], expected=old.current_token(), actor="legacy")
+                broken = old.edit([self.remove], expected=old.current_token(), actor="legacy")
+                self.w = ep.Workspace(old.path)
+                with ep.NativeSession(old.path, actor="follower") as s:
+                    self.assertEqual(s.status()["token"], broken["token"])
+                    self.assertTrue(broken["token"].endswith(".2"))
+                    before = broken["score"]
+                    if together:
+                        # Publish two real change rows at the same SQLite commit
+                        # so the follower must see the entire suffix in one read.
+                        with self.w._transaction(write=True) as db:
+                            def joined(*, write=False):
+                                return nullcontext(db)
+                            with replace.object(old, "_transaction", joined), \
+                                    replace.object(self.w, "_transaction", joined):
+                                changed = old.edit([gain(.3)], expected=broken["token"], actor="legacy")
+                                self.w.edit([repair], expected=changed["token"], actor="agent")
+                    else:
+                        changed = old.edit([gain(.3)], expected=broken["token"], actor="legacy")
+                        self.follow(s, before, 3)
+                        self.assertEqual(s.object("tracks", "one")["value"]["gain"], .3)
+                        with self.assertRaisesRegex(ValueError, ERROR):
+                            s.prepare()
+                        with self.assertRaisesRegex(ValueError, ERROR):
+                            edit(s, "invalid", gain(.9))
+                        before = changed["score"]
+                        self.w.edit([repair], expected=changed["token"], actor="agent")
+                    self.follow(s, before, 4)
+                    self.assertEqual(s.object("tracks", "one")["value"]["gain"], .3)
+                    self.assertEqual(s.object("clips", "stereo")["span"], [0, 512])
+                    s.prepare()
+                    s.command("play", epoch=s.status()["epoch"])
+                    heard = s.pull(512)
+                    np.testing.assert_allclose(heard[:, 0], [.3, .225])
+                    np.testing.assert_array_equal(heard, self.fresh())
+                    edit(s, "adjust", gain(.6), action="audition")
+                    with self.assertRaises(ep.UpgradeRequired):
+                        edit(s, "adjust", gain(.6))
+                    s.command("cancel", version=s.status()["version"])
+                    self.assertEqual(s.snapshot()["score"], self.w.snapshot(verify=True)["score"])
+                    self.assertEqual(old.snapshot(verify=True), self.w.snapshot(verify=True))
+
+    @unittest.skipUnless(_library_path().is_file(), "build endpin-session")
+    def test_playing_follower_releases_invalid_layout_and_reports_draft_reversal(self):
+        legacy = producer("27f15967a2f877148cd417eed1729bd99b6966b0", self.addCleanup)
+        old = legacy.create_workspace(self.base.path, self.root / "playing.sqlite")
+        self.w = ep.Workspace(old.path)
+        with ep.NativeSession(old.path, actor="follower") as s:
+            plan = s.preflight()
+            s.authorize_upgrade(plan)
+            s.prepare()
+            s.command("play", epoch=s.status()["epoch"], repeat=True)
+            edit(s, "draft", gain(.5, "two"), action="audition")
+            draft = s.snapshot()["score"]
+            old.edit([self.remove, gain(.3)], expected=old.current_token(), actor="legacy")
+            events = self.follow(s, draft, 1)
+            self.assertEqual([e["kind"] for e in events], ["external", "error"])
+            self.assertEqual(events[1]["edits"], [])
+            self.assertIn(ERROR, events[1]["error"])
+            self.assertFalse(s.status()["playing"])
+            with self.assertRaisesRegex(ValueError, "prepare playback"):
+                s.pull(128)
+            with self.assertRaisesRegex(ValueError, ERROR):
+                s.prepare()
+            with self.assertRaisesRegex(ValueError, "stale"):
+                s.authorize_upgrade(plan)
+            before = s.snapshot()["score"]
+            repair = dict(path=["clips", "stereo"], value=self.initial["score"]["clips"]["stereo"])
+            self.w.edit([repair], expected=s.status()["token"], actor="agent")
+            self.follow(s, before, 2)
+            s.prepare()
+            s.command("play", epoch=s.status()["epoch"])
+            np.testing.assert_array_equal(s.pull(512), self.fresh())
+            s.authorize_upgrade(s.preflight())
+            target = edit(s, "first", gain(.6))["operation"]
+            wait(s, "saved")
+            self.assertEqual(s.status()["schema"], 2)
+            s.command("undo", version=s.status()["version"], target=target)
+            wait(s, "saved")
+            self.assertEqual(s.object("tracks", "one")["value"]["gain"], .3)
+            self.assertEqual(s.snapshot()["score"], self.w.snapshot(verify=True)["score"])
 
     def test_standalone_validation_rejects_only_proven_conflicts(self):
         reference = self.render(self.base)

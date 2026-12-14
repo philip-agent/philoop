@@ -153,6 +153,11 @@ pub struct Request {
     pub group: Group,
 }
 
+enum Work {
+    Write(Request),
+    Reload(u64),
+}
+
 pub enum Event {
     Saved(String, u64),
     External(Vec<Vec<Value>>, u64, Option<History>, u32),
@@ -407,10 +412,21 @@ impl Db {
         self.seq = seq;
         Ok(Some(Event::External(edits, seq, h, schema)))
     }
-    fn run(&mut self, rx: Receiver<Request>, tx: &Sender<Event>) -> Result<()> {
+    fn run(&mut self, rx: Receiver<Work>, tx: &Sender<Event>) -> Result<()> {
+        let mut verified = self.seq;
         loop {
             let event = match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(req) => {
+                Ok(Work::Reload(seq)) => {
+                    // A structural reset can already be in flight. Avoid
+                    // invalidating edits made against that verified snapshot.
+                    if verified >= seq {
+                        continue;
+                    }
+                    self.generation += 1;
+                    let (data, h) = self.load()?;
+                    Event::Reset(data, h)
+                }
+                Ok(Work::Write(req)) => {
                     if req.generation != self.generation {
                         continue;
                     }
@@ -438,6 +454,9 @@ impl Db {
                     event
                 }
             };
+            if matches!(event, Event::Reset(..)) {
+                verified = self.seq;
+            }
             let _ = tx.send(event);
         }
     }
@@ -450,7 +469,7 @@ pub struct Store {
     origin: String,
     path: PathBuf,
     pub rx: Receiver<Event>,
-    tx: Option<Sender<Request>>,
+    tx: Option<Sender<Work>>,
     worker: Option<thread::JoinHandle<()>>,
     pub generation: u64,
     pub seq: u64,
@@ -491,7 +510,15 @@ impl Store {
         Ok(data)
     }
     pub fn enqueue(&self, req: Request) -> bool {
-        self.tx.as_ref().is_some_and(|tx| tx.send(req).is_ok())
+        self.tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(Work::Write(req)).is_ok())
+    }
+    pub fn reload(&self, sequence: u64) {
+        if let Some(tx) = &self.tx {
+            // If the thread has exited, it has already reported a fatal error.
+            let _ = tx.send(Work::Reload(sequence));
+        }
     }
     pub fn receipt(&self, id: &str) -> Result<Value> {
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;

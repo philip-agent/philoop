@@ -408,6 +408,9 @@ impl Audio {
         if !self.prepared() {
             return Ok(());
         }
+        // A committed peer change or a cancelled repair may restore a bus
+        // that is valid to inspect but cannot be sent to the running engine.
+        score.validate_layout()?;
         let mut edits = vec![];
         let mut active = vec![];
         let mut changed = vec![];

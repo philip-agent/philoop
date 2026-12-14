@@ -1,5 +1,6 @@
 """Real workspaces, real native sink, no audio device."""
 from contextlib import closing
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sqlite3
@@ -495,6 +496,39 @@ class Native(unittest.TestCase):
             s.authorize_upgrade(s.preflight())
             edit(s, "new", gain(.2))
             wait(s, "saved")
+
+    def test_failed_incremental_replay_refreshes_the_verified_score_and_history(self):
+        with self.session() as s:
+            target = edit(s, "mine", gain(.6, "two"))["operation"]
+            wait(s, "saved")
+            before = self.work.snapshot(verify=True)
+            s.prepare()
+            edit(s, "held", gain(.9), action="audition")
+            # Use the public leaf form of an implicit backing edit instead of
+            # the usual parent row in the change log. Python can replay both,
+            # but the native delta requires an existing parent. The earlier
+            # field in this group must not leak out under the previous token.
+            edits = [gain(.3), gain(.8, "backing")]
+            with closing(sqlite3.connect(self.work.path)) as db:
+                db.execute(f"""CREATE TRIGGER alternate AFTER INSERT ON changes
+                    WHEN NEW.actor='agent' BEGIN
+                    UPDATE changes SET edits='{json.dumps(edits)}' WHERE sequence=NEW.sequence;
+                    END""")
+            current = self.work.edit(edits, expected=before["token"], actor="agent")
+            history = self.work.historical(current["token"], verify=True)
+            self.assertEqual(current["score"], history["score"])
+            events = wait(s, "reset")
+            self.assertEqual([e["kind"] for e in events], ["error", "reset"])
+            self.assertEqual(events[0]["token"], before["token"])
+            self.assertIn("missing parent", events[0]["error"])
+            self.assertEqual(events[1]["token"], current["token"])
+            self.assertEqual(s.snapshot()["score"], history["score"])
+            self.assertFalse(s.status()["blocked"])
+            self.assertEqual(s.status()["undo_target"], target)
+            s.command("undo", version=s.status()["version"], target=target)
+            wait(s, "saved")
+            self.assertEqual(s.snapshot()["score"], ep.apply_edits(self.initial["score"], edits))
+            self.assertEqual(s.snapshot()["score"], self.work.snapshot(verify=True)["score"])
 
     def test_intervening_writer_beats_pending_release(self):
         with self.session() as s:

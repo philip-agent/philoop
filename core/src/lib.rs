@@ -444,10 +444,6 @@ impl Session {
         } else if !noop {
             diff.extend_from_slice(&edits)
         }
-        if op == "cancel" && self.prepared() && self.score.validate_layout().is_err() {
-            self.stop.stop();
-            self.audio = None;
-        }
         if let Some(audio) = &mut self.audio {
             if same {
                 keys.clear()
@@ -535,7 +531,24 @@ impl Session {
         batches: Vec<Vec<Value>>,
         seq: u64,
         h: Option<History>,
-    ) -> Result<Value> {
+        out: &mut Vec<Value>,
+    ) -> Result<()> {
+        ensure!(
+            seq.checked_sub(self.store.seq) == Some(batches.len() as u64),
+            "noncontiguous workspace changes"
+        );
+        // Roll back any local drafts and replay the complete suffix before
+        // publishing its token or changing history. A failed replay restores
+        // the old view until verification replaces it with a full snapshot.
+        let mut keys = Keys::new();
+        let was_solo = self.score.solos > 0;
+        let rollback = self
+            .preview
+            .iter()
+            .flat_map(|p| &p.inverse)
+            .chain(self.pending.iter().rev().flat_map(|p| &p.inverse));
+        self.score
+            .replay(rollback.chain(batches.iter().flatten()), &mut keys)?;
         let mut all = self.preview.take().map(|p| p.inverse).unwrap_or_default();
         for p in self.pending.drain(..).rev() {
             self.history.seen.remove(&p.id);
@@ -553,31 +566,34 @@ impl Session {
         }
         self.eligible = self.history.availability();
         all.extend(batches.into_iter().flatten());
-        let mut keys = Keys::new();
-        let was_solo = self.score.solos > 0;
-        self.score.apply(&all, &mut keys)?;
         self.store.seq = seq;
         self.version += 1;
         self.saved = self.version;
-        if let Some(a) = &mut self.audio {
-            if let Err(e) = a.update(
+        let playback = self.audio.as_mut().map(|audio| {
+            audio.update(
                 &self.score,
                 &keys,
                 was_solo != (self.score.solos > 0),
                 self.version,
                 false,
-            ) {
-                self.stop.stop();
-                self.audio = None;
-                let mut reply = self.reply(&all, None);
-                reply["kind"] = json!("error");
-                reply["error"] = json!(format!("playback stopped: {e:#}"));
-                return Ok(reply);
-            }
+            )
+        });
+        if matches!(playback, Some(Err(_))) {
+            self.stop.stop();
+            self.audio = None;
         }
-        let mut reply = self.reply(&all, None);
-        reply["kind"] = json!("external");
-        Ok(reply)
+        // Every accepted change has exactly one ordered edit notification,
+        // even if installing the same revision in the audio engine fails.
+        let mut change = self.reply(&all, None);
+        change["kind"] = json!("external");
+        out.push(change);
+        if let Some(Err(e)) = playback {
+            let mut reply = self.reply(&[], None);
+            reply["kind"] = json!("error");
+            reply["error"] = json!(format!("playback stopped: {e:#}"));
+            out.push(reply);
+        }
+        Ok(())
     }
     fn failed(&mut self, error: String) -> Value {
         self.store.invalidate(self.store.schema);
@@ -619,27 +635,33 @@ impl Session {
                     out.push(v)
                 }
                 Event::External(edits, seq, h, schema) => {
-                    self.store.invalidate(schema);
                     self.store.generation += 1;
+                    if self.blocked {
+                        // The writer may already have queued later deltas.
+                        // Only a verified reset can bridge a replay failure.
+                        continue;
+                    }
                     if !self.pending.is_empty() {
                         out.push(self.failed("conflict: external edit won".into()));
                         self.blocked = false;
                     }
-                    match self.external(edits, seq, h) {
-                        Ok(v) => out.push(v),
-                        Err(e) => out.push(self.failed(format!("{e:#}"))),
+                    match self.external(edits, seq, h, &mut out) {
+                        Ok(()) => self.store.invalidate(schema),
+                        Err(e) => {
+                            out.push(self.failed(format!("reloading workspace: {e:#}")));
+                            self.store.reload(seq);
+                        }
                     }
                 }
                 Event::Reset(data, h) => {
-                    self.store
-                        .invalidate(data["schema"].as_u64().unwrap() as u32);
                     self.store.generation += 1;
                     if !self.blocked && !self.pending.is_empty() {
                         out.push(self.failed("conflict: external edit won".into()))
                     }
                     self.stop.stop();
                     self.audio = None;
-                    self.store.seq = data["token"]
+                    let schema = data["schema"].as_u64().unwrap() as u32;
+                    let seq = data["token"]
                         .as_str()
                         .unwrap()
                         .rsplit_once('.')
@@ -649,6 +671,8 @@ impl Session {
                         .unwrap();
                     match Score::load(data) {
                         Ok(score) => {
+                            self.store.invalidate(schema);
+                            self.store.seq = seq;
                             self.score = score;
                             self.history = h;
                             self.eligible = self.history.availability();

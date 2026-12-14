@@ -162,6 +162,15 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
   `drafts` before deciding to reapply. A blocked session needs recovery
   through poll or reopen. Wait for receipts before closing. Closing drains
   the writer and can wait for a busy database.
+* Apply every `external` event in order, including changes that cannot
+  play. Its `edits` include any local draft reversal and every change
+  through the reported token. If a running song cannot accept the result,
+  playback stops and a separate `error` follows with no edits. Continue
+  polling for a repair and prepare again before Play. If the session cannot
+  replay a change at all, it keeps the prior token and requests a verified
+  snapshot on the workspace thread. If a poll contains a `reset`, refresh
+  the entire score from `snapshot()`. That view includes all changes in
+  the returned batch.
 * `status()` separates local intent `version`, acknowledged local `saved`,
   durable workspace `token`, unconfirmed count `pending`, engine `applied`
   and `applied_at` on its output clock. `starting` distinguishes queued

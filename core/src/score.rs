@@ -363,6 +363,21 @@ impl Score {
     }
 
     pub fn apply(&mut self, edits: &[Value], keys: &mut Keys) -> Result<Vec<Value>> {
+        let inverse = self.replay(edits, keys)?;
+        if let Err(e) = self.validate_layout() {
+            self.restore(&inverse);
+            return Err(e);
+        }
+        Ok(inverse)
+    }
+    /// A peer's committed score can have the same unplayable layout as a
+    /// freshly opened workspace. Keep its indexed channel errors for local
+    /// edit and audio admission without discarding the committed changes.
+    pub fn replay<'a>(
+        &mut self,
+        edits: impl IntoIterator<Item = &'a Value>,
+        keys: &mut Keys,
+    ) -> Result<Vec<Value>> {
         let mut inverse = vec![];
         let result = (|| {
             for edit in edits {
@@ -372,7 +387,7 @@ impl Score {
                 self.validate(kind, id)?;
             }
             self.layout.refresh();
-            self.validate_layout()
+            Ok(())
         })();
         inverse.reverse();
         if let Err(e) = result {
