@@ -675,7 +675,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                     "create","inspect","verify","verify_json","inspect_json","checkout","fork","publish",
                     "bundle","listen","route","changes","recover","edit","undo","redo","source","draft",
                     "digest","build","check","adopt","adopt_direct","preview_revert","revert",
-                    "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","save_revision","branch","diff","export_session","open_session","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","historical","token"],
+                    "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","read_midi","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","save_revision","branch","diff","export_session","open_session","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","historical","token"],
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
                         "abi":1,"typed_python":"AIRLATHE_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
@@ -685,7 +685,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
                     "modes":["--session","--follow","--pcm"],
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
-                    "tools":{"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
+                    "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
                     "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},
                     "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}))
         }
@@ -694,6 +694,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         | "punch"
         | "import_notes"
         | "note_events"
+        | "read_midi"
         | "import_midi"
         | "export_midi"
         | "capture"

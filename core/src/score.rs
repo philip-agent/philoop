@@ -295,7 +295,13 @@ impl Score {
             ensure!(
                 row.keys().all(|k| matches!(
                     k.as_str(),
-                    "instrument" | "span" | "velocity" | "release" | "pitch" | "channel"
+                    "instrument"
+                        | "span"
+                        | "velocity"
+                        | "release"
+                        | "pitch"
+                        | "channel"
+                        | "midi_track"
                 )),
                 "unknown note field"
             );
@@ -311,7 +317,8 @@ impl Score {
                 integer(v.get("pitch"), 128)? <= 127
                     && (1..=127).contains(&integer(v.get("velocity"), 0)?)
                     && integer(v.get("release"), 0)? <= 127
-                    && integer(v.get("channel"), 0)? <= 15,
+                    && integer(v.get("channel"), 0)? <= 15
+                    && integer(v.get("midi_track"), 0)? < 65535,
                 "invalid MIDI note"
             );
         } else {

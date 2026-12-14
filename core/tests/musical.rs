@@ -117,6 +117,50 @@ fn midi_file_and_boundary_retrigger() -> Result<()> {
     Ok(())
 }
 #[test]
+fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let file = d.path().join("duo.mid");
+    let mut events = vec![
+        json!({"frame":30,"track":1,"midi":[144,62,100]}),
+        json!({"frame":90,"track":2,"midi":[144,62,70]}),
+        json!({"frame":127,"track":2,"midi":[128,62,12]}),
+        json!({"frame":130,"track":1,"midi":[128,62,22]}),
+    ];
+    export_midi(&file, 48000, &events)?;
+    assert_eq!(
+        project(&file, json!({"op":"read_midi","rate":48000}))?,
+        json!(events)
+    );
+    let notes = import_midi(&file, 48000, "duo", "n")?["notes"].clone();
+    assert_eq!(notes["n-1"]["midi_track"], 1);
+    assert_eq!(notes["n-2"]["midi_track"], 2);
+    let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"stock"}},"notes":notes});
+    project(
+        &d.path().join("duo.sqlite"),
+        json!({"op":"create","score":score,"frames":256,"playable":true}),
+    )?;
+    let mut saved = note_events(&score, 48000, 256, "duo")?;
+    let copy = d.path().join("second.mid");
+    export_midi(&copy, 48000, &saved)?;
+    assert_eq!(import_midi(&copy, 48000, "duo", "n")?["notes"], notes);
+    for e in &mut saved {
+        e["track"] = json!(1);
+    }
+    assert!(export_midi(&d.path().join("flatten.mid"), 48000, &saved).is_err());
+    events.push(json!({"frame":117,"track":2,"midi":[144,62,40]}));
+    let ambiguous = d.path().join("ambiguous.mid");
+    export_midi(&ambiguous, 48000, &events)?;
+    assert!(import_midi(&ambiguous, 48000, "duo", "n").is_err());
+    let selected = project(
+        &ambiguous,
+        json!({"op":"import_midi","rate":48000,"instrument":"solo","track":1}),
+    )?;
+    assert_eq!(selected["notes"]["note-1"]["span"], json!([30, 130]));
+    assert_eq!(selected["notes"]["note-1"]["release"], 22);
+    assert_eq!(selected["notes"].as_object().unwrap().len(), 1);
+    Ok(())
+}
+#[test]
 fn midi_ambiguity_and_non_notes() -> Result<()> {
     let on = json!({"frame":0,"midi":[144,34,64]});
     let off = json!({"frame":3,"midi":[144,34,0]});

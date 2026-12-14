@@ -12,7 +12,7 @@ pub mod starter;
 pub mod takes;
 pub use alignment::calibrate;
 pub use listening::{analyze, compare_phrases};
-pub use midi::{export_midi, import_midi, import_notes, note_events};
+pub use midi::{export_midi, import_midi, import_midi_track, import_notes, note_events, read_midi};
 pub use takes::{capture, passes, punch};
 mod program;
 mod workspace;

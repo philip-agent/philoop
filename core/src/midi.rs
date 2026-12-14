@@ -1,4 +1,4 @@
-//! Preserve non-note events and distinguish independent tracks and tagged voices.
+//! Pair timed channel messages while retaining the original MIDI track.
 use crate::{arrange::rows, score::Score};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -53,7 +53,12 @@ pub fn import_notes(events: &[Value], instrument: &str, prefix: &str) -> Result<
                 active.insert(key, id.clone()).is_none(),
                 "ambiguous overlapping MIDI notes"
             );
-            ensure!(notes.insert(id,json!({"instrument":instrument,"channel":channel,"pitch":pitch,"velocity":velocity,"span":[frame,null]})).is_none(),"duplicate note id");
+            let mut note = json!({"instrument":instrument,"channel":channel,"pitch":pitch,"velocity":velocity,"span":[frame,null]});
+            if e.get("track").is_some() {
+                ensure!(track < 65535, "expected MIDI track in 0..65534");
+                note["midi_track"] = json!(track);
+            }
+            ensure!(notes.insert(id, note).is_none(), "duplicate note id");
         } else {
             let id = active.remove(&key).context("unmatched MIDI release")?;
             let note = notes.get_mut(&id).unwrap();
@@ -88,8 +93,14 @@ pub fn note_events(score: &Value, rate: u32, frames: u64, instrument: &str) -> R
         }
         let [a, b] = s.span(&n["span"])?;
         let c = n["channel"].as_u64().unwrap_or(0);
+        let start = result.len();
         result.push(json!({"frame":a,"midi":[144+c,n["pitch"],n["velocity"]],"note_id":id}));
         result.push(json!({"frame":b,"midi":[128+c,n["pitch"],n["release"].as_u64().unwrap_or(0)],"note_id":id}));
+        if let Some(track) = n.get("midi_track") {
+            for event in &mut result[start..] {
+                event["track"] = track.clone();
+            }
+        }
     }
     result.sort_by(|a, b| {
         let key = |e: &Value| (e["frame"].as_u64(), e["midi"][0].as_u64().unwrap() >> 4);
@@ -101,12 +112,31 @@ pub fn note_events(score: &Value, rate: u32, frames: u64, instrument: &str) -> R
 }
 
 pub fn import_midi(path: &Path, rate: u32, instrument: &str, prefix: &str) -> Result<Value> {
-    let events = crate::batch(json!({"action":"media","op":"midi_read","path":path,"rate":rate}))?;
-    import_notes(
-        events.as_array().context("expected events")?,
-        instrument,
-        prefix,
-    )
+    import_notes(&read_midi(path, rate)?, instrument, prefix)
+}
+
+/// Timed channel messages after integrating tempo across the entire file.
+pub fn read_midi(path: &Path, rate: u32) -> Result<Vec<Value>> {
+    let mut events =
+        crate::batch(json!({"action":"media","op":"midi_read","path":path,"rate":rate}))?;
+    Ok(std::mem::take(
+        events.as_array_mut().context("expected events")?,
+    ))
+}
+
+/// Select before pairing, so another track's ambiguous unison cannot
+/// prevent importing a clean part.
+pub fn import_midi_track(
+    path: &Path,
+    rate: u32,
+    track: u16,
+    instrument: &str,
+    prefix: &str,
+) -> Result<Value> {
+    ensure!(track < u16::MAX, "expected MIDI track in 0..65534");
+    let mut events = read_midi(path, rate)?;
+    events.retain(|e| e["track"] == track);
+    import_notes(&events, instrument, prefix)
 }
 
 pub fn export_midi(path: &Path, rate: u32, events: &[Value]) -> Result<Value> {
@@ -117,6 +147,20 @@ pub fn export_midi(path: &Path, rate: u32, events: &[Value]) -> Result<Value> {
                 .context("expected event")?
                 .insert("track".into(), json!(0));
         }
+    }
+    // SMF has no note_id. Check the projected tagged notes after losing
+    // their IDs so a successful round trip cannot silently merge unisons.
+    if events.iter().any(|e| e.get("note_id").is_some()) {
+        let mut projected = events.clone();
+        for e in &mut projected {
+            e.as_object_mut()
+                .context("expected event")?
+                .remove("note_id");
+        }
+        projected.sort_by_key(|e| e["frame"].as_u64());
+        import_notes(&projected, "export", "note").context(
+            "cannot represent tagged notes in MIDI, use separate tracks for overlapping unisons",
+        )?;
     }
     let tmp = tempfile::tempdir_in(
         std::path::absolute(path)?

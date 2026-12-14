@@ -35,6 +35,14 @@ pub(crate) fn tool(op: &str, path: &Path, r: &Value) -> Result<Value> {
             r.get("alignment"),
         ),
         "import_notes" => import_notes(list("events")?, string("instrument")?, prefix()?),
+        "read_midi" => Ok(Value::Array(read_midi(path, rate()?)?)),
+        "import_midi" if r.get("track").is_some() => import_midi_track(
+            path,
+            rate()?,
+            integer("track")?.try_into()?,
+            string("instrument")?,
+            prefix()?,
+        ),
         "import_midi" => import_midi(path, rate()?, string("instrument")?, prefix()?),
         "export_midi" => export_midi(path, rate()?, list("events")?),
         "note_events" => Ok(json!(note_events(
