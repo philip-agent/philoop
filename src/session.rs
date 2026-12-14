@@ -9,6 +9,7 @@ use std::{
     collections::BTreeSet,
     path::Path,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc,
     },
@@ -58,10 +59,20 @@ pub struct Control {
     pub ready: bool,
     pub upgrade_required: bool,
     save_serial: u64,
+    // This flag lives for the duration of one queued/active pre-roll only.
+    // It never represents ordinary playback or playback after an edit.
+    priming: Option<Arc<AtomicBool>>,
+    pub invalidated_at: Option<u64>,
+    pub last_start: u64,
 }
 
 type Inspect = Box<dyn FnOnce(&mut Session) + Send>;
 
+fn needs_history(input: &Value) -> bool {
+    input["op"] == "seek"
+        || (input["op"] == "play"
+            && (input.get("visits").is_some() || input["frame"].as_u64().unwrap_or(0) > 0))
+}
 struct Request {
     input: Value,
     epoch: u64,
@@ -69,6 +80,7 @@ struct Request {
     serial: u64,
     sent: Instant,
     inspect: Option<Inspect>,
+    priming: Option<Arc<AtomicBool>>,
 }
 
 pub struct Change {
@@ -144,11 +156,22 @@ impl Control {
             ready: false,
             upgrade_required: false,
             save_serial: 0,
+            priming: None,
+            invalidated_at: None,
+            last_start: 0,
         }
     }
 
     pub fn send(&mut self, input: Value) -> Result<()> {
         let serial = self.sent + 1;
+        if matches!(input["op"].as_str(), Some("play" | "seek" | "play_file")) {
+            self.last_start = serial;
+        }
+        let selection = needs_history(&input);
+        let priming = selection.then(|| Arc::new(AtomicBool::new(true)));
+        if selection {
+            self.priming = priming.clone();
+        }
         let durable = matches!(
             input["op"].as_str(),
             Some(
@@ -171,6 +194,7 @@ impl Control {
                 serial,
                 sent: Instant::now(),
                 inspect: None,
+                priming,
             })
             .map_err(|_| anyhow::anyhow!("The session closed. Reopen this song."))?;
         if durable {
@@ -179,7 +203,27 @@ impl Control {
         self.sent = serial;
         Ok(())
     }
+    pub fn preparing(&self) -> bool {
+        self.priming
+            .as_ref()
+            .is_some_and(|p| p.load(Ordering::Acquire))
+    }
+    pub fn cancel_priming(&self) -> bool {
+        if self
+            .priming
+            .as_ref()
+            .is_some_and(|p| p.swap(false, Ordering::AcqRel))
+        {
+            self.stop.stop();
+            true
+        } else {
+            false
+        }
+    }
     pub fn stop(&self) {
+        if let Some(p) = &self.priming {
+            p.store(false, Ordering::Release);
+        }
         self.stop.stop();
     }
     pub fn epoch(&self) -> u64 {
@@ -200,6 +244,7 @@ impl Control {
                 generation: 0,
                 serial: 0,
                 sent: Instant::now(),
+                priming: None,
                 inspect: Some(Box::new(move |_| block())),
             })
             .unwrap()
@@ -216,6 +261,7 @@ impl Control {
                 generation: 0,
                 serial: 0,
                 sent: Instant::now(),
+                priming: None,
                 inspect: Some(Box::new(move |s| {
                     let _ = tx.send(inspect(s));
                 })),
@@ -340,7 +386,17 @@ impl Worker {
                     update.queued = req.sent.elapsed().max(Duration::from_nanos(1));
                     let pitch = req.input["op"] == "pitch";
                     let file = req.input["op"] == "play_file";
-                    if let Err(e) = self.handle(req.input, req.generation, req.epoch, &mut update) {
+                    let handled = self.handle(req.input, req.generation, req.epoch, &mut update);
+                    if let Some(active) = req.priming {
+                        active.store(false, Ordering::Release);
+                        if req.epoch != self.stop.epoch() {
+                            // Superseded during preparation. Ignore the old result and
+                            // continue with the next gesture at its captured epoch.
+                            self.route = None;
+                            continue;
+                        }
+                    }
+                    if let Err(e) = handled {
                         if pitch || (file && !self.touched.is_empty()) {
                             // Reference listening is optional. Preserve a concurrent
                             // pencil stroke, including its original generation.
@@ -535,7 +591,7 @@ impl Worker {
             if epoch != self.stop.epoch() {
                 return Ok(());
             }
-            if matches!(op, "play" | "play_file") {
+            if matches!(op, "play" | "play_file" | "seek") {
                 self.route = Some(epoch)
             }
             ensure!(
@@ -558,6 +614,13 @@ impl Worker {
             }
             let mut cmd = input;
             cmd["epoch"] = json!(epoch);
+            if cmd["op"] == "play" || cmd["op"] == "seek" {
+                // Resolve the current session version only on this serial owner.
+                let state = self.session.status();
+                cmd["context"] = json!(true);
+                cmd["version"] = state["version"].clone();
+                cmd["expected"] = state["token"].clone();
+            }
             match cmd["op"].as_str().unwrap() {
                 "play_file" => self.session.audition_wav(
                     epoch,

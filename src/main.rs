@@ -277,6 +277,9 @@ impl Studio {
             if let Some(song) = self.song.as_ref() {
                 let loading = data["sources"].is_array();
                 let saved = data["token"].is_string() && !loading;
+                if saved && data["changed"] == true && data["base"] == song.token {
+                    self.bench.retired = Some(song.token.clone());
+                }
                 self.bench.receive(data, &song.tracks[self.track]);
                 if loading {
                     self.dialog = Dialog::Sources
@@ -370,7 +373,15 @@ impl Studio {
                 }
             })
             .unwrap_or(0);
-        self.send(json!({"op":"seek","visit":visit,"frame":frame}));
+        // A previous start may still be priming. Resolve this intent with
+        // its own visits even if that earlier request never took effect.
+        let mut cmd = json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat});
+        cmd["visits"] = if self.range.is_some() || !self.order.is_empty() {
+            self.visits()
+        } else {
+            json!([[0, self.song.as_ref().unwrap().frames]])
+        };
+        self.send(cmd);
     }
 
     fn seek_to(&mut self, s: &Song, frame: u64) {
@@ -405,6 +416,14 @@ impl Studio {
     }
 
     fn set_range(&mut self, range: Option<[u64; 2]>) {
+        if (self.range != range || !self.order.is_empty())
+            && self
+                .control
+                .as_ref()
+                .is_some_and(session::Control::preparing)
+        {
+            self.stop();
+        }
         let release =
             self.playing && range.is_none() && (self.range.is_some() || !self.order.is_empty());
         self.order.clear();

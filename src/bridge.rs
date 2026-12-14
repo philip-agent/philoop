@@ -425,7 +425,10 @@ fn author(
                     harness.handle(&mut desk, &cmd)
                 };
                 let result = match response {
-                    Ok(v) if source => serde_json::json!({"studio":v,"status":v["status"]}),
+                    Ok(mut v) if source => {
+                        v["base"] = cmd["token"].clone();
+                        serde_json::json!({"studio":v,"status":v["status"]})
+                    }
                     Ok(v) => v,
                     Err(e) if source => serde_json::json!({"studio_error":format!("{e:#}")}),
                     Err(e) if matches!(op, "install_harness" | "discover_harnesses") => {

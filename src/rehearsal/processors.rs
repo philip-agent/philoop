@@ -397,7 +397,8 @@ fn simultaneous_build(typed: bool) {
     assert!(prior["differences"].to_string().contains("0.4"));
     d.app
         .send(json!({"op":"workspace_undo","checked":prior["digest"]}));
-    d.wait(|a| !a.reloading && !a.pending() && a.song.as_ref().unwrap().token != modified["token"]);
+    d.saved();
+    assert_ne!(d.app.song.as_ref().unwrap().token, modified["token"]);
     let previous = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(previous["can_redo"], true);
     d.app.send(json!({"op":"source"}));
@@ -529,3 +530,4 @@ fn simultaneous_build(typed: bool) {
 fn field_text(v: &Value) -> String {
     v.as_str().unwrap().to_owned()
 }
+mod selection;

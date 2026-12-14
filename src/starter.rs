@@ -59,6 +59,9 @@ fn starter_delay(spec: &Value) -> Result<i64> {
 // With no events, its generated signal and every delay tap are exactly zero.
 struct EventlessStarter;
 impl Effect for EventlessStarter {
+    fn clone_stateless(&self) -> Option<Box<dyn Effect>> {
+        Some(Box::new(EventlessStarter))
+    }
     fn tick(&mut self, _position: u64, _input: [f32; 2]) -> [f32; 2] {
         [0.; 2]
     }

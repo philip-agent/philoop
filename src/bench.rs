@@ -12,6 +12,9 @@ pub struct Bench {
     item: Value,
     edits: Vec<Value>,
     pub busy: bool,
+    // A successful write can return before the playback owner has observed
+    // it. Do not issue another review against the retired revision.
+    pub retired: Option<String>,
     pub error: String,
     pub undo: Option<String>,
     pub redo: Option<String>,
@@ -21,6 +24,10 @@ pub struct Bench {
     pub save_controls: Option<(Rect, bool)>,
     #[cfg(test)]
     pub level: Option<Rect>,
+    #[cfg(test)]
+    pub dependency: Option<Rect>,
+    #[cfg(test)]
+    pub header: Option<Rect>,
     #[cfg(test)]
     pub python_instrument: Option<Rect>,
     #[cfg(test)]
@@ -359,26 +366,33 @@ impl Bench {
                 .as_object()
                 .is_some_and(|m| !m.is_empty())
             {
-                ui.collapsing("Inline dependencies compiled before this source", |ui| {
-                    ScrollArea::both().max_height(110.).show(ui, |ui| {
-                        for (name, source) in node["dependencies"].as_object_mut().unwrap() {
-                            ui.strong(name);
-                            let mut text = source.as_str().unwrap_or_default().to_owned();
-                            if ui
-                                .add(
+                let _sources =
+                    ui.collapsing("Inline dependencies compiled before this source", |ui| {
+                        ScrollArea::both().max_height(110.).show(ui, |ui| {
+                            for (name, source) in node["dependencies"].as_object_mut().unwrap() {
+                                ui.strong(name);
+                                let mut text = source.as_str().unwrap_or_default().to_owned();
+                                let response = ui.add(
                                     TextEdit::multiline(&mut text)
                                         .id_salt(name)
                                         .desired_rows(3)
                                         .code_editor()
                                         .interactive(editable),
-                                )
-                                .changed()
-                            {
-                                *source = json!(text);
+                                );
+                                #[cfg(test)]
+                                {
+                                    self.dependency = Some(response.rect);
+                                }
+                                if response.changed() {
+                                    *source = json!(text);
+                                }
                             }
-                        }
+                        });
                     });
-                });
+                #[cfg(test)]
+                {
+                    self.header = Some(_sources.header_response.rect);
+                }
             }
             if editable && instrument {
                 ui.horizontal(|ui| {

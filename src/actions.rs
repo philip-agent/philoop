@@ -10,6 +10,7 @@ impl Studio {
 
     pub fn editing_paused(&self) -> bool {
         self.closing
+            || self.bench.retired.is_some()
             || self.opening()
             || self.dialog != Dialog::None
             || self.upgrade.is_some()
@@ -26,6 +27,7 @@ impl Studio {
 
     pub fn pending(&self) -> bool {
         self.bench.busy
+            || self.bench.retired.is_some()
             || self.upgrade.is_some()
             || self.control.as_ref().is_some_and(Control::busy)
     }
@@ -55,7 +57,18 @@ impl Studio {
             return;
         }
         if let Some(control) = &mut self.control {
+            let op = cmd["op"].as_str().unwrap_or_default();
+            if !matches!(op, "pitch" | "repeat" | "cancel")
+                && control.cancel_priming()
+                && !matches!(op, "play" | "play_file" | "seek")
+            {
+                self.playing = false;
+                self.status = "Selection changed. Press Space to hear it.".into();
+            }
             if control.send(cmd).is_ok() {
+                if control.preparing() {
+                    self.status = "Preparing selection… Space stops".into();
+                }
                 return;
             }
         }
@@ -126,6 +139,24 @@ impl Studio {
             "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" | "inspect" => {
             }
             _ => {
+                if matches!(
+                    op,
+                    "new"
+                        | "open"
+                        | "demo"
+                        | "fork"
+                        | "section"
+                        | "import"
+                        | "controls"
+                        | "change"
+                        | "workspace_undo"
+                        | "workspace_redo"
+                        | "processor_undo"
+                        | "processor_redo"
+                ) && self.control.as_ref().is_some_and(Control::preparing)
+                {
+                    self.stop();
+                }
                 if self.pending()
                     || (self.bridge.unsettled()
                         && !self.bridge.opening()
@@ -222,6 +253,12 @@ impl Studio {
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
         let current = update.transport == Some(control.epoch());
+        let invalidated = state["context_invalidated_at"].as_u64();
+        let notify = invalidated.is_some()
+            && invalidated != control.invalidated_at
+            && self.playing
+            && control.last_start <= update.serial;
+        control.invalidated_at = invalidated;
         if aborted {
             if self.upgrade.take().is_some() {
                 self.dialog = Dialog::Error(
@@ -324,6 +361,11 @@ impl Studio {
                 self.status = message;
             }
         }
+        if notify {
+            self.stop();
+            self.status =
+                "Earlier audio changed. Press Space to hear the updated selection.".into();
+        }
         if state["blocked"] == true {
             self.stop();
             self.save_label = "Save unconfirmed".into();
@@ -363,6 +405,18 @@ impl Studio {
                 break;
             };
             self.event(event)
+        }
+        if self.control.as_ref().is_none_or(|c| c.blocked)
+            || (!self.reloading
+                && self
+                    .song
+                    .as_ref()
+                    .is_none_or(|s| self.bench.retired.as_ref() != Some(&s.token)))
+        {
+            self.bench.retired = None;
+        }
+        if self.playing && self.control.as_ref().is_some_and(Control::preparing) {
+            self.status = "Preparing selection… Space stops".into();
         }
         if self.pending() || self.playing {
             self.ctx
