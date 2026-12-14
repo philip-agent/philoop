@@ -2,7 +2,17 @@
 
 ## Rust Batch compatibility
 
-Build the release core and run `cargo test --manifest-path core/Cargo.toml --locked` and `python -m unittest discover -v`. The [native integration tests](../tests/test_native_batch.py) invoke the standalone CLI with an empty search path, cross-check v1 manifests and buffers with Python, compare windowed audio and exercise a synthetic CLAP effect when GCC is available. Run `python examples/live_patch.py` to compare Live and Batch without using devices. For a historical comparison, render the same saved Glass Orchard project with `--fresh` in each checkout using separate stores, compare every node's `sha256` and null the two exported WAVs with `python -m airlathe compare`.
+Run the runtime suite from the checkout root. Cargo builds the library and both executables. These tests use temporary files and synthetic audio. They require neither Python nor an audio device.
+
+```sh
+cargo test --manifest-path core/Cargo.toml --locked
+```
+
+Add `--no-default-features` for a headless build. The [Batch tests](../core/src/batch/tests.rs) cover validation, WAV and MIDI codecs, sampling, mixing, replay, snapshots, cache integrity and incremental renders. The [store tests](../core/tests/collection.rs) check physical accounting, locks and collection using disposable stores. A [Rust test processor](../core/src/batch/tests/checkpoints.rs) exercises the host callback and compares resumed audio and state against a fresh render. The [standalone CLI tests](../core/tests/native_batch.rs) run the binary with an empty search path. They exercise discovery, parallel jobs, project checkout, float and PCM16 exports and execution without an interpreter. The [session tests](../core/tests/session.rs) rehearse from files and verify the final report. The [sandbox tests](../core/src/batch/tests/sandbox.rs) cover input framing, container policy and native guest output without launching Docker. When GCC or Clang is available, they also compile a synthetic CLAP effect and check probing, state recall, monitor processing and recovery after a plugin exits the worker.
+
+For Python integration, build the release core with `cargo build --manifest-path core/Cargo.toml --release --locked` and run `python -m unittest discover -v`. This suite exercises Python APIs, the scripting CLI, processors, worker isolation, monitor inserts, storage management and sandbox policy. The [interoperability tests](../tests/test_native_batch.py) read manifests in both directions, check the shared store lock, render a native target with an unavailable Python executable and compare Rust samples with an independent NumPy calculation.
+
+Run `python examples/live_patch.py` to compare Live and Batch without using devices. For a historical comparison, render the same saved Glass Orchard project with `--fresh` in each checkout using separate stores, compare every node's `sha256` and null the two exported WAVs with `python -m airlathe compare`.
 
 The [Glass Orchard experiment](../examples/glass/experiment.py) writes its workload, output hashes, individual null tests and timings to `artifacts/measurements.json`. The report stays local and includes environment details. Rerunning the experiment replaces it. The measurements and producer trial below date from when the runtime was called Endpin. Commands use the current Airlathe names. Timings vary with hardware and load.
 
@@ -16,7 +26,7 @@ Build the [Rust core](transport.md) in release mode. Run `python benchmarks/live
 | 128 | 2 | 67,500 | 12.5 µs | 241.7 µs | 2,667 µs | 0 | 1.22 s |
 | 511 | 2 | 16,909 | 47.4 µs | 286.4 µs | 10,646 µs | 0 | 1.10 s |
 
-The benchmark runs unpaced with synthetic files. Timers measure work inside the output processor, including graph evaluation, routing and taps. Device scheduling, conversion, driver buffers and round-trip latency remain unmeasured. Crossfades can double DSP work. The [paced integration test](../tests/test_live.py) separately checks scheduled control ramps, failed replacements, signal reads, crossfades and dry sample preservation. See [Live graphs](live.md) for the protocol and limits.
+The benchmark runs unpaced with synthetic files. Timers measure work inside the output processor, including graph evaluation, routing and taps. Device scheduling, conversion, driver buffers and round-trip latency remain unmeasured. Crossfades can double DSP work. The [paced integration test](../core/tests/live.rs) separately checks scheduled control ramps, failed replacements, signal reads, crossfades and dry sample preservation. See [Live graphs](live.md) for the protocol and limits.
 
 ## Render, measure, revise
 
@@ -95,9 +105,7 @@ The original whole-song FFT and the new block convolution have different roundin
 
 ## Native processing and simulated recording
 
-The [Python, Rust and C++ comparison](../benchmarks/native-comparison/README.md) measures full renders, block processing, monitor deadlines under script load and dry take integrity during disk stalls. It uses synthetic input and leaves audio devices closed.
-
-For the production Rust core, follow [the transport tests](transport.md#verification). The real mixer was checked against the NumPy fallback on Glass Orchard. All 12 node hashes matched. The new transport tests drive the Rust executable from Python, including a 16-channel recording, a partial stop and a controller disconnect. Hardware loopback is still open.
+The [transport tests](../core/tests/live.rs) drive the native audio executable over its JSON protocol. They cover a 16-channel recording, a partial stop and a controller disconnect. Hardware loopback remains untested. In a separate comparison of the Rust mixer and the NumPy reference on Glass Orchard, all 12 node hashes matched.
 
 ## Independent discovery and extension
 
@@ -115,13 +123,13 @@ To repeat this evaluation with another harness, supply only a checkout and the g
 
 The script compares the input excerpt with the imported samples, isolates the grain edit and the plugin contribution, then checks a fresh replay. It writes working copies to `artifacts/local/revisit` and stores snapshots and signals in `.airlathe/`. Both locations can contain private music, MIDI events and paths. Keep them out of public archives. Separate [MSED](vst3.md) and [CLAP](clap.md) checks document state recall, smoothing, startup variability and unsupported features.
 
-## Regression suite
+## Optional Python plugin checks
 
 ```powershell
 $env:AIRLATHE_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
 .\airlathe.cmd script -m unittest discover -v
 ```
 
-Set that environment variable only when intentionally testing the installed MSED module. Without it the optional test skips. Native fixture compilation needs GCC or Clang and the worker death test uses GCC. The historical validation run passed all 34 tests then present, including the optional VST3 check. They cover exact event ties, automation at block boundaries, delay cycles, malformed graphs, volatile dependencies, simultaneous writers, corrupt cached audio, helper edits, rate endpoints, PCM24, MIDI tempo maps, float WAV nulls, preset recall, worker death, timeout, memory limits and recovery. A native test module exits the worker during processing. The parent must report the node, publish no failed run, retain its prior manifest, then render successfully.
+Set that environment variable only when intentionally testing the installed MSED module. Without it the optional test skips. Python tests for the CLAP host use GCC or Clang. The Python API worker exit test checks that the error names the failed node, the earlier manifest remains valid and a subsequent render succeeds.
 
 An exact sample match establishes numerical reproducibility for these inputs on this system. It does not measure perceived quality or establish that unrelated third-party plugins are deterministic.

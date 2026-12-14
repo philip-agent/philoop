@@ -1,12 +1,14 @@
 """Synchronous bindings for the shared Rust Batch engine."""
 import ctypes as C
 import json
+import sys
 from functools import lru_cache
 
 from . import _mix
 from .project import canonical, sha
 
 
+WORKER = _mix.artifact("airlathe.exe" if sys.platform == "win32" else "airlathe")
 _CALLBACK = C.CFUNCTYPE(C.c_int, C.c_uint32, C.c_void_p, C.c_size_t)
 
 
@@ -18,7 +20,9 @@ def library():
         raise FileNotFoundError("build Airlathe with cargo build --manifest-path core/Cargo.toml "
                                 "--release --locked or install a platform wheel")
     before = sha(path)
-    fn = C.CDLL(str(path)).airlathe_batch_v1
+    dll = C.CDLL(str(path))
+    fn = dll.airlathe_batch_v1
+    fn._dll = dll
     fn.argtypes = [C.c_char_p, C.c_size_t, _CALLBACK]
     fn.restype = C.c_int
     if sha(path) != before:
@@ -27,7 +31,7 @@ def library():
 
 
 def invoke(request, processor=None):
-    """The callback runs on this thread, only inside the existing limited worker."""
+    """Handle synchronous byte streams here. Only a processor host supplies DSP callbacks."""
     fn, _ = library()
     result = error = None
 
@@ -44,6 +48,15 @@ def invoke(request, processor=None):
                 processor(json.loads(data))
             elif event == 3:
                 raise FileNotFoundError(data.decode())
+            elif event == 4:
+                result = data
+            elif event == 5:
+                raise KeyError(data.decode())
+            elif event == 7:
+                from .isolation import WorkerError
+                raise WorkerError(data.decode())
+            elif data.startswith(b"Airlathe store busy"):
+                raise RuntimeError(data.decode())
             else:
                 raise ValueError(data.decode())
         except BaseException as exc:
@@ -59,23 +72,3 @@ def invoke(request, processor=None):
     if status or result is None:
         raise RuntimeError("native Batch call failed")
     return result
-
-
-def environment(project, order):
-    from . import engine, transport
-    env = engine.environment()
-    if any(project["nodes"][name]["op"] == "patch" for name in order):
-        env["patch_sha256"] = sha(transport._binary())
-    return env
-
-
-def execute(job, action, project, targets, **options):
-    from .engine import processor
-    from .vst3 import _DLL
-    from .project import validate
-
-    (job / "stage").write_text("snapshot", encoding="utf8")
-    order = validate(project, targets)
-    request = dict(options, action=action, vst3=str(_DLL), project=project, targets=targets, job=str(job),
-                   environment=environment(project, order))
-    return invoke(request, processor)

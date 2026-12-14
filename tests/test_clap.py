@@ -1,28 +1,23 @@
 """Run all CLAP module calls in disposable processes, even during tests."""
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.clap_fixture import build_plugin
+
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = shutil.which("gcc") or shutil.which("clang")
 
 
-@unittest.skipUnless(COMPILER, "Requires gcc or clang for the native CLAP fixture")
 class ClapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.plugin = Path(tmp.name) / "gain.clap"
-        subprocess.run(
-            [COMPILER, "-std=c11", "-shared", "-fPIC", "-O2", "-o", str(cls.plugin),
-             str(Path(__file__).with_name("fixture.clap.c"))],
-            timeout=30, check=True,
-        )
+        build_plugin(cls.plugin)
 
     def worker(self, script):
         preamble = """
@@ -52,7 +47,7 @@ test.assertNotIn('cookie', gain)
 
     def test_automation_and_state(self):
         self.worker("""
-changes = [(512,41,0.5), (511,41,2), (1,41,0), (512,41,1.5), (1030,41,0.25)]
+changes = [(512,41,0.5), (511,41,np.int32(2)), (1,41,0), (512,41,np.float32(1.5)), (1030,41,0.25)]
 out, saved = process(plugin, 0, a, 48000, changes, None)
 expected = a.copy()
 expected[:,1:511] = 0
@@ -93,12 +88,8 @@ with test.assertRaises(ValueError):
                             automation={"41": dict(mode="step", points=[[0, 1], [512, .25]])}),
             })
             options = dict(root=root, store=root / "store")
-            plan = ep.plan(p, start=510, stop=514, **options)
-            self.assertNotIn("binary_sha256", p["nodes"]["wet"])
-            self.assertIsNone(plan["nodes"]["wet"]["key"])
-            self.assertEqual(plan["totals"]["full_fallbacks"], ["wet"])
-            self.assertEqual(plan["nodes"]["dry"]["span"], [0, 1031])
             base = ep.render(p, retain="targets", **options)
+            self.assertNotIn("binary_sha256", p["nodes"]["wet"])
             self.assertTrue(base.verify())
             self.assertEqual(len(base.state("wet")), 8)
             clip = base.audition().preview(p, start=510, stop=514)

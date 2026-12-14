@@ -24,7 +24,7 @@ using namespace Steinberg::Vst;
 constexpr int32 maxBlock = 512;
 constexpr int64 maxState = 64 << 20;
 
-// C ABI shared with airlathe/vst3.py. Pointers are valid until airlathe_free.
+// C ABI shared with core/src/batch/plugin.rs. Pointers are valid until airlathe_free.
 struct Change { int32 frame; ParamID id; double value; };
 struct Parameter {
     ParamID id;

@@ -6,6 +6,9 @@ if not defined AIRLATHE_PYTHON if exist "%USERPROFILE%\.cache\codex-runtimes\cod
 if not defined AIRLATHE_PYTHON set "AIRLATHE_PYTHON=python"
 if "%~1"=="script" (
     "%AIRLATHE_PYTHON%" %2 %3 %4 %5 %6 %7 %8 %9
+) else if exist "%~dp0core\target\release\airlathe.exe" (
+    if not defined AIRLATHE_VST3_ADAPTER if exist "%~dp0native\airlathe_vst3.dll" set "AIRLATHE_VST3_ADAPTER=%~dp0native\airlathe_vst3.dll"
+    "%~dp0core\target\release\airlathe.exe" --from-checkout %*
 ) else (
     "%AIRLATHE_PYTHON%" -m airlathe %*
 )

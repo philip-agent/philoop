@@ -1,7 +1,6 @@
 """Insert worker protocol, persistent processor state and Batch equivalence."""
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,10 +12,10 @@ import numpy as np
 import airlathe as ep
 from airlathe import audio
 from airlathe.monitor import monitor_project, pin_effects
+from tests.clap_fixture import build_plugin
 
 
 WORKER = Path(ep.__file__).resolve().with_name("_monitor.py")
-COMPILER = shutil.which("gcc") or shutil.which("clang")
 
 PROCESSOR = """
 import os
@@ -82,6 +81,13 @@ class MonitorTests(unittest.TestCase):
             "assert audio is airlathe.audio and midi is airlathe.midi\n" + PROCESSOR)
         self.check_batch()
 
+    def test_double_digit_inserts_stay_in_chain_order(self):
+        unity = dict(self.effect, automation={}, events=[], params={"gain": 1})
+        self.config["chain"] = [unity] * 10
+        self.config["chain"][1] = dict(unity, events=[{"frame": 0, "value": 1}])
+        self.config["chain"][9] = dict(unity, params={"gain": .25})
+        self.assertEqual(self.check_batch()[0, 0], .25)
+
     def test_next_insert_does_not_freeze_upstream_scratch(self):
         (self.root / "scratch.py").write_text(
             "import numpy as np\n"
@@ -92,11 +98,19 @@ class MonitorTests(unittest.TestCase):
         self.config["chain"].insert(0, dict(op="python", source="scratch.py", capabilities={"block": 512}))
         self.check_batch()
 
-    @unittest.skipUnless(COMPILER, "Requires GCC or Clang for the native CLAP fixture")
+    def test_saved_python_inputs_survive_later_native_blocks(self):
+        (self.root / "gain.py").write_text(
+            "def process(c):\n"
+            "    first = c.memo.setdefault('first', c.inputs['audio'])\n"
+            "    assert not first.flags.writeable\n"
+            "    return first[:, :c.frames], b''\n")
+        result = self.check_batch()
+        np.testing.assert_array_equal(result[:, 512:1024], self.x[:, :512])
+        np.testing.assert_array_equal(result[:, 1024:], self.x[:, :7])
+
     def test_native_state_and_automation_span_callbacks(self):
         plugin = self.root / "gain.clap"
-        subprocess.run([COMPILER, "-std=c11", "-shared", "-fPIC", "-O2", "-o", str(plugin),
-                        str(Path(__file__).with_name("fixture.clap.c"))], check=True, timeout=30)
+        build_plugin(plugin)
         (self.root / "preset").write_bytes(np.array([.5], dtype="f8").tobytes())
         effect = dict(op="plugin", path=str(plugin), files={"state": "preset"})
         self.config["chain"] = pin_effects([self.effect, effect])

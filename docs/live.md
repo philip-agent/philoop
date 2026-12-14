@@ -17,7 +17,7 @@ The [example](../examples/live_patch.py) generates a mono drum part, an FM instr
 
 ## Control a running graph
 
-This exercise creates temporary WAVs and uses wall-clock pacing to leave time for interaction. For the fastest file rehearsal omit `paced=True`. The [integration tests](../tests/test_live.py) check the exact visited samples, including inside a crossfade.
+This exercise creates temporary WAVs and uses wall-clock pacing to leave time for interaction. For the fastest file rehearsal omit `paced=True`. The [integration tests](../core/tests/live.rs) check the exact visited samples, including inside a crossfade.
 
 ~~~python
 from copy import deepcopy

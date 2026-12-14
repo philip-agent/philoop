@@ -1,6 +1,5 @@
 """Python context and isolated processor callbacks for the Rust runtime."""
 
-import importlib
 import platform
 import struct
 import sys
@@ -12,13 +11,6 @@ import numpy as np
 
 from . import _blocks, _mix, audio
 from .project import canonical, digest, sha
-
-
-def backend(path):
-    ext = Path(path).suffix.lower()
-    if ext not in (".clap", ".vst3"):
-        raise ValueError("expected a .clap or .vst3 module")
-    return importlib.import_module("airlathe." + ext[1:])
 
 
 class Context:
@@ -69,17 +61,6 @@ class Context:
         return values[np.maximum(0, np.searchsorted(frames, t, "right")-1)]
 
 
-def plugin_changes(c):
-    """Flatten constants and held step curves onto the absolute sample clock."""
-    changes = [(0, int(k), v) for k, v in c.params.items() if k not in c.automation]
-    for key, curve in c.automation.items():
-        points = curve["points"]
-        if points[0][0]:
-            changes.append((0, int(key), points[0][1]))
-        changes.extend((frame, int(key), value) for frame, value in points)
-    return sorted(changes)
-
-
 def environment():
     """Report worker identity, or compute the expected identity before a run."""
     pkg = Path(__file__).parent
@@ -87,11 +68,13 @@ def environment():
     dll = pkg.parent / "native" / "airlathe_vst3.dll"
     if dll.is_file():
         files.append(dll)
-    from ._native import library
+    from ._native import WORKER, library
     mix = _mix.identity()
     _, core = library()
     env = dict(python=sys.version, numpy=np.__version__, system=platform.platform(), mix=mix, core_sha256=core,
                machine=platform.machine(), runtime=digest({f.name: sha(f) for f in files}))
+    if WORKER.is_file():
+        env["worker_sha256"] = sha(WORKER)
     if dll.is_file():
         env["vst3_sha256"] = sha(dll)
     return env
@@ -125,8 +108,7 @@ def processor(task):
     signals = {k: np.load(path, mmap_mode="r", allow_pickle=False)
                for k, path in task["inputs"].items()}
     caps = node.get("capabilities", {})
-    lookahead = caps.get("lookahead", 0) if "block" in caps else 0
-    expected = min(task["frames"], b + lookahead) - a
+    expected = task["input_frames"]
     if any(x.ndim != 2 or x.dtype != "<f4" or x.shape[1] != expected for x in signals.values()):
         raise ValueError("invalid processor input layout")
     inputs = {port: signals[src] for port, src in node.get("inputs", {}).items()}

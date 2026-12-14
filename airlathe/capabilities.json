@@ -1,0 +1,190 @@
+{
+  "example": {
+    "version": 1,
+    "rate": 48000,
+    "frames": 48000,
+    "output": "osc",
+    "nodes": {
+      "osc": {
+        "op": "python",
+        "source": "waveform.py"
+      }
+    }
+  },
+  "example_files": {
+    "waveform.py": "import numpy as np\ndef process(c):\n    return .1*np.sin(2*np.pi*220*np.arange(c.frames)/c.rate)\n"
+  },
+  "timing": "integer sample frames",
+  "processing": "Rust runs Live and Batch. Python hosts custom processors in Batch and monitor workers.",
+  "live": {
+    "schema": "#/schema/$defs/graph",
+    "batch_node": "#/schema/$defs/patch",
+    "example": {
+      "nodes": {
+        "hz": {
+          "op": "control",
+          "value": 220
+        },
+        "wave": {
+          "op": "sine",
+          "hz": "hz"
+        },
+        "level": {
+          "op": "control",
+          "value": 0.05
+        },
+        "out": {
+          "op": "mul",
+          "a": "wave",
+          "b": "level"
+        }
+      },
+      "outputs": [
+        "out"
+      ]
+    },
+    "test": "python examples/live_patch.py uses synthetic audio without device access",
+    "hardware": "perform and play use output. record uses input plus output with graph.",
+    "ports": "input after optional monitor effects and raw backing, zero based. Mono output can broadcast.",
+    "timing": "set, replace and seek use absolute output frames in nondecreasing order",
+    "controls": "wait=False returns a Session. Queue acknowledgments precede application.",
+    "ramps": "0 steps immediately. N starts with 1/N and reaches target on sample N.",
+    "taps": "declare up to 16 node names before startup. read_tap reads up to 65536 frames.",
+    "limits": "16 MiB per message, 1024 nodes, 256 outputs, 1000000 events, 4194304 delay samples, 256 queued edits, 65536 accepted edits totaling 16 MiB per session",
+    "replacement": "one at a time, new DSP state, absolute control timeline, active graph taps",
+    "replay": "performance_project(report, source=..., backing=...) compiles a graph performance",
+    "scope": "Rust graph callback. Optional trusted 512-frame Python and CLAP input monitor worker."
+  },
+  "execution": {
+    "modes": {
+      "Live": "device clock",
+      "Batch": "compute at available speed"
+    },
+    "core": {
+      "language": "Rust",
+      "required": true,
+      "project_json_depth": 128,
+      "build": "cargo build --manifest-path core/Cargo.toml --release --locked",
+      "standalone": [
+        "describe",
+        "inspect",
+        "check",
+        "plan",
+        "render",
+        "preview",
+        "batch",
+        "verify",
+        "export",
+        "checkout",
+        "analyze",
+        "compare",
+        "scan",
+        "probe",
+        "inventory",
+        "collect",
+        "sandbox",
+        "devices",
+        "perform",
+        "play",
+        "record",
+        "rehearse"
+      ],
+      "native_nodes": [
+        "mix",
+        "sample",
+        "patch",
+        "plugin"
+      ],
+      "policy": "Rust supervises disposable workers. Python hosts custom processors and the explicitly selected NumPy reference mixer."
+    },
+    "plan": "plan(project, base=run) estimates full work. Add start and stop for preview.",
+    "actions": [
+      "skip",
+      "read",
+      "compute",
+      "full"
+    ],
+    "preview": "preview(project, start=0, stop=4800) returns ephemeral targets",
+    "audition": "run.audition().preview(edited_dict, start=0, stop=4800) pins files",
+    "capabilities": "Python opts into range=true or a fixed block size in frames",
+    "block": {
+      "block": "positive integer frames, last block may be shorter",
+      "returns": "(audio, state_bytes), initially b''",
+      "checkpoint_every": "optional positive block count between saved states",
+      "lookahead": "future input frames only, clipped at project end",
+      "resume": "pass base=run to preview or render, CLI --base RUN.json",
+      "event_causal": "range processors can promise events cannot affect earlier output"
+    },
+    "fallback": "Python defaults, uncached patches and plugins require the whole timeline",
+    "retain": {
+      "all": "render default, all signals",
+      "targets": "requested signals only",
+      "metrics": "statistics only, no new persistent signal or plugin state"
+    }
+  },
+  "transport": {
+    "build": "cargo build --manifest-path core/Cargo.toml --release --locked",
+    "commands": [
+      "devices",
+      "record",
+      "play",
+      "perform",
+      "rehearse"
+    ],
+    "device_access": "record opens input, play and perform open output. A graph, backing or monitoring adds output to record.",
+    "offline": "rehearse takes WAV input and never opens hardware",
+    "timing": "record uses a finite frame limit. In Python, wait=False returns a Session",
+    "capture": "dry float32 WAV, new path only, plus <take>.json",
+    "gaps": "missing dry frame intervals [start, end), zero-filled",
+    "route": "1 to 65536 backing [start, stop) frame pairs for play, record and rehearse",
+    "observation": "backing_slices(report) yields [output start, output stop, backing offset]",
+    "alignment": "backing position, elapsed output and dry capture have separate clocks"
+  },
+  "buffer": "float32 [channels,frames]",
+  "context": {
+    "name": "node ID",
+    "rate": "sample rate, Hz",
+    "frames": "stop - start",
+    "start": "absolute first frame",
+    "stop": "exclusive end",
+    "project_frames": "timeline length",
+    "inputs": "port to read-only float32 array [channels, frames]",
+    "events": "sorted with stable ties, block processors see only [start, stop)",
+    "state": "block processors receive previous state bytes or b'' initially",
+    "future": "block processors get read-only lookahead arrays per input",
+    "memo": "block-local job cache for rebuildable constants only, empty after restore",
+    "rng": "numpy.random.Generator derived from seed and node ID",
+    "params": "constant JSON values",
+    "automation": "raw curves by name",
+    "curve": "curve(name, default=0) -> float64 per frame",
+    "files": "declared name to snapshot pathlib.Path",
+    "module": "module(alias) loads a declared Python helper"
+  },
+  "run": {
+    "path": "manifest JSON",
+    "project": "snapshot JSON",
+    "manifest": "run metadata, nodes keyed by ID include stats, seconds, cached, key, sha256",
+    "audio": "audio(node=None, start=0, stop=None) reads a named signal or first target",
+    "state": "state(node) returns captured bytes or None",
+    "checkpoint": "checkpoint(node, frame) reads verified state before a saved frame",
+    "default_store": ".airlathe",
+    "error": "WorkerError or CLI exit 1 with JSON stderr"
+  },
+  "plugins": {
+    "CLAP": "effects, plain step changes",
+    "VST3": "optional Windows x64 build, matching single buses, normalized steps"
+  },
+  "storage": {
+    "layout": "signals longer than one second use shared one-second SHA-256 chunks",
+    "resume": "render(project, base=run) reuses proven prefixes, fresh=True forces DSP",
+    "budget": "inventory(store, budget_bytes=N) reports excess without eviction",
+    "collection": "collect(store, retire=[run.path]) previews removal. apply=True deletes."
+  },
+  "policies": {
+    "default": "run(project) inspects declarations only",
+    "inspect": "inspect_project(project) reads only project JSON",
+    "sandboxed": "sandbox(project, image=...) returns isolated audio, no host cache",
+    "trusted": "render, preview, batch and probe can execute arbitrary local code"
+  },
+  "security": "Inspect first. sandbox requires a pinned local image and never falls back to trusted mode."
+}

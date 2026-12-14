@@ -68,73 +68,19 @@ class IterationTests(unittest.TestCase):
     def test_cold_preview_context_fanout_and_nested_halos(self):
         targets = ["out", "voice", "twice", "fir"]
         original = deepcopy(self.p)
-        report = ep.plan(self.p, start=61, stop=70, targets=targets, **self.opts)
-        self.assertEqual(report["nodes"]["voice"]["span"], [55, 74])
-        self.assertEqual(report["nodes"]["twice"]["span"], [58, 72])
-        self.assertEqual(report["totals"]["compute_frames"], 61)
-        self.assertEqual(report["totals"]["known_new_audio_bytes"], 0)
-        self.assertEqual(self.p, original)
         clips = []
         for lo, hi in ((61, 70), (0, 1), (127, 128), (64, 65)):
             result = ep.preview(self.p, start=lo, stop=hi, targets=targets, **self.opts)
             self.assertFalse(result.audio().flags.writeable)
             self.assertEqual(result.manifest["stats"]["voice"]["frames"], hi-lo)
             clips.append((lo, hi, result))
+        self.assertEqual(self.p, original)
         self.assertFalse(self.store.exists())
         full = ep.render(self.p, **self.opts)
         self.assertFalse(any(n["cached"] for n in full.manifest["nodes"].values()))
         for lo, hi, result in clips:
             for name in targets:
                 self.assertEqual(result.audio(name).tobytes(), full.audio(name)[:, lo:hi].tobytes())
-
-    def test_plan_prunes_at_hits_matches_keys_and_reports_costs(self):
-        plan = ep.plan(self.p, **self.opts)
-        self.assertEqual(plan["totals"]["known_new_audio_bytes"], 4 * 128 * 4)
-        self.assertIsNone(plan["totals"]["estimated_process_seconds"])
-        self.assertEqual(plan["levels"], [["voice"], ["fir"], ["twice"], ["out"]])
-        run = ep.render(self.p, **self.opts)
-        self.assertEqual(plan["snapshot"], run.manifest["snapshot"])
-        for name, entry in plan["nodes"].items():
-            self.assertEqual(entry["key"], run.manifest["nodes"][name]["key"])
-        plan = ep.plan(self.p, start=61, stop=70, **self.opts)
-        self.assertEqual(plan["nodes"]["out"]["action"], "read")
-        self.assertEqual(plan["nodes"]["fir"]["action"], "skip")
-        self.assertEqual(plan["totals"]["compute_frames"], 0)
-        self.p["nodes"]["out"]["params"] = {"dry": -.25}
-        change = ep.plan(self.p, start=61, stop=70, base=run, **self.opts)
-        self.assertEqual(change["nodes"]["out"]["reasons"], ["params"])
-        self.assertEqual(change["levels"], [["voice", "fir", "twice"], ["out"]])
-        measured = run.manifest["nodes"]["out"]["timing"]["process"]
-        self.assertAlmostEqual(change["totals"]["estimated_process_seconds"], measured*9/128)
-        self.assertEqual(change["totals"]["read_frames"], 27)
-
-    def test_explain_inputs_vs_volatile_vs_fresh(self):
-        run = ep.render(self.p, **self.opts)
-        self.source.write_text("raise AssertionError('no execution in a plan')", encoding="utf8")
-        p = ep.plan(self.p, base=run.path, **self.opts)
-        self.assertEqual(p["nodes"]["voice"]["reasons"], ["file_content"])
-        self.assertEqual(p["nodes"]["out"]["reasons"], ["upstream"])
-        self.source.write_text(DSP, encoding="utf8")
-        self.p["nodes"]["fir"]["cache"] = False
-        p = ep.plan(self.p, **self.opts)
-        self.assertEqual(p["nodes"]["voice"]["action"], "read")
-        self.assertEqual(p["nodes"]["fir"]["reasons"], ["volatile"])
-        self.assertIsNone(p["nodes"]["out"]["key"])
-        p = ep.plan(self.p, fresh=True, **self.opts)
-        self.assertTrue(all(n["key"] is None for n in p["nodes"].values()))
-
-    def test_changed_inputs_are_independent_of_work_needed(self):
-        baseline = ep.render(self.p, retain="metrics", **self.opts)
-        unchanged = ep.plan(self.p, base=baseline, **self.opts)["nodes"]["fir"]
-        self.assertEqual(unchanged["uncached_inputs"], ["voice"])
-        self.assertEqual(unchanged["changed_inputs"], [])
-        self.assertEqual(unchanged["reasons"], ["cache_miss"])
-        self.p["nodes"]["voice"]["events"][1]["value"] *= 2
-        ep.render(self.p, targets=["voice"], **self.opts)
-        edited = ep.plan(self.p, base=baseline, **self.opts)["nodes"]["fir"]
-        self.assertEqual(edited["uncached_inputs"], [])
-        self.assertEqual(edited["changed_inputs"], ["voice"])
-        self.assertEqual(edited["reasons"], ["upstream"])
 
     def test_context_mutation_cannot_publish_a_bad_shape(self):
         self.source.write_text("def voice(c):\n    c.frames = 2\n    return [0., 0.]\n", encoding="utf8")
@@ -151,7 +97,7 @@ class IterationTests(unittest.TestCase):
         self.source.write_text("raise Exception()", encoding="utf8")
         self.p["nodes"]["out"]["params"] = {"dry": .75}
         args = dict(start=61, stop=70)
-        with patch("airlathe.incremental.call", side_effect=AssertionError("should stay local")):
+        with patch("sys.executable", "missing-python-executable"):
             clip = session.preview(self.p, **args)
             metrics = session.preview(self.p, retain="metrics", **args)
         self.assertEqual(clip.manifest["execution"], "pinned")
@@ -186,51 +132,21 @@ class IterationTests(unittest.TestCase):
             np.testing.assert_array_equal(cold.audio(name), clip.audio(name))
             np.testing.assert_array_equal(clip.audio(name), full.audio(name)[:, 70:80])
 
-    def test_reduced_retention_verify_checkout_and_later_cache_hits(self):
-        expected = None
-        for mode, count in (("metrics", 0), ("targets", 2), ("all", 4)):
-            run = ep.render(self.p, targets=["out", "voice"], retain=mode, **self.opts)
-            self.assertEqual(len(list((self.store / "objects").iterdir())), count)
-            self.assertEqual(sum(n["retained"] for n in run.manifest["nodes"].values()), count)
-            self.assertTrue(ep.open_run(run.path).verify())
-            hashes = {k: v["sha256"] for k, v in run.manifest["nodes"].items()}
-            if expected is None:
-                expected = hashes
-            self.assertEqual(hashes, expected)
-            if mode != "all":
-                self.assertEqual(run.manifest["storage"]["scratch_bytes"], (3 if not count else 2)*128*4)
-                with self.assertRaises(KeyError):
-                    run.audio("fir")
-            if mode == "metrics":
-                self.assertEqual(run.manifest["storage"]["audio_bytes"], 0)
-                self.assertEqual(ep.load(run.checkout(self.root / "recover")), self.p)
-                with self.assertRaises(KeyError):
-                    run.state("out")
-            else:
-                self.assertEqual(run.audio().shape, (1, 128))
-        old = ep.render(self.p, retain="metrics", **self.opts)
-        self.assertTrue(all(n["cached"] for n in old.manifest["nodes"].values()))
-        self.assertTrue(old.verify())
-        with self.assertRaises(KeyError):
-            old.audio()
-        self.assertEqual(len(list((self.store / "objects").iterdir())), 4)
-        old.manifest["nodes"]["voice"]["retained"] = True
-        with self.assertRaisesRegex(ValueError, "retention"):
-            old.verify()
-
-    def test_scratch_release_after_last_consumer(self):
-        nodes = self.p["nodes"] = {"voice": self.p["nodes"]["voice"]}
-        prev = "voice"
-        for n in range(18):
-            name = str(n)
-            nodes[name] = dict(op="mix", inputs={"a": prev, "b": prev}, params={"a": .5, "b": .5})
-            prev = name
-        self.p["output"] = prev
+    def test_python_access_and_checkout_respect_retention(self):
         run = ep.render(self.p, retain="metrics", **self.opts)
-        counters = run.manifest["storage"]
-        self.assertEqual(counters["scratch_bytes"], 18*128*4)
-        self.assertEqual(counters["peak_scratch_bytes"], 2*128*4)
-        self.assertEqual(run.manifest["nodes"][prev]["sha256"], run.manifest["nodes"]["voice"]["sha256"])
+        self.assertTrue(ep.open_run(run.path).verify())
+        self.assertEqual(ep.load(run.checkout(self.root / "recover")), self.p)
+        with self.assertRaises(KeyError):
+            run.audio()
+        with self.assertRaises(KeyError):
+            run.state("out")
+        run.manifest["nodes"]["voice"]["retained"] = True
+        with self.assertRaisesRegex(ValueError, "retention"):
+            run.verify()
+        targets = ep.render(self.p, targets=["out", "voice"], retain="targets", **self.opts)
+        self.assertEqual(targets.audio().shape, (1, 128))
+        with self.assertRaises(KeyError):
+            targets.audio("fir")
 
     def test_isolation_limits_numeric_settings_and_unused_assets(self):
         audio.write(self.root / "quiet.wav", np.full(128, 1e-38, dtype=np.float32), 48000)
@@ -298,7 +214,8 @@ class IterationTests(unittest.TestCase):
         self.p["nodes"] = {"out": dict(op="sample", files={"audio": "t.wav"},
                                          params={"offset": 92, "speed": -1.3, "start": 17},
                                          automation={"gain": dict(mode="linear", points=[[15, .1], [86, .95]])})}
-        session = ep.render(self.p, **self.opts).audition()
+        run = ep.render(self.p, **self.opts)
+        session = run.audition()
         self.p["nodes"]["out"]["params"]["speed"] = -.55
         args = dict(start=60, stop=85)
         clip = session.preview(self.p, **args)
@@ -310,7 +227,7 @@ class IterationTests(unittest.TestCase):
         self.assertEqual(report["source_span"], [67, 78])
         full = ep.render(self.p, **self.opts)
         np.testing.assert_array_equal(clip.audio(), full.audio()[:, 60:85])
-        (session._root / "t.wav").write_bytes(b"bad")
+        (run.project.parent / "t.wav").write_bytes(b"bad")
         with self.assertRaisesRegex(ValueError, "pinned file changed"):
             session.preview(self.p, **args)
 
@@ -318,11 +235,6 @@ class IterationTests(unittest.TestCase):
         for start, stop in ((-1, 2), (0, 129), (1, 1), (1.0, 5), (False, 2), (0, None)):
             with self.assertRaises(ValueError):
                 ep.preview(self.p, start=start, stop=stop, **self.opts)
-        for caps in ({"range": 1}, {"history": 1}, {"lookahead": -1, "range": True},
-                     {"channels": False}, {"channels": 0}, {"unknown": 7}):
-            self.p["nodes"]["voice"]["capabilities"] = caps
-            with self.assertRaises(ValueError):
-                ep.validate(self.p)
         self.p["nodes"]["voice"]["capabilities"] = dict(range=True, channels=2)
         with self.assertRaisesRegex(ep.WorkerError, "declared channels"):
             ep.preview(self.p, start=30, stop=44, **self.opts)

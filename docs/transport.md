@@ -4,18 +4,19 @@ In [Live mode](design.md#execution-modes), a separate Rust process handles each 
 
 ## Build and discover
 
-From the repository root, use the editable Python installation from the [quick start](../README.md), current stable Rust and a platform linker. On Windows the tested build uses x64 MSVC. Linux device builds require the development files for the selected CPAL host, typically ALSA. Other platforms have not been exercised here.
+From the repository root, use current stable Rust and a platform linker. On Windows the tested build uses x64 MSVC. Linux device builds require the development files for the selected CPAL host, typically ALSA. Other platforms have not been exercised here.
 
 ~~~sh
 cargo build --release --locked --manifest-path core/Cargo.toml
-python -m airlathe describe --section transport --pretty
-python -m airlathe describe --section api --pretty
-python -m airlathe devices
+core/target/release/airlathe describe --section transport --pretty
+core/target/release/airlathe devices
 ~~~
+
+The [Rust session controller](../core/src/batch/session.rs) launches `airlathe-audio`, sends commands, checks replies and returns the final report. The standalone CLI runs without Python. For Python scripting, use the [editable installation](../README.md#python-interface) and inspect `python -m airlathe describe --section api --pretty`.
 
 On Windows the checkout launcher also accepts these commands, for example `.\airlathe.cmd devices`. Device enumeration reports local names, IDs and default formats. Keep those details private. A listed default format is only a starting point for selection. Opening fails if the exact rate and channel count are unavailable.
 
-A headless build adds `--no-default-features` to the Cargo command. It supplies Batch and file rehearsal and rejects physical device operations. Python looks for the shared library and Live executable inside the installed package, then in `core/target/release` relative to the checkout. Use the standard Cargo target directory for an editable installation. Platform wheels include both artifacts. Cargo also builds the [standalone Batch CLI](../README.md#start-from-a-checkout).
+A headless build adds `--no-default-features` to the Cargo command. It supplies Batch and file rehearsal and rejects physical device operations. Python looks for the shared library, Batch executable and Live executable inside the installed package, then in `core/target/release` relative to the checkout. Use the standard Cargo target directory for an editable installation. Platform wheels include all three artifacts. The Batch executable also serves as the [standalone CLI](../README.md#start-from-a-checkout).
 
 * `AIRLATHE_MIX=auto` uses Rust in a built installation. The low-level mix test helper can use NumPy without a build. Project validation and execution always require the library.
 * `AIRLATHE_MIX=rust` requires the library. `AIRLATHE_MIX=numpy` pins the fallback. Set the variable before rendering.
@@ -42,7 +43,7 @@ python -m airlathe record take-01.wav --frames 480000 --rate 48000 --channels 2
 python -m airlathe play take-01.wav --gain 0.25
 ~~~
 
-Use `--input-device` or `--output-device` with an ID returned by `devices`. Omit either to select that direction's default. Ctrl+C in the Python CLI requests a graceful stop. Wait for the final report before using the file. Recording defaults to dry capture only. Add `--backing accompaniment.wav` to hear a prepared backing mix, or a nonzero `--monitor-gain` to hear the input. Use headphones when monitoring a microphone. The dry WAV always contains the unprocessed input. Keep private takes and their metadata outside public archives.
+Use `--input-device` or `--output-device` with an ID returned by `devices`. Omit either to select that direction's default. Ctrl+C in either CLI requests a graceful stop. Wait for the final report before using the file. Recording defaults to dry capture only. Add `--backing accompaniment.wav` to hear a prepared backing mix, or a nonzero `--monitor-gain` to hear the input. Use headphones when monitoring a microphone. The dry WAV always contains the unprocessed input. Keep private takes and their metadata outside public archives.
 
 ~~~python
 import airlathe as ep
@@ -169,4 +170,4 @@ cargo test --locked --manifest-path core/Cargo.toml --no-default-features
 python -m unittest discover -v
 ~~~
 
-Build a release first so the Python suite exercises the real executable and library. These tests use generated inputs exclusively for transport. They cover sample equality, controller EOF, concurrent wait and stop, disk queue overflow, loss reporting, checkpoint readability, device sample conversion, partial blocks and fresh snapshot replay. The next hardware check is a physical loopback pulse measurement at multiple buffer sizes under concurrent rendering. Verify device loss, disk exhaustion and long-duration drift before relying on live sessions.
+Cargo builds the test executables for the [file-based transport tests](../core/tests/live.rs). Before running the Python suite, build the release executable and library with `cargo build --locked --release --manifest-path core/Cargo.toml`. These tests use generated inputs exclusively for transport. They cover sample equality, controller EOF, concurrent wait and stop, disk queue overflow, loss reporting, checkpoint readability, device sample conversion, partial blocks and fresh snapshot replay. The next hardware check is a physical loopback pulse measurement at multiple buffer sizes under concurrent rendering. Verify device loss, disk exhaustion and long-duration drift before relying on live sessions.

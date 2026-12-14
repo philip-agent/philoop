@@ -102,18 +102,6 @@ class MixTests(unittest.TestCase):
                     mixer(mode)(c)
 
     @unittest.skipUnless(NATIVE, "build airlathe-core in release mode to exercise Rust")
-    def test_abi_rejects_null_overflow_and_aliasing(self):
-        add = mixer("rust").add
-        src = np.ones((1, 8), np.float32)
-        out = np.zeros((2, 8), np.float64)
-        x, y = src.ctypes.data, out.ctypes.data
-        for args in ((None, 1, 8, 1, None, y, 2), (x, 1, 8, 1, None, None, 2),
-                     (x, 1, 2**63, 1, None, y, 2), (x, 1, 8, 1, y, y, 2),
-                     (y, 1, 8, 1, None, y, 2), (x, 1, 8, 1, None, y + 1, 2)):
-            self.assertNotEqual(add(*args), 0)
-        np.testing.assert_array_equal(out, 0)
-
-    @unittest.skipUnless(NATIVE, "build airlathe-core in release mode to exercise Rust")
     def test_worker_cache_and_replay(self):
         project = dict(version=1, frames=119, rate=48000, output="bus", nodes={
             "input": dict(op="sample", files={"audio": "in.wav"}),

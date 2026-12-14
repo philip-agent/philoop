@@ -4,18 +4,18 @@ Use `airlathe.probe` and `airlathe.render` with trusted binaries. They run the p
 
 ## Build from the checkout
 
-Supply an external [Steinberg VST3 SDK](https://github.com/steinbergmedia/vst3sdk) with its `pluginterfaces` submodule present, an x86-64 MinGW-w64 C++17 compiler on PATH and the same Python environment used for Airlathe. From the repository root in PowerShell, adjust both example locations.
+Supply an external [Steinberg VST3 SDK](https://github.com/steinbergmedia/vst3sdk) with its `pluginterfaces` submodule present and an x86-64 MinGW-w64 C++17 compiler on PATH. Build the [Rust CLI](../README.md#start-from-a-checkout) first. Only the last command below needs Python. From the repository root in PowerShell, adjust both example locations.
 
 ```powershell
 $env:VST3_SDK = 'D:\SDKs\vst3sdk'
-.\airlathe.cmd script native/build_vst3.py
+cargo run --manifest-path core/Cargo.toml --locked --example build_vst3
 .\airlathe.cmd scan
 $env:AIRLATHE_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
 .\airlathe.cmd probe $env:AIRLATHE_MSED_VST3
 .\airlathe.cmd script -m unittest tests.test_vst3 -v
 ```
 
-The build also accepts `--sdk` and `--compiler`. It writes `native/airlathe_vst3.dll` locally. Rebuild after changing the adapter or switching SDKs. The source tree holds no SDK or plugin binaries. For a directory bundle, supply the actual file inside it, typically `Name.vst3/Contents/x86_64-win/Name.vst3`. Binary hashes cover that file. Preserve bundle resources and installed dependencies separately.
+The Cargo command replaces `native/build_vst3.py`. Append `-- --sdk PATH --compiler COMPILER` to override the SDK directory and compiler. It writes `native/airlathe_vst3.dll` locally. Rebuild after changing the adapter or switching SDKs. The source tree holds no SDK or plugin binaries. For a directory bundle, supply the actual file inside it, typically `Name.vst3/Contents/x86_64-win/Name.vst3`. Binary hashes cover that file. Preserve bundle resources and installed dependencies separately.
 
 The standalone Rust CLI uses `AIRLATHE_VST3_ADAPTER` to locate the built DLL. Set it to the full trusted path of `native/airlathe_vst3.dll` before planning or rendering VST3 projects. The CLI loads the adapter and plugin in a disposable Rust worker.
 

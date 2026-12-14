@@ -1,5 +1,63 @@
 use super::*;
 
+mod assets;
+mod checkpoints;
+mod iteration;
+mod samples;
+mod validation;
+
+/// Each dispatch gets a fresh worker directory but shares the project's store.
+struct Fixture {
+    root: tempfile::TempDir,
+    store: PathBuf,
+    project: Value,
+}
+
+impl Fixture {
+    fn new(project: Value) -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let store = root.path().join("store");
+        Ok(Self {
+            root,
+            store,
+            project,
+        })
+    }
+
+    fn dispatch(&self, action: &str, options: Value, host: &mut Host) -> Result<Value> {
+        let work = tempfile::tempdir()?;
+        let mut req = json!({
+            "action":action,"project":self.project,"root":self.root.path(),"store":self.store,
+            "job":work.path(),"destination":work.path(),"environment":{"mix":{"backend":"rust"}}
+        });
+        req.as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        run(req, host)
+    }
+
+    fn native(&self, action: &str, options: Value) -> Result<Value> {
+        self.dispatch(action, options, &mut |_| {
+            panic!("unexpected processor callback")
+        })
+    }
+
+    fn save_run(&self, manifest: &Value) -> Result<PathBuf> {
+        let runs = self.store.join("runs");
+        fs::create_dir_all(&runs)?;
+        let path = runs.join(format!("{}.json", uuid::Uuid::new_v4()));
+        fs::write(&path, serde_json::to_vec(manifest)?)?;
+        verify(&path, None, None)?;
+        Ok(path)
+    }
+
+    fn object(&self, manifest: &Value, name: &str) -> PathBuf {
+        self.store
+            .join("objects")
+            .join(text(&manifest["nodes"][name], "key"))
+    }
+}
+
 fn example(root: &Path, work: &Path) -> Value {
     let graph = json!({"nodes":{"v":{"op":"control","value":0.5}},"outputs":["v"]});
     let p = json!({"version":1,"frames":17,"rate":8,"output":"out",

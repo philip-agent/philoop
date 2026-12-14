@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import airlathe as ep
 from airlathe import audio
+from tests.clap_fixture import build_plugin
 
 
 class RuntimeTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             audio.write(path, [np.nan], rate)
 
-    def test_pcm24_and_sampling(self):
+    def test_pcm24_decode(self):
         path = self.root / "sample.wav"
         with wave.open(str(path), "wb") as wav:
             wav.setparams((1, 3, 24000, 0, "NONE", ""))
@@ -48,35 +48,17 @@ class RuntimeTests(unittest.TestCase):
                                      for n in [-8388608, 0, 4194304, 8388607]))
         _, a = audio.read(path)
         np.testing.assert_array_equal(a, [[-1, 0, .5, 1-2**-23]])
-        node = dict(op="sample", files={"audio":path.name}, params=dict(offset=2, start=1, speed=-1))
-        p = dict(version=1, rate=48000, frames=8, nodes={"a":node}, output="a")
-        r = ep.render(p, root=self.root, store=self.store)
-        np.testing.assert_array_equal(r.audio(), [[0,.5,.25,0,-.5,-1,0,0]])
+
+    def test_validate_rejects_invalid_python_targets(self):
+        node = dict(op="sample", files={"audio": "sample.wav"})
+        p = dict(version=1, rate=48000, frames=8, nodes={"a": node}, output="a")
         for targets in ("a", {"a":1}, [], [False]):
             with self.assertRaises(ValueError):
                 ep.validate(p, targets)
 
-    def test_rate_endpoints_and_int_analysis(self):
-        a = np.linspace(.5, 1., 48001, dtype=np.float32)
-        audio.write(self.root / "exact.wav", a, 48000)
-        forward = dict(op="sample", files=dict(audio="exact.wav"))
-        reverse = dict(forward, params=dict(offset=48000, speed=-1))
-        p = dict(version=1, rate=44100, frames=44101, output="f", nodes=dict(f=forward, r=reverse))
-        r = ep.render(p, root=self.root, store=self.store, targets=["f", "r"])
-        self.assertEqual(r.audio("f")[0,-1], 1.)
-        self.assertEqual(r.audio("r")[0,-1], .5)
+    def test_int_analysis(self):
         stats = audio.analyze(np.array([-32768], np.int16), 48000)
         self.assertEqual((stats["peak"], stats["over"]), (32768, 1))
-
-    def test_deep_graph(self):
-        nodes = {"0": dict(op="python", source="source.py")}
-        for i in range(1, 2000):
-            nodes[str(i)] = dict(op="mix", inputs={"prev":str(i-1)})
-        p = dict(version=1, rate=48000, frames=100, output="1999", nodes=nodes)
-        self.assertEqual(ep.validate(p), list(nodes))
-        nodes["0"] = dict(op="mix", inputs={"cycle":"1999"})
-        with self.assertRaisesRegex(ValueError, "cycle"):
-            ep.validate(p)
 
     def test_helper_source_and_logs(self):
         (self.root/"voice.py").write_text(
@@ -118,14 +100,11 @@ class RuntimeTests(unittest.TestCase):
         (Path(run["project"]).parent / "sound.py").write_text("modified")
         self.assertIn("input changed", cli("verify", path, ok=False)["message"])
 
-    @unittest.skipUnless(shutil.which("gcc"), "gcc required for fixture")
     def test_plugin_death_pin_and_recovery(self):
-        src = Path(__file__).with_name("fixture.clap.c")
         module = self.root / "gain.clap"
         bad = self.root / "exit.clap"
-        for dll, options in [(module, []), (bad, ["-DTEST_WORKER_DEATH"])]:
-            subprocess.run(["gcc", "-std=c11", "-shared", "-fPIC", *options, src,
-                            "-o", dll], check=True, timeout=30)
+        build_plugin(module)
+        build_plugin(bad, "-DTEST_WORKER_DEATH")
         self.assertEqual(len(ep.scan(self.root)), 2)
         info = ep.probe(module)
         original = np.ones((2, 1027), dtype=np.float32)*.25

@@ -2,12 +2,19 @@
 
 Use the plugin probe and render worker to load a **trusted native module**.
 Direct calls to `airlathe.clap` execute the binary in the caller's address space.
-Batch uses Rust. Plugin probes and monitor inserts use Python. Both implement the [CLAP 1.x C ABI](https://github.com/free-audio/clap/tree/main/include/clap).
-The standalone Rust CLI runs plugin jobs in a separate worker with a deadline. Use the Python interface for a memory limit. Compiling the test fixture requires a C compiler.
+Batch, probes, [monitor inserts](monitor.md) and the direct Python bindings share
+one Rust host for the [CLAP 1.x C ABI](https://github.com/free-audio/clap/tree/main/include/clap).
+The standalone CLI runs plugin jobs in a separate worker with a deadline.
+Use `--memory-mb` to set a memory limit.
 
 ## Reproducible local check
 
-Run `python -m unittest tests.test_clap -v` from the repository root. With GCC or Clang available the suite builds an original gain fixture in a temporary directory and exercises the host in child processes. To keep the fixture for graph experiments, build it separately.
+Run `cargo test --manifest-path core/Cargo.toml --locked --test native_batch clap_recalls`
+from the repository root. With GCC or Clang available, the test builds a gain
+fixture in a temporary directory and exercises probes, renders, monitoring and
+worker failures in child processes. Run `python -m unittest tests.test_clap -v`
+to check the direct Python bindings. To keep the fixture for graph experiments,
+build it separately.
 
 ```sh
 gcc -std=c11 -shared -fPIC -O2 -o gain.clap tests/fixture.clap.c

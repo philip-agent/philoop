@@ -96,6 +96,18 @@ impl Monitor {
         python: OsString,
         script: OsString,
     ) -> Result<(Self, Ports)> {
+        Self::launch(plan, clock, Command::new(python).arg("-P").arg(script))
+    }
+
+    pub fn start_clap(plan: &Plan, clock: Arc<Clock>) -> Result<(Self, Ports)> {
+        Self::launch(
+            plan,
+            clock,
+            Command::new(std::env::current_exe()?).arg("clap-monitor"),
+        )
+    }
+
+    fn launch(plan: &Plan, clock: Arc<Clock>, command: &mut Command) -> Result<(Self, Ports)> {
         let req = &plan.req;
         let effects = req.effects.as_ref().context("missing monitor chain")?;
         let channels = plan.channels;
@@ -104,9 +116,7 @@ impl Monitor {
         let capacity = channels * 512 * req.slots.min(8);
         let (input, mut raw) = RingBuffer::<f32>::new(capacity);
         let (mut wet, output) = RingBuffer::new(capacity);
-        let child = Command::new(python)
-            .arg("-P")
-            .arg(script)
+        let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;

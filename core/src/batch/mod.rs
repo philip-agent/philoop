@@ -1,5 +1,5 @@
 //! Batch owns graph traversal, provenance, planning, audio and publication.
-//! The host supplies a synchronous callback only for foreign processors.
+//! The host supplies a synchronous callback for foreign processors and returning preview buffers.
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,116 +11,46 @@ use std::{
     time::Instant,
 };
 
+mod archive;
 mod audio;
 mod clap;
+pub mod collection;
 mod execute;
 mod identity;
+pub mod intake;
+pub mod iteration;
+pub mod jobs;
+pub mod media;
+mod network;
 mod planning;
 mod plugin;
 pub mod project;
+mod replay;
+pub mod sandbox;
+pub mod session;
 mod store;
 #[cfg(test)]
 mod tests;
+pub mod worker;
 use audio::write_wave;
 pub use identity::sha;
+pub use plugin::serve_clap;
 
 type Map = serde_json::Map<String, Value>;
 type Span = [usize; 2];
 type Host<'a> = dyn FnMut(&Value) -> Result<()> + 'a;
 
-/// Verify without executing source code or opening any external plugin.
-pub fn verify(manifest: &Path, export: Option<&Path>, node: Option<&str>) -> Result<()> {
-    let store = manifest
-        .parent()
-        .and_then(Path::parent)
-        .context("invalid manifest path")?;
-    let m = read_json(manifest)?;
-    let snapshot = text(&m, "snapshot");
-    ensure!(is_hash(snapshot), "invalid snapshot");
-    let root = store.join("projects").join(snapshot);
-    let p = read_json(&root.join("project.json"))?;
-    let targets: Vec<String> = serde_json::from_value(m["targets"].clone())?;
-    let order = project::validate(&p, &targets)?;
-    ensure!(
-        ["frames", "rate", "output"].iter().all(|&k| p[k] == m[k])
-            && fields(&m["nodes"]).len() == order.len(),
-        "run layout differs from snapshot"
-    );
-    ensure!(
-        identity::digest(&json!([p, m["files"]]))? == snapshot
-            && project::files(&p) == fields(&m["files"]).keys().map(String::as_str).collect(),
-        "snapshot project changed"
-    );
-    for (name, h) in fields(&m["files"]) {
-        ensure!(
-            sha(&root.join(name))? == *h,
-            "snapshot input changed: {name}"
-        );
-    }
-    let keys = identity::recipes(&p, &order, &m["files"], &m["environment"], false, false)?;
-    let policy = m["retain"].as_str().unwrap_or("all");
-    ensure!(
-        matches!(policy, "all" | "targets" | "metrics"),
-        "invalid retention"
-    );
-    for name in &order {
-        let info = &m["nodes"][name];
-        let key = text(info, "key");
-        ensure!(is_hash(key), "invalid object identifier");
-        let keep = policy == "all" || (policy == "targets" && targets.contains(name));
-        ensure!(
-            info.get("retained").unwrap_or(&Value::Bool(true)) == keep,
-            "invalid retention"
-        );
-        if !keep {
-            continue;
-        }
-        let folder = store.join("objects").join(key);
-        let meta = store::meta(&folder)?;
-        for k in [
-            "stats",
-            "chunks",
-            "sha256",
-            "state_sha256",
-            "checkpoints",
-            "recipe",
-        ] {
-            ensure!(
-                info.get(k) == meta.get(k),
-                "object metadata changed: {name}"
-            );
-        }
-        if !keys[name].is_null()
-            && (m["storage"].get("checkpoint_bytes").is_some()
-                || info.get("computed_frames").is_some()
-                || info.get("recipe").is_some()
-                || info.get("chunks").is_some())
-        {
-            ensure!(
-                info.get("recipe").unwrap_or(&info["key"]) == &keys[name],
-                "object recipe differs from node: {name}"
-            );
-        }
-        store::contract(
-            &meta,
-            &p["nodes"][name],
-            num(&p["frames"]),
-            num(&p["rate"]),
-            &keys[name],
-        )?;
-        store::verify(&folder, &meta, true)?;
-    }
-    if let Some(path) = export {
-        let info = &m["nodes"][node.unwrap_or(&targets[0])];
-        ensure!(
-            info.is_object() && info["retained"] != false,
-            "unknown or unretained signal"
-        );
-        let folder = store.join("objects").join(text(info, "key"));
-        let signal = store::signal(&folder, info, [0, num(&p["frames"])])?;
-        write_wave(path, num(&p["rate"]), &signal)?;
-    }
-    Ok(())
+pub use archive::{checkout, export, publish, verify};
+
+pub fn export_clip(info: &Value, dest: &Path, replace: bool) -> Result<()> {
+    let frames = num(&info["frames"]);
+    let signal = store::read_npy(
+        Path::new(text(info, "path")),
+        num(&info["channels"]),
+        frames,
+        [0, frames],
+    )?;
+    audio::write_wave_as(dest, num(&info["rate"]), &signal, false, replace)
 }
 
 pub fn export_preview(result: &Value, source: &Path, dest: &Path) -> Result<()> {
@@ -366,6 +296,30 @@ impl Job {
 /// Dispatch a single trusted host request. Plans and validation never call the host.
 pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
     normalize(&mut request)?;
+    match text(&request, "action") {
+        "network_plan" => return network::plan(&request),
+        "load_project"
+        | "save_project"
+        | "project_files"
+        | "project_dependencies"
+        | "project_relative" => return project::dispatch(&request),
+        "read_project" => return intake::dispatch(&request),
+        "host_render" | "host_batch" | "host_probe" => return jobs::dispatch(request),
+        "host_sandbox" | "host_plan" | "host_preview" | "host_audition" => {
+            return iteration::dispatch(&request, host)
+        }
+        "sandbox" => return sandbox::run(&request),
+        "session" => return session::run(&request),
+        "inventory" | "collect" => return collection::run(&request),
+        "plugin_probe" => return plugin::dispatch(&request),
+        "open_run" | "verify" | "checkout" | "publish" | "declarations" | "scan"
+        | "pinned_inputs" => return archive::dispatch(&request),
+        "media" => return media::dispatch(&request),
+        "pin_effects" | "backing_slices" | "performance_project" | "monitor_project" => {
+            return replay::dispatch(&request)
+        }
+        _ => {}
+    }
     if request["action"] == "validate" {
         let p = &request["project"];
         let targets: Vec<String> = if request["targets"].is_null() {
@@ -406,8 +360,8 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
 
 type Callback = extern "C" fn(u32, *const u8, usize) -> i32;
 
-/// Request and response are UTF-8 JSON. Event 0 returns a result, 1 reports
-/// an error and 2 asks the isolated worker to execute one processor.
+/// UTF-8 JSON requests. Events: 0 JSON result, 1 error, 2 synchronous processor or array callback,
+/// 3 missing file, 4 binary result (audio or checkpoint), 5 missing checkpoint, 7 worker failure.
 ///
 /// # Safety
 /// The host must keep the request readable until return. The callback may
@@ -418,17 +372,27 @@ pub unsafe extern "C" fn airlathe_batch_v1(ptr: *const u8, len: usize, callback:
         return -1;
     }
     let send = |event, bytes: &[u8]| callback(event, bytes.as_ptr(), bytes.len());
-    let result = std::panic::catch_unwind(|| -> Result<Vec<u8>> {
-        let request = decode(unsafe { std::slice::from_raw_parts(ptr, len) }, true)?;
+    let result = std::panic::catch_unwind(|| -> Result<i32> {
+        let mut request = decode(unsafe { std::slice::from_raw_parts(ptr, len) }, true)?;
+        if matches!(
+            text(&request, "action"),
+            "read_signal" | "read_state" | "checkpoint"
+        ) {
+            normalize(&mut request)?;
+            return archive::read_bytes(&request, send);
+        }
         let value = run(request, &mut |task| {
             ensure!(send(2, &serde_json::to_vec(task)?) == 0, "processor failed");
             Ok(())
         })?;
-        Ok(serde_json::to_vec(&value)?)
+        Ok(send(0, &serde_json::to_vec(&value)?))
     });
     match result {
-        Ok(Ok(bytes)) => send(0, &bytes),
+        Ok(Ok(status)) => status,
         Ok(Err(error)) => {
+            if error.is::<worker::Failure>() {
+                return send(7, format!("{error:#}").as_bytes());
+            }
             let missing = error
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);

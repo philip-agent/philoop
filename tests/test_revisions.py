@@ -113,13 +113,6 @@ class RevisionTests(unittest.TestCase):
             ep.render(self.edit, base=base, **self.opts)
         self.assertEqual(list((self.store/"runs").iterdir()), [base.path])
 
-    def test_modified_old_state_is_rejected_before_copy(self):
-        base = ep.render(self.p, **self.opts)
-        states = base._object("delay")/"checkpoints.bin"
-        states.write_bytes(b"bad!" + states.read_bytes()[4:])
-        with self.assertRaisesRegex(ep.WorkerError, "corrupt checkpoint"):
-            ep.render(self.edit, base=base, **self.opts)
-
     def test_relabelled_signal_or_chunk_order_cannot_seed_reuse_or_collection(self):
         run = ep.render(self.p, **self.opts)
         run.manifest["nodes"]["out"] = deepcopy(run.manifest["nodes"]["notes"])
@@ -191,7 +184,7 @@ class RevisionTests(unittest.TestCase):
         self.p["nodes"]["effect"] = dict(op="plugin", path=str(self.root/"missing.clap"),
                                          inputs={"audio":"notes"})
         path = ep.save(self.p, self.root/"inspect.json")
-        with patch("airlathe.call", side_effect=AssertionError("executed a worker")):
+        with patch("airlathe.host", side_effect=AssertionError("configured a trusted worker")):
             report = ep.run(path)
             self.assertFalse(report["executed"])
             self.assertIn("missing.py", report["files"])

@@ -128,8 +128,20 @@ impl Processor<'_> {
                 "missing checkpoint at frame {a}"
             );
         }
+        let block = num(&caps["block"]);
+        if block > 0 {
+            ensure!(
+                a.is_multiple_of(block) && (b == j.frames || b.is_multiple_of(block)),
+                "unaligned processor interval"
+            );
+        }
+        let input_stop = if block == 0 {
+            b
+        } else {
+            j.frames.min(b.saturating_add(num(&caps["lookahead"])))
+        };
         host(
-            &json!({"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
+            &json!({"input_frames":input_stop-a,"checkpoint_step":step,"name":self.name,"node":n,"inputs":paths,"directory":tmp,"root":self.source,"rate":j.rate,
             "frames":j.frames,"start":a,"stop":b,"seed":j.p().get("seed").unwrap_or(&json!(0)),"width":width,"save":save}),
         )?;
         let layout = read_json(&tmp.join("output.json"))?;
