@@ -3,6 +3,6 @@ include docs/alignment.md docs/arrangement.md docs/listening.md docs/revisions.m
 include docs/workspace.md docs/mixer.md docs/live.md docs/notes.md
 include docs/playback.md docs/output.md docs/session.md
 include examples/production.py examples/reconsider.py examples/song.py examples/shared.py
-include examples/continuous.py examples/phrase.py examples/responsive.py
+include examples/continuous.py examples/phrase.py examples/responsive.py examples/hits.py
 include tests/__init__.py tests/test_*.py
 include endpin.cmd
