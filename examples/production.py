@@ -96,7 +96,8 @@ def produce(root):
             ep.export_session([track(Path(scratch))], handoff)
         program = Path(__file__).resolve().with_name("reconsider.py")
         subprocess.run([sys.executable, program, "first.json", root.resolve()],
-                       cwd=handoff, check=True)
+                       cwd=handoff, check=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 if __name__ == "__main__":

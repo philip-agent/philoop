@@ -32,20 +32,24 @@ class OutputTests(unittest.TestCase):
             base = [sys.executable, "-m", "endpin", "listen", work.path, "--stdout",
                     "--block", "13", "--store", root / "store"]
             for region in (["--region", "answer"], ["--start", "7", "--stop", "53"]):
-                played = subprocess.run([*base, *region], capture_output=True, timeout=30)
+                played = subprocess.run([*base, *region], capture_output=True, timeout=30,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.assertEqual(played.returncode, 0, played.stderr)
                 self.assertEqual(played.stdout, stereo[:, 7:53].T.astype("<f4").tobytes())
             played = subprocess.run([*base, "--region", "answer", "--position", "19",
-                                     "--initial-frames", "5", "--no-full"], capture_output=True, timeout=30)
+                                     "--initial-frames", "5", "--no-full"], capture_output=True, timeout=30,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.assertEqual(played.returncode, 0, played.stderr)
             self.assertEqual(played.stdout, stereo[:, 19:53].T.astype("<f4").tobytes())
-            bad = subprocess.run([*base, "--start", "7"], capture_output=True, timeout=10)
+            bad = subprocess.run([*base, "--start", "7"], capture_output=True, timeout=10,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.assertEqual(bad.returncode, 1)
             self.assertFalse(bad.stdout)
             self.assertIn("--stop", json.loads(bad.stderr)["message"])
 
             with subprocess.Popen([*base, "--loop", "--quantum", "61", "--fade", "0"], stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE) as child:
+                                  stderr=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
                 try:
                     expected = stereo.T.astype("<f4").tobytes()
                     self.assertEqual(child.stdout.read(len(expected) * 2), expected * 2)

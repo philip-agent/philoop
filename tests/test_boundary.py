@@ -37,7 +37,8 @@ run.export(sys.argv[3])
 """
             out = root / "replay.wav"
             subprocess.run([sys.executable, "-c", script, song, root / "replay", out],
-                           check=True, timeout=45)
+                           check=True, timeout=45,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             hz, replay = audio.read(out)
             self.assertEqual(hz, rate)
             np.testing.assert_array_equal(replay[:, 4:24], audition.audio())

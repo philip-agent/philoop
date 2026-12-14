@@ -26,7 +26,8 @@ class ProductionTests(unittest.TestCase):
                 # second producer in a new interpreter on just the first export.
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (checkout, engine))))
                 subprocess.run([sys.executable, "-P", checkout / "examples/production.py"],
-                               cwd=work, env=env, check=True, timeout=90, stdout=subprocess.PIPE)
+                               cwd=work, env=env, check=True, timeout=90, stdout=subprocess.PIPE,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 root, = (Path(work) / "artifacts/production").iterdir()
                 first, second = ep.open_session(root)
                 self.assertEqual(second.parent, first.id)
@@ -79,7 +80,8 @@ for name in ("first", "second", "performance"):
     render.export(name + "-replay.wav")
 """
             subprocess.run([sys.executable, "-P", "-c", replay], cwd=archive, check=True,
-                           env=dict(os.environ, PYTHONPATH=str(engine)), timeout=60)
+                           env=dict(os.environ, PYTHONPATH=str(engine)), timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             restored = audio.read(archive / "first-replay.wav")[1]
             start, stop = region
             np.testing.assert_array_equal(restored[:, start:stop], original)

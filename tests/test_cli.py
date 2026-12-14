@@ -12,7 +12,8 @@ import endpin as ep
 
 def cli(*args):
     return subprocess.run([sys.executable, "-m", "endpin", *args],
-                          capture_output=True, timeout=15)
+                          capture_output=True, timeout=15,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 class DiscoveryTests(unittest.TestCase):

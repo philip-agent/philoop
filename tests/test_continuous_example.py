@@ -22,7 +22,8 @@ class ContinuousExampleTests(unittest.TestCase):
             root = Path(tmp)
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (checkout, engine))))
             subprocess.run([sys.executable, "-P", checkout / "examples/continuous.py"],
-                           cwd=root, env=env, timeout=90, check=True, stdout=subprocess.PIPE)
+                           cwd=root, env=env, timeout=90, check=True, stdout=subprocess.PIPE,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             exported, = (root / "artifacts/continuous").iterdir()
             moved = exported.rename(root / "moved")
             report = json.loads((moved / "report.json").read_text(encoding="utf8"))
@@ -51,5 +52,6 @@ import airlathe as al
 al.render("performance.json", fresh=True).export("replay.wav")
 """
             subprocess.run([sys.executable, "-P", "-c", replay], cwd=moved, timeout=45,
-                           env=dict(os.environ, PYTHONPATH=str(engine)), check=True)
+                           env=dict(os.environ, PYTHONPATH=str(engine)), check=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             np.testing.assert_array_equal(recorded, audio.read(moved / "replay.wav")[1])

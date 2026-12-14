@@ -39,7 +39,8 @@ class WorkspacePermissionsTests(unittest.TestCase):
             'direct.sqlite', 'shared.sqlite', 'private.txt', 'default.sqlite' | ForEach-Object {
                 (Get-Acl -LiteralPath $_).GetSecurityDescriptorSddlForm('Access')
             }
-            """], cwd=root, text=True, timeout=15)
+            """], cwd=root, text=True, timeout=15,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         direct, shared, private, default = rules.splitlines()
         self.assertEqual(shared, direct)
         self.assertEqual(default, private)

@@ -27,7 +27,8 @@ class HitsExampleTests(unittest.TestCase):
             root = Path(tmp)
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (checkout, engine))))
             subprocess.run([sys.executable, "-P", checkout / "examples/hits.py"],
-                           cwd=root, env=env, timeout=90, check=True, stdout=subprocess.PIPE)
+                           cwd=root, env=env, timeout=90, check=True, stdout=subprocess.PIPE,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             exported, = (root / "artifacts/hits").iterdir()
             moved = exported.rename(root / "moved")
             report = json.loads((moved / "comparison.json").read_text(encoding="utf8"))

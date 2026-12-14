@@ -47,7 +47,8 @@ def _play(stream, block, executable):
     command = [executable, "-loglevel", "error", "-nodisp", "-autoexit", "-nofind_stream_info",
                "-f", "f32le", "-sample_rate", str(stream.rate), "-ch_layout", "stereo",
                "-i", "pipe:0"]
-    player = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, bufsize=0)
+    player = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, bufsize=0,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         with player.stdin:
             try:

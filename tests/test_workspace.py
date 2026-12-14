@@ -233,7 +233,8 @@ class WorkspaceTests(unittest.TestCase):
         def command(action, *args, data=None, code=0):
             result = subprocess.run(
                 [sys.executable, "-m", "endpin", "workspace", action, self.root / "cli.sqlite", *args],
-                capture_output=True, text=True, input=json.dumps(data), timeout=15)
+                capture_output=True, text=True, input=json.dumps(data), timeout=15,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.assertEqual(result.returncode, code, result.stderr)
             return json.loads(result.stderr if code else result.stdout)
 
