@@ -2,7 +2,7 @@ use super::*;
 use eframe::egui::Event as InputEvent;
 use std::collections::BTreeSet;
 
-/// Hide hits immediately and keep them hidden until the bridge returns the new score.
+/// Hide hits immediately and keep them hidden until the session accepts the change.
 #[derive(Default)]
 pub(super) struct Eraser {
     last: Option<Pos2>,
@@ -48,7 +48,7 @@ impl Eraser {
             |r: Rect| r.is_positive() && bounds.intersects(r) && r.intersects_ray(from, direction);
         if bounds.intersects(v.roll) {
             for &i in &v.layers {
-                for note in &song.tracks[i].notes {
+                for note in v.candidates(song, i, bounds.left(), bounds.right()) {
                     if crossed(v.note_target(note)) {
                         self.notes.insert(note.id.clone());
                     }
@@ -144,9 +144,9 @@ mod tests {
 
     fn setup() -> (Song, View, Canvas) {
         let note = |id: &str, start: u64, pitch: i32| json!({"id":id, "start":start, "end":start + 2, "pitch":pitch, "velocity":80});
-        let song = serde_json::from_value(json!({
+        let mut song: Song = serde_json::from_value(json!({
             "title":"Test", "workspace":"test.sqlite", "token":"a", "rate":48000,
-            "frames":200, "bpm":"100", "undo":false, "redo":false, "live_frames":200,
+            "frames":200, "bpm":"100", "undo":false, "redo":false,
             "ticks":[], "regions":[], "tracks":[
                 {"id":"one", "name":"Keys", "gain":1, "pan":0, "mute":false, "solo":false,
                  "notes":[note("a",20,65),note("b",80,65),note("off",20,61)],
@@ -156,6 +156,7 @@ mod tests {
             ]
         }))
         .unwrap();
+        song.reindex();
         let view = View {
             field: rect(20., 20., 200., 180.),
             roll: rect(20., 60., 200., 100.),
@@ -264,10 +265,39 @@ mod tests {
         notes[0].end = 80;
         notes[1].start = 0;
         notes[1].end = 100;
+        s.reindex();
         let pt = pos2(v.x(50), v.y(65));
         assert!(matches!(v.hit(&s, pt), Hit::Note(0, 0, _)));
         s.tracks[0].notes[1].start = 40;
+        s.reindex();
         assert!(matches!(v.hit(&s, pt), Hit::Note(0, 1, _)));
+    }
+
+    #[test]
+    fn erasing_a_long_note_repairs_pick_and_time_indexes_for_the_displaced_note() {
+        let (mut s, v, _) = setup();
+        s.tracks[0].notes[0].end = 160;
+        s.tracks[0].notes[2].start = 80;
+        s.tracks[0].notes[2].end = 82;
+        s.tracks[0].notes[2].pitch = 65;
+        s.reindex();
+        assert_eq!(s.tracks[0].longest(), 140);
+        for id in ["a", "off"] {
+            s.reconcile(crate::session::Change {
+                kind: "notes".into(),
+                id: id.into(),
+                object: Value::Null,
+            })
+            .unwrap();
+            let t = &s.tracks[0];
+            assert_eq!(t.longest(), 2);
+            assert!(t.note_index(id).is_none());
+            assert_eq!(t.visible(0, s.frames).count(), t.notes.len());
+            let top = if id == "a" { "off" } else { "b" };
+            assert!(
+                matches!(v.hit(&s, pos2(v.x(81), v.y(65))), Hit::Note(0, j, _) if t.notes[j].id == top)
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,369 @@
+//! Gesture boundaries and delivery of applied state to the desktop.
+use super::*;
+use session::Control;
+use uuid::Uuid;
+
+impl Studio {
+    pub fn refresh_projection(&mut self) {
+        if let Some(song) = &self.song {
+            self.projection_token = song.token.clone();
+            self.reloading = true;
+            self.send(json!({"op":"refresh"}));
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.control.as_ref().is_some_and(Control::busy)
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(control) = &self.control {
+            control.stop()
+        }
+        self.playing = false;
+        self.playing_file = false;
+        self.position = self.song.as_ref().map_or(0, |s| self.cue(s));
+        self.visit = 0;
+        self.status = "Stopped".into();
+    }
+
+    fn native(&mut self, cmd: Value) {
+        if self.reloading && cmd["op"] != "cancel" {
+            self.stop();
+            self.dialog = Dialog::Error(
+                "The arrangement changed. Review the refreshed song before editing or playing."
+                    .into(),
+            );
+            return;
+        }
+        if let Some(control) = &mut self.control {
+            if control.send(cmd).is_ok() {
+                return;
+            }
+        }
+        self.stop();
+        self.dialog =
+            Dialog::Error("The editor session is unavailable. Reopen this workspace.".into());
+    }
+
+    pub fn preview(&mut self, mut cmd: Value) {
+        if self.suppressed {
+            return;
+        }
+        let (id, previous) = self
+            .gesture
+            .get_or_insert_with(|| (Uuid::new_v4().to_string(), Value::Null));
+        if *previous == cmd {
+            return;
+        }
+        *previous = cmd.clone();
+        cmd["gesture"] = json!(id);
+        cmd["preview"] = json!(true);
+        self.native(cmd);
+    }
+
+    pub fn cancel_preview(&mut self) {
+        if self.gesture.take().is_some() {
+            self.native(json!({"op":"cancel"}));
+        }
+    }
+
+    fn abort(&mut self) {
+        self.cancel_preview();
+        self.canvas.abort();
+        self.suppressed = true;
+    }
+
+    pub fn send(&mut self, mut cmd: Value) {
+        let op = cmd["op"].as_str().unwrap_or_default();
+        match op {
+            "stop" => return self.stop(),
+            "play" | "play_file" | "pitch" | "seek" | "repeat" => {
+                if self.agent.running {
+                    self.stop();
+                    self.dialog = Dialog::Error("Finish the agent request before playing.".into());
+                    return;
+                }
+                return self.native(cmd);
+            }
+            "undo" | "redo" => {
+                if self.gesture.is_some() || self.canvas.dragging() {
+                    self.abort();
+                    return;
+                }
+                return self.native(cmd);
+            }
+            "track" | "notes" | "note" | "clip" | "erase" => {
+                if self.suppressed {
+                    return;
+                }
+                let id = self
+                    .gesture
+                    .take()
+                    .map(|(id, _)| id)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                cmd["gesture"] = json!(id);
+                return self.native(cmd);
+            }
+            "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" | "inspect" => {
+            }
+            _ => {
+                if self.pending()
+                    || self.gesture.is_some()
+                    || (self.playing
+                        && matches!(
+                            op,
+                            "new" | "open" | "demo" | "fork" | "review" | "run_harness"
+                        ))
+                {
+                    if op == "export" {
+                        self.exporting = false
+                    }
+                    if op == "run_harness" {
+                        self.agent.running = false
+                    }
+                    self.dialog = Dialog::Error(
+                        "Finish the edit and wait for it to save. Stop playback before switching songs or running an agent.".into(),
+                    );
+                    return;
+                }
+            }
+        }
+        if matches!(op, "new" | "open" | "fork" | "demo") {
+            self.projection_token.clear();
+            self.reloading = true;
+        }
+        if let Some(song) = &self.song {
+            cmd["token"] = json!(song.token)
+        }
+        if let Err(e) = self.bridge.send(cmd) {
+            self.reloading = false;
+            self.agent.running = false;
+            self.dialog = Dialog::Error(e.to_string());
+        }
+    }
+
+    fn reconcile(&mut self, update: session::Update) {
+        let Some(control) = &mut self.control else {
+            return;
+        };
+        #[cfg(test)]
+        if update.serial > control.received {
+            self.probes.queues.push(update.queued)
+        }
+        #[cfg(test)]
+        if let Some(saved) = update.saved {
+            self.probes.saved = Some((saved, std::time::Instant::now()))
+        }
+        for entry in update.recovered {
+            self.status = entry.clone();
+            self.agent.change(entry);
+        }
+        if let Some(drafts) = update.drafts.as_array() {
+            for draft in drafts {
+                self.agent.change(format!("Unconfirmed edit\n{draft}"));
+            }
+        }
+        let state = update.status;
+        let aborted = control.generation != update.generation;
+        control.blocked = state["blocked"] == true;
+        control.generation = update.generation;
+        control.received = update.serial;
+        control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
+        let current = update.transport == Some(control.epoch());
+        if aborted {
+            self.abort();
+            if !current && self.playing {
+                self.stop()
+            }
+        }
+        if current && self.playing {
+            if state["starting"] == true {
+                self.status = "Starting…".into();
+            } else if state["playing"] == true {
+                self.status = if state["version"] != state["applied"] && !self.playing_file {
+                    "Playing · change queued"
+                } else {
+                    "Playing"
+                }
+                .into();
+                if !self.playing_file && !self.canvas.seeking() {
+                    self.position = state["frame"].as_u64().unwrap_or(self.position);
+                    self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
+                }
+            } else {
+                self.stop()
+            }
+        }
+        let mut refresh = update.reset;
+        let mut changes = vec![];
+        let Some(song) = self.song.as_mut().and_then(Arc::get_mut) else {
+            unreachable!("updates are applied between frames")
+        };
+        if !update.confirmed.is_empty() {
+            self.journals[&song.workspace].confirm(update.confirmed);
+        }
+        if let Some(token) = state["token"].as_str() {
+            if song.token != token {
+                self.save_label = "Saved".into();
+                song.token = token.to_owned();
+            }
+            song.undo = state["can_undo"] == true;
+            song.redo = state["can_redo"] == true;
+        }
+        for change in update.changes {
+            if change.object.is_null() {
+                if change.kind == "notes" {
+                    self.canvas.ids.remove(&change.id);
+                }
+                if change.kind == "clips" && self.canvas.clip.as_ref() == Some(&change.id) {
+                    self.canvas.clip = None
+                }
+            }
+            if let Some(desc) = song.reconcile(change) {
+                changes.push(desc)
+            } else {
+                refresh = true
+            }
+        }
+        if !update.created.is_empty() {
+            self.canvas.ids = update.created.into_iter().collect();
+            self.canvas.pick = timeline::Pick::None;
+        }
+        if !changes.is_empty() {
+            self.canvas.cancel_erase();
+            let who = if update.external {
+                "External edit"
+            } else {
+                "Local edit"
+            };
+            self.agent.change(format!("{who}\n{}", changes.join("\n")));
+            if matches!(self.dialog, Dialog::Review(_)) {
+                self.dialog = Dialog::Error("The song changed. Review the request again.".into());
+            }
+        }
+        if refresh || (update.external && self.reloading && self.projection_token != song.token) {
+            self.refresh_projection();
+        }
+        if let Some(error) = update.error {
+            if !update.drafts.is_null() {
+                self.save_label = "Check changes".into();
+            }
+            self.dialog = Dialog::Error(error);
+        }
+        if state["blocked"] == true {
+            self.stop();
+            self.save_label = "Save unconfirmed".into();
+            self.status = "Reopen this workspace to verify unsaved edits.".into();
+        }
+    }
+
+    pub fn receive(&mut self) {
+        // Bound work before the next input frame even if a producer races us.
+        for index in 0..32 {
+            if index == 31 {
+                self.ctx.request_repaint()
+            }
+            let Some(control) = &self.control else { break };
+            match control.events.try_recv() {
+                Ok(update) => self.reconcile(update),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => {
+                    self.stop();
+                    self.control = None;
+                    self.save_label = "Save unconfirmed".into();
+                    if self.dialog == Dialog::None {
+                        self.dialog = Dialog::Error(
+                            "The editor session closed. Reopen this workspace to check saved changes.".into(),
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        for index in 0..8 {
+            if index == 7 {
+                self.ctx.request_repaint()
+            }
+            let Ok(event) = self.bridge.events.try_recv() else {
+                break;
+            };
+            self.event(event)
+        }
+        if self.pending() || self.playing {
+            self.ctx
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// Latch before egui layout, authoring messages or queued save feedback.
+    pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
+        if !self.playing {
+            return;
+        }
+        let pressed_stop = input.events.iter().any(|event| {
+            matches!(
+                event,
+                eframe::egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } if self.play_rect.contains(*pos)
+            )
+        });
+        if self.dialog == Dialog::None && pressed_stop {
+            self.stop();
+            self.stop_pressed = true;
+            return;
+        }
+        if ctx.wants_keyboard_input() || ctx.input(|i| i.key_down(Key::Space)) {
+            return;
+        }
+        if let Some(i) = input.events.iter().position(|e| {
+            matches!(
+                e,
+                eframe::egui::Event::Key {
+                    key: Key::Space,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        }) {
+            input.events.remove(i);
+            self.stop();
+        }
+    }
+
+    pub fn input(&mut self, ctx: &Context) {
+        let (escape, lost, press) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Escape),
+                !i.focused
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, eframe::egui::Event::PointerGone))
+                        && !i.pointer.any_released(),
+                i.pointer.any_pressed(),
+            )
+        });
+        if press {
+            self.suppressed = false
+        }
+        if (lost || escape || self.dialog != Dialog::None)
+            && (self.gesture.is_some() || self.canvas.dragging())
+        {
+            self.abort();
+        }
+    }
+    pub fn end_input(&mut self, ctx: &Context) {
+        if self.gesture.is_some() && !ctx.input(|i| i.pointer.primary_down()) {
+            self.abort();
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.stop_pressed = false;
+            self.suppressed = false
+        }
+    }
+}

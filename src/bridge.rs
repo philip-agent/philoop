@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Deserialize)]
@@ -17,7 +17,6 @@ pub struct Song {
     pub bpm: String,
     pub undo: bool,
     pub redo: bool,
-    pub live_frames: u64,
     pub regions: Vec<Region>,
     pub tracks: Vec<Track>,
     pub ticks: Vec<u64>,
@@ -35,6 +34,10 @@ pub struct Track {
     pub id: String,
     pub name: String,
     pub instrument: Option<String>,
+    #[serde(default)]
+    pub instruments: Vec<String>,
+    #[serde(skip)]
+    pub index: crate::model::Index,
     pub gain: f32,
     pub pan: f32,
     pub mute: bool,
@@ -59,6 +62,10 @@ pub struct Clip {
     pub start: u64,
     pub end: u64,
     pub wave: Vec<f32>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub speed: f64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -89,13 +96,10 @@ pub struct Event {
     pub song: Option<Song>,
     pub status: Option<String>,
     pub error: Option<String>,
-    pub stopped: bool,
     pub exported: bool,
     pub opened: bool,
     pub take: bool,
     pub created: Vec<String>,
-    pub frame: Option<u64>,
-    pub serial: u64,
     pub report: Option<Value>,
     pub review: Option<Value>,
     pub reply: Option<String>,
@@ -108,12 +112,12 @@ pub struct Event {
     pub path: PathBuf,
 }
 
-fn python() -> PathBuf {
+pub fn python() -> PathBuf {
     if let Some(path) = std::env::var_os("ROOMFUL_PYTHON") {
         return path.into();
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    for root in exe.ancestors().skip(1).take(3) {
+    for root in exe.ancestors().skip(1).take(if cfg!(test) { 4 } else { 3 }) {
         let interpreter = root.join(if cfg!(windows) {
             ".venv/Scripts/python.exe"
         } else {
@@ -130,32 +134,60 @@ fn python() -> PathBuf {
     })
 }
 
+pub fn python_command() -> Command {
+    let mut cmd = Command::new(python());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 pub struct Bridge {
-    child: Child,
+    #[cfg(test)]
+    writer: std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
+    commands: std::sync::mpsc::Sender<Value>,
     pub events: Receiver<Event>,
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub fn shutdown(self) {
+        drop(self.commands);
+        assert!(self.writer.join().unwrap().unwrap().success());
+    }
+
     pub fn start(ctx: Context) -> std::io::Result<Self> {
-        let mut cmd = Command::new(python());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
+        let mut cmd = python_command();
         let mut child = cmd
             .args(["-I", "-u", "-m", "roomful.bridge"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
+        // Export and agent I/O cannot hold up a Stop or the next drag.
+        let (commands, writer) = channel::<Value>();
+        let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
+        let _writer = std::thread::spawn(move || {
+            for cmd in writer {
+                if writeln!(stdin, "{cmd}").is_err() {
+                    break;
+                }
+            }
+            drop(stdin);
+            child.wait()
+        });
         let (tx, events) = channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let event = serde_json::from_str(&line).unwrap_or_else(|err| Event {
+                let mut event = serde_json::from_str(&line).unwrap_or_else(|err| Event {
                     error: Some(format!("Invalid response from Endpin bridge. {err}")),
                     ..Default::default()
                 });
+                if let Some(song) = &mut event.song {
+                    song.reindex()
+                }
                 if tx.send(event).is_err() {
                     return;
                 }
@@ -163,22 +195,21 @@ impl Bridge {
             }
             let _ = tx.send(Event {
                 error: Some("Endpin bridge closed. Check the local Roomful installation.".into()),
-                stopped: true,
                 ..Default::default()
             });
             ctx.request_repaint();
         });
-        Ok(Self { child, events })
+        Ok(Self {
+            #[cfg(test)]
+            writer: _writer,
+            commands,
+            events,
+        })
     }
 
     pub fn send(&mut self, message: Value) -> std::io::Result<()> {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{message}")
-    }
-}
-
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        // wait closes the command pipe first. EOF lets the reader exit cleanly.
-        let _ = self.child.wait();
+        self.commands.send(message).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Authoring bridge closed")
+        })
     }
 }

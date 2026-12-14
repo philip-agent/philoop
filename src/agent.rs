@@ -168,8 +168,10 @@ impl Agent {
         } else {
             "Local edit"
         };
-        self.history
-            .insert(0, format!("{who}\n{}", changes.join("\n")));
+        self.change(format!("{who}\n{}", changes.join("\n")));
+    }
+    pub fn change(&mut self, message: String) {
+        self.history.insert(0, message);
         self.history.truncate(100);
     }
 

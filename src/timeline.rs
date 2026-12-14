@@ -179,6 +179,11 @@ impl Canvas {
         self.drag = None;
         self.cancel_erase();
     }
+    pub fn abort(&mut self) {
+        self.drag = None;
+        self.pending_press = None;
+        self.cancel_erase();
+    }
     pub fn cancel_erase(&mut self) {
         self.eraser = Eraser::default();
     }
@@ -197,7 +202,7 @@ impl Canvas {
         if !self.seeking() {
             self.drag = None;
         }
-        self.ids.retain(|id| t.notes.iter().any(|n| n.id == *id));
+        self.ids.retain(|id| t.note_index(id).is_some());
         if self
             .clip
             .as_ref()
@@ -207,11 +212,9 @@ impl Canvas {
         }
     }
     pub fn notes(&self, t: &Track) -> Vec<Note> {
-        t.notes
-            .iter()
-            .filter(|n| self.ids.contains(&n.id))
-            .cloned()
-            .collect()
+        let mut indices: Vec<_> = self.ids.iter().filter_map(|id| t.note_index(id)).collect();
+        indices.sort_unstable();
+        indices.into_iter().map(|i| t.notes[i].clone()).collect()
     }
 
     // A fast drag can cross the click threshold and finish between two
@@ -368,6 +371,9 @@ enum Hit {
 
 impl Studio {
     pub fn send_notes(&mut self, s: &Song, notes: &[Note], moved: bool) {
+        self.note_gesture(s, notes, moved, true);
+    }
+    pub fn note_gesture(&mut self, s: &Song, notes: &[Note], moved: bool, done: bool) {
         let track = &s.tracks[self.track];
         let items: Vec<Value> = notes
             .iter()
@@ -379,7 +385,12 @@ impl Studio {
             })
             .collect();
         if !items.is_empty() {
-            self.send(json!({"op":"notes","items":items}));
+            let cmd = json!({"op":"notes","items":items});
+            if done {
+                self.send(cmd)
+            } else {
+                self.preview(cmd)
+            }
         }
     }
 
@@ -440,6 +451,20 @@ impl Studio {
 }
 
 impl View {
+    fn candidates<'a>(
+        &self,
+        song: &'a Song,
+        track: usize,
+        left: f32,
+        right: f32,
+    ) -> impl DoubleEndedIterator<Item = &'a Note> {
+        // Include the minimum 2.8-pixel mark and the one-pixel hit margin.
+        song.tracks[track].visible(
+            self.frame(left - 4., song.frames),
+            self.frame(right + 4., song.frames),
+        )
+    }
+
     fn hit(&self, s: &Song, pt: Pos2) -> Hit {
         for &(i, band) in &self.audio {
             for (j, c) in s.tracks[i].clips.iter().enumerate().rev() {
@@ -450,15 +475,12 @@ impl View {
         }
         if self.roll.contains(pt) {
             for &i in self.layers.iter().rev() {
-                // Paint uses stable ascending start order. For equal starts,
-                // max_by_key returns the last note, just as the painter does.
-                if let Some((j, n)) = s.tracks[i]
-                    .notes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| self.note_target(n).contains(pt))
-                    .max_by_key(|(_, n)| n.start)
+                if let Some(n) = self
+                    .candidates(s, i, pt.x, pt.x)
+                    .rev()
+                    .find(|n| self.note_target(n).contains(pt))
                 {
+                    let j = s.tracks[i].note_index(&n.id).unwrap();
                     let a = self.note(n);
                     let edge = if a.width() < 9. {
                         Edge::Body
@@ -673,9 +695,8 @@ impl Studio {
                 self.canvas.high = (*high + jump).clamp(self.canvas.rows - 1, 127);
             }
             Motion::Box => {
-                self.canvas.ids = s.tracks[self.track]
-                    .notes
-                    .iter()
+                self.canvas.ids = v
+                    .candidates(s, self.track, origin.x.min(pt.x), origin.x.max(pt.x))
                     .filter(|n| v.box_hits(origin, pt, n))
                     .map(|n| n.id.clone())
                     .collect();
@@ -695,15 +716,24 @@ impl Studio {
                 if previous != next[*anchor].pitch {
                     self.pitch(next[*anchor].pitch);
                 }
-                if done && next != orig {
+                if next != orig {
                     let moved = orig[0].start != next[0].start || orig[0].end != next[0].end;
-                    self.send_notes(s, next, moved);
+                    self.note_gesture(s, next, moved, done);
+                } else {
+                    self.cancel_preview();
                 }
             }
             Motion::Clip(id, start, end, to) => {
                 *to = shift(*start).min(s.frames - (*end - *start));
-                if done && *to != *start {
-                    self.send(json!({"op":"clip","id":id,"start":to}));
+                if *to != *start {
+                    let cmd = json!({"op":"clip","id":id,"start":to});
+                    if done {
+                        self.send(cmd)
+                    } else {
+                        self.preview(cmd)
+                    }
+                } else {
+                    self.cancel_preview();
                 }
             }
             Motion::Ink(notes, tail) => {
@@ -714,9 +744,7 @@ impl Studio {
                 if notes.len() > count {
                     self.pitch(pitch);
                 }
-                if done {
-                    self.send_notes(s, notes, true);
-                }
+                self.note_gesture(s, notes, true, done);
             }
         }
         if !done {
@@ -725,6 +753,9 @@ impl Studio {
     }
 
     fn interact_field(&mut self, ui: &Ui, s: &Song, v: &View) {
+        if self.suppressed {
+            return;
+        }
         let response = ui.interact(v.field, Id::new("music"), Sense::click_and_drag());
         let (erasing, edit) = self.canvas.erase_input(s, v, &response);
         if let Some(cmd) = edit {
@@ -929,8 +960,10 @@ impl Studio {
             self.pitches,
         ) {
             self.pitches = !self.pitches;
-            if !self.pitches {
-                self.send(json!({"op":"pitch"}));
+            if !self.pitches && !self.playing {
+                if let Some(control) = &self.control {
+                    control.stop()
+                }
             }
         }
         let right = r.right();
@@ -1162,6 +1195,20 @@ impl Studio {
             high: self.canvas.high,
             row: roll.height() / self.canvas.rows as f32,
         };
+        #[cfg(test)]
+        {
+            self.probes.field = v.field;
+            if let Some(note) = s
+                .tracks
+                .iter()
+                .find_map(|t| t.note_index("hit").map(|j| &t.notes[j]))
+            {
+                self.probes.note = v.note(note).center();
+            }
+            if let Some((_, band)) = v.audio.iter().find(|(i, _)| s.tracks[*i].id == "backing") {
+                self.probes.clip = v.clip(*band, 0, 24000).center();
+            }
+        }
         self.interact_field(ui, s, &v);
         self.paint_field(ui, s, body, &v);
         self.caption(ui, s, rect(r.left(), r.bottom() - 46., r.width(), 46.));
@@ -1174,6 +1221,7 @@ pub fn time(frame: u64, rate: u64) -> String {
 }
 
 mod paint;
+pub use paint::Overview;
 
 #[cfg(test)]
 mod tests {

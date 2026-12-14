@@ -1,10 +1,16 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod actions;
 mod agent;
 mod bridge;
 mod editor;
 mod icon;
+mod model;
 mod panels;
+#[cfg(test)]
+mod rehearsal;
+mod session;
+mod starter;
 mod style;
 mod timeline;
 
@@ -31,7 +37,6 @@ enum Dialog {
     Open(PathBuf, String, String),
     New,
     Range,
-    Mode,
     Rename,
     Section,
     Harness,
@@ -44,11 +49,12 @@ struct Studio {
     bridge: Bridge,
     song: Option<Arc<Song>>,
     playing: bool,
+    play_rect: Rect,
+    stop_pressed: bool,
     playing_file: bool,
-    seek_serial: u64,
+    visit: usize,
     pitches: bool,
     repeat: bool,
-    follow: bool,
     exporting: bool,
     position: u64,
     order: Vec<String>,
@@ -64,22 +70,37 @@ struct Studio {
     seconds: u32,
     takes: Vec<PathBuf>,
     agent: agent::Agent,
-    last_audition: f64,
+    #[cfg(test)]
+    probes: rehearsal::Probes,
+    ctx: Context,
+    output: endpin_session::Output,
+    actor: String,
+    journals: std::collections::HashMap<PathBuf, session::Journal>,
+    control: Option<session::Control>,
+    gesture: Option<(String, Value)>,
+    suppressed: bool,
+    save_label: String,
+    reloading: bool,
+    projection_token: String,
 }
 
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
+        Self::start(ctx, json!({"op":"demo"}), endpin_session::Output::Device)
+    }
+    fn start(ctx: &Context, open: Value, output: endpin_session::Output) -> std::io::Result<Self> {
         style::install(ctx);
         let mut bridge = Bridge::start(ctx.clone())?;
-        bridge.send(json!({"op":"demo"}))?;
+        bridge.send(open)?;
         Ok(Self {
             bridge,
             song: None,
             playing: false,
+            play_rect: Rect::NOTHING,
+            stop_pressed: false,
             playing_file: false,
-            seek_serial: 0,
+            visit: 0,
             pitches: false,
-            follow: false,
             repeat: false,
             exporting: false,
             position: 0,
@@ -96,26 +117,62 @@ impl Studio {
             seconds: 60,
             takes: vec![],
             agent: agent::Agent::new(),
-            last_audition: 0.,
+            #[cfg(test)]
+            probes: Default::default(),
+            ctx: ctx.clone(),
+            output,
+            journals: Default::default(),
+            actor: format!("musician-{}", uuid::Uuid::new_v4()),
+            control: None,
+            gesture: None,
+            suppressed: false,
+            save_label: "Saved".into(),
+            reloading: false,
+            projection_token: String::new(),
         })
     }
 
-    fn send(&mut self, mut cmd: Value) {
-        if let Some(song) = &self.song {
-            cmd["token"] = json!(song.token);
-        }
-        if let Err(e) = self.bridge.send(cmd) {
-            self.canvas.cancel_erase();
-            self.playing = false;
-            self.playing_file = false;
-            self.seek_serial = 0;
-            self.agent.running = false;
-            self.dialog = Dialog::Error(e.to_string());
-        }
-    }
-
     fn event(&mut self, ev: Event) {
-        if let Some(s) = ev.song {
+        if let Some(mut s) = ev.song {
+            if !ev.opened {
+                if let Some(old) = &self.song {
+                    if old.workspace != s.workspace {
+                        return;
+                    }
+                    if old.token != s.token {
+                        // A writer won while a projection was in flight. The
+                        // native follower will supply the new token. If it
+                        // arrived first, ask again for the now-current view.
+                        if self.reloading && self.projection_token != old.token {
+                            self.refresh_projection();
+                        }
+                        return;
+                    }
+                }
+            }
+            self.reloading = false;
+            if ev.opened {
+                self.stop();
+                self.cancel_preview();
+                self.control = Some(session::Control::open(
+                    self.ctx.clone(),
+                    &s.workspace,
+                    s.token.clone(),
+                    self.actor.clone(),
+                    self.journals
+                        .entry(s.workspace.clone())
+                        .or_default()
+                        .clone(),
+                    self.output,
+                ));
+                self.save_label = "Saved".into();
+                s.undo = false;
+                s.redo = false;
+                self.visit = 0;
+            } else if let Some(old) = &self.song {
+                s.undo = old.undo;
+                s.redo = old.redo;
+            }
             // Playback resolves names to fixed frames at Play. Stop if an
             // edit changes that route, keeping surviving visits for replay.
             let stop_order = self.playing
@@ -139,7 +196,6 @@ impl Studio {
                                 self.canvas.clear();
                                 0
                             });
-                    self.follow |= s.frames > s.live_frames;
                 } else {
                     self.takes.clear();
                     self.track = 0;
@@ -148,7 +204,6 @@ impl Studio {
                     self.position = 0;
                     self.range = None;
                     self.order.clear();
-                    self.follow = s.frames > s.live_frames;
                 }
                 self.pitches = false;
                 self.agent.switch(self.song.as_deref(), &s, same_song);
@@ -166,13 +221,6 @@ impl Studio {
                     if self.dialog == Dialog::Rename {
                         self.dialog = Dialog::None;
                     }
-                }
-                if s.live_frames == 0
-                    || (!self.playing
-                        && previous.frames <= previous.live_frames
-                        && s.frames > s.live_frames)
-                {
-                    self.follow = true;
                 }
                 if matches!(self.dialog, Dialog::Review(_)) {
                     self.dialog =
@@ -219,22 +267,11 @@ impl Studio {
         if let Some(status) = ev.status {
             self.status = status;
         }
-        if ev.stopped {
-            self.playing = false;
-            self.playing_file = false;
-            self.seek_serial = 0;
-            self.position = self.song.as_ref().map_or(0, |s| self.cue(s));
-            self.status = "Stopped".into();
-        }
         if ev.exported {
             self.exporting = false;
         }
-        if let Some(frame) = ev.frame {
-            if self.playing && ev.serial == self.seek_serial && !self.canvas.seeking() {
-                self.position = frame;
-            }
-        }
         if let Some(e) = ev.error {
+            self.reloading = false;
             self.canvas.cancel_erase();
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
@@ -266,13 +303,31 @@ impl Studio {
             .song
             .as_ref()
             .map_or(frame, |s| frame.min(s.frames - 1));
-        self.position = frame;
-        if self.playing {
-            self.seek_serial += 1;
-            self.send(json!({"op":"seek","frame":frame,"serial":self.seek_serial,"clear_range":clear_range}));
-        } else if self.follow {
-            self.send(json!({"op":"seek","frame":frame}));
+        if !self.playing {
+            self.position = frame;
+            return;
         }
+        if clear_range {
+            self.send(json!({"op":"play","frame":frame,"repeat":self.repeat}));
+            return;
+        }
+        let visit = self
+            .song
+            .as_ref()
+            .and_then(|s| {
+                let contains = |name: &String| {
+                    s.regions
+                        .iter()
+                        .any(|r| &r.name == name && (r.start..r.end).contains(&frame))
+                };
+                if self.order.get(self.visit).is_some_and(contains) {
+                    Some(self.visit)
+                } else {
+                    self.order.iter().position(contains)
+                }
+            })
+            .unwrap_or(0);
+        self.send(json!({"op":"seek","visit":visit,"frame":frame}));
     }
 
     fn seek_to(&mut self, s: &Song, frame: u64) {
@@ -330,7 +385,9 @@ impl Studio {
 
     fn pitch(&mut self, pitch: i32) {
         if self.pitches && !self.playing {
-            self.send(json!({"op":"pitch","pitch":pitch}));
+            if let Some(song) = &self.song {
+                self.send(json!({"op":"pitch","pitch":pitch,"rate":song.rate}));
+            }
         }
     }
 
@@ -339,11 +396,12 @@ impl Studio {
             self.send(json!({"op":"stop"}));
         } else {
             self.playing = true;
-            self.status = "Checking audio…".into();
-            self.send(
-                json!({"op":"play","follow":self.follow,"start":self.position,
-                "regions":self.visits(),"loop":self.repeat}),
-            );
+            self.status = "Starting…".into();
+            let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
+            if self.range.is_some() || !self.order.is_empty() {
+                cmd["visits"] = self.visits()
+            }
+            self.send(cmd);
         }
     }
 
@@ -366,10 +424,21 @@ impl Studio {
                     _ => None,
                 })
                 .unwrap_or(input.modifiers);
-            if key(Key::Space) {
+            if input.events.iter().any(|e| {
+                matches!(
+                    e,
+                    eframe::egui::Event::Key {
+                        key: Key::Space,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            }) {
                 self.play();
             }
             if key(Key::Home) {
+                self.visit = 0;
                 self.jump(self.cue(s), false);
             }
             if self.pitches && mods.is_none() {
@@ -406,7 +475,7 @@ impl Studio {
                 } else if key(Key::E) {
                     self.export(s);
                 }
-            } else if key(Key::Escape) {
+            } else if key(Key::Escape) && !self.suppressed {
                 if self.canvas.erasing() {
                     self.canvas.cancel_erase();
                 } else {
@@ -500,6 +569,7 @@ impl Studio {
             "Return to start   Home",
             false,
         ) {
+            self.visit = 0;
             self.jump(self.cue(s), false);
         }
         let center = pos2(x + 49., y);
@@ -527,17 +597,21 @@ impl Studio {
                 Stroke::NONE,
             ));
         }
-        if play.clicked() {
+        self.play_rect = play.rect;
+        if play.clicked() && !self.stop_pressed {
             self.play();
         }
         if tool(
             ui,
             pos2(x + 98., y),
             ph::REPEAT,
-            "Repeat range on the next play",
+            "Repeat song or selection",
             self.repeat,
         ) {
             self.repeat = !self.repeat;
+            if self.playing && !self.playing_file {
+                self.send(json!({"op":"repeat","repeat":self.repeat}))
+            }
         }
         let clock = rect(x + 131., y - 22., if wide { 238. } else { 131. }, 44.);
         p.block(clock, 7, rgb(0x141518));
@@ -601,6 +675,7 @@ impl Studio {
         // Keyboard zoom can shrink the available points below the window's
         // native minimum. Keep a way to recover before laying out the ruler.
         if w < 880. || r.height() < 480. {
+            self.play_rect = Rect::NOTHING;
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
                     ui.label("Enlarge the window or zoom out to see the editor.");
@@ -686,9 +761,24 @@ impl Studio {
 }
 
 impl eframe::App for Studio {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        self.urgent_input(ctx, input)
+    }
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        while let Ok(event) = self.bridge.events.try_recv() {
-            self.event(event);
+        self.draw(ctx)
+    }
+}
+impl Studio {
+    fn draw(&mut self, ctx: &Context) {
+        self.input(ctx);
+        self.receive();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.stop();
+            self.cancel_preview();
+            if self.pending() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.status = "Waiting for edits to save. Close again when saved.".into();
+            }
         }
         let song = self.song.clone();
         if let Some(s) = &song {
@@ -744,6 +834,7 @@ impl eframe::App for Studio {
                 }
             });
         self.dialogs(ctx, song.as_deref());
+        self.end_input(ctx);
     }
 }
 

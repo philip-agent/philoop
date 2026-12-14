@@ -14,7 +14,6 @@ from . import _write_request
 from .harness import Harness, focus
 from .project import Song, checkout, export_wav, fork, new_workspace
 from .providers import Catalog
-from .transport import PitchPreview, Transport
 
 
 def demo():
@@ -26,14 +25,12 @@ def demo():
 
 
 class Bridge:
-    def __init__(self, emit):
+    def __init__(self, emit, *, desktop=False):
         self.emit = emit
-        self.audio = Transport(emit)
-        self.tones = PitchPreview(emit)
+        self.desktop = desktop
         self.song = None
         self.poll_failed = False
         self.jobs = ThreadPoolExecutor(max_workers=1)
-        self.follow = False
         self.harness = Harness(emit)
         self.catalog = Catalog()
         self.install_job = None
@@ -41,33 +38,25 @@ class Bridge:
     def close(self):
         self.catalog.close()
         self.harness.close()
-        self.tones.close()
-        self.audio.close()
         self.jobs.shutdown()
 
     def load(self, ws, *, take=False):
         self.harness.pending = None
         self.catalog.approval = None
-        self.tones.commands.put("stop")
         song = Song(ws)
-        self.audio.clear()
         self.song = song
         self.poll_failed = False
         self.emit(song=song.display, opened=True, take=take, status="Song saved")
 
     def update(self, view, status, *, created=()):
         self.song.read(view)
-        if self.audio.active() and self.audio.visits is not None:
-            # End a temporary fader gesture even when release kept the old token.
-            # Follow score reads committed changes from Endpin itself.
-            self.audio.updates.put(None if self.follow else view)
         self.emit(song=self.song.display, status=status, created=created)
 
     def poll(self):
         try:
             self.check_install()
             self.harness.poll()
-            if self.song and self.song.ws.current_token() != self.song.view["token"]:
+            if not self.desktop and self.song and self.song.ws.current_token() != self.song.view["token"]:
                 self.update(self.song.ws.snapshot(), "Shared edit received")
         except BrokenPipeError:
             raise
@@ -100,15 +89,13 @@ class Bridge:
         if op == "cancel_harness":
             self.harness.stop()
             return
-        if self.harness.active() and op in ("new", "open", "demo", "fork", "play", "play_file",
+        if self.harness.active() and op in ("new", "open", "demo", "fork",
                                             "export", "review", "run_harness"):
             raise ValueError("Wait for the harness to finish or stop it first.")
         if op == "inspect":
             self.emit(report=ep.inspect_project(path), path=str(path))
             return
         if op in ("new", "open", "demo"):
-            if self.audio.active():
-                raise ValueError("Stop playback before changing workspaces.")
             if op == "demo":
                 self.load(demo())
             elif op == "new":
@@ -118,13 +105,6 @@ class Bridge:
                 self.load(ep.Workspace(path), take=cmd.get("take", False))
             else:
                 self.load(checkout(path, cmd["digest"]))
-            return
-        if op == "stop":
-            self.audio.stop()
-            return
-        if op == "pitch":
-            if not self.audio.active():
-                self.tones.commands.put(cmd.get("pitch", "stop"))
             return
         song = self.song
         if not song:
@@ -139,41 +119,26 @@ class Bridge:
             tools = self.catalog.approve(key, cmd["ticket"], song.root)
             self.install_job = self.jobs.submit(self.catalog.install, tools, key)
             return
-        if op == "seek":
-            self.audio.seek(song, cmd)
+        if op == "refresh":
+            self.update(song.ws.snapshot(), "Shared edit received")
             return
-        if op == "release_follow":
-            if self.audio.active():
-                raise ValueError("Stop playback before switching modes.")
-            self.audio.release_follow()
-            return
-        if op == "audition":
-            if self.audio.active() and self.audio.visits is not None:
-                self.audio.updates.put(cmd)
-            return
+        if self.desktop:
+            # Native Endpin owns the editor. Refresh the authoring view on
+            # demand only, against the exact version reviewed by the user.
+            if op not in ("fork", "review", "run_harness", "publish", "handoff",
+                          "export", "section", "import"):
+                raise ValueError(f"Unknown authoring operation {op!r}.")
+            if cmd["token"] != song.view["token"]:
+                song.read(song.ws.snapshot(expected=cmd["token"]))
         if cmd["token"] != song.view["token"]:
             raise ValueError("The workspace changed. Review the latest edit and try again.")
         if op == "fork":
-            if self.audio.active():
-                raise ValueError("Stop playback before switching takes.")
             self.load(fork(song, path, cmd["token"]), take=True)
         elif op in ("review", "run_harness"):
-            if self.audio.active():
-                raise ValueError("Stop playback first.")
             if op == "review":
                 self.harness.review(song, cmd, self.catalog)
             else:
-                # A stopped listener must not run an agent's new processors.
-                self.audio.release_follow()
                 self.harness.run(song, cmd["id"], listen=cmd.get("listen", False))
-        elif op == "play":
-            self.tones.commands.put("stop")
-            self.follow = cmd["follow"]
-            self.audio.start(song, cmd)
-        elif op == "play_file":
-            self.tones.commands.put("stop")
-            self.follow = True
-            self.audio.play_file(path)
         elif op == "publish":
             version = song.ws.publish(path, expected=cmd["token"])
             self.emit(status=f"Saved {version.path.name}", saved=str(version.path))
@@ -191,6 +156,12 @@ class Bridge:
             future = self.jobs.submit(self._export, song, cmd["token"], bounds, path)
             future.add_done_callback(self._done)
         else:
+            if self.desktop:
+                # Import and section changes are structural. The native follower
+                # requests a projection after accepting the new revision.
+                song.edit(cmd)
+                self.emit(status="Song saved")
+                return
             before = song.view["score"].get("notes", {})
             view = song.edit(cmd)
             created = []
@@ -225,7 +196,7 @@ def run():
             messages.put(line)
         messages.put(None)
 
-    bridge = Bridge(emit)
+    bridge = Bridge(emit, desktop=True)
     threading.Thread(target=read, daemon=True).start()
     try:
         while True:
@@ -245,7 +216,7 @@ def run():
                         emit(setup_message=str(exc), setup_failed=True,
                              setup_finished=bridge.install_job is None)
                         continue
-                    emit(error=str(exc), stopped=cmd["op"] in ("play", "play_file"),
+                    emit(error=str(exc),
                          finished=cmd["op"] == "run_harness",
                          exported=cmd["op"] == "export")
                     bridge.poll()

@@ -9,7 +9,6 @@ from uuid import uuid4
 import endpin as ep
 import numpy as np
 import soundfile as sf
-from airlathe import audio
 
 from . import starter
 
@@ -19,12 +18,6 @@ def editable(path):
     if {".airlathe", ".endpin"} & {part.lower() for part in path.parts}:
         raise ValueError("Check out this snapshot in a writable song folder first.")
     return path
-
-
-def live_frames(score):
-    """Airlathe accepts 512 MiB of decoded audio. Endpin packs stereo f32 stems."""
-    tracks = len({"backing", *score.get("tracks", {})})
-    return (512 * 1024 * 1024) // (8 * tracks) if tracks <= 128 else 0
 
 
 @contextmanager
@@ -41,16 +34,24 @@ def _new_copy(source, target):
 
 
 def _wav_info(path, rate):
-    """Use the engine's WAV parser before adding a recording to the score."""
-    try:
-        info = audio.info(path)
-    except ValueError as exc:
-        raise ValueError(f"Choose a little-endian PCM or float WAV. {exc}") from exc
-    if info["channels"] > 2:
-        raise ValueError("Choose a mono or stereo WAV.")
-    if info["rate"] != rate:
-        raise ValueError(f"Choose a WAV at {rate} Hz.")
-    return info
+    """Validate import without loading a playback engine."""
+    with path.open("rb") as stream:
+        header = stream.read(12)
+        if header[:4] == b"RIFF" and 8 + int.from_bytes(header[4:8], "little") > path.stat().st_size:
+            raise ValueError("truncated WAV")
+    with sf.SoundFile(path) as f:
+        if (f.format not in ("WAV", "WAVEX") or f.endian == "BIG"
+                or f.subtype not in {"PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"}):
+            raise ValueError("Choose a little-endian PCM or float WAV.")
+        if f.channels > 2:
+            raise ValueError("Choose a mono or stereo WAV.")
+        if f.samplerate != rate:
+            raise ValueError(f"Choose a WAV at {rate} Hz.")
+        if f.subtype in ("FLOAT", "DOUBLE"):
+            for block in f.blocks(blocksize=65536):
+                if not np.isfinite(block).all():
+                    raise ValueError("Choose a WAV with finite samples.")
+        return dict(frames=f.frames, channels=f.channels, subtype=f.subtype)
 
 
 def read_peaks(path):
@@ -155,7 +156,7 @@ class Song:
             instrument = next((k for k in row.get("instruments", [])
                                if score["instruments"][k]["op"] == "python"), None)
             name = row.get("name") or ("Backing" if key == "backing" else key)
-            lanes[key] = dict(id=key, name=name, instrument=instrument, notes=[], clips=[],
+            lanes[key] = dict(id=key, name=name, instrument=instrument, instruments=row.get("instruments", []), notes=[], clips=[],
                               gain=row.get("gain", 1), pan=row.get("pan", 0),
                               mute=row.get("mute", False), solo=row.get("solo", False))
         for (key, data, track), (left, right) in zip(items, pairs[len(sections):]):
@@ -166,7 +167,8 @@ class Song:
                 path = score["takes"][data["take"]]
                 wave = self.waveform(path, data, project["rate"], right - left)
                 lanes[track]["clips"].append(dict(id=key, name=data["take"], start=left,
-                                                   end=right, wave=wave))
+                                                   end=right, wave=wave, offset=data.get("offset", 0),
+                                                   speed=data.get("speed", 1)))
         tempo = score.get("tempo", [[0, 120]])
         frames, rate = project["frames"], project["rate"]
         if self.grid.get("tempo") != tempo:
@@ -178,12 +180,10 @@ class Song:
                 if value >= frames:
                     break
             self.grid = dict(tempo=tempo, ticks=ticks)
-        live = "tracks" in score and project["output"] == "score/mix"
         self.view = view
         self.display = dict(token=view["token"], workspace=str(self.ws.path), title=self.ws.path.stem,
                             undo=view["can_undo"], redo=view["can_redo"], frames=frames, rate=rate,
                             bpm=str(tempo[0][1]), ticks=self.grid["ticks"], tracks=list(lanes.values()),
-                            live_frames=live_frames(score) if live else 0,
                             regions=sorted(regions, key=lambda r: r["start"]))
 
     def waveform(self, filename, clip, rate, length):
@@ -293,11 +293,6 @@ class Song:
             with _new_copy(source, target):
                 if _wav_info(target, self.display["rate"]) != info:
                     raise ValueError("The WAV changed during import. Try again.")
-                # Float WAVs can contain nonfinite samples. Check the copy in
-                # bounded blocks even when it is too long for a waveform.
-                if info["bytes_per_frame"] >= 4 * info["channels"]:
-                    for offset in range(0, info["frames"], 65536):
-                        audio.read(target, start=offset, stop=min(info["frames"], offset + 65536))
                 return self.ws.edit(edits, **options)
         else:
             raise ValueError("Unknown edit.")

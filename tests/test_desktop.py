@@ -1,16 +1,13 @@
 """Black-box workspace and audio checks. No hardware, network or agent service."""
 
-import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
-import wave
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import endpin as ep
 import numpy as np
@@ -19,7 +16,6 @@ import soundfile as sf
 import roomful
 from roomful.bridge import Bridge
 from roomful.project import checkout, export_wav
-from roomful.transport import PitchPreview, playhead
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -346,9 +342,6 @@ class WorkspaceTests(unittest.TestCase):
     def test_visit_order_and_clock(self):
         route = self.bridge.song.order(["answer", "intro", "answer"])
         self.assertEqual(route, [[12000, 48000], [0, 12000], [12000, 48000]])
-        self.assertEqual(playhead(route, 35999), 47999)
-        self.assertEqual(playhead(route, 36000), 0)
-        self.assertEqual(playhead(route, 48000), 12000)
         with self.assertRaises(ValueError):
             self.bridge.song.order(["absent"])
 
@@ -503,423 +496,16 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(task["frames"], [12000, 48000])
             self.assertNotIn("command", task)
 
-    def listen(self, *, regions=None, start=0, follow=False, loop=False):
-        before = len(self.messages)
-        self.call("play", regions=regions or [], start=start, follow=follow, loop=loop)
-        self.bridge.audio.thread.join(8)
-        self.assertFalse(self.bridge.audio.active())
-        events = self.messages[before:]
-        self.assertFalse([e for e in events if "error" in e])
-        self.assertEqual(events[-1], dict(stopped=True))
-        return events
-
-    def test_each_play_rebuilds_a_mix_with_volatile_sources(self):
-        self.ws.edit([dict(path=["instruments"], value={
-            "sampler": dict(op="sample", files={"audio": "guide.wav"}, cache=False)}),
-            dict(path=["tracks", "backing", "instruments"], value=["sampler"])],
-            expected=self.ws.current_token(), actor="other")
-        self.bridge.poll()
-        with patch.object(ep, "play") as play, patch.object(ep, "prepare_mix", wraps=ep.prepare_mix) as build:
-            play.return_value.running.return_value = False
-            self.listen()
-            self.listen()
-            self.call("track", track="backing", field="pan", value=.5)
-            self.listen()
-            self.assertEqual(build.call_count, 3)
-            self.assertEqual(len({call.kwargs["store"] for call in build.call_args_list}), 1)
-
-    def test_cached_mix_starts_with_verified_faders_and_invalidates_on_clip_edit(self):
-        with patch.object(ep, "play") as play, patch.object(ep, "prepare_mix", wraps=ep.prepare_mix) as build:
-            play.return_value.running.return_value = False
-            self.listen()
-            bank = play.call_args.args[0]
-            for field, value in (("gain", .35), ("pan", -.5), ("solo", True), ("mute", True)):
-                self.call("track", track="backing", field=field, value=value)
-                self.listen(regions=["answer"])
-            self.call("undo")
-            self.call("section", name="Bridge", span=[111, 2000])
-            events = self.listen()
-            self.assertEqual(build.call_count, 1)
-            self.assertEqual(play.call_args.args[0], bank)
-            self.assertFalse(any("Preparing audio" in e.get("status", "") for e in events))
-            # Exercise the actual initial graph, including the first audio block.
-            heard = self.root / "heard.wav"
-            ep.rehearse(self.samples, self.root / "dry.wav", backing=bank, monitor_file=heard,
-                        graph=play.call_args.kwargs["graph"], route=play.call_args.kwargs["route"])
-            expected = ep.preview(self.ws.snapshot()["project"], root=self.root, start=0,
-                                  stop=48000, store=self.root / "preview").audio()
-            self.assertGreater(np.max(np.abs(expected)), .01)
-            np.testing.assert_allclose(sf.read(heard, dtype="float32")[0].T, expected, atol=1e-7)
-            self.call("clip", id="one", start=90)
-            self.listen()
-            self.assertEqual(build.call_count, 2)
-            store = build.call_args.kwargs["store"]
-            self.assertEqual(build.call_args_list[0].kwargs["store"], store)
-            moved, _ = sf.read(play.call_args.args[0])
-            self.assertFalse(moved[:90].any())
-            self.assertTrue(moved[90:200].any())
-            with patch("roomful.transport._RENDER_BUDGET", 0):
-                self.call("undo")
-                self.listen()
-            self.assertNotEqual(build.call_args.kwargs["store"], store)
-            self.assertFalse(store.exists())
-            self.assertFalse(bank.exists())
-
-    def test_long_song_skips_oversized_live_bank_and_can_play_a_short_passage(self):
-        self.call("new", path=self.root / "long.sqlite", bpm=120, seconds=360)
-        song = self.bridge.song.display
-        self.assertEqual(song["live_frames"], 16777216)
-        self.assertGreater(song["frames"], song["live_frames"])
-        with patch.object(ep, "prepare_mix") as prepare, patch.object(ep, "play") as play:
-            self.call("play", regions=[], start=0, follow=False, loop=False)
-            self.bridge.audio.thread.join(5)
-            self.assertTrue(any("Follow score" in e.get("error", "") for e in self.messages))
-            prepare.assert_not_called()
-            play.assert_not_called()
-            self.assertIsNone(self.bridge.audio.cache)
-            prepare.return_value.controls = {}
-            play.return_value.running.return_value = False
-            self.listen(regions=[[0, song["live_frames"]]])
-            self.assertEqual(prepare.call_args.kwargs["region"], [0, song["live_frames"]])
-            play.assert_called_once()
-
-    def test_cache_never_bypasses_source_verification(self):
-        with patch.object(ep, "play") as play:
-            play.return_value.running.return_value = False
-            self.listen()
-            sf.write(self.samples, np.zeros(48000), 48000)
-            self.call("play", regions=[], start=0, follow=False, loop=False)
-            self.bridge.audio.thread.join(5)
-            self.assertTrue(any("error" in event for event in self.messages))
-            play.assert_called_once()
-
-    def scripted_session(self, frames, *jumps):
-        session = MagicMock()
-        states = list(frames)
-        session.running.side_effect = lambda: bool(states)
-        session.seek.return_value = {"id": 7}
-
-        def status():
-            if session.status.call_count == 1:
-                for serial, frame in enumerate(jumps, 1):
-                    self.call("seek", frame=frame, serial=serial)
-            return states.pop(0)
-
-        session.status.side_effect = status
-        return session
-
-    def test_live_seek_waits_for_applied_frame_and_uses_latest_target(self):
-        session = self.scripted_session([
-            dict(played_frames=4000),
-            dict(played_frames=4096, applied=6, last_applied_frame=3999),
-            dict(played_frames=5140, applied=7, last_applied_frame=4100),
-            dict(played_frames=30100),
-        ], 18000, 22000)
-        with patch.object(ep, "play", return_value=session) as play:
-            events = self.listen(regions=["answer"])
-            play.assert_called_once()
-            session.seek.assert_called_once_with(10000)
-            self.assertEqual([e for e in events if "frame" in e], [dict(frame=23040, serial=2)])
-
-    def test_live_backward_seek_finishes_the_missing_tail_without_rendering_again(self):
-        session = self.scripted_session([
-            dict(played_frames=24000),
-            dict(played_frames=26000, applied=7, last_applied_frame=24200),
-        ], 7000)
-        tail = self.scripted_session([dict(played_frames=128)])
-        with patch.object(ep, "play", side_effect=[session, tail]) as play, \
-                patch.object(ep, "prepare_mix", wraps=ep.prepare_mix) as build:
-            events = self.listen()
-            session.seek.assert_called_once_with(7000)
-            self.assertEqual(play.call_args.kwargs["route"], [[30800, 48000]])
-            self.assertEqual([e["frame"] for e in events if "frame" in e], [8800, 30928])
-            self.assertEqual(play.call_count, 2)
-            build.assert_called_once()
-
-    def test_live_seek_in_repeated_section_order_preserves_next_visit(self):
-        session = self.scripted_session([
-            dict(played_frames=1000),
-            dict(played_frames=1200, applied=7, last_applied_frame=1200),
-            dict(played_frames=1900),
-        ], 11500)
-        with patch.object(ep, "play", return_value=session):
-            events = self.listen(regions=["answer", "intro"], loop=True)
-            session.seek.assert_called_once_with(47500)
-            self.assertEqual([e["frame"] for e in events if "frame" in e], [11500, 12200])
-
-    def test_seek_and_mixer_change_while_preparing_start_at_requested_frame(self):
-        prepare = ep.prepare_mix
-
-        def edit_during_build(*args, **kwargs):
-            self.call("track", track="backing", field="gain", value=.37)
-            self.call("track", track="backing", field="mute", value=True)
-            self.call("seek", frame=7500, serial=1)
-            return prepare(*args, **kwargs)
-
-        with patch.object(ep, "prepare_mix", side_effect=edit_during_build) as build, \
-                patch.object(ep, "play", return_value=self.scripted_session([dict(played_frames=12)])) as play:
-            events = self.listen()
-            build.assert_called_once()
-            play.assert_called_once()
-            play.return_value.replace.assert_not_called()
-            self.assertEqual(play.call_args.kwargs["route"], [[7500, 48000]])
-            self.assertIn(dict(frame=7512, serial=1), events)
-            heard = self.root / "muted.wav"
-            ep.rehearse(self.samples, self.root / "dry.wav", backing=play.call_args.args[0],
-                        monitor_file=heard, graph=play.call_args.kwargs["graph"])
-            self.assertFalse(sf.read(heard)[0].any())
-
-    def test_live_prepare_keeps_the_current_audition_and_later_commits(self):
-        prepare = ep.prepare_mix
-        session = self.scripted_session([dict(played_frames=12), dict(played_frames=24)])
-
-        def during_build(*args, **kwargs):
-            self.call("track", track="backing", field="gain", value=.7)
-            self.call("audition", track="backing", field="gain", value=0.)
-            return prepare(*args, **kwargs)
-
-        def start(*args, **kwargs):
-            self.call("track", track="backing", field="gain", value=.3)
-            return session
-
-        with patch.object(ep, "prepare_mix", side_effect=during_build), \
-                patch.object(ep, "play", side_effect=start) as play:
-            self.listen()
-        session.replace.assert_called_once()
-        heard = self.root / "audition.wav"
-        ep.rehearse(self.samples, self.root / "dry.wav", backing=play.call_args.args[0],
-                    monitor_file=heard, graph=play.call_args.kwargs["graph"])
-        self.assertFalse(sf.read(heard)[0].any())
-
-    def test_seeking_before_the_starting_cue_expands_the_prepared_bank(self):
-        session = self.scripted_session([dict(played_frames=500)], 5000)
-        with patch.object(ep, "play", side_effect=[session, self.scripted_session([])]) as play, \
-                patch.object(ep, "prepare_mix", wraps=ep.prepare_mix) as prepare:
-            self.listen(start=24000)
-            first, second = play.call_args_list
-            self.assertEqual([c.kwargs["region"] for c in prepare.call_args_list],
-                             [[24000, 48000], [5000, 48000]])
-            self.assertEqual(first.kwargs["route"], [[0, 24000]])
-            self.assertEqual(second.kwargs["route"], [[0, 43000]])
-            session.seek.assert_not_called()
-
-    def test_passage_audio_matches_endpin_and_reuses_bank_for_smaller_visits(self):
-        start, end = 5071, 18501
-        with patch.object(ep, "play") as play, patch.object(ep, "prepare_mix", wraps=ep.prepare_mix) as prepare:
-            play.return_value.running.return_value = False
-            self.listen(regions=[[start, end]])
-            bank = play.call_args.args[0]
-            self.assertEqual(sf.info(bank).frames, end - start)
-            self.assertEqual(prepare.call_args.kwargs["region"], [start, end])
-            self.assertEqual(play.call_args.kwargs["route"], [[0, end - start]])
-            clock, heard = self.root / "clock.wav", self.root / "output.wav"
-            sf.write(clock, np.zeros(end - start), 48000)
-            ep.rehearse(clock, self.root / "dry.wav", backing=bank, monitor_file=heard,
-                        graph=play.call_args.kwargs["graph"], route=play.call_args.kwargs["route"])
-            expected = ep.preview(self.ws.snapshot()["project"], root=self.root, start=start,
-                                  stop=end, store=self.root / "preview").audio()
-            np.testing.assert_allclose(sf.read(heard, dtype="float32")[0].T, expected, atol=1e-7)
-            self.listen(regions=[[start, end]], start=start + 901)
-            self.assertEqual(play.call_args.kwargs["route"], [[901, end - start]])
-            self.listen(regions=[[12000, 15000], [6100, 7300], [12000, 15000]])
-            self.assertEqual(play.call_args.kwargs["route"], [[6929, 9929], [1029, 2229], [6929, 9929]])
-            prepare.assert_called_once()
-
-    def test_follow_seek_and_replay_keep_one_session_and_follow_commits(self):
-        blocks = []
-
-        def receive(data):
-            blocks.append(np.frombuffer(data, dtype="<f4").reshape(-1, 2).T)
-            if len(blocks) == 1:
-                self.call("seek", frame=17000, serial=1)
-            return len(data)
-
-        def preview():
-            return ep.preview(self.ws.snapshot()["project"], root=self.root, start=0,
-                              stop=48000, store=self.root / "preview").audio()
-
-        with patch("roomful.transport.shutil") as tools, patch("roomful.transport.subprocess") as output:
-            tools.which.return_value = "player"
-            player = output.Popen.return_value.__enter__.return_value
-            player.stdin.write.side_effect = receive
-            player.wait.return_value = player.poll.return_value = 0
-            expected = preview()
-            events = self.listen(regions=["answer"], follow=True)
-            session = self.bridge.audio.session
-            self.assertIn(dict(frame=17512, status="Following score", serial=1), events)
-            output.Popen.assert_called_once()
-            np.testing.assert_allclose(np.concatenate(blocks, axis=1),
-                                       np.concatenate([expected[:, 12000:12512], expected[:, 17000:]], axis=1),
-                                       atol=1e-7)
-            self.assertFalse(session.status()["playing"])
-            self.call("seek", frame=19000)
-            self.assertEqual(session.status()["position"], 19000)
-            self.call("track", field="gain", track="backing", value=.25)
-            blocks.clear()
-            player.stdin.write.side_effect = lambda data: blocks.append(
-                np.frombuffer(data, dtype="<f4").reshape(-1, 2).T)
-            self.listen(regions=["answer"], start=19000, follow=True)
-            self.assertIs(self.bridge.audio.session, session)
-            self.assertEqual(session.status()["active"], self.ws.current_token())
-            np.testing.assert_allclose(np.concatenate(blocks, axis=1), preview()[:, 19000:], atol=1e-7)
-            self.call("release_follow")
-            self.assertTrue(session.status()["closed"])
-
-    def test_follow_seek_while_writing_last_block_resumes_at_target(self):
-        blocks = []
-
-        def receive(data):
-            blocks.append(data)
-            if len(blocks) == 1:
-                self.call("seek", frame=128, serial=1)
-            return len(data)
-
-        with patch("roomful.transport.shutil") as tools, patch("roomful.transport.subprocess") as output:
-            tools.which.return_value = "player"
-            player = output.Popen.return_value.__enter__.return_value
-            player.stdin.write.side_effect = receive
-            player.wait.return_value = player.poll.return_value = 0
-            events = self.listen(regions=[[0, 512]], follow=True)
-        self.assertEqual(len(blocks), 2)
-        self.assertEqual(blocks[1], blocks[0][128 * 2 * 4:])
-        self.assertIn(dict(frame=512, status="Following score", serial=1), events)
-
-    def test_follow_starts_at_the_cue_and_clearing_the_range_releases_the_old_session(self):
-        sessions = []
-
-        def receive(data):
-            if not sessions:
-                sessions.append(self.bridge.audio.session)
-                self.call("seek", frame=45000, serial=1, clear_range=True)
-            return len(data)
-
-        with patch("roomful.transport.shutil") as tools, patch("roomful.transport.subprocess") as output:
-            tools.which.return_value = "player"
-            player = output.Popen.return_value.__enter__.return_value
-            player.stdin.write.side_effect = receive
-            player.wait.return_value = player.poll.return_value = 0
-            events = self.listen(regions=["intro"], start=2000, follow=True)
-            self.assertIn(dict(frame=2512, status="Following score", serial=0), events)
-            self.assertIn(dict(frame=45512, status="Following score", serial=1), events)
-            self.assertTrue(sessions[0].status()["closed"])
-            retained = self.bridge.audio.session
-            self.listen(start=46000, follow=True)
-            self.assertIs(self.bridge.audio.session, retained)
-            with patch.object(ep, "play") as play:
-                play.return_value.running.return_value = False
-                self.listen(regions=["intro"])
-            self.assertTrue(retained.status()["closed"])
-
-    def test_live_fader_release_retries_after_an_airlathe_crossfade(self):
-        session = self.scripted_session([dict(played_frames=i) for i in (0, 128, 256)])
-
-        def start(*args, **kwargs):
-            for gain in (.9, .5):
-                self.call("audition", track="backing", field="gain", value=gain)
-            return session
-
-        def replace(graph):
-            if session.replace.call_count == 1:
-                self.call("track", track="backing", field="gain", value=.2)
-            elif session.replace.call_count == 2:
-                raise RuntimeError("previous replacement is still pending or fading")
-
-        session.replace.side_effect = replace
-        with patch.object(ep, "play", side_effect=start):
-            self.listen()
-        self.assertEqual(session.replace.call_count, 3)
-        first, rejected, retry = session.replace.call_args_list
-        self.assertNotEqual(first, rejected)
-        self.assertEqual(rejected, retry)
-        expected = MagicMock()
-        self.bridge.audio.cache.mix.sync(expected, self.bridge.song.view["project"])
-        self.assertEqual(expected.replace.call_args.args, retry.args)
-        session.stop.assert_not_called()
-
-    def test_output_is_explicit_and_live_faders_reach_the_session(self):
-        listener = MagicMock()
-        listener.status.return_value = {"played_frames": 0}
-        listener.running.return_value = True
-        with patch.object(ep, "play", return_value=listener) as start:
-            self.call("play", regions=["intro"], start=0, follow=False, loop=False)
-            deadline = time.monotonic() + 15
-            while not start.called and time.monotonic() < deadline:
-                time.sleep(.01)
-            self.assertTrue(start.called, self.messages)
-            self.assertFalse(start.call_args.kwargs["wait"])
-            self.assertEqual(start.call_args.kwargs["route"], [[0, 12000]])
-            self.call("audition", track="backing", field="gain", value=.35)
-            while not listener.replace.called and time.monotonic() < deadline:
-                time.sleep(.01)
-            self.call("track", track="backing", field="pan", value=.2)
-            while listener.replace.call_count < 2 and time.monotonic() < deadline:
-                time.sleep(.01)
-            self.call("stop")
-            self.bridge.audio.thread.join(5)
-            self.assertEqual(listener.replace.call_count, 2)
-            listener.stop.assert_called_once()
-            self.assertFalse(any("error" in e for e in self.messages))
-
-    def test_explicit_wav_play_never_edits_the_score(self):
-        token = self.ws.current_token()
-        with patch.object(ep, "play") as start:
-            start.return_value.running.return_value = False
-            self.call("play_file", path=self.samples)
-            self.bridge.audio.thread.join(3)
-            start.assert_called_once_with(self.samples, wait=False)
-            start.return_value.wait.assert_called_once()
-        self.assertEqual(token, self.ws.current_token())
-
-    def test_follow_release_at_original_value_clears_pending_fader_preview(self):
-        self.call("track", track="backing", field="gain", value=.8)
-        stream = MagicMock()
-        stream.controls = {"backing": {"gain": .8, "pan": 0, "mute": False, "solo": False}}
-        stream.status.return_value = dict(temporary=True)
-        token = self.ws.current_token()
-        self.bridge.follow = True
-        self.bridge.audio.visits = [[0, 48000]]
-        with patch.object(self.bridge.audio, "active", return_value=True):
-            self.call("audition", track="backing", field="gain", value=.1)
-            self.call("track", track="backing", field="gain", value=.8)
-        self.assertEqual(self.ws.current_token(), token)
-        self.bridge.audio._audition(stream)
-        self.assertEqual(stream.adjust.call_args_list[0].args[0]["backing"]["gain"], .1)
-        stream.adjust.assert_called_with(None)
-
-    def test_follow_waits_for_a_cold_window_and_auditions_without_hardware(self):
-        player = MagicMock()
-        player.stdin = io.BytesIO()
-        player.wait.return_value = player.poll.return_value = 0
-        follow = MagicMock()
-        follow.rate = 48000
-        follow.controls = {"backing": {"gain": 1, "pan": 0, "mute": False, "solo": False}}
-        follow.play.side_effect = lambda: self.call("audition", track="backing", field="gain", value=.45)
-        follow.wait_ready.side_effect = [TimeoutError(), {}]
-        follow.read.side_effect = [None, np.zeros((2, 32)), np.empty((2, 0))]
-        follow.status.return_value = dict(position=32, error=None, buffer_error=None, pending=None, temporary=False)
-        with patch.object(ep, "PlaybackSession") as stream, patch("shutil.which", return_value="player"), \
-                patch("subprocess.Popen") as process:
-            stream.return_value.__enter__.return_value = follow
-            process.return_value.__enter__.return_value = player
-            events = self.listen(regions=["intro"], follow=True, loop=True)
-            self.assertTrue(stream.call_args.kwargs["loop"])
-            self.assertEqual(stream.call_args.kwargs["region"], [0, 12000])
-            self.assertEqual([e["frame"] for e in events if "frame" in e], [32])
-            self.assertEqual(follow.adjust.call_args.args[0]["backing"]["gain"], .45)
-            self.assertNotIn(str(self.root), str(process.call_args.args))
-            follow.stop.assert_called_once()
-            self.call("new", path=self.root / "another.sqlite", bpm=100, seconds=1)
-            stream.return_value.__exit__.assert_called_once()
-
-    def test_pitch_preview_uses_a_live_graph_only_when_requested(self):
-        with patch.object(ep, "play") as play:
-            self.call("pitch", pitch=69)
-            self.bridge.tones.close()
-            play.assert_called_once()
-            self.assertIn("hz", play.call_args.kwargs["graph"]["nodes"])
-            session = play.return_value
-            session.set.assert_any_call("hz", 440, ramp=48)
-            session.stop.assert_called_once()
+    def test_desktop_pipe_cannot_start_audio_or_write_gestures(self):
+        bridge = Bridge(lambda **event: self.fail(str(event)), desktop=True)
+        self.addCleanup(bridge.close)
+        bridge.song = self.bridge.song
+        with patch.object(ep, "preview", side_effect=AssertionError), \
+                patch.object(ep, "play", side_effect=AssertionError):
+            for op in ("play", "play_file", "seek", "pitch", "audition", "track", "notes",
+                       "clip", "erase", "undo", "redo"):
+                with self.assertRaisesRegex(ValueError, "authoring operation"):
+                    bridge.handle(dict(op=op))
 
 
 class DesktopTests(unittest.TestCase):
@@ -931,6 +517,7 @@ class DesktopTests(unittest.TestCase):
             commands = [dict(op="demo"), dict(op="new", path=str(song), bpm=120, seconds=1)]
             child = subprocess.run([sys.executable, "-m", "roomful.bridge"],
                                    input="".join(json.dumps(cmd) + "\n" for cmd in commands).encode(),
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                    capture_output=True, timeout=20, env=dict(os.environ, ROOMFUL_HOME=tmp))
             self.assertEqual(child.returncode, 0, child.stderr)
             failed, opened = map(json.loads, child.stdout.splitlines())
@@ -940,6 +527,7 @@ class DesktopTests(unittest.TestCase):
     def test_demo_and_clean_shutdown_over_private_pipes(self):
         with tempfile.TemporaryDirectory() as tmp:
             child = subprocess.run([sys.executable, "-m", "roomful.bridge"], input=b'{"op":"demo"}\n',
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                    capture_output=True, timeout=20, env=dict(os.environ, ROOMFUL_HOME=tmp))
             self.assertEqual(child.returncode, 0, child.stderr)
             song = json.loads(child.stdout)["song"]
@@ -947,25 +535,3 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(song["regions"][0]["name"], "Intro")
             self.assertFalse(song["undo"])
             self.assertIn("notes", song["tracks"][0])
-
-    def test_real_reference_tone_graph_in_a_device_free_rehearsal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            source, out = folder / "source.wav", folder / "heard.wav"
-            with wave.open(str(source), "wb") as wav:
-                wav.setparams((1, 2, 48000, 0, "NONE", ""))
-                wav.writeframes(bytes(48000))
-            def rehearse(clock, *, graph, **kwargs):
-                return ep.rehearse(source, folder / "dry.wav", backing=clock, monitor_file=out,
-                                   graph=graph, paced=True, wait=False)
-            with patch.object(ep, "play", side_effect=rehearse):
-                preview = PitchPreview(lambda **ev: None)
-                try:
-                    preview.commands.put(69)
-                    time.sleep(.32)
-                finally:
-                    preview.close()
-            samples, rate = sf.read(out)
-            self.assertEqual(rate, 48000)
-            self.assertGreater(abs(samples).max(), .05)
-            self.assertLess(abs(samples).max(), .1)

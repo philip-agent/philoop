@@ -52,7 +52,15 @@ impl Studio {
         tint: Color32,
     ) -> f32 {
         let p = ui.painter();
+        #[cfg(test)]
+        if field == "gain" && source == "side" {
+            self.probes.fader = r;
+        }
         let pan = field == "pan";
+        #[cfg(test)]
+        if pan && source == "side" {
+            self.probes.pan = r;
+        }
         let raw = if pan { t.pan } else { t.gain };
         let to_value = |f: f32| if pan { 2. * f - 1. } else { 2. * f * f };
         let mut v = if pan {
@@ -67,7 +75,11 @@ impl Studio {
                 Sense::click_and_drag(),
             )
             .on_hover_cursor(CursorIcon::ResizeHorizontal);
-        let active = response.dragged() || response.drag_stopped() || response.clicked();
+        let active = !self.suppressed
+            && (response.is_pointer_button_down_on()
+                || response.dragged()
+                || response.drag_stopped()
+                || response.clicked());
         if active {
             if let Some(pt) = response.interact_pointer_pos() {
                 v = ((pt.x - r.left()) / r.width()).clamp(0., 1.);
@@ -79,14 +91,8 @@ impl Studio {
                     self.control(t, field, json!(if pan { 0. } else { 1. }));
                 } else if response.clicked() || response.drag_stopped() {
                     self.control(t, field, json!(value));
-                } else if self.playing && !self.playing_file {
-                    let now = ui.input(|i| i.time);
-                    if now - self.last_audition > 0.022 {
-                        self.send(
-                            json!({"op":"audition","track":t.id,"field":field,"value":value}),
-                        );
-                        self.last_audition = now;
-                    }
+                } else {
+                    self.preview(json!({"op":"track","track":t.id,"field":field,"value":value}));
                 }
             }
         }
@@ -320,15 +326,16 @@ impl Studio {
             if resp.dragged() || resp.drag_stopped() || resp.clicked() {
                 if let Some(pt) = resp.interact_pointer_pos() {
                     v = (((pt.x - r.left()) / r.width() * 127.).round() as i32).clamp(1, 127);
-                    if resp.drag_stopped() || resp.clicked() {
+                    let done = resp.drag_stopped() || resp.clicked();
+                    if done {
                         self.velocity = v;
-                        if !selected.is_empty() {
-                            let mut items = selected;
-                            for n in &mut items {
-                                n.velocity = v;
-                            }
-                            self.send_notes(s, &items, false);
+                    }
+                    if !selected.is_empty() && !self.suppressed {
+                        let mut items = selected;
+                        for n in &mut items {
+                            n.velocity = v;
                         }
+                        self.note_gesture(s, &items, false, done);
                     }
                 }
             }
@@ -349,19 +356,13 @@ impl Studio {
             p.bold(pos2(w - 16., y), Align2::RIGHT_CENTER, "WAV", 13., WHITE);
         }
         let y = r.bottom() - 25.;
-        let mode = rect(x, y - 16., w - 32., 32.);
-        if button(
-            ui,
-            mode,
-            ph::FADERS,
-            if self.follow {
-                "Follow score"
-            } else {
-                "Live mixer"
-            },
-            false,
-        ) {
-            self.dialog = Dialog::Mode;
-        }
+        let state = if self.gesture.is_some() {
+            "Auditioning"
+        } else if self.pending() {
+            "Saving edits…"
+        } else {
+            &self.save_label
+        };
+        p.label(pos2(x, y), Align2::LEFT_CENTER, state, 13., QUIET);
     }
 }

@@ -55,4 +55,5 @@ def ask(project, request, *, command, region=None):
     path = Path(project).resolve()
     task = _task(path, request, region)
     data = (json.dumps(task, ensure_ascii=False) + "\n").encode("utf-8")
-    return subprocess.run(command, cwd=path.parent, input=data, check=True)
+    return subprocess.run(command, cwd=path.parent, input=data, check=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

@@ -1,5 +1,54 @@
 use super::*;
 
+/// Keep one mesh per dense lane while zoomed out to sub-pixel events.
+/// Edits invalidate only the lane containing the changed note. Selection,
+/// erasing and zooming in retain individual outlines, handles and labels.
+#[derive(PartialEq)]
+struct Projection {
+    roll: Rect,
+    from: f64,
+    span: f64,
+    high: i32,
+    row: f32,
+    color: Color32,
+}
+pub struct Overview {
+    projection: Projection,
+    mesh: Arc<epaint::Mesh>,
+}
+
+fn overview(roll: &Painter, v: &View, track: &Track, color: Color32) {
+    let projection = Projection {
+        roll: v.roll,
+        from: v.from,
+        span: v.span,
+        high: v.high,
+        row: v.row,
+        color,
+    };
+    let mut entry = track.index.overview.lock().unwrap();
+    if entry
+        .as_ref()
+        .is_none_or(|cache| cache.projection != projection)
+    {
+        let mut mesh = epaint::Mesh::default();
+        for n in track.visible(
+            v.frame(v.field.left() - 3., u64::MAX),
+            v.frame(v.field.right() + 3., u64::MAX),
+        ) {
+            let r = v.note(n);
+            if r.intersects(v.roll) {
+                mesh.add_colored_rect(r, blend(BG, color, 0.56 + n.velocity as f32 / 300.));
+            }
+        }
+        *entry = Some(Overview {
+            projection,
+            mesh: Arc::new(mesh),
+        });
+    }
+    roll.add(Shape::Mesh(entry.as_ref().unwrap().mesh.clone()));
+}
+
 fn note_mark(p: &Painter, v: &View, n: &Note, tint: Color32, selected: bool) {
     let r = v.note(n);
     if !r.intersects(p.clip_rect()) {
@@ -220,13 +269,22 @@ impl Studio {
             if !active {
                 color = blend(BG, color, 0.79);
             }
-            let mut notes: Vec<_> = track
-                .notes
-                .iter()
+            if track.notes.len() >= 1024
+                && v.x(track.longest()) - v.x(0) < 3.
+                && (!active || self.canvas.ids.is_empty())
+                && self.canvas.eraser.notes.is_empty()
+            {
+                overview(&roll, v, track, color);
+                continue;
+            }
+            let notes: Vec<_> = track
+                .visible(
+                    v.frame(f.left() - 3., s.frames),
+                    v.frame(f.right() + 3., s.frames),
+                )
                 .filter(|n| v.x(n.start) < f.right() + 2. && v.x(n.end) > f.left() - 2.)
                 .filter(|n| !self.canvas.eraser.notes.contains(&n.id))
                 .collect();
-            notes.sort_by_key(|n| n.start);
             if active
                 && !matches!(drag, Some(Motion::Notes(..)))
                 && notes.windows(2).all(|n| n[0].end <= n[1].start)

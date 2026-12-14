@@ -116,7 +116,6 @@ impl Studio {
             Dialog::Section => "Name this passage",
             Dialog::Review(_) => "Review external request",
             Dialog::Project => "Project",
-            Dialog::Mode => "Playback mode",
             Dialog::Rename => "Rename track",
             Dialog::Error(_) => "Roomful",
             Dialog::None => return,
@@ -269,40 +268,6 @@ impl Studio {
                     {
                         self.control(&s.tracks[self.track], "name", json!(self.name.trim()));
                         stay = false;
-                    }
-                }
-            }
-            Dialog::Mode => {
-                if let Some(s) = song {
-                    ui.label("Live mixer prepares the selected passage and applies mixer changes while playing. Replay to hear new notes or clips.");
-                    if s.live_frames > 0 && s.frames > s.live_frames {
-                        ui.label(format!(
-                            "With this many tracks, Live mixer fits up to {} seconds. Select a shorter passage or use Follow score for the full song.",
-                            s.live_frames / s.rate
-                        ));
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.playing && s.live_frames > 0,
-                            Button::new("Live mixer"),
-                        )
-                        .clicked()
-                    {
-                        self.follow = false;
-                        self.send(json!({"op":"release_follow"}));
-                        stay = false;
-                    }
-                    ui.separator();
-                    ui.label("Follow score crossfades into new edits and uses FFplay for output. After the first play, it keeps preparing trusted edits even while stopped. Switch modes or close the song to stop preparation.");
-                    if ui
-                        .add_enabled(!self.playing, Button::new("Follow score"))
-                        .clicked()
-                    {
-                        self.follow = true;
-                        stay = false;
-                    }
-                    if self.playing {
-                        ui.label("Stop playback to switch modes.");
                     }
                 }
             }

@@ -34,7 +34,11 @@ impl Scope {
                 if !canvas.ids.is_empty() {
                     let mut ids = vec![];
                     let mut span = [u64::MAX, 0];
-                    for n in track.notes.iter().filter(|n| canvas.ids.contains(&n.id)) {
+                    for n in canvas
+                        .ids
+                        .iter()
+                        .filter_map(|id| track.note_index(id).map(|i| &track.notes[i]))
+                    {
                         ids.push(n.id.clone());
                         span[0] = span[0].min(n.start);
                         span[1] = span[1].max(n.end);
