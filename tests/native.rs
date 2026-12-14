@@ -200,41 +200,89 @@ fn standalone_agent_and_mcp() -> Result<()> {
 #[test]
 #[ignore = "build reviewed C and Faust sources with explicit external toolchains"]
 fn native_proof_standalone() -> Result<()> {
+    checked_build(false)
+}
+
+#[test]
+#[ignore = "build the reviewed Flare and Veil files with the optional Airlathe Python compiler"]
+fn typed_python_standalone() -> Result<()> {
+    checked_build(true)
+}
+
+fn checked_build(typed: bool) -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let path = root.join("test.sqlite");
     let mut cmd = app(root, "roomful-agent");
     // Supply compiler locations explicitly. Even the build has an empty
     // search path apart from the two copied binaries.
-    let tc = airlathe_core::processor::Toolchain::discover();
-    for (key, value) in [
-        ("AIRLATHE_CLANG", tc.clang),
-        ("AIRLATHE_WASM_LD", tc.wasm_ld),
-        ("AIRLATHE_FAUST", tc.faust),
-    ] {
+    if typed {
         cmd.env(
-            key,
-            value.expect("Set trusted compiler paths for this opt-in test"),
+            "AIRLATHE_PYTHON_COMPILER",
+            std::env::var_os("AIRLATHE_PYTHON_COMPILER")
+                .expect("Supply a reviewed Airlathe compiler"),
         );
+    } else {
+        let tc = airlathe_core::processor::Toolchain::discover();
+        for (key, value) in [
+            ("AIRLATHE_CLANG", tc.clang),
+            ("AIRLATHE_WASM_LD", tc.wasm_ld),
+            ("AIRLATHE_FAUST", tc.faust),
+        ] {
+            cmd.env(
+                key,
+                value.expect("Set trusted compiler paths for this opt-in test"),
+            );
+        }
     }
     let mut cli = Client::new(cmd)?;
     let new = cli.call(json!({"op":"new","seconds":1,"path":path}))?;
-    let processors = [
-        (
-            "rush",
-            include_str!("../examples/rush.json"),
-            json!({"edge":0.4}),
-        ),
-        (
-            "bloom",
-            include_str!("../examples/bloom.json"),
-            json!({"drive":0.4}),
-        ),
-    ]
-    .map(|(id, source, params)| {
-        let spec: airlathe_core::processor::Spec = serde_json::from_str(source).unwrap();
-        json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":params})
-    });
+    let processors = if typed {
+        let mut specs = vec![];
+        for (id, kind, text, params) in [
+            (
+                "rush",
+                "instrument",
+                include_str!("../examples/flare.py"),
+                json!({"edge":0.4}),
+            ),
+            (
+                "bloom",
+                "effect",
+                include_str!("../examples/veil.py"),
+                json!({"drive":0.4}),
+            ),
+        ] {
+            let file = root.join(format!("{kind}.py"));
+            fs::write(&file, text)?;
+            let read = cli.call(json!({"op":"read_python","path":file}))?;
+            let spec = cli.call(json!({"op":"typed_template","kind":kind}))?;
+            assert_eq!(read["source"], text);
+            assert_eq!(spec, roomful::typed::template(kind)?);
+            assert_eq!(spec["source"], text);
+            let review: airlathe_core::processor::Spec = serde_json::from_value(spec.clone())?;
+            specs.push(json!({"id":id,"spec":spec,"authorized_digest":review.digest(),"params":params,"previous":null}));
+        }
+        specs
+    } else {
+        [
+            (
+                "rush",
+                include_str!("../examples/rush.json"),
+                json!({"edge":0.4}),
+            ),
+            (
+                "bloom",
+                include_str!("../examples/bloom.json"),
+                json!({"drive":0.4}),
+            ),
+        ]
+        .map(|(id, source, params)| {
+            let spec: airlathe_core::processor::Spec = serde_json::from_str(source).unwrap();
+            json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":params})
+        })
+        .to_vec()
+    };
     let proposal=cli.call(json!({"op":"propose","token":new["token"],"processors":processors,"edits":[
         {"path":["tracks","lead"],"value":{"instruments":["rush"],"effects":["bloom"]}},
         {"path":["notes","hit"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
@@ -243,6 +291,17 @@ fn native_proof_standalone() -> Result<()> {
     // Candidate numbers and compiled bytes stay inside the authoring worker.
     let built=cli.call(json!({"op":"adopt","ticket":proposal["ticket"],"token":new["token"],"checked":proposal["checked"]}))?;
     assert_eq!(built["checked"], proposal["checked"]);
+    if typed {
+        for (i, kind) in ["instrument", "effect"].iter().enumerate() {
+            let original = fs::read(root.join(format!("{kind}.py")))?;
+            let retained = fs::read(built["source_files"][i].as_str().unwrap())?;
+            assert_eq!(original, retained);
+            assert_eq!(
+                original,
+                processors[i]["spec"]["source"].as_str().unwrap().as_bytes()
+            );
+        }
+    }
     drop(cli);
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(desktop(root, &path, &[], false)?["token"], built["token"]);

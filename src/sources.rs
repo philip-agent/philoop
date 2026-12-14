@@ -7,6 +7,7 @@ pub(crate) struct Proposal {
     request: Value,
     identities: Vec<String>,
     draft: PathBuf,
+    source_files: Vec<PathBuf>,
 }
 pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
     let root = path.parent().context("Missing folder")?;
@@ -137,17 +138,26 @@ impl Desk {
                 &json!({"processors":specs,"token":cmd["token"],"edits":cmd["edits"]}),
             )?,
         )?;
-        let pending = self
-            .build(cmd, &path, &draft, desktop)
+        let source_files = typed::retain(&draft, specs.as_array().unwrap())
             .with_context(|| format!("Draft retained at {}", draft.display()))?;
-        let response = json!({"ticket":pending.ticket,"checked":pending.request["checked"],"identities":pending.identities,"draft":draft,"status":"Checked complete revision"});
+        let pending = self
+            .build(cmd, &path, &draft, desktop, source_files)
+            .with_context(|| format!("Draft retained at {}", draft.display()))?;
+        let response = json!({"ticket":pending.ticket,"checked":pending.request["checked"],"identities":pending.identities,"draft":draft,"source_files":pending.source_files,"status":"Checked complete revision"});
         self.pending = Some(pending);
         if cmd["op"] == "change" {
             return self.adopt(&json!({"ticket":response["ticket"],"token":cmd["token"]}));
         }
         Ok(response)
     }
-    fn build(&self, cmd: &Value, path: &Path, draft: &Path, desktop: bool) -> Result<Proposal> {
+    fn build(
+        &self,
+        cmd: &Value,
+        path: &Path,
+        draft: &Path,
+        desktop: bool,
+        source_files: Vec<PathBuf>,
+    ) -> Result<Proposal> {
         self.view(cmd)?;
         let token = field(cmd, "token")?;
         let specs = match cmd.get("processors") {
@@ -176,7 +186,7 @@ impl Desk {
                     request[k] = value.clone()
                 }
             }
-            let built = ep::project(path, request)?;
+            let built = ep::project(path, request).map_err(|e| typed::diagnostic(item, e))?;
             let candidate = &built["candidate"];
             let id = field(&candidate["node"], "identity")?;
             registry.authorize(id);
@@ -195,6 +205,7 @@ impl Desk {
             request,
             identities,
             draft: draft.to_owned(),
+            source_files,
         })
     }
     pub(crate) fn adopt(&mut self, cmd: &Value) -> Result<Value> {
@@ -230,7 +241,7 @@ impl Desk {
             self.grants.allow(id)?
         }
         Ok(
-            json!({"token":saved["token"],"changed":saved["token"]!=cmd["token"],"reversible":saved["reversible"],"checked":saved["digest"],"previous":previous,"identities":proposal.identities,"draft":proposal.draft,"status":"Saved checked processor revision"}),
+            json!({"token":saved["token"],"changed":saved["token"]!=cmd["token"],"reversible":saved["reversible"],"checked":saved["digest"],"previous":previous,"identities":proposal.identities,"draft":proposal.draft,"source_files":proposal.source_files,"status":"Saved checked processor revision"}),
         )
     }
 }

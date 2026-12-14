@@ -2,6 +2,7 @@
 use super::*;
 use roomful::Desk;
 use std::{fs, path::Path};
+mod python;
 
 fn request(agent: &mut Desk, cmd: Value) -> Value {
     agent
@@ -43,22 +44,47 @@ fn hear(d: &mut Desktop) -> Vec<[f32; 2]> {
 #[test]
 #[ignore = "explicit build of reviewed C and Faust examples with trusted toolchains"]
 fn native_proof() {
+    simultaneous_build(false)
+}
+
+#[test]
+#[ignore = "explicit build of reviewed Python (typed) examples"]
+fn typed_python_proof() {
+    simultaneous_build(true)
+}
+
+fn simultaneous_build(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
     let first = request(&mut agent, json!({"op":"new","seconds":1,"path":path}));
     let mut d = desktop(dir);
     let original = first["files"].clone();
-    let rush = processor(
-        "rush",
-        include_str!("../../examples/rush.json"),
-        json!({"edge":0.4}),
-    );
-    let bloom = processor(
-        "bloom",
-        include_str!("../../examples/bloom.json"),
-        json!({"drive":0.4}),
-    );
+    let (rush, bloom) = if typed {
+        let make = |id, kind, params| {
+            processor(
+                id,
+                &roomful::typed::template(kind).unwrap().to_string(),
+                params,
+            )
+        };
+        (
+            make("rush", "instrument", json!({"edge":0.4})),
+            make("bloom", "effect", json!({"drive":0.4})),
+        )
+    } else {
+        let rush = processor(
+            "rush",
+            include_str!("../../examples/rush.json"),
+            json!({"edge":0.4}),
+        );
+        let bloom = processor(
+            "bloom",
+            include_str!("../../examples/bloom.json"),
+            json!({"drive":0.4}),
+        );
+        (rush, bloom)
+    };
     let initial = json!({"op":"change","token":first["token"],"processors":[rush,bloom],"edits":[
         {"path":["tracks","lead"],"value":{"name":"Lead","instruments":["rush"],"effects":["bloom"]}},
         {"path":["notes","hit"],"value":{"instrument":"rush","span":[0,24000],"pitch":60,"velocity":95}}
@@ -139,7 +165,12 @@ fn native_proof() {
     assert!(d.app.dialog == Dialog::Sources);
     let source = field_text(&rush["spec"]["source"]);
     assert_eq!(d.app.bench.source, source);
-    d.app.bench.source = "invalid C draft".into();
+    let invalid = if typed {
+        "# deliberate unsupported fixture\nimport numpy as np\n"
+    } else {
+        "invalid C draft"
+    };
+    d.app.bench.source = invalid.into();
     for _ in 0..4 {
         d.frame(vec![]);
     }
@@ -155,7 +186,16 @@ fn native_proof() {
         "{}",
         d.app.bench.error
     );
-    assert_eq!(d.app.bench.source, "invalid C draft");
+    assert_eq!(d.app.bench.source, invalid);
+    if typed {
+        assert!(
+            d.app.bench.error.contains("processor.py:2:1")
+                && d.app.bench.error.contains("import numpy as np"),
+            "{}",
+            d.app.bench.error
+        );
+        eprintln!("Rejected import with source location and retained draft");
+    }
     d.app.bench.source.clear();
     for _ in 0..4 {
         d.frame(vec![]);
@@ -179,7 +219,11 @@ fn native_proof() {
     assert_eq!(hear(&mut d), before);
     d.app.dialog = Dialog::Sources;
     d.frame(vec![]);
-    let edited = source.replace("0.42f", "0.22f");
+    let edited = if typed {
+        source.replace("0.54", "0.26")
+    } else {
+        source.replace("0.42f", "0.22f")
+    };
     d.app.bench.source = edited.clone();
     for _ in 0..4 {
         d.frame(vec![]);
@@ -383,8 +427,12 @@ fn native_proof() {
     let modified = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(hear(&mut d), adjusted);
     let mut wet = bloom;
-    wet["spec"]["source"] =
-        json!(field_text(&wet["spec"]["source"]).replace("2 * drive", "1 * drive"));
+    let text = field_text(&wet["spec"]["source"]);
+    wet["spec"]["source"] = json!(if typed {
+        text.replace("0.06", "0.012")
+    } else {
+        text.replace("2 * drive", "1 * drive")
+    });
     wet["params"]["drive"] = json!(0.8);
     let reviewed: airlathe_core::processor::Spec =
         serde_json::from_value(wet["spec"].clone()).unwrap();

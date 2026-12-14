@@ -21,13 +21,21 @@ pub struct Bench {
     pub save_controls: Option<(Rect, bool)>,
     #[cfg(test)]
     pub level: Option<Rect>,
+    #[cfg(test)]
+    pub python_instrument: Option<Rect>,
+    #[cfg(test)]
+    pub python_insert: Option<Rect>,
+    #[cfg(test)]
+    pub slider: Option<Rect>,
 }
 
 impl Bench {
     pub fn receive(&mut self, data: Value, track: &bridge::Track) {
         self.busy = false;
         self.error.clear();
-        if let Some(items) = data["sources"].as_array() {
+        if let Some(text) = data["source"].as_str() {
+            self.source = text.into();
+        } else if let Some(items) = data["sources"].as_array() {
             let selected = items
                 .iter()
                 .position(|s| {
@@ -87,15 +95,24 @@ impl Bench {
             .unwrap_or_else(|| serde_json::to_string_pretty(n).unwrap());
         self.original = self.source.clone();
     }
-    fn instrument(&mut self, id: &str) {
-        let spec: Value = serde_json::from_str(include_str!("../examples/rush.json")).unwrap();
+    fn instrument(&mut self, id: &str, typed: bool) {
+        let spec: Value = if typed {
+            roomful::typed::template("instrument").unwrap()
+        } else {
+            serde_json::from_str(include_str!("../examples/rush.json")).unwrap()
+        };
         self.source = spec["source"].as_str().unwrap().into();
         self.edits.clear();
         self.item = json!({"kind":"instruments","id":id,"node":{"op":"processor","spec":spec,"voices":8,"release":1400,"params":{"edge":0.3}}});
     }
-    fn effect(&mut self, track: &str) {
-        let spec: Value = serde_json::from_str(include_str!("../examples/bloom.json")).unwrap();
-        let id = format!("Bloom-{}", uuid::Uuid::new_v4().simple());
+    fn effect(&mut self, track: &str, typed: bool) {
+        let spec: Value = if typed {
+            roomful::typed::template("effect").unwrap()
+        } else {
+            serde_json::from_str(include_str!("../examples/bloom.json")).unwrap()
+        };
+        let name = if typed { "Veil" } else { "Bloom" };
+        let id = format!("{name}-{}", uuid::Uuid::new_v4().simple());
         self.source = spec["source"].as_str().unwrap().into();
         self.item = json!({"kind":"effects","id":id,"node":{"op":"processor","spec":spec,"voices":1,"release":0,"params":{"drive":0.35}}});
         let mut row = self.view["tracks"][track].clone();
@@ -238,14 +255,35 @@ impl Bench {
             ui.horizontal(|ui| {
                 if let Some(id) = &track.instrument {
                     if ui.button(format!("Draft C replacement for {id}")).clicked() {
-                        self.instrument(id)
+                        self.instrument(id, false)
                     }
                 }
                 if ui
                     .button(format!("Draft Faust insert on {}", track.name))
                     .clicked()
                 {
-                    self.effect(&track.id)
+                    self.effect(&track.id, false)
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.strong("Python (typed)");
+                if let Some(id) = &track.instrument {
+                    let button = ui.button(format!("Draft replacement for {id}"));
+                    #[cfg(test)]
+                    {
+                        self.python_instrument = Some(button.rect);
+                    }
+                    if button.clicked() {
+                        self.instrument(id, true)
+                    }
+                }
+                let button = ui.button(format!("Draft insert on {}", track.name));
+                #[cfg(test)]
+                {
+                    self.python_insert = Some(button.rect);
+                }
+                if button.clicked() {
+                    self.effect(&track.id, true)
                 }
             });
         }
@@ -363,10 +401,33 @@ impl Bench {
                     }
                 });
             }
-            ui.label(format!(
-                "{}   ·   {} voice(s)   ·   {} release frames",
-                node["spec"]["language"], node["voices"], node["release"]
-            ));
+            let language = node["spec"]["language"].as_str().unwrap_or_default();
+            if language == "python" {
+                ui.horizontal(|ui| {
+                    ui.strong("Python (typed)");
+                    if editable && ui.button("Load .py into draft…").clicked() {
+                        #[cfg(not(test))]
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Python source", &["py"])
+                            .pick_file()
+                        {
+                            command = Some(json!({"op":"read_python","path":p}));
+                        }
+                    }
+                    ui.label(format!(
+                        "{} voice(s)   ·   {} release frames",
+                        node["voices"], node["release"]
+                    ));
+                });
+                ui.label("Use float state, arithmetic and a typed tick function. No imports, NumPy or dynamic Python. Build uses the optional Airlathe compiler. Play uses the saved build.");
+            } else {
+                ui.label(format!(
+                    "{language}   ·   {} voice(s)   ·   {} release frames",
+                    node["voices"], node["release"]
+                ));
+            }
+        } else if node["op"] == "python" {
+            ui.label("Legacy Python source. Keep the original file. Use trusted legacy tools to edit it, or choose a native replacement above.");
         } else {
             ui.label("Legacy declaration. Use the optional authoring tools to edit it or start a native draft.");
         }
@@ -414,6 +475,10 @@ impl Bench {
                         #[cfg(test)]
                         if name == "level" {
                             self.level = Some(slider.rect);
+                        }
+                        #[cfg(test)]
+                        {
+                            self.slider = Some(slider.rect);
                         }
                         if slider.changed() {
                             node["params"][name] = json!(value);

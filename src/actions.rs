@@ -164,6 +164,7 @@ impl Studio {
                 | "processor_redo"
                 | "authorize"
                 | "workspace_undo"
+                | "read_python"
                 | "workspace_redo"
         ) {
             self.bench.busy = true;

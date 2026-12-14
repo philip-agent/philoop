@@ -411,6 +411,7 @@ fn author(
                     op,
                     "source"
                         | "workspace_undo"
+                        | "read_python"
                         | "workspace_redo"
                         | "change"
                         | "authorize"

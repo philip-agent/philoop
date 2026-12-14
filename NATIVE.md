@@ -12,6 +12,12 @@ The desktop and `roomful-agent` share the Rust authoring service. They use Endpi
 
 Existing legacy starter declarations reference a Python file as data. Two reviewed line-ending variants map to the original Rust kernels. This compatibility path does not run a Python interpreter. Other legacy code and plugin-only processing can require the optional Python tools. Use **Project → Legacy Python export** only for explicitly trusted projects. Play has no offline fallback.
 
+## Write a sound in Python (typed)
+
+Choose a track with notes. In **Sound source and controls**, the **Python (typed)** row can start Flare as an instrument or insert Veil after the other effects. Both are ordinary UTF-8 Python source files in [examples](examples). Try changing the return multiplier in [Flare](examples/flare.py) from `0.54` to `0.35`. In [Veil](examples/veil.py), `memory` holds the previous filter state. Try increasing the coefficient `0.06` for a brighter response. **Load .py into draft** replaces the text in the editor without overwriting the original file or executing it. Keep the function signature consistent with the controls.
+
+For explicit builds, point `AIRLATHE_PYTHON_COMPILER` at a reviewed, matching `airlathe-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `roomful-*.draft.0.py`, `.1.py` and so on. The saved Endpin revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python. An older Python declaration is identified separately as legacy.
+
 ## Tools and trust
 
 For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Airlathe's processor ABI](https://github.com/philip-roy-jones/airlathe/blob/main/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
@@ -59,6 +65,8 @@ Read [Rush](examples/rush.json) and [Bloom](examples/bloom.json) as JSON objects
 
 Inspect the returned `checked` digest, identities and retained draft. Send `{"op":"adopt","token":"T","ticket":"the returned ticket"}` in the same process. Adoption cannot replace any part of the checked request. `change` combines propose and adopt. For an existing source use `source` to read its exact spec, dependencies, params, voices and release. Supply those fields and the same ID with the edited spec. For parameter-only changes use `edit` with a path like `["effects","bloom","params","drive"]`. Keep a stale draft, inspect `changes` with `since` equal to the previous token, and reconcile against the new score before trying again.
 
+For typed Python use `{"op":"typed_template","kind":"instrument"}` or `{"op":"typed_template","kind":"effect"}` to get a complete editable Spec. `{"op":"read_python","path":"Flare.py"}` reads up to 262144 bytes of UTF-8 and returns `source` and `sha256` without running it. Put the reviewed text into `spec.source`, keep `spec.language` equal to `python`, and review the complete Spec and dependencies before authorizing a build. The file hash alone cannot authorize a build. Successful proposals and changes return `source_files` for the preserved drafts. Read the actual saved text from the source response in `sources[].node.spec.source`.
+
 Use `source` with both `kind` and `id` for the full Endpin review, including source digest and compiler provenance. On replacement, include `previous` with the exact reviewed processor identity. Use null to require a vacant ID. Omit for a legacy starter replacement.
 
 The optional `checked` on `adopt` must match the staged digest exactly. The ticket always binds that digest, even if a JSON client changes how it writes numbers.
@@ -98,3 +106,5 @@ cargo test --release --locked native_proof -- --ignored --nocapture
 ```
 
 The second command explicitly compiles the reviewed C and Faust fixtures and test edits. Run only with trusted compilers. It drives egui without a window, exercises an intervening writer and compares real Manual playback with export. The standalone test copies the built executables to an isolated folder and removes tools from PATH. It launches the desktop's `--check-desktop` mode to check silent open, inject Space only on explicit `--play`, and hash that session's stereo float samples. It does not test a physical output device, a live harness, an installer or an existing application.
+
+Run `cargo test --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.

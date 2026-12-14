@@ -6,6 +6,7 @@ pub mod listen;
 mod sources;
 pub mod starter;
 mod template;
+pub mod typed;
 
 use anyhow::{bail, ensure, Context, Result};
 use endpin_session as ep;
@@ -166,6 +167,8 @@ impl Desk {
         let op = field(cmd, "op")?;
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
+            "typed_template" => return typed::template(field(cmd, "kind")?),
+            "read_python" => return typed::read(&target()?),
             "inspect" if cmd.get("path").is_some() => {
                 let path = target()?;
                 let mut report = ep::project(&path, json!({"op":"inspect_json"}))?;
