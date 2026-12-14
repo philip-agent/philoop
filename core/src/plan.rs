@@ -158,6 +158,8 @@ pub struct Plan {
     pub rate: u32,
     pub frames: u64,
     pub channels: usize,
+    /// Width after monitor inserts, before graph or output routing.
+    pub wet_channels: usize,
     pub output: bool,
 }
 
@@ -283,12 +285,15 @@ impl Plan {
         } else {
             graph || backing.is_some() || req.monitor_gain != 0.0
         };
-        if req.effects.is_some() {
+        let wet_channels = if let Some(effects) = &req.effects {
             ensure!(
                 channels > 0 && output && req.block == 512 && (req.monitor_gain != 0.0 || graph),
                 "invalid monitor routing or block size"
             );
-        }
+            crate::batch::monitor_width(channels, &serde_json::from_str(effects.chain.get())?)?
+        } else {
+            channels
+        };
         if !output && (req.output_device.is_some() || backing.is_some() || req.monitor_gain != 0.0)
         {
             bail!("output was requested without a monitor destination");
@@ -307,6 +312,7 @@ impl Plan {
             rate,
             frames,
             channels,
+            wet_channels,
             output,
         })
     }

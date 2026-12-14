@@ -118,6 +118,101 @@ fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
 }
 
 #[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn mono_take_and_stereo_stage_match_scalar_history_and_replay() -> Result<()> {
+    use airlathe_core::batch::{self, Signal};
+    use serde_json::{json, Value};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let cli = |args: &[&str]| -> Result<Value> {
+        let r = helper(env!("CARGO_BIN_EXE_airlathe"))
+            .current_dir(root)
+            .env("PATH", "")
+            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .args(args)
+            .output()?;
+        ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        Ok(serde_json::from_slice(&r.stdout)?)
+    };
+    let frames = 1031;
+    let mut dry = Signal::new(1, frames)?;
+    let mut wet = Signal::new(2, frames)?;
+    let mut history = 0.;
+    for i in 0..frames {
+        let sample = ((i * 17 % 53) as f32 - 26.) / 64.;
+        dry.data[i] = sample;
+        let x = f64::from(sample);
+        let drive = match i {
+            0..512 => f64::from(0.4f32),
+            512..1030 => 0.75,
+            _ => 0.25,
+        };
+        history += (0.1 + 0.5 * drive) * (x - history);
+        for c in 0..2 {
+            wet.row_mut(c)[i] = (x + drive * (history - x)) as f32;
+        }
+    }
+    batch::write_wave(&root.join("mono.wav"), 48000, &dry)?;
+    batch::write_wave(&root.join("answer.wav"), 48000, &wet)?;
+    let fx = stage(&build(&glaze())?, vec![e(512, 0, 0.75), e(1030, 0, 0.25)])?;
+    for graph in [false, true] {
+        let take = format!("take-{graph}.wav");
+        let live = format!("live-{graph}.wav");
+        let replay = format!("replay-{graph}.wav");
+        let mut q = json!({"action":"session","mode":"rehearse","source":"mono.wav","take":take,
+            "monitor_file":live,"slots":2,"effects":[{"op":"processor","stage":fx}]});
+        if graph {
+            q["graph"] = json!({"nodes":{"l":{"op":"input","channel":0},"r":{"op":"input","channel":1}},
+                                "outputs":["l","r"]});
+        }
+        fs::write(root.join("session.json"), serde_json::to_vec(&q)?)?;
+        assert!(cli(&["request", "session.json", "--authorize", "wrong"]).is_err());
+        assert!(!root.join(&take).exists());
+        let report = cli(&[
+            "request",
+            "session.json",
+            "--authorize",
+            &batch::digest(&q)?,
+        ])?;
+        assert_eq!(report["complete"], true);
+        assert_eq!(report["gaps"], json!([]));
+        assert_eq!(report["channels"], 1);
+        assert_eq!(report["output_channels"], 2);
+        assert_eq!(report["effects"]["channels"], 1);
+        assert_eq!(report["effects"]["wet_channels"], 2);
+        assert_eq!(report["effects"]["processed_frames"], frames);
+        assert!(report["effects"]["error"].is_null());
+        assert_eq!(report["monitor_underflow_frames"], 0);
+        assert_eq!(report["monitor_overflow_frames"], 0);
+        let build = if graph {
+            json!({"action":"performance_project","source":take,"report":report})
+        } else {
+            json!({"action":"monitor_project","source":take,"config":report["effects"]})
+        };
+        fs::write(root.join("rebuild.json"), serde_json::to_vec(&build)?)?;
+        let project = cli(&["request", "rebuild.json"])?;
+        fs::write(root.join("replay.json"), serde_json::to_vec(&project)?)?;
+        cli(&[
+            "render",
+            "replay.json",
+            "--authorize",
+            &batch::digest(&project)?,
+            "--wav",
+            &replay,
+        ])?;
+        for (reference, actual) in [
+            ("mono.wav", take),
+            ("answer.wav", live),
+            ("answer.wav", replay),
+        ] {
+            let diff = batch::media::compare(&root.join(reference), &root.join(&actual))?;
+            assert_eq!(diff["equal"], true, "{actual}: {diff}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn inspect_sources_without_tools() -> Result<()> {
     assert_eq!(
         arc().source,

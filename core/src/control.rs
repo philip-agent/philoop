@@ -610,7 +610,7 @@ pub fn prepare(plan: &mut Plan, clock: &Arc<Clock>) -> Result<(Processor, Contro
     let cfg = Config {
         rate: plan.rate,
         frames: plan.frames,
-        input: plan.channels,
+        input: plan.wet_channels,
         backing: plan.backing.as_ref().map_or(0, |a| a.channels),
         output: plan.req.output_channels,
     };

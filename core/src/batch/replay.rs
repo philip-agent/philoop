@@ -43,20 +43,35 @@ fn pin_effects(mut nodes: Value) -> Result<Value> {
     Ok(nodes)
 }
 
-pub(super) fn monitor(config: &Value, source: &Value) -> Result<Value> {
-    let channels = &config["channels"];
+pub(crate) fn monitor_width(channels: usize, effects: &Value) -> Result<usize> {
     ensure!(
-        (1..=256).contains(&num(channels)),
+        (1..=256).contains(&channels),
         "expected 1 to 256 monitor channels"
+    );
+    // CLAP streams preserve their input layout. A Stage broadcasts mono to
+    // both lanes and returns stereo for every downstream insert.
+    if chain(effects)?.iter().any(|node| node["op"] == "processor") {
+        ensure!(
+            channels <= 2,
+            "processor monitor requires mono or stereo input"
+        );
+        Ok(2)
+    } else {
+        Ok(channels)
+    }
+}
+
+pub(super) fn monitor(config: &Value, source: &Value) -> Result<Value> {
+    let wet = monitor_width(num(&config["channels"]), &config["chain"])?;
+    ensure!(
+        config.get("wet_channels").is_none_or(|n| n == wet),
+        "inconsistent monitor output width"
     );
     let mut nodes = json!({"dry":{"op":"sample","files":{"audio":source}}});
     let mut previous = "dry".to_string();
-    for (i, spec) in chain(&config["chain"])?.iter().enumerate() {
+    for (i, spec) in list(&config["chain"]).iter().enumerate() {
         let mut node = spec.clone();
         let name = format!("fx{}", i + 1);
-        if node["op"] == "processor" {
-            ensure!(channels == 2, "stereo monitor required");
-        }
         node["inputs"] = json!({"audio":previous});
         nodes[&name] = node;
         previous = name;
@@ -219,6 +234,14 @@ mod tests {
         r["route"][0] = json!([0, 17]);
         r["graph"]["seeks"] = json!([]);
         assert!(slices(&r).is_err());
+    }
+    #[test]
+    fn monitor_processor_expands_mono_but_rejects_unknown_surround_mapping() -> Result<()> {
+        let effect = json!([{"op":"processor"}]);
+        assert_eq!(monitor_width(1, &effect)?, 2);
+        assert_eq!(monitor_width(2, &effect)?, 2);
+        assert!(monitor_width(4, &effect).is_err());
+        Ok(())
     }
     #[test]
     fn monitor_chain_preserves_width_and_order() {

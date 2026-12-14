@@ -191,7 +191,7 @@ pub fn connect(
     });
     let output = plan.output.then(|| Output {
         graph,
-        channels: plan.channels,
+        channels: plan.wet_channels,
         width: req.output_channels,
         monitor_gain: req.monitor_gain,
         backing_gain: req.backing_gain,

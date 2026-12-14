@@ -20,13 +20,14 @@ pub type Ports = (Producer<f32>, Consumer<f32>);
 fn wait_for_block(
     raw: &Consumer<f32>,
     wet: &Producer<f32>,
-    size: usize,
+    input_size: usize,
+    output_size: usize,
     mut idle: impl FnMut(),
 ) -> bool {
-    while raw.slots() < size || wet.slots() < size {
+    while raw.slots() < input_size || wet.slots() < output_size {
         // The microphone can close before the output finishes draining.
         // Recheck buffered input after observing the end of capture.
-        if wet.is_abandoned() || (raw.is_abandoned() && raw.slots() < size) {
+        if wet.is_abandoned() || (raw.is_abandoned() && raw.slots() < input_size) {
             return false;
         }
         idle();
@@ -45,13 +46,13 @@ fn buffered_audio_survives_capture_shutdown_while_output_is_full() {
         input.push(1.0).unwrap();
     }
     drop(input);
-    assert!(wait_for_block(&raw, &wet, 512, || {
+    assert!(wait_for_block(&raw, &wet, 512, 1024, || {
         for _ in 0..512 {
             output.pop().unwrap();
         }
     }));
-    assert_eq!(wet.slots(), 512);
-    assert!(!wait_for_block(&raw, &wet, 513, || unreachable!()));
+    assert_eq!(wet.slots(), 1024);
+    assert!(!wait_for_block(&raw, &wet, 513, 513, || unreachable!()));
 }
 
 #[derive(serde::Serialize)]
@@ -59,6 +60,7 @@ pub struct Payload<'a> {
     rate: u32,
     frames: u64,
     channels: usize,
+    wet_channels: usize,
     chain: &'a serde_json::value::RawValue,
     #[serde(flatten)]
     details: Value,
@@ -69,6 +71,7 @@ fn payload(plan: &Plan, details: Value) -> Payload<'_> {
         rate: plan.rate,
         frames: plan.frames,
         channels: plan.channels,
+        wet_channels: plan.wet_channels,
         chain: &plan.req.effects.as_ref().unwrap().chain,
         details,
     }
@@ -102,11 +105,12 @@ impl Monitor {
         let req = &plan.req;
         let effects = req.effects.as_ref().context("missing monitor chain")?;
         let channels = plan.channels;
+        let wet_channels = plan.wet_channels;
         let frames = plan.frames;
         let config = serde_json::to_string(&payload(plan, json!({"root":effects.root})))?;
-        let capacity = channels * 512 * req.slots.min(8);
-        let (input, mut raw) = RingBuffer::<f32>::new(capacity);
-        let (mut wet, output) = RingBuffer::new(capacity);
+        let capacity = 512 * req.slots.min(8);
+        let (input, mut raw) = RingBuffer::<f32>::new(capacity * channels);
+        let (mut wet, output) = RingBuffer::new(capacity * wet_channels);
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -130,12 +134,12 @@ impl Monitor {
                     recv.read_exact(&mut header)?;
                     ensure!(&header == b"ready\n", "invalid monitor handshake");
                     ready.send(())?;
-                    let mut bytes = vec![0; 512 * channels * 4];
+                    let mut bytes = vec![0; 512 * channels.max(wet_channels) * 4];
                     let mut cursor = 0;
                     while cursor < frames {
                         let n = (frames - cursor).min(512) as usize;
                         let size = n * channels;
-                        if !wait_for_block(&raw, &wet, size, || {
+                        if !wait_for_block(&raw, &wet, size, n * wet_channels, || {
                             thread::sleep(Duration::from_micros(100))
                         }) {
                             return Ok(());
@@ -146,6 +150,7 @@ impl Monitor {
                             sample.copy_from_slice(&raw.pop().unwrap().to_le_bytes());
                         }
                         send.write_all(buf)?;
+                        let buf = &mut bytes[..n * wet_channels * 4];
                         recv.read_exact(buf)?;
                         for sample in buf.as_chunks::<4>().0 {
                             let x = f32::from_le_bytes(*sample);

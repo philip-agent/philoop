@@ -39,6 +39,7 @@ pub mod worker;
 
 pub use identity::{digest, sha};
 pub use plugin::serve_clap;
+pub(crate) use replay::monitor_width;
 
 type Map = serde_json::Map<String, Value>;
 type Span = [usize; 2];
