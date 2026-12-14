@@ -4,15 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roomful"
-version = "0.2.0"
-description = "Musician controls and local agent handoffs for Endpin"
+version = "0.3.0"
+description = "Desktop arrangement editor and local creative requests for Endpin"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
-dependencies = ["endpin>=0.2.0,<0.3"]
+dependencies = [
+    "airlathe>=0.1.0,<0.2",
+    "endpin>=0.2.0,<0.3",
+    "numpy>=1.26",
+    "soundfile>=0.12,<1"
+]
 
-[project.scripts]
+[project.gui-scripts]
 roomful = "roomful.__main__:main"
 
 [tool.setuptools]

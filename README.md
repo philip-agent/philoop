@@ -1,80 +1,195 @@
 # Roomful
 
-Roomful lets a musician check a play order, preview a phrase and play the WAV. Each action goes straight to Endpin. For an open-ended edit, you can save a request and give it to a coding agent of your choice. Both paths use the same project.
+Roomful is a Rust desktop editor for musicians and agents working on the same Endpin score. Open **Night Bloom** to explore its notes and recorded sounds on one time axis. Press **2** and draw from left to right to sketch a phrase. Press **Space** to listen on the default output. You can work entirely by hand.
 
-## Install
+## Build and open
 
-Use Python 3.11 or later in a virtual environment. With trusted sibling checkouts, build Airlathe's Rust runtime and install the three packages from the Roomful directory. Adjust the paths to your checkouts.
+Use a current Rust toolchain and Python 3.11 or later. The Python bridge needs matching Endpin and Airlathe checkouts. Tested with [Endpin 770ea2f](https://github.com/philip-roy-jones/endpin/commit/770ea2f4d5ff30e6260ba1c50ce9715f6233cf33) and [Airlathe b037f2c](https://github.com/philip-roy-jones/airlathe/commit/b037f2c5e7b6492034c485cc5931b648c1c462f2). Multi-window listening requires that Airlathe update or later, including the Rust core. From a trusted checkout with an active virtual environment, adjust the first two paths as needed.
 
 ```sh
 cargo build --manifest-path ../airlathe/core/Cargo.toml --release --locked
 python -m pip install -e ../airlathe -e ../endpin -e .
-roomful --help
+cargo build --release --locked
 ```
 
-You can also use `python -m roomful`. Run `roomful describe` for Endpin's production API.
+On Windows, double-click `target/release/roomful.exe`. The app looks for the interpreter in the checkout's `.venv`. Set `ROOMFUL_PYTHON` to choose another Python executable. The installed `roomful` windowed launcher and `python -m roomful` also open the Rust editor from an editable installation. The former terminal subcommands are retired.
 
-## Listen to a phrase
+The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
 
-For a synthetic song, run `python examples/production.py` in the Endpin checkout. Change to the session directory printed by that example. It contains `second.json` with a region called `answer`.
+## Play with time
 
-```sh
-roomful route second.json answer answer
-roomful preview second.json answer --wav answer.wav
+Click the song title to start a new song, open an existing workspace or check out an Endpin project JSON beside the original. New songs start with four instruments, a duration in seconds and no sections. The reference tempo sets the optional beat guides. The current Endpin song length is fixed. Keep the original project and media beside each workspace.
+
+| Action | Gesture |
+| --- | --- |
+| Draw a phrase | Pick an instrument, press **2**, and drag to the right. Each pitch crossing creates an editable note. One undo removes the stroke. A click places a single note. |
+| Erase with the pencil | Press **2**, then hold the right mouse button and sweep across visible notes or audio clips. Release to erase them together. **Esc** cancels before release and **Ctrl+Z** restores the whole stroke. Removing a clip keeps the source WAV. Use the eye to isolate one sound. |
+| Edit notes | Press **1**. Double-click empty space to add a note. Drag a note to move it or either edge to change its length. Zoom in on very short notes to expose their edges. Right-click to remove one. |
+| Move a phrase | Drag a box from empty space around notes of the selected sound, or Shift-click individual notes. Drag the selection together. The offsets between attacks stay intact. Up and down transpose. Delete removes the selection. |
+| Place audio | Click **+** by Sounds to copy a mono or stereo PCM or float WAV at the project rate into the song at the playhead. Use a little-endian WAV. The source file stays intact. Drag the waveform to move the clip. |
+| Nudge a note, phrase or clip | Left and right move one sample frame. Shift adds a larger 10 ms step. |
+| Snap to a beat division | Free timing is the default. Click the magnet to cycle through sixteenths, eighths, quarters and free timing. **G** also cycles when pitch preview is off. Hold Alt to bypass snapping. The grid button toggles beat guides independently. |
+| Navigate | Wheel zooms time at the pointer. Shift-wheel pans time, Alt-wheel scrolls pitches, Ctrl-wheel zooms pitches. Middle-drag or press **4** to pan. Press **0** to fit the song. |
+| Select time | While stopped, click the ruler to cue playback or drag it to mark a passage. **3** lets you drag anywhere. Play, repeat and WAV export use this span. **Esc** clears the selection. |
+| Move the playhead | During song playback, click the ruler to jump or drag it and release to jump. **Home** returns to the start of the active passage or song. Jumping outside a passage or section order clears it and continues through the song. While stopped, drag the orange handle with the selection tool to cue a new start. |
+| Keep a passage | Choose **Name section** after dragging the ruler. Optional sections can overlap. Use **Sections** to arrange visits, repeat names or remove labels. Notes and clips can cross every boundary. |
+
+Double-click a sound name to rename it. The eye isolates its drawing on the canvas. **M** and **S** control mute and solo. The lower left controls adjust level, pan and note velocity. Double-click the level or pan slider to reset it. Select a sound to bring overlapping notes or additional audio rows into view.
+
+## Keep an idea
+
+Roomful saves edits in a local Endpin SQLite workspace. **Ctrl+Z** and **Ctrl+Shift+Z** undo and redo changes, including changes by other writers. **Save** (Ctrl+S) publishes a separate verified version beside the workspace. **Export** (Ctrl+E) writes the full song, one section or a time selection to a new WAV without opening a device.
+
+**New take** is optional. Choose a new SQLite name in the same folder. Roomful saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
+
+Roomful creates songs, takes and editable JSON checkouts with Endpin's `shared=True`. Each database and its history inherit the song folder's normal file permissions. Use a folder whose writers you trust. A second editor needs access to the inputs and permission to update the database and create SQLite journals. Its own sandbox still applies.
+
+**Older Windows songs** keep their original permissions. If a local agent gets Access Denied on an older workspace, use **New take** beside the song. The new take starts from the current score with the folder's permissions. The old workspace keeps its history and access rules. See [Endpin's guidance on shared workspaces](https://github.com/philip-roy-jones/endpin/blob/main/docs/workspace.md#share-with-another-local-account).
+
+Keep media, stores, local workspaces, renders and requests out of source control.
+
+## Listen
+
+**Use only trusted projects, processors and writers.** Playing and exporting can run Python code and native plugins with your permissions. Inspect unfamiliar declarations with `endpin.inspect_project(path)` before opening a project. Verification checks file identities and does not isolate executable code.
+
+Space or the orange play button starts and stops playback on the default output. Use **Play WAV** in the project menu to hear a separate file without importing it. No microphone is used. Use the lower left playback mode button while stopped.
+
+| Mode | What you hear |
+| --- | --- |
+| **Live mixer** | Gain, pan, mute and solo apply while playing. Replay to hear changed notes, clips or routing. Endpin packs stems for the passage, the remaining song from the cue, or the interval covering a play order. Seeking inside the running route uses the same output. Jumping beyond it can require new stems. A backward jump can briefly reopen the output at the old deadline. Repeat uses at most 65,536 visits, up to about an hour for typical songs. |
+| **Follow score** | Endpin follows edits from any trusted writer and crossfades to the new mix. You can audition faders on editable stems. Click inside the current passage or song to seek without restarting FFplay, which must be on PATH. Already buffered output can add a short delay. Leaving the passage opens a new session. |
+| **Pitch preview** | Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Airlathe plays short reference tones independently of the song's instruments. |
+
+Songs that exceed the Live mixer limit open in **Follow score**. Airlathe accepts up to 512 MiB of decoded stems, about 349 seconds for four stereo tracks at 48 kHz. Select a shorter passage to use Live mixer. The playback mode dialog shows the limit for long songs.
+
+**Preparing audio** means Endpin is filling a new interval. Some processors, including Night Bloom's Python instruments, still require full-song processing on a cold start. Live mixer verifies files on replay and reuses compatible stems for any covered interval, including after mixer changes. It retains up to 512 MiB of previous temporary renders for a rebuild. Changing workspaces or closing Roomful clears the cache.
+
+**Follow score** opens an [Endpin playback session](https://github.com/philip-roy-jones/endpin/blob/main/docs/session.md) on the first Play. It prepares windows around the playhead and retains them across Stop and Play for the same range and loop setting. A jump to unprepared audio can take time. Stop ends output, but the session can still run trusted processors as the score changes. Switching to Live mixer, opening a different workspace, running an agent or closing Roomful ends the session. Merely opening a song starts no audio processing.
+
+## Share the score locally
+
+Select **Copy song path** and give the path to a trusted local client. The desktop uses the same public Endpin API as a programmatic editor. Rust handles the interface and gestures. A private Python child communicates over standard pipes and calls Endpin for the score, timing, versions and playback. Airlathe owns audio processing and the live mixer. There is no network listener.
+
+For example, a client can lower the demo's Glass Keys track using the workspace path approved by the musician.
+
+```python
+import endpin as ep
+
+def lower_keys(workspace_path):
+    workspace = ep.Workspace(workspace_path)
+    before = workspace.snapshot()
+    track = before["score"]["tracks"]["backing"]
+    if track.get("name") != "Glass Keys":
+        raise ValueError("Review the intended track first")
+    return workspace.edit(
+        [{"path": ["tracks", "backing", "gain"], "value": 0.55}],
+        expected=before["token"], actor="producer",
+    )
 ```
 
-The first command lists two visits to the same phrase in project frames. Each interval includes its start and excludes its end. The second command exports just one visit to a new file. **Preview only trusted projects.** Processors and plugins run with your permissions. To inspect an unfamiliar song's declarations first, use `endpin.inspect_project(path)` in Python.
-
-When you want sound, `roomful play answer.wav` uses the default audio output. None of these actions needs an agent.
+Roomful refreshes when another client commits an edit. A stale token raises `endpin.Conflict`. Inspect `workspace.changes(before["token"])` and reconsider the edit. A workspace can contain private history. Share only approved versions and their necessary media.
 
 ## Ask for an edit
 
-From the same session directory, save a request beside the project.
+The optional **Agent** pane starts with the **Whole song**. The initial instrument highlight, the playhead and highlights added after drawing don't narrow the request. Click a sound in the sidebar, select notes or a clip, drag a time range, or apply an order of sections to focus the request. Time ranges and sections include every sound. The context card shows what **Review** and **Save file** will use.
 
-```sh
-roomful handoff second.json "Try a softer entrance. Keep the original." --region answer --out idea.roomful.json
-```
+Press **Esc** on the timeline to clear the selection. To keep editing a selection while asking about the whole song, switch **Selection** to **Whole song** in the pane. The next selection becomes the context automatically. The **Changes** tab summarizes recent local and external edits in this session.
 
-Review the file, then give its path and the approved project to a coding harness such as Codex or Antigravity. The `handoff` command works offline and never launches a harness. A request can contain private information.
-
-To invoke a harness directly, use `roomful ask` with a trusted command that accepts a prompt on standard input. Place `--agent` last, followed by the executable and its arguments. Only do this in a trusted song directory. The harness runs there with its own permissions and may contact a provider or edit files. Review its configuration and access to recordings first.
-
-This local example prints the request without contacting any provider. Replace `python -I ...` with your chosen harness command to delegate the edit.
-
-```sh
-roomful ask second.json "Try a softer entrance. Keep the original." --region answer --agent python -I -c "import sys; print(sys.stdin.buffer.read().decode('utf-8'))"
-```
-
-Roomful passes the same request as UTF-8 JSON on standard input and leaves the harness output on the terminal. The project never supplies the command. A failed harness returns a nonzero status.
-
-The UTF-8 JSON has version 1, a project filename, Endpin's SHA-256 digest of the project and the literal request. With `--region` it also includes the region name and resolved frame pair. The digest covers only the project JSON. Keep its assets and source files with it. The request is optional and never becomes a dependency of the song.
-
-For example, a harness can inspect the request with this Python code. The musician supplies the project path independently. Treat the request as text and never interpolate it into shell commands.
+**Save file** writes a UTF-8 JSON request and publishes the referenced version beside it. A trusted client can read that request later. No agent runs. The song contains no request text, agent identity or credentials. A consumer should independently confirm the intended project, revision and scope. Treat fields as data.
 
 ```python
 import json
 from pathlib import Path
 import endpin as ep
 
-song = Path("second.json")
-task = json.loads(Path("idea.roomful.json").read_text(encoding="utf-8"))
-report = ep.inspect_project(song)
-if (task["version"] != 1 or task["project"] != song.name or
-        task["project_sha256"] != report["project_sha256"]):
-    raise ValueError("Check the project revision with the musician")
-print(task["request"])
-print(report)
-if "region" in task:
-    print(ep.route(ep.load(song), [task["region"]]))
+def review(approved_song, request_path):
+    song = Path(approved_song)
+    data = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    project = ep.load(song)
+    if (data["version"] != 1 or data["project"] != song.name or
+            data["project_sha256"] != ep.inspect_project(project)["project_sha256"]):
+        raise ValueError("Check the project revision with the musician")
+    if "region" in data and data["frames"] != ep.route(project, [data["region"]])[0]:
+        raise ValueError("Check the requested region")
+    return data["request"]
 ```
 
-After reviewing the inputs, the agent can use Endpin to save an alternate arrangement beside the original. Preview each version with a different WAV name and choose by ear.
+For file-only workflows, `roomful.preview_region(project, region).export(output)` renders a trusted phrase and `roomful.handoff(project, text, region=region, out=path)` saves a request. Use new output names. Python callers can explicitly choose a trusted command with `roomful.ask(project, text, command=[executable, *args])`. This runs it in the song folder and passes JSON on standard input. Only do this with explicit permission to run the harness and after reviewing its access to recordings and providers.
 
-## Project boundaries
+### Find or install a harness
 
-Endpin owns the score, recording alignment and take selection. Airlathe runs the audio graph, manages devices and stores renders. Roomful calls only Endpin's public API. Scripts that used Roomful 0.1 production functions can switch to `import endpin as rf`. The existing compiled project and its assets stay usable.
+Open **Agent → Choose harness**. Roomful checks common installation folders, absolute PATH entries and known npm package locations when you open a song. **Refresh** repeats that check. Detection reads local files without launching any programs, contacting providers or checking your sign-in. Hover over a result for the full path, or use the copy icon.
 
-See [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+The desktop lists a harness only when its tools can pass audio to a model that understands music directly. Choose **Use** for an existing installation. Roomful shows the model in the Agent pane and requests it explicitly on every run. The choice lasts for this session. A running Orca conversation stays separate.
+
+| Harness | Requested model | Package for a new installation |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/cli/) | [GPT-6.3 Astra](https://learn.chatgpt.com/docs/whats-new/gpt-63-astra) | `@openai/codex` |
+| [Gemini CLI](https://geminicli.com/docs/tools/file-system/) | [Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) | `@google/gemini-cli` |
+
+Roomful runs `codex exec --model gpt-6.3-astra --sandbox workspace-write --skip-git-repo-check -` or `gemini --model gemini-3.8-flash --prompt "Follow the Roomful JSON request."` in the song folder. Codex requests read and write access there. Selecting a passage narrows the musical request while the folder permissions stay the same. Operating system permissions still apply.
+
+**Installed** means Roomful found an executable. Audio support and model access depend on your CLI version and account. Gemini runs without an interactive terminal. Its [tool approval settings](https://geminicli.com/docs/reference/configuration/) can prevent it from running Python to edit the workspace even when it can listen. Google is [replacing Gemini CLI with Antigravity](https://geminicli.com/). Check your access before installing. Roomful never retries with a default model. For independent clients, **Save file** and the Python API remain separate from the desktop picker.
+
+For a missing program, **Install…** shows the package, destination and local Node.js and npm paths. Confirm to download the latest release and its dependencies from the public npm registry. Package setup scripts can run with your permissions. Installation requires [Node.js with npm](https://nodejs.org/en/download). Roomful stages the installation in its own user data folder and checks for the entry point before listing it. On Windows this folder is `%LOCALAPPDATA%\Roomful\Harnesses`. The install leaves global tools and existing copies in place. Roomful refreshes the list when the installer finishes. Select **Use** to choose the new copy.
+
+Sign-in, billing and tool permissions remain with each provider. Installation does not connect an account or send your music.
+
+### Review a request
+
+Click **Review** to inspect the harness, model, listening range, working folder, argument list and exact request. Only the run button launches the executable. Every desktop agent run includes the listening tool. Roomful sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Roomful displays the end of their output as text. Stopping terminates the selected program, and any separate processes it launched may continue.
+
+For a live workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Endpin with that same expected token.
+
+```python
+def check_workspace(approved_workspace, data):
+    path = Path(approved_workspace).resolve()
+    if data["version"] != 1 or data["workspace"] != path.name:
+        raise ValueError("Review the intended song")
+    workspace = ep.Workspace(path)
+    view = workspace.snapshot(expected=data["expected_token"], verify=True)
+    digest = ep.inspect_project(view["project"])["project_sha256"]
+    if digest != data["project_sha256"]:
+        raise ValueError("Review the intended revision")
+    if "frames" in data:
+        ep.route(view["project"], [data["frames"]])
+    return workspace, view
+```
+
+### Let the agent listen
+
+1. Choose a harness. Select a passage or leave **Whole song** active. A note or clip selection sets the listening interval. A sound selection alone covers the song's duration. The agent hears the **full mix**, including recordings and other sounds in that interval.
+2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” Select **Review**.
+3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Rendering runs trusted project code and plugins. Roomful opens no audio device for this action.
+
+Roomful asks the agent to listen before editing, edit through Endpin, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Roomful returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
+
+Each approved run gets one temporary [MCP tool](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) called `listen`, over standard pipes. Roomful passes the server configuration to [Codex](https://developers.openai.com/codex/mcp/) as a command override or to [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) through a temporary defaults file for that child. Roomful leaves installed settings intact. If Gemini CLI already has a system defaults file, use Codex for listening. A provider's tool policy may also prevent calls.
+
+The first call checks the approved workspace token and project digest. Each call checks a verified Endpin snapshot again after rendering and before returning PCM16 WAV audio. Pass an optional `expected_token` to reject intervening edits. A single request accepts a one-based `visit` in the reviewed play order, optional absolute `start` and exclusive `stop` frames. It covers 25 ms to 15 seconds, or the whole visit if shorter. Use `next_start` to continue through longer music.
+
+### Compare a moved hit
+
+Try asking “Move the second kick 20 ms later. Tell me what changed at the old position and how the bass sounds under the new attack.” At 48 kHz, if the clip named `second` begins at frame 96000, the harness can call `listen` with the same two windows before and after the move.
+
+```json
+{
+  "windows": [
+    {"start": 91200, "stop": 105600},
+    {"clip": "second", "before": 4800, "after": 9600}
+  ]
+}
+```
+
+The first window stays put. The second follows the clip to frames `[92160, 106560)`. Use `note` in place of `clip` to follow a score note. Both use the object's ID, with `before` (default zero) and `after` in frames from its onset. Set `visit` on each window if needed. Every excerpt must fit inside its reviewed visit, even after an edit. A missing ID returns metadata with no audio. A fixed window can still reveal what replaced the hit.
+
+One call previews up to 64 windows totaling at most 15 seconds per version, including repeats. Windows can be as short as a single frame. Results stay in request order. Each JSON block lists the absolute frames and labels the WAVs immediately following it. A matching original comes first, with `original_frames` identifying its position. The in-memory cache retains up to 32 MiB and 1,024 original excerpts for this run. Temporary files stay outside the song. Closing the run revokes the tool. The harness still has its own folder permissions.
+
+For a local comparison without a harness, [Endpin's worked example](https://github.com/philip-roy-jones/endpin/blob/main/docs/listening.md#follow-a-kick-across-edits) writes the individual parts and mix to WAV files and keeps the original score intact.
+
+## Development
+
+Run `python -m unittest discover -v`, `cargo test --release --locked` and `cargo clippy --release --locked --all-targets -- -D warnings`. Tests use synthetic files, device-free rehearsals and mocked outputs. See [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
 
 ## License
 

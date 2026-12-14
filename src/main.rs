@@ -1,0 +1,789 @@
+#![windows_subsystem = "windows"]
+
+mod agent;
+mod bridge;
+mod editor;
+mod icon;
+mod panels;
+mod style;
+mod timeline;
+
+use bridge::{Bridge, Event, Note, Song};
+use eframe::egui::*;
+use egui_phosphor::regular as ph;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use style::*;
+
+use timeline::{Canvas, Tool};
+
+fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::Region]) -> bool {
+    order.iter().any(|name| {
+        before.iter().find(|r| &r.name == name) != after.iter().find(|r| &r.name == name)
+    })
+}
+
+#[derive(PartialEq)]
+enum Dialog {
+    None,
+    Project,
+    Open(PathBuf, String, String),
+    New,
+    Range,
+    Mode,
+    Rename,
+    Section,
+    Harness,
+    Install(String),
+    Review(Value),
+    Error(String),
+}
+
+struct Studio {
+    bridge: Bridge,
+    song: Option<Arc<Song>>,
+    playing: bool,
+    playing_file: bool,
+    seek_serial: u64,
+    pitches: bool,
+    repeat: bool,
+    follow: bool,
+    exporting: bool,
+    position: u64,
+    order: Vec<String>,
+    selection: Vec<String>,
+    range: Option<[u64; 2]>,
+    status: String,
+    track: usize,
+    dialog: Dialog,
+    canvas: Canvas,
+    velocity: i32,
+    name: String,
+    bpm: u32,
+    seconds: u32,
+    takes: Vec<PathBuf>,
+    agent: agent::Agent,
+    last_audition: f64,
+}
+
+impl Studio {
+    fn new(ctx: &Context) -> std::io::Result<Self> {
+        style::install(ctx);
+        let mut bridge = Bridge::start(ctx.clone())?;
+        bridge.send(json!({"op":"demo"}))?;
+        Ok(Self {
+            bridge,
+            song: None,
+            playing: false,
+            playing_file: false,
+            seek_serial: 0,
+            pitches: false,
+            follow: false,
+            repeat: false,
+            exporting: false,
+            position: 0,
+            order: vec![],
+            selection: vec![],
+            range: None,
+            status: "Opening song…".into(),
+            track: 0,
+            dialog: Dialog::None,
+            canvas: Canvas::default(),
+            velocity: 86,
+            name: String::new(),
+            bpm: 108,
+            seconds: 60,
+            takes: vec![],
+            agent: agent::Agent::new(),
+            last_audition: 0.,
+        })
+    }
+
+    fn send(&mut self, mut cmd: Value) {
+        if let Some(song) = &self.song {
+            cmd["token"] = json!(song.token);
+        }
+        if let Err(e) = self.bridge.send(cmd) {
+            self.canvas.cancel_erase();
+            self.playing = false;
+            self.playing_file = false;
+            self.seek_serial = 0;
+            self.agent.running = false;
+            self.dialog = Dialog::Error(e.to_string());
+        }
+    }
+
+    fn event(&mut self, ev: Event) {
+        if let Some(s) = ev.song {
+            // Playback resolves names to fixed frames at Play. Stop if an
+            // edit changes that route, keeping surviving visits for replay.
+            let stop_order = self.playing
+                && !self.playing_file
+                && self.song.as_ref().is_some_and(|previous| {
+                    order_changed(&self.order, &previous.regions, &s.regions)
+                });
+            if ev.opened {
+                let same_song = ev.take
+                    && self
+                        .song
+                        .as_ref()
+                        .is_some_and(|old| old.rate == s.rate && old.frames == s.frames);
+                if same_song {
+                    let old = &self.song.as_ref().unwrap().tracks[self.track];
+                    self.track =
+                        s.tracks
+                            .iter()
+                            .position(|t| t.id == old.id)
+                            .unwrap_or_else(|| {
+                                self.canvas.clear();
+                                0
+                            });
+                    self.follow |= s.frames > s.live_frames;
+                } else {
+                    self.takes.clear();
+                    self.track = 0;
+                    self.canvas = Canvas::default();
+                    self.canvas.fit(&s);
+                    self.position = 0;
+                    self.range = None;
+                    self.order.clear();
+                    self.follow = s.frames > s.live_frames;
+                }
+                self.pitches = false;
+                self.agent.switch(self.song.as_deref(), &s, same_song);
+                if !self.takes.contains(&s.workspace) {
+                    self.takes.push(s.workspace.clone());
+                }
+            } else if let Some(previous) = &self.song {
+                self.agent.record(previous, &s, ev.status.as_deref());
+                let old_id = &previous.tracks[self.track].id;
+                if let Some(index) = s.tracks.iter().position(|t| &t.id == old_id) {
+                    self.track = index;
+                } else {
+                    self.track = 0;
+                    self.canvas.clear();
+                    if self.dialog == Dialog::Rename {
+                        self.dialog = Dialog::None;
+                    }
+                }
+                if s.live_frames == 0
+                    || (!self.playing
+                        && previous.frames <= previous.live_frames
+                        && s.frames > s.live_frames)
+                {
+                    self.follow = true;
+                }
+                if matches!(self.dialog, Dialog::Review(_)) {
+                    self.dialog =
+                        Dialog::Error("The song changed. Review the request again.".into());
+                }
+            }
+            if !ev.created.is_empty() {
+                self.canvas.ids = ev.created.into_iter().collect();
+                self.canvas.pick = timeline::Pick::None;
+            }
+            self.canvas.refresh(&s.tracks[self.track]);
+            self.order
+                .retain(|n| s.regions.iter().any(|r| &r.name == n));
+            self.selection
+                .retain(|n| s.regions.iter().any(|r| &r.name == n));
+            self.song = Some(Arc::new(s));
+            if stop_order {
+                self.send(json!({"op":"stop"}));
+            }
+            if ev.opened {
+                self.scan_harnesses();
+            }
+        }
+        if let Some(catalog) = ev.catalog {
+            self.agent.detected(catalog);
+        }
+        if ev.setup_finished || ev.setup_message.is_some() {
+            self.agent
+                .install_result(ev.setup_finished, ev.setup_failed, ev.setup_message);
+        }
+        if ev.finished {
+            self.agent.running = false;
+            self.agent.listening = None;
+        }
+        if let Some(message) = ev.listening {
+            self.agent.listening = Some(message);
+        }
+        if let Some(reply) = ev.reply {
+            self.agent.reply = reply;
+        }
+        if let Some(review) = ev.review {
+            self.dialog = Dialog::Review(review);
+        }
+        if let Some(status) = ev.status {
+            self.status = status;
+        }
+        if ev.stopped {
+            self.playing = false;
+            self.playing_file = false;
+            self.seek_serial = 0;
+            self.position = self.song.as_ref().map_or(0, |s| self.cue(s));
+            self.status = "Stopped".into();
+        }
+        if ev.exported {
+            self.exporting = false;
+        }
+        if let Some(frame) = ev.frame {
+            if self.playing && ev.serial == self.seek_serial && !self.canvas.seeking() {
+                self.position = frame;
+            }
+        }
+        if let Some(e) = ev.error {
+            self.canvas.cancel_erase();
+            if self.song.is_none() {
+                self.status = "Create a new song or open an existing project.".into();
+            }
+            self.dialog = Dialog::Error(e);
+        }
+        if let Some(report) = ev.report {
+            let digest = report["project_sha256"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let details = format!(
+                "{} Hz    •    {} frames\nFiles    {}\nExecutable nodes    {}",
+                report["rate"], report["frames"], report["files"], report["executable"]
+            );
+            self.dialog = Dialog::Open(ev.path, digest, details);
+        }
+    }
+
+    fn cue(&self, s: &Song) -> u64 {
+        self.bounds(s).map_or(0, |b| b[0])
+    }
+
+    fn jump(&mut self, frame: u64, clear_range: bool) {
+        if self.playing_file {
+            return;
+        }
+        let frame = self
+            .song
+            .as_ref()
+            .map_or(frame, |s| frame.min(s.frames - 1));
+        self.position = frame;
+        if self.playing {
+            self.seek_serial += 1;
+            self.send(json!({"op":"seek","frame":frame,"serial":self.seek_serial,"clear_range":clear_range}));
+        } else if self.follow {
+            self.send(json!({"op":"seek","frame":frame}));
+        }
+    }
+
+    fn seek_to(&mut self, s: &Song, frame: u64) {
+        if self.playing_file {
+            return;
+        }
+        let frame = frame.min(s.frames - 1);
+        let inside = self.range.is_some_and(|[a, b]| (a..b).contains(&frame))
+            || s.regions
+                .iter()
+                .any(|r| self.order.contains(&r.name) && (r.start..r.end).contains(&frame));
+        let clear = (!self.playing || !inside) && (self.range.is_some() || !self.order.is_empty());
+        if clear {
+            self.range = None;
+            self.order.clear();
+        }
+        self.jump(frame, clear);
+    }
+
+    fn bounds(&self, s: &Song) -> Option<[u64; 2]> {
+        self.range.or_else(|| {
+            self.order
+                .first()
+                .and_then(|name| s.regions.iter().find(|r| &r.name == name))
+                .map(|r| [r.start, r.end])
+        })
+    }
+
+    fn visits(&self) -> Value {
+        self.range
+            .map_or_else(|| json!(self.order), |range| json!([range]))
+    }
+
+    fn set_range(&mut self, range: Option<[u64; 2]>) {
+        let release =
+            self.playing && range.is_none() && (self.range.is_some() || !self.order.is_empty());
+        self.order.clear();
+        self.range = range;
+        if release {
+            self.jump(self.position, true);
+        }
+        if !self.playing {
+            if let Some([a, _]) = range {
+                self.position = a;
+            }
+        }
+    }
+
+    fn choose_track(&mut self, index: usize) {
+        if self.track != index {
+            self.track = index;
+            self.canvas.clear();
+        }
+    }
+
+    fn pitch(&mut self, pitch: i32) {
+        if self.pitches && !self.playing {
+            self.send(json!({"op":"pitch","pitch":pitch}));
+        }
+    }
+
+    fn play(&mut self) {
+        if self.playing {
+            self.send(json!({"op":"stop"}));
+        } else {
+            self.playing = true;
+            self.status = "Checking audio…".into();
+            self.send(
+                json!({"op":"play","follow":self.follow,"start":self.position,
+                "regions":self.visits(),"loop":self.repeat}),
+            );
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &Context, s: &Song) {
+        if self.dialog != Dialog::None || ctx.wants_keyboard_input() {
+            return;
+        }
+        ctx.input(|input| {
+            let key = |k| input.key_pressed(k);
+            // A complete chord can arrive in one display frame.
+            let mods = input
+                .events
+                .iter()
+                .find_map(|event| match event {
+                    eframe::egui::Event::Key {
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or(input.modifiers);
+            if key(Key::Space) {
+                self.play();
+            }
+            if key(Key::Home) {
+                self.jump(self.cue(s), false);
+            }
+            if self.pitches && mods.is_none() {
+                let keys = [
+                    Key::A,
+                    Key::W,
+                    Key::S,
+                    Key::E,
+                    Key::D,
+                    Key::F,
+                    Key::T,
+                    Key::G,
+                    Key::Y,
+                    Key::H,
+                    Key::U,
+                    Key::J,
+                    Key::K,
+                ];
+                if let Some(i) = keys.into_iter().position(key) {
+                    self.pitch(60 + i as i32);
+                }
+            }
+            if mods.command {
+                if key(Key::Z) {
+                    self.send(json!({"op":if mods.shift {"redo"} else {"undo"}}));
+                } else if key(Key::Y) {
+                    self.send(json!({"op":"redo"}));
+                } else if key(Key::S) {
+                    self.publish(s);
+                } else if key(Key::O) {
+                    self.open();
+                } else if key(Key::N) {
+                    self.dialog = Dialog::New;
+                } else if key(Key::E) {
+                    self.export(s);
+                }
+            } else if key(Key::Escape) {
+                if self.canvas.erasing() {
+                    self.canvas.cancel_erase();
+                } else {
+                    self.canvas.clear();
+                    self.canvas.tool = Tool::Select;
+                    self.set_range(None);
+                }
+            } else if key(Key::Num1) {
+                self.canvas.tool = Tool::Select;
+            } else if key(Key::Num2) {
+                self.canvas.tool = Tool::Draw;
+            } else if key(Key::Num3) {
+                self.canvas.tool = Tool::Range;
+            } else if key(Key::Num4) {
+                self.canvas.tool = Tool::Hand;
+            } else if key(Key::Num0) {
+                self.canvas.fit(s);
+            } else if key(Key::G) && !self.pitches {
+                self.canvas.cycle_snap();
+            } else if !self.canvas.dragging() {
+                self.edit_keys(s, input);
+            }
+        });
+    }
+
+    fn top(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
+        let p = ui.painter();
+        p.block(r, 0, HEADER);
+        let y = r.center().y;
+        let w = r.width();
+        let wide = w > 1210.;
+        logo(p, pos2(21., y));
+        p.bold(
+            pos2(60., y - 1.),
+            Align2::LEFT_CENTER,
+            "Roomful",
+            22.,
+            WHITE,
+        );
+        p.rule(pos2(168., y - 15.), pos2(168., y + 15.), rgb(0x414247));
+        let title = rect(180., y - 19., if wide { 187. } else { 130. }, 38.);
+        let project = target(ui, title, "project").on_hover_text("Project menu");
+        if project.hovered() {
+            p.block(title, 6, LINE);
+        }
+        let name = p.with_clip_rect(title.shrink2(vec2(30., 0.)).union(rect(
+            185.,
+            r.top(),
+            2.,
+            r.height(),
+        )));
+        let width = name
+            .text(
+                pos2(192., y),
+                Align2::LEFT_CENTER,
+                &s.title,
+                strong(16.),
+                WHITE,
+            )
+            .width();
+        p.label(
+            pos2((205. + width).min(title.right() - 13.), y + 1.),
+            Align2::CENTER_CENTER,
+            ph::CARET_DOWN,
+            15.,
+            QUIET,
+        );
+        if project.clicked() {
+            self.dialog = Dialog::Project;
+        }
+        if wide {
+            for (x, g, enabled, op) in [
+                (383., ph::ARROW_COUNTER_CLOCKWISE, s.undo, "undo"),
+                (420., ph::ARROW_CLOCKWISE, s.redo, "redo"),
+            ] {
+                if enabled {
+                    if tool(ui, pos2(x, y), g, op, false) {
+                        self.send(json!({"op":op}));
+                    }
+                } else {
+                    p.label(pos2(x, y), Align2::CENTER_CENTER, g, 19., rgb(0x62646c));
+                }
+            }
+        }
+
+        let x = (w * 0.5 - 166.).max(if wide { 456. } else { 335. });
+        if tool(
+            ui,
+            pos2(x, y),
+            ph::SKIP_BACK,
+            "Return to start   Home",
+            false,
+        ) {
+            self.jump(self.cue(s), false);
+        }
+        let center = pos2(x + 49., y);
+        let play = target(ui, Rect::from_center_size(center, vec2(44., 44.)), "play")
+            .on_hover_text("Play or stop on the default audio output   Space");
+        p.circle_filled(
+            center,
+            21.,
+            if play.hovered() {
+                rgb(0xff9977)
+            } else {
+                ACCENT
+            },
+        );
+        if self.playing {
+            p.block(Rect::from_center_size(center, vec2(14., 14.)), 2, DARK);
+        } else {
+            p.add(Shape::convex_polygon(
+                vec![
+                    center + vec2(-5., -9.),
+                    center + vec2(-5., 9.),
+                    center + vec2(10., 0.),
+                ],
+                DARK,
+                Stroke::NONE,
+            ));
+        }
+        if play.clicked() {
+            self.play();
+        }
+        if tool(
+            ui,
+            pos2(x + 98., y),
+            ph::REPEAT,
+            "Repeat range on the next play",
+            self.repeat,
+        ) {
+            self.repeat = !self.repeat;
+        }
+        let clock = rect(x + 131., y - 22., if wide { 238. } else { 131. }, 44.);
+        p.block(clock, 7, rgb(0x141518));
+        p.outline(clock, 7, rgb(0x37383c));
+        let t = self.position.saturating_mul(1000) / s.rate;
+        let display = format!("{:02}:{:02}.{:03}", t / 60000, t / 1000 % 60, t % 1000);
+        p.text(
+            pos2(clock.left() + 14., y + 1.),
+            Align2::LEFT_CENTER,
+            display,
+            FontId::monospace(19.),
+            WHITE,
+        );
+        if wide {
+            p.rule(pos2(x + 262., y - 12.), pos2(x + 262., y + 12.), LINE);
+            p.bold(pos2(x + 280., y), Align2::LEFT_CENTER, &s.bpm, 16., WHITE);
+            p.bold(
+                pos2(x + 356., y + 1.),
+                Align2::RIGHT_CENTER,
+                "BPM",
+                11.,
+                QUIET,
+            );
+        }
+        if tool(
+            ui,
+            pos2(w - 276., y),
+            ph::FOLDER_OPEN,
+            "Open song   Ctrl+O",
+            false,
+        ) {
+            self.open();
+        }
+        if button(
+            ui,
+            rect(w - 247., y - 18., 96., 36.),
+            ph::FLOPPY_DISK,
+            "Save",
+            false,
+        ) {
+            self.publish(s);
+        }
+        if button(
+            ui,
+            rect(w - 140., y - 18., 120., 36.),
+            ph::DOWNLOAD_SIMPLE,
+            if self.exporting {
+                "Writing…"
+            } else {
+                "Export"
+            },
+            true,
+        ) {
+            self.export(s);
+        }
+    }
+
+    fn screen(&mut self, ui: &mut Ui, s: &Song) {
+        let r = ui.max_rect();
+        let w = r.width();
+        // Keyboard zoom can shrink the available points below the window's
+        // native minimum. Keep a way to recover before laying out the ruler.
+        if w < 880. || r.height() < 480. {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label("Enlarge the window or zoom out to see the editor.");
+                    if ui.button("Reset zoom").clicked() {
+                        ui.ctx().set_zoom_factor(1.);
+                    }
+                    if self.playing && ui.button("Stop playback").clicked() {
+                        self.play();
+                    }
+                });
+            });
+            return;
+        }
+        let left = (w * 0.165).clamp(220., 260.).round();
+        let right = if self.agent.open {
+            (w * 0.206).clamp(268., 348.).round()
+        } else {
+            0.
+        };
+        let top = rect(0., 0., w, 66.);
+        self.top(ui, s, top);
+        let foot = r.bottom() - 32.;
+        let y = top.bottom() + 1.;
+        let h = foot - y;
+        self.sidebar(ui, s, rect(0., y, left, h));
+        self.field(ui, s, rect(left + 1., y, w - left - right - 2., h));
+        if right > 0. {
+            self.agent_pane(ui, s, rect(w - right, y, right, h));
+        }
+        let p = ui.painter();
+        p.rule(pos2(0., y - 1.), pos2(w, y - 1.), LINE);
+        p.rule(pos2(left, y), pos2(left, foot), LINE);
+        if right > 0. {
+            p.rule(pos2(w - right - 1., y), pos2(w - right - 1., foot), LINE);
+        }
+        p.block(rect(0., foot, w, 32.), 0, HEADER);
+        p.rule(pos2(0., foot), pos2(w, foot), LINE);
+        p.circle_filled(
+            pos2(21., foot + 16.),
+            4.,
+            if self.playing { ACCENT } else { rgb(0x6acdad) },
+        );
+        p.with_clip_rect(rect(30., foot, w - 395., 32.)).label(
+            pos2(33., foot + 15.),
+            Align2::LEFT_CENTER,
+            &self.status,
+            13.,
+            rgb(0xb2b4be),
+        );
+        let info = format!(
+            "{} kHz     /     {} tracks",
+            s.rate as f32 / 1000.,
+            s.tracks.len()
+        );
+        p.label(
+            pos2(w - 235., foot + 15.),
+            Align2::RIGHT_CENTER,
+            &info,
+            13.,
+            QUIET,
+        );
+        if target(ui, rect(w - 206., foot, 194., 32.), "copy_path")
+            .on_hover_text(s.workspace.display().to_string())
+            .clicked()
+        {
+            self.copy_path(ui.ctx(), s);
+        }
+        p.label(
+            pos2(w - 201., foot + 16.),
+            Align2::LEFT_CENTER,
+            ph::LINK_SIMPLE,
+            17.,
+            WHITE,
+        );
+        p.bold(
+            pos2(w - 177., foot + 15.),
+            Align2::LEFT_CENTER,
+            "Copy song path",
+            13.,
+            WHITE,
+        );
+    }
+}
+
+impl eframe::App for Studio {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        while let Ok(event) = self.bridge.events.try_recv() {
+            self.event(event);
+        }
+        let song = self.song.clone();
+        if let Some(s) = &song {
+            self.shortcuts(ctx, s);
+        } else if self.dialog == Dialog::None
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N))
+        {
+            self.dialog = Dialog::New;
+        }
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(BG))
+            .show(ctx, |ui| {
+                if self.dialog != Dialog::None {
+                    ui.disable();
+                }
+                if let Some(song) = &song {
+                    self.screen(ui, song);
+                } else {
+                    let c = ui.max_rect().center();
+                    logo(ui.painter(), c - vec2(74., 20.));
+                    ui.painter().bold(
+                        c - vec2(34., 20.),
+                        Align2::LEFT_CENTER,
+                        "Roomful",
+                        26.,
+                        WHITE,
+                    );
+                    ui.painter().label(
+                        c + vec2(0., 22.),
+                        Align2::CENTER_CENTER,
+                        &self.status,
+                        16.,
+                        QUIET,
+                    );
+                    if button(
+                        ui,
+                        Rect::from_center_size(c + vec2(-72., 80.), vec2(130., 38.)),
+                        ph::PLUS,
+                        "New song",
+                        false,
+                    ) {
+                        self.dialog = Dialog::New;
+                    }
+                    if button(
+                        ui,
+                        Rect::from_center_size(c + vec2(72., 80.), vec2(130., 38.)),
+                        ph::FOLDER_OPEN,
+                        "Open",
+                        false,
+                    ) {
+                        self.open();
+                    }
+                }
+            });
+        self.dialogs(ctx, song.as_deref());
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("Roomful")
+            .with_icon(IconData {
+                rgba: icon::pixels(),
+                width: icon::SIZE,
+                height: icon::SIZE,
+            })
+            .with_inner_size([1536., 960.])
+            .with_min_inner_size([1020., 680.]),
+        centered: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Roomful",
+        options,
+        Box::new(|cc| Ok(Box::new(Studio::new(&cc.egui_ctx)?))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_order_depends_only_on_the_selected_section_bounds() {
+        let section = |name: &str, end| bridge::Region {
+            name: name.into(),
+            start: 0,
+            end,
+        };
+        let original = [section("Verse", 200), section("Hook", 300)];
+        let order = ["Hook".to_owned(), "Hook".to_owned()];
+        assert!(!order_changed(&order, &original, &[section("Hook", 300)]));
+        assert!(!order_changed(&[], &original, &[]));
+        assert!(order_changed(&order, &original, &[section("Verse", 200)]));
+        assert!(order_changed(&order, &original, &[section("Hook", 301)]));
+    }
+}

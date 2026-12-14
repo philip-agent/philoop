@@ -1,11 +1,12 @@
 """Musician controls and optional local requests for an Endpin project."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import endpin as ep
 
-__all__ = ["preview_region", "handoff"]
+__all__ = ["preview_region", "handoff", "ask"]
 
 
 def preview_region(project, region):
@@ -32,11 +33,26 @@ def _task(path, request, region):
 
 def handoff(project, request, *, out, region=None):
     """Write a new local request beside the project. No agent or processor runs."""
+    return _write_request(project, request, out, region, {})
+
+
+def _write_request(project, request, out, region, selection):
     path, out = Path(project).resolve(), Path(out)
     if out.parent.resolve() != path.parent:
         raise ValueError("save the request beside the project")
     task = _task(path, request, region)
+    task.update(selection)
     with out.open("x", encoding="utf-8") as stream:
         json.dump(task, stream, indent=2, ensure_ascii=False)
         stream.write("\n")
     return out
+
+
+def ask(project, request, *, command, region=None):
+    """Explicitly run a caller-selected harness with a published project request."""
+    if not isinstance(command, (list, tuple)) or not command:
+        raise ValueError("provide a trusted executable and its arguments as a list")
+    path = Path(project).resolve()
+    task = _task(path, request, region)
+    data = (json.dumps(task, ensure_ascii=False) + "\n").encode("utf-8")
+    return subprocess.run(command, cwd=path.parent, input=data, check=True)

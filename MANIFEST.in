@@ -1,2 +1,4 @@
-include AGENTS.md TASKS.md
-include tests/__init__.py tests/test_cli.py
+include AGENTS.md PHILOSOPHY.md TASKS.md
+include Cargo.toml Cargo.lock build.rs
+recursive-include src *.rs
+recursive-include tests *.py

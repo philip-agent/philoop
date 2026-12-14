@@ -1,0 +1,371 @@
+use super::*;
+use rfd::FileDialog;
+
+fn dialog(s: &Song) -> FileDialog {
+    FileDialog::new().set_directory(s.workspace.parent().unwrap())
+}
+
+impl Studio {
+    pub fn open(&mut self) {
+        if self.playing {
+            self.dialog = Dialog::Error("Stop playback before changing songs.".into());
+            return;
+        }
+        if let Some(p) = FileDialog::new()
+            .add_filter("Endpin workspace or project", &["sqlite", "json"])
+            .pick_file()
+        {
+            if p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite"))
+            {
+                self.dialog=Dialog::Open(p,String::new(),"This opens a shared Endpin workspace. All writers can change its processors and files.".into());
+            } else {
+                self.send(json!({"op":"inspect","path":p}));
+            }
+        }
+    }
+
+    pub fn copy_path(&mut self, ctx: &Context, s: &Song) {
+        ctx.copy_text(s.workspace.to_string_lossy().into_owned());
+        self.status = "Copied workspace path".into();
+    }
+
+    pub fn import(&mut self, s: &Song) {
+        if let Some(path) = dialog(s)
+            .set_title("Copy a WAV into this song at the playhead")
+            .add_filter("WAV", &["wav"])
+            .pick_file()
+        {
+            self.send(json!({"op":"import","path":path,"start":self.position}));
+        }
+    }
+
+    pub fn publish(&mut self, s: &Song) {
+        if let Some(path) = dialog(s)
+            .set_title("Save a new version beside this workspace")
+            .set_file_name(format!("{} - version.json", s.title))
+            .add_filter("Endpin project", &["json"])
+            .save_file()
+        {
+            self.send(json!({"op":"publish","path":path}));
+        }
+    }
+
+    pub fn export(&mut self, s: &Song) {
+        if self.exporting {
+            return;
+        }
+        if self.order.len() > 1 {
+            self.dialog =
+                Dialog::Error("Choose the full song or a single section to export.".into());
+            return;
+        }
+        let scope = if self.range.is_some() {
+            "Selection"
+        } else {
+            self.order.first().map_or("Full song", String::as_str)
+        };
+        if let Some(path) = dialog(s)
+            .set_file_name(format!("{} - {scope}.wav", s.title))
+            .set_title("Export a new WAV")
+            .add_filter("WAV audio", &["wav"])
+            .save_file()
+        {
+            self.exporting = true;
+            self.status = "Exporting WAV…".into();
+            self.send(json!({"op":"export","regions":self.visits(),"path":path}));
+        }
+    }
+
+    pub fn new_take(&mut self, s: &Song) {
+        if self.playing || self.agent.running {
+            self.dialog = Dialog::Error(
+                "Stop playback and finish the agent request before changing takes.".into(),
+            );
+            return;
+        }
+        if let Some(path) = dialog(s)
+            .set_title("Create a new take beside this song")
+            .set_file_name(format!(
+                "{} - Take {}.sqlite",
+                s.title,
+                self.takes.len() + 1
+            ))
+            .add_filter("Endpin song", &["sqlite"])
+            .save_file()
+        {
+            self.send(json!({"op":"fork","path":path}));
+        }
+    }
+
+    pub fn dialogs(&mut self, ctx: &Context, song: Option<&Song>) {
+        if self.dialog == Dialog::None {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.dialog = Dialog::None;
+            return;
+        }
+        let current = std::mem::replace(&mut self.dialog, Dialog::None);
+        let title = match current {
+            Dialog::New => "New song",
+            Dialog::Open(..) => "Open trusted project",
+            Dialog::Range => "Sections and play order",
+            Dialog::Harness => "Choose a harness",
+            Dialog::Install(_) => "Install a harness",
+            Dialog::Section => "Name this passage",
+            Dialog::Review(_) => "Review external request",
+            Dialog::Project => "Project",
+            Dialog::Mode => "Playback mode",
+            Dialog::Rename => "Rename track",
+            Dialog::Error(_) => "Roomful",
+            Dialog::None => return,
+        };
+        let picker = matches!(
+            current,
+            Dialog::Harness | Dialog::Install(_) | Dialog::Review(_)
+        );
+        let width = if picker { 512. } else { 425. };
+        let popup = Window::new(title)
+            .id(Id::new(("dialog", title)))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(width);
+        let mut stay = true;
+        popup.show(ctx, |ui| {
+            ui.set_width(width);
+            stay = self.panel(ui, song, &current);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if matches!(current, Dialog::Install(_)) && ui.button("Back").clicked() {
+                    self.dialog = Dialog::Harness;
+                    stay = false;
+                }
+                if ui.button("Close").clicked() {
+                    stay = false;
+                }
+            });
+        });
+        if stay {
+            self.dialog = current;
+        }
+    }
+
+    fn panel(&mut self, ui: &mut Ui, song: Option<&Song>, current: &Dialog) -> bool {
+        let mut stay = true;
+        match current {
+            Dialog::Error(message) => {
+                ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                    ui.label(message);
+                });
+            }
+            Dialog::Harness => return self.harness_dialog(ui),
+            Dialog::Install(key) => return self.install_dialog(ui, key),
+            Dialog::Review(review) => return self.review_dialog(ui, review),
+            Dialog::Section => {
+                if let Some([a, b]) = self.range {
+                    ui.label(format!("{a} – {b} frames. Sections can overlap."));
+                    ui.text_edit_singleline(&mut self.name);
+                    if ui
+                        .add_enabled(!self.name.trim().is_empty(), Button::new("Save section"))
+                        .clicked()
+                    {
+                        self.send(json!({"op":"section","name":self.name.trim(),"span":[a,b]}));
+                        stay = false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+            Dialog::Project => {
+                if let Some(s) = song {
+                    ui.label(RichText::new(&s.title).size(18.));
+                    ui.label("Roomful saves edits automatically. Save a version to keep a separate, verified copy.");
+                    ui.horizontal(|ui| {
+                        if ui.button("New song").clicked() {
+                            stay = false;
+                            self.dialog = Dialog::New;
+                        }
+                        if ui.button("Open…").clicked() {
+                            stay = false;
+                            self.open();
+                        }
+                        if ui.button("Save version…").clicked() {
+                            stay = false;
+                            self.publish(s);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Import WAV…").clicked() {
+                            stay = false;
+                            self.import(s);
+                        }
+                        if ui.button("Night Bloom demo").clicked() {
+                            stay = false;
+                            self.send(json!({"op":"demo"}));
+                        }
+                        if ui
+                            .add_enabled(!self.playing, Button::new("Play WAV…"))
+                            .clicked()
+                        {
+                            if let Some(path) = dialog(s)
+                                .set_title("Play WAV on default output")
+                                .add_filter("WAV audio", &["wav"])
+                                .pick_file()
+                            {
+                                stay = false;
+                                self.playing = true;
+                                self.playing_file = true;
+                                self.send(json!({"op":"play_file","path":path}));
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.label(s.workspace.to_string_lossy().into_owned());
+                    if ui.button("Copy song path").clicked() {
+                        self.copy_path(ui.ctx(), s);
+                    }
+                }
+            }
+            Dialog::New => {
+                ui.label("Start with four instruments and a blank canvas. The song and its edit history inherit the permissions of the folder you choose.");
+                ui.add(Slider::new(&mut self.bpm, 60..=200).text("BPM"));
+                ui.add(Slider::new(&mut self.seconds, 1..=600).text("Seconds"));
+                if ui.button("Create song…").clicked() {
+                    if let Some(path) = FileDialog::new()
+                        .add_filter("Endpin workspace", &["sqlite"])
+                        .set_file_name("Untitled.sqlite")
+                        .save_file()
+                    {
+                        self.send(
+                            json!({"op":"new","path":path,"bpm":self.bpm,"seconds":self.seconds}),
+                        );
+                        stay = false;
+                    }
+                }
+            }
+            Dialog::Open(path, digest, details) => {
+                ui.label(path.display().to_string());
+                ScrollArea::vertical().max_height(172.).show(ui, |ui| {
+                    ui.label(details);
+                });
+                ui.separator();
+                ui.label("Open only if you trust the files and all writers. Playback and export can execute Python and native plugins with your permissions.");
+                if !digest.is_empty() {
+                    ui.label("Roomful will create a new workspace beside this file and keep the original.");
+                }
+                if ui.button("Trust and open").clicked() {
+                    self.send(json!({"op":"open","path":path,"digest":digest}));
+                    stay = false;
+                }
+            }
+            Dialog::Rename => {
+                ui.text_edit_singleline(&mut self.name);
+                if let Some(s) = song {
+                    if ui
+                        .add_enabled(!self.name.trim().is_empty(), Button::new("Apply"))
+                        .clicked()
+                    {
+                        self.control(&s.tracks[self.track], "name", json!(self.name.trim()));
+                        stay = false;
+                    }
+                }
+            }
+            Dialog::Mode => {
+                if let Some(s) = song {
+                    ui.label("Live mixer prepares the selected passage and applies mixer changes while playing. Replay to hear new notes or clips.");
+                    if s.live_frames > 0 && s.frames > s.live_frames {
+                        ui.label(format!(
+                            "With this many tracks, Live mixer fits up to {} seconds. Select a shorter passage or use Follow score for the full song.",
+                            s.live_frames / s.rate
+                        ));
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.playing && s.live_frames > 0,
+                            Button::new("Live mixer"),
+                        )
+                        .clicked()
+                    {
+                        self.follow = false;
+                        self.send(json!({"op":"release_follow"}));
+                        stay = false;
+                    }
+                    ui.separator();
+                    ui.label("Follow score crossfades into new edits and uses FFplay for output. After the first play, it keeps preparing trusted edits even while stopped. Switch modes or close the song to stop preparation.");
+                    if ui
+                        .add_enabled(!self.playing, Button::new("Follow score"))
+                        .clicked()
+                    {
+                        self.follow = true;
+                        stay = false;
+                    }
+                    if self.playing {
+                        ui.label("Stop playback to switch modes.");
+                    }
+                }
+            }
+            Dialog::Range => {
+                if let Some(s) = song {
+                    ui.label("Drag on the time ruler and choose Name section to save a passage. Click names below to build a play order, including repeats.");
+                    if self.range.is_some() && ui.button("Name selected passage…").clicked() {
+                        self.name.clear();
+                        self.dialog = Dialog::Section;
+                        stay = false;
+                    }
+                    ScrollArea::vertical().max_height(176.).show(ui, |ui| {
+                        for region in &s.regions {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(format!(
+                                        "+   {}    {} – {} frames",
+                                        region.name, region.start, region.end
+                                    ))
+                                    .clicked()
+                                {
+                                    self.selection.push(region.name.clone());
+                                }
+                                if ui
+                                    .button("Remove")
+                                    .on_hover_text("Delete this section label")
+                                    .clicked()
+                                {
+                                    self.send(
+                                        json!({"op":"section","name":region.name,"remove":true}),
+                                    );
+                                }
+                            });
+                        }
+                    });
+                    let summary = if self.selection.is_empty() {
+                        "Full song".into()
+                    } else {
+                        self.selection.join("   →   ")
+                    };
+                    ui.label(summary);
+                    ui.horizontal(|ui| {
+                        if ui.button("Full song").clicked() {
+                            self.selection.clear();
+                        }
+                        if ui.button("Remove last").clicked() {
+                            self.selection.pop();
+                        }
+                        if ui
+                            .add_enabled(!self.playing, Button::new("Apply"))
+                            .clicked()
+                        {
+                            self.canvas.clear();
+                            self.range = None;
+                            self.order = self.selection.clone();
+                            self.position = self.cue(s);
+                            stay = false;
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+        stay
+    }
+}

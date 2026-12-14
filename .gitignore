@@ -21,3 +21,9 @@ artifacts/
 *.vst3
 .env
 .env.*
+/target/
+*.sqlite
+*.sqlite-*
+roomful-*/
+* - original.json
+*.roomful.song.json
