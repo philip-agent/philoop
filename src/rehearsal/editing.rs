@@ -13,7 +13,7 @@ impl Desktop {
         resume
     }
 
-    fn click(&mut self, p: Pos2) {
+    pub(super) fn click(&mut self, p: Pos2) {
         self.motion(p);
         self.button(p, true);
         self.button(p, false);

@@ -400,17 +400,21 @@ impl Studio {
         }
     }
 
-    pub fn edit_keys(&mut self, s: &Song, input: &InputState) {
+    pub fn edit_key(&mut self, s: &Song, key: Key, modifiers: Modifiers) {
         let t = &s.tracks[self.track];
-        let key = |k| input.key_pressed(k);
-        let dir = i64::from(key(Key::ArrowRight)) - i64::from(key(Key::ArrowLeft));
-        let dx = dir
-            * if input.modifiers.shift {
-                (s.rate / 100) as i64
-            } else {
-                1
-            };
-        let dy = i32::from(key(Key::ArrowUp)) - i32::from(key(Key::ArrowDown));
+        let step = if modifiers.shift {
+            (s.rate / 100) as i64
+        } else {
+            1
+        };
+        let (dx, dy) = match key {
+            Key::ArrowLeft => (-step, 0),
+            Key::ArrowRight => (step, 0),
+            Key::ArrowUp => (0, 1),
+            Key::ArrowDown => (0, -1),
+            Key::Delete | Key::Backspace => (0, 0),
+            _ => return,
+        };
         if let Some(c) = t
             .clips
             .iter()
@@ -424,7 +428,7 @@ impl Studio {
         if self.canvas.ids.is_empty() {
             return;
         }
-        if key(Key::Delete) || key(Key::Backspace) {
+        if matches!(key, Key::Delete | Key::Backspace) {
             let items: Vec<Value> = self
                 .canvas
                 .ids
@@ -433,8 +437,11 @@ impl Studio {
                 .collect();
             self.send(json!({"op":"notes","items":items}));
             self.canvas.clear();
-        } else if dx != 0 || dy != 0 {
-            self.send(json!({"op":"nudge","kind":"notes","ids":self.canvas.ids,"dx":dx,"dy":dy}));
+        } else {
+            self.send(
+                json!({"op":"nudge","kind":"notes","ids":self.canvas.ids,"dx":dx,"dy":dy,
+                "reference_epoch": self.listen_epoch()}),
+            );
         }
     }
 
@@ -945,9 +952,14 @@ impl Studio {
         ) {
             self.canvas.grid = !self.canvas.grid;
         }
+        let headphones = pos2(x + 299., y);
+        #[cfg(test)]
+        {
+            self.probes.headphones = headphones;
+        }
         if tool(
             ui,
-            pos2(x + 299., y),
+            headphones,
             ph::HEADPHONES,
             "Pitch preview on the default audio output",
             self.pitches,

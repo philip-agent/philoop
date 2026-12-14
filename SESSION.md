@@ -42,6 +42,26 @@ The locked release build, Clippy with warnings denied, format check, 51 Rust tes
 
 The three paced tests remain separate. No stress timing run was made for these review commits. All timing tables below refer to earlier builds. To repeat the scale, idle and pan matrix and continuous gain checks together during an isolated window, run the final command under **Run locally**. None of these tests starts a physical device or establishes hardware startup reliability.
 
+## Keyboard and Stop recheck
+
+On `2eba722d2d25e5a146e088cab5e2c354f295dc4f`, six of the first seven new input tests failed. A pitch adjustment made during playback could start a tone after Stop, and three Right taps in one frame moved the note by just one sample. The session now receives the listening decision with the original adjustment. It checks the Stop epoch before preparing and sounding the pitch. Applying a reply to the display never starts a reference tone. Each keydown uses its own modifiers and moves the current selection one step at a time.
+
+Run the focused suite with `cargo test --release --locked --config target/local.toml rehearsal::keys`. It drives the desktop through egui with synthetic files and manual output.
+
+- Space and the Stop button each gave silence in the first 128 frames and the following 9,600 frames, both with the worker stalled and with its reply waiting for the UI. The display stayed stopped at the cue. A fresh listening request sounded, and reopening showed one saved change from pitch 60 to 61.
+- A queued pitch request followed by Play and Stop also stayed silent. Enabling the headphones after an adjustment did not retroactively request a tone.
+- Three Right taps in a single frame moved the beat note from frame 24,000 to 24,003. Mixed modifiers, held-key repeat, release, transposition and direction changes at the left boundary of a clip were checked separately.
+
+Both functional runs used isolated Endpin `f2505aae887c690e76c2ac5372c3f5768e6fe66f`. The first used archived Airlathe `aeaed08af0b363814b8dfe39f122d78b64db33eb` and the three matching binaries listed above. The second rebuilt the Rust libraries with local Airlathe `4c08c9a60ffba4901d8fc0f79f4a49e3fa69f249`. The isolated Python package for this second run used the following verified SHA-256 hashes.
+
+| File | SHA-256 |
+| --- | --- |
+| airlathe_core.dll | `8787D84A35CC5B34D2BBFDA896F6CDA6F1A52FE8EBF67E2EBD5F61A884D308E9` |
+| airlathe.exe | `5504A1B422A9C3F15AF6D58CE7BC391FCEEDA36B92CEC67C4F15CF1745D86980` |
+| airlathe-audio.exe | `876B4F4EFBA47D8EC0F4F078004F40E0614851021AE13AEBAD7B75EBE7B54F3E` |
+
+Each run passed the nine keyboard checks as part of 60 release tests, all 49 Python tests, the format check, Clippy with warnings denied, release build, package dependency check and wheel build. The three opt-in timing tests were skipped. No new performance or hardware measurements were made.
+
 ## Measurement method
 
 All observations below are device-free Windows release runs on 14 December 2026. They measure software output, with neither speaker latency nor window-system event delivery. The harness runs headless egui layout and input, without a GPU present. Timing is measured from submitting the input frame until the test receives matching samples. The observer can add queueing and polling delay. A fader threshold crossing is an upper bound on first sample change. Save receipt means the desktop worker observed a durable acknowledgement. UI means the editor consumed it. Neither measures screen presentation.

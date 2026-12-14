@@ -54,6 +54,7 @@ struct Studio {
     play_rect: Rect,
     stop_pressed: bool,
     space_down: bool,
+    reference_epoch: Option<u64>,
     playing_file: bool,
     visit: usize,
     pitches: bool,
@@ -105,6 +106,7 @@ impl Studio {
             play_rect: Rect::NOTHING,
             stop_pressed: false,
             space_down: false,
+            reference_epoch: None,
             playing_file: false,
             visit: 0,
             pitches: false,
@@ -168,6 +170,7 @@ impl Studio {
                 self.upgrade = None;
                 self.stop();
                 self.cancel_preview();
+                self.reference_epoch = None;
                 self.control = Some(session::Control::open(
                     self.ctx.clone(),
                     &s.workspace,
@@ -400,10 +403,8 @@ impl Studio {
     }
 
     fn pitch(&mut self, pitch: i32) {
-        if self.pitches && !self.playing {
-            if let Some(song) = &self.song {
-                self.send(json!({"op":"pitch","pitch":pitch,"rate":song.rate}));
-            }
+        if let Some(epoch) = self.listen_epoch() {
+            self.send(json!({"op":"pitch","pitch":pitch,"reference_epoch":epoch}));
         }
     }
 
@@ -426,93 +427,81 @@ impl Studio {
             return;
         }
         ctx.input(|input| {
-            let key = |k| input.key_pressed(k);
-            // A complete chord can arrive in one display frame.
-            let mods = input
-                .events
-                .iter()
-                .find_map(|event| match event {
-                    eframe::egui::Event::Key {
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some(*modifiers),
-                    _ => None,
-                })
-                .unwrap_or(input.modifiers);
-            if input.events.iter().any(|e| {
-                matches!(
-                    e,
-                    eframe::egui::Event::Key {
-                        key: Key::Space,
-                        pressed: true,
-                        repeat: false,
-                        ..
+            // A frame can contain several taps, even with different chords.
+            // Keep their order so e.g. a boundary clamp applies to each step.
+            for event in &input.events {
+                let eframe::egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = *event
+                else {
+                    continue;
+                };
+                if self.editing_paused() {
+                    break;
+                }
+                if key == Key::Space && !repeat {
+                    self.play();
+                } else if key == Key::Home {
+                    self.visit = 0;
+                    self.jump(self.cue(s), false);
+                } else if modifiers.command {
+                    match key {
+                        Key::Z => {
+                            self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}}))
+                        }
+                        Key::Y => self.send(json!({"op":"redo"})),
+                        Key::S => self.publish(s),
+                        Key::O => self.open(),
+                        Key::N => self.dialog = Dialog::New,
+                        Key::E => self.export(s),
+                        _ => {}
                     }
-                )
-            }) {
-                self.play();
-            }
-            if key(Key::Home) {
-                self.visit = 0;
-                self.jump(self.cue(s), false);
-            }
-            if self.pitches && mods.is_none() {
-                let keys = [
-                    Key::A,
-                    Key::W,
-                    Key::S,
-                    Key::E,
-                    Key::D,
-                    Key::F,
-                    Key::T,
-                    Key::G,
-                    Key::Y,
-                    Key::H,
-                    Key::U,
-                    Key::J,
-                    Key::K,
-                ];
-                if let Some(i) = keys.into_iter().position(key) {
-                    self.pitch(60 + i as i32);
-                }
-            }
-            if mods.command {
-                if key(Key::Z) {
-                    self.send(json!({"op":if mods.shift {"redo"} else {"undo"}}));
-                } else if key(Key::Y) {
-                    self.send(json!({"op":"redo"}));
-                } else if key(Key::S) {
-                    self.publish(s);
-                } else if key(Key::O) {
-                    self.open();
-                } else if key(Key::N) {
-                    self.dialog = Dialog::New;
-                } else if key(Key::E) {
-                    self.export(s);
-                }
-            } else if key(Key::Escape) && !self.suppressed {
-                if self.canvas.erasing() {
-                    self.canvas.cancel_erase();
                 } else {
-                    self.canvas.clear();
-                    self.canvas.tool = Tool::Select;
-                    self.set_range(None);
+                    if self.pitches && modifiers.is_none() {
+                        let keys = [
+                            Key::A,
+                            Key::W,
+                            Key::S,
+                            Key::E,
+                            Key::D,
+                            Key::F,
+                            Key::T,
+                            Key::G,
+                            Key::Y,
+                            Key::H,
+                            Key::U,
+                            Key::J,
+                            Key::K,
+                        ];
+                        if let Some(i) = keys.iter().position(|k| *k == key) {
+                            self.pitch(60 + i as i32);
+                            continue;
+                        }
+                    }
+                    match key {
+                        Key::Escape if !self.suppressed => {
+                            if self.canvas.erasing() {
+                                self.canvas.cancel_erase();
+                            } else {
+                                self.canvas.clear();
+                                self.canvas.tool = Tool::Select;
+                                self.set_range(None);
+                            }
+                        }
+                        Key::Num1 => self.canvas.tool = Tool::Select,
+                        Key::Num2 => self.canvas.tool = Tool::Draw,
+                        Key::Num3 => self.canvas.tool = Tool::Range,
+                        Key::Num4 => self.canvas.tool = Tool::Hand,
+                        Key::Num0 => self.canvas.fit(s),
+                        Key::G if !self.pitches => self.canvas.cycle_snap(),
+                        _ if !self.canvas.dragging() => self.edit_key(s, key, modifiers),
+                        _ => {}
+                    }
                 }
-            } else if key(Key::Num1) {
-                self.canvas.tool = Tool::Select;
-            } else if key(Key::Num2) {
-                self.canvas.tool = Tool::Draw;
-            } else if key(Key::Num3) {
-                self.canvas.tool = Tool::Range;
-            } else if key(Key::Num4) {
-                self.canvas.tool = Tool::Hand;
-            } else if key(Key::Num0) {
-                self.canvas.fit(s);
-            } else if key(Key::G) && !self.pitches {
-                self.canvas.cycle_snap();
-            } else if !self.canvas.dragging() {
-                self.edit_keys(s, input);
             }
         });
     }

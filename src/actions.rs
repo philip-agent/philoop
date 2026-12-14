@@ -297,11 +297,10 @@ impl Studio {
                 },
             );
         }
-        if let Some(message) = update.notice {
-            self.status = message;
-        }
-        if let Some(pitch) = update.reference_pitch {
-            self.pitch(pitch);
+        if let Some((epoch, message)) = update.notice {
+            if self.control.as_ref().is_some_and(|c| c.epoch() == epoch) {
+                self.status = message;
+            }
         }
         if state["blocked"] == true {
             self.stop();
@@ -349,9 +348,26 @@ impl Studio {
         }
     }
 
+    pub fn listen_epoch(&self) -> Option<u64> {
+        self.reference_epoch
+            .filter(|_| self.pitches && !self.playing && !self.agent.running)
+    }
+
     /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
+        // A Stop in this batch, or a reply processed before layout, must
+        // never turn an edit made during playback into standalone listening.
+        self.reference_epoch = if input.focused
+            && self.pitches
+            && !self.playing
+            && !self.agent.running
+            && !self.opening()
+        {
+            self.control.as_ref().map(Control::epoch)
+        } else {
+            None
+        };
         if input.viewport().close_requested() {
             self.stop();
         }

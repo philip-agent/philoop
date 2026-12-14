@@ -90,8 +90,7 @@ pub struct Update {
     pub external: bool,
     pub reset: bool,
     pub error: Option<String>,
-    pub notice: Option<String>,
-    pub reference_pitch: Option<i32>,
+    pub notice: Option<(u64, String)>,
     pub transport: Option<u64>,
     pub queued: Duration,
     pub recovered: Vec<String>,
@@ -344,7 +343,7 @@ impl Worker {
                             } else {
                                 "WAV playback"
                             };
-                            update.notice = Some(format!("{name} unavailable. {e:#}"));
+                            update.notice = Some((req.epoch, format!("{name} unavailable. {e:#}")));
                         } else {
                             if !file {
                                 self.cancel();
@@ -480,6 +479,29 @@ impl Worker {
         update.created.append(&mut self.created);
     }
 
+    // Listening belongs to the original request on this session. Never issue
+    // another request from display feedback, which can arrive after Stop.
+    fn reference(&mut self, input: &Value, epoch: u64, pitch: f64) -> Result<()> {
+        if input["reference_epoch"] != epoch
+            || self.stop.epoch() != epoch
+            || self.route == Some(epoch)
+        {
+            return Ok(());
+        }
+        let rate = self.session.status()["rate"]
+            .as_u64()
+            .context("Missing reference rate")?;
+        self.session.prepare_audition(128, self.output)?;
+        if self.stop.epoch() == epoch {
+            self.session.audition_voice(
+                epoch,
+                Arc::new(starter::Reference(pitch, rate)),
+                rate * 18 / 100,
+            )?;
+        }
+        Ok(())
+    }
+
     fn handle(
         &mut self,
         input: Value,
@@ -514,7 +536,11 @@ impl Worker {
                 self.generation == generation,
                 "Song changed. Review the selection before playing."
             );
-            if matches!(op, "pitch" | "play_file") {
+            if op == "pitch" {
+                let pitch = input["pitch"].as_f64().context("Missing reference pitch")?;
+                return self.reference(&input, epoch, pitch);
+            }
+            if op == "play_file" {
                 self.session.prepare_audition(128, self.output)?;
             } else if !self.session.prepared() {
                 self.session
@@ -526,15 +552,6 @@ impl Worker {
             let mut cmd = input;
             cmd["epoch"] = json!(epoch);
             match cmd["op"].as_str().unwrap() {
-                "pitch" => {
-                    let rate = cmd["rate"].as_u64().context("Missing reference rate")?;
-                    let pitch = cmd["pitch"].as_f64().context("Missing reference pitch")?;
-                    self.session.audition_voice(
-                        epoch,
-                        Arc::new(starter::Reference(pitch, rate)),
-                        rate * 18 / 100,
-                    )?;
-                }
                 "play_file" => self.session.audition_wav(
                     epoch,
                     Path::new(cmd["path"].as_str().context("Invalid WAV path")?),
@@ -552,13 +569,14 @@ impl Worker {
         let state = self.session.status();
         let version = &state["version"];
         let preview = input["preview"] == true;
+        let mut reference_pitch = None;
         let mut cmd = if matches!(op, "undo" | "redo") {
             // Bind to the latest accepted group on this serial owner, including
             // releases queued before Undo but not yet acknowledged by the UI.
             json!({"op":op,"version":version,"target":state[format!("{op}_target")],"gesture":Uuid::new_v4().to_string()})
         } else {
             let edits = if op == "nudge" {
-                self.nudge(&input, &state, update)?
+                self.nudge(&input, &state, &mut reference_pitch)?
             } else {
                 self.edits(&input)?
             };
@@ -581,14 +599,22 @@ impl Worker {
                         plan: self.plan()?,
                     });
                     self.release = Some(cmd);
-                    return Ok(());
+                    None
                 }
-                other => other?,
+                other => Some(other?),
             }
         } else {
-            self.session.command(cmd)?
+            Some(self.session.command(cmd)?)
         };
-        self.accept(result, preview, update);
+        if let Some(result) = result {
+            self.accept(result, preview, update);
+        }
+        if let Some(pitch) = reference_pitch {
+            if let Err(e) = self.reference(&input, epoch, pitch) {
+                // A failed optional tone cannot invalidate the note change.
+                update.notice = Some((epoch, format!("Pitch preview unavailable. {e:#}")));
+            }
+        }
         Ok(())
     }
 
@@ -604,7 +630,12 @@ impl Worker {
 
     /// Resolve each keypress against the last accepted intent, even when the
     /// display or durable writer is several keypresses behind.
-    fn nudge(&self, input: &Value, state: &Value, update: &mut Update) -> Result<Vec<Value>> {
+    fn nudge(
+        &self,
+        input: &Value,
+        state: &Value,
+        reference_pitch: &mut Option<f64>,
+    ) -> Result<Vec<Value>> {
         let kind = input["kind"].as_str().context("Missing nudge target")?;
         let frames = state["frames"].as_u64().context("Missing duration")?;
         let mut dx = input["dx"].as_i64().context("Missing offset")?;
@@ -633,7 +664,7 @@ impl Worker {
                 edits.push(json!({"path":[kind,id,"span"],"value":span}));
             }
             if dy != 0 && kind == "notes" {
-                update.reference_pitch.get_or_insert((pitch + dy) as i32);
+                reference_pitch.get_or_insert((pitch + dy) as f64);
                 edits.push(json!({"path":[kind,id,"pitch"],"value":pitch+dy}));
             }
         }

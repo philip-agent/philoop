@@ -20,6 +20,7 @@ pub struct Probes {
     pub accept: Rect,
     pub decline: Rect,
     pub import: Pos2,
+    pub headphones: Pos2,
     pub imported_clip: Pos2,
     pub wav_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
@@ -36,6 +37,7 @@ impl Default for Probes {
             accept: Rect::NOTHING,
             decline: Rect::NOTHING,
             import: Pos2::ZERO,
+            headphones: Pos2::ZERO,
             imported_clip: Pos2::ZERO,
             wav_path: None,
             queues: vec![],
@@ -413,6 +415,7 @@ fn offline_processor_remains_editable_and_exportable() {
 }
 
 mod editing;
+mod keys;
 mod shutdown;
 mod timing;
 mod upgrade;
