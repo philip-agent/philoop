@@ -18,7 +18,7 @@ Base 0d4d522 had 18 host modules, nine runnable script examples, 25 test or supp
 
 ## Deliberate changes and limits
 
-* The control owner uses Session for fast note and fader gestures. Playback handles larger structural changes on a preparation thread. It retains a complete selected region. The earlier stem cache, lookahead heuristics and player process are replaced by direct native scheduling, fixed-range preparation and raw PCM. An external player or hardware remains the caller's choice.
+* The control owner uses Session for fast note and fader gestures. Playback handles larger structural changes on a preparation thread. Choose a fully prepared selection or a bounded manual engine with one lookahead block, contextual seek and observable misses. The earlier persistent stem cache, player process and tuning flags have retired. Raw PCM leaves output to the caller. Packed banks support 128 stereo pairs independently of simultaneous live bus limits.
 * Manual and paced playback need an admitted score. Use Airlathe Batch for independent offline graphs, external plugins and custom routing. Simple stock voices have no toolchain. A registered host kernel still needs its trusted Rust implementation. Always retain the editable revision even with a listening bundle.
 * New workspaces retain evidence. Earlier database preflight and guarded migration remain Rust-only protections for existing data. There is no schema downgrade writer. Cross-account permissions depend on the filesystem. Existing absolute plugin locations cannot be bundled.
 * The published Airlathe pin supports native sessions and Batch v1. A combined stage-enabled checkout adds independent processor graph execution. Never commit a local dependency override.

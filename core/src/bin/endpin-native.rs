@@ -100,14 +100,23 @@ fn follower(path: &Path, cmd: &Value) -> Result<Playback> {
             registry.authorize(id.as_str().context("identity")?);
         }
     }
-    Playback::open(
-        path,
-        cmd["expected"].as_str().context("expected token")?,
-        serde_json::from_value(cmd["range"].clone())?,
-        cmd["quantum"].as_u64().unwrap_or(128),
-        cmd["fade"].as_u64().unwrap_or(128).try_into()?,
-        registry,
-    )
+    let expected = cmd["expected"].as_str().context("expected token")?;
+    let range = serde_json::from_value(cmd["range"].clone())?;
+    let quantum = cmd["quantum"].as_u64().unwrap_or(128);
+    let fade = cmd["fade"].as_u64().unwrap_or(128).try_into()?;
+    if let Some(size) = cmd.get("bounded") {
+        Playback::open_bounded(
+            path,
+            expected,
+            range,
+            quantum,
+            fade,
+            registry,
+            size.as_u64().context("bounded block frames")?.try_into()?,
+        )
+    } else {
+        Playback::open(path, expected, range, quantum, fade, registry)
+    }
 }
 
 fn run() -> Result<()> {
@@ -134,6 +143,8 @@ fn run() -> Result<()> {
             loop {
                 let block = listener.read(1024);
                 if block.is_empty() {
+                    let status = listener.status();
+                    ensure!(status["error"].is_null(), "{}", status["error"]);
                     break;
                 }
                 let bytes: Vec<_> = block

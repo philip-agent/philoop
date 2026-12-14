@@ -107,7 +107,7 @@ pub(super) fn commands() -> Value {
         ("play", "open follower", "repeat?"),
         ("stop retry events status", "open follower", ""),
         ("seek", "open follower", "frame"),
-        ("pull", "open follower", "frames"),
+        ("pull try_pull", "open follower", "frames"),
     ]);
     json!({"cold":cold,"--session":session,"--follow":follow,
         "--pcm":signatures(&[("plan","workspace","expected range quantum? fade? authorized? repeat? bounded?")]),

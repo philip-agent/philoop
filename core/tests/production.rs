@@ -331,12 +331,21 @@ fn reversible_stock_tone_with_peer_note() -> Result<()> {
 }
 #[test]
 fn continuous_tempo_change_keeps_last_good_audio() -> Result<()> {
+    continuous(false)?;
+    continuous(true)
+}
+
+fn continuous(bounded: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = root.path().join("song.sqlite");
     let original = media(&db)?;
     let expected = original["token"].as_str().unwrap();
     let reference = render(&db, expected, 0, 1024, Registry::default())?;
-    let mut p = Playback::open(&db, expected, [0, 1024], 128, 8, Registry::default())?;
+    let mut p = if bounded {
+        Playback::open_bounded(&db, expected, [0, 1024], 128, 8, Registry::default(), 17)?
+    } else {
+        Playback::open(&db, expected, [0, 1024], 128, 8, Registry::default())?
+    };
     p.play(true);
     assert_eq!(p.read(45), reference[..45]);
     let changed = project(
@@ -379,6 +388,11 @@ fn continuous_tempo_change_keeps_last_good_audio() -> Result<()> {
 
 #[test]
 fn raw_cli_matches_playback_without_runtime() -> Result<()> {
+    raw_cli(json!({"range":[57,1703]}))?;
+    raw_cli(json!({"range":[57,1703],"bounded":31}))
+}
+
+fn raw_cli(mut plan: Value) -> Result<()> {
     use std::io::Write;
     let d = tempfile::tempdir()?;
     let db = d.path().join("s.sqlite");
@@ -390,11 +404,8 @@ fn raw_cli_matches_playback_without_runtime() -> Result<()> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()?;
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{}",
-        json!({"expected":v["token"],"range":[57,1703]})
-    )?;
+    plan["expected"] = v["token"].clone();
+    writeln!(child.stdin.take().unwrap(), "{plan}")?;
     let result = child.wait_with_output()?;
     assert!(result.status.success());
     let raw = render(
