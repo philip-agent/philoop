@@ -1,5 +1,9 @@
 # Roomful
 
+The output of Roomful is a musical project. The rendered waveform is one expression of that project.
+
+Read [Roomful's philosophy](PHILOSOPHY.md) for how listening and revising shape the music.
+
 Roomful lets a musician check a play order, preview a phrase and play the WAV. Each action goes straight to Endpin. For an open-ended edit, you can save a request and give it to a coding agent of your choice. Both paths use the same project.
 
 ## Install

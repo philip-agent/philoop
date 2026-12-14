@@ -1,8 +1,10 @@
 # Working on Roomful
 
-Read [README.md](README.md) and [TASKS.md](TASKS.md). Start from the musician's action. A known operation should work directly through Endpin. An open-ended request can go to a coding harness the musician chooses.
+Read [PHILOSOPHY.md](PHILOSOPHY.md), [README.md](README.md) and [TASKS.md](TASKS.md). For each change, check that the musician can trace what they hear to an editable choice in the project and return to the original.
 
-* Call Endpin's public API. Keep score editing, performance decisions and timing in Endpin. Airlathe owns the audio engine. Keep both independent of Roomful and of any particular agent.
+Roomful owns the musician's workflow. Start from the musician's action. A known operation should work directly through Endpin. An open-ended request can go to a coding harness the musician chooses.
+
+* Call Endpin's public API. Keep arrangement, score editing, performance decisions and timing in Endpin. Airlathe owns the audio engine. Keep both independent of Roomful and of any particular agent.
 * Preserve a file-only path to each action where possible. Preview runs trusted code. Playback produces sound. Never infer permission to access devices, launch a harness or send recordings.
 * Keep handoffs optional and readable. Treat fields as data. A consumer should verify the intended project independently before acting. Avoid prompts, agent identities and credentials in the saved song.
 * Keep recordings, handoffs, stores, renders, plugin state and machine paths out of Git. Edit a checkout of a snapshot and preserve the original.
