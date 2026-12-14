@@ -50,13 +50,31 @@ def fixture(path, mode):
                                span=[{"beat": 1}, {"beat": 1.25}])},
             regions={"head": [0, 4096], "turn": [4096, 8192], "all": [0, 96000]},
         )
+        if mode == "implicit":
+            del score["tracks"]["backing"]
+        if mode == "double":
+            sf.write(root / "double.wav", np.full(12000, .125), 48000, subtype="DOUBLE")
         for i in range(count):
             onset = 96000 + i * 4800
             score["notes"][f"other{i}"] = dict(instrument="p", pitch=48+i % 24, velocity=85,
                                                 span=[onset, onset + 2400])
         project = ep.arrange(base, score)
     revision = ep.save_revision(project, root / "original.json")
-    ep.create_workspace(revision, path, shared=True)
+    if mode.startswith("legacy"):
+        # A real v1 copy with a previously used file in redo history only.
+        ws = ep.create_workspace(revision, path, shared=True, schema=1, retain_inputs=False)
+        old = root / "retired.wav"
+        sf.write(old, np.full(128, .2), 48000, subtype="FLOAT")
+        changed = ws.edit([
+            dict(path=["takes", "old"], value=old.name),
+            dict(path=["clips", "former"], value=dict(take="old", span=[0, 128])),
+        ], expected=ws.current_token(), actor="former editor")
+        ws.undo(expected=changed["token"], actor="former editor")
+        if mode == "legacy-missing":
+            old.unlink()
+        (root / "before.bin").write_bytes(path.read_bytes())
+    else:
+        ep.create_workspace(revision, path, shared=True, schema=2)
     if mode in ("demo", "basic"):
         data = ep.preview(project, start=0, stop=project["frames"], root=root, store=root / "reference").audio()
         np.asarray(data.T, dtype="<f4").tofile(root / "reference.f32")
@@ -68,6 +86,37 @@ if __name__ == "__main__":
     if action == "peer":
         edit(workspace, *sys.argv[3:])
         print("saved", flush=True)
+    elif action == "verify-double":
+        snapshot = ep.Workspace(workspace).snapshot(verify=True)
+        source = next(name for name in snapshot["score"]["takes"].values()
+                      if name.startswith("roomful-"))
+        root = workspace.parent
+        assert (root / source).read_bytes() == (root / "double.wav").read_bytes()
+        assert sf.info(root / source).subtype == "DOUBLE"
+        audio, rate = sf.read(root / "bounce.wav")
+        assert rate == 48000 and len(audio) == 128
+        np.testing.assert_allclose(audio[:, 0], .375 + np.arange(128) / 96000, atol=2e-6)
+    elif action == "verify-take":
+        name, expected, sequence = sys.argv[3:]
+        snapshot = ep.Workspace(workspace.with_name(name)).snapshot(verify=True)
+        assert snapshot["token"].endswith("." + sequence), snapshot["token"]
+        gain = snapshot["score"]["tracks"]["backing"]["gain"]
+        assert abs(gain - float(expected)) < 1e-6, gain
+    elif action == "verify-release":
+        snapshot = ep.Workspace(workspace).snapshot(verify=True)
+        assert snapshot["token"].endswith(".1"), snapshot["token"]
+        gain = snapshot["score"]["tracks"]["backing"]["gain"]
+        assert abs(gain - .32) < 1e-6, gain
+    elif action == "recover":
+        ws = ep.Workspace(workspace)
+        version = ws.export_v1(workspace.parent / "fork.sqlite", expected=ws.current_token(),
+                               before_upgrade=True)
+        assert version.snapshot()["can_redo"]
+        assert version.snapshot()["score"]["tracks"]["backing"]["gain"] == 1
+        for name in ("left.wav", "right.wav", "sound.py", "retired.wav"):
+            restored = workspace.parent / ("restored-" + name)
+            ep.recover_input(workspace, name, restored)
+            assert restored.read_bytes() == (workspace.parent / name).read_bytes()
     elif action == "lock":
         with sqlite3.connect(workspace) as db:
             db.execute("BEGIN IMMEDIATE")

@@ -395,7 +395,7 @@ impl Studio {
                 }else{
                     ui.label(RichText::new("Try another take").size(16.).strong().color(WHITE));
                     ui.add_space(3.);
-                    ui.label(RichText::new("A new take keeps this version intact and inherits the song folder’s permissions. Both takes share source files.").size(14.).color(QUIET));
+                    ui.label(RichText::new("A new take keeps this version intact and inherits the song folder’s permissions. Anyone who can read the new database can access its copies of current audio and processor files.").size(14.).color(QUIET));
                     ui.add_space(8.);
                     if ui.button(format!("{}   New take",ph::PLUS)).clicked(){self.new_take(s);}
                 }

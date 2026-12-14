@@ -17,6 +17,11 @@ pub struct Probes {
     pub field: Rect,
     pub fader: Rect,
     pub pan: Rect,
+    pub accept: Rect,
+    pub decline: Rect,
+    pub import: Pos2,
+    pub imported_clip: Pos2,
+    pub wav_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
     pub saved: Option<(Instant, Instant)>,
 }
@@ -28,6 +33,11 @@ impl Default for Probes {
             field: Rect::NOTHING,
             fader: Rect::NOTHING,
             pan: Rect::NOTHING,
+            accept: Rect::NOTHING,
+            decline: Rect::NOTHING,
+            import: Pos2::ZERO,
+            imported_clip: Pos2::ZERO,
+            wav_path: None,
             queues: vec![],
             saved: None,
         }
@@ -45,8 +55,10 @@ fn fixture(root: &std::path::Path) -> Command {
 }
 impl Desktop {
     fn open(mode: &str, output: Output) -> Self {
+        Self::open_in(mode, output, tempfile::tempdir().unwrap())
+    }
+    fn open_in(mode: &str, output: Output, dir: TempDir) -> Self {
         assert_ne!(output, Output::Device);
-        let dir = tempfile::tempdir().unwrap();
         assert!(fixture(dir.path()).arg(mode).status().unwrap().success());
         let ctx = Context::default();
         let app = Studio::start(
@@ -68,14 +80,28 @@ impl Desktop {
         }
     }
     fn frame(&mut self, events: Vec<Input>) {
+        self.draw_frame(events, false);
+    }
+    fn draw_frame(&mut self, events: Vec<Input>, close: bool) -> bool {
         let ctx = self.app.ctx.clone();
         let mut raw = RawInput {
             screen_rect: Some(rect(0., 0., 1536., 960.)),
             events,
             ..Default::default()
         };
+        if close {
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .events
+                .push(ViewportEvent::Close);
+        }
         eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
-        let _ = ctx.run(raw, |ctx| self.app.draw(ctx));
+        let output = ctx.run(raw, |ctx| self.app.draw(ctx));
+        output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, ViewportCommand::CancelClose))
     }
     fn wait(&mut self, ready: impl Fn(&Studio) -> bool) {
         let start = Instant::now();
@@ -386,7 +412,10 @@ fn offline_processor_remains_editable_and_exportable() {
     );
 }
 
+mod editing;
+mod shutdown;
 mod timing;
+mod upgrade;
 
 #[test]
 fn reconnect_checks_the_lost_receipt_without_replaying_or_undoing_the_peer() {

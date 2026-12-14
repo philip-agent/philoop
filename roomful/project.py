@@ -85,7 +85,7 @@ def new_workspace(path, *, demo=False, bpm=108, bars=16, seconds=None):
         raise FileExistsError(f"Choose a new name. {base.name} already exists.")
     project = starter.create(media, demo=demo, bpm=bpm, bars=bars, seconds=seconds)
     # Give local editors the same file access as the rest of the song folder.
-    return ep.create_workspace(ep.save_revision(project, base), path, shared=True)
+    return ep.create_workspace(ep.save_revision(project, base), path, shared=True, schema=2)
 
 
 def fork(song, path, token):
@@ -97,7 +97,7 @@ def fork(song, path, token):
     base = path.with_name(path.stem + " - original.json")
     if base.exists() or base.is_symlink():
         raise FileExistsError(f"Choose a new name. {base.name} already exists.")
-    return ep.create_workspace(song.ws.publish(base, expected=token), path, shared=True)
+    return ep.create_workspace(song.ws.publish(base, expected=token), path, shared=True, schema=2)
 
 
 def checkout(path, expected):
@@ -111,7 +111,8 @@ def checkout(path, expected):
         revision = ep.open_revision(path, expected=metadata["endpin"]["id"])
     else:
         revision = ep.save_revision(project, path.with_name(f"{path.stem}-{uuid4().hex[:8]}.json"))
-    return ep.create_workspace(revision, path.with_name(f"{path.stem}-{uuid4().hex[:8]}.sqlite"), shared=True)
+    return ep.create_workspace(revision, path.with_name(f"{path.stem}-{uuid4().hex[:8]}.sqlite"),
+                               shared=True, schema=2)
 
 
 class Song:

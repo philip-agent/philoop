@@ -53,7 +53,7 @@ enum Edge {
 enum Motion {
     Box,
     Range,
-    Seek,
+    Seek(u64),
     Pan(f64, i32),
     Notes(Vec<Note>, Vec<Note>, usize, Edge),
     Clip(String, u64, u64, u64),
@@ -179,8 +179,14 @@ impl Canvas {
         self.drag = None;
         self.cancel_erase();
     }
-    pub fn abort(&mut self) {
-        self.drag = None;
+    pub fn abort(&mut self, position: &mut u64) {
+        if let Some(Gesture {
+            kind: Motion::Seek(cue),
+            ..
+        }) = self.drag.take()
+        {
+            *position = cue;
+        }
         self.pending_press = None;
         self.cancel_erase();
     }
@@ -194,7 +200,7 @@ impl Canvas {
         self.drag.is_some() || self.erasing()
     }
     pub fn seeking(&self) -> bool {
-        matches!(self.drag.as_ref().map(|d| &d.kind), Some(Motion::Seek))
+        matches!(self.drag.as_ref().map(|d| &d.kind), Some(Motion::Seek(_)))
     }
     pub fn refresh(&mut self, t: &Track) {
         self.pending_press = None;
@@ -411,13 +417,7 @@ impl Studio {
             .find(|c| self.canvas.clip.as_ref() == Some(&c.id))
         {
             if dx != 0 {
-                let start = c
-                    .start
-                    .saturating_add_signed(dx)
-                    .min(s.frames - (c.end - c.start));
-                if start != c.start {
-                    self.send(json!({"op":"clip","id":c.id,"start":start}));
-                }
+                self.send(json!({"op":"nudge","kind":"clips","ids":[c.id],"dx":dx,"dy":0}));
             }
             return;
         }
@@ -434,14 +434,7 @@ impl Studio {
             self.send(json!({"op":"notes","items":items}));
             self.canvas.clear();
         } else if dx != 0 || dy != 0 {
-            let orig = self.canvas.notes(t);
-            let next = translate(&orig, s.frames, dx, dy);
-            if next != orig {
-                self.send_notes(s, &next, next[0].start != orig[0].start);
-                if dy != 0 {
-                    self.pitch(next[0].pitch);
-                }
-            }
+            self.send(json!({"op":"nudge","kind":"notes","ids":self.canvas.ids,"dx":dx,"dy":dy}));
         }
     }
 
@@ -592,7 +585,7 @@ impl Studio {
             && !self.playing_file
             && v.seek_handle(origin, self.position, self.playing, tool)
         {
-            Motion::Seek
+            Motion::Seek(self.position)
         } else if pan || tool == Tool::Hand {
             Motion::Pan(self.canvas.from, self.canvas.high)
         } else if origin.y < v.roll.top() || tool == Tool::Range {
@@ -671,7 +664,7 @@ impl Studio {
             }
         };
         match &mut drag.kind {
-            Motion::Seek => {
+            Motion::Seek(_) => {
                 let target = snap(&s.ticks, v.frame(pt.x, s.frames), step).min(s.frames - 1);
                 if done {
                     self.seek_to(s, target);
@@ -1207,6 +1200,10 @@ impl Studio {
             }
             if let Some((_, band)) = v.audio.iter().find(|(i, _)| s.tracks[*i].id == "backing") {
                 self.probes.clip = v.clip(*band, 0, 24000).center();
+            }
+            if let Some((i, band)) = v.audio.iter().find(|(i, _)| s.tracks[*i].name == "double") {
+                let clip = &s.tracks[*i].clips[0];
+                self.probes.imported_clip = v.clip(*band, clip.start, clip.end).center();
             }
         }
         self.interact_field(ui, s, &v);

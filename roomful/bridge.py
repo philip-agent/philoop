@@ -40,13 +40,13 @@ class Bridge:
         self.harness.close()
         self.jobs.shutdown()
 
-    def load(self, ws, *, take=False):
+    def load(self, ws, *, take=False, load_id=None):
         self.harness.pending = None
         self.catalog.approval = None
         song = Song(ws)
         self.song = song
         self.poll_failed = False
-        self.emit(song=song.display, opened=True, take=take, status="Song saved")
+        self.emit(song=song.display, opened=True, take=take, status="Song saved", load_id=load_id)
 
     def update(self, view, status, *, created=()):
         self.song.read(view)
@@ -97,14 +97,15 @@ class Bridge:
             return
         if op in ("new", "open", "demo"):
             if op == "demo":
-                self.load(demo())
+                workspace = demo()
             elif op == "new":
-                self.load(new_workspace(path, bpm=cmd["bpm"], bars=cmd.get("bars", 16),
-                                        seconds=cmd.get("seconds")))
+                workspace = new_workspace(path, bpm=cmd["bpm"], bars=cmd.get("bars", 16),
+                                          seconds=cmd.get("seconds"))
             elif path.suffix.lower() == ".sqlite":
-                self.load(ep.Workspace(path), take=cmd.get("take", False))
+                workspace = ep.Workspace(path)
             else:
-                self.load(checkout(path, cmd["digest"]))
+                workspace = checkout(path, cmd["digest"])
+            self.load(workspace, take=cmd.get("take", False), load_id=cmd.get("load_id"))
             return
         song = self.song
         if not song:
@@ -133,7 +134,7 @@ class Bridge:
         if cmd["token"] != song.view["token"]:
             raise ValueError("The workspace changed. Review the latest edit and try again.")
         if op == "fork":
-            self.load(fork(song, path, cmd["token"]), take=True)
+            self.load(fork(song, path, cmd["token"]), take=True, load_id=cmd.get("load_id"))
         elif op in ("review", "run_harness"):
             if op == "review":
                 self.harness.review(song, cmd, self.catalog)
@@ -216,7 +217,7 @@ def run():
                         emit(setup_message=str(exc), setup_failed=True,
                              setup_finished=bridge.install_job is None)
                         continue
-                    emit(error=str(exc),
+                    emit(error=str(exc), load_id=cmd.get("load_id"),
                          finished=cmd["op"] == "run_harness",
                          exported=cmd["op"] == "export")
                     bridge.poll()

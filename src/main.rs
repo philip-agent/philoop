@@ -13,6 +13,7 @@ mod session;
 mod starter;
 mod style;
 mod timeline;
+mod upgrade;
 
 use bridge::{Bridge, Event, Note, Song};
 use eframe::egui::*;
@@ -42,6 +43,7 @@ enum Dialog {
     Harness,
     Install(String),
     Review(Value),
+    Recovery,
     Error(String),
 }
 
@@ -51,6 +53,7 @@ struct Studio {
     playing: bool,
     play_rect: Rect,
     stop_pressed: bool,
+    space_down: bool,
     playing_file: bool,
     visit: usize,
     pitches: bool,
@@ -63,6 +66,7 @@ struct Studio {
     status: String,
     track: usize,
     dialog: Dialog,
+    upgrade: Option<upgrade::Review>,
     canvas: Canvas,
     velocity: i32,
     name: String,
@@ -80,6 +84,8 @@ struct Studio {
     gesture: Option<(String, Value)>,
     suppressed: bool,
     save_label: String,
+    closing: bool,
+    unconfirmed: Vec<Value>,
     reloading: bool,
     projection_token: String,
 }
@@ -98,6 +104,7 @@ impl Studio {
             playing: false,
             play_rect: Rect::NOTHING,
             stop_pressed: false,
+            space_down: false,
             playing_file: false,
             visit: 0,
             pitches: false,
@@ -110,6 +117,7 @@ impl Studio {
             status: "Opening song…".into(),
             track: 0,
             dialog: Dialog::None,
+            upgrade: None,
             canvas: Canvas::default(),
             velocity: 86,
             name: String::new(),
@@ -126,13 +134,18 @@ impl Studio {
             control: None,
             gesture: None,
             suppressed: false,
-            save_label: "Saved".into(),
+            save_label: "Opening…".into(),
+            closing: false,
+            unconfirmed: vec![],
             reloading: false,
             projection_token: String::new(),
         })
     }
 
     fn event(&mut self, ev: Event) {
+        let Some(ev) = self.bridge.settle(ev) else {
+            return;
+        };
         if let Some(mut s) = ev.song {
             if !ev.opened {
                 if let Some(old) = &self.song {
@@ -152,6 +165,7 @@ impl Studio {
             }
             self.reloading = false;
             if ev.opened {
+                self.upgrade = None;
                 self.stop();
                 self.cancel_preview();
                 self.control = Some(session::Control::open(
@@ -165,7 +179,7 @@ impl Studio {
                         .clone(),
                     self.output,
                 ));
-                self.save_label = "Saved".into();
+                self.save_label = "Opening…".into();
                 s.undo = false;
                 s.redo = false;
                 self.visit = 0;
@@ -264,7 +278,9 @@ impl Studio {
         if let Some(review) = ev.review {
             self.dialog = Dialog::Review(review);
         }
-        if let Some(status) = ev.status {
+        if ev.opened {
+            self.status = "Opening song…".into();
+        } else if let Some(status) = ev.status {
             self.status = status;
         }
         if ev.exported {
@@ -406,7 +422,7 @@ impl Studio {
     }
 
     fn shortcuts(&mut self, ctx: &Context, s: &Song) {
-        if self.dialog != Dialog::None || ctx.wants_keyboard_input() {
+        if self.editing_paused() || ctx.wants_keyboard_input() {
             return;
         }
         ctx.input(|input| {
@@ -772,13 +788,8 @@ impl Studio {
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
-        if ctx.input(|i| i.viewport().close_requested()) {
-            self.stop();
-            self.cancel_preview();
-            if self.pending() {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.status = "Waiting for edits to save. Close again when saved.".into();
-            }
+        if !self.pending() && !self.opening() {
+            self.closing = false;
         }
         let song = self.song.clone();
         if let Some(s) = &song {
@@ -791,7 +802,7 @@ impl Studio {
         CentralPanel::default()
             .frame(Frame::NONE.fill(BG))
             .show(ctx, |ui| {
-                if self.dialog != Dialog::None {
+                if self.editing_paused() {
                     ui.disable();
                 }
                 if let Some(song) = &song {
@@ -833,8 +844,28 @@ impl Studio {
                     }
                 }
             });
-        self.dialogs(ctx, song.as_deref());
+        if let Some(review) = self.upgrade.clone() {
+            self.review_upgrade(ctx, &review);
+        } else {
+            self.dialogs(ctx, song.as_deref());
+        }
         self.end_input(ctx);
+        // A release or an upgrade decision can occur in the Close frame.
+        // Let every widget finish before deciding whether it is safe to exit.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.stop();
+            self.abort();
+            if self.opening() || self.pending() || matches!(self.dialog, Dialog::Error(_)) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.closing = true;
+                if self.pending() && self.upgrade.is_none() {
+                    self.status = "Waiting for edits to save. Close again when saved.".into();
+                }
+            } else if !self.unconfirmed.is_empty() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.dialog = Dialog::Recovery;
+            }
+        }
     }
 }
 

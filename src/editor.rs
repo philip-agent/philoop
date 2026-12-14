@@ -132,7 +132,7 @@ impl Studio {
             ui,
             pos2(w - 27., y),
             ph::PLUS,
-            "New take with its own undo history",
+            "New take with its own undo history. Anyone who can read the new database can access the current audio and processor files.",
             false,
         ) {
             self.new_take(s);
@@ -196,13 +196,12 @@ impl Studio {
         let y = list.bottom() + 14.;
         p.rule(pos2(0., y), pos2(w, y), LINE);
         p.bold(pos2(x, y + 26.), Align2::LEFT_CENTER, "Sounds", 16., WHITE);
-        if tool(
-            ui,
-            pos2(w - 27., y + 26.),
-            ph::PLUS,
-            "Import a WAV at the playhead",
-            false,
-        ) {
+        let import = pos2(w - 27., y + 26.);
+        #[cfg(test)]
+        {
+            self.probes.import = import;
+        }
+        if tool(ui, import, ph::PLUS, "Import a WAV at the playhead", false) {
             self.import(s);
         }
         let footer = r.bottom() - if r.height() < 650. { 178. } else { 208. };
@@ -356,7 +355,11 @@ impl Studio {
             p.bold(pos2(w - 16., y), Align2::RIGHT_CENTER, "WAV", 13., WHITE);
         }
         let y = r.bottom() - 25.;
-        let state = if self.gesture.is_some() {
+        let state = if self.opening() {
+            "Opening…"
+        } else if self.upgrade.is_some() {
+            "Awaiting approval"
+        } else if self.gesture.is_some() {
             "Auditioning"
         } else if self.pending() {
             "Saving edits…"

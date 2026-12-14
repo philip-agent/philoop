@@ -223,6 +223,7 @@ class WorkspaceTests(unittest.TestCase):
             self.call("open", path=self.source, digest=version)
             copy = self.bridge.song.ws
             self.assertEqual([call.kwargs.get("shared") for call in create.call_args_list], [True] * 3)
+            self.assertEqual([call.kwargs.get("schema") for call in create.call_args_list], [2] * 3)
             self.call("open", path=self.ws.path)
             self.assertEqual(create.call_count, 3)
         self.assertEqual(self.ws.current_token(), original)

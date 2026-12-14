@@ -55,6 +55,8 @@ pub struct Control {
     pub received: u64,
     pub pending: usize,
     pub blocked: bool,
+    pub ready: bool,
+    pub upgrade_required: bool,
     save_serial: u64,
 }
 
@@ -79,6 +81,7 @@ pub struct Change {
 
 #[derive(Default)]
 pub struct Update {
+    pub upgrade: Option<crate::upgrade::Review>,
     pub generation: u64,
     pub serial: u64,
     pub status: Value,
@@ -87,6 +90,8 @@ pub struct Update {
     pub external: bool,
     pub reset: bool,
     pub error: Option<String>,
+    pub notice: Option<String>,
+    pub reference_pitch: Option<i32>,
     pub transport: Option<u64>,
     pub queued: Duration,
     pub recovered: Vec<String>,
@@ -136,6 +141,8 @@ impl Control {
             received: 0,
             pending: 0,
             blocked: false,
+            ready: false,
+            upgrade_required: false,
             save_serial: 0,
         }
     }
@@ -144,7 +151,17 @@ impl Control {
         let serial = self.sent + 1;
         let durable = matches!(
             input["op"].as_str(),
-            Some("track" | "notes" | "note" | "clip" | "erase" | "undo" | "redo")
+            Some(
+                "track"
+                    | "notes"
+                    | "note"
+                    | "clip"
+                    | "erase"
+                    | "nudge"
+                    | "undo"
+                    | "redo"
+                    | "upgrade_choice"
+            )
         ) && input["preview"] != true;
         self.tx
             .send(Request {
@@ -171,6 +188,9 @@ impl Control {
     }
     pub fn busy(&self) -> bool {
         !self.blocked && (self.received < self.save_serial || self.pending != 0)
+    }
+    pub fn reviewing(&self) -> bool {
+        self.upgrade_required && self.received < self.save_serial
     }
     #[cfg(test)]
     pub fn block_for_test(&self, block: impl FnOnce() + Send + 'static) {
@@ -203,7 +223,11 @@ impl Control {
                 })),
             })
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(30)).unwrap()
+        rx.recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|err| {
+                let errors: Vec<_> = self.events.try_iter().filter_map(|u| u.error).collect();
+                panic!("session inspection failed ({err}): {errors:?}")
+            })
     }
 }
 
@@ -215,6 +239,10 @@ impl Drop for Control {
 
 struct Worker {
     session: Session,
+    // Only a legacy workspace needs this cold read. A gesture never queries
+    // the filesystem to decide whether to show the approval panel.
+    preflight: Option<Result<Arc<Value>>>,
+    release: Option<Value>,
     journal: Journal,
     stop: Stop,
     output: Output,
@@ -230,6 +258,8 @@ impl Worker {
     fn new(session: Session, stop: Stop, output: Output, journal: Journal) -> Self {
         Self {
             session,
+            preflight: None,
+            release: None,
             journal,
             stop,
             output,
@@ -243,6 +273,7 @@ impl Worker {
 
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
         let mut update = Update::default();
+        self.read_preflight();
         match self.journal.recover(&self.session) {
             Ok(report) => update.recovered = report,
             Err(e) => update.error = Some(format!("Could not verify pending edits. {e:#}")),
@@ -302,10 +333,25 @@ impl Worker {
                     }
                     self.serial = req.serial;
                     update.queued = req.sent.elapsed().max(Duration::from_nanos(1));
+                    let pitch = req.input["op"] == "pitch";
+                    let file = req.input["op"] == "play_file";
                     if let Err(e) = self.handle(req.input, req.generation, req.epoch, &mut update) {
-                        self.cancel();
-                        self.generation += 1;
-                        update.error = Some(format!("{e:#}"));
+                        if pitch || (file && !self.touched.is_empty()) {
+                            // Reference listening is optional. Preserve a concurrent
+                            // pencil stroke, including its original generation.
+                            let name = if pitch {
+                                "Pitch preview"
+                            } else {
+                                "WAV playback"
+                            };
+                            update.notice = Some(format!("{name} unavailable. {e:#}"));
+                        } else {
+                            if !file {
+                                self.cancel();
+                                self.generation += 1;
+                            }
+                            update.error = Some(format!("{e:#}"));
+                        }
                     }
                 }
                 let mut changed = update.queued != Duration::ZERO;
@@ -315,6 +361,7 @@ impl Worker {
                         changed = true;
                         match receipt["kind"].as_str() {
                             Some("saved") => {
+                                self.preflight = None;
                                 if let Some(id) = receipt["operation"].as_str() {
                                     update.confirmed.push(id.to_owned());
                                 }
@@ -322,7 +369,12 @@ impl Worker {
                             }
                             Some("external" | "reset" | "error") => {
                                 self.generation += 1;
+                                if self.release.is_some() {
+                                    update.upgrade = None;
+                                    update.error = Some("The workspace changed. The proposed edit was cancelled. Review the current song before trying again.".into());
+                                }
                                 self.cancel();
+                                self.read_preflight();
                                 update.external = true;
                                 update.reset |= receipt["kind"] == "reset";
                                 if receipt["kind"] == "error" {
@@ -349,11 +401,60 @@ impl Worker {
     }
 
     fn cancel(&mut self) {
+        self.release = None;
         let _ = self
             .session
             .command(json!({"op":"cancel","version":self.session.status()["version"]}));
         self.touched.clear();
         self.created.clear();
+    }
+
+    fn read_preflight(&mut self) {
+        self.preflight = (self.session.status()["upgrade_required"] == true)
+            .then(|| self.session.preflight().map(Arc::new));
+    }
+
+    fn plan(&self) -> Result<Arc<Value>> {
+        let plan = self
+            .preflight
+            .as_ref()
+            .context("Reopen the workspace to review the upgrade.")?
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("Cannot verify the upgrade. {e:#}"))?;
+        ensure!(
+            plan["token"] == self.session.status()["token"],
+            "The song changed. Review the current version before saving."
+        );
+        Ok(plan.clone())
+    }
+
+    fn decide(&mut self, choice: &Value, update: &mut Update) -> Result<()> {
+        // A delayed reply must never approve a later gesture, even on the
+        // same version of the same song.
+        if !self
+            .release
+            .as_ref()
+            .is_some_and(|cmd| cmd["gesture"] == choice["id"])
+        {
+            return Ok(());
+        }
+        let cmd = self.release.take().unwrap();
+        if choice["approved"] != true {
+            self.cancel();
+            return Ok(());
+        }
+        ensure!(
+            cmd["version"] == self.session.status()["version"],
+            "The edit has changed. Review the current song."
+        );
+        let plan = self.plan()?;
+        if let Err(err) = self.session.authorize_upgrade(&plan) {
+            self.read_preflight();
+            return Err(err.context("The upgrade was not approved. Check the current workspace."));
+        }
+        let result = self.session.command(cmd)?;
+        self.accept(result, false, update);
+        Ok(())
     }
 
     fn collect(&mut self, result: &Value) {
@@ -387,6 +488,17 @@ impl Worker {
         update: &mut Update,
     ) -> Result<()> {
         let op = input["op"].as_str().context("Missing action")?;
+        if op == "upgrade_choice" {
+            if self.generation == generation {
+                self.decide(&input, update)?;
+            }
+            return Ok(());
+        }
+        if self.release.is_some() && !matches!(op, "play" | "seek" | "repeat") {
+            // Input already in flight when the confirmation appeared cannot
+            // replace its gesture. Stop always bypasses this queue.
+            return Ok(());
+        }
         if op == "cancel" {
             self.cancel();
             return Ok(());
@@ -402,7 +514,9 @@ impl Worker {
                 self.generation == generation,
                 "Song changed. Review the selection before playing."
             );
-            if !self.session.prepared() {
+            if matches!(op, "pitch" | "play_file") {
+                self.session.prepare_audition(128, self.output)?;
+            } else if !self.session.prepared() {
                 self.session
                     .prepare(128, self.output, starter::registry())?;
             }
@@ -413,10 +527,11 @@ impl Worker {
             cmd["epoch"] = json!(epoch);
             match cmd["op"].as_str().unwrap() {
                 "pitch" => {
-                    let rate = cmd["rate"].as_u64().unwrap();
+                    let rate = cmd["rate"].as_u64().context("Missing reference rate")?;
+                    let pitch = cmd["pitch"].as_f64().context("Missing reference pitch")?;
                     self.session.audition_voice(
                         epoch,
-                        Arc::new(starter::Reference(cmd["pitch"].as_f64().unwrap(), rate)),
+                        Arc::new(starter::Reference(pitch, rate)),
                         rate * 18 / 100,
                     )?;
                 }
@@ -437,15 +552,47 @@ impl Worker {
         let state = self.session.status();
         let version = &state["version"];
         let preview = input["preview"] == true;
-        let cmd = if matches!(op, "undo" | "redo") {
+        let mut cmd = if matches!(op, "undo" | "redo") {
             // Bind to the latest accepted group on this serial owner, including
             // releases queued before Undo but not yet acknowledged by the UI.
             json!({"op":op,"version":version,"target":state[format!("{op}_target")],"gesture":Uuid::new_v4().to_string()})
         } else {
-            let edits = self.edits(&input)?;
+            let edits = if op == "nudge" {
+                self.nudge(&input, &state, update)?
+            } else {
+                self.edits(&input)?
+            };
             json!({"op":if preview {"audition"}else{"commit"},"version":version,"gesture":input["gesture"],"edits":edits})
         };
-        let result = self.session.command(cmd)?;
+        let result = if state["upgrade_required"] == true && !preview {
+            // Keep the exact release audible while the choice is open,
+            // including the last pointer movement and click-only edits.
+            if cmd["op"] == "commit" {
+                cmd["op"] = json!("audition");
+                let heard = self.session.command(cmd.clone())?;
+                self.collect(&heard);
+                cmd["version"] = heard["version"].clone();
+                cmd["op"] = json!("commit");
+            }
+            match self.session.command(cmd.clone()) {
+                Err(e) if e.is::<endpin_session::UpgradeRequired>() => {
+                    update.upgrade = Some(crate::upgrade::Review {
+                        id: cmd["gesture"].as_str().context("Missing gesture")?.into(),
+                        plan: self.plan()?,
+                    });
+                    self.release = Some(cmd);
+                    return Ok(());
+                }
+                other => other?,
+            }
+        } else {
+            self.session.command(cmd)?
+        };
+        self.accept(result, preview, update);
+        Ok(())
+    }
+
+    fn accept(&mut self, result: Value, preview: bool, update: &mut Update) {
         if let Some(id) = result["operation"].as_str() {
             self.journal.0.lock().unwrap().insert(id.to_owned());
         }
@@ -453,7 +600,44 @@ impl Worker {
         if !preview {
             self.resolve(update)
         }
-        Ok(())
+    }
+
+    /// Resolve each keypress against the last accepted intent, even when the
+    /// display or durable writer is several keypresses behind.
+    fn nudge(&self, input: &Value, state: &Value, update: &mut Update) -> Result<Vec<Value>> {
+        let kind = input["kind"].as_str().context("Missing nudge target")?;
+        let frames = state["frames"].as_u64().context("Missing duration")?;
+        let mut dx = input["dx"].as_i64().context("Missing offset")?;
+        let mut dy = input["dy"].as_i64().context("Missing interval")?;
+        let mut group = Vec::new();
+        for key in input["ids"].as_array().context("Missing selection")? {
+            let id = key.as_str().context("Invalid selection")?;
+            let object = self.session.object(kind, id);
+            let [left, right]: [u64; 2] = serde_json::from_value(object["span"].clone())
+                .context("The selection changed before this adjustment.")?;
+            dx = dx.clamp(-(left as i64), (frames - right) as i64);
+            let pitch = object["value"]["pitch"].as_i64().unwrap_or_default();
+            dy = dy.clamp(-pitch, 127 - pitch);
+            group.push((id, object, left, right, pitch));
+        }
+        let mut edits = vec![];
+        for (id, object, left, right, pitch) in group {
+            if dx != 0 {
+                let span = self.session.retime(
+                    &object["value"]["span"],
+                    [
+                        left.saturating_add_signed(dx),
+                        right.saturating_add_signed(dx),
+                    ],
+                )?;
+                edits.push(json!({"path":[kind,id,"span"],"value":span}));
+            }
+            if dy != 0 && kind == "notes" {
+                update.reference_pitch.get_or_insert((pitch + dy) as i32);
+                edits.push(json!({"path":[kind,id,"pitch"],"value":pitch+dy}));
+            }
+        }
+        Ok(edits)
     }
 
     fn edits(&mut self, input: &Value) -> Result<Vec<Value>> {

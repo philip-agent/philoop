@@ -93,6 +93,8 @@ pub struct Catalog {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Event {
+    pub load_id: Option<u64>,
+    closed: bool,
     pub song: Option<Song>,
     pub status: Option<String>,
     pub error: Option<String>,
@@ -135,7 +137,11 @@ pub fn python() -> PathBuf {
 }
 
 pub fn python_command() -> Command {
-    let mut cmd = Command::new(python());
+    background_command(python())
+}
+
+pub fn background_command(path: PathBuf) -> Command {
+    let mut cmd = Command::new(path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -149,6 +155,9 @@ pub struct Bridge {
     writer: std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
     commands: std::sync::mpsc::Sender<Value>,
     pub events: Receiver<Event>,
+    requested: u64,
+    received: u64,
+    candidate: Option<Event>,
 }
 
 impl Bridge {
@@ -194,6 +203,7 @@ impl Bridge {
                 ctx.request_repaint();
             }
             let _ = tx.send(Event {
+                closed: true,
                 error: Some("Endpin bridge closed. Check the local Roomful installation.".into()),
                 ..Default::default()
             });
@@ -204,12 +214,61 @@ impl Bridge {
             writer: _writer,
             commands,
             events,
+            requested: 0,
+            received: 0,
+            candidate: None,
         })
     }
 
-    pub fn send(&mut self, message: Value) -> std::io::Result<()> {
+    pub fn opening(&self) -> bool {
+        self.requested != self.received
+    }
+
+    /// The authoring pipe replies to loads in order. Only expose a workspace
+    /// once its following requests have settled. A failed load leaves Python
+    /// on the last successful workspace, so retain that exact reply.
+    pub fn settle(&mut self, mut event: Event) -> Option<Event> {
+        if event.closed {
+            self.received = self.requested;
+            self.candidate = None;
+            return Some(event);
+        }
+        let Some(id) = event.load_id else {
+            return (!event.opened).then_some(event);
+        };
+        if id <= self.received || id > self.requested {
+            return None;
+        }
+        self.received = id;
+        if self.opening() {
+            if event.opened {
+                self.candidate = Some(event);
+            }
+            return None;
+        }
+        if let Some(mut previous) = self.candidate.take() {
+            if !event.opened {
+                previous.error = event.error.take();
+                return Some(previous);
+            }
+        }
+        Some(event)
+    }
+
+    pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
+        let load = matches!(
+            message["op"].as_str(),
+            Some("new" | "open" | "demo" | "fork")
+        );
+        if load {
+            message["load_id"] = Value::from(self.requested + 1);
+        }
         self.commands.send(message).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Authoring bridge closed")
-        })
+        })?;
+        if load {
+            self.requested += 1;
+        }
+        Ok(())
     }
 }

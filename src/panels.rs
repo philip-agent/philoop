@@ -31,11 +31,14 @@ impl Studio {
     }
 
     pub fn import(&mut self, s: &Song) {
-        if let Some(path) = dialog(s)
+        #[cfg(not(test))]
+        let path = dialog(s)
             .set_title("Copy a WAV into this song at the playhead")
             .add_filter("WAV", &["wav"])
-            .pick_file()
-        {
+            .pick_file();
+        #[cfg(test)]
+        let (_, path) = (s, self.probes.wav_path.take());
+        if let Some(path) = path {
             self.send(json!({"op":"import","path":path,"start":self.position}));
         }
     }
@@ -65,12 +68,15 @@ impl Studio {
         } else {
             self.order.first().map_or("Full song", String::as_str)
         };
-        if let Some(path) = dialog(s)
+        #[cfg(not(test))]
+        let path = dialog(s)
             .set_file_name(format!("{} - {scope}.wav", s.title))
             .set_title("Export a new WAV")
             .add_filter("WAV audio", &["wav"])
-            .save_file()
-        {
+            .save_file();
+        #[cfg(test)]
+        let (_, path) = ((s, scope), self.probes.wav_path.take());
+        if let Some(path) = path {
             self.exporting = true;
             self.status = "Exporting WAV…".into();
             self.send(json!({"op":"export","regions":self.visits(),"path":path}));
@@ -115,6 +121,7 @@ impl Studio {
             Dialog::Install(_) => "Install a harness",
             Dialog::Section => "Name this passage",
             Dialog::Review(_) => "Review external request",
+            Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Project => "Project",
             Dialog::Rename => "Rename track",
             Dialog::Error(_) => "Roomful",
@@ -154,6 +161,27 @@ impl Studio {
     fn panel(&mut self, ui: &mut Ui, song: Option<&Song>, current: &Dialog) -> bool {
         let mut stay = true;
         match current {
+            Dialog::Recovery => {
+                ui.label("Roomful could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
+                let report = serde_json::to_string_pretty(&self.unconfirmed).unwrap();
+                ScrollArea::vertical().max_height(230.).show(ui, |ui| {
+                    ui.monospace(&report);
+                });
+                if ui.button("Copy edit details").clicked() {
+                    ui.ctx().copy_text(report);
+                }
+                if ui
+                    .add_enabled(
+                        !self.pending() && !self.opening(),
+                        Button::new("Discard this list and exit"),
+                    )
+                    .clicked()
+                {
+                    self.unconfirmed.clear();
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    return false;
+                }
+            }
             Dialog::Error(message) => {
                 ScrollArea::vertical().max_height(280.).show(ui, |ui| {
                     ui.label(message);
@@ -181,6 +209,12 @@ impl Studio {
                 if let Some(s) = song {
                     ui.label(RichText::new(&s.title).size(18.));
                     ui.label("Roomful saves edits automatically. Save a version to keep a separate, verified copy.");
+                    if !self.unconfirmed.is_empty()
+                        && ui.button("Review unconfirmed edits").clicked()
+                    {
+                        self.dialog = Dialog::Recovery;
+                        return false;
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("New song").clicked() {
                             stay = false;
@@ -252,7 +286,7 @@ impl Studio {
                 ui.separator();
                 ui.label("Open only if you trust the files and all writers. Playback and export can execute Python and native plugins with your permissions.");
                 if !digest.is_empty() {
-                    ui.label("Roomful will create a new workspace beside this file and keep the original.");
+                    ui.label("Roomful keeps the original and creates a new workspace beside it. Anyone who can read the new database can access copies of the project's audio and processor files.");
                 }
                 if ui.button("Trust and open").clicked() {
                     self.send(json!({"op":"open","path":path,"digest":digest}));

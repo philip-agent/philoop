@@ -4,6 +4,18 @@ use session::Control;
 use uuid::Uuid;
 
 impl Studio {
+    pub fn opening(&self) -> bool {
+        self.bridge.opening() || self.control.as_ref().is_some_and(|control| !control.ready)
+    }
+
+    pub fn editing_paused(&self) -> bool {
+        self.closing
+            || self.opening()
+            || self.dialog != Dialog::None
+            || self.upgrade.is_some()
+            || self.control.as_ref().is_some_and(Control::reviewing)
+    }
+
     pub fn refresh_projection(&mut self) {
         if let Some(song) = &self.song {
             self.projection_token = song.token.clone();
@@ -13,7 +25,7 @@ impl Studio {
     }
 
     pub fn pending(&self) -> bool {
-        self.control.as_ref().is_some_and(Control::busy)
+        self.upgrade.is_some() || self.control.as_ref().is_some_and(Control::busy)
     }
 
     pub fn stop(&mut self) {
@@ -27,7 +39,11 @@ impl Studio {
         self.status = "Stopped".into();
     }
 
-    fn native(&mut self, cmd: Value) {
+    pub(crate) fn native(&mut self, cmd: Value) {
+        if self.opening() && cmd["op"] != "cancel" {
+            self.status = "Opening song…".into();
+            return;
+        }
         if self.reloading && cmd["op"] != "cancel" {
             self.stop();
             self.dialog = Dialog::Error(
@@ -47,7 +63,7 @@ impl Studio {
     }
 
     pub fn preview(&mut self, mut cmd: Value) {
-        if self.suppressed {
+        if self.suppressed || self.opening() {
             return;
         }
         let (id, previous) = self
@@ -68,9 +84,9 @@ impl Studio {
         }
     }
 
-    fn abort(&mut self) {
+    pub(crate) fn abort(&mut self) {
         self.cancel_preview();
-        self.canvas.abort();
+        self.canvas.abort(&mut self.position);
         self.suppressed = true;
     }
 
@@ -93,7 +109,7 @@ impl Studio {
                 }
                 return self.native(cmd);
             }
-            "track" | "notes" | "note" | "clip" | "erase" => {
+            "track" | "notes" | "note" | "clip" | "erase" | "nudge" => {
                 if self.suppressed {
                     return;
                 }
@@ -132,6 +148,7 @@ impl Studio {
         if matches!(op, "new" | "open" | "fork" | "demo") {
             self.projection_token.clear();
             self.reloading = true;
+            self.status = "Opening song…".into();
         }
         if let Some(song) = &self.song {
             cmd["token"] = json!(song.token)
@@ -155,27 +172,50 @@ impl Studio {
         if let Some(saved) = update.saved {
             self.probes.saved = Some((saved, std::time::Instant::now()))
         }
+        if let Some(drafts) = update.drafts.as_array() {
+            for draft in drafts {
+                self.agent.change(format!("Unconfirmed edit\n{draft}"));
+                self.unconfirmed.push(json!({
+                    "workspace": self.song.as_ref().map(|song| &song.workspace),
+                    "edit": draft
+                }));
+            }
+        }
+        let state = update.status;
+        if !control.ready && state["token"].is_string() {
+            control.ready = true;
+            if !self.bridge.opening() {
+                self.save_label = "Saved".into();
+                self.status = "Song opened".into();
+            }
+        }
         for entry in update.recovered {
             self.status = entry.clone();
             self.agent.change(entry);
         }
-        if let Some(drafts) = update.drafts.as_array() {
-            for draft in drafts {
-                self.agent.change(format!("Unconfirmed edit\n{draft}"));
-            }
-        }
-        let state = update.status;
         let aborted = control.generation != update.generation;
         control.blocked = state["blocked"] == true;
+        control.upgrade_required = state["upgrade_required"] == true;
         control.generation = update.generation;
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
         let current = update.transport == Some(control.epoch());
         if aborted {
+            if self.upgrade.take().is_some() {
+                self.dialog = Dialog::Error(
+                    "The song changed before approval. The proposed edit was cancelled. Review the current song before editing again.".into(),
+                );
+            }
             self.abort();
             if !current && self.playing {
                 self.stop()
             }
+        }
+        if let Some(review) = update.upgrade {
+            self.canvas.abort(&mut self.position);
+            self.gesture = None;
+            self.suppressed = true;
+            self.upgrade = Some(review);
         }
         if current && self.playing {
             if state["starting"] == true {
@@ -249,7 +289,19 @@ impl Studio {
             if !update.drafts.is_null() {
                 self.save_label = "Check changes".into();
             }
-            self.dialog = Dialog::Error(error);
+            self.dialog = Dialog::Error(
+                if update.drafts.as_array().is_some_and(|d| !d.is_empty()) {
+                    format!("{error}\nUse Project → Review unconfirmed edits to copy these changes before closing.")
+                } else {
+                    error
+                },
+            );
+        }
+        if let Some(message) = update.notice {
+            self.status = message;
+        }
+        if let Some(pitch) = update.reference_pitch {
+            self.pitch(pitch);
         }
         if state["blocked"] == true {
             self.stop();
@@ -270,6 +322,7 @@ impl Studio {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(_) => {
                     self.stop();
+                    self.upgrade = None;
                     self.control = None;
                     self.save_label = "Save unconfirmed".into();
                     if self.dialog == Dialog::None {
@@ -298,6 +351,45 @@ impl Studio {
 
     /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
+        use eframe::egui::Event;
+        if input.viewport().close_requested() {
+            self.stop();
+        }
+        // We consume a Stop before egui can record the physical keydown.
+        // Keep that edge ourselves. Some backends omit the repeat bit.
+        let typing = ctx.wants_keyboard_input();
+        let mut focused = input.focused;
+        if !focused {
+            self.space_down = false;
+        }
+        input.events.retain(|event| match *event {
+            Event::WindowFocused(value) => {
+                focused = value;
+                if !focused {
+                    self.space_down = false;
+                }
+                true
+            }
+            Event::Key {
+                key: Key::Space,
+                pressed,
+                repeat,
+                ..
+            } => {
+                let was_down = std::mem::replace(&mut self.space_down, pressed && focused);
+                if !pressed || typing {
+                    true
+                } else if !focused || repeat || was_down {
+                    false
+                } else if self.playing {
+                    self.stop();
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => true,
+        });
         if !self.playing {
             return;
         }
@@ -312,27 +404,9 @@ impl Studio {
                 } if self.play_rect.contains(*pos)
             )
         });
-        if self.dialog == Dialog::None && pressed_stop {
+        if self.upgrade.is_none() && self.dialog == Dialog::None && pressed_stop {
             self.stop();
             self.stop_pressed = true;
-            return;
-        }
-        if ctx.wants_keyboard_input() || ctx.input(|i| i.key_down(Key::Space)) {
-            return;
-        }
-        if let Some(i) = input.events.iter().position(|e| {
-            matches!(
-                e,
-                eframe::egui::Event::Key {
-                    key: Key::Space,
-                    pressed: true,
-                    repeat: false,
-                    ..
-                }
-            )
-        }) {
-            input.events.remove(i);
-            self.stop();
         }
     }
 
@@ -349,9 +423,12 @@ impl Studio {
             )
         });
         if press {
-            self.suppressed = false
+            self.suppressed = self.opening()
+                || self.closing
+                || self.upgrade.is_some()
+                || self.control.as_ref().is_some_and(Control::reviewing);
         }
-        if (lost || escape || self.dialog != Dialog::None)
+        if (lost || escape || self.dialog != Dialog::None || self.opening())
             && (self.gesture.is_some() || self.canvas.dragging())
         {
             self.abort();

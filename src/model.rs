@@ -97,7 +97,7 @@ impl Song {
         match kind.as_str() {
             "tracks" => {
                 let t = self.tracks.iter_mut().find(|t| t.id == id)?;
-                if object.is_null() {
+                if object.is_null() && (id != "backing" || !t.instruments.is_empty()) {
                     return None;
                 }
                 let old_gain = t.gain;
