@@ -1,0 +1,315 @@
+//! The standard host suite is interpreter-free. These trusted compiler tests
+//! require explicit opt-in. Only the separate parity test invokes CPython.
+use airlathe_core::{
+    helper,
+    processor::*,
+    session::{Edit, Output, Session},
+    Wave,
+};
+use anyhow::{ensure, Result};
+use std::{fs, time::Instant};
+
+fn arc() -> Spec {
+    serde_json::from_str(include_str!("../examples/processors/arc.json")).unwrap()
+}
+fn glaze() -> Spec {
+    serde_json::from_str(include_str!("../examples/processors/glaze.json")).unwrap()
+}
+fn e(frame: u64, index: u32, value: f32) -> Event {
+    Event {
+        frame,
+        index,
+        value,
+    }
+}
+fn build(s: &Spec) -> Result<Program> {
+    Toolchain::discover().compile(s, &s.digest())
+}
+fn stage(p: &Program, events: Vec<Event>) -> Result<Stage> {
+    Ok(Stage {
+        spec: p.spec().clone(),
+        artifact: p.archive()?,
+        events,
+    })
+}
+fn patch() -> Result<Chain> {
+    Ok(Chain {
+        version: 1,
+        rate: 48000,
+        frames: 48000,
+        chain: vec![
+            stage(
+                &build(&arc())?,
+                vec![
+                    e(13, 1, 1.),
+                    e(4095, 0, 441.),
+                    e(4095, 0, 440.),
+                    e(47000, 1, 0.),
+                ],
+            )?,
+            stage(&build(&glaze())?, vec![e(18003, 0, 0.875)])?,
+        ],
+    })
+}
+fn render(chain: &Chain, block: usize) -> Result<Vec<[f32; 2]>> {
+    let mut s = chain.prepare(&chain.inspect()?, block, Output::Manual)?;
+    s.play(0, vec![[0, chain.frames]], false)?;
+    s.pull(chain.frames as usize)
+}
+
+#[test]
+fn inspect_sources_without_tools() -> Result<()> {
+    assert_eq!(
+        arc().source,
+        include_str!("../examples/processors/arc.py").replace("\r\n", "\n")
+    );
+    assert_eq!(
+        glaze().source,
+        include_str!("../examples/processors/glaze.py").replace("\r\n", "\n")
+    );
+    let mut tools = Toolchain::discover();
+    tools.python_compiler = None;
+    let s = arc();
+    s.validate()?;
+    assert!(tools
+        .compile(&s, "")
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("authorized"));
+    assert!(tools
+        .compile(&s, &s.digest())
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("AIRLATHE_PYTHON_COMPILER"));
+    let report = helper(env!("CARGO_BIN_EXE_airlathe"))
+        .env("PATH", "")
+        .env_remove("AIRLATHE_PYTHON_COMPILER")
+        .args(["describe", "--section", "processors"])
+        .output()?;
+    let info: serde_json::Value = serde_json::from_slice(&report.stdout)?;
+    assert_eq!(info["python"]["compiler_found"], false);
+    assert_eq!(info["archive_playback"], true);
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn python_edits_and_cold_archive() -> Result<()> {
+    let chain = patch()?;
+    let old = chain.inspect()?;
+    let a = render(&chain, 128)?;
+    assert!(a.iter().flatten().any(|v| v.abs() > 0.15));
+    assert!(a[..13].iter().all(|x| *x == [0.; 2]));
+    assert_eq!(a, render(&chain, 73)?);
+    let mut b = chain.clone();
+    b.chain[0].events.insert(1, e(500, 0, 660.));
+    assert!(b.prepare(&old, 128, Output::Manual).is_err());
+    let other = render(&b, 128)?;
+    assert_eq!(&a[..500], &other[..500]);
+    assert_ne!(a[510], other[510]);
+    let mut c = chain.clone();
+    c.chain[1].events[0].value = 0.125;
+    let other = render(&c, 128)?;
+    assert_eq!(&a[..18003], &other[..18003]);
+    assert_ne!(a[18003], other[18003]);
+    for (i, before, after) in [(0, "1.5 -", "1.1 -"), (1, "0.5 * drive", "0.2 * drive")] {
+        let mut changed = chain.clone();
+        let stage = &mut changed.chain[i];
+        stage.spec.source = stage.spec.source.replace(before, after);
+        assert!(Program::restore(&stage.spec, &stage.artifact).is_err());
+        stage.artifact = build(&stage.spec)?.archive()?;
+        assert_ne!(render(&changed, 64)?, a);
+    }
+    let mut invalid = arc();
+    invalid.source = "import numpy as np\n".to_string() + &invalid.source;
+    let err = build(&invalid).err().unwrap();
+    assert!(
+        err.to_string()
+            .contains("processor.py:1:1: imports are unsupported"),
+        "{err}"
+    );
+    assert_eq!(a, render(&chain, 127)?);
+    let mut session = chain.prepare(&old, 32, Output::Manual)?;
+    session.play(0, vec![[0, 1536]], true)?;
+    let looped = session.pull(3200)?;
+    assert_eq!(&looped[..1536], &a[..1536]);
+    assert_eq!(&looped[1536..3072], &a[..1536]);
+    let epoch = session.stop_handle().stop();
+    assert_eq!(session.pull(128)?, [[0.; 2]; 128]);
+    assert!(session.play(0, vec![[0, 128]], false).is_err());
+    session.play(epoch, vec![[0, 256]], false)?;
+    assert_eq!(session.pull(256)?, a[..256]);
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("chain.json");
+    let out = dir.path().join("play.wav");
+    fs::write(&file, serde_json::to_vec(&chain)?)?;
+    let done = helper(env!("CARGO_BIN_EXE_airlathe"))
+        .current_dir(dir.path())
+        .env("PATH", "")
+        .env_remove("AIRLATHE_PYTHON_COMPILER")
+        .env("AIRLATHE_PYTHON", "missing")
+        .args(["processor-render"])
+        .arg(&file)
+        .args(["--authorize", &old, "--wav"])
+        .arg(&out)
+        .output()?;
+    ensure!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert_eq!(Wave::open(&out)?.read(0, a.len())?, a.as_flattened());
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn novel_source_stereo_state_and_faults() -> Result<()> {
+    let mut s = glaze();
+    s.source = r#"held: float = 0.25
+def soften(x: float, weight: float) -> float:
+    for _ in range(3):
+        x = x * weight
+    return x
+
+def tick(rate: float, sample: float, drive: float) -> float:
+    global held
+    held = sample + soften(held, drive)
+    return held
+"#
+    .into();
+    let p = build(&s)?;
+    let packet = p.archive()?;
+    for key in ["waspy-1.0.0", "compiler_lock", "intermediate"] {
+        assert_eq!(packet["recipe"][key].as_str().unwrap().len(), 64);
+    }
+    let mut guest = p.instantiate(48000)?;
+    let mut block = [[1., 0.], [0., -1.]];
+    guest.process(0, &mut block, &[e(0, 0, 0.5)])?;
+    assert_eq!(block, [[1.03125, 0.03125], [0.12890625, -0.99609375]]);
+    let state = guest.checkpoint()?;
+    let mut y = [[0.; 2]; 128];
+    guest.process(2, &mut y, &[])?;
+    let mut resumed = Program::restore(&s, &packet)?.instantiate(48000)?;
+    resumed.resume(&state)?;
+    let mut z = [[0.; 2]; 128];
+    resumed.process(2, &mut z, &[])?;
+    assert_eq!(y, z);
+    guest.reset()?;
+    let mut next = [[1., 0.], [0., -1.]];
+    guest.process(0, &mut next, &[e(0, 0, 0.5)])?;
+    assert_eq!(next, block);
+
+    s.source =
+        "def tick(rate: float, sample: float, drive: float) -> float:\n    return sample / drive\n"
+            .into();
+    let mut risky = build(&s)?.instantiate(48000)?;
+    let mut frame = [[1.; 2]];
+    assert!(risky.process(0, &mut frame, &[e(0, 0, 0.)]).is_err());
+    assert_eq!(frame, [[0.; 2]]);
+    risky.reset()?;
+    frame = [[1.; 2]];
+    risky.process(0, &mut frame, &[e(0, 0, 0.5)])?;
+    assert_eq!(frame, [[2.; 2]]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn voice_cost_128() -> Result<()> {
+    let a = build(&arc())?;
+    let b = build(&glaze())?;
+    for count in [1, 4, 8] {
+        let mut s = Session::new(48000, 128, Output::Manual)?;
+        let mut edits = vec![
+            Edit::Bus {
+                id: 0,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 0,
+                effect: Box::new(b.scheduled(48000, vec![e(400, 0, 0.8)])?),
+            },
+        ];
+        for id in 1..=count {
+            edits.push(Edit::Bus {
+                id,
+                parent: Some(0),
+                level: [0.1; 2],
+            });
+            edits.push(Edit::Insert {
+                id,
+                effect: Box::new(
+                    a.scheduled(48000, vec![e(0, 0, 110. * id as f32), e(13, 1, 1.)])?,
+                ),
+            });
+        }
+        s.submit(0, 1, edits)?;
+        s.play(0, vec![[0, 300000]], false)?;
+        s.pull(6400)?;
+        let mut times = Vec::with_capacity(2000);
+        for _ in 0..2000 {
+            let begin = Instant::now();
+            let samples = s.pull(128)?;
+            times.push(begin.elapsed().as_micros());
+            std::hint::black_box(samples);
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{count} voices + stereo effect, 128 frames us p50={} p95={} p99={} max={} over={}",
+            times[999],
+            times[1899],
+            times[1979],
+            times[1999],
+            times.iter().filter(|&&t| t > 2666).count()
+        );
+    }
+    Ok(())
+}
+
+// The reference consists exclusively of the two trusted test fixtures
+// embedded at compile time. Never evaluate a supplied Spec or a project here.
+#[test]
+#[ignore = "separate opt-in CPython parity oracle for reviewed example files"]
+fn reference_440() -> Result<()> {
+    let source = concat!(
+        include_str!("../examples/processors/arc.py"),
+        "\nvoice = tick\n",
+        include_str!("../examples/processors/glaze.py"),
+        r#"
+import sys, struct
+def f32(x):
+    return struct.unpack('<f', struct.pack('<f', x))[0]
+for i in range(48000):
+    gate = 1.0 if 13 <= i < 47000 else 0.0
+    dry = f32(voice(48000.0, 440.0, gate, 0.25))
+    drive = f32(0.4) if i < 18003 else 0.875
+    y = tick(48000.0, dry, drive)
+    sys.stdout.buffer.write(struct.pack('<ff', y, y))
+"#
+    );
+    let python = std::env::var_os("AIRLATHE_REFERENCE_PYTHON")
+        .expect("set AIRLATHE_REFERENCE_PYTHON to trusted CPython");
+    let result = helper(python)
+        .args(["-I", "-B", "-S", "-c", source])
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let audio = render(&patch()?, 128)?;
+    assert_eq!(result.stdout.len(), audio.len() * 8);
+    for (i, frame) in audio.iter().enumerate() {
+        assert_eq!(
+            bytemuck::bytes_of(frame),
+            &result.stdout[8 * i..8 * i + 8],
+            "frame {i}"
+        );
+    }
+    Ok(())
+}

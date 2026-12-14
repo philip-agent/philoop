@@ -39,7 +39,14 @@ class BatchInteropTests(unittest.TestCase):
         result = _process.check_output(
             [sys.executable, "-m", "airlathe", "describe", "--section", "processors"],
             cwd=ROOT, timeout=20)
-        self.assertEqual(json.loads(result), self.cli("describe", "--section", "processors"))
+        full = _process.check_output([sys.executable, "-m", "airlathe", "describe"], cwd=ROOT, timeout=20)
+        info = self.cli("describe", "--section", "processors")
+        self.assertIn("python", info["languages"])
+        self.assertTrue(info["archive_playback"])
+        self.assertEqual(json.loads(result), info)
+        self.assertEqual(json.loads(full)["processors"], info)
+        self.assertEqual(ep.describe()["processors"], info)
+        self.assertEqual(self.cli("describe")["processors"], info)
 
     def test_python_and_standalone_can_read_each_others_runs(self):
         p = ep.load(ROOT / "examples/native.json")

@@ -247,9 +247,14 @@ fn describe(options: &Value, checkout: bool) -> Result<Value> {
         "nodes":{"osc":{"op":"patch","graph":info["live"]["example"]}}});
     info["example_files"] = json!({});
     info["usage"] = json!(USAGE);
+    let tools = airlathe_core::processor::Toolchain::discover();
     info["processors"] = json!({
-        "abi":1,"languages":["c","cpp","rust","faust","cmajor"],
-        "tools":airlathe_core::processor::Toolchain::discover(),
+        "abi":1,"languages":["c","cpp","rust","faust","cmajor","python"],
+        "tools":tools,
+        "archive_playback":true,
+        "python":{"profile":"typed scalar floats, independent stereo effect state",
+                  "compiler_found":tools.python_compiler.as_ref().is_some_and(|p|p.is_absolute() && p.is_file()),
+                  "interpreter_required":false},
         "execution":"isolated wasm32; explicit trusted builds only",
         "chain":"one stereo instrument then up to 15 effects; independent of Batch v1",
         "controls":32,"latency":0,"events_per_frame":64,"memory_bytes":131072,

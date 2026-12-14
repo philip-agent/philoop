@@ -1,6 +1,6 @@
 # Airlathe
 
-Airlathe is a programmable audio runtime for agents and musicians. Write [editable stereo processors](docs/processors.md) in C, C++, Rust, Faust or Cmajor. Author and export a chain with the Rust CLI, or use the same processors in a persistent Rust session. Inspect the [source examples](core/examples/processors) and run `airlathe describe --section processors --pretty` for compiler discovery. Reopen approved archives without compilers or Python.
+Airlathe is a programmable audio runtime for agents and musicians. Write [editable stereo processors](docs/processors.md) in C, C++, Rust, Faust, Cmajor or [typed Python](docs/processors.md#typed-python). Author and export a chain with the Rust CLI, or use the same processors in a persistent Rust session. Inspect the [source examples](core/examples/processors) and run `airlathe describe --section processors --pretty` for compiler discovery. Reopen approved archives without compilers or Python.
 
 Existing JSON signal graphs and Python processors remain supported.
 

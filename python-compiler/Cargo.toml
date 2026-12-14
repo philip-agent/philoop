@@ -1,0 +1,16 @@
+[package]
+name = "airlathe-python"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+rustpython-parser = "=0.4.0"
+waspy = { version = "=1.0.0", default-features = false }
+wasm-encoder = "=0.243.0"
+wasmparser = "=0.243.0"
+
+[profile.release]
+opt-level = 1

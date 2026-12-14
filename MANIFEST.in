@@ -4,7 +4,8 @@ include airlathe.cmd airlathe/capabilities.json airlathe/project.schema.json
 include tests/__init__.py tests/_process.py tests/clap_fixture.py tests/fixture.clap.c
 include core/Cargo.toml core/Cargo.lock LICENSE-MIT LICENSE-APACHE
 include core/src/processor/*.rs core/src/processor/*.h core/src/processor/*.rs.in
-include core/examples/processors/*.json docs/processors.md
+include core/examples/processors/*.json core/examples/processors/*.py docs/processors.md
+include python-compiler/Cargo.toml python-compiler/Cargo.lock python-compiler/src/*.rs
 include tests/test_distribution.py tests/test_native_batch.py
 include core/src/cli.rs core/src/batch/*.rs
 include core/src/batch/tests/*.rs core/tests/*.rs core/tests/common/mod.rs

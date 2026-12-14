@@ -55,9 +55,29 @@ The [examples](../core/examples/processors) are independent DSP sources inside e
 | `cpp` | `width.json`, same Clang driver, freestanding C++ without exceptions, RTTI or standard library. Same tick signature. |
 | `rust` | `warm.json`, rustc 1.98.1 with matching wasm32-unknown-unknown core. Define `fn tick(rate:f32, knobs:&[f32;32], input:[f32;2])->[f32;2]`. A single no_std translation unit is emitted directly as an object without Cargo or build scripts. |
 | `faust` | `fold.json`, [Faust](https://faustdoc.grame.fr/manual/compiler/) 2.95.5 single-precision C export and a small UI architecture. Zero or two inputs, two outputs. Match every writable zone by label. Sliders, buttons and numeric entries are supported. Only elementary arithmetic and a small set of builtins such as fabsf, floorf and sqrtf are available. |
-| `cmajor` | `echo.json`, [Cmajor](https://github.com/cmajor-lang/cmajor) 1.0.3209. Experimental adapter tied to the one-frame llvm-wasm32 export and generated layout. One float<2> input stream for effects, followed by float value inputs in control order, one float<2> output. A fixed manifest is generated locally. The JS exporter supplies endpoint and size metadata only. No JS executes. State limited to 32 KiB. Recheck the layout against each new compiler. |
+| `cmajor` | `echo.json`, [Cmajor](https://github.com/cmajor-lang/cmajor) 1.0.3209. Experimental adapter tied to the one-frame llvm-wasm32 export and generated layout. One stereo stream input for effects, float value inputs in control order and one stereo stream output. A fixed manifest is generated locally. The JS exporter supplies endpoint and size metadata only. No JS executes. State limited to 32 KiB. Recheck the layout against each new compiler. |
+| `python` | [Arc](../core/examples/processors/arc.py) and [Glaze](../core/examples/processors/glaze.py), RustPython parser 0.4.0 and [Waspy](https://crates.io/crates/waspy/1.0.0) 1.0.0 in a separate locked compiler. No external linker. |
 
-All use wasm-ld (tested 19.1.7). Select tools with `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ` and `AIRLATHE_RUSTC`. Prefer a direct rustc executable over a toolchain proxy. `AIRLATHE_RUST_SYSROOT` optionally points to a matching isolated target sysroot. Neither compilers nor third-party SDKs ship with the executable. Cmajor publishes [GPL/commercial terms](https://github.com/cmajor-lang/cmajor/blob/main/LICENSE.md). Review distribution terms separately before bundling engines or generated products.
+**Existing Cmajor archives.** Early builds assumed stream offsets and could produce silence for reordered declarations. Restoring such an archive preserves its original audio, including silence. Explicitly review and rebuild the source using the layout-aware adapter, audition the result, and independently approve the new artifact digest before adoption. Nothing replaces an approved build automatically.
+
+The first five languages use wasm-ld (tested 19.1.7). Select tools with `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ` and `AIRLATHE_RUSTC`. Prefer a direct rustc executable over a toolchain proxy. `AIRLATHE_RUST_SYSROOT` optionally points to a matching isolated target sysroot. Neither compilers nor third-party SDKs ship with the executable. Cmajor publishes [GPL/commercial terms](https://github.com/cmajor-lang/cmajor/blob/main/LICENSE.md). Review distribution terms separately before bundling engines or generated products.
+
+## Typed Python
+
+Build the optional compiler from the reviewed checkout. Keep it outside project directories. It needs no Python interpreter and never executes project code during compilation. The ordinary Rust host does not build this helper.
+
+```powershell
+cargo build --manifest-path python-compiler/Cargo.toml --locked --release
+$env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path python-compiler/target/release/airlathe-python.exe).Path
+.\core\target\release\airlathe.exe describe --section processors
+```
+
+On Unix use the executable without the .exe suffix. Both full and section discovery in the native CLI and optional Python API expose `processors`. The `python.compiler_found` flag reports a file, without starting it. Playback of authorized archives needs only the host (`archive_playback`). Select `arc` and `glaze` in the first render example after reviewing those files. To edit an external .py, read its UTF-8 text into `spec.source` and save that new Spec before review. The .py examples match the JSON sources with LF endings. Only the inline source participates in the identity.
+
+* Use `def tick(rate: float, freq: float, gate: float, level: float) -> float:` for Arc. Instruments return one value copied to both channels. Effects like Glaze use `def tick(rate: float, sample: float, drive: float) -> float:` with independent state per channel. After rate and any input sample, name each control in the exact order in the Spec. Choose ordinary Python identifiers. Scalar calculations use float64 with float32 audio and control boundaries.
+* Declare up to 128 module globals before functions, for example `phase: float = 0.0`. Declare writes with `global phase` at function entry. Use up to 32 functions, each with typed positional floats, explicit float return on all paths and calls only to earlier helpers. Use scalar assignments, finite float literals, unary minus, addition, subtraction, multiplication, division and `if` with a single comparison. Division by zero can trap. Use `for _ in range(3):` for a fixed index-free repetition of 1 through 16 iterations. The compiler expands these on the syntax tree under a separate size budget.
+* No imports (including NumPy or math), arrays, dynamic calls, classes, decorators, arbitrary module statements, recursion or data-dependent loops. Use `1.0` for a float. Source diagnostics identify `processor.py:line:column`. Unsupported compiler output fails at the tick definition. Large or expensive code can still exceed ABI limits.
+* The compiler parses Python, validates the profile and gives Waspy the checked tree. It validates the generated Wasm, walks direct calls from initialization and tick, checks signatures and scalar operations, and moves globals to fixed per-channel memory. Guarded exception and cleanup calls in Waspy's division path become traps. No heap, host imports or generic Python runtime are linked. The host independently validates and meters the resulting ABI module. The archive recipe includes SHA-256 of the compiler executable, embedded Cargo lock and intermediate Wasm. A new compiler may yield a different artifact identity.
 
 ## Boundaries and limits
 
@@ -76,6 +96,15 @@ cargo test --manifest-path core/Cargo.toml --release --locked --test processors 
 
 The second command opts into compilation of reviewed synthetic sources, including intentionally faulting guests. Filter by `native_proof` for the C and Faust smoke test. `revise_replay_and_export` compares paced capture to an export in a fresh process with an empty PATH, edits both sources, rejects an invalid build and checks recovery. `chord_edits_jump_stop_and_cost` compares overlapping voices through a shared insert after changing a note and parameter mid-play. `more_languages` checks C++, Rust and Cmajor against expected impulse responses. No speaker or microphone is used.
 
+For typed Python after selecting the compiler, run the following from the repository root.
+
+```sh
+cargo test --manifest-path python-compiler/Cargo.toml --release --locked
+cargo test --manifest-path core/Cargo.toml --release --locked --test python_dsp -- --include-ignored --skip reference_440 --nocapture --test-threads 1
+```
+
+This checks both source examples, a different feedback algorithm, time-varying controls, checkpoint recovery, rejection paths, a cold process with an empty PATH and 128-frame costs with concurrent voices. To compare 48,000 stereo frames with trusted CPython, set `AIRLATHE_REFERENCE_PYTHON` to its absolute path and run `cargo test --manifest-path core/Cargo.toml --release --locked --test python_dsp -- --ignored --exact reference_440`. This separate oracle executes only the two embedded, reviewed example files.
+
 ## Other routes, untested
 
 * [JSFX/EEL2 via ysfx](https://github.com/jpcima/ysfx) could run a script host in a separate process. Account for imports, file access, block/sample phases and serialization. No REAPER installation is part of this proof.
@@ -86,4 +115,4 @@ The second command opts into compilation of reviewed synthetic sources, includin
 
 ## Migration inventory
 
-The Rust library and CLI own this build, playback, inspection, listening and export path. Batch v1, the shared store, CLAP, WAV conversion, Live patches and recording retain their existing contracts. Existing Python processors still require Python and NumPy, as do the Python API, script launcher, custom monitor workers and reference mixer. Python experiment generators and wheel packaging remain optional. There is no automatic translation of arbitrary Python DSP or insertion of these new stages into a Batch v1 node. Preserve legacy projects and their environment. For migration, rebuild a chosen processor from reviewed source, compare it against an authorized reference, then save its versioned Stage alongside the original materials.
+The Rust library and CLI own this build, playback, inspection, listening and export path. Batch v1, the shared store, CLAP, WAV conversion, Live patches and recording retain their existing contracts. Existing Batch Python processors still require Python and NumPy, as do the Python API, script launcher, custom monitor workers and reference mixer. Python experiment generators and wheel packaging remain optional. There is no automatic translation of arbitrary Python DSP or insertion of these new stages into a Batch v1 node. Preserve legacy projects and their environment. For migration, rebuild a chosen processor from reviewed source, compare it against an authorized reference, then save its versioned Stage alongside the original materials.

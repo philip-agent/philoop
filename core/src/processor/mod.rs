@@ -30,6 +30,7 @@ pub enum Language {
     Rust,
     Faust,
     Cmajor,
+    Python,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +186,14 @@ impl Program {
             "invalid recipe"
         );
         let recipe: Recipe = serde_json::from_value(archive["recipe"].clone())?;
+        if spec.language == Language::Python {
+            ensure!(
+                ["waspy-1.0.0", "compiler_lock", "intermediate"]
+                    .iter()
+                    .all(|key| recipe.contains_key(*key)),
+                "missing typed Python build provenance"
+            );
+        }
         ensure!(
             archive["digest"] == Self::identity(spec, &bytes, &recipe),
             "processor artifact mismatch"

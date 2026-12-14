@@ -3,6 +3,7 @@
 import inspect
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from . import _native
@@ -181,4 +182,12 @@ def describe():
     info["execution"]["core"]["present"] = _mix.LIBRARY.is_file()
     info["transport"].update(_mix.describe(), binary_present=transport.BINARY.is_file())
     info["plugins"]["vst3_build_present"] = vst3.available()
+    # Keep discovery usable before the first native build. The worker reads
+    # operator configuration only and never compiles or launches a tool here.
+    info["processors"] = {"archive_playback": False}
+    if _native.WORKER.is_file():
+        raw = subprocess.check_output(
+            [_native.WORKER, "describe", "--section", "processors"],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        info["processors"] = json.loads(raw)
     return info

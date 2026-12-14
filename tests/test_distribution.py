@@ -26,4 +26,6 @@ class DistributionTests(unittest.TestCase):
             name = path.relative_to(ROOT).as_posix()
             self.assertTrue(any(fnmatchcase(name, p) for p in manifest), name)
             self.assertTrue(any(fnmatchcase(name, p) and "!" + p in allowed for p in docker), name)
-        self.assertIn("docs/processors.md", manifest)
+        for name in ["docs/processors.md", "core/examples/processors/*.py", "python-compiler/Cargo.toml",
+                     "python-compiler/Cargo.lock", "python-compiler/src/*.rs"]:
+            self.assertIn(name, manifest)

@@ -8,6 +8,7 @@ __pycache__/
 *.egg-info/
 build/
 /core/target/
+/python-compiler/target/
 *.wav.json
 dist/
 *.dll

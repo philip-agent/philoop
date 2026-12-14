@@ -13,6 +13,7 @@ pub struct Toolchain {
     pub faust: Option<PathBuf>,
     pub rustc: Option<PathBuf>,
     pub cmaj: Option<PathBuf>,
+    pub python_compiler: Option<PathBuf>,
 }
 
 fn find(key: &str, name: &str) -> Option<PathBuf> {
@@ -54,6 +55,7 @@ impl Toolchain {
             rustc: find("AIRLATHE_RUSTC", "rustc"),
             faust: find("AIRLATHE_FAUST", "faust"),
             cmaj: find("AIRLATHE_CMAJ", "cmaj"),
+            python_compiler: find("AIRLATHE_PYTHON_COMPILER", "airlathe-python"),
         }
     }
 
@@ -67,6 +69,9 @@ impl Toolchain {
         );
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
+        if spec.language == Language::Python {
+            return self.typed_python(spec, dir);
+        }
         if spec.language == Language::Rust {
             fs::write(
                 dir.join("unit.rs"),
@@ -99,7 +104,7 @@ impl Toolchain {
                 ),
                 Language::Faust => self.faust_source(spec, dir)?,
                 Language::Cmajor => self.cmajor_source(spec, dir)?,
-                Language::Rust => unreachable!(),
+                Language::Rust | Language::Python => unreachable!(),
             };
             let cpp = spec.language == Language::Cpp;
             let file = if cpp { "unit.cpp" } else { "unit.c" };
@@ -186,6 +191,51 @@ impl Toolchain {
             recipe.insert(name.into(), format!("{:x}", digest.finalize()));
         }
         Program::load(spec, fs::read(file)?, recipe)
+    }
+
+    fn typed_python(&self, spec: &Spec, dir: &Path) -> Result<Program> {
+        // Keep the reviewed Python bytes intact. Only this named authoring
+        // compiler sees them. Neither a Python interpreter nor Cargo is run.
+        fs::write(dir.join("processor.py"), &spec.source)?;
+        let mut args = vec![
+            "--compile-reviewed",
+            if spec.kind == Kind::Effect {
+                "effect"
+            } else {
+                "instrument"
+            },
+        ];
+        args.extend(spec.controls.iter().map(|c| c.name.as_str()));
+        run(
+            dir,
+            &self.python_compiler,
+            "airlathe-python (AIRLATHE_PYTHON_COMPILER)",
+            &args,
+        )?;
+        let path = dir.join("unit.wasm");
+        ensure!(
+            fs::metadata(&path)?.len() <= MAX_MODULE as u64,
+            "oversized module"
+        );
+        let recipe = Recipe::from([
+            (
+                "waspy-1.0.0".into(),
+                crate::batch::sha(
+                    self.python_compiler
+                        .as_deref()
+                        .context("missing Python compiler")?,
+                )?,
+            ),
+            (
+                "compiler_lock".into(),
+                crate::batch::sha(&dir.join("compiler.lock"))?,
+            ),
+            (
+                "intermediate".into(),
+                crate::batch::sha(&dir.join("waspy.wasm"))?,
+            ),
+        ]);
+        Program::load(spec, fs::read(path)?, recipe)
     }
 
     // cmaj's one-frame LLVM exporter produces wasm32 assembly. Its JS
