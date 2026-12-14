@@ -1,4 +1,5 @@
 """Independent agent authoring, public playback control and offline eligibility."""
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,46 @@ from airlathe import audio
 
 
 class PlaybackTests(unittest.TestCase):
+    def test_double_wav_matches_batch_through_offsets_and_eof(self):
+        def write_double(path, samples):
+            frames, channels = samples.shape
+            width = 8 * channels
+            fmt = struct.pack("<HHIIHHH", 3, channels, 48000, 48000 * width, width, 64, 0)
+            data = samples.astype("<f8").tobytes()
+            body = (b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+                    + b"fact" + struct.pack("<II", 4, frames)
+                    + b"data" + struct.pack("<I", len(data)) + data)
+            path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+        with tempfile.TemporaryDirectory() as tmp, ep.Playback(block=128) as player:
+            path = Path(tmp) / "double.wav"
+            for key, (frames, channels) in enumerate(((12000, 1), (270003, 2)), 1):
+                samples = np.linspace(-1.25, 1.5, frames * channels).reshape(frames, channels)
+                write_double(path, samples)
+                original = path.read_bytes()
+                rate, offline = audio.read(path)
+                self.assertEqual(rate, 48000)
+                np.testing.assert_array_equal(offline, samples.T.astype(np.float32))
+                self.assertEqual(player.wav(key, path), frames)
+                self.assertEqual(path.read_bytes(), original)
+                path.unlink()
+                offset = 4095
+                length = frames - offset + 5
+                player.audition(0, dict(id=1, bus=0, media=key, start=7, stop=7 + length,
+                                        offset=offset))
+                heard = player.pull(length)
+                expected = np.broadcast_to(offline[:, offset:], (2, frames - offset))
+                np.testing.assert_array_equal(heard[:, :-5], expected)
+                np.testing.assert_array_equal(heard[:, -5:], 0)
+                self.assertEqual(player.status()["gaps"], 0)
+
+            for bad in (np.nan, np.inf, 1e100):
+                samples[-1, -1] = bad
+                write_double(path, samples)
+                with self.assertRaisesRegex(ValueError, "nonfinite"):
+                    player.wav(3, path)
+            player.pcm(3, [[1.0], [1.0]])  # Failed reads never bind the ID.
+
     def test_insert_control_preserves_delay_memory(self):
         graph = dict(nodes={"x": dict(op="input", channel=0),
                             "echo": dict(op="delay", input="x", frames=2),

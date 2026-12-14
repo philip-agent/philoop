@@ -263,27 +263,24 @@ impl Bank {
     }
     pub fn wav(&mut self, id: u64, path: &Path) -> Result<u64> {
         self.check(id)?;
-        let mut reader = hound::WavReader::open(path)?;
-        let spec = reader.spec();
+        let mut reader = crate::wave::Wave::open(path)?;
+        let channels = reader.channels;
         ensure!(
-            matches!(spec.channels, 1 | 2) && spec.sample_rate == self.rate,
+            matches!(channels, 1 | 2) && reader.rate == self.rate as usize,
             "expected mono or stereo WAV at session rate"
         );
-        let len = reader.duration() as u64;
-        ensure!(
-            len > 0 && (1..=32).contains(&spec.bits_per_sample),
-            "empty or invalid WAV"
-        );
-        if len <= 262144 && len as usize <= RESIDENT - self.resident {
-            let audio = crate::plan::Audio::decode(reader)?;
-            self.pcm(
-                id,
-                audio
-                    .samples()
-                    .chunks_exact(audio.channels)
-                    .map(|x| [x[0], x[audio.channels - 1]])
-                    .collect(),
-            )?;
+        let len = reader.frames as u64;
+        if reader.frames <= 262144 && reader.frames <= RESIDENT - self.resident {
+            let mut pcm = Vec::with_capacity(reader.frames);
+            reader.stream(0, reader.frames, |samples| {
+                pcm.extend(
+                    samples
+                        .chunks_exact(channels)
+                        .map(|x| [x[0], x[channels - 1]]),
+                );
+                Ok(())
+            })?;
+            self.pcm(id, pcm)?;
         } else {
             ensure!(
                 self.assets
@@ -294,28 +291,16 @@ impl Bank {
                 "streaming file limit exceeded"
             );
             let mut file = BufWriter::new(tempfile::tempfile()?);
-            let scale = 2f32.powi(1 - spec.bits_per_sample as i32);
-            let mut next = || -> Result<f32> {
-                let x = match spec.sample_format {
-                    hound::SampleFormat::Float => {
-                        reader.samples::<f32>().next().context("short WAV")??
+            reader.stream(0, reader.frames, |samples| {
+                if channels == 2 {
+                    file.write_all(bytemuck::cast_slice(samples))?;
+                } else {
+                    for &x in samples {
+                        file.write_all(bytemuck::bytes_of(&[x, x]))?;
                     }
-                    hound::SampleFormat::Int => {
-                        reader.samples::<i32>().next().context("short WAV")?? as f32 * scale
-                    }
-                };
-                ensure!(x.is_finite(), "non-finite WAV sample");
-                Ok(x)
-            };
-            for _ in 0..len {
-                let l = next()?;
-                let r = if spec.channels == 1 { l } else { next()? };
-                file.write_all(bytemuck::bytes_of(&[l, r]))?;
-            }
-            ensure!(
-                reader.len() as u64 == len * spec.channels as u64,
-                "partial WAV frame"
-            );
+                }
+                Ok(())
+            })?;
             self.assets.insert(
                 id,
                 Asset::File(Arc::new(Disk {

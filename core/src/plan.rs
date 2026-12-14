@@ -57,51 +57,27 @@ pub struct Audio {
 
 impl Audio {
     pub fn read(path: &Path) -> Result<Self> {
-        let reader = hound::WavReader::open(path).context("cannot open WAV")?;
-        Self::decode(reader)
-    }
-
-    pub(crate) fn decode(mut reader: hound::WavReader<impl std::io::Read>) -> Result<Self> {
-        let spec = reader.spec();
-        let channels = usize::from(spec.channels);
-        ensure!(
-            (1..=256).contains(&channels) && spec.sample_rate > 0,
-            "invalid WAV format"
-        );
-        let n = reader.len() as usize;
+        let mut reader = crate::wave::Wave::open(path).context("cannot open WAV")?;
+        let channels = reader.channels;
+        ensure!((1..=256).contains(&channels), "invalid WAV format");
+        let n = reader
+            .frames
+            .checked_mul(channels)
+            .context("WAV too large")?;
         ensure!(
             n > 0 && n <= 128 * 1024 * 1024,
             "empty WAV or over 512 MiB decoded"
         );
         let mut data = Vec::with_capacity(n);
-        match spec.sample_format {
-            hound::SampleFormat::Float => {
-                for x in reader.samples::<f32>() {
-                    let x = x?;
-                    ensure!(x.is_finite(), "non-finite input");
-                    data.push(x);
-                }
-            }
-            hound::SampleFormat::Int => {
-                ensure!(
-                    (1..=32).contains(&spec.bits_per_sample),
-                    "invalid PCM depth"
-                );
-                let scale = 2.0_f32.powi(1 - i32::from(spec.bits_per_sample));
-                for x in reader.samples::<i32>() {
-                    data.push(x? as f32 * scale);
-                }
-            }
-        }
-        ensure!(
-            data.len() == n && n.is_multiple_of(channels),
-            "partial WAV frame"
-        );
+        reader.stream(0, reader.frames, |samples| {
+            data.extend_from_slice(samples);
+            Ok(())
+        })?;
         Ok(Self {
             data,
             visits: Vec::new(),
             channels,
-            rate: spec.sample_rate,
+            rate: reader.rate as u32,
         })
     }
 

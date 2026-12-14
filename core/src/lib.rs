@@ -7,6 +7,7 @@ pub mod plan;
 pub mod record;
 pub mod session;
 pub mod transport;
+mod wave;
 pub const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Construct a background helper with explicit standard streams supplied by

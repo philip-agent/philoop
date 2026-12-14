@@ -220,6 +220,10 @@ a realistic period for paced and device outputs.
 
 Register each source once. `wav(id, path)` returns exact source duration.
 Only mono and stereo WAV at session rate, unit stride. Mono duplicates.
+The shared RIFF reader accepts integer PCM at 8, 16, 24 and 32 bits and
+IEEE float at 32 and 64 bits, including extensible headers. Playback uses
+the same conversion to finite f32 as Batch. Non-finite input or a value
+that overflows f32 rejects the registration without binding the ID.
 Beyond EOF an interval contributes zero until its scheduled end, with
 effect tails and other signals still ticking. Reading fails on truncated
 or invalid files. PCM and small WAVs share 33,554,432 stereo frames of
@@ -314,10 +318,27 @@ capture drops. The separate
 86-stream test decoded distinct synthetic files, started them together,
 wrapped after 48,000 frames and compared captured samples to the exact
 sum. One run counted two missed deadlines. A second counted zero, with
-0.358 ms peak render plus capture time. The final instrumented run had
+0.358 ms peak render plus capture time. A later instrumented run had
 zero misses and 0.675 ms peak processing time. All three preserved samples.
-These short
-device-free runs do not establish sustained reliability under contention.
+
+After the render-position and WAV reader changes, repeating the paced
+example at the same three sizes gave trim p95 of 3.09, 3.57 and 3.13 ms,
+next adjustment p95 of 3.10, 2.89 and 2.99 ms and Stop p99 of 3.43, 3.36
+and 4.17 ms. The worst observations across sizes were 6.06, 4.18 and
+4.20 ms respectively. Out-of-route move submission p95 was 0.0145,
+0.0168 and 0.0182 ms. Across 4440 active blocks, peak processing took
+0.492 ms. The separate 86-stream check peaked at 0.319 ms. Both checks
+had zero missed deadlines, capture drops or gaps.
+
+The device protocol tests gate a synthetic child one callback at a time.
+With 4096-frame blocks and three blocks queued, moving an active WAV at
+consumed position 54096 first changes output frame 24576, which needs
+source frame 66384. Previously this latched a missing page with 4096 gaps.
+The test checks every sample across the move, seek and Stop. It also
+checks 128-frame rendering with 480-frame requests, a canceled start,
+large initial float and split requests, and a deliberate underrun.
+These functional checks and short paced runs do not establish sustained
+reliability under contention.
 Physical devices and loopback remain unverified.
 
 In a separate six-case desktop comparison at the same rate and block size,

@@ -79,6 +79,34 @@ fn half_open_stereo_window_for_each_wave_encoding() -> Result<()> {
             [-0.25, 0.5, 0., -0.75],
             "tag {tag}, bits {bits}"
         );
+        // Batch is planar. Both transport readers must preserve the same
+        // samples when interleaved, including a nonzero source offset.
+        use crate::session::{Hit, Output, Session, Source};
+        let interleaved = [
+            [signal.data[0], signal.data[2]],
+            [signal.data[1], signal.data[3]],
+        ];
+        assert_eq!(
+            &crate::plan::Audio::read(&path)?.samples()[2..],
+            interleaved.as_flattened()
+        );
+        let mut player = Session::new(8000, 128, Output::Manual)?;
+        assert_eq!(player.wav(1, &path)?, 3);
+        player.audition(
+            0,
+            Hit {
+                id: 1,
+                bus: 0,
+                start: 0,
+                stop: 3,
+                offset: 1,
+                fade_in: 0,
+                fade_out: 0,
+                level: [1.; 2],
+                source: Source::Media(1),
+            },
+        )?;
+        assert_eq!(player.pull(3)?, [interleaved[0], interleaved[1], [0.; 2]]);
     }
     Ok(())
 }

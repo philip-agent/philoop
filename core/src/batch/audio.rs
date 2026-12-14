@@ -1,6 +1,6 @@
 //! Native Batch signals are always planar. Quantize to f32 once at each node boundary.
 use super::*;
-use std::io::{BufReader, Seek, SeekFrom};
+pub(super) use crate::wave::Wave;
 
 #[derive(Debug)]
 pub struct Signal {
@@ -254,16 +254,6 @@ pub(super) fn patch(
     Ok(result)
 }
 
-pub(super) struct Wave {
-    stream: BufReader<fs::File>,
-    offset: u64,
-    pub channels: usize,
-    bytes: usize,
-    float: bool,
-    pub(super) rate: usize,
-    pub(super) frames: usize,
-}
-
 // Compute constants once per sample node. Preserve the v1 operation order
 // when converting absolute integer ticks to fractional source positions.
 struct Playback {
@@ -347,119 +337,11 @@ impl Playback {
 }
 
 impl Wave {
-    pub fn open(path: &Path) -> Result<Self> {
-        // Avoid reading ahead into the samples when only metadata is requested.
-        let mut stream = fs::File::open(path)?;
-        let mut h = [0u8; 12];
-        stream.read_exact(&mut h)?;
-        ensure!(
-            &h[..4] == b"RIFF" && &h[8..] == b"WAVE",
-            "expected RIFF WAV"
-        );
-        let end = 8 + u32::from_le_bytes(h[4..8].try_into()?) as u64;
-        ensure!(end <= stream.metadata()?.len(), "truncated WAV");
-        let (mut pos, mut fmt, mut data) = (12, Vec::new(), None);
-        while pos + 8 <= end {
-            stream.seek(SeekFrom::Start(pos))?;
-            stream.read_exact(&mut h[..8])?;
-            let size = u32::from_le_bytes(h[4..8].try_into()?) as u64;
-            pos += 8;
-            ensure!(pos + size <= end, "truncated WAV chunk");
-            match &h[..4] {
-                b"fmt " => {
-                    fmt.resize(size.min(40) as usize, 0);
-                    stream.read_exact(&mut fmt)?;
-                }
-                b"data" => data = Some((pos, size as usize)),
-                _ => {}
-            }
-            if !fmt.is_empty() && data.is_some() {
-                break;
-            }
-            pos += size + size % 2;
-        }
-        let (offset, size) = data.context("missing WAV data")?;
-        ensure!(
-            fmt.len() >= 16 && size != 0,
-            "missing or incomplete WAV fmt or data"
-        );
-        let word = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]) as usize;
-        let (mut tag, channels, align, bits) = (word(0), word(2), word(12), word(14));
-        let rate = u32::from_le_bytes(fmt[4..8].try_into()?) as usize;
-        if tag == 65534 {
-            ensure!(
-                fmt.len() >= 40
-                    && word(16) >= 22
-                    && fmt[26..40] == [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113],
-                "unsupported extensible WAV format"
-            );
-            tag = word(24);
-        }
-        ensure!(
-            rate > 0
-                && channels > 0
-                && align > 0
-                && align * 8 == channels * bits
-                && size % align == 0,
-            "invalid WAV layout"
-        );
-        ensure!(
-            matches!((tag, bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64)),
-            "unsupported WAV tag {tag}, {bits} bits"
-        );
-        Ok(Self {
-            stream: BufReader::new(stream),
-            offset,
-            channels,
-            bytes: bits / 8,
-            float: tag == 3,
-            rate,
-            frames: size / align,
-        })
-    }
-
     pub(super) fn info(&self) -> Value {
         json!({"rate":self.rate,"frames":self.frames,"channels":self.channels,
                "bytes_per_frame":self.channels*self.bytes})
     }
 
-    /// Deliver a bounded interleaved window without decoding any other samples.
-    pub(super) fn stream(
-        &mut self,
-        first: usize,
-        end: usize,
-        mut send: impl FnMut(&[f32]) -> Result<()>,
-    ) -> Result<()> {
-        ensure!(first < end && end <= self.frames, "invalid WAV range");
-        let step = 262144 / self.channels;
-        for start in (first..end).step_by(step) {
-            send(&self.read(start, start.saturating_add(step).min(end))?)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn read(&mut self, first: usize, end: usize) -> Result<Vec<f32>> {
-        let align = self.channels * self.bytes;
-        let mut data = vec![0; (end - first) * align];
-        self.stream
-            .seek(SeekFrom::Start(self.offset + (first * align) as u64))?;
-        self.stream.read_exact(&mut data)?;
-        data.chunks_exact(self.bytes)
-            .map(|s| {
-                let value = match (self.float, s.len()) {
-                    (true, 8) => f64::from_le_bytes(s.try_into()?) as f32,
-                    (true, 4) => f32::from_le_bytes(s.try_into()?),
-                    (false, 1) => (s[0] as f32 - 128.) / 128.,
-                    (false, 2) => i16::from_le_bytes(s.try_into()?) as f32 / 32768.,
-                    (false, 3) => i32::from_le_bytes([0, s[0], s[1], s[2]]) as f32 / 2147483648.,
-                    (false, 4) => i32::from_le_bytes(s.try_into()?) as f32 / 2147483648.,
-                    _ => unreachable!(),
-                };
-                ensure!(value.is_finite(), "audio contains nonfinite samples");
-                Ok(value)
-            })
-            .collect()
-    }
     fn pieces(&self, p: &Value, rate: usize, [a, b]: Span) -> Result<Vec<(usize, usize, usize)>> {
         ensure!(rate == self.rate, "sample slices require project-rate WAVs");
         let mut pieces = Vec::new();
@@ -629,6 +511,6 @@ fn metadata_does_not_read_ahead_into_samples() -> Result<()> {
     let wave = Wave::open(&path)?;
     assert_eq!(wave.info()["frames"], 100000);
     // Inspect the OS cursor so even buffered I/O into the payload is detected.
-    assert_eq!(wave.stream.get_ref().stream_position()?, wave.offset);
+    assert!(wave.at_data_start()?);
     Ok(())
 }
