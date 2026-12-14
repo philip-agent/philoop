@@ -1,6 +1,7 @@
 //! Native arrangement and transport over a verified Endpin workspace.
 mod audio;
 mod binding;
+mod migration;
 mod score;
 mod store;
 mod time;
@@ -18,6 +19,16 @@ use std::{
     sync::Arc,
 };
 use store::{Event, Group, History, Request, Store};
+
+/// A valid release would upgrade an unapproved v1 workspace.
+#[derive(Debug)]
+pub struct UpgradeRequired;
+impl std::fmt::Display for UpgradeRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace upgrade requires authorization")
+    }
+}
+impl std::error::Error for UpgradeRequired {}
 
 struct Pending {
     action: String,
@@ -89,10 +100,26 @@ impl Session {
         self.stop.clone()
     }
     pub fn prepared(&self) -> bool {
-        self.audio.is_some()
+        self.audio.as_ref().is_some_and(Audio::prepared)
+    }
+    /// Open an independent dry sink, or reuse the already running output.
+    /// No song media, processor or routing is required for a reference.
+    pub fn prepare_audition(&mut self, block: usize, output: Output) -> Result<()> {
+        if self.audio.is_none() {
+            self.audio = Some(Audio::reference(
+                self.score.rate,
+                &self.root,
+                block,
+                output,
+                self.stop.clone(),
+            )?);
+        }
+        Ok(())
     }
     pub fn prepare(&mut self, block: usize, output: Output, registry: Registry) -> Result<()> {
-        ensure!(self.audio.is_none(), "session already prepared");
+        ensure!(!self.prepared(), "session already prepared");
+        // Release any reference-only sink before opening the song output.
+        self.audio = None;
         self.audio = Some(Audio::prepare(
             &self.score,
             &self.root,
@@ -140,6 +167,23 @@ impl Session {
     pub fn receipt(&self, id: &str) -> Result<Value> {
         self.store.receipt(id)
     }
+    /// Cold inspection only. Reads and checks historical inputs outside playback.
+    pub fn preflight(&self) -> Result<Value> {
+        ensure!(
+            !self.blocked && self.pending.is_empty(),
+            "wait for workspace recovery or outstanding writes"
+        );
+        self.store.preflight(&self.score.files)
+    }
+    /// Approve only this session's displayed, verified workspace and file pins.
+    pub fn authorize_upgrade(&mut self, preflight: &Value) -> Result<()> {
+        ensure!(
+            self.store.schema == 1 && &self.preflight()? == preflight,
+            "stale upgrade preflight"
+        );
+        self.store.approval = Some(Arc::new(preflight.clone()));
+        Ok(())
+    }
     pub fn object(&self, kind: &str, id: &str) -> Value {
         let Some(v) = self.score.raw[kind].get(id) else {
             return Value::Null;
@@ -172,6 +216,8 @@ impl Session {
         let undo = self.history.undo.last();
         let redo = self.history.redo.last();
         json!({
+            "schema":self.store.schema, "upgrade_required":self.store.schema==1 && self.store.approval.is_none(),
+            "upgrade_authorized":self.store.approval.is_some(),
             "token": self.store.token(), "version": self.version,
             "saved": self.saved, "pending": self.pending.len(),
             "frames": self.score.frames, "rate": self.score.rate,
@@ -188,6 +234,7 @@ impl Session {
         })
     }
     fn transport(&mut self, op: &str, cmd: &Value) -> Result<()> {
+        ensure!(self.prepared(), "prepare playback first");
         let epoch = cmd["epoch"]
             .as_u64()
             .context("capture stop epoch before queuing transport")?;
@@ -257,7 +304,7 @@ impl Session {
         let mut id = String::new();
         let mut gesture_id = String::new();
         let mut action = "edit";
-        let edits = match op {
+        let mut edits = match op {
             "undo" | "redo" => {
                 let stack = if op == "undo" {
                     &self.history.undo
@@ -326,18 +373,68 @@ impl Session {
             .map(|p| p.inverse.clone())
             .unwrap_or_default();
         let restore_preview = self.score.apply(&diff, &mut keys)?;
-        let inverse = match self.score.apply(&edits, &mut keys) {
+        self.score.expand_backing(&mut edits);
+        // Compare the final objects to the state before the whole gesture.
+        // Parent replacement, deletion and repeated leaf writes may overlap.
+        let mut before = std::collections::BTreeMap::new();
+        if op == "commit" {
+            for edit in &edits {
+                let p = &edit["path"];
+                if let (Some(kind), Some(key)) = (p[0].as_str(), p[1].as_str()) {
+                    before
+                        .entry((kind, key))
+                        .or_insert_with(|| self.score.raw[kind].get(key).cloned());
+                }
+            }
+        }
+        let mut inverse = match self.score.apply(&edits, &mut keys) {
             Ok(inv) => inv,
             Err(e) => {
                 self.score.restore(&restore_preview);
+                // An invalid channel layout must never keep an earlier audible
+                // preview of this gesture active after the release failed.
+                if e.is::<score::LayoutConflict>()
+                    && self.preview.as_ref().is_some_and(|p| p.id == id)
+                {
+                    let cancel = json!({"op":"cancel","version":self.version});
+                    if self.command(cancel.clone()).is_err() {
+                        self.stop.stop();
+                        self.audio = None;
+                        self.command(cancel)?;
+                    }
+                }
                 return Err(e);
             }
         };
-        let noop = edits.iter().eq(inverse.iter().rev());
         let same = self.preview.as_ref().is_some_and(|p| p.edits == edits);
+        // Neutral rows in a mixed release must not become dependencies of
+        // targeted Undo. Every swap has one inverse in reverse order.
+        before.retain(|&(kind, key), old| self.score.raw[kind].get(key) == old.as_ref());
+        if !before.is_empty() {
+            let keep: Vec<_> = edits
+                .iter()
+                .map(|e| {
+                    let p = &e["path"];
+                    !before.contains_key(&(p[0].as_str().unwrap(), p[1].as_str().unwrap()))
+                })
+                .collect();
+            if self.preview.is_none() {
+                keys.retain(|(kind, key)| !before.contains_key(&(kind.as_str(), key.as_str())));
+            }
+            let mut forward = keep.iter();
+            let mut backward = keep.iter().rev();
+            edits.retain(|_| *forward.next().unwrap());
+            inverse.retain(|_| *backward.next().unwrap());
+        }
+        let noop = op == "commit" && edits.is_empty();
+        if noop && self.preview.is_none() {
+            return Ok(self.reply(&[], None));
+        }
+        let needs_approval =
+            durable && !noop && self.store.schema == 1 && self.store.approval.is_none();
         if same {
             diff.clear()
-        } else {
+        } else if !noop {
             diff.extend_from_slice(&edits)
         }
         if let Some(audio) = &mut self.audio {
@@ -349,11 +446,17 @@ impl Session {
                 &keys,
                 was_solo != (self.score.solos > 0),
                 self.version + 1,
+                needs_approval,
             ) {
                 self.score.restore(&inverse);
                 self.score.restore(&restore_preview);
                 return Err(e);
             }
+        }
+        if needs_approval {
+            self.score.restore(&inverse);
+            self.score.restore(&restore_preview);
+            return Err(UpgradeRequired.into());
         }
         self.version += 1;
         self.preview = None;
@@ -367,6 +470,11 @@ impl Session {
                 sequence: self.store.seq + self.pending.len() as u64 + 1,
             });
             let req = Request {
+                approval: if self.pending.is_empty() {
+                    self.store.approval.clone()
+                } else {
+                    None
+                },
                 gesture: gesture_id,
                 generation: self.store.generation,
                 expected: self.store.seq + self.pending.len() as u64,
@@ -429,6 +537,7 @@ impl Session {
                 &keys,
                 was_solo != (self.score.solos > 0),
                 self.version,
+                false,
             ) {
                 self.stop.stop();
                 self.audio = None;
@@ -443,6 +552,7 @@ impl Session {
         Ok(reply)
     }
     fn failed(&mut self, error: String) -> Value {
+        self.store.invalidate(self.store.schema);
         self.eligible = (false, false);
         self.blocked = true;
         self.stop.stop();
@@ -471,13 +581,17 @@ impl Session {
                         break;
                     }
                     self.store.seq = seq;
+                    if self.store.schema == 1 {
+                        self.store.invalidate(2)
+                    }
                     self.saved = p.version;
                     let mut v = self.reply(&[], Some(&id));
                     v["kind"] = json!("saved");
                     v["saved"] = json!(self.saved);
                     out.push(v)
                 }
-                Event::External(edits, seq, h) => {
+                Event::External(edits, seq, h, schema) => {
+                    self.store.invalidate(schema);
                     self.store.generation += 1;
                     if !self.pending.is_empty() {
                         out.push(self.failed("conflict: external edit won".into()));
@@ -489,6 +603,8 @@ impl Session {
                     }
                 }
                 Event::Reset(data, h) => {
+                    self.store
+                        .invalidate(data["schema"].as_u64().unwrap() as u32);
                     self.store.generation += 1;
                     if !self.blocked && !self.pending.is_empty() {
                         out.push(self.failed("conflict: external edit won".into()))

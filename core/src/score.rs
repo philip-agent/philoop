@@ -1,9 +1,109 @@
 use crate::time::Clock;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Keys = BTreeSet<(String, String)>;
+
+fn mix_field(key: &str) -> bool {
+    matches!(key, "gain" | "pan" | "mute" | "solo" | "name")
+}
+#[derive(Debug)]
+pub(crate) struct LayoutConflict(String);
+impl std::fmt::Display for LayoutConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "channel layout conflict: {}", self.0)
+    }
+}
+impl std::error::Error for LayoutConflict {}
+
+// The cold importer derives these constraints from the same graphs used for
+// standalone edits. Count sources, not hits in a playback window. Even a
+// silent, muted or future clip participates in the Batch channel layout.
+struct Layout {
+    rules: Value,
+    counts: BTreeMap<String, BTreeMap<u64, usize>>,
+    dirty: BTreeSet<String>,
+}
+
+impl Layout {
+    fn new(rules: Value, raw: &Value) -> Result<Self> {
+        let mut counts = BTreeMap::new();
+        for (key, track) in rules["tracks"].as_object().context("missing layout")? {
+            let mut widths = BTreeMap::new();
+            for w in track["fixed"].as_array().context("source channels")? {
+                *widths
+                    .entry(w.as_u64().context("source width")?)
+                    .or_default() += 1;
+            }
+            counts.insert(key.clone(), widths);
+        }
+        let mut layout = Self {
+            rules,
+            counts,
+            dirty: BTreeSet::new(),
+        };
+        for clip in raw["clips"]
+            .as_object()
+            .into_iter()
+            .flat_map(|clips| clips.values())
+        {
+            if let Some((key, width)) = layout.route(clip) {
+                *layout
+                    .counts
+                    .get_mut(&key)
+                    .unwrap()
+                    .entry(width)
+                    .or_default() += 1;
+            }
+        }
+        Ok(layout)
+    }
+    fn route(&self, clip: &Value) -> Option<(String, u64)> {
+        let key = clip["track"].as_str().unwrap_or("backing");
+        let width = self.rules["takes"][clip["take"].as_str()?].as_u64()?;
+        self.counts
+            .contains_key(key)
+            .then(|| (key.to_owned(), width))
+    }
+    fn change(&mut self, old: Option<(String, u64)>, clip: &Value) {
+        let new = self.route(clip);
+        if old == new {
+            return;
+        }
+        if let Some((key, width)) = old {
+            let counts = self.counts.get_mut(&key).unwrap();
+            let n = counts.get_mut(&width).unwrap();
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&width);
+            }
+            self.dirty.insert(key);
+        }
+        if let Some((key, width)) = new {
+            *self.counts.get_mut(&key).unwrap().entry(width).or_default() += 1;
+            self.dirty.insert(key);
+        }
+    }
+    fn check(&self, key: &str) -> Result<()> {
+        let counts = &self.counts[key];
+        let mut wide = counts.range(2..);
+        let width = wide
+            .next()
+            .or_else(|| counts.first_key_value())
+            .map_or(2, |(w, _)| *w);
+        if wide.next().is_some() {
+            return Err(LayoutConflict(format!(
+                "score/source/{key}: mix expects matched channels or mono"
+            ))
+            .into());
+        }
+        if let Some(msg) = self.rules["tracks"][key]["errors"][width.to_string()].as_str() {
+            return Err(LayoutConflict(msg.into()).into());
+        }
+        Ok(())
+    }
+}
 
 pub struct Score {
     pub raw: Value,
@@ -15,6 +115,7 @@ pub struct Score {
     pub output: String,
     clip_inputs: Value,
     pub solos: usize,
+    layout: Layout,
 }
 
 pub fn supported(e: &Value) -> bool {
@@ -25,13 +126,14 @@ pub fn supported(e: &Value) -> bool {
         return false;
     }
     match p[0].as_str().unwrap() {
-        "tracks" => {
-            p.len() == 3
-                && matches!(
-                    p[2].as_str(),
-                    Some("gain" | "pan" | "mute" | "solo" | "name")
-                )
+        "tracks" if p.len() == 2 => {
+            p[1] == "backing"
+                && e.get("value").is_none_or(|v| {
+                    v.as_object()
+                        .is_some_and(|row| row.keys().all(|k| mix_field(k)))
+                })
         }
+        "tracks" => mix_field(p[2].as_str().unwrap()),
         "clips" | "notes" => true,
         _ => false,
     }
@@ -54,6 +156,26 @@ fn solo(v: &Value) -> usize {
 }
 
 impl Score {
+    /// Materialize the first mixer field as one ordinary parent edit. The
+    /// inverse removes the row, so replay never leaves an explicit default.
+    pub fn expand_backing(&self, edits: &mut [Value]) {
+        let mut exists = self.raw["tracks"].get("backing").is_some();
+        for edit in edits {
+            let p = &edit["path"];
+            if p[0] != "tracks" || p[1] != "backing" || !supported(edit) {
+                continue;
+            }
+            if p.as_array().unwrap().len() == 2 {
+                exists = edit.get("value").is_some();
+            } else if !exists && edit.get("value").is_some() {
+                let mut row = json!({});
+                row[p[2].as_str().unwrap()] = edit["value"].clone();
+                edit["path"] = json!(["tracks", "backing"]);
+                edit["value"] = row;
+                exists = true;
+            }
+        }
+    }
     pub fn load(mut data: Value) -> Result<Self> {
         let raw = data["score"].take();
         let rate = data["rate"].as_u64().context("rate")?.try_into()?;
@@ -66,6 +188,7 @@ impl Score {
             .map(solo)
             .sum();
         Ok(Self {
+            layout: Layout::new(data["layout"].take(), &raw)?,
             raw,
             rate,
             frames,
@@ -76,6 +199,12 @@ impl Score {
             output: data["output"].as_str().context("output")?.into(),
             solos,
         })
+    }
+    pub fn validate_layout(&self) -> Result<()> {
+        self.layout
+            .counts
+            .keys()
+            .try_for_each(|key| self.layout.check(key))
     }
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.clock.span(&self.raw, v)
@@ -176,6 +305,20 @@ impl Score {
         );
         let p = edit["path"].as_array().unwrap();
         let (kind, id) = (p[0].as_str().unwrap(), p[1].as_str().unwrap());
+        if kind == "tracks" && p.len() == 2 {
+            ensure!(
+                self.raw[kind].get(id).is_none_or(|v| v
+                    .as_object()
+                    .is_some_and(|row| row.keys().all(|k| mix_field(k)))),
+                "structural backing change requires workspace editing"
+            );
+        }
+        let routed = kind == "clips" && (p.len() == 2 || p[2] == "track" || p[2] == "take");
+        let previous = if routed {
+            self.layout.route(&self.raw[kind][id])
+        } else {
+            None
+        };
         let mut parent = &mut self.raw;
         for segment in &p[..p.len() - 1] {
             parent = parent
@@ -189,9 +332,15 @@ impl Score {
         } else {
             Some(parent.remove(key).context("cannot remove missing key")?)
         };
-        if kind == "tracks" && key == "solo" {
+        if kind == "tracks" && p.len() == 2 {
+            self.solos -= old.as_ref().map_or(0, solo);
+            self.solos += solo(&edit["value"]);
+        } else if kind == "tracks" && key == "solo" {
             self.solos -= usize::from(old.as_ref().is_some_and(|v| v == true));
             self.solos += usize::from(edit["value"] == true);
+        }
+        if routed {
+            self.layout.change(previous, &self.raw[kind][id]);
         }
         keys.insert((kind.into(), id.into()));
         let mut inverse = json!({"path":p});
@@ -210,6 +359,9 @@ impl Score {
             for (kind, id) in keys.iter() {
                 self.validate(kind, id)?;
             }
+            for track in std::mem::take(&mut self.layout.dirty) {
+                self.layout.check(&track)?;
+            }
             Ok(())
         })();
         inverse.reverse();
@@ -225,5 +377,6 @@ impl Score {
             self.swap(edit, &mut keys)
                 .expect("inverse of accepted edit");
         }
+        self.layout.dirty.clear();
     }
 }

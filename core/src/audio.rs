@@ -183,6 +183,32 @@ impl Audio {
         }
         Ok(())
     }
+    pub fn reference(
+        rate: u32,
+        root: &Path,
+        block: usize,
+        output: Output,
+        stop: Stop,
+    ) -> Result<Self> {
+        Ok(Self {
+            engine: Engine::with_stop(rate, block, output, stop)?,
+            visits: vec![],
+            repeat: false,
+            revision: 0,
+            next: 0,
+            tracks: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            instruments: BTreeMap::new(),
+            hits: BTreeMap::new(),
+            active: BTreeSet::new(),
+            media: BTreeMap::new(),
+            root: root.to_owned(),
+            leases: tempfile::tempdir()?,
+        })
+    }
+    pub fn prepared(&self) -> bool {
+        self.revision != 0
+    }
     pub fn prepare(
         score: &Score,
         root: &Path,
@@ -198,21 +224,8 @@ impl Audio {
             "downstream output {} has no native routing",
             score.output
         );
-        let mut a = Self {
-            engine: Engine::with_stop(score.rate, block, output, stop)?,
-            visits: vec![],
-            repeat: false,
-            revision: version,
-            next: 0,
-            tracks: BTreeMap::new(),
-            levels: BTreeMap::new(),
-            instruments: BTreeMap::new(),
-            hits: BTreeMap::new(),
-            active: BTreeSet::new(),
-            media: BTreeMap::new(),
-            root: root.to_owned(),
-            leases: tempfile::tempdir()?,
-        };
+        score.validate_layout()?;
+        let mut a = Self::reference(score.rate, root, block, output, stop)?;
         let mut edits = vec![];
         let mut tracks = BTreeSet::from(["backing"]);
         if let Some(m) = raw["tracks"].as_object() {
@@ -310,13 +323,6 @@ impl Audio {
             )?,
             _ => bail!("unsupported backing {}", backing["op"]),
         }
-        for name in raw["takes"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-        {
-            a.media(score, name.as_str().context("take path")?)?;
-        }
         for kind in ["clips", "notes"] {
             for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
                 let hit = a
@@ -327,6 +333,7 @@ impl Audio {
             }
         }
         a.engine.submit(0, version, edits)?;
+        a.revision = version;
         Ok(a)
     }
     fn hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
@@ -361,7 +368,7 @@ impl Audio {
                 fade_in: v["fade_in"].as_u64().unwrap_or(0),
                 fade_out: v["fade_out"].as_u64().unwrap_or(0),
                 level: [v["gain"].as_f64().unwrap_or(1.) as f32; 2],
-                source: Source::Media(*self.media.get(name).context("media not prepared")?),
+                source: Source::Media(self.media(score, name)?),
             })
         } else {
             let name = v["instrument"].as_str().context("instrument")?;
@@ -396,7 +403,11 @@ impl Audio {
         keys: &Keys,
         solo_changed: bool,
         version: u64,
+        validate_only: bool,
     ) -> Result<()> {
+        if !self.prepared() {
+            return Ok(());
+        }
         let mut edits = vec![];
         let mut active = vec![];
         let mut changed = vec![];
@@ -435,6 +446,9 @@ impl Audio {
                 edits.push(Edit::Remove(*id));
                 active.push((*id, false));
             }
+        }
+        if validate_only {
+            return Ok(());
         }
         self.engine.submit(self.revision, version, edits)?;
         self.levels.extend(changed);

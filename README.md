@@ -53,7 +53,10 @@ For direct event and fader changes, use the optional [Rust arrangement
 session and Python binding](docs/native.md). It shares the score and workspace
 with the authoring API. A separate writer saves edits while a device-free
 or device sink runs. Admission is explicit and independent of offline rendering.
-Read the workspace upgrade and input retention notes before the first native save.
+For a new native workspace, choose `ep.create_workspace(revision, path, schema=2)`.
+Before the first native save of an existing schema 1 workspace, review
+[input retention and upgrade approval](docs/native.md#recovery-and-compatibility).
+Close older clients before upgrading. Opening and auditioning alone leave the database unchanged.
 
 For an interactive host, open one [PlaybackSession](docs/session.md) with the project. It prepares audio around the cursor while stopped, keeps nearby audio in memory and follows workspace edits. Play, Stop, seek and temporary fader changes run without starting a render on the control thread. A cold cursor can still need time to fill. The [six-track benchmark](examples/responsive.py) measures opening separately from 200 warm transport trials and checks the audio against fresh previews.
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import airlathe as al
 
 from .arrangement import arrange
+from ._layout import validate_layout
 from .revisions import Revision, _input, _plugins, _sha, open_revision
 
 
@@ -77,6 +78,10 @@ def apply_edits(score, edits):
         if not isinstance(path, list) or not path or not all(isinstance(k, str) for k in path):
             raise ValueError("expected a nonempty list of object keys")
         parent = result
+        if (len(path) == 3 and path[:2] == ["tracks", "backing"] and "value" in edit
+                and path[2] in ("gain", "pan", "mute", "solo", "name")
+                and isinstance(parent.get("tracks"), dict)):
+            parent["tracks"].setdefault("backing", {})
         for key in path[:-1]:
             parent = parent.get(key)
             if not isinstance(parent, dict):
@@ -96,10 +101,23 @@ CREATE TABLE history (position INTEGER PRIMARY KEY, score TEXT NOT NULL);
 CREATE TABLE files (name TEXT PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE changes (sequence INTEGER PRIMARY KEY, action TEXT, actor TEXT,
                       gesture TEXT, edits TEXT);
-CREATE TABLE evidence (digest TEXT, part INTEGER, data BLOB,
-                       PRIMARY KEY(digest,part));
 PRAGMA user_version = 1;
 """
+
+_CURRENT = """
+CREATE TABLE operations (
+    id TEXT PRIMARY KEY, sequence INTEGER UNIQUE NOT NULL, actor TEXT NOT NULL,
+    action TEXT NOT NULL, target TEXT NOT NULL, edits TEXT NOT NULL, inverse TEXT NOT NULL);
+PRAGMA user_version = 2;
+"""
+_GUARD = """CREATE TRIGGER writer_version BEFORE UPDATE OF cursor ON workspace
+WHEN NEW.writer_serial != OLD.writer_serial+1
+BEGIN SELECT RAISE(ABORT,'workspace upgraded, reopen with current Endpin'); END"""
+
+
+def _guard(db):
+    db.execute("ALTER TABLE workspace ADD COLUMN writer_serial INTEGER NOT NULL DEFAULT 0")
+    db.execute(_GUARD)
 
 
 def _archive(db, root, files):
@@ -166,14 +184,19 @@ def _staged_database(parent, shared):
         path.unlink(missing_ok=True)
 
 
-def create_workspace(revision, path, *, shared=False):
+def create_workspace(revision, path, *, shared=False, schema=1, retain_inputs=True):
     """Start a local editing database beside a verified revision. Never replaces a file.
 
     Set shared=True to use the project folder's normal file permissions for
     the database and its history. The default keeps private staging.
+    Schema 1 can omit the initial input archive. Schema 2 retains all inputs.
     """
     if not isinstance(shared, bool):
         raise TypeError("shared must be a boolean")
+    if type(schema) is not int or schema not in (1, 2):
+        raise ValueError("expected schema 1 or 2")
+    if not isinstance(retain_inputs, bool) or schema == 2 and not retain_inputs:
+        raise ValueError("schema 2 requires input retention")
     if isinstance(revision, Revision):
         revision = open_revision(revision.path, expected=revision.id)
     else:
@@ -181,6 +204,8 @@ def create_workspace(revision, path, *, shared=False):
     path = Path(path)
     if path.parent.resolve() != revision.path.parent:
         raise ValueError("create the workspace beside its revision")
+    if os.path.lexists(path):
+        raise FileExistsError(path)
     with _staged_database(revision.path.parent, shared) as db_path:
         with closing(sqlite3.connect(db_path)) as db, db:
             db.executescript(_SCHEMA)
@@ -189,7 +214,11 @@ def create_workspace(revision, path, *, shared=False):
             db.execute("INSERT INTO history VALUES (0,?)", (_encode(revision.score),))
             files = revision._graph["metadata"]["endpin"]["files"]
             db.executemany("INSERT INTO files VALUES (?,?)", files.items())
-            _archive(db, revision.path.parent, files)
+            if retain_inputs:
+                _archive(db, revision.path.parent, files)
+            if schema == 2:
+                db.executescript(_CURRENT)
+                _guard(db)
         os.link(db_path, path)
     return Workspace(path)
 
@@ -201,8 +230,6 @@ class Workspace:
         self.path = Path(path).resolve(strict=True)
         self._uri = self.path.as_uri() + "?mode=rw"
         with self._transaction() as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2):
-                raise ValueError("expected an Endpin workspace")
             self._identity, name, revision = db.execute(
                 "SELECT identity,origin,revision FROM workspace").fetchone()
         origin = _input(self.path.parent, name)
@@ -215,6 +242,12 @@ class Workspace:
         with closing(sqlite3.connect(self._uri, uri=True)) as db, db:
             db.execute("PRAGMA trusted_schema = OFF")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (1, 2):
+                raise ValueError(f"unsupported workspace schema {version}")
+            if write and bool(db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='operations'").fetchone()) != (version == 2):
+                raise ValueError("inconsistent workspace schema")
             yield db
 
     def _token(self, sequence):
@@ -246,6 +279,54 @@ class Workspace:
         """Read just the latest edit token without compiling a score or opening its inputs."""
         with self._transaction() as db:
             return self._head(db, None)[1]
+
+    def unretained_inputs(self):
+        """Return name to hash pins for which there is no recoverable copy in SQLite."""
+        with self._transaction() as db:
+            self._head(db, None)
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='evidence'").fetchone():
+                return dict(db.execute("SELECT name,digest FROM files"))
+            return dict(db.execute("SELECT name,digest FROM files WHERE NOT EXISTS "
+                                   "(SELECT 1 FROM evidence WHERE evidence.digest=files.digest)"))
+
+    def export_v1(self, path, *, expected, before_upgrade=False):
+        """Fork the current workspace or its pre-upgrade state for legacy tools, including redo."""
+        path = Path(path)
+        if not isinstance(expected, str) or path.parent.resolve() != self.path.parent:
+            raise ValueError("provide the expected token and a sibling destination")
+        with self._transaction() as db, _staged_database(self.path.parent, False) as stage:
+            self._head(db, expected)
+            if before_upgrade:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_cut'").fetchone():
+                    raise ValueError("no pre-upgrade checkpoint")
+                limit, = db.execute("SELECT sequence FROM legacy_cut").fetchone()
+                head = db.execute("SELECT origin,revision,cursor FROM legacy_head").fetchone()
+                pins = db.execute("SELECT name,digest FROM legacy_files")
+                rows = db.execute("SELECT position,score FROM legacy_history ORDER BY position")
+            else:
+                limit = int(expected.rsplit(".", 1)[1])
+                head = db.execute("SELECT origin,revision,cursor FROM workspace").fetchone()
+                pins = db.execute("SELECT name,digest FROM files")
+                rows = db.execute("SELECT position,score FROM history ORDER BY position")
+            with closing(sqlite3.connect(stage)) as out, out:
+                out.executescript(_SCHEMA)
+                # Independent writers must never be able to reuse a token on the fork.
+                out.execute("INSERT INTO workspace VALUES (?,?,?,?)", (uuid.uuid4().hex, *head))
+                out.executemany("INSERT INTO files VALUES (?,?)", pins)
+                out.executemany("INSERT INTO changes VALUES (?,?,?,?,?)", db.execute(
+                    "SELECT * FROM changes WHERE sequence<=? ORDER BY sequence", (limit,)))
+                score = None
+                for pos, encoded in rows:
+                    value = json.loads(encoded)
+                    score = apply_edits(score, value) if isinstance(value, list) else value
+                    out.execute("INSERT INTO history VALUES (?,?)", (pos, _encode(score)))
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='evidence'").fetchone():
+                    _archive(out, self.path.parent, {})
+                    table = "legacy_retained" if before_upgrade else "files"
+                    out.executemany("INSERT INTO evidence VALUES (?,?,?)", db.execute(
+                        f"SELECT * FROM evidence WHERE digest IN (SELECT digest FROM {table})"))
+            os.link(stage, path)
+        return Workspace(path)
 
     def snapshot(self, *, expected=None, verify=False):
         """Read the current token, score, compiled draft and history flags. Verify files on request."""
@@ -380,8 +461,25 @@ class Workspace:
         changes = list(_edits(before, after))
         if action == "edit" and not changes:
             return self.snapshot(expected=token)
-        new_files = {name: _sha(_input(self.path.parent, name))
-                     for name in al.inspect_project(project)["files"] if name not in files}
+        paths = [e["path"] for e in changes]
+        if any(path[0] in ("takes", "instruments", "effects")
+               or path[0] == "clips" and (len(path) < 3 or path[2] in ("track", "take"))
+               or path[0] == "tracks" and (len(path) < 3 or path[2] in ("instruments", "effects"))
+               for path in paths):
+            validate_layout(project, self.path.parent)
+        new_files = {}
+        # A previously discarded input can re-enter the score with the same
+        # name. Verify that pin again, without reading audio on fader edits.
+        prior = files
+        if any(p[0] in ("takes", "instruments", "effects") for p in paths):
+            prior = set(al.inspect_project(self._project(before))["files"])
+        for name in al.inspect_project(project)["files"]:
+            if name in prior and name in files:
+                continue
+            actual = _sha(_input(self.path.parent, name))
+            if name in files and actual != files[name]:
+                raise ValueError(f"workspace input changed: {name}")
+            new_files[name] = actual
         with self._transaction(write=True) as db:
             self._head(db, token)
             if action == "edit":
@@ -390,9 +488,17 @@ class Workspace:
                     cursor += 1
                 end = cursor
                 db.execute("INSERT OR REPLACE INTO history VALUES (?,?)", (cursor, _encode(after)))
-            db.executemany("INSERT INTO files VALUES (?,?)", new_files.items())
-            _archive(db, self.path.parent, new_files)
-            db.execute("UPDATE workspace SET cursor=?", (cursor,))
+            db.executemany("INSERT INTO files VALUES (?,?)",
+                           ((k, v) for k, v in new_files.items() if k not in files))
+            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+                _archive(db, self.path.parent, new_files)
+                # Also fence clients on schema 2 from the first native release.
+                if not db.execute("SELECT 1 FROM pragma_table_info('workspace') "
+                                  "WHERE name='writer_serial'").fetchone():
+                    _guard(db)
+                db.execute("UPDATE workspace SET cursor=?,writer_serial=writer_serial+1", (cursor,))
+            else:
+                db.execute("UPDATE workspace SET cursor=?", (cursor,))
             seq = db.execute("INSERT INTO changes(action,actor,gesture,edits) VALUES (?,?,?,?)",
                              (action, actor, gesture, _encode(changes))).lastrowid
         return self._view(self._token(seq), project, cursor, end)

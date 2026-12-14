@@ -2,7 +2,7 @@
 
 from airlathe import inspect_project, load, play, record, rehearse, save, validate
 
-from .native import NativeSession
+from .native import NativeSession, UpgradeRequired
 from .alignment import calibrate
 from .arrangement import arrange, beat_frame, route, span
 from .listening import compare_phrases
@@ -19,7 +19,7 @@ __all__ = ["arrange", "beat_frame", "span", "route", "punch", "passes", "calibra
            "Revision", "save_revision", "inspect_revision", "open_revision", "export_session",
            "open_session", "compare_phrases", "new_song", "recover_input", "import_notes", "note_events",
            "Conflict", "Workspace", "create_workspace", "apply_edits", "LiveMix", "prepare_mix", "Playback",
-           "PlaybackSession", "NativeSession",
+           "PlaybackSession", "NativeSession", "UpgradeRequired",
            "inspect_project", "load", "save", "validate", "preview", "render", "play",
            "record", "rehearse"]
 
@@ -28,11 +28,15 @@ def describe():
     """Return signatures, the score convention and the boundary with Airlathe."""
     import inspect
 
-    functions = {name: globals()[name] for name in __all__ if name not in ("Revision", "LiveMix", "Conflict")}
+    functions = {name: globals()[name] for name in __all__
+                 if name not in ("Revision", "LiveMix", "Conflict", "UpgradeRequired")}
     for cls, methods in [(Revision, ("verify", "branch", "diff", "preview", "render")),
-                         (NativeSession, ("prepare", "command", "poll", "status", "stop", "snapshot", "object",
+                         (NativeSession, ("preflight", "authorize_upgrade", "prepare", "prepare_audition",
+                                          "audition_wav", "command", "poll",
+                                          "status", "stop", "snapshot", "object",
                                           "retime", "timing", "operation_id", "pull", "capture", "close")),
-                         (Workspace, ("receipt", "historical", "snapshot", "current_token", "edit", "undo", "redo", "changes", "publish")),
+                         (Workspace, ("receipt", "historical", "unretained_inputs", "export_v1", "snapshot",
+                                      "current_token", "edit", "undo", "redo", "changes", "publish")),
                          (Playback, ("read", "seek", "status", "events", "wait", "retry", "close")),
                          (PlaybackSession, ("play", "stop", "seek", "adjust", "read", "wait_ready",
                                             "status", "events", "retry", "close")),
@@ -53,6 +57,12 @@ def describe():
                        "undo, redo or publish. Conflict means reload and reconsider.",
                        access="Use shared=True at creation to inherit project folder permissions. "
                        "Existing databases keep their permissions.",
+                       retention="New schema 2 workspaces retain input bytes, including code. "
+                       "Schema 1 retains the initial files by default, or use retain_inputs=False "
+                       "for hashes only. Standalone v1 edits add hashes only.",
+                       upgrade="Review NativeSession.preflight(), then authorize_upgrade(plan) "
+                       "to allow a real native release to retain approved inputs and migrate. "
+                       "Close legacy clients first. Use Workspace.export_v1 for a separate fork.",
                        edit=[dict(path=["tracks", "voice", "gain"], value=0.75)],
                        observe="changes(token) returns ordered events. Use apply_edits on each event's edits.",
                        trust="Workspaces are trusted local drafts. Verify with snapshot(verify=True) "

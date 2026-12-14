@@ -9,7 +9,9 @@ captured samples. Both run without a device.
 ## Build from two trusted checkouts
 
 Use the Python environment and Airlathe release build in the README.
-Airlathe must provide its public Rust `session` module. The Python package
+Airlathe must provide its public Rust `session` module. For 64-bit float
+WAVs use the shared media decoder in Airlathe `aeaed08` or a compatible
+build. Use matching sources, Python library and helper binaries. The Python package
 alone supports independent authoring, inspection, revision management,
 offline transforms and render. Python wheels do not embed the optional
 Endpin native library.
@@ -36,6 +38,10 @@ the Cargo test options. `ENDPIN_SESSION_LIBRARY` can point Python at the
 built `endpin_session.dll`, `libendpin_session.so` or `libendpin_session.dylib`.
 Set it when using a wheel or a custom target directory. The library loads
 only when opening a NativeSession.
+
+The migration tests extract the real v1 producer from Endpin `770ea2f`
+into a temporary directory. Run them in a checkout with that commit
+available. They skip when the historical source is unavailable.
 
 A Rust host adds `endpin-session = "0.1.0"` to its dependencies and
 `endpin-session = { path = "/path/to/endpin/core" }` to the same local
@@ -90,6 +96,7 @@ import time
 import uuid
 
 with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
+    # This example uses a new workspace created with schema=2.
     s.prepare(block=128, output="manual")
     state = s.status()
     s.command("play", epoch=state["epoch"], repeat=True)
@@ -115,9 +122,12 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
   Each audition replaces the previous draft of that gesture. `cancel`
   restores the preceding intent. `commit` supplies the complete final
   edit list, with or without audition. A no-op with no queued write returns
-  a null operation. A rejected command leaves the previous audition intact.
+  a null operation, including a compound release that returns every object
+  to its original state. A channel layout conflict cancels that gesture's
+  previous audition. Other rejected commands leave the audition intact.
 * Paths are literal keys as in `Workspace.edit`. Change gain, pan, mute,
-  solo or name on an existing track. Change individual fields of a note or
+  solo or name on an existing track. The first mixer field on an implicit
+  backing track creates the row. Undo removes it again. Change individual fields of a note or
   clip, supply a complete object at its ID to create or replace it, or omit
   the value there to delete it. Use existing instruments and takes. Use
   `Workspace.edit` for arbitrary score changes and revision branches for
@@ -133,8 +143,14 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
   `visit`, absolute `frame` and `repeat`. Defaults are the whole project,
   first visit, its first frame and no repeat. `seek` reuses the order unless
   a replacement is supplied. `repeat` changes the loop flag in place.
-  Always pass the captured `epoch`. Rust hosts can also audition a trusted
-  standalone file with `audition_wav` or a dry kernel with `audition_voice`.
+  Always pass the captured `epoch`. For a trusted standalone WAV or a dry
+  voice, call `prepare_audition(128, output)` and then `audition_wav` or
+  `audition_voice` in Rust. Python offers `prepare_audition()` and
+  `audition_wav(path, epoch=epoch)`. This reuses an open sink or creates
+  one at the project rate without requiring song admission. The reference
+  replaces the current playback route. Use ordinary `prepare` before song
+  Play if Rust `prepared()` is false. A failed reference request does not
+  invalidate an edit version.
 * Call `poll()` on every control tick, even during continuous gestures.
   `saved` confirms a committed operation, `external` supplies ordered path
   changes, `reset` requires a fresh snapshot and explicit preparation, and
@@ -163,14 +179,58 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
 
 ## Recovery and compatibility
 
-The first native write atomically upgrades SQLite user_version 1 to 2.
-Upgrade all clients before writing or keep a separate untouched database
-for older clients. Older Endpin builds reject this workspace. Export an
-ordinary v1 revision and create a new workspace for a downgrade without
-the private history. Score and compiled-project formats and digests are
-unchanged. Native history rows hold path deltas between checkpoints.
-Python authoring writes full checkpoints. The append-only change log
-retains discarded branches. See [input retention](workspace.md).
+Opening, inspection, Play, audition, cancellation, authorization and
+net-zero releases leave a legacy workspace unchanged. For an existing
+workspace, check `status()["upgrade_required"]`. Call `preflight()` on
+a cold path. Both Rust and Python return the schema, token, origin,
+session identity, pinned hashes, current and historical names, unretained
+names and `unavailable_historical_inputs`. Inspect these before approving.
+The preflight can read historical files to verify availability.
+
+**Close legacy editors first.** The first approved, nonempty native
+release upgrades SQLite user_version 1 to 2 and copies verified current
+and available historical inputs, including code and discarded recordings,
+into the database. Everyone with database access can read these bytes.
+Allow space for the archive, a checkpoint of existing history and SQLite
+transaction files. Unavailable historical names keep their hashes and are
+excluded from new retention. See [input recovery](workspace.md).
+
+The host decides when to show this choice. A valid release needing
+approval raises `ep.UpgradeRequired` or returns an error matching
+`e.is::<endpin_session::UpgradeRequired>()` in Rust. A prior audition
+stays active. On decline, cancel it. After an affirmative decision, pass
+the original preflight to `s.authorize_upgrade(&plan)?` in Rust or
+`s.authorize_upgrade(plan)` in Python. Retry the same gesture at the
+same local version. For example, an agent can use its own retention policy
+without a prompt.
+
+```python
+def authorize_if_allowed(session, policy):
+    if session.status()["upgrade_required"]:
+        plan = session.preflight()
+        if not policy(plan):
+            return False
+        session.authorize_upgrade(plan)
+    return True
+```
+
+Authorization is scoped to that session and workspace head. After a peer
+edit or a failed save, review a fresh plan. The writer rechecks the schema,
+identity, token and approved manifest under the write lock. The schema,
+archive, recovery checkpoint, score and receipt commit together. On
+interruption reopen and check the receipt. SQLite rolls back an incomplete
+transaction. No migration occurs on an ordinary Python or CLI edit.
+
+An older client cannot read the new history format. A database trigger
+also rejects a v1 client's cursor writes if it stayed open. For legacy
+tools, call `workspace.export_v1(new_path, expected=token, before_upgrade=True)`
+to recover the pre-upgrade state, including the old redo branch and
+original retention scope. Omit `before_upgrade` to fork the current
+state with full v1 history rows. Use a new sibling filename. Each fork
+receives a new identity. Keep the schema 2 database for native receipts,
+targeted history and retained bytes. A workspace created directly in
+schema 2 has no pre-upgrade checkpoint. Score and compiled-project
+formats and digests are unchanged.
 
 The save queue accepts up to 128 outstanding groups. Each depends on the
 preceding token. A separate worker checks identity and sequence under
@@ -201,6 +261,17 @@ and discontinuities. Seeking into a delay does not reconstruct pre-roll.
 Structural changes stop playback for a verified reload. Reprepare and
 choose a new route explicitly.
 
+Only reachable takes are staged for native playback. A previously unused
+take can require cold media admission on its first clip. Unsupported
+library formats remain editable. All declared inputs still require
+verification. Dry track sums retain their channel count through inserts.
+The stereo stem broadcasts mono after the inserts. Header and patch facts
+are collected during import. Native routing changes update per-track
+source counts and check affected layouts as one group before submission.
+Standalone workspace edits check the same constraints. Arbitrary processor
+outputs with unknown channel counts still require an actual offline render
+to establish compatibility.
+
 For a trusted native kernel use `Registry::register` with an exact source
 SHA-256 and an `Arc<dyn Processor>`. See the Rust trial for a complete
 example. Validate parameters in `effect` even for empty instruments.
@@ -220,7 +291,7 @@ and CLI. Use the original graph and its declared inputs for offline work.
 
 ## Reading the measurements
 
-A Windows x64 release run used the real workspace, 48 kHz,
+A Windows x64 release run with Airlathe `ad72004` used the real workspace, 48 kHz,
 128-frame manual blocks and 100 repetitions per score size. The source
 was a registered square pulse instrument with a delayed tap. Each row
 times one changed object, submission and one synchronous block together.
@@ -229,12 +300,12 @@ already created, verified workspace.
 
 | Notes | Cold seconds | Note p95 / p99 / max | Gain p95 / p99 / max |
 | ---: | ---: | ---: | ---: |
-| 1,000 | 0.329 | 0.0215 / 0.0232 / 0.0710 | 0.0191 / 0.0225 / 0.0333 |
-| 10,000 | 1.325 | 0.0204 / 0.0232 / 0.0462 | 0.0185 / 0.0225 / 0.0255 |
-| 50,000 | 5.846 | 0.0160 / 0.0178 / 0.0451 | 0.0150 / 0.0175 / 0.0192 |
+| 1,000 | 0.364 | 0.0163 / 0.0264 / 0.0507 | 0.0121 / 0.0169 / 0.0176 |
+| 10,000 | 1.831 | 0.0231 / 0.0415 / 0.0504 | 0.0203 / 0.0221 / 0.0238 |
+| 50,000 | 6.041 | 0.0284 / 0.0844 / 0.1701 | 0.0220 / 0.0252 / 0.0258 |
 
-Command-only p95 for notes was 0.0105, 0.0086 and 0.0050 ms respectively.
-For gain it was 0.0069, 0.0063 and 0.0033 ms. Timings vary with machine
+Command-only p95 for notes was 0.0078, 0.0091 and 0.0113 ms respectively.
+For gain it was 0.0037, 0.0060 and 0.0069 ms. Timings vary with machine
 load. Earlier 50,000-note cold runs took 21.969 seconds before reuse of
 the verified graph at position zero and 10.209 seconds afterwards.
 

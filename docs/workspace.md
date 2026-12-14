@@ -1,18 +1,34 @@
 # Share an editable score
 
 A workspace is a local SQLite file beside a [verified revision](revisions.md).
-New workspaces retain the bytes of declared inputs, including code and
-discarded takes, in the database. Anyone with access to a shared database
-can read those bytes. Use a private workspace unless sharing every input
-is authorized. Keep the origin file and inputs stable. To recover a missing
-input, call `ep.recover_input(database, name, new_path)`. It verifies the
-archived digest and never overwrites a file. Older databases may lack bytes
-for a file until [native import](native.md) verifies and archives it.
+Anyone who can read the database can also read its archived recordings,
+code and other declared inputs, even after a clip has been discarded.
+Choose a private workspace unless sharing every retained input is authorized.
+Keep the original revision and input files stable.
 
-The first native write upgrades the workspace to schema 2. Upgrade all
-editors before enabling native writes. Revisions and published projects
-remain v1. Use `workspace.historical(token, verify=True)` for an earlier
-state even after a new edit has cleared its redo branch.
+* The default `ep.create_workspace(revision, path)` starts schema 1 with
+  an archive of the initial revision's inputs. Use `retain_inputs=False`
+  or CLI `workspace create --no-archive` to keep hashes only.
+  Standalone schema 1 edits, including new WAV imports, record hashes
+  without archiving new bytes. Legacy databases can have no archive at all.
+* For a **new destination** choose `schema=2` or CLI `workspace create
+  --schema 2` to start with native history and retain declared inputs
+  at creation and on first use. Creation never replaces a workspace.
+  Revisions and published projects remain v1 in both cases.
+* Opening and inspecting a legacy workspace leaves it unchanged.
+  [Native upgrades](native.md#recovery-and-compatibility) require deliberate
+  approval for the exact workspace, version and inputs. Close legacy
+  clients before upgrading. Python and CLI edits work without an upgrade.
+
+Use `workspace.historical(token, verify=True)` for an earlier state even
+after an edit clears its redo branch. Missing or changed current inputs
+fail verification. A missing discarded take does not prevent inspection
+of the current score. The historical score and hash remain available,
+but verification of that state requires its original files. Check
+`workspace.unretained_inputs()` for names and pinned hashes without an
+archive. To extract retained bytes, use
+`ep.recover_input(database, name, new_path)`. It checks the digest and
+never overwrites a file.
 
 A musician can use one client for the entire session. A second client
 can join at any time using the same file. Neither has to run a server or
@@ -55,7 +71,8 @@ The score can also hold [instruments, effects](mixer.md) and
 [notes](notes.md). Each object keeps its key when renamed, moved or
 edited. Pass a complete score dictionary to `edit` for a programmatic
 rewrite. For small changes use a list of edits. A path is an array of
-literal object keys. Parent objects must exist. A value adds or replaces
+literal object keys. Parent objects must exist. The first mixer field on
+an implicit backing track creates its row in `tracks`. A value adds or replaces
 the final key. Omitting `value` removes an existing key. Replace a list,
 such as an insert order, in one operation. Endpin compiles the complete
 result before committing. Validation failures and interrupted writes leave

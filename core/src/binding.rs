@@ -59,17 +59,30 @@ fn dispatch(v: Value) -> Result<Value> {
         .lock()
         .map_err(|_| anyhow::anyhow!("session failed"))?;
     let result = match op {
-        "prepare" => {
+        "preflight" => s.preflight()?,
+        "authorize_upgrade" => {
+            s.authorize_upgrade(&v["preflight"])?;
+            Value::Null
+        }
+        "prepare" | "prepare_audition" => {
             let output = match v["output"].as_str() {
                 Some("manual") => Output::Manual,
                 Some("paced") => Output::Paced,
                 Some("device") => Output::Device,
                 _ => bail!("unknown output"),
             };
-            s.prepare(
-                serde_json::from_value(v["block"].clone())?,
-                output,
-                Registry::default(),
+            let block = serde_json::from_value(v["block"].clone())?;
+            if op == "prepare_audition" {
+                s.prepare_audition(block, output)?
+            } else {
+                s.prepare(block, output, Registry::default())?
+            }
+            Value::Null
+        }
+        "audition_wav" => {
+            s.audition_wav(
+                v["epoch"].as_u64().context("stop epoch")?,
+                Path::new(v["path"].as_str().context("WAV path")?),
             )?;
             Value::Null
         }
@@ -101,7 +114,9 @@ pub unsafe extern "C" fn endpin_session_v1(request: *const c_char) -> *mut c_cha
     });
     let reply = match result {
         Ok(Ok(data)) => json!({"result":data}),
-        Ok(Err(e)) => json!({"error":format!("{e:#}")}),
+        Ok(Err(e)) => {
+            json!({"error":format!("{e:#}"),"upgrade_required":e.is::<UpgradeRequired>()})
+        }
         Err(_) => json!({"error":"native session panic"}),
     };
     CString::new(reply.to_string()).unwrap().into_raw()

@@ -42,7 +42,7 @@ impl History {
                 continue;
             }
             let p = &e["path"];
-            if p[2] == "solo" {
+            if p[2] == "solo" || (p[0] == "tracks" && p.get(2).is_none()) {
                 self.solo = seq;
             }
             self.touched.insert(
@@ -55,7 +55,8 @@ impl History {
         self.fence < g.sequence
             && g.edits.iter().all(|edit| {
                 let p = &edit["path"];
-                (p[2] != "solo" || self.solo < g.sequence)
+                ((p[2] != "solo" && !(p[0] == "tracks" && p.get(2).is_none()))
+                    || self.solo < g.sequence)
                     && self
                         .touched
                         .get(&(p[0].as_str().unwrap().into(), p[1].as_str().unwrap().into()))
@@ -92,6 +93,7 @@ impl History {
 }
 
 pub struct Request {
+    pub approval: Option<std::sync::Arc<Value>>,
     pub gesture: String,
     pub generation: u64,
     pub expected: u64,
@@ -102,13 +104,14 @@ pub struct Request {
 
 pub enum Event {
     Saved(String, u64),
-    External(Vec<Value>, u64, Option<History>),
+    External(Vec<Value>, u64, Option<History>, u32),
     Reset(Value, History),
     Failed(String),
     Fatal(String),
 }
 
 struct Db {
+    routed_backing: bool,
     path: PathBuf,
     python: PathBuf,
     actor: String,
@@ -118,6 +121,11 @@ struct Db {
 }
 
 fn head(db: &Connection) -> Result<(String, u64)> {
+    let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?;
+    ensure!(
+        matches!(version, 1 | 2),
+        "unsupported workspace schema {version}"
+    );
     Ok(db.query_row(
         "SELECT identity,COALESCE((SELECT MAX(sequence) FROM changes),0) FROM workspace",
         [],
@@ -171,8 +179,13 @@ fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
 }
 
 impl Db {
-    fn connect(&self) -> Result<Connection> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    fn connect(&self, write: bool) -> Result<Connection> {
+        let flags = if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        let db = Connection::open_with_flags(&self.path, flags)?;
         db.busy_timeout(Duration::from_secs(6))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
         Ok(db)
@@ -194,7 +207,7 @@ impl Db {
             String::from_utf8_lossy(&result.stderr)
         );
         let data: Value = serde_json::from_slice(&result.stdout)?;
-        let mut db = self.connect()?;
+        let mut db = self.connect(false)?;
         let tx = db.transaction()?;
         let (identity, seq) = head(&tx)?;
         ensure!(
@@ -214,11 +227,14 @@ impl Db {
         );
         self.identity = identity;
         self.seq = imported;
+        let backing = &data["score"]["tracks"]["backing"];
+        self.routed_backing =
+            backing.get("instruments").is_some() || backing.get("effects").is_some();
         Ok((data, history(&tx, &self.actor, imported)?))
     }
 
     fn write(&mut self, req: &Request) -> Result<()> {
-        let mut db = self.connect()?;
+        let mut db = self.connect(true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (identity, seq) = head(&tx)?;
         ensure!(
@@ -233,12 +249,7 @@ impl Db {
             (&g.edits, &g.inverse)
         };
         let encoded = serde_json::to_string(edits)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS operations(
-            id TEXT PRIMARY KEY, sequence INTEGER UNIQUE NOT NULL, actor TEXT NOT NULL,
-            action TEXT NOT NULL, target TEXT NOT NULL, edits TEXT NOT NULL, inverse TEXT NOT NULL);
-            PRAGMA user_version=2;",
-        )?;
+        crate::migration::upgrade(&tx, &self.path, seq, req.approval.as_deref())?;
         // Targeted Undo/Redo are conditional inverse edits. Never move the
         // global cursor backwards over another editor's disjoint operation.
         tx.execute("DELETE FROM history WHERE position>?", [cursor])?;
@@ -251,7 +262,10 @@ impl Db {
             "history rejected"
         );
         ensure!(
-            tx.execute("UPDATE workspace SET cursor=?", [position])? == 1,
+            tx.execute(
+                "UPDATE workspace SET cursor=?,writer_serial=writer_serial+1",
+                [position]
+            )? == 1,
             "workspace missing"
         );
         let next = seq + 1;
@@ -283,7 +297,7 @@ impl Db {
     }
 
     fn follow(&mut self) -> Result<Option<Event>> {
-        let mut db = self.connect()?;
+        let mut db = self.connect(false)?;
         let tx = db.transaction()?;
         let (identity, seq) = head(&tx)?;
         ensure!(
@@ -305,7 +319,12 @@ impl Db {
             ensure!(row.get::<_, u64>(0)? == expected, "gap in history");
             same_actor |= row.get::<_, String>(2)? == self.actor;
             let batch: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            if batch.iter().any(|e| !crate::score::supported(e)) {
+            if batch.iter().any(|e| {
+                !crate::score::supported(e)
+                    || (self.routed_backing
+                        && e["path"][0] == "tracks"
+                        && e["path"].get(2).is_none())
+            }) {
                 drop(rows);
                 drop(query);
                 drop(tx);
@@ -319,7 +338,8 @@ impl Db {
             .then(|| history(&tx, &self.actor, seq))
             .transpose()?;
         self.seq = seq;
-        Ok(Some(Event::External(edits, seq, h)))
+        let schema = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(Some(Event::External(edits, seq, h, schema)))
     }
     fn run(&mut self, rx: Receiver<Request>, tx: &Sender<Event>) -> Result<()> {
         loop {
@@ -358,6 +378,10 @@ impl Db {
 }
 
 pub struct Store {
+    pub schema: u32,
+    pub approval: Option<std::sync::Arc<Value>>,
+    nonce: uuid::Uuid,
+    origin: String,
     path: PathBuf,
     pub rx: Receiver<Event>,
     tx: Option<Sender<Request>>,
@@ -377,6 +401,29 @@ impl Drop for Store {
     }
 }
 impl Store {
+    pub fn invalidate(&mut self, schema: u32) {
+        self.schema = schema;
+        self.approval = None;
+        self.nonce = uuid::Uuid::new_v4();
+    }
+    pub fn preflight(&self, active: &Value) -> Result<Value> {
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF")?;
+        let tx = db.unchecked_transaction()?;
+        let (identity, seq) = head(&tx)?;
+        ensure!(
+            self.identity == identity && self.seq == seq,
+            "stale workspace token"
+        );
+        let mut data = crate::migration::preflight(&tx, &self.path, active)?;
+        ensure!(
+            data["schema"] == self.schema && data["origin"] == self.origin,
+            "workspace changed"
+        );
+        data["token"] = Value::String(self.token());
+        data["session"] = Value::String(self.nonce.to_string());
+        Ok(data)
+    }
     pub fn enqueue(&self, req: Request) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.send(req).is_ok())
     }
@@ -404,6 +451,7 @@ impl Store {
             bail!("empty actor")
         }
         let mut db = Db {
+            routed_backing: false,
             path: path.to_owned(),
             python: python.to_owned(),
             actor: actor.to_string(),
@@ -415,6 +463,10 @@ impl Store {
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let mut store = Self {
+            schema: data["schema"].as_u64().context("workspace schema")? as u32,
+            approval: None,
+            nonce: uuid::Uuid::new_v4(),
+            origin: data["origin"].as_str().context("origin revision")?.into(),
             path: path.into(),
             rx,
             tx: Some(tx),

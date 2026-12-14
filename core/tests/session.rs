@@ -81,6 +81,9 @@ base=ep.save_revision(ep.arrange(project,score),root/'base.json')
 ep.create_workspace(base,root/'w.sqlite')
 if n==4:
     base.render(fresh=True,store=root/'store').audio(stop=1024).T.astype('<f4').tofile(root/'ref')
+if n==2:
+    from airlathe import audio
+    audio.write(root/'pitch.wav',[.25]*128,48000)
 "#]).arg(root).arg(n.to_string()).output()?;
     ensure!(
         result.status.success(),
@@ -124,6 +127,37 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
     s.command(json!({"op":"cancel","version":2}))?;
     s.command(json!({"op":"seek","frame":512,"epoch":0}))?;
     assert_eq!(s.pull(1)?[0], [0.5, 0.5]);
+    Ok(())
+}
+
+#[test]
+fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fixture(dir.path(), 2)?;
+    let mut s = Session::open(&dir.path().join("w.sqlite"), &python(), "editor")?;
+    assert!(s.prepare(128, Output::Manual, Registry::default()).is_err());
+    s.prepare_audition(128, Output::Manual)?;
+    assert!(!s.prepared());
+    s.audition_wav(0, &dir.path().join("pitch.wav"))?;
+    assert_eq!(s.pull(64)?, vec![[0.25; 2]; 64]);
+    s.audition_voice(0, Arc::new(Tone(0.125)), 128)?;
+    assert_eq!(s.pull(64)?, vec![[0.125; 2]; 64]);
+    let stop = s.stop_handle();
+    stop.stop();
+    assert!(s.audition_voice(0, Arc::new(Tone(0.25)), 128).is_err());
+    assert_eq!(s.pull(64)?, vec![[0.; 2]; 64]);
+    let cmd = json!({"op":"commit","version":1,"gesture":"draw","edits":[
+      {"path":["notes","2"],"value":{"instrument":"tone","span":[1024,1152],"pitch":61,"velocity":64}}
+    ]});
+    let err = s.command(cmd.clone()).unwrap_err();
+    assert!(err.is::<endpin_session::UpgradeRequired>());
+    let plan = s.preflight()?;
+    s.authorize_upgrade(&plan)?;
+    let release = s.command(cmd)?;
+    assert!(release["operation"].is_string());
+    drop(s);
+    let s = Session::open(&dir.path().join("w.sqlite"), &python(), "editor")?;
+    assert_eq!(s.object("notes", "2")["value"]["pitch"], 61);
     Ok(())
 }
 

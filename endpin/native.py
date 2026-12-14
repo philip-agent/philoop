@@ -8,6 +8,10 @@ from functools import lru_cache
 from pathlib import Path
 
 
+class UpgradeRequired(ValueError):
+    """A valid release would upgrade an unapproved v1 workspace."""
+
+
 def _library_path():
     name = {"win32": "endpin_session.dll", "darwin": "libendpin_session.dylib"}.get(
         sys.platform, "libendpin_session.so")
@@ -35,6 +39,8 @@ def _invoke(method, handle, **options):
     finally:
         api.endpin_free_v1(result)
     if "error" in reply:
+        if reply.get("upgrade_required"):
+            raise UpgradeRequired(reply["error"])
         raise ValueError(reply["error"])
     return reply["result"]
 
@@ -59,6 +65,22 @@ class NativeSession:
     def prepare(self, *, block=128, output="manual"):
         """Admit supported sources for manual, paced or explicitly requested device playback."""
         _invoke("prepare", self._handle, block=block, output=output)
+
+    def preflight(self):
+        """Read the schema, workspace identity and proposed retention manifest."""
+        return _invoke("preflight", self._handle)
+
+    def prepare_audition(self, *, block=128, output="manual"):
+        """Open a dry reference sink or reuse the current output without song admission."""
+        _invoke("prepare_audition", self._handle, block=block, output=output)
+
+    def audition_wav(self, path, *, epoch):
+        """Play a trusted standalone WAV at the session rate using the captured Stop epoch."""
+        _invoke("audition_wav", self._handle, path=os.fspath(path), epoch=epoch)
+
+    def authorize_upgrade(self, preflight):
+        """Permit a schema upgrade on the next real release for this exact preflight."""
+        _invoke("authorize_upgrade", self._handle, preflight=preflight)
 
     def command(self, op, **options):
         """Issue audition, cancel, commit, undo, redo, play, seek or repeat. See docs/native.md."""

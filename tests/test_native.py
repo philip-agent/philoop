@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sqlite3
+import struct
 import time
 import unittest
 
@@ -86,7 +87,10 @@ class Native(unittest.TestCase):
         self.initial = self.work.snapshot()
 
     def session(self, actor="editor"):
-        return ep.NativeSession(self.work.path, actor=actor)
+        s = ep.NativeSession(self.work.path, actor=actor)
+        if s.status()["upgrade_required"]:
+            s.authorize_upgrade(s.preflight())
+        return s
 
     def test_direct_graph_dependency_and_atomic_validation(self):
         project = self.initial["project"]
@@ -124,6 +128,93 @@ class Native(unittest.TestCase):
             ep.recover_input(self.work.path, original.name, original)
         copy = ep.recover_input(self.work.path, original.name, self.root / "copy.wav")
         self.assertEqual(copy.read_bytes(), data)
+
+    def test_implicit_backing_first_adjustment_and_reopen(self):
+        score = self.initial["score"]
+        del score["clips"]["lead/a"]["track"]
+        initial = self.work.edit(score, expected=self.initial["token"], actor="agent")
+        self.assertNotIn("backing", initial["score"]["tracks"])
+        level = gain(.5, "backing")
+        with self.session() as s:
+            s.prepare()
+            s.command("play", epoch=0)
+            self.assertEqual(s.pull(128)[0, -1], .25)
+            edit(s, "move", level, action="audition")
+            self.assertEqual(s.pull(128)[0, -1], .125)
+            s.command("cancel", version=s.status()["version"])
+            self.assertIsNone(s.object("tracks", "backing"))
+            key = edit(s, "first", level)["operation"]
+            wait(s, "saved")
+            expected = ep.apply_edits(score, [level])
+            self.assertEqual(self.work.snapshot()["score"], expected)
+            self.assertEqual(self.work.historical(s.status()["token"])["score"], expected)
+            self.assertEqual(ep.apply_edits(score, self.work.receipt(key)["edits"]), expected)
+        with self.session() as s:
+            s.command("undo", version=1, target=key)
+            wait(s, "saved")
+            self.assertIsNone(s.object("tracks", "backing"))
+            self.assertEqual(self.work.snapshot()["score"], score)
+            s.command("redo", version=s.status()["version"], target=key)
+            wait(s, "saved")
+            self.assertEqual(self.work.snapshot()["score"], expected)
+        state = self.work.undo(actor="author", expected=self.work.current_token())
+        self.assertEqual(self.work.edit([level], expected=state["token"], actor="author")["score"],
+                         expected)
+
+    def test_unreachable_media_and_standalone_reference(self):
+        # Unsupported sample rate is a live admission issue only. Removing
+        # its last hit keeps the library entry and all archived source bytes.
+        extra = self.root / "other-rate.wav"
+        audio.write(extra, np.full(128, .5), 24000)
+        score = self.initial["score"]
+        score["takes"]["alt"] = extra.name
+        score["clips"]["alt"] = dict(take="alt", span=[0, 256])
+        self.work.edit(score, expected=self.initial["token"], actor="agent")
+        with self.session() as s:
+            with self.assertRaisesRegex(ValueError, "other-rate.wav"):
+                s.prepare()
+            s.prepare_audition()
+            with self.assertRaises(ValueError):
+                s.audition_wav(extra, epoch=0)
+            s.audition_wav(self.root / "dry.wav", epoch=0)
+            np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .25))
+            edit(s, "remove", dict(path=["clips", "alt"]))
+            wait(s, "saved")
+            s.prepare()
+            s.command("play", epoch=0)
+            np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .25))
+        with self.session() as s:
+            s.prepare()
+            self.assertEqual(s.snapshot()["score"]["takes"]["alt"], extra.name)
+        self.assertEqual(ep.recover_input(self.work.path, extra.name, self.root / "alt.wav").read_bytes(),
+                         extra.read_bytes())
+
+    def test_double_wav_live_render_and_erase_preserves_library(self):
+        wav = self.root / "double.wav"
+        samples = struct.pack("<d", .125) * 12000
+        wav.write_bytes(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", 36 + len(samples), b"WAVEfmt ",
+                                    16, 3, 1, 48000, 48000 * 8, 8, 64, b"data", len(samples)) + samples)
+        state = self.work.edit([dict(path=["takes", "double"], value=wav.name),
+                                dict(path=["clips", "double"], value=dict(take="double", span=[0, 12000]))],
+                               expected=self.initial["token"], actor="agent")
+        child = self.work.publish(self.root / "double.json", expected=state["token"])
+        fresh = child.render(fresh=True, store=self.root / "store")
+        reference = np.array(fresh.audio(stop=12288))
+        np.testing.assert_array_equal(reference[:, :12000], np.full((2, 12000), .375))
+        with self.session() as s:
+            s.prepare()
+            s.command("play", epoch=0)
+            np.testing.assert_array_equal(s.pull(12288), reference)
+            edit(s, "erase", dict(path=["clips", "double"]))
+            wait(s, "saved")
+        with self.session() as s:
+            s.prepare()
+            s.command("play", epoch=0)
+            np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .25))
+            s.audition_wav(wav, epoch=0)
+            np.testing.assert_array_equal(s.pull(128), np.full((2, 128), .125))
+        self.assertEqual(self.work.historical(state["token"], verify=True)["score"], state["score"])
+        self.assertEqual(self.work.snapshot(verify=True)["score"]["takes"]["double"], wav.name)
 
     def test_patch_source_and_serial_insert_order(self):
         score = self.initial["score"]
@@ -310,6 +401,8 @@ class Native(unittest.TestCase):
             self.assertEqual(self.work.snapshot(), self.initial)
             self.assertEqual(s.snapshot()["score"], self.initial["score"])
             db.execute("DROP TRIGGER fail")
+            self.assertTrue(s.status()["upgrade_required"])
+            s.authorize_upgrade(s.preflight())
             edit(s, "new", gain(.2))
             wait(s, "saved")
 
