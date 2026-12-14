@@ -19,6 +19,11 @@ and controls, listen to a window, undo and export. The manual and paced
 engines require no Python, GUI or device. Opening a workspace never builds
 or runs its processor sources.
 
+Use C, C++, Rust, Faust, Cmajor or [typed Python](docs/authoring.md#typed-python)
+for isolated instruments and effects. The optional Python source compiler
+is a separate Rust tool. Approved archived modules play and export without
+a compiler or interpreter. Legacy Python scripts remain a separate workflow.
+
 Use [matching local checkouts](docs/native.md#build-from-two-trusted-checkouts)
 for this unpublished integration. With the local Cargo override in place,
 run the device-free Rust tests from the repository root.

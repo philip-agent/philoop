@@ -149,6 +149,62 @@ overlap fails instead of stealing a note. Use 1 to 16 voices per instrument
 and up to 32 assigned instances including effects. Airlathe also enforces
 fuel, memory, schedule and bus budgets. Measure timing on the target host.
 
+### Typed Python
+
+Try the [pulse instrument](../examples/processors/pulse.py) and
+[shimmer insert](../examples/processors/shimmer.py). Their complete
+[instrument](../examples/processors/pulse.json) and
+[effect](../examples/processors/shimmer.json) specs use `"language":"python"`
+in a native `processor` node. Edit the UTF-8 text in `spec.source`. The
+example files match that inline text. They are never loaded by filename.
+
+Only a trusted build needs Airlathe's separate Rust compiler. Build it
+from the same reviewed checkout as the host, outside song directories.
+Set `AIRLATHE_PYTHON_COMPILER` to the resulting absolute executable path
+(`airlathe-python.exe` on Windows). The following opt-in test compiles
+the reviewed synthetic sources and compares fresh CLI Play and export
+after edits, build failures, Undo, Redo and revision checkout.
+
+~~~sh
+cargo build --manifest-path /path/to/airlathe/python-compiler/Cargo.toml --release --locked
+cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test typed_python -- --include-ignored --nocapture
+~~~
+
+Use typed positional float arguments in control order. An instrument's
+`tick(rate, freq, gate, level)` returns a mono sample copied to both
+channels. An effect's `tick(rate, sample, mix)` operates on one channel
+with independent state for left and right. Declare float globals before
+functions and use `global` at function entry to update them. This profile
+supports scalar calculations, comparisons, bounded loops and calls to
+earlier helpers. Imports, arbitrary top-level code, dynamic calls and
+recursion fail. The compiler reports line and column in the combined
+`processor.py`, including any inline dependencies prepended to the source.
+No CPython interpreter, package resolver or external linker is involved.
+
+1. To read an existing build use `source` with `expected`, `kind`
+   (`instruments` or `effects`), `id` and optional history `offset`
+   (-1, 0, 1). It returns original source via `spec`, controls, channels,
+   settings, dependency texts and SHA-256 hashes, source and artifact
+   digests, execution identity and compiler recipe. The recipe for typed
+   Python identifies the Waspy compiler executable, its embedded lockfile
+   and the intermediate Wasm. The archived module is in the score node.
+2. Send `draft` with `expected`, `id`, `spec`, optional settings and
+   dependencies. Pass `previous:null` to require an unused ID or the
+   exact prior identity to replace a compiled processor. Omit `previous`
+   for an explicitly reviewed legacy replacement. All languages support
+   this contract. Neither reading nor drafting executes a build.
+3. Review the returned `draft` and its `draft_digest`. To compile, send
+   `build` with that unchanged pair, the same `expected` token and
+   `authorized_digest` matching the reviewed `source_digest`. Keep
+   rejected drafts separately. The draft binds the base, old identity
+   where available, new settings and exact dependency boundaries.
+4. Review and approve the compiled identity separately. Use `check` and
+   `adopt` as above. Changes to controls and notes use ordinary edits.
+   They never invoke a compiler. On conflict read the latest score and
+   draft again. For Cmajor, archives made before the endpoint layout fix
+   preserve their original audio. If a reordered stream was silent,
+   review and rebuild its source explicitly.
+
 ## Listen, save and hand off
 
 * `listen` takes start and stop frames and returns raw stereo `audio`
@@ -191,7 +247,7 @@ New processor nodes require this native reader. Earlier Python clients
 and Airlathe Batch cannot execute that graph extension. Use a fresh
 workspace for these additions and the frozen entry point for interchange.
 
-For custom Python, only an explicitly registered trusted kernel can supply
+For legacy `op:"python"`, only an explicitly registered trusted kernel can supply
 native behavior. Otherwise review and render with the optional legacy
 environment separately. Unsupported plugins, downstream routing and media
 remain subject to [native admission](native.md#playback-eligibility).

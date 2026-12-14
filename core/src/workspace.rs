@@ -439,6 +439,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                 crate::program::normalize_candidate(c)?;
                 let kind = string(c, "kind")?;
                 let id = string(c, "id")?;
+                crate::program::previous(&v, c, kind, id)?;
                 ensure!(
                     matches!(kind, "instruments" | "effects")
                         && c["node"]["op"] == "processor"
@@ -557,9 +558,15 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
     let out = || string(&r, "out").map(Path::new);
     match op {
         "describe" => {
-            return Ok(
-                json!({"version":1,"operations":["create","inspect","verify","verify_json","inspect_json","checkout","fork","publish","bundle","listen","route","changes","recover","edit","undo","redo","digest","build","check","adopt","adopt_direct","preview_revert","revert","export","span","beat_frame","arrange"],"cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
-            )
+            return Ok(json!({"version":1,"operations":[
+                    "create","inspect","verify","verify_json","inspect_json","checkout","fork","publish",
+                    "bundle","listen","route","changes","recover","edit","undo","redo","source","draft",
+                    "digest","build","check","adopt","adopt_direct","preview_revert","revert",
+                    "export","span","beat_frame","arrange"],
+                    "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
+                        "abi":1,"typed_python":"AIRLATHE_PYTHON_COMPILER","approval":"authorized_digest",
+                        "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
+                    "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}))
         }
         "digest" => return crate::program::source_digest(&r),
         "route" => {
@@ -677,7 +684,10 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         return history_request(&path, &r);
     }
     if let Some(value) = r.get("offset") {
-        ensure!(op == "inspect", "offset is only supported on inspect");
+        ensure!(
+            matches!(op, "inspect" | "source"),
+            "offset is only supported on inspect and source"
+        );
         let offset = value
             .as_i64()
             .filter(|v| (-1..=1).contains(v))
@@ -685,6 +695,9 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         let (mut v, _) = read(&path, offset)?;
         exact(&v, &r)?;
         v["offset"] = json!(offset);
+        if op == "source" {
+            return crate::program::source(&v, &r);
+        }
         return Ok(v);
     }
     let (v, _) = read(&path, 0)?;
@@ -694,6 +707,8 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
     exact(&v, &r)?;
     match op {
         "inspect" => Ok(v),
+        "source" => crate::program::source(&v, &r),
+        "draft" => crate::program::draft(&v, &r),
         "build" => crate::program::build(&v, &r),
         "listen" => {
             let start = r["start"].as_u64().context("start")?;

@@ -3,9 +3,10 @@ use crate::{
     arrange::{digest, object},
     score::Score,
 };
-use airlathe_core::processor::{Event, Kind, Program, Spec, Toolchain};
+use airlathe_core::processor::{Event, Kind, Language, Program, Spec, Toolchain};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 fn role(spec: &Spec) -> &'static str {
     match spec.kind {
@@ -49,6 +50,9 @@ pub fn normalize_candidate(candidate: &mut Value) -> Result<()> {
     let spec = candidate
         .pointer_mut("/node/spec")
         .context("missing candidate spec")?;
+    normalize_spec(spec)
+}
+fn normalize_spec(spec: &mut Value) -> Result<()> {
     let typed = serde_json::to_value(serde_json::from_value::<Spec>(spec.clone())?)?;
     for (i, c) in spec["controls"]
         .as_array_mut()
@@ -74,18 +78,126 @@ fn identity(node: &Value) -> Result<String> {
     }
     digest(&declaration)
 }
-pub fn build(v: &Value, r: &Value) -> Result<Value> {
-    let s = spec(r)?;
-    let kind = role(&s);
+fn location<'a>(r: &'a Value, kind: &str) -> Result<&'a str> {
     ensure!(
-        r.get("kind").is_none_or(|k| k == kind),
+        matches!(kind, "instruments" | "effects") && r.get("kind").is_none_or(|k| k == kind),
         "processor role mismatch"
     );
-    let id = r["id"]
+    r["id"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .context("processor id")?;
-    let auth = r["authorized_digest"]
+        .context("processor id")
+}
+
+pub fn previous(v: &Value, r: &Value, kind: &str, id: &str) -> Result<()> {
+    if let Some(identity) = r.get("previous") {
+        let found = v["score"][kind].get(id);
+        ensure!(
+            match found {
+                None => identity.is_null(),
+                Some(n) =>
+                    n["op"] == "processor" && identity.is_string() && n["identity"] == *identity,
+            },
+            "{kind}/{id}: source changed or ID already occupied"
+        );
+    }
+    Ok(())
+}
+
+/// Read a verified declaration without exposing executable bytes as source or
+/// invoking either initialization or a toolchain. The view may be a history preview.
+pub fn source(v: &Value, r: &Value) -> Result<Value> {
+    let kind = r["kind"].as_str().context("processor kind")?;
+    let id = location(r, kind)?;
+    let node = v["score"][kind]
+        .get(id)
+        .with_context(|| format!("unknown {kind}/{id}"))?;
+    ensure!(node["op"]!="python","{kind}/{id} uses legacy Python; inspect its pinned source file and use the optional Python workflow");
+    ensure!(
+        node["op"] == "processor",
+        "{kind}/{id} has no source processor"
+    );
+    previous(v, r, kind, id)?;
+    let mut hashes = json!({});
+    for (name, text) in object(&node["dependencies"])? {
+        hashes[name] = json!(format!(
+            "{:x}",
+            Sha256::digest(text.as_str().context("dependency text")?.as_bytes())
+        ));
+    }
+    let mut result = json!({
+        "kind":kind,"id":id,"token":v["token"],"digest":v["digest"],
+        "offset":v.get("offset").unwrap_or(&json!(0)),
+        "source_digest":spec(node)?.digest(),"artifact_digest":node["artifact"]["digest"],
+        "recipe":node["artifact"]["recipe"],"dependency_hashes":hashes
+    });
+    for field in [
+        "identity",
+        "spec",
+        "dependencies",
+        "voices",
+        "release",
+        "params",
+        "channels",
+    ] {
+        result[field] = node[field].clone();
+    }
+    Ok(result)
+}
+
+/// A portable, non-executable review request. The digest covers the base,
+/// literal source unit boundaries, target ID, polyphony and parameter values.
+pub fn draft(v: &Value, r: &Value) -> Result<Value> {
+    let s = spec(r)?;
+    let kind = role(&s);
+    let id = location(r, kind)?;
+    previous(v, r, kind, id)?;
+    let mut draft = json!({"version":1,"kind":kind,"id":id,"expected":v["token"],"base":v["digest"],
+        "spec":r["spec"],"dependencies":r.get("dependencies").unwrap_or(&json!({})),
+        "voices":r.get("voices").unwrap_or(&json!(1)),"release":r.get("release").unwrap_or(&json!(0)),
+        "params":r.get("params").unwrap_or(&json!({}))});
+    normalize_spec(&mut draft["spec"])?;
+    if let Some(old) = v["score"][kind].get(id) {
+        if old["op"] == "processor" {
+            draft["previous"] = old["identity"].clone();
+        }
+    } else {
+        draft["previous"] = Value::Null;
+    }
+    validate_settings(&draft, &s)?;
+    Ok(json!({"draft_digest":digest(&draft)?,"source_digest":s.digest(),"draft":draft}))
+}
+
+pub fn build(v: &Value, request: &Value) -> Result<Value> {
+    let mut normalized;
+    let r = if let Some(d) = request.get("draft") {
+        ensure!(
+            object(request)?.keys().all(|k| matches!(
+                k.as_str(),
+                "op" | "expected" | "draft" | "draft_digest" | "authorized_digest"
+            )),
+            "cannot override fields of a reviewed draft"
+        );
+        ensure!(
+            d["expected"] == v["token"] && d["base"] == v["digest"],
+            "stale source draft"
+        );
+        normalized = d.clone();
+        normalize_spec(normalized.get_mut("spec").context("missing draft spec")?)?;
+        let d = &normalized;
+        ensure!(
+            request["draft_digest"] == digest(d)? && draft(v, d)?["draft"] == *d,
+            "source draft changed; review again"
+        );
+        d
+    } else {
+        request
+    };
+    let s = spec(r)?;
+    let kind = role(&s);
+    let id = location(r, kind)?;
+    previous(v, r, kind, id)?;
+    let auth = request["authorized_digest"]
         .as_str()
         .context("explicit source digest authorization required")?;
     ensure!(auth == s.digest(), "source digest mismatch");
@@ -93,22 +205,25 @@ pub fn build(v: &Value, r: &Value) -> Result<Value> {
     // This is a diagnostic only. Compilers run with the caller's authority.
     let compact: String = s.source.chars().filter(|c| !c.is_whitespace()).collect();
     ensure!(
-        ![
-            "#include",
-            "#embed",
-            "#import",
-            "include_bytes!",
-            "include_str!",
-            "include!",
-            "import(",
-            "library(",
-            "component("
-        ]
-        .iter()
-        .any(|op| compact.contains(op)),
+        s.language == Language::Python
+            || ![
+                "#include",
+                "#embed",
+                "#import",
+                "include_bytes!",
+                "include_str!",
+                "include!",
+                "import(",
+                "library(",
+                "component("
+            ]
+            .iter()
+            .any(|op| compact.contains(op)),
         "use inline dependencies instead of host file imports"
     );
-    let program = Toolchain::discover().compile(&s, auth)?;
+    let program = Toolchain::discover().compile(&s, auth).map_err(|e| {
+        anyhow::anyhow!("{kind}/{id} {} build failed: {e:#}", r["spec"]["language"])
+    })?;
     let mut original = s.clone();
     original.source = r["spec"]["source"].as_str().context("source")?.into();
     let mut node = json!({"op":"processor","spec":original,"channels":{"inputs":if s.kind==Kind::Effect {2}else{0},"outputs":2},"dependencies":r.get("dependencies").unwrap_or(&json!({})),"artifact":program.archive()?,
@@ -116,9 +231,12 @@ pub fn build(v: &Value, r: &Value) -> Result<Value> {
         "voices":r.get("voices").unwrap_or(&json!(1)),"release":r.get("release").unwrap_or(&json!(0))});
     node["identity"] = json!(identity(&node)?);
     verify(&node, kind)?;
-    Ok(
-        json!({"candidate":{"expected":v["token"],"base":v["digest"],"kind":kind,"id":id,"node":node}}),
-    )
+    let mut candidate =
+        json!({"expected":v["token"],"base":v["digest"],"kind":kind,"id":id,"node":node});
+    if let Some(old) = r.get("previous") {
+        candidate["previous"] = old.clone();
+    }
+    Ok(json!({"candidate":candidate}))
 }
 pub fn verify(n: &Value, kind: &str) -> Result<()> {
     ensure!(
@@ -130,13 +248,16 @@ pub fn verify(n: &Value, kind: &str) -> Result<()> {
     let s = spec(n)?;
     ensure!(kind == role(&s), "processor role mismatch");
     Program::verify_archive(&s, &n["artifact"])?;
+    validate_settings(n, &s)
+}
+fn validate_settings(n: &Value, s: &Spec) -> Result<()> {
     let voices = n["voices"].as_u64().context("voice count")?;
     let release = n["release"].as_u64().context("release frames")?;
     ensure!(
         (1..=16).contains(&voices) && (s.kind == Kind::Instrument || (voices == 1 && release == 0)),
         "invalid polyphony or release"
     );
-    initial(n, &s)?;
+    initial(n, s)?;
     Ok(())
 }
 fn initial(node: &Value, s: &Spec) -> Result<Vec<Event>> {
