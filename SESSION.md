@@ -62,6 +62,20 @@ Both functional runs used isolated Endpin `f2505aae887c690e76c2ac5372c3f5768e6fe
 
 Each run passed the nine keyboard checks as part of 60 release tests, all 49 Python tests, the format check, Clippy with warnings denied, release build, package dependency check and wheel build. The three opt-in timing tests were skipped. No new performance or hardware measurements were made.
 
+## Following a legacy writer
+
+The ordinary release suite checks that a structural reset refreshes the track list, name, gain, clip span and section, then checks the new audio on Space. Two additional compatibility tests need a trusted historical writer. Set `ROOMFUL_LEGACY_ENDPIN` to a directory containing the `endpin` package from Endpin `27f15967a2f877148cd417eed1729bd99b6966b0`. A Git archive of that package is sufficient. Keep the current packages in the desktop environment. Run only this group with
+
+```sh
+cargo test --release --locked --config target/local.toml rehearsal::sync:: -- --include-ignored --nocapture
+```
+
+The checks use public workspace edits on synthetic format 1 copies. The historical writer can remove the only stereo source feeding a channel swap. During playback, an external commit that also changed gain to 0.3 reached the display while the channel error was visible. With the broken layout already open, separate gain and repair commits reached the desktop both in separate frames and together in one frame. The latter run observed one native change for the pair. Space prepared playback again in the same session. All 512 restored stereo frames matched [0.3, 0.225] within 0.000001. The desktop left the file byte-identical to the last peer write at each check.
+
+This run used the Roomful runtime at `1f86100c4e73f1da4a2955e7d876159ec839ab93` linked to Endpin `5c0888dcc9ebf03357cec64d19eb3ad451158fd7` and Airlathe `4c08c9a60ffba4901d8fc0f79f4a49e3fa69f249`. Both Python import modes used the isolated packages and the Airlathe hashes in the keyboard recheck. The Endpin DLL matched SHA-256 `28496644DC4589C7A336DFD0CE220129150E9D058BF191B9D82AE4A808CAC9A1`. These checks use manual output. The earlier paced results below belong to their original builds.
+
+The run passed 61 ordinary release tests, both additional historical cases, 49 Python tests, formatting, Clippy with warnings denied, the release build, package dependency checks and the wheel build. The first attempt at holding a frame for both peer writes timed out because the test sent inspection requests more frequently than the idle poll. The harness now leaves time for that poll. No production polling interval changed.
+
 ## Measurement method
 
 All observations below are device-free Windows release runs on 14 December 2026. They measure software output, with neither speaker latency nor window-system event delivery. The harness runs headless egui layout and input, without a GPU present. Timing is measured from submitting the input frame until the test receives matching samples. The observer can add queueing and polling delay. A fader threshold crossing is an upper bound on first sample change. Save receipt means the desktop worker observed a durable acknowledgement. UI means the editor consumed it. Neither measures screen presentation.

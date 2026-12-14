@@ -1,5 +1,7 @@
 """Temporary, device-free inputs for the Rust desktop regression suite."""
 
+import importlib.util
+import os
 import sqlite3
 import sys
 import time
@@ -10,6 +12,64 @@ import numpy as np
 import soundfile as sf
 
 from roomful import starter
+
+
+def legacy_writer():
+    """Load a separate, trusted Endpin checkout for historical writer tests."""
+    init = Path(os.environ["ROOMFUL_LEGACY_ENDPIN"]) / "endpin" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("legacy_endpin", init)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def layout(path, action):
+    """Follow an external writer through a channel error and its repair."""
+    root = path.parent
+    stereo = dict(track="one", take="stereo", span=[0, 512])
+    gain = dict(path=["tracks", "one", "gain"], value=.3)
+    remove = dict(path=["clips", "stereo"])
+    if action in ("layout", "layout-valid", "layout-broken"):
+        sf.write(root / "mono.wav", np.full(512, .25), 48000, subtype="FLOAT")
+        sf.write(root / "stereo.wav", np.tile([.5, .75], (512, 1)), 48000, subtype="FLOAT")
+        song = ep.new_song(frames=512)
+        score = song["metadata"]["arrangement"]["score"]
+        nodes = {str(i): dict(op="input", channel=i) for i in range(2)}
+        score.update(
+            tracks=dict(one=dict(effects=["swap"]), two={}),
+            effects=dict(swap=dict(op="patch", graph=dict(nodes=nodes, outputs=["1", "0"]))),
+            takes=dict(mono="mono.wav", stereo="stereo.wav"),
+            clips=dict(mono=dict(track="one", take="mono", span=[0, 512]), stereo=stereo),
+        )
+        revision = ep.save_revision(ep.arrange(song, score), root / "original.json")
+        if action == "layout":
+            ep.create_workspace(revision, path, schema=1, retain_inputs=False)
+        else:
+            old = legacy_writer().create_workspace(revision.path, path)
+            old.edit([dict(gain, value=1)], expected=old.current_token(), actor="legacy")
+            if action == "layout-broken":
+                old.edit([remove], expected=old.current_token(), actor="legacy")
+    elif action == "layout-reset":
+        ws = ep.Workspace(path)
+        ws.edit([gain, dict(path=["tracks", "one", "name"], value="Swapped"),
+                 dict(path=["clips", "mono", "span"], value=[0, 256]),
+                 dict(path=["regions"], value={"intro": [0, 256]}),
+                 dict(path=["tracks", "two"]), dict(path=["tracks", "three"], value={})],
+                expected=ws.current_token(), actor="arranger")
+    else:
+        assert action in ("layout-gain", "layout-break", "layout-pair", "layout-repair")
+        if action != "layout-repair":
+            old = legacy_writer().Workspace(path)
+            old.edit([gain, remove] if action == "layout-break" else [gain],
+                     expected=old.current_token(), actor="legacy")
+        if action in ("layout-repair", "layout-pair"):
+            ws = ep.Workspace(path)
+            ws.edit([dict(path=["clips", "stereo"], value=stereo)],
+                    expected=ws.current_token(), actor="arranger")
+    # The desktop must never change this v1 file during observation or Play.
+    ep.Workspace(path).snapshot(verify=True)
+    (root / "before.bin").write_bytes(path.read_bytes())
 
 
 def edit(path, track, field, value):
@@ -83,7 +143,9 @@ def fixture(path, mode):
 if __name__ == "__main__":
     workspace = Path(sys.argv[1])
     action = sys.argv[2]
-    if action == "peer":
+    if action.startswith("layout"):
+        layout(workspace, action)
+    elif action == "peer":
         edit(workspace, *sys.argv[3:])
         print("saved", flush=True)
     elif action == "verify-double":

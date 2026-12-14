@@ -417,6 +417,7 @@ fn offline_processor_remains_editable_and_exportable() {
 mod editing;
 mod keys;
 mod shutdown;
+mod sync;
 mod timing;
 mod upgrade;
 

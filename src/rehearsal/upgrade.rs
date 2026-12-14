@@ -3,7 +3,7 @@
 use super::*;
 
 impl Desktop {
-    fn unchanged(&self) {
+    pub(super) fn unchanged(&self) {
         let root = self.dir.path();
         assert!(
             std::fs::read(root.join("test.sqlite")).unwrap()
@@ -42,7 +42,7 @@ impl Desktop {
         assert!(self.app.upgrade.is_none());
     }
 
-    fn wait_for_error(&mut self) -> String {
+    pub(super) fn wait_for_error(&mut self) -> String {
         let start = Instant::now();
         loop {
             self.frame(vec![]);
