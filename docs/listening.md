@@ -57,3 +57,49 @@ for name, path in projects.items():
 Here the mix was requested first. For another retained stem, pass its node
 name to both `audio` calls. The preview already spans the requested window.
 The render uses absolute project frames.
+
+## Follow a kick across edits
+
+Run `python examples/hits.py` or `.\endpin.cmd script examples/hits.py` on
+Windows. In the printed folder, listen to `original.wav`, `late.wav` and
+`skip.wav`. Each covers the whole 2.5-second phrase. The [example](../examples/hits.py)
+places one kick sample twice over a continuous 55 Hz bass. One edit delays
+the second kick by 20 ms. Another removes the first. Both start from the
+same saved score and stay in memory.
+
+Open `comparison.json` at `hits.second.late`. Each window includes 100 ms
+before its anchor and 200 ms after. Compare the mix and each stem under
+`files` with the corresponding files in `hits.second.original`.
+
+| Question | Original frames | Late frames | What stays identical? |
+| --- | --- | --- | --- |
+| `fixed` · What changed here? | [91200, 105600) | [91200, 105600) | Bass. The kick peak moves from offset 4800 to 5760. |
+| `relative` · What surrounds this hit? | [91200, 105600) | [92160, 106560) | Kick. The bass is at a different phase at the onset. |
+
+The fixed comparison uses `ep.compare_phrases` for each target. To follow a
+hit, resolve the same clip ID in each score with `ep.span`. When it moves,
+compare the raw, equal-length arrays with `airlathe.audio.compare` and keep
+both absolute intervals. The script checks every excerpt against a fresh
+render. The WAVs and differences use unscaled samples at 48 kHz.
+
+Look at `hits.first.skip`. The fixed window still contains the bass.
+The onset and relative window are null because that placement is gone.
+The remaining kick still belongs to `second`, even though it plays first.
+
+To try another timing in a trusted copy, set `root` to the printed directory.
+The report records each edit against `original.json`. Keep the whole folder
+to retain the listening files and report alongside the revision.
+
+```python
+import json
+from pathlib import Path
+import endpin as ep
+
+root = Path("artifacts/hits/REPLACE_WITH_RUN_DIRECTORY")
+report = json.loads((root / "comparison.json").read_text(encoding="utf8"))
+base = ep.open_revision(root / "original.json", expected=report["revision"])
+score = ep.apply_edits(base.score, report["edits"]["late"])
+score["clips"]["second"]["span"] = [96480, 98880]  # Try 10 ms late.
+trial = ep.arrange(base.project, score)
+ep.preview(trial, root=root, start=91200, stop=105600).export(root / "trial.wav")
+```

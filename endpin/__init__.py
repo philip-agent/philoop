@@ -78,5 +78,6 @@ def describe():
                                 "Use revision.score or revision.project to branch, then export_session.",
                        safety="Use trusted files for verification. Preview and render can execute code."),
         runtime="Use airlathe.describe() for engine contracts, capabilities and limits.",
-        example="python examples/production.py runs a file-only session from an Endpin checkout",
+        example="python examples/production.py runs a file-only session from an Endpin checkout. "
+                "python examples/hits.py compares fixed frames and follows kick clips across edits.",
     )

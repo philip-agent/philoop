@@ -20,6 +20,7 @@ python -m pip install -e ../airlathe -e .
 python -m endpin describe --section api --pretty
 python -m unittest discover -v
 python examples/production.py
+python examples/hits.py
 python examples/shared.py
 python examples/continuous.py
 python examples/phrase.py
@@ -33,6 +34,8 @@ The [first producer](examples/production.py) records three synthetic passes, est
 The command prints a directory under `artifacts/production/`, the pass levels and a render manifest path. Keep the manifest with its `.airlathe` store. The portable inputs and both revisions can move independently of the store. Listen to `first-answer.wav` and `second-answer.wav` at matched levels, then inspect `comparison.json` for the raw difference.
 
 For a full arrangement, run `python examples/song.py`. [Night Crossing](examples/song.py) branches one phrase in a 20-bar instrumental and checks sample equality everywhere else.
+
+Would a kick sit better against the bass 20 ms later? Run `python examples/hits.py` to [compare the same moment and the same hit](docs/listening.md#follow-a-kick-across-edits). Listen to the full phrase, mix and isolated tracks across two temporary edits. The example uses files only.
 
 ## Share a score during playback
 
