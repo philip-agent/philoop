@@ -478,7 +478,7 @@ impl Processor {
 // Prepared entirely on the writer. Per-control binary searches make seeking
 // and replacing a long automation curve independent of elapsed time.
 pub(crate) struct Schedule {
-    lanes: Vec<Vec<Event>>,
+    lanes: Arc<Vec<Vec<Event>>>,
     lease: Option<Lease>,
 }
 
@@ -512,7 +512,10 @@ impl Schedule {
         for e in events {
             lanes[e.index as usize].push(e);
         }
-        Ok(Self { lanes, lease: None })
+        Ok(Self {
+            lanes: Arc::new(lanes),
+            lease: None,
+        })
     }
     pub(crate) fn admit(&mut self, budget: &Budget) -> Result<()> {
         self.lease = Some(Lease::reserve(
@@ -523,6 +526,14 @@ impl Schedule {
         Ok(())
     }
 }
+impl Schedule {
+    pub(crate) fn shared(&self) -> Self {
+        Self {
+            lanes: self.lanes.clone(),
+            lease: None,
+        }
+    }
+}
 pub struct Scheduled {
     processor: Processor,
     schedule: Schedule,
@@ -530,6 +541,19 @@ pub struct Scheduled {
     lease: Option<Lease>,
 }
 impl Scheduled {
+    pub(crate) fn template(&self) -> (Program, Schedule) {
+        (self.processor.program.clone(), self.schedule.shared())
+    }
+    pub(crate) fn checkpoint(&self) -> Result<State> {
+        self.processor.checkpoint()
+    }
+    pub(crate) fn restore(&mut self, state: &State) {
+        if self.processor.resume(state).is_err() {
+            self.processor.fault = Some(Fault::ProcessorTrap);
+        }
+        // Re-apply current lanes, including any edits since preparation.
+        self.chase = true;
+    }
     pub(crate) fn admit(&mut self, budget: &Budget, rate: u32) -> Result<()> {
         ensure!(
             rate as f32 == self.processor.rate,

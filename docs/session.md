@@ -201,13 +201,70 @@ route replacement. Python accepts visit and frame as keywords. The starting
 frame must lie inside that visit. `set_repeat` changes wrapping in place.
 `audition(epoch, hit)` plays one dry interval in place of the route, honoring
 level, offset, speed and fades but ignoring the bus. Resume with a new Play.
-A repeated Play starts cold. At every visit boundary, including a wrap,
+These direct Play and seek calls start cold. At every visit boundary, including a wrap,
 history continues if the next start equals the preceding exclusive end.
 Other jumps reset effects, including oscillator phase and delay lines.
 There is no implicit pre-roll. Extend the route to include a tail. A moved
 hit supplies its current age if already sounding and never emits its replaced
 future attack. Audio already rendered cannot be recalled. Local edits do not
 crossfade or restart other signals.
+
+### Selections with prior DSP history
+
+Use Rust `play_context_from(epoch, visits, repeat, visit, frame)` to hear
+a selection as part of the song. For example, after a note ends at frame
+15,472, call `s.play_context_from(epoch, vec![[15472, 16720]], true, 0, 15472)?`
+to repeat the next 1,248 frames including its release. This is an explicit
+alternative to a cold seek. It needs the same authorized, prepared session.
+
+* Check the expected score revision on the session owner and capture a Stop
+  epoch at request time. Run the method there, off the UI and audio threads.
+  It takes exclusive writer access while preparing. On superseding intent
+  (including edits during preparation), signal the independent Stop before
+  queuing the next command. Reject stale queued requests. Preparation checks
+  the epoch between 128-frame chunks, stream reads and insert builds. The
+  publication and renderer fences also check it. An in-flight file read,
+  effect call or device buffer can take time to finish.
+* The writer advances independent instances with the same routing, timeline,
+  automation and per-frame mixing as normal playback. It saves state at
+  the requested frame and discontinuous visit destinations. It reads only
+  the required prefix, possibly from a cached checkpoint of this revision.
+  Streamed WAVs share immutable storage with private read heads. It retains
+  no rendered selection audio. The existing render worker restores state at
+  jumps and loops. Contiguous visits continue normally. The device callback
+  continues to consume PCM. Manual playback remains deterministic.
+* Preparation errors include the failing frame for signal faults. Errors
+  publish no replacement start. A first start far into a song can take
+  seconds. A repeated start in the same revision can reuse state. Any
+  successful revision invalidates the writer cache. Keep the previous
+  revision available until adoption succeeds.
+* Live changes preserve running history. A repeat uses the prefix prepared
+  at Play with current control lanes chased. A replacement insert begins
+  cold and cannot inherit an old checkpoint. When an edit changes material
+  preceding a future jump or repeat, explicitly Stop and request contextual
+  Play again for the edited prefix. The score owner knows which edits affect
+  this material. Preparation uses committed target levels, scheduled events
+  and the patch's declared automation. It cannot reconstruct earlier live
+  gestures, transient control overrides or in-progress fader ramps.
+* Supported inserts are [scheduled processors](processors.md), `Delay` and
+  `Patch`. Trusted stateless effects can implement `clone_stateless` to
+  provide an equivalent independent instance. Custom stateful effects cannot
+  supply history yet. A nonzero contextual start fails explicitly in that
+  case. Effect objects are owned, static and downcastable via Rust `Any`.
+* For stateful routes the limits are 30 minutes of prefix, 128 distinct
+  nonzero entry points, 12 MiB of estimated state per point and 64 MiB
+  total snapshot storage including caches and pending routes. Patch
+  templates have a separate 64 MiB allowance. Temporary preparation also
+  needs private stream pages and one additional working instance per insert.
+  It shares immutable modules and lane data. Large state or frequent short
+  jumps can consume substantial memory bandwidth. Check timing at the
+  intended loop length before using a device.
+
+Run `cargo test --manifest-path core/Cargo.toml --locked --test context`
+for device-free patch, delay, streaming, cancellation and cold-compatibility
+checks. The [optional typed tests](processors.md#verification) compare
+post-release and sustained windows with full-song slices, check paced
+capture and report cold and cached start latency 30 seconds into four voices.
 
 Call `stop.stop()` in Rust or `s.stop()` in Python. It increments the epoch
 independently of the queue and writer. The next writable block is silent.

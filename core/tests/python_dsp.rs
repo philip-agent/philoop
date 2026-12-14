@@ -313,3 +313,164 @@ for i in range(48000):
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn selection_after_release_and_new_revision() -> Result<()> {
+    let mut chain = patch()?;
+    chain.chain[0].events = vec![e(100, 1, 1.), e(14999, 1, 0.)];
+    let auth = chain.inspect()?;
+    let all = render(&chain, 128)?;
+    let tail = &all[15472..16720];
+    assert!(tail.iter().flatten().any(|x| x.abs() > 0.00001));
+    let visits = vec![[15472, 16720], [5520, 16128]];
+    let mut s = chain.prepare(&auth, 128, Output::Manual)?;
+    s.play(0, visits.clone(), false)?;
+    assert_eq!(s.pull(tail.len())?, vec![[0.; 2]; tail.len()]);
+    s.play_context_from(0, visits.clone(), true, 0, 15472)?;
+    for _ in 0..3 {
+        assert_eq!(s.pull(tail.len())?, tail);
+        assert_eq!(s.pull(16128 - 5520)?, all[5520..16128]);
+    }
+    let mut paced = chain.prepare(&auth, 128, Output::Paced)?;
+    paced.play_context_from(0, vec![visits[0]], false, 0, 15472)?;
+    let limit = Instant::now() + std::time::Duration::from_secs(3);
+    while paced.status().position != 16720 && Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let state = paced.status();
+    assert_eq!(state.position, 16720);
+    assert!(!state.failed && state.capture_dropped == 0);
+    assert_eq!(
+        &paced.capture()[state.started_at as usize..][..tail.len()],
+        tail
+    );
+    drop(paced);
+
+    let program = build(&arc())?;
+    let mut session = Session::new(48000, 128, Output::Manual)?;
+    let mut lanes = chain.chain[0].events.clone();
+    session.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(program.scheduled(48000, lanes.clone())?),
+            },
+        ],
+    )?;
+    let route = vec![[5520, 6000]];
+    session.play_context_from(0, route.clone(), true, 0, 5520)?;
+    let before = session.pull(128)?;
+    lanes.insert(1, e(5648, 0, 330.));
+    session.submit(
+        1,
+        2,
+        vec![Edit::Schedule {
+            id: 1,
+            events: lanes.clone(),
+        }],
+    )?;
+    chain.chain.truncate(1);
+    chain.chain[0].events = lanes.clone();
+    let changed = render(&chain, 64)?;
+    assert_eq!(before, changed[5520..5648]);
+    assert_eq!(session.pull(352)?, changed[5648..6000]);
+    assert_eq!(session.pull(480)?, changed[5520..6000]);
+    lanes.insert(0, e(0, 0, 110.));
+    session.submit(
+        2,
+        3,
+        vec![Edit::Schedule {
+            id: 1,
+            events: lanes.clone(),
+        }],
+    )?;
+    // A new request must prime from the changed prefix.
+    session.play_context_from(0, route, false, 0, 5520)?;
+    chain.chain[0].events = lanes;
+    let fresh = render(&chain, 128)?;
+    assert_ne!(before, fresh[5520..5648]);
+    assert_eq!(session.pull(480)?, fresh[5520..6000]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn late_selection_cost() -> Result<()> {
+    let a = build(&arc())?;
+    let b = build(&glaze())?;
+    let mut s = Session::new(48000, 128, Output::Manual)?;
+    let mut edits = vec![
+        Edit::Bus {
+            id: 0,
+            parent: None,
+            level: [1.; 2],
+        },
+        Edit::Insert {
+            id: 0,
+            effect: Box::new(b.scheduled(48000, vec![])?),
+        },
+    ];
+    for id in 1..=4 {
+        edits.push(Edit::Bus {
+            id,
+            parent: Some(0),
+            level: [0.1; 2],
+        });
+        edits.push(Edit::Insert {
+            id,
+            effect: Box::new(a.scheduled(48000, vec![e(0, 0, 110. * id as f32), e(13, 1, 1.)])?),
+        });
+    }
+    s.submit(0, 1, edits)?;
+    let at = 30 * 48000;
+    let mut expected = None;
+    for _ in 0..2 {
+        let start = Instant::now();
+        s.play_context_from(0, vec![[at, at + 128]], true, 0, at)?;
+        let prime = start.elapsed();
+        let out = s.pull(128)?;
+        eprintln!(
+            "4 voices + stereo effect, 30s selection, prime={prime:?} through first block={:?}",
+            start.elapsed()
+        );
+        if let Some(reference) = &expected {
+            assert_eq!(reference, &out);
+        }
+        assert!(out.iter().flatten().any(|x| x.abs() > 0.001));
+        assert_eq!(s.pull(128)?, out);
+        expected = Some(out);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted typed Python builds, no interpreter needed"]
+fn fault_in_prefix_rejects_only_the_new_start() -> Result<()> {
+    let mut chain = patch()?;
+    let mut risky = glaze();
+    risky.source =
+        "def tick(rate: float, sample: float, drive: float) -> float:\n    return sample / drive\n"
+            .into();
+    chain.chain[1] = stage(&build(&risky)?, vec![e(1024, 0, 0.), e(1025, 0, 0.5)])?;
+    let mut s = chain.prepare(&chain.inspect()?, 128, Output::Manual)?;
+    s.play(0, vec![[0, 512]], true)?;
+    let saved = s.pull(512)?;
+    let err = s
+        .play_context_from(0, vec![[2048, 4096]], false, 0, 2048)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("1024") && err.to_string().contains("ProcessorTrap"),
+        "{err}"
+    );
+    assert_eq!(s.pull(512)?, saved);
+    assert!(!s.status().failed);
+    Ok(())
+}

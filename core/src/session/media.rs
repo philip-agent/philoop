@@ -682,20 +682,58 @@ impl Bank {
             self.leases = p;
         }
     }
-    pub fn prime(&self, visits: &[[u64; 2]], frame: u64, burst: usize) -> Result<Leases> {
+    pub fn prime_checked(
+        &self,
+        visits: &[[u64; 2]],
+        frame: u64,
+        burst: usize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Leases> {
         let mut leases = BTreeMap::new();
         for (&id, e) in &self.streams {
+            ensure!(!cancelled(), "selection start cancelled");
             let mut pins = Pins::default();
             pins.reserve(e, visits, frame, burst)?;
             leases.insert(id, Arc::new(pins));
         }
         Ok(Arc::new(leases))
     }
+    // Independent read heads over the same immutable spooled files. Priming
+    // cannot evict a live cursor's pages or redirect its demand.
+    pub fn fork(&self, timeline: &mut Timeline) -> Result<Self> {
+        let mut copy = Self::new(self.rate, false);
+        for (&id, event) in &self.streams {
+            let Sound::Stream(head) = &event.sound else {
+                unreachable!()
+            };
+            let c = &head.cursor;
+            let stream = Arc::new(Head {
+                cursor: copy.cursor(id, c.source.clone(), c.mapping.map(|m| m.clock))?,
+                active: AtomicU64::new(0),
+                hold: head.hold,
+            });
+            let e = Arc::new(Event {
+                sound: Sound::Stream(stream),
+                ..**event
+            });
+            timeline.remove(id, event);
+            timeline.put(id, e.clone());
+            copy.streams.insert(id, e);
+        }
+        Ok(copy)
+    }
     pub fn sync(&self, e: &Engine) -> Result<()> {
         if !e.state.playing {
             return Ok(());
         }
-        let pos = e.state.position;
+        self.sync_at(e.state.position, e.route.solo.as_ref(), &|| false)
+    }
+    pub fn sync_at(
+        &self,
+        pos: u64,
+        solo: Option<&Arc<Event>>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<()> {
         let fill = |ev: &Event| -> Result<()> {
             if let Sound::Stream(head) = &ev.sound {
                 let c = &head.cursor;
@@ -709,10 +747,11 @@ impl Bank {
             }
             Ok(())
         };
-        if let Some(solo) = &e.route.solo {
+        if let Some(solo) = solo {
             fill(solo)?;
         } else {
             for ev in self.streams.values() {
+                ensure!(!cancelled(), "selection start cancelled");
                 fill(ev)?;
             }
         }

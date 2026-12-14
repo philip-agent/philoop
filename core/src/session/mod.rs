@@ -16,6 +16,7 @@ mod binding;
 #[cfg(feature = "devices")]
 #[doc(hidden)]
 pub mod bridge;
+mod context;
 mod driver;
 mod dsp;
 mod horizon;
@@ -49,7 +50,13 @@ pub trait Voice: Send + Sync {
 
 /// Trusted stream processor. Same real-time restrictions as Voice, including
 /// reset. Clear history logically, never by traversing a delay line.
-pub trait Effect: Send {
+pub trait Effect: Send + std::any::Any {
+    /// Opt in only for stateless kernels. Called on the writer to obtain
+    /// independent copies for computing selection history. Stateful custom
+    /// effects without a snapshot protocol must leave the default in place.
+    fn clone_stateless(&self) -> Option<Box<dyn Effect>> {
+        None
+    }
     /// If present, must remain the same scheduled instance for this insert's lifetime.
     fn scheduled(&mut self) -> Option<&mut crate::processor::Scheduled> {
         None
@@ -240,6 +247,7 @@ impl Event {
 
 #[derive(Default)]
 struct Route {
+    history: context::History,
     visits: Arc<[[u64; 2]]>,
     solo: Option<Arc<Event>>,
     pins: media::Leases,
@@ -287,11 +295,6 @@ struct Engine {
 }
 
 impl Engine {
-    fn reset(&mut self) {
-        for bus in &mut self.buses {
-            bus.reset();
-        }
-    }
     fn claim(&mut self) {
         let s = &mut self.state;
         let count = self.horizon.claim();
@@ -349,9 +352,7 @@ impl Engine {
                         s.repeat = *repeat;
                         s.playing = true;
                         s.started_at = s.clock;
-                        for bus in &mut self.buses {
-                            bus.reset();
-                        }
+                        self.route.history.apply(&mut self.buses, *frame, true);
                     }
                 }
                 Command::Repeat(e, on) => {
@@ -404,9 +405,11 @@ impl Engine {
         if let Some(event) = &self.route.solo {
             return event.sample(pos).ok_or(Fault::MissingPage);
         }
-        let buses = &mut self.buses;
+        Self::mix(&self.timeline, &mut self.buses, pos)
+    }
+    fn mix(timeline: &Timeline, buses: &mut [Bus], pos: u64) -> Result<Stereo, Fault> {
         let mut result = Ok(());
-        self.timeline.active(pos, &mut |e| {
+        timeline.active(pos, &mut |e| {
             if result.is_ok() {
                 match e.sample(pos) {
                     Some(x) if finite(x) => buses[e.bus].add(x),
@@ -434,7 +437,9 @@ impl Engine {
     }
     fn advance(&mut self) {
         if self.state.advance_by(&self.route.visits, 1) {
-            self.reset();
+            self.route
+                .history
+                .apply(&mut self.buses, self.state.position, false);
         }
     }
     fn process(&mut self, out: &mut [Stereo]) {
@@ -482,6 +487,7 @@ pub struct Session {
     events: BTreeMap<u64, Arc<Event>>,
     buses: BTreeMap<u64, usize>,
     processor_budget: crate::processor::Budget,
+    context: context::Plan,
     rate: u32,
     schedules: BTreeMap<u64, Option<crate::processor::Spec>>,
     controls: BTreeMap<u64, BTreeMap<String, usize>>,
@@ -544,6 +550,7 @@ impl Session {
             events: BTreeMap::new(),
             buses: BTreeMap::new(),
             processor_budget: Default::default(),
+            context: Default::default(),
             rate,
             schedules: BTreeMap::new(),
             controls: BTreeMap::new(),
@@ -752,6 +759,7 @@ impl Session {
             canceled: Arc::default(),
         });
         let canceled = preparation.as_ref().map(|p| p.canceled.clone());
+        let updates = self.context.stage(&changes);
         let command = Command::Revision {
             revision,
             timeline: tree.clone(),
@@ -788,6 +796,7 @@ impl Session {
         } else {
             self.queue(command)?;
         }
+        self.context.commit(updates);
         self.timeline = tree;
         self.revision = revision;
         self.buses.extend(added);
@@ -814,6 +823,30 @@ impl Session {
         visit: usize,
         frame: u64,
     ) -> Result<()> {
+        self.play_route(epoch, visits, repeat, visit, frame, false)
+    }
+    /// Prepare DSP state from the beginning of this revision on the writer.
+    /// Run away from UI and device callbacks. Stop cancels pending work.
+    /// Ordinary play_from retains its independent cold-seek semantics.
+    pub fn play_context_from(
+        &mut self,
+        epoch: u64,
+        visits: Vec<[u64; 2]>,
+        repeat: bool,
+        visit: usize,
+        frame: u64,
+    ) -> Result<()> {
+        self.play_route(epoch, visits, repeat, visit, frame, true)
+    }
+    fn play_route(
+        &mut self,
+        epoch: u64,
+        visits: Vec<[u64; 2]>,
+        repeat: bool,
+        visit: usize,
+        frame: u64,
+        context: bool,
+    ) -> Result<()> {
         self.ready()?;
         ensure!(epoch == self.stop.epoch(), "stale start");
         ensure!(
@@ -824,10 +857,29 @@ impl Session {
                     .is_some_and(|[a, b]| (*a..*b).contains(&frame)),
             "invalid route or start"
         );
-        let pins = self.media.prime(&visits, frame, self.burst())?;
+        let history = if context {
+            self.context.prepare(
+                self.rate,
+                &self.timeline,
+                &self.media,
+                visits
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, v)| *i == 0 || visits[*i - 1][1] != v[0])
+                    .map(|(_, v)| v[0])
+                    .chain([frame]),
+                || self.stop.epoch() != epoch,
+            )?
+        } else {
+            context::History::default()
+        };
+        let pins = self
+            .media
+            .prime_checked(&visits, frame, self.burst(), &|| self.stop.epoch() != epoch)?;
         self.start(
             epoch,
             Route {
+                history,
                 visits: visits.into(),
                 solo: None,
                 pins,
@@ -850,6 +902,7 @@ impl Session {
             epoch,
             Route {
                 visits,
+                history: context::History::default(),
                 solo: Some(e),
                 pins: Arc::new(BTreeMap::from([(0, Arc::new(pins))])),
             },

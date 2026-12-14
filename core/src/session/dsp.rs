@@ -30,7 +30,10 @@ impl Change {
                 .scheduled()
                 .unwrap()
                 .replace(schedule),
-            Self::Insert(i, effect) => std::mem::swap(&mut buses[*i].effect, effect),
+            Self::Insert(i, effect) => {
+                buses[*i].contextual = false;
+                std::mem::swap(&mut buses[*i].effect, effect);
+            }
             Self::Control(i, index, value, ramp) => {
                 let effect = buses[*i].effect.as_mut().unwrap();
                 effect.controls().unwrap().set(*index, *value, *ramp);
@@ -41,12 +44,13 @@ impl Change {
 
 pub(super) struct Bus {
     pub parent: Option<usize>,
-    current: Stereo,
+    pub(super) current: Stereo,
     from: Stereo,
     target: Stereo,
     elapsed: u32,
     length: u32,
-    effect: Option<Box<dyn Effect>>,
+    pub(super) effect: Option<Box<dyn Effect>>,
+    pub(super) contextual: bool,
     sum: [f64; 2],
 }
 
@@ -60,6 +64,7 @@ impl Bus {
             elapsed: 0,
             length: 0,
             effect: None,
+            contextual: false,
             sum: [0.; 2],
         }
     }
@@ -99,6 +104,7 @@ impl Bus {
 }
 
 /// Independent additive stereo taps, with an optional inclusive final fade.
+#[derive(Clone)]
 pub struct Delay {
     taps: Vec<(usize, Stereo)>,
     ring: Vec<Stereo>,
@@ -108,6 +114,14 @@ pub struct Delay {
     fade: u64,
 }
 impl Delay {
+    pub(super) fn settings(&self) -> (Vec<(usize, Stereo)>, u64, u64) {
+        (self.taps.clone(), self.end, self.fade)
+    }
+    pub(super) fn resume(&mut self, state: &Self) {
+        self.cursor = state.cursor;
+        self.filled = state.filled;
+        self.ring.copy_from_slice(&state.ring);
+    }
     pub fn new(taps: Vec<(usize, Stereo)>, end: u64, fade: u64) -> Result<Self> {
         ensure!(
             taps.len() <= 64
@@ -160,9 +174,10 @@ impl Effect for Delay {
 
 /// The existing Live graph as a stereo insert. Control events follow
 /// project position. DSP history starts cold on transport discontinuities.
+#[derive(Clone)]
 pub struct Patch {
-    graph: Graph,
-    cold: bool,
+    pub(super) graph: Graph,
+    pub(super) cold: bool,
 }
 impl Patch {
     pub fn new(graph: serde_json::Value, rate: u32, frames: u64) -> Result<Self> {

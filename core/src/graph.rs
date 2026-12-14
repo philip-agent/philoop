@@ -99,9 +99,10 @@ impl Event {
     }
 }
 
+#[derive(Clone)]
 struct Control {
     initial: Event,
-    events: Vec<Event>,
+    events: std::sync::Arc<[Event]>,
     next: usize,
     active: Event,
     pending: Option<(f32, u64)>,
@@ -128,7 +129,7 @@ impl Control {
         }
         Ok(Self {
             initial,
-            events,
+            events: events.into(),
             next: 0,
             active: initial,
             pending: None,
@@ -172,6 +173,7 @@ impl Control {
     }
 }
 
+#[derive(Clone)]
 enum Op {
     Input(usize),
     Backing(usize),
@@ -200,9 +202,10 @@ enum Op {
     },
 }
 
+#[derive(Clone)]
 pub struct Graph {
     rate: f64,
-    names: Vec<String>,
+    names: std::sync::Arc<[String]>,
     ops: Vec<Op>,
     order: Vec<usize>,
     values: Vec<f32>,
@@ -343,7 +346,7 @@ impl Graph {
         }
         Ok(Self {
             rate: f64::from(rate),
-            names,
+            names: names.into(),
             ops,
             order,
             values: vec![0.0; n],
@@ -373,6 +376,70 @@ impl Graph {
         for op in &mut self.ops {
             if let Op::Control(control) = op {
                 control.seek(frame);
+            }
+        }
+    }
+
+    // Snapshot only mutable history. Avoid retaining old automation arrays
+    // and names after the insert has been replaced on the renderer.
+    pub(crate) fn history(&self) -> Self {
+        let mut saved = self.clone();
+        saved.names = Default::default();
+        for op in &mut saved.ops {
+            if let Op::Control(control) = op {
+                control.events = Default::default();
+            }
+        }
+        saved
+    }
+
+    pub(crate) fn history_bytes(&self) -> usize {
+        std::mem::size_of_val(&self.ops[..])
+            + std::mem::size_of_val(&self.values[..])
+            + std::mem::size_of_val(&self.order[..])
+            + std::mem::size_of_val(&self.outputs[..])
+            + self
+                .ops
+                .iter()
+                .map(|op| match op {
+                    Op::Delay { ring, .. } => std::mem::size_of_val(&ring[..]),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
+
+    // Source and destination are instances of the same insert generation.
+    // Leave immutable wiring, event arrays and pending live controls alone.
+    pub(crate) fn resume(&mut self, snapshot: &Self) {
+        for (op, saved) in self.ops.iter_mut().zip(&snapshot.ops) {
+            match (op, saved) {
+                (Op::Control(a), Op::Control(b)) => {
+                    a.active = b.active;
+                    a.next = b.next;
+                }
+                (Op::Sine { phase, .. }, Op::Sine { phase: old, .. })
+                | (Op::Lowpass { state: phase, .. }, Op::Lowpass { state: old, .. }) => {
+                    *phase = *old
+                }
+                (
+                    Op::Delay {
+                        ring,
+                        cursor,
+                        filled,
+                        ..
+                    },
+                    Op::Delay {
+                        ring: prev,
+                        cursor: at,
+                        filled: count,
+                        ..
+                    },
+                ) => {
+                    ring.copy_from_slice(prev);
+                    *cursor = *at;
+                    *filled = *count;
+                }
+                _ => {}
             }
         }
     }
