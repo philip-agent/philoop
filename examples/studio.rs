@@ -120,7 +120,10 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
             "fresh render differs at {id}"
         );
     }
-    let writable = batch::checkout(&out.join("store"), &run, &out.join("revision"))?;
+    // Work on a private copy. Only publish an editable checkout after
+    // the complete edit, its fresh comparison and WAV export succeed.
+    let work = tempfile::tempdir_in(out)?;
+    let writable = batch::checkout(&out.join("store"), &run, &work.path().join("candidate"))?;
     let mut revised = p.clone();
     if name == "print" {
         let data = local::audio(m, name, [0, frames])?;
@@ -133,13 +136,26 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
         }
         revised["metadata"]["bass_fraction"] = json!(fraction);
     }
-    revised["nodes"]["revision"] = json!({"op":"mix","inputs":{"bus":name},"params":{"bus":0.9}});
-    revised["output"] = json!("revision");
+    let mut id = "revision".to_owned();
+    let mut number = 1;
+    while revised["nodes"].get(&id).is_some() {
+        number += 1;
+        id = format!("revision-{number}");
+    }
+    revised["nodes"][&id] = json!({"op":"mix","inputs":{"bus":name},"params":{"bus":0.9}});
+    revised["output"] = json!(id);
     fs::write(&writable, serde_json::to_vec_pretty(&revised)?)?;
-    let (edit, _) = local::run(
-        &json!({"action":"render","path":writable,"store":out.join("store"),"base":m}),
-        process,
-    )?;
+    let mut revision =
+        json!({"action":"render","path":writable,"store":out.join("store"),"base":m});
+    let (edit, _) = local::run(&revision, process)?;
+    revision["fresh"] = json!(true);
+    let (replay, _) = local::run(&revision, process)?;
+    for (id, node) in edit["nodes"].as_object().unwrap() {
+        ensure!(
+            node["sha256"] == replay["nodes"][id]["sha256"],
+            "revision drift at {id}"
+        );
+    }
     batch::export(
         Path::new(edit["manifest"].as_str().unwrap()),
         &out.join("revision.wav"),
@@ -147,15 +163,74 @@ fn experiment(path: &Path, out: &Path) -> Result<()> {
         false,
         false,
     )?;
-    let report = json!({"original":run,"warm":warm,"preview":plan,"cold":cold,"revision":edit,
+    batch::verify(Path::new(edit["manifest"].as_str().unwrap()), None, None)?;
+    let report = json!({"original":run,"warm":warm,"preview":plan,"cold":cold,"revision":edit,"revision_fresh":replay,
         "difference":batch::media::compare(&out.join("mix.wav"),&out.join("revision.wav"))?});
     fs::write(
         out.join("experiment.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
+    let destination = out.join("revision");
+    ensure!(!destination.try_exists()?, "revision already exists");
+    fs::rename(work.path().join("candidate"), destination)?;
     println!(
         "{}",
         json!({"manifest":m,"stats":run["nodes"][name]["stats"],"seconds":run["wall_seconds"],"warm":warm["wall_seconds"]})
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successive_edits_keep_existing_routes_and_match_fresh_audio() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut path = root.path().join("project.json");
+        let mut score: Value = serde_json::from_str(include_str!("pulse/project.json"))?;
+        score["nodes"]["revision"] = json!({"op":"mix","inputs":{"other":"voice"}});
+        fs::write(&path, serde_json::to_vec(&score)?)?;
+        fs::write(
+            root.path().join("sound.rs"),
+            include_bytes!("pulse/sound.rs"),
+        )?;
+        for id in ["revision-2", "revision-3"] {
+            let out = root.path().join(id);
+            experiment(&path, &out)?;
+            assert_eq!(batch::read_json(&path)?, score);
+            path = out.join("revision/project.json");
+            let revised = batch::read_json(&path)?;
+            for (name, node) in score["nodes"].as_object().unwrap() {
+                assert_eq!(&revised["nodes"][name], node);
+            }
+            assert_eq!(revised["output"], id);
+            assert_eq!(revised["nodes"][id]["inputs"]["bus"], score["output"]);
+            let (fresh, _) = local::run(
+                &json!({"action":"render","path":path,
+                "store":out.join("other"),"fresh":true}),
+                process,
+            )?;
+            let answer = out.join("answer.wav");
+            batch::export(
+                Path::new(fresh["manifest"].as_str().unwrap()),
+                &answer,
+                None,
+                false,
+                false,
+            )?;
+            assert_eq!(
+                batch::media::compare(&out.join("revision.wav"), &answer)?["equal"],
+                true
+            );
+            score = revised;
+        }
+        let out = root.path().join("interrupted");
+        fs::create_dir(&out)?;
+        fs::write(out.join("revision.wav"), b"existing")?;
+        assert!(experiment(&path, &out).is_err());
+        assert!(!out.join("revision").exists());
+        assert_eq!(fs::read(out.join("revision.wav"))?, b"existing");
+        Ok(())
+    }
 }

@@ -21,6 +21,7 @@ path = "src/cli.rs"
 [[example]]
 name = "studio"
 path = "../examples/studio.rs"
+test = true
 
 [features]
 default = ["devices"]
