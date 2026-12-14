@@ -10,7 +10,7 @@ captured samples. Both run without a device.
 
 For the [native authoring API](authoring.md) use stable Rust, a platform
 linker and a matching Airlathe checkout. The tested Airlathe commit is
-`cfdb133cf50aba74d1b8d7618c2992a9a26ad2c1`. Verify its checkout separately.
+`a43f4a52e40628a614c3f86aa8b00173da0218ce`. Verify its checkout separately.
 The lockfile pins registry packages. The integration revision is local,
 so supply its source using a private `.deps/local.toml` in the directory
 where you invoke Cargo. Use an absolute path outside version control.

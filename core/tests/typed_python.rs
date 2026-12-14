@@ -333,3 +333,58 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
     assert!(after == play_export(&copy, &branch, &updated, "reopened")?);
     Ok(())
 }
+
+#[test]
+#[ignore = "explicitly build reviewed typed Python containing Unicode identifiers"]
+fn python_bindings_preserve_literal_source_and_comparison() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("bindings.db");
+    let v = cold(&db, &[json!({"op":"create","frames":256})])?;
+    // Micro sign and Greek small mu bind the same Python variable. The
+    // authored codepoint sequence and line endings still identify this take.
+    let source="def tick(rate: float, level: float) -> float:\r\n    \u{b5} = 0.125\r\n    \u{3bc} = 0.25\r\n    if level != 0.5:\r\n        return \u{b5} + \u{3bc}\r\n    return 0.0\r\n";
+    let spec = json!({"abi":1,"latency":0,"language":"python","kind":"instrument",
+        "controls":[{"name":"level","min":0,"max":1,"default":0.25}],"source":source});
+    let d = cold(
+        &db,
+        &[json!({"op":"draft","expected":v["token"],"id":"binding","spec":spec,"previous":null})],
+    )?;
+    let mut normalized = spec.clone();
+    normalized["source"] = json!(source.replace('\u{b5}', "\u{3bc}"));
+    assert_ne!(
+        d["source_digest"],
+        cold(&db, &[json!({"op":"digest","spec":normalized})])?["digest"]
+    );
+    let candidate = project(&db, build_request(&d))?["candidate"].clone();
+    let approved = json!([candidate["node"]["identity"]]);
+    let built = adopt(
+        &db,
+        json!({"op":"check","actor":"author","expected":v["token"],"candidate":candidate,
+        "authorized":approved,"edits":[{"path":["tracks","test"],"value":{"instruments":["binding"]}}]}),
+    )?;
+    let read = cold(
+        &db,
+        &[json!({"op":"source","expected":built["token"],"kind":"instruments","id":"binding"})],
+    )?;
+    assert_eq!(read["spec"]["source"], source);
+    assert_eq!(read["source_digest"], d["source_digest"]);
+    let listen = |head: &Value| {
+        cold(
+            &db,
+            &[
+                json!({"op":"listen","start":0,"stop":1,"expected":head["token"],"authorized":approved}),
+            ],
+        )
+    };
+    assert_eq!(listen(&built)?["audio"], json!([[0.5, 0.5]]));
+    let after = cold(
+        &db,
+        &[
+            json!({"op":"edit","expected":built["token"],"actor":"author","edits":[
+                {"path":["instruments","binding","params","level"],"value":0.5}
+            ]}),
+        ],
+    )?;
+    assert_eq!(listen(&after)?["audio"], json!([[0.0, 0.0]]));
+    Ok(())
+}

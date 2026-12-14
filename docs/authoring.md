@@ -201,6 +201,13 @@ recursion fail. The compiler reports line and column in the combined
 `processor.py`, including any inline dependencies prepended to the source.
 No CPython interpreter, package resolver or external linker is involved.
 
+The [reviewed compiler](native.md) resolves Python identifiers using
+Unicode NFKC and supports `!=`. The project still retains every byte of
+the original source, including distinct spellings of the same name.
+Previously approved builds retain their original behavior and recipe.
+To use a compiler correction, review the source, build a new candidate
+and approve its identity explicitly.
+
 1. To read an existing build use `source` with `expected`, `kind`
    (`instruments` or `effects`), `id` and optional history `offset`
    (-1, 0, 1). It returns original source via `spec`, controls, channels,
