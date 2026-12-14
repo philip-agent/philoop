@@ -60,7 +60,13 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
   Continue from `next` until it matches the returned head token.
 * `edit` accepts an `actor` and an atomic list of `edits`. Each has an
   object-key `path` and a `value`. Omit value to remove a key.
-  `undo` and `redo` with actor move the global history cursor. Supply
+  Edits log net changes. A no-op checks the token and keeps both history
+  branches intact. Reintroduce a previously unavailable recording by
+  supplying its original pin explicitly so Endpin can archive its bytes.
+  `undo` and `redo` with actor move the global history cursor. For global
+  Undo first inspect offset -1 and pass its digest as `checked`. Only an
+  immediate Undo of your own edit can omit this unless you explicitly
+  pass `global:true`. Global Undo can undo a peer's edits. Supply
   `playable:true` and execution approvals to test a full render before
   any of these writes. Default edit permits nonplaying legacy drafts.
   See [targeted session Undo](native.md) for musician gestures.
@@ -109,11 +115,33 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
    checkpoint. A failing build, bad signal, invalid routing or stale
    token leaves the previous head intact. Keep rejected source separately.
    An unattached candidate gets module validation but has no audible path.
+   Reviewed adoption requires `checked`. For a deliberate single-step
+   validation and write use `adopt_direct` with a built candidate instead.
+
+### Revert a sound while keeping a peer's later notes
+
+Save the resulting `token` when an adoption or a cold `edit` of only
+processor parameters returns `reversible:true`. A receipt covers the
+whole accepted transaction, including accompanying edits. Earlier
+workspaces need no migration. Only new edits produce these receipts.
+
+1. Send `{"op":"preview_revert","expected":"CURRENT","target":"RECEIPT"}`.
+   Inspect the restored score and source. This runs no project code.
+2. After review, send `revert` with the same expected and target tokens,
+   `actor`, `checked` set to the preview digest and independently approved
+   execution identities for the resulting processors. A full Manual render
+   precedes the conditional save. No additional edits are accepted.
+3. To redo, reverse the new receipt using the latest token. Reversal
+   preserves later edits to disjoint fields. It rejects intervening
+   changes to any affected processor or its controls, even after their
+   values have been restored. A new proposal is needed on conflict.
 
 Instrument notes drive named freq in Hz, gate and level controls. MIDI
 velocity scales level, with unity scaling unless params.level is supplied.
 Pitch uses A4 at 440 Hz. Explicit freq and gate parameters conflict with
-notes. Other controls are freely named. Channel and release velocity remain
+notes. Every unassigned note lane starts with gate zero, including after
+deleting the last note. Set gate explicitly for a free-running voice.
+Other controls are freely named. Channel and release velocity remain
 in the editable notes. Each onset takes the first free instance in onset
 then literal ID order. Gate-off starts the processor's own release. The
 reserved tail prevents reuse for the declared release interval. Excess

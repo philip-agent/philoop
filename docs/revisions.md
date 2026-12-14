@@ -23,7 +23,9 @@ print(first.id)
 
 The decision is an arbitrary JSON object. State the question, preserve the observations and include enough information to change the method. Use the score for audible arrangement choices. Put any code or data needed by DSP on the relevant graph node. Use project attachments for supporting programs, references, reports and other evidence. A filename in a decision is just text. Only declared files travel, including unused takes. A script's dependencies and the contents of nested projects are never discovered automatically.
 
-Each revision is a complete Airlathe v1 project. The score remains at `metadata.arrangement.score`. The compiled nodes can play without Endpin. Endpin checks that the score and generated nodes agree when saving, inspecting and opening a revision. Recompile an edited score with `ep.arrange` before saving. Store new input versions under new relative filenames. Changing the original inputs in place will invalidate earlier decisions.
+Ordinary revisions are complete Airlathe v1 projects with independently playable compiled nodes. The score remains at `metadata.arrangement.score`. Endpin checks that the score and generated nodes agree when saving, inspecting and opening a revision. Recompile an edited score with `ep.arrange` before saving. Store new input versions under new relative filenames. Changing the original inputs in place will invalidate earlier decisions.
+
+The [native authoring API](authoring.md) also supports editable revisions containing the Endpin `processor` extension. These require native Endpin to reconstruct the score and run approved modules. Use `bundle` to deliver both the editable revision under `edit/` and a separate portable Airlathe v1 `play.json` that plays the frozen stereo `mix.wav`. The portable graph cannot change the underlying notes or processors.
 
 ## Inspect, verify, branch
 

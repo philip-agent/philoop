@@ -66,7 +66,7 @@ fn two_writers_and_revision_checkout() -> Result<()> {
     assert!(project(&db, json!({"op":"inspect","offset":-1})).is_err());
     let undo = project(
         &db,
-        json!({"op":"undo","expected":next["token"],"actor":"human"}),
+        json!({"op":"undo","expected":next["token"],"actor":"human","checked":v["digest"]}),
     )?;
     assert_eq!(undo["digest"], v["digest"]);
     let redo = project(
@@ -364,7 +364,7 @@ fn native_proof() -> Result<()> {
     let b = build(&db, t, "fold", &fx)?;
     eprintln!("both builds {:?}", start.elapsed());
     let ids = json!([a["node"]["identity"], b["node"]["identity"]]);
-    let mut req = json!({"op":"adopt","expected":t,"actor":"producer","candidates":[a,b],"edits":[
+    let mut req = json!({"op":"check","expected":t,"actor":"producer","candidates":[a,b],"edits":[
         {"path":["tracks","melody"],"value":{"instruments":["reed"],"effects":["fold"]}},
         {"path":["notes","one"],"value":{"instrument":"reed","pitch":60,"velocity":64,"span":[31,6000]}},
         {"path":["notes","two"],"value":{"instrument":"reed","pitch":67,"velocity":40,"span":[4000,9000]}}
@@ -381,6 +381,8 @@ fn native_proof() -> Result<()> {
     check["op"] = json!("check");
     let preview = project(&db, check)?;
     assert_eq!(project(&db, json!({"op":"inspect"}))?["token"], *t);
+    req["op"] = json!("adopt");
+    assert!(project(&db, req.clone()).is_err());
     req["checked"] = preview["digest"].clone();
     invalid = req.clone();
     invalid["edits"][1]["value"]["pitch"] = json!(50);
@@ -449,11 +451,11 @@ fn native_proof() -> Result<()> {
     trap["source"] =
         json!("void tick(float hz,const float *c,float *l,float *r){__builtin_trap();}");
     let bad = build(&db, t, "reed", &trap)?;
-    assert!(project(&db,json!({"op":"adopt","expected":t,"actor":"agent","candidate":bad,"authorized":[bad["node"]["identity"],ids[1]]})).is_err());
+    assert!(project(&db,json!({"op":"adopt_direct","expected":t,"actor":"agent","candidate":bad,"authorized":[bad["node"]["identity"],ids[1]]})).is_err());
     let mut replacement = synth.clone();
     replacement["source"] = json!(synth["source"].as_str().unwrap().replace("1.3f", "0.8f"));
     let alternate = build(&db, t, "reed", &replacement)?;
-    let stale = json!({"op":"adopt","expected":t,"actor":"agent","candidate":alternate,"authorized":[alternate["node"]["identity"],ids[1]]});
+    let stale = json!({"op":"adopt_direct","expected":t,"actor":"agent","candidate":alternate,"authorized":[alternate["node"]["identity"],ids[1]]});
     synth["source"] = json!("syntax error");
     assert!(build(&db, t, "reed", &synth).is_err());
     assert_eq!(
@@ -484,7 +486,7 @@ fn native_proof() -> Result<()> {
     assert_eq!(human.pull(12003)?, edited);
     let undo = cli(
         &db,
-        json!({"op":"undo","actor":"editor","expected":current["token"]}),
+        json!({"op":"undo","global":true,"actor":"editor","expected":current["token"]}),
     )?;
     assert_eq!(
         render(
@@ -507,8 +509,9 @@ fn native_proof() -> Result<()> {
     assert_eq!(candidate["node"]["dependencies"], deps);
     let revised = cli(
         &db,
-        json!({"op":"adopt","expected":undo["token"],"actor":"agent","candidate":candidate,"authorized":[candidate["node"]["identity"],ids[1]]}),
+        json!({"op":"adopt_direct","expected":undo["token"],"actor":"agent","candidate":candidate,"authorized":[candidate["node"]["identity"],ids[1]]}),
     )?;
+    assert_eq!(revised["reversible"], true);
     assert_eq!(
         revised["score"]["instruments"]["reed"]["spec"]["source"],
         unit["source"]
@@ -534,13 +537,77 @@ fn native_proof() -> Result<()> {
     );
     let original = cli(
         &db,
-        json!({"op":"undo","actor":"human","expected":revised["token"]}),
+        json!({"op":"undo","global":true,"actor":"human","expected":revised["token"]}),
     )?;
     assert_eq!(
         render(&db, original["token"].as_str().unwrap(), 0, 12003, registry)?,
         heard
     );
+    let fresh=project(&db,json!({"op":"build","spec":unit,"dependencies":deps,"id":"reed","voices":2,"release":1000,"authorized_digest":hash["digest"],"expected":original["token"]}))?["candidate"].clone();
+    let sound = cli(
+        &db,
+        json!({"op":"adopt_direct","expected":original["token"],"actor":"agent","candidate":fresh,"authorized":[fresh["node"]["identity"],ids[1]]}),
+    )?;
+    let pitch = cli(
+        &db,
+        json!({"op":"edit","expected":sound["token"],"actor":"human","edits":[{"path":["notes","one","pitch"],"value":71}]}),
+    )?;
+    assert!(project(
+        &db,
+        json!({"op":"undo","expected":pitch["token"],"actor":"agent"})
+    )
+    .is_err());
+    let preview = cli(
+        &db,
+        json!({"op":"preview_revert","expected":pitch["token"],"target":sound["token"]}),
+    )?;
+    assert_eq!(preview["score"]["notes"]["one"]["pitch"], 71);
+    assert_eq!(preview["score"]["instruments"]["reed"]["identity"], ids[0]);
+    let mut revert = json!({"op":"revert","actor":"agent","expected":pitch["token"],"target":sound["token"],"checked":preview["digest"]});
+    assert!(project(&db, revert.clone()).is_err());
+    revert["authorized"] = ids.clone();
+    let mut bad = revert.clone();
+    bad["edits"] = json!([{"path":["notes","one","pitch"],"value":68}]);
+    assert!(project(&db, bad).is_err());
+    let back = cli(&db, revert.clone())?;
+    assert!(project(&db, revert).is_err());
+    let redo = reverse(&db, &back, &back)?;
+    assert_eq!(redo["digest"], pitch["digest"]);
+    let knob = cli(
+        &db,
+        json!({"op":"edit","expected":redo["token"],"actor":"agent","edits":[{"path":["instruments","reed","params","level"],"value":0.35}]}),
+    )?;
+    let later = cli(
+        &db,
+        json!({"op":"edit","expected":knob["token"],"actor":"human","edits":[{"path":["notes","two","pitch"],"value":76}]}),
+    )?;
+    let reset = reverse(&db, &later, &knob)?;
+    assert_eq!(reset["score"]["notes"]["two"]["pitch"], 76);
+    assert_eq!(reset["score"]["instruments"]["reed"]["params"], json!({}));
+    assert!(project(
+        &db,
+        json!({"op":"preview_revert","expected":reset["token"],"target":redo["token"]})
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("conflict"));
+    let reapplied = reverse(&db, &reset, &reset)?;
+    assert_eq!(reapplied["digest"], later["digest"]);
     Ok(())
+}
+
+fn reverse(db: &Path, head: &Value, target: &Value) -> Result<Value> {
+    assert_eq!(target["reversible"], true);
+    let p = cli(
+        db,
+        json!({"op":"preview_revert","expected":head["token"],"target":target["token"]}),
+    )?;
+    let result = cli(
+        db,
+        json!({"op":"revert","actor":"agent","expected":head["token"],"target":target["token"],"checked":p["digest"],"authorized":p["authorizations"]}),
+    )?;
+    assert_eq!(result["digest"], p["digest"]);
+    Ok(result)
 }
 
 #[test]

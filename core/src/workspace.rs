@@ -2,6 +2,7 @@
 //! a short conditional history transaction; session edits have their own writer.
 mod layout;
 mod playback;
+mod reversal;
 mod revision;
 use layout::import;
 pub use playback::render;
@@ -302,6 +303,7 @@ fn save(
     edits: &[Value],
     new_files: &Value,
     shift: i64,
+    inverse: Option<&[Value]>,
 ) -> Result<Value> {
     let actor = string(r, "actor")?;
     // Detect a path replacement during preflight/render, even on a
@@ -314,6 +316,16 @@ fn save(
         return Ok(v.clone());
     }
     let (_, seq) = store::head(&tx)?;
+    if shift < 0 && r["global"] != true && r.get("checked").is_none() {
+        // Only an immediate Undo of one's own edit is unambiguous. After
+        // a cursor move the author of the newly exposed row may differ.
+        let own_edit: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM changes WHERE sequence=? AND actor=? AND action='edit')",
+            params![seq, actor],
+            |row| row.get(0),
+        )?;
+        ensure!(own_edit,"global undo may rewind another editor; inspect offset -1 and pass checked, or explicitly request global:true");
+    }
     migration::upgrade(&tx, path, seq, None)?;
     let mut pos = cursor(&tx)?;
     let action = if shift == 0 {
@@ -355,6 +367,10 @@ fn save(
     );
     let (id, _) = store::head(&tx)?;
     let mut result = v.clone();
+    if let Some(inverse) = inverse {
+        reversal::record(&tx, seq + 1, inverse)?;
+        result["reversible"] = json!(true);
+    }
     result["token"] = json!(format!("{id}.{}", seq + 1));
     result["schema"] = json!(2);
     result["can_undo"] = json!(pos > 0);
@@ -368,6 +384,14 @@ fn save(
 }
 
 fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value> {
+    let reversing = matches!(op, "preview_revert" | "revert");
+    let adoption = matches!(op, "check" | "adopt" | "adopt_direct");
+    if matches!(op, "adopt" | "revert") {
+        ensure!(
+            valid_hash(&r["checked"]),
+            "{op} requires checked from preview"
+        );
+    }
     let shift = match op {
         "undo" => -1,
         "redo" => 1,
@@ -382,12 +406,28 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     let mut admissions = vec![];
     let mut candidates;
     let mut edits = vec![];
+    let mut inverse = None;
     let mut added = json!({});
     let dir = root(path)?;
     if shift == 0 {
         let mut raw = v["score"].clone();
         let mut built = BTreeMap::new();
-        let adoption = matches!(op, "check" | "adopt");
+        if reversing {
+            ensure!(
+                object(r)?.keys().all(|k| matches!(
+                    k.as_str(),
+                    "op" | "expected"
+                        | "target"
+                        | "actor"
+                        | "checked"
+                        | "authorized"
+                        | "playable"
+                        | "gesture"
+                )),
+                "revert accepts only a receipt, not extra edits"
+            );
+            edits = reversal::load(path, r, &raw)?;
+        }
         if adoption {
             candidates = match r.get("candidates") {
                 Some(c) => c.as_array().context("expected candidates")?.clone(),
@@ -424,7 +464,8 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         }
         for kind in ["instruments", "effects"] {
             for (id, n) in rows(&raw, kind)? {
-                if n["op"] == "processor" && !built.contains_key(&(kind, id.as_str())) {
+                if !reversing && n["op"] == "processor" && !built.contains_key(&(kind, id.as_str()))
+                {
                     let old = &v["score"][kind][id];
                     ensure!(
                         old["identity"] == n["identity"]
@@ -455,6 +496,9 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         let files = check_files(&p, &dir, &pins)?;
         let mut next = view(p, files)?;
         edits = difference(&v["score"], &next["score"]);
+        if adoption || reversing || reversal::controls(&edits, &raw) {
+            inverse = Some(difference(&next["score"], &v["score"]));
+        }
         for k in ["token", "schema", "origin", "can_undo", "can_redo"] {
             next[k] = v[k].clone();
         }
@@ -467,13 +511,27 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     if let Some(checked) = r.get("checked") {
         ensure!(checked == &v["digest"], "checked proposal changed");
     }
+    if op == "revert" {
+        for kind in ["instruments", "effects"] {
+            for (_, node) in rows(&v["score"], kind)? {
+                if node["op"] == "processor" {
+                    registry.check(node)?;
+                    admissions.push(node);
+                }
+            }
+        }
+    }
     for node in admissions {
         crate::program::restore(node)?;
     }
     let mut data = v.clone();
     import(&mut data, &dir)?;
     Score::load(data)?.validate_layout()?;
-    if matches!(op, "check" | "adopt") || r["playable"] == true {
+    if op == "preview_revert" {
+        v["target"] = r["target"].clone();
+        return Ok(v);
+    }
+    if adoption || reversing || r["playable"] == true {
         listen(
             path,
             &v,
@@ -485,7 +543,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     if op == "check" {
         return Ok(v);
     }
-    save(path, r, &v, &edits, &added, shift)
+    save(path, r, &v, &edits, &added, shift, inverse.as_deref())
 }
 /// JSON API shared by the headless agent command and Rust hosts.
 pub fn project(path: &Path, request: Value) -> Result<Value> {
@@ -500,7 +558,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
     match op {
         "describe" => {
             return Ok(
-                json!({"version":1,"operations":["create","inspect","verify","verify_json","inspect_json","checkout","fork","publish","bundle","listen","route","changes","recover","edit","undo","redo","digest","build","check","adopt","export","span","beat_frame","arrange"],"cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
+                json!({"version":1,"operations":["create","inspect","verify","verify_json","inspect_json","checkout","fork","publish","bundle","listen","route","changes","recover","edit","undo","redo","digest","build","check","adopt","adopt_direct","preview_revert","revert","export","span","beat_frame","arrange"],"cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
             )
         }
         "digest" => return crate::program::source_digest(&r),
@@ -609,7 +667,10 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         _ => {}
     }
     let path = path.canonicalize()?;
-    if matches!(op, "edit" | "undo" | "redo" | "adopt" | "check") {
+    if matches!(
+        op,
+        "edit" | "undo" | "redo" | "adopt" | "adopt_direct" | "check" | "preview_revert" | "revert"
+    ) {
         return change(&path, &r, registry, op);
     }
     if matches!(op, "changes" | "recover") {

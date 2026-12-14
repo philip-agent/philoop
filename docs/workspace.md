@@ -14,7 +14,9 @@ Keep the original revision and input files stable.
 * For a **new destination** choose `schema=2` or CLI `workspace create
   --schema 2` to start with native history and retain declared inputs
   at creation and on first use. Creation never replaces a workspace.
-  Revisions and published projects remain v1 in both cases.
+  Ordinary revisions and published projects remain v1 in both cases.
+  [Native processors](authoring.md) extend editable graphs. Bundle the
+  frozen mix for independent Airlathe v1 playback.
 * Opening and inspecting a legacy workspace leaves it unchanged.
   [Native upgrades](native.md#recovery-and-compatibility) require deliberate
   approval for the exact workspace, version and inputs. Close legacy
