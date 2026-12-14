@@ -120,6 +120,76 @@ fn late_edit_restores_verified_state_with_future_and_sparse_reads() -> Result<()
 }
 
 #[test]
+fn fixed_block_score_views_survive_late_edits_and_short_tail() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("voice.rs"), include_bytes!("author.rs"))?;
+    let mut q = json!({"action":"render","root":root,"store":root.join("cache"),
+    "project":{"version":1,"rate":48000,"frames":15,"output":"a","nodes":{
+        "a":{"op":"kernel","source":"voice.rs","capabilities":{"block":4,"checkpoint_every":1},
+                "events":[{"frame":9,"v":2},{"frame":1,"v":1},{"frame":9,"v":3},{"frame":12,"v":0}]}
+    }}});
+    let voice = |b: Block<'_>| -> Result<Signal> {
+        let visible = b.node["events"].as_array().unwrap();
+        assert_eq!(visible, b.events);
+        let mut state = b.state.first().copied().unwrap_or(0);
+        for e in visible {
+            assert!((b.start..b.stop).contains(&(e["frame"].as_u64().unwrap() as usize)));
+            state = state * 3 + e["v"].as_u64().unwrap() as u8;
+        }
+        *b.state = vec![state];
+        let mut signal = Signal::new(1, b.stop - b.start)?;
+        signal.data.fill(f32::from(state));
+        Ok(signal)
+    };
+    let (mut base, _) = local::run(&q, voice)?;
+    assert_eq!(base["environment"]["block_events"], "local-v1");
+    for (edit, resume, tail) in [(0, 12, 166.), (1, 12, 58.), (2, 8, 64.)] {
+        let events = q["project"]["nodes"]["a"]["events"].as_array_mut().unwrap();
+        match edit {
+            0 => events.insert(0, json!({"frame":14,"v":4})),
+            1 => {
+                events.remove(4);
+            }
+            _ => events.swap(1, 3),
+        }
+        q["base"] = base["manifest"].clone();
+        let mut preview = q.clone();
+        preview["action"] = json!("preview");
+        preview["start"] = json!(13);
+        preview["stop"] = json!(15);
+        let (plan, clips) = local::run(&preview, voice)?;
+        assert_eq!(plan["plan"]["nodes"]["a"]["resume"]["frame"], resume);
+        let (edited, _) = local::run(&q, voice)?;
+        assert_eq!(edited["nodes"]["a"]["resume"]["frame"], resume);
+        let mut fresh = q.clone();
+        fresh["fresh"] = json!(true);
+        let (cold, _) = local::run(&fresh, voice)?;
+        let path = Path::new(edited["manifest"].as_str().unwrap());
+        let other = Path::new(cold["manifest"].as_str().unwrap());
+        batch::verify(path, None, None)?;
+        let audio = local::audio(other, "a", [0, 15])?;
+        assert_eq!(local::audio(path, "a", [0, 15])?.data, audio.data);
+        assert_eq!(clips["a"].data, audio.data[13..]);
+        assert_eq!(&audio.data[12..], &[tail; 3]);
+        for frame in [4, 8, 12] {
+            assert_eq!(
+                local::state(path, "a", Some(frame))?,
+                local::state(other, "a", Some(frame))?
+            );
+        }
+        let copy = batch::checkout(
+            &root.join("cache"),
+            &edited,
+            &root.join(format!("copy{edit}")),
+        )?;
+        assert_eq!(batch::read_json(&copy)?, q["project"]);
+        base = edited;
+    }
+    Ok(())
+}
+
+#[test]
 fn discovery_and_midi_round_trip() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let request = tmp.path().join("q.json");

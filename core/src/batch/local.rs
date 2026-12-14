@@ -4,6 +4,8 @@ use super::*;
 
 pub struct Block<'a> {
     pub name: &'a str,
+    /// Fixed-grid kernels see only this block's events in both views.
+    /// The archived definition retains the complete authored sequence.
     pub node: &'a Value,
     pub root: &'a Path,
     pub seed: &'a Value,
@@ -61,6 +63,7 @@ fn kernel(t: &Value, process: &mut impl FnMut(Block<'_>) -> Result<Signal>) -> R
     };
     let mut events = list(&node["events"]).to_vec();
     events.sort_by_key(|e| num(&e["frame"]));
+    let mut local_node = (block > 0).then(|| node.clone());
     let mut paths = Vec::new();
     for (port, src) in fields(&node["inputs"]) {
         let path = Path::new(text(&t["inputs"], src.as_str().unwrap()));
@@ -90,7 +93,15 @@ fn kernel(t: &Value, process: &mut impl FnMut(Block<'_>) -> Result<Signal>) -> R
                     future.insert(*port, read([packed + len, last])?);
                 }
             }
-            let at = |frame| events.partition_point(|e| num(&e["frame"]) < frame);
+            // Prefix reuse assumes a fixed block cannot observe later score edits.
+            // Keep one definition per task, replacing just its event array.
+            let (node, events) = if let Some(view) = &mut local_node {
+                let at = |frame| events.partition_point(|e| num(&e["frame"]) < frame);
+                view["events"] = Value::Array(events[at(start)..at(stop)].to_vec());
+                (&*view, list(&view["events"]))
+            } else {
+                (node, events.as_slice())
+            };
             let data = process(Block {
                 name: text(t, "name"),
                 node,
@@ -102,11 +113,7 @@ fn kernel(t: &Value, process: &mut impl FnMut(Block<'_>) -> Result<Signal>) -> R
                 rate: num(&t["rate"]),
                 inputs,
                 future,
-                events: if block == 0 {
-                    &events
-                } else {
-                    &events[at(start)..at(stop)]
-                },
+                events,
                 state: &mut state,
             })?;
             ensure!(
@@ -158,7 +165,8 @@ pub fn run(
     );
     let mut r = iteration::project_request(request)?;
     let targets: Vec<String> = serde_json::from_value(r["targets"].clone())?;
-    let plugins = project::validate(&r["project"], &targets)?
+    let order = project::validate(&r["project"], &targets)?;
+    let plugins = order
         .iter()
         .any(|id| r["project"]["nodes"][id]["op"] == "plugin");
     let root = PathBuf::from(text(&r, "store"));
@@ -170,6 +178,12 @@ pub fn run(
     r["destination"] = json!(temp.path());
     r["standalone"] = json!(true);
     r["environment"] = json!({"runtime":exe,"mix":{"backend":"rust"},"kernel_identity":request["kernel_identity"]});
+    if order
+        .iter()
+        .any(|id| r["project"]["nodes"][id]["capabilities"]["block"].is_u64())
+    {
+        r["environment"]["block_events"] = json!("local-v1");
+    }
     if plugins {
         let binary = request["plugin_worker"]
             .as_str()

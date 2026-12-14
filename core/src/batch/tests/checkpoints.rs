@@ -87,6 +87,27 @@ fn baseline(f: &Fixture) -> Result<(Value, PathBuf)> {
 }
 
 #[test]
+fn changed_block_event_contract_invalidates_legacy_audio_and_state() -> Result<()> {
+    let f = session()?;
+    let (old, base) = baseline(&f)?;
+    let current = f.dispatch(
+        "render",
+        json!({"base":base,
+        "environment":{"mix":{"backend":"rust"},"block_events":"local-v1"}}),
+        &mut processor,
+    )?;
+    for id in ["fx", "out"] {
+        assert_ne!(current["nodes"][id]["key"], old["nodes"][id]["key"]);
+        assert_eq!(current["nodes"][id]["cached"], false);
+        assert_eq!(current["nodes"][id]["computed_frames"], 83);
+        assert!(current["nodes"][id]["resume"].is_null());
+    }
+    verify(&base, None, None)?;
+    f.save_run(&current)?;
+    Ok(())
+}
+
+#[test]
 fn checkpoint_boundaries_account_for_lookahead_and_exact_event_edges() -> Result<()> {
     let mut f = session()?;
     let (run, base) = baseline(&f)?;

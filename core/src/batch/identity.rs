@@ -116,6 +116,11 @@ pub(super) fn environment(env: &Value, op: &str) -> Value {
             map.remove("mix_port_order");
         }
     }
+    if !op.is_empty() && op != "kernel" {
+        if let Some(map) = e.as_object_mut() {
+            map.remove("block_events");
+        }
+    }
     e
 }
 

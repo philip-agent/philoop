@@ -4,6 +4,13 @@ For `batch::local::run` declare `"capabilities":{"block":512,"checkpoint_every":
 
 Use the [accumulator](../core/tests/author.rs) for a small numerical reference. It tests a lookahead across a boundary, staggered edits, sparse reads, cache-independent comparison and saved bytes. [More regression cases](../core/src/batch/tests/checkpoints.rs) cover corrupted state and changed dependencies. The [stage API](processors.md) also supports explicit in-memory state capture for compiled DSP.
 
+Both `Block.events` and `Block.node["events"]` contain exactly the events in
+`[start,stop)` in frame order. Equal-frame events retain their authored order.
+The project and checkout retain the complete original list. Older local
+renders let kernels see future events through the node. The `block_events`
+environment stamp prevents reuse of those signals and checkpoints. Re-render
+them with the corrected producer before making further edits.
+
 ## What can be reused?
 
 1. A fully cached signal wins first. For a changed signal the planner compares old and current definitions in dependency order. Source and asset contents, runtime, rate, duration, seed, routing, parameters and raw curves must agree for a nonzero reusable prefix. A volatile dependency disqualifies its consumers.
