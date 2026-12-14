@@ -255,6 +255,19 @@ impl Audio {
         stop: Stop,
         version: u64,
     ) -> Result<Self> {
+        Self::prepare_route(score, root, (block, output), registry, stop, version, None)
+    }
+    /// A requested stem has one destination bus. Allocate no unrelated
+    /// processors or sum tree, and preserve the score's original solo state.
+    pub(crate) fn prepare_route(
+        score: &Score,
+        root: &Path,
+        (block, output): (usize, Output),
+        registry: Registry,
+        stop: Stop,
+        version: u64,
+        stem: Option<(&str, bool)>,
+    ) -> Result<Self> {
         let raw = &score.raw;
         ensure!(
             score.output == "score/mix",
@@ -264,7 +277,10 @@ impl Audio {
         score.validate_layout()?;
         // Bound aggregate memory and fuel before initializing any processor.
         let mut instances = 0u64;
-        for (_, track) in crate::arrange::rows(raw, "tracks")? {
+        for (id, track) in crate::arrange::rows(raw, "tracks")? {
+            if stem.is_some_and(|(name, _)| name != id) {
+                continue;
+            }
             for kind in ["instruments", "effects"] {
                 for id in crate::arrange::names(track, kind)? {
                     let node = &raw[kind][id];
@@ -281,6 +297,10 @@ impl Audio {
         if let Some(m) = raw["tracks"].as_object() {
             tracks.extend(m.keys().map(String::as_str))
         }
+        if let Some((id, _)) = stem {
+            ensure!(tracks.contains(id), "unknown track {id}");
+            tracks = BTreeSet::from([id]);
+        }
         // Match compile_tracks' pairwise reduction with an explicit bus per sum.
         let ids: Vec<_> = tracks.into_iter().collect();
         let mut tree = vec![(0, ids.len(), None)];
@@ -294,8 +314,13 @@ impl Audio {
             }
             let id = ids[start];
             let t = &raw["tracks"][id];
-            a.levels.insert(id.to_string(), score.levels(id));
-            let fader = a.bus(parent, score.levels(id), &mut edits);
+            let levels = if matches!(stem, Some((_, true))) {
+                [1.; 2]
+            } else {
+                score.levels(id)
+            };
+            a.levels.insert(id.to_string(), levels);
+            let fader = a.bus(parent, levels, &mut edits);
             let mut bus = fader;
             for key in names(&t["effects"]).collect::<Vec<_>>().into_iter().rev() {
                 let spec = &raw["effects"][key];
@@ -365,29 +390,37 @@ impl Audio {
             }
         }
         let backing = &score.backing;
-        let bus = a.tracks["backing"].1;
-        match backing["op"].as_str() {
-            Some("patch") => {
-                let level = raw["backing_gain"].as_f64().unwrap_or(1.) as f32;
-                let id = a.bus(Some(bus), [level; 2], &mut edits);
-                edits.push(Edit::Insert {
-                    id,
-                    effect: patch(backing, score).context("backing patch")?,
-                });
+        if let Some(&(_, bus)) = a.tracks.get("backing") {
+            match backing["op"].as_str() {
+                Some("patch") => {
+                    let level = raw["backing_gain"].as_f64().unwrap_or(1.) as f32;
+                    let id = a.bus(Some(bus), [level; 2], &mut edits);
+                    edits.push(Edit::Insert {
+                        id,
+                        effect: patch(backing, score).context("backing patch")?,
+                    });
+                }
+                Some("sample") => a
+                    .sample(
+                        score,
+                        backing,
+                        bus,
+                        raw["backing_gain"].as_f64().unwrap_or(1.),
+                        &mut edits,
+                    )
+                    .context("backing sample")?,
+                _ => bail!("unsupported backing {}", backing["op"]),
             }
-            Some("sample") => a
-                .sample(
-                    score,
-                    backing,
-                    bus,
-                    raw["backing_gain"].as_f64().unwrap_or(1.),
-                    &mut edits,
-                )
-                .context("backing sample")?,
-            _ => bail!("unsupported backing {}", backing["op"]),
         }
         for kind in ["clips", "notes"] {
             for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
+                if kind == "clips"
+                    && stem.is_some_and(|(name, _)| {
+                        raw[kind][id]["track"].as_str().unwrap_or("backing") != name
+                    })
+                {
+                    continue;
+                }
                 if kind == "notes" && !a.direct_voice(score, id)? {
                     continue;
                 }

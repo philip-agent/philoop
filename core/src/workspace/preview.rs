@@ -1,7 +1,7 @@
 //! Range audition over verified views. Keep raw stems separate from fader settings.
 use super::{
-    apply_edits, check_files, exact, listen, object, project_score, read, revision, root, string,
-    view, Registry,
+    apply_edits, check_files, exact, object, playback::listen_route, project_score, read, revision,
+    root, string, view, Registry,
 };
 use crate::{arrange::digest, score::Score, span};
 use anyhow::{ensure, Context, Result};
@@ -50,8 +50,8 @@ fn signature(v: &Value) -> Result<String> {
 pub fn mix_graph(controls: &Value) -> Result<Value> {
     let c: BTreeMap<_, _> = object(controls)?.iter().collect();
     ensure!(
-        !c.is_empty() && c.len() <= 32,
-        "expected 1..32 stereo stems"
+        !c.is_empty() && c.len() <= 128,
+        "expected 1..128 stereo stems"
     );
     let score = Score::load(
         json!({"score":{"tracks":controls},"rate":48000,"frames":1,"layout":{"tracks":{}},"output":"score/mix"}),
@@ -103,8 +103,7 @@ fn native(
     target: &str,
     registry: Registry,
 ) -> Result<Vec<[f32; 2]>> {
-    let mut data = v.clone();
-    if target != v["project"]["output"].as_str().context("output")? {
+    let stem = if target != v["project"]["output"].as_str().context("output")? {
         let (track, pre) = if let Some(t) = target.strip_prefix("score/stem/") {
             (t, true)
         } else {
@@ -115,23 +114,12 @@ fn native(
                 false,
             )
         };
-        let controls = tracks(v)?;
-        ensure!(controls.get(track).is_some(), "unknown track");
-        let silent = controls[track]["mute"] == true
-            || controls[track]["solo"] != true
-                && object(&controls)?.values().any(|t| t["solo"] == true);
-        for id in object(&controls)?.keys() {
-            let t = &mut data["score"]["tracks"][id];
-            t["mute"] = json!(id != track || !pre && silent);
-            t["solo"] = json!(false);
-            if pre {
-                t["gain"] = json!(1);
-                t["pan"] = json!(0);
-            }
-        }
-    }
+        Some((track, pre))
+    } else {
+        None
+    };
     let mut result = vec![];
-    listen(path, &data, registry, stop, |at, block| {
+    listen_route(path, v, registry, stop, stem, |at, block| {
         result
             .extend_from_slice(&block[start.saturating_sub(at).min(block.len() as u64) as usize..]);
         Ok(())
@@ -281,24 +269,51 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 sample_format: hound::SampleFormat::Float,
             },
         )?;
-        let mut stems = vec![];
+        // Stream one warmed stereo stem at a time. A single temporary file
+        // keeps the transpose bounded even at the 256-channel RIFF limit.
+        use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+        let mut spool = tempfile::tempfile_in(root(out)?)?;
+        let mut writer = BufWriter::new(&mut spool);
         for id in object(&c)?
             .keys()
             .collect::<std::collections::BTreeSet<_>>()
         {
-            stems.push(native(
+            listen_route(
                 path,
                 &v,
-                [a, b],
-                &format!("score/stem/{id}"),
                 registry.clone(),
-            )?);
+                b,
+                Some((id, true)),
+                |at, block| {
+                    let skip = a.saturating_sub(at).min(block.len() as u64) as usize;
+                    for sample in block[skip..].iter().flatten() {
+                        writer.write_all(&sample.to_le_bytes())?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
-        for i in 0..(b - a) as usize {
-            for stem in &stems {
-                for x in stem[i] {
-                    wav.write_sample(x)?;
+        writer.flush()?;
+        drop(writer);
+        let frames = b - a;
+        const BLOCK: usize = 1024;
+        let mut block = vec![0f32; BLOCK * channels];
+        let mut pair = [0u8; BLOCK * 8];
+        for start in (0..frames).step_by(BLOCK) {
+            let n = (frames - start).min(BLOCK as u64) as usize;
+            for i in 0..channels / 2 {
+                spool.seek(SeekFrom::Start((i as u64 * frames + start) * 8))?;
+                spool.read_exact(&mut pair[..n * 8])?;
+                for (row, samples) in block
+                    .chunks_exact_mut(channels)
+                    .zip(pair[..n * 8].chunks_exact(8))
+                {
+                    row[i * 2] = f32::from_le_bytes(samples[..4].try_into()?);
+                    row[i * 2 + 1] = f32::from_le_bytes(samples[4..].try_into()?);
                 }
+            }
+            for sample in &block[..n * channels] {
+                wav.write_sample(*sample)?;
             }
         }
         wav.finalize()?;

@@ -10,6 +10,16 @@ pub(super) fn listen(
     v: &Value,
     registry: Registry,
     end: u64,
+    emit: impl FnMut(u64, &[[f32; 2]]) -> Result<()>,
+) -> Result<()> {
+    listen_route(path, v, registry, end, None, emit)
+}
+pub(super) fn listen_route(
+    path: &Path,
+    v: &Value,
+    registry: Registry,
+    end: u64,
+    stem: Option<(&str, bool)>,
     mut emit: impl FnMut(u64, &[[f32; 2]]) -> Result<()>,
 ) -> Result<()> {
     let mut data = v.clone();
@@ -19,7 +29,8 @@ pub(super) fn listen(
     ensure!(end > 0 && end <= score.frames, "invalid render range");
     let stop = Stop::default();
     let epoch = stop.epoch();
-    let mut audio = Audio::prepare(&score, &dir, 128, Output::Manual, registry, stop, 1)?;
+    let mut audio =
+        Audio::prepare_route(&score, &dir, (128, Output::Manual), registry, stop, 1, stem)?;
     audio.engine.play(epoch, vec![[0, score.frames]], false)?;
     let mut at = 0;
     while at < end {
