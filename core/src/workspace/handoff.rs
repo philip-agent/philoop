@@ -20,9 +20,14 @@ fn keys(a: &Value, b: &Value) -> BTreeSet<String> {
 }
 pub fn diff(a: &Value, b: &Value) -> Value {
     let mut changes = json!({"before":a["id"],"after":b["id"]});
-    for k in ["files", "decision", "score"] {
+    let x = crate::time::timing_extension(&a["score"]);
+    let y = crate::time::timing_extension(&b["score"]);
+    for k in ["files", "decision"] {
         changes[k] = json!(keys(&a[k], &b[k]));
     }
+    let mut score = keys(&a["score"], &b["score"]);
+    score.extend(keys(&x, &y));
+    changes["score"] = json!(score);
     for k in [
         "regions",
         "clips",
@@ -32,11 +37,18 @@ pub fn diff(a: &Value, b: &Value) -> Value {
         "instruments",
         "effects",
     ] {
-        changes[k] = json!(keys(&a["score"][k], &b["score"][k]));
+        let mut rows = keys(&a["score"][k], &b["score"][k]);
+        rows.extend(keys(&x[k], &y[k]));
+        changes[k] = json!(rows);
     }
     let (p, q) = (&a["project"], &b["project"]);
     for k in ["nodes", "metadata"] {
         changes[k] = json!(keys(&p[k], &q[k]));
+    }
+    if x != y {
+        let mut metadata = keys(&p["metadata"], &q["metadata"]);
+        metadata.insert("arrangement".into());
+        changes["metadata"] = json!(metadata);
     }
     let mut graph = keys(p, q);
     graph.remove("nodes");

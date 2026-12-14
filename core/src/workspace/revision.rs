@@ -42,6 +42,15 @@ pub(super) fn check_files(p: &Value, root: &Path, pins: &Value) -> Result<Value>
     }
     Ok(active)
 }
+fn timing(p: &Value) -> Result<Value> {
+    let extra = crate::time::timing_extension(&p["metadata"]["arrangement"]["score"]);
+    Ok(if extra.is_null() {
+        Value::Null
+    } else {
+        json!(digest(&extra)?)
+    })
+}
+
 pub(super) fn view(p: Value, files: Value) -> Result<Value> {
     let mut identities = BTreeSet::new();
     let mut legacy = vec![];
@@ -53,10 +62,19 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
             legacy.push(id);
         }
     }
+    let timing = timing(&p)?;
+    let mut review = json!({"project":p,"files":files});
+    if !timing.is_null() {
+        review["timing"] = timing.clone();
+    }
     let mut v = json!({"rate":p["rate"],"frames":p["frames"],"score":p["metadata"]["arrangement"].get("score").cloned().unwrap_or(json!({})),
-    "authorizations":identities,"legacy":legacy,"digest":digest(&json!({"project":p,"files":files}))?,"files":files});
+    "authorizations":identities,"legacy":legacy,"digest":digest(&review)?,"files":files,"timing":timing});
     v["file_names"] = json!(graph::files(&p));
-    v["project_sha256"] = json!(digest(&p)?);
+    v["project_sha256"] = if v["timing"].is_null() {
+        json!(digest(&p)?)
+    } else {
+        json!(digest(&json!({"project":p,"timing":v["timing"]}))?)
+    };
     v["project"] = p;
     Ok(v)
 }
@@ -67,10 +85,20 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
     let r = p["metadata"]["endpin"].clone();
     let sealed = p["metadata"].get("endpin").is_some();
     if sealed {
+        let exact = timing(&p)?;
+        if exact.is_null() {
+            ensure!(
+                r["version"] == 1 && object(&r)?.len() == 5,
+                "invalid v1 revision"
+            );
+        } else {
+            ensure!(
+                r["version"] == 2 && object(&r)?.len() == 6 && r["timing"] == exact,
+                "revision does not bind exact beat or tempo digits, review source and reseal"
+            );
+        }
         ensure!(
-            r["version"] == 1
-                && object(&r)?.len() == 5
-                && r["decision"].is_object()
+            r["decision"].is_object()
                 && (r.get("parent") == Some(&Value::Null) || valid_hash(&r["parent"]))
                 && valid_hash(&r["id"]),
             "invalid revision"
@@ -113,7 +141,9 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
         check_files(&p, &root(path)?, &r["files"])?;
     }
     let mut v = view(p, r["files"].clone())?;
-    v["project_sha256"] = json!(original);
+    if sealed {
+        v["project_sha256"] = json!(original);
+    }
     for k in ["id", "parent", "decision"] {
         v[k] = r[k].clone();
     }
@@ -137,6 +167,11 @@ pub(super) fn publish_access(
     );
     p["metadata"]["endpin"] =
         json!({"version":1,"parent":parent,"decision":decision,"files":v["files"]});
+    let exact = timing(&p)?;
+    if !exact.is_null() {
+        p["metadata"]["endpin"]["version"] = json!(2);
+        p["metadata"]["endpin"]["timing"] = exact;
+    }
     p["metadata"]["endpin"]["id"] = json!(digest(&p)?);
     let mut file = super::staged_file(&root(path)?, shared)?;
     serde_json::to_writer(&mut file, &p)?;

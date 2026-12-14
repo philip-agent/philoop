@@ -45,9 +45,13 @@ fn root(path: &Path) -> Result<PathBuf> {
         .context("missing parent")?
         .canonicalize()?)
 }
+/// Construct an editable proposal for preview or commit. Replay of recorded
+/// deltas uses apply directly to retain exactly the original digits.
 pub fn apply_edits(score: &Value, edits: &[Value]) -> Result<Value> {
     let mut next = score.clone();
     apply(&mut next, edits)?;
+    crate::program::normalize_score(&mut next)?;
+    preserve_numbers(score, &mut next);
     Ok(next)
 }
 fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
@@ -509,7 +513,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     let mut added = json!({});
     let dir = root(path)?;
     if shift == 0 {
-        let mut raw = v["score"].clone();
         let mut built = BTreeMap::new();
         if reversing {
             ensure!(
@@ -525,7 +528,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                 )),
                 "revert accepts only a receipt, not extra edits"
             );
-            edits = reversal::load(path, r, &raw)?;
+            edits = reversal::load(path, r, &v["score"])?;
         }
         if adoption {
             candidates = match r.get("candidates") {
@@ -553,8 +556,13 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
             edits.extend_from_slice(list.as_array().context("edits must be a list")?);
         }
         ensure!(!edits.is_empty(), "missing edits");
-        apply(&mut raw, &edits)?;
-        crate::program::normalize_score(&mut raw)?;
+        let raw = if reversing {
+            let mut original = v["score"].clone();
+            apply(&mut original, &edits)?;
+            original
+        } else {
+            apply_edits(&v["score"], &edits)?
+        };
         for ((kind, id), n) in &built {
             // Unassigned candidates do not enter the song render, but still
             // require explicit authorization and valid module initialization.
@@ -576,9 +584,6 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                     );
                 }
             }
-        }
-        if !reversing {
-            preserve_numbers(&v["score"], &mut raw);
         }
         let p = project_score(&base, &raw)?;
         for (name, hash) in rows(r, "files")? {

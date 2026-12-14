@@ -31,6 +31,48 @@ fn rational(v: &Value) -> Result<Q> {
     Ok(q)
 }
 
+/// The v1 graph digest already binds integer frames, fraction strings and
+/// the shortest binary64 spelling of every decimal. Bind any additional
+/// precision used by the clock at its exact score location. No extension
+/// is needed for scores that can be represented without loss in v1.
+pub(crate) fn timing_extension(score: &Value) -> Value {
+    fn extra(v: &Value) -> Option<String> {
+        let Value::Number(n) = v else { return None };
+        if !n.as_str().contains(['.', 'E', 'e']) {
+            return None;
+        }
+        let short = json!(n.as_f64()?);
+        if v == &short {
+            return None;
+        }
+        let exact = rational(v).ok()?;
+        (exact != rational(&short).ok()?).then(|| exact.to_string())
+    }
+    let mut out = Value::Null;
+    if let Some(points) = score["tempo"].as_array() {
+        for (index, pair) in points.iter().enumerate() {
+            for i in 0..2 {
+                if let Some(value) = extra(&pair[i]) {
+                    out["tempo"][index.to_string()][i.to_string()] = Value::String(value);
+                }
+            }
+        }
+    }
+    for kind in ["regions", "notes", "clips"] {
+        if let Some(rows) = score[kind].as_object() {
+            for (id, row) in rows {
+                let span = if kind == "regions" { row } else { &row["span"] };
+                for i in 0..2 {
+                    if let Some(value) = extra(&span[i]["beat"]) {
+                        out[kind][id][i.to_string()] = Value::String(value);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 struct Segment {
     beat: Q,
     frame: Q,
