@@ -10,7 +10,7 @@ captured samples. Both run without a device.
 
 For the [native authoring API](authoring.md) use stable Rust, a platform
 linker and a matching Airlathe checkout. The tested Airlathe commit is
-`591b9edc071cc386be49fa90c863027fc4596f7a`. Verify its checkout separately.
+`cfdb133cf50aba74d1b8d7618c2992a9a26ad2c1`. Verify its checkout separately.
 The lockfile pins registry packages. The integration revision is local,
 so supply its source using a private `.deps/local.toml` in the directory
 where you invoke Cargo. Use an absolute path outside version control.
@@ -151,7 +151,9 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
   `visit`, absolute `frame` and `repeat`. Defaults are the whole project,
   first visit, its first frame and no repeat. `seek` reuses the order unless
   a replacement is supplied. `repeat` changes the loop flag in place.
-  Always pass the captured `epoch`. For a trusted standalone WAV or a dry
+  Always pass the captured `epoch`. For a selection that should match
+  this part of a full-song export, use [in-context playback](#in-context-playback).
+  For a trusted standalone WAV or a dry
   voice, call `prepare_audition(128, output)` and then `audition_wav` or
   `audition_voice` in Rust. Python offers `prepare_audition()` and
   `audition_wav(path, epoch=epoch)`. This reuses an open sink or creates
@@ -193,6 +195,60 @@ with ep.NativeSession("song.sqlite", actor="stable-editor-id") as s:
   classify the first deadline crossing. `over_budget` counts engine times
   longer than a period. `streaks` counts runs of misses and `longest_streak`
   records the longest. Manual, device and unprepared sessions return zeros.
+
+## In-context playback
+
+To hear a selection with the same history as `render`, `listen` or export,
+prepare the authorized song once and send this command to the session
+owner. Substitute the captured Stop epoch, current local version and
+optional expected session token. A direct jump without `context` keeps
+its original fast reset behavior.
+
+~~~json
+{"op":"play","context":true,"version":1,"epoch":0,"expected":"WORKSPACE.0","visits":[[15472,16720],[5520,16128]],"repeat":true}
+~~~
+
+For `seek`, pass `context:true` again, with the version and epoch.
+Capture the epoch at intent, before queueing. Serialize version checks
+and the command on a worker outside the UI and device callbacks. Check
+the version of the view the user chose, including any pending edits.
+Poll for durable peer updates. A stale version, mismatched session token
+or pending peer revision rejects the request. The independent workspace
+follower cancels preparation when it observes a new revision from a peer.
+For superseding local intent call `Stop::stop()` directly before enqueueing
+the replacement. A fresh Play or Seek needs the new epoch.
+
+Endpin resolves the score spans and calls Airlathe's `play_context_from`.
+The writer advances a private graph through the necessary prefix in
+128-frame chunks and saves state for requested starts. The live engine
+restores this state at discontinuities and loops. It retains no selection
+PCM. The first late request can take seconds. Repeated starts can reuse
+checkpoints within the revision. File reads or an in-flight processor
+call can delay cancellation. A failed start never substitutes a cold jump.
+
+* Faders follow track inserts, so fader changes can remain live.
+  A committed change to a processor control, note or clip affecting
+  the prefix of a future visit or repeat stops that context route.
+  Status reports `context_invalidated:true` and the local version in
+  `context_invalidated_at`. Wait for an explicit Play or Seek, which
+  clears the notice on success. A single pass can continue with live
+  history. Turning repeat on after its prefix changed requires a new
+  start. Edits beginning at or after a visit's start do not affect its
+  prefix. Cancel a transient audition explicitly.
+* New revision submissions invalidate Airlathe's prepared history cache.
+  A new contextual start always uses the current score. It reconstructs
+  the score's state, excluding a listener's past live gestures or ramps.
+* Scheduled processors, native Patch and Delay support history. Trusted
+  stateless inserts may implement `Effect::clone_stateless`. Unsupported
+  stateful inserts reject nonzero context starts. This engine version
+  bounds stateful routes to 30 minutes of prefix, 128 distinct nonzero
+  destinations, 12 MiB of estimated state per destination and 64 MiB of
+  total snapshots. Time and memory budgets still depend on the graph.
+
+The device-free `contextual_patch_repeats_and_direct_jumps` test runs
+without a toolchain. After reviewing the C and Faust fixtures, run
+`contextual_release_and_edit_invalidation` with `--ignored --nocapture`
+for overlapping notes, releases, cache timing, peer edits and cancellation.
 
 ## Recovery and compatibility
 
@@ -283,8 +339,8 @@ For example, at 48 kHz, a 24 kHz take with `offset=2` and `speed=-0.5`
 reaches source frame 1 four project frames into the clip. Existing scores
 need no migration. Mixer changes ramp over 64 frames.
 An edit replaces only affected hits and levels. Independent delay history
-advances across edits. Airlathe resets stream effects on transport starts
-and discontinuities. Seeking into a delay does not reconstruct pre-roll.
+advances across edits. By default direct jumps reset stream effects.
+Request `context:true` to include preceding notes, delays and releases.
 Structural changes stop playback for a verified reload. Reprepare and
 choose a new route explicitly.
 

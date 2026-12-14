@@ -774,3 +774,213 @@ fn preserve_v1_project_identity() -> Result<()> {
     );
     Ok(())
 }
+
+// Compare exactly the frames chosen by the musician with the same agent
+// window and a full-song render. No PCM is submitted to the transport.
+#[test]
+fn contextual_patch_repeats_and_direct_jumps() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("patch.db");
+    let graph = json!({"version":1,"rate":48000,"frames":22000,"output":"tone","nodes":{"tone":{"op":"patch","graph":{
+        "nodes":{"hz":{"op":"control","value":431},"osc":{"op":"sine","hz":"hz"},
+            "echo":{"op":"delay","input":"osc","frames":121,"feedback":0.2}},
+        "outputs":["osc","echo"]
+    }}}});
+    let v = project(&db, json!({"op":"create","project":graph}))?;
+    let expected = render(
+        &db,
+        v["token"].as_str().unwrap(),
+        0,
+        22000,
+        Registry::default(),
+    )?;
+    let mut s = Session::open_native(&db, "listener", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    let visits = json!([[15472, 16720], [5520, 16128], [15472, 16720]]);
+    let mut play = json!({"op":"play","epoch":0,"visits":visits});
+    s.command(play.clone())?;
+    assert!(s.pull(1248)? != expected[15472..16720]);
+    play["context"] = json!(true);
+    assert!(s.command(play.clone()).is_err());
+    play["version"] = json!(2);
+    assert!(s.command(play.clone()).is_err());
+    play["version"] = json!(1);
+    play["expected"] = json!("old");
+    assert!(s.command(play.clone()).is_err());
+    play["expected"] = v["token"].clone();
+    play["repeat"] = json!(true);
+    s.command(play.clone())?;
+    for _ in 0..2 {
+        assert!(s.pull(1248)? == expected[15472..16720]);
+        assert!(s.pull(10608)? == expected[5520..16128]);
+        assert!(s.pull(1248)? == expected[15472..16720]);
+    }
+    s.command(json!({"op":"seek","context":true,"epoch":0,"version":1,"visit":1,"frame":8000}))?;
+    assert!(s.pull(8128)? == expected[8000..16128]);
+    s.command(json!({"op":"stop"}))?;
+    assert!(s.command(play).is_err());
+    assert!(s.pull(128)?.iter().flatten().all(|&x| x == 0.));
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicitly compile reviewed reed and fold for native selection history"]
+fn contextual_release_and_edit_invalidation() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("phrase.db");
+    let head = project(&db, json!({"op":"create","frames":32000}))?;
+    let reed: Value = serde_json::from_str(include_str!("../../examples/processors/reed.json"))?;
+    let fold: Value = serde_json::from_str(include_str!("../../examples/processors/fold.json"))?;
+    let a = build(&db, &head["token"], "reed", &reed)?;
+    let b = build(&db, &head["token"], "fold", &fold)?;
+    let mut registry = Registry::default();
+    for c in [&a, &b] {
+        registry.authorize(c["node"]["identity"].as_str().unwrap());
+    }
+    let v = project(
+        &db,
+        json!({"op":"adopt_direct","actor":"author","expected":head["token"],"candidates":[a,b],"authorized":[a["node"]["identity"],b["node"]["identity"]],"edits":[
+            {"path":["tracks","lead"],"value":{"instruments":["reed"],"effects":["fold"]}},
+            {"path":["notes","a"],"value":{"instrument":"reed","pitch":60,"velocity":85,"span":[300,9900]}},
+            {"path":["notes","b"],"value":{"instrument":"reed","pitch":67,"velocity":52,"span":[4900,15472]}},
+            {"path":["notes","future"],"value":{"instrument":"reed","pitch":69,"velocity":71,"span":[17777,21500]}}
+        ]}),
+    )?;
+    let mut s = Session::open_native(&db, "human", Stop::default())?;
+    s.prepare(128, Output::Manual, registry.clone())?;
+    let t = v["token"].as_str().unwrap();
+    let full = render(&db, t, 0, 32000, registry.clone())?;
+    let tail = render(&db, t, 15472, 16720, registry.clone())?;
+    assert!(tail == full[15472..16720]);
+    let peak = tail.iter().flatten().map(|x| x.abs()).fold(0., f32::max);
+    assert!(peak > 0.01);
+    s.command(json!({"op":"play","epoch":0,"visits":[[15472,16720]]}))?;
+    assert!(s.pull(1248)?.iter().flatten().all(|&x| x == 0.));
+    let play = |s: &mut Session| {
+        let status = s.status();
+        s.command(json!({"op":"play","context":true,"epoch":status["epoch"],"version":status["version"],"expected":status["token"],"visits":[[15472,16720],[5520,16128]],"repeat":true}))
+    };
+    play(&mut s)?;
+    for _ in 0..2 {
+        assert!(s.pull(1248)? == tail);
+        assert!(s.pull(10608)? == full[5520..16128]);
+    }
+    eprintln!("selection peak {peak}, both windows and repeats exact");
+    s.command(json!({"op":"commit","version":s.status()["version"],"gesture":"later","edits":[{"path":["notes","future","pitch"],"value":70}]}))?;
+    drain(&mut s)?;
+    assert_eq!(s.status()["epoch"], 0);
+    assert!(s.pull(1248)? == tail);
+    let mut change = json!({"op":"audition","version":s.status()["version"],"gesture":"earlier","edits":[{"path":["notes","b","pitch"],"value":75}]});
+    s.command(change.clone())?;
+    s.command(json!({"op":"cancel","version":s.status()["version"]}))?;
+    assert_eq!(s.status()["context_invalidated"], false);
+    change["version"] = s.status()["version"].clone();
+    s.command(change.clone())?;
+    change["op"] = json!("commit");
+    change["version"] = s.status()["version"].clone();
+    s.command(change)?;
+    assert_eq!(s.status()["context_invalidated_at"], s.status()["version"]);
+    assert!(s.pull(256)?.iter().flatten().all(|&x| x == 0.));
+    drain(&mut s)?;
+    play(&mut s)?;
+    assert_eq!(s.status()["context_invalidated"], false);
+    let revised = render(
+        &db,
+        s.status()["token"].as_str().unwrap(),
+        15472,
+        16720,
+        registry.clone(),
+    )?;
+    assert!(revised != tail && revised == s.pull(1248)?);
+    let peer = project(
+        &db,
+        json!({"op":"edit","actor":"agent","expected":s.status()["token"],"edits":[{"path":["notes","a","span"],"value":[23000,24500]}]}),
+    )?;
+    let start = Instant::now();
+    while s.status()["token"] != peer["token"] {
+        ensure!(start.elapsed().as_secs() < 4, "peer not observed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.poll();
+    }
+    assert_eq!(s.status()["context_invalidated"], true);
+    assert!(s.pull(256)?.iter().flatten().all(|&x| x == 0.));
+    play(&mut s)?;
+    assert!(
+        s.pull(1248)?
+            == render(
+                &db,
+                peer["token"].as_str().unwrap(),
+                15472,
+                16720,
+                registry.clone()
+            )?
+    );
+
+    let long = d.path().join("late.db");
+    let mut score = v["score"].clone();
+    score["notes"]["future"]["span"] = json!([1392000, 1445000]);
+    let late = project(&long, json!({"op":"create","frames":1500000,"score":score}))?;
+    let mut late_session = Session::open_native(&long, "listener", Stop::default())?;
+    late_session.prepare(128, Output::Manual, registry.clone())?;
+    let stop = late_session.stop_handle();
+    let request = |epoch| json!({"op":"play","context":true,"epoch":epoch,"version":1,"expected":late["token"],"visits":[[1440000,1440512]]});
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            stop.stop();
+        });
+        assert!(late_session.command(request(0)).is_err());
+    });
+    eprintln!(
+        "cancelled late request after {:?}, includes 12ms delay",
+        started.elapsed()
+    );
+    assert!(late_session.pull(128)?.iter().flatten().all(|&x| x == 0.));
+    let mut seen = vec![];
+    for label in ["cold", "cached"] {
+        let start = Instant::now();
+        late_session.command(request(stop.epoch()))?;
+        let heard = late_session.pull(512)?;
+        eprintln!(
+            "30s selection {label} through first 512 frames {:?}",
+            start.elapsed()
+        );
+        seen.push(heard);
+    }
+    assert!(
+        seen[0] == seen[1]
+            && seen[0]
+                == render(
+                    &long,
+                    late["token"].as_str().unwrap(),
+                    1440000,
+                    1440512,
+                    registry.clone()
+                )?
+    );
+    drop(late_session);
+    // The pending owner cannot poll while priming. The independent follower
+    // must cancel an in-flight request when a peer publishes a new score.
+    let mut waiting = Session::open_native(&long, "listener", Stop::default())?;
+    waiting.prepare(128, Output::Manual, registry)?;
+    let peer = std::thread::scope(|scope| {
+        let change=scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            project(&long,json!({"op":"edit","actor":"peer","expected":late["token"],"edits":[{"path":["notes","future","pitch"],"value":61}]}))
+        });
+        assert!(waiting.command(request(0)).is_err());
+        change.join().unwrap()
+    })?;
+    let start = Instant::now();
+    while waiting.status()["token"] != peer["token"] {
+        ensure!(start.elapsed().as_secs() < 4, "peer not observed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        waiting.poll();
+    }
+    assert!(waiting.pull(128)?.iter().flatten().all(|&x| x == 0.));
+    assert!(waiting
+        .command(request(waiting.stop_handle().epoch()))
+        .is_err());
+    Ok(())
+}

@@ -583,6 +583,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
                         "abi":1,"typed_python":"AIRLATHE_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
+                    "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
                     "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}))
         }
         "digest" => return crate::program::source_digest(&r),
