@@ -22,3 +22,6 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
+
+[patch.crates-io]
+airlathe-core = { git = "https://github.com/philip-roy-jones/airlathe.git", rev = "4c08c9a60ffba4901d8fc0f79f4a49e3fa69f249" }
