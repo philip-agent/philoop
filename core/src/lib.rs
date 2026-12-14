@@ -427,13 +427,15 @@ impl Session {
         let same = self.preview.as_ref().is_some_and(|p| p.edits == edits);
         // Neutral rows in a mixed release must not become dependencies of
         // targeted Undo. Every swap has one inverse in reverse order.
-        before.retain(|&(kind, key), old| self.score.raw[kind].get(key) == old.as_ref());
-        if !before.is_empty() {
+        before.retain(|&(kind, key), old| score::same(self.score.raw[kind].get(key), old.as_ref()));
+        if op == "commit" {
             let keep: Vec<_> = edits
                 .iter()
-                .map(|e| {
+                .zip(inverse.iter().rev())
+                .map(|(e, prior)| {
                     let p = &e["path"];
                     !before.contains_key(&(p[0].as_str().unwrap(), p[1].as_str().unwrap()))
+                        && !score::same(e.get("value"), prior.get("value"))
                 })
                 .collect();
             if self.preview.is_none() {

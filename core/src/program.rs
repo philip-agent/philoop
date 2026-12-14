@@ -71,6 +71,56 @@ fn normalize_spec(spec: &mut Value) -> Result<()> {
     }
     Ok(())
 }
+
+// Only editable input passes here. A sealed revision is always verified
+// against its original representation. Never repair a hash or a signature.
+pub fn normalize_score(score: &mut Value) -> Result<()> {
+    for kind in ["instruments", "effects"] {
+        if let Some(rows) = score.get_mut(kind).and_then(Value::as_object_mut) {
+            for node in rows.values_mut().filter(|n| n["op"] == "processor") {
+                if node["identity"] != identity(node)? {
+                    normalize_spec(&mut node["spec"])?;
+                    verify(node, kind)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recover typed floating-point fields lost to a JSON number-only client
+/// before arrange verifies the existing score/ node signature.
+pub fn editable_graph(input: &Value) -> Result<Value> {
+    let mut graph = input.clone();
+    ensure!(
+        graph["metadata"].get("endpin").is_none(),
+        "open the sealed revision first"
+    );
+    if let Some(rows) = graph.get_mut("nodes").and_then(Value::as_object_mut) {
+        for node in rows.values_mut().filter(|n| n["op"] == "processor") {
+            if node["identity"] != identity(node)? {
+                normalize_spec(&mut node["spec"])?;
+                ensure!(
+                    node["identity"] == identity(node)?,
+                    "invalid processor identity"
+                );
+            }
+            for lane in node["schedules"]
+                .as_array_mut()
+                .context("processor schedules")?
+            {
+                for event in lane.as_array_mut().context("processor schedule")? {
+                    if let Some(n) = event["value"].as_i64() {
+                        if n.unsigned_abs() < 1 << 53 && n as f32 as f64 == n as f64 {
+                            event["value"] = json!(n as f32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(graph)
+}
 fn identity(node: &Value) -> Result<String> {
     let mut declaration = json!({"spec":node["spec"],"artifact":node["artifact"]});
     if !object(&node["dependencies"])?.is_empty() {

@@ -133,6 +133,28 @@ pub struct Score {
     pub scheduled_notes: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// Match the v1 seal. Decimal and exponent tokens are binary64, integers
+/// retain their exact spelling. A float and an integer are distinct.
+pub(crate) fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Number(x)), Some(Value::Number(y))) if x != y => {
+            let float = |n: &serde_json::Number| n.as_str().contains(['.', 'e', 'E']);
+            float(x)
+                && float(y)
+                && x.as_f64()
+                    .zip(y.as_f64())
+                    .is_some_and(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        (Some(Value::Array(x)), Some(Value::Array(y))) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(Some(a), Some(b)))
+        }
+        (Some(Value::Object(x)), Some(Value::Object(y))) => {
+            x.len() == y.len() && x.iter().all(|(k, a)| same(Some(a), y.get(k)))
+        }
+        _ => a == b,
+    }
+}
+
 pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
@@ -477,5 +499,31 @@ impl Score {
             self.swap(edit, keys).expect("inverse of accepted edit");
         }
         self.layout.refresh();
+    }
+}
+
+#[cfg(test)]
+mod equality_tests {
+    use super::same;
+    use serde_json::Value;
+    #[test]
+    fn canonical_numeric_comparison_matches_v1() {
+        for (a, b, equal) in [
+            ("0.500", "0.5", true),
+            ("1e-06", "0.000001", true),
+            ("-0.0", "0.0", false),
+            ("1", "1.0", false),
+            ("9007199254740992", "9007199254740993", false),
+            ("18446744073709551616", "18446744073709551617", false),
+            ("[{\"level\":0.500}]", "[{\"level\":0.5}]", true),
+        ] {
+            let x: Value = serde_json::from_str(a).unwrap();
+            let y: Value = serde_json::from_str(b).unwrap();
+            assert_eq!(same(Some(&x), Some(&y)), equal);
+            assert_eq!(
+                crate::arrange::digest(&x).unwrap() == crate::arrange::digest(&y).unwrap(),
+                equal
+            );
+        }
     }
 }

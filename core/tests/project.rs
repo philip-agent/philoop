@@ -64,14 +64,29 @@ fn two_writers_and_revision_checkout() -> Result<()> {
         v["digest"]
     );
     assert!(project(&db, json!({"op":"inspect","offset":-1})).is_err());
+    for req in [
+        json!({"op":"undo","expected":next["token"],"actor":"producer","global":false}),
+        json!({"op":"undo","expected":next["token"],"actor":"producer","target":next["token"]}),
+        json!({"op":"undo","expected":next["token"],"actor":"producer","global":true,"target":null}),
+    ] {
+        assert!(project(&db, req).is_err());
+    }
     let undo = project(
         &db,
         json!({"op":"undo","expected":next["token"],"actor":"human","checked":v["digest"]}),
     )?;
     assert_eq!(undo["digest"], v["digest"]);
+    for req in [
+        json!({"op":"redo","expected":undo["token"],"actor":"producer"}),
+        json!({"op":"redo","expected":undo["token"],"actor":"human","global":false}),
+        json!({"op":"redo","expected":undo["token"],"actor":"human","target":v["token"]}),
+        json!({"op":"redo","expected":undo["token"],"actor":"human","global":1}),
+    ] {
+        assert!(project(&db, req).is_err());
+    }
     let redo = project(
         &db,
-        json!({"op":"redo","expected":undo["token"],"actor":"human"}),
+        json!({"op":"redo","expected":undo["token"],"actor":"producer","checked":next["digest"]}),
     )?;
     assert_eq!(redo["digest"], next["digest"]);
     let mut data: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -115,8 +130,11 @@ fn implicit_backing_and_net_history() -> Result<()> {
     musician.command(json!({"op":"commit","version":musician.status()["version"],"gesture":"gain","edits":[{"path":path,"value":0.51}]}))?;
     drain(&mut musician)?;
     let current = project(&db, json!({"op":"inspect"}))?;
+    let formatted: Value = serde_json::from_str("0.5100")?;
+    let noop=musician.command(json!({"op":"commit","version":musician.status()["version"],"gesture":"formatted","edits":[{"path":path,"value":formatted}]}))?;
+    assert!(noop["operation"].is_null());
     assert_eq!(
-        edit(&current, json!([{"path":path,"value":0.51}]))?["token"],
+        edit(&current, json!([{"path":path,"value":formatted}]))?["token"],
         current["token"]
     );
     musician.command(json!({"op":"undo","version":musician.status()["version"]}))?;
@@ -134,7 +152,9 @@ fn implicit_backing_and_net_history() -> Result<()> {
     )?;
     let neutral = edit(
         &undone,
-        json!([{"path":path,"value":0.6},{"path":path,"value":0.8}]),
+        serde_json::from_str(
+            r#"[{"path":["tracks","backing","gain"],"value":0.6},{"path":["tracks","backing","gain"],"value":8e-01}]"#,
+        )?,
     )?;
     assert_eq!(neutral["token"], undone["token"]);
     assert_eq!(neutral["can_redo"], true);
@@ -143,6 +163,21 @@ fn implicit_backing_and_net_history() -> Result<()> {
         json!({"op":"redo","actor":"producer","expected":neutral["token"]}),
     )?;
     assert_eq!(redo["digest"], other["digest"]);
+    let mixed = edit(
+        &redo,
+        serde_json::from_str(
+            r#"[{"path":["tracks","backing","gain"],"value":0.2500},{"path":["regions","intro"],"value":[12,48]}]"#,
+        )?,
+    )?;
+    let changes = project(&db, json!({"op":"changes","since":redo["token"]}))?;
+    assert_eq!(
+        changes["changes"][0]["edits"],
+        json!([{"path":["regions","intro"],"value":[12,48]}])
+    );
+    let float = edit(&mixed, json!([{"path":path,"value":1.0}]))?;
+    let int = edit(&float, json!([{"path":path,"value":1}]))?;
+    assert_ne!(int["digest"], float["digest"]);
+    assert_ne!(int["token"], float["token"]);
     Ok(())
 }
 
@@ -306,7 +341,37 @@ fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result
     assert!(project(&db, bad).is_err());
     req["checked"] = project(&db, req.clone())?["digest"].clone();
     req["op"] = json!("adopt");
-    project(&db, req)?;
+    let accepted = project(&db, req)?;
+    let unchanged = project(
+        &db,
+        json!({"op":"edit","actor":"writer","expected":accepted["token"],
+        "edits":[{"path":["instruments","reed"],"value":reed["node"]}]}),
+    )?;
+    assert_eq!(unchanged["token"], accepted["token"]);
+    let mut js = accepted["project"].clone();
+    js["metadata"]["arrangement"]["score"]["instruments"]["reed"] = reed["node"].clone();
+    let row = &mut js["nodes"]["score/instrument/reed"];
+    row["spec"] = reed["node"]["spec"].clone();
+    for lane in row["schedules"].as_array_mut().unwrap() {
+        for e in lane.as_array_mut().unwrap() {
+            let n = e["value"].as_f64().unwrap();
+            if n.fract() == 0. {
+                e["value"] = json!(n as i64);
+            }
+        }
+    }
+    let score = js["metadata"]["arrangement"]["score"].clone();
+    let clone = d.path().join("from-json.db");
+    assert_eq!(
+        project(&clone, json!({"op":"create","frames":8192,"score":score}))?["digest"],
+        accepted["digest"]
+    );
+    assert_eq!(
+        project(&db, json!({"op":"arrange","project":js,"score":score}))?,
+        accepted["project"]
+    );
+    js["nodes"]["score/instrument/reed"]["schedules"][0][0]["value"] = json!(1);
+    assert!(project(&db, json!({"op":"arrange","project":js,"score":score})).is_err());
     let mut reg = Registry::default();
     reg.authorize(reed["node"]["identity"].as_str().unwrap());
     let mut player = Session::open_native(&db, "artist", Stop::default())?;
@@ -577,9 +642,20 @@ fn native_proof() -> Result<()> {
         &db,
         json!({"op":"edit","expected":redo["token"],"actor":"agent","edits":[{"path":["instruments","reed","params","level"],"value":0.35}]}),
     )?;
+    let peer: Value = serde_json::from_str("0.3500")?;
+    let neutral = cli(
+        &db,
+        json!({"op":"edit","expected":knob["token"],"actor":"human","edits":[
+            {"path":["instruments","reed","params","level"],"value":peer}
+        ]}),
+    )?;
+    assert_eq!(neutral["token"], knob["token"]);
+    assert!(neutral.get("reversible").is_none());
     let later = cli(
         &db,
-        json!({"op":"edit","expected":knob["token"],"actor":"human","edits":[{"path":["notes","two","pitch"],"value":76}]}),
+        json!({"op":"edit","expected":knob["token"],"actor":"human","edits":[
+            {"path":["instruments","reed","params","level"],"value":peer},
+            {"path":["notes","two","pitch"],"value":76}]}),
     )?;
     let reset = reverse(&db, &later, &knob)?;
     assert_eq!(reset["score"]["notes"]["two"]["pitch"], 76);

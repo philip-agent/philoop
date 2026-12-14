@@ -43,6 +43,14 @@ fn key(e: &Value) -> Result<Vec<&str>> {
     Ok(path)
 }
 
+fn matches_edits(actual: Vec<Value>, expected: &[Value]) -> bool {
+    actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| crate::score::same(Some(a), Some(b)))
+}
+
 pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>> {
     let mut db = connect(path, false)?;
     let tx = db.transaction()?;
@@ -91,7 +99,8 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     let mut prior = current.clone();
     apply(&mut prior, &inverse)?;
     ensure!(
-        difference(&prior, current) == original && difference(current, &prior) == inverse,
+        matches_edits(difference(&prior, current), &original)
+            && matches_edits(difference(current, &prior), &inverse),
         "sound receipt no longer matches the current score"
     );
     Ok(inverse)

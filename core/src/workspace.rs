@@ -91,7 +91,7 @@ fn difference(before: &Value, after: &Value) -> Vec<Value> {
             .collect::<BTreeSet<_>>();
         for key in keys {
             let (a, b) = (old.get(key), new.get(key));
-            if a == b {
+            if crate::score::same(a, b) {
                 continue;
             }
             path.push(key.clone());
@@ -165,7 +165,7 @@ fn read(path: &Path, shift: i64) -> Result<(Value, Value)> {
     Ok((view, pins))
 }
 fn project_score(base: &Value, score: &Value) -> Result<Value> {
-    if score == &base["score"] {
+    if crate::score::same(Some(score), base.get("score")) {
         Ok(base["project"].clone())
     } else {
         arrange(&base["project"], score)
@@ -316,15 +316,14 @@ fn save(
         return Ok(v.clone());
     }
     let (_, seq) = store::head(&tx)?;
-    if shift < 0 && r["global"] != true && r.get("checked").is_none() {
-        // Only an immediate Undo of one's own edit is unambiguous. After
-        // a cursor move the author of the newly exposed row may differ.
-        let own_edit: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM changes WHERE sequence=? AND actor=? AND action='edit')",
-            params![seq, actor],
+    if shift != 0 && r["global"] != true && r.get("checked").is_none() {
+        let prior = if shift < 0 { "edit" } else { "undo" };
+        let own: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM changes WHERE sequence=? AND actor=? AND action=?)",
+            params![seq, actor, prior],
             |row| row.get(0),
         )?;
-        ensure!(own_edit,"global undo may rewind another editor; inspect offset -1 and pass checked, or explicitly request global:true");
+        ensure!(own,"global {} may move another editor's work; inspect offset {shift} and pass checked, or explicitly request global:true",string(r,"op")?);
     }
     migration::upgrade(&tx, path, seq, None)?;
     let mut pos = cursor(&tx)?;
@@ -397,6 +396,21 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         "redo" => 1,
         _ => 0,
     };
+    if shift != 0 {
+        ensure!(
+            r.get("target").is_none(),
+            "global {op} does not accept target; use preview_revert and revert for a receipt"
+        );
+        ensure!(
+            r.get("global").is_none_or(|value| value == true),
+            "global {op} requires global:true if supplied"
+        );
+    } else if !reversing {
+        ensure!(
+            r.get("target").is_none(),
+            "unexpected target; use preview_revert and revert for a receipt"
+        );
+    }
     let (mut v, mut pins, base) = read_base(path, shift)?;
     exact(&v, r)?;
     ensure!(
@@ -455,6 +469,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         }
         ensure!(!edits.is_empty(), "missing edits");
         apply(&mut raw, &edits)?;
+        crate::program::normalize_score(&mut raw)?;
         for ((kind, id), n) in &built {
             // Unassigned candidates do not enter the song render, but still
             // require explicit authorization and valid module initialization.
@@ -503,7 +518,9 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         for k in ["token", "schema", "origin", "can_undo", "can_redo"] {
             next[k] = v[k].clone();
         }
-        v = next;
+        if !edits.is_empty() {
+            v = next;
+        }
     } else {
         let (prior, _) = read(path, 0)?;
         exact(&prior, r)?;
@@ -599,7 +616,11 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                 &r["beat"]
             )?))
         }
-        "arrange" => return arrange(&r["project"], &r["score"]),
+        "arrange" => {
+            let mut score = r["score"].clone();
+            crate::program::normalize_score(&mut score)?;
+            return arrange(&crate::program::editable_graph(&r["project"])?, &score);
+        }
         "inspect_json" | "verify" => {
             let path = &path.canonicalize()?;
             return revision(path, r.get("expected"), op == "inspect_json");
@@ -653,7 +674,8 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             if object(&score)?.is_empty() {
                 score = json!({"tracks":{},"instruments":{},"effects":{},"notes":{},"regions":{},"takes":{},"clips":{}});
             }
-            let p = arrange(&base, &score)?;
+            crate::program::normalize_score(&mut score)?;
+            let p = arrange(&crate::program::editable_graph(&base)?, &score)?;
             let dir = root(path)?;
             let files = check_files(&p, &dir, &r["files"])?;
             let v = view(p, files)?;

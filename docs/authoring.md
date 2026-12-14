@@ -63,10 +63,13 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
   Edits log net changes. A no-op checks the token and keeps both history
   branches intact. Reintroduce a previously unavailable recording by
   supplying its original pin explicitly so Endpin can archive its bytes.
-  `undo` and `redo` with actor move the global history cursor. For global
-  Undo first inspect offset -1 and pass its digest as `checked`. Only an
-  immediate Undo of your own edit can omit this unless you explicitly
-  pass `global:true`. Global Undo can undo a peer's edits. Supply
+  `undo` and `redo` with actor move the global history cursor. Inspect
+  offset -1 for Undo or +1 for Redo and pass its digest as `checked`.
+  Immediate Undo of your own edit or immediate Redo after your own
+  global Undo can omit this. Pass `global:true` only to deliberately move
+  the cursor without a preview, potentially over a peer's work. Both
+  operations reject `global:false` and any `target`. To reverse a sound
+  by receipt use `preview_revert` then `revert` instead. Supply
   `playable:true` and execution approvals to test a full render before
   any of these writes. Default edit permits nonplaying legacy drafts.
   See [targeted session Undo](native.md) for musician gestures.
@@ -74,6 +77,23 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
   `span` and `route` take `score`, `rate`, `frames` and either `interval`
   or `visits`. `beat_frame` takes `score`, `rate`, `beat`. These ignore PATH.
   Rust also exposes `arrange`, `span` and `beat_frame` directly.
+
+### Preserve numbers when exchanging JSON
+
+The v1 identity keeps integers exact and distinct from floating-point
+values. Equivalent floating-point spellings such as `0.500` and `0.5`
+describe one value. A neutral write creates no receipt or history entry.
+The project API restores integral floats in typed processor control
+declarations and generated event values for editable JSON input, then
+verifies the existing identities and arrangement signature.
+
+JavaScript Number cannot preserve arbitrary v1 graphs. A parse/stringify
+cycle may turn `1.0` into `1`, lose a negative zero or round a large
+integer. For an exact copy use `fork` or `publish` and `checkout` with
+the verified ID. Keep a sealed JSON file byte-for-byte and use
+`inspect_json` and `verify_json` directly on that file. For editing,
+send narrow leaf edits or use a lossless JSON library retaining original
+number tokens. Endpin never rewrites a seal to fit converted data.
 
 ## Change a processor
 
