@@ -8,7 +8,7 @@ use airlathe_core::batch::project as graph;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, io::Write, path::Path};
-use tempfile::NamedTempFile;
+
 pub(crate) fn valid_hash(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
         s.len() == 64
@@ -49,7 +49,7 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
         if n["op"] == "processor" {
             identities.insert(string(n, "identity")?);
         }
-        if matches!(n["op"].as_str(), Some("python" | "plugin")) {
+        if matches!(n["op"].as_str(), Some("native" | "plugin")) {
             legacy.push(id);
         }
     }
@@ -105,7 +105,7 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
         ensure!(
             !object(&p["nodes"])?
                 .values()
-                .any(|n| n["op"] == "processor"),
+                .any(|n| matches!(n["op"].as_str(), Some("processor" | "native" | "stock"))),
             "processor requires arrangement"
         );
     }
@@ -120,6 +120,15 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
     Ok(v)
 }
 pub(super) fn publish(path: &Path, v: &Value, parent: &Value, decision: &Value) -> Result<Value> {
+    publish_access(path, v, parent, decision, false)
+}
+pub(super) fn publish_access(
+    path: &Path,
+    v: &Value,
+    parent: &Value,
+    decision: &Value,
+    shared: bool,
+) -> Result<Value> {
     ensure!(decision.is_object(), "decision must be an object");
     let mut p = v["project"].clone();
     ensure!(
@@ -129,7 +138,7 @@ pub(super) fn publish(path: &Path, v: &Value, parent: &Value, decision: &Value) 
     p["metadata"]["endpin"] =
         json!({"version":1,"parent":parent,"decision":decision,"files":v["files"]});
     p["metadata"]["endpin"]["id"] = json!(digest(&p)?);
-    let mut file = NamedTempFile::new_in(root(path)?)?;
+    let mut file = super::staged_file(&root(path)?, shared)?;
     serde_json::to_writer(&mut file, &p)?;
     file.flush()?;
     let verified = revision(file.path(), Some(&p["metadata"]["endpin"]["id"]), false)?;

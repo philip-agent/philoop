@@ -82,7 +82,7 @@ impl Registry {
             .0
             .get(digest)
             .cloned()
-            .with_context(|| format!("legacy Python code requires an explicit kernel or optional Python workflow: no native processor registered for {name} ({digest})"))?;
+            .with_context(|| format!("no native processor registered for {name} ({digest})"))?;
         processor.admit(spec, &score.files)?;
         Ok(processor)
     }
@@ -313,7 +313,7 @@ impl Audio {
                     continue;
                 }
                 let effect: Box<dyn Effect> = match spec["op"].as_str() {
-                    Some("python") => registry
+                    Some("native") => registry
                         .find(score, spec)
                         .and_then(|p| p.insert(spec, score.rate, score.frames))
                         .with_context(|| format!("effect {key}"))?
@@ -335,7 +335,11 @@ impl Audio {
                         id: dest,
                         effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
                     }),
-                    Some("python") => {
+                    Some("stock") => {
+                        a.instruments
+                            .insert(key.into(), (dest, Arc::new(crate::stock::Stock)));
+                    }
+                    Some("native") => {
                         ensure!(
                             spec.get("events")
                                 .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),

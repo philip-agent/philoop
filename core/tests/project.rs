@@ -8,7 +8,6 @@ fn cli(path: &Path, request: Value) -> Result<Value> {
     let mut child = airlathe_core::helper(env!("CARGO_BIN_EXE_endpin-native"))
         .arg(path)
         .env("PATH", "")
-        .env("ENDPIN_PYTHON", "missing")
         .env("AIRLATHE_CLANG", "missing")
         .env("AIRLATHE_FAUST", "missing")
         .stdin(Stdio::piped())

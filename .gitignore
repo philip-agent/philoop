@@ -1,11 +1,6 @@
-__pycache__/
-*.py[cod]
 .endpin/
 .airlathe/
-.uv-cache/
 .deps/
-.venv/
-*.egg-info/
 build/
 /core/target/
 *.wav.json
@@ -37,7 +32,6 @@ examples/trial/generated/
 *.flp
 *.dylib
 *.so
-*.pyd
 *.pdb
 *.log
 .env

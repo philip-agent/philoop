@@ -1,6 +1,6 @@
 //! One cold operation per invocation, or a persistent manual transport.
 use anyhow::{ensure, Context, Result};
-use endpin_session::{Output, Registry, Session, Stop};
+use endpin_session::{Output, Playback, Registry, Session, Stop};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, Write},
@@ -40,7 +40,13 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
                     registry.authorize(id.as_str().context("identity")?);
                 }
             }
-            s.prepare(128, Output::Manual, registry)?;
+            let output = match cmd["output"].as_str().unwrap_or("manual") {
+                "manual" => Output::Manual,
+                "paced" => Output::Paced,
+                "device" => Output::Device,
+                _ => anyhow::bail!("unknown output"),
+            };
+            s.prepare(128, output, registry)?;
             Ok(s.status())
         }
         "pull" => {
@@ -49,6 +55,23 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
                 .filter(|n| (1..=1_000_000).contains(n))
                 .context("pull requires 1..1000000 frames")?;
             Ok(json!({"audio":s.pull(frames as usize)?,"status":s.status()}))
+        }
+        "capture" => Ok(json!({"audio":s.capture(),"status":s.status()})),
+        "timing" => Ok(json!(s.timing())),
+        "object" => Ok(s.object(
+            cmd["kind"].as_str().context("kind")?,
+            cmd["id"].as_str().context("id")?,
+        )),
+        "prepare_audition" => {
+            s.prepare_audition(128, Output::Manual)?;
+            Ok(s.status())
+        }
+        "audition_wav" => {
+            s.audition_wav(
+                cmd["epoch"].as_u64().context("epoch")?,
+                Path::new(cmd["path"].as_str().context("path")?),
+            )?;
+            Ok(s.status())
         }
         "preflight" => s.preflight(),
         "authorize_upgrade" => {
@@ -59,18 +82,83 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
         _ => s.command(cmd),
     }
 }
+fn follower(path: &Path, cmd: &Value) -> Result<Playback> {
+    let mut registry = Registry::default();
+    if let Some(ids) = cmd.get("authorized") {
+        for id in ids.as_array().context("authorized")? {
+            registry.authorize(id.as_str().context("identity")?);
+        }
+    }
+    Playback::open(
+        path,
+        cmd["expected"].as_str().context("expected token")?,
+        serde_json::from_value(cmd["range"].clone())?,
+        cmd["quantum"].as_u64().unwrap_or(128),
+        cmd["fade"].as_u64().unwrap_or(128).try_into()?,
+        registry,
+    )
+}
+
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args
         .next()
-        .context("usage: endpin-native PATH [--session]")?;
+        .context("usage: endpin-native PATH [--session|--follow|--pcm]")?;
+    if path == "--help" || path == "describe" {
+        println!(
+            "{}",
+            endpin_session::project(Path::new("."), json!({"op":"describe"}))?
+        );
+        return Ok(());
+    }
     let path = Path::new(&path);
     let stdin = std::io::stdin().lock();
     if let Some(flag) = args.next() {
-        ensure!(
-            flag == "--session" && args.next().is_none(),
-            "expected --session"
-        );
+        ensure!(args.next().is_none(), "unexpected arguments");
+        if flag == "--pcm" {
+            let plan: Value = serde_json::from_reader(stdin)?;
+            let mut listener = follower(path, &plan)?;
+            listener.play(plan["repeat"] == true);
+            let mut output = std::io::stdout().lock();
+            loop {
+                let block = listener.read(1024);
+                if block.is_empty() {
+                    break;
+                }
+                let bytes: Vec<_> = block
+                    .into_iter()
+                    .flatten()
+                    .flat_map(f32::to_le_bytes)
+                    .collect();
+                output.write_all(&bytes)?;
+                for e in listener.events() {
+                    if e["kind"] == "error" {
+                        eprintln!("{e}");
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if flag == "--follow" {
+            let mut listener = None;
+            let mut stdout = std::io::stdout().lock();
+            for line in stdin.lines() {
+                let line = line?;
+                let result = (|| -> Result<Value> {
+                    let cmd: Value = serde_json::from_str(&line)?;
+                    if cmd["op"] == "open" {
+                        ensure!(listener.is_none(), "already open");
+                        listener = Some(follower(path, &cmd)?);
+                        return Ok(listener.as_mut().unwrap().status());
+                    }
+                    listener.as_mut().context("open first")?.command(&cmd)
+                })();
+                writeln!(stdout, "{}", answer(result))?;
+                stdout.flush()?;
+            }
+            return Ok(());
+        }
+        ensure!(flag == "--session", "expected --session");
         let mut session = None;
         let mut stdout = std::io::stdout().lock();
         for line in stdin.lines() {
@@ -91,7 +179,11 @@ fn run() -> Result<()> {
 }
 fn main() {
     if let Err(e) = run() {
-        println!("{}", answer(Err(e)));
+        if std::env::args_os().nth(2).is_some_and(|v| v == "--pcm") {
+            eprintln!("{e:#}");
+        } else {
+            println!("{}", answer(Err(e)));
+        }
         std::process::exit(1);
     }
 }

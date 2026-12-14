@@ -2,25 +2,9 @@ use anyhow::{ensure, Result};
 use endpin_session::{Delay, Effect, Output, Processor, Registry, Session, Stop, Voice};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::Arc,
-    time::Instant,
-};
+use std::{path::Path, sync::Arc, time::Instant};
 
-const PROCESSOR: &str = r#"import numpy as np
-def process(c):
-    signal = np.zeros(c.frames)
-    stops = {e["note_id"]: e["frame"] for e in c.events if e["midi"][0] >> 4 == 8}
-    for e in c.events:
-        if e["midi"][0] >> 4 == 9:
-            signal[e["frame"]:stops.get(e["note_id"], c.frames)] += e["midi"][2] / 128
-    out = np.stack([signal, signal])
-    out[1, 200:] += signal[:-200] * .5
-    return out
-"#;
-
+const PROCESSOR: &str = "Rust kernel: tone with delay";
 struct Kernel;
 struct Tone(f32);
 impl Voice for Tone {
@@ -53,47 +37,48 @@ impl Processor for Kernel {
     }
 }
 
-fn python() -> PathBuf {
-    std::env::var_os("ENDPIN_PYTHON")
-        .unwrap_or_else(|| "python".into())
-        .into()
-}
-fn python_command() -> Command {
-    let mut cmd = Command::new(python());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd
-}
 fn fixture(root: &Path, n: usize) -> Result<()> {
-    std::fs::write(root.join("tone.py"), PROCESSOR)?;
-    let mut cmd = python_command();
-    let result=cmd.args(["-c",r#"
-import endpin as ep,sys
-from pathlib import Path
-root=Path(sys.argv[1])
-n=int(sys.argv[2])
-project=ep.new_song(frames=512*(n+2))
-score=project['metadata']['arrangement']['score']
-score['instruments']['tone']=dict(op='python',source='tone.py')
-score['tracks']['tone']=dict(instruments=['tone'])
-score['tracks']['other']=dict(gain=1)
-score['notes']={str(i):dict(instrument='tone',pitch=50,channel=7,release=9,velocity=64,span=[512*i,512*i+128]) for i in range(n)}
-base=ep.save_revision(ep.arrange(project,score),root/'base.json')
-ep.create_workspace(base,root/'w.sqlite')
-if n==4:
-    base.render(fresh=True,store=root/'store').audio(stop=1024).T.astype('<f4').tofile(root/'ref')
-if n==2:
-    from airlathe import audio
-    audio.write(root/'pitch.wav',[.25]*128,48000)
-"#]).arg(root).arg(n.to_string()).output()?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    std::fs::write(root.join("tone.txt"), PROCESSOR)?;
+    let mut notes = json!({});
+    for i in 0..n {
+        notes[i.to_string()] = json!({"instrument":"tone","pitch":50,"channel":7,"release":9,"velocity":64,"span":[512*i,512*i+128]});
+    }
+    endpin_session::project(
+        &root.join("w.sqlite"),
+        json!({"op":"create","frames":512*(n+2),"files":{"tone.txt":format!("{:x}",Sha256::digest(PROCESSOR))},
+        "score":{"tracks":{"tone":{"instruments":["tone"]},"other":{"gain":1}},"instruments":{"tone":{"op":"native","source":"tone.txt"}},"notes":notes}}),
+    )?;
+    if n == 4 {
+        let mut reference = vec![];
+        for i in 0..1024 {
+            let v = if i % 512 < 128 { 0.5f32 } else { 0. };
+            reference.extend(v.to_le_bytes());
+            reference.extend(
+                (v + if (200..328).contains(&(i % 512)) {
+                    0.25
+                } else {
+                    0.
+                })
+                .to_le_bytes(),
+            );
+        }
+        std::fs::write(root.join("ref"), reference)?;
+    }
+    if n == 2 {
+        let mut w = hound::WavWriter::create(
+            root.join("pitch.wav"),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )?;
+        for _ in 0..128 {
+            w.write_sample(0.25f32)?;
+        }
+        w.finalize()?;
+    }
     Ok(())
 }
 fn open(root: &Path, output: Output) -> Result<Session> {
@@ -103,7 +88,7 @@ fn open(root: &Path, output: Output) -> Result<Session> {
         Arc::new(Kernel),
     );
     let stop = Stop::default();
-    let mut s = Session::open_with_stop(&root.join("w.sqlite"), &python(), "test", stop)?;
+    let mut s = Session::open_native(&root.join("w.sqlite"), "test", stop)?;
     s.prepare(128, output, registry)?;
     Ok(s)
 }
@@ -121,14 +106,8 @@ fn compare_render(s: &mut Session, root: &Path) -> Result<()> {
 
 #[test]
 fn identical_declarations_dispatch_by_role_and_legacy_inserts_still_work() -> Result<()> {
-    const DUAL: &str = r#"import numpy as np
-def process(c):
-    if "audio" in c.inputs:
-        return c.inputs["audio"] * .5
-    return np.full((2, c.frames), .25)
-"#;
-    const LEGACY: &str = "def process(c): return c.inputs['audio'] * .25\n";
-
+    const DUAL: &str = "Rust kernel: dual";
+    const LEGACY: &str = "Rust kernel: quarter";
     struct Scale(f32);
     impl Effect for Scale {
         fn tick(&mut self, _: u64, input: [f32; 2]) -> [f32; 2] {
@@ -145,11 +124,11 @@ def process(c):
     }
     impl Processor for Dual {
         fn effect(&self, spec: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
-            assert_eq!(spec, &json!({"op":"python","source":"dual.py"}));
+            assert_eq!(spec, &json!({"op":"native","source":"dual.txt"}));
             Ok(Some(Box::new(Dual)))
         }
         fn insert(&self, spec: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
-            assert_eq!(spec, &json!({"op":"python","source":"dual.py"}));
+            assert_eq!(spec, &json!({"op":"native","source":"dual.txt"}));
             Ok(Some(Box::new(Scale(0.5))))
         }
     }
@@ -163,40 +142,21 @@ def process(c):
 
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    std::fs::write(root.join("dual.py"), DUAL)?;
-    std::fs::write(root.join("legacy.py"), LEGACY)?;
-    let result = python_command()
-        .args([
-            "-c",
-            r#"
-import endpin as ep, sys
-from pathlib import Path
-root = Path(sys.argv[1])
-project = ep.new_song(frames=1024)
-score = project["metadata"]["arrangement"]["score"]
-spec = dict(op="python", source="dual.py")
-score["instruments"]["tone"] = spec
-score["effects"]["half"] = spec
-score["effects"]["quarter"] = dict(op="python", source="legacy.py")
-score["tracks"]["lead"] = dict(instruments=["tone"], effects=["half", "quarter"])
-base = ep.save_revision(ep.arrange(project, score), root / "base.json")
-ep.create_workspace(base, root / "w.sqlite")
-out = base.render(fresh=True, store=root / "store").audio()
-assert (out == .03125).all()
-out.T.astype("<f4").tofile(root / "ref")
-"#,
-        ])
-        .arg(root)
-        .output()?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    std::fs::write(root.join("dual.txt"), DUAL)?;
+    std::fs::write(root.join("legacy.txt"), LEGACY)?;
+    let spec = json!({"op":"native","source":"dual.txt"});
+    endpin_session::project(
+        &root.join("w.sqlite"),
+        json!({"op":"create","frames":1024,
+        "files":{"dual.txt":format!("{:x}",Sha256::digest(DUAL)),"legacy.txt":format!("{:x}",Sha256::digest(LEGACY))},
+        "score":{"tracks":{"lead":{"instruments":["tone"],"effects":["half","quarter"]}},
+        "instruments":{"tone":spec},"effects":{"half":spec,"quarter":{"op":"native","source":"legacy.txt"}}}}),
+    )?;
+    std::fs::write(root.join("ref"), 0.03125f32.to_le_bytes().repeat(2048))?;
     let mut registry = Registry::default();
     registry.register(&format!("{:x}", Sha256::digest(DUAL)), Arc::new(Dual));
     registry.register(&format!("{:x}", Sha256::digest(LEGACY)), Arc::new(Legacy));
-    let mut s = Session::open(&root.join("w.sqlite"), &python(), "test")?;
+    let mut s = Session::open_native(&root.join("w.sqlite"), "test", Stop::default())?;
     s.prepare(128, Output::Manual, registry)?;
     compare_render(&mut s, root)
 }
@@ -225,7 +185,7 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
 fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fixture(dir.path(), 2)?;
-    let mut s = Session::open(&dir.path().join("w.sqlite"), &python(), "editor")?;
+    let mut s = Session::open_native(&dir.path().join("w.sqlite"), "editor", Stop::default())?;
     assert!(s.prepare(128, Output::Manual, Registry::default()).is_err());
     s.prepare_audition(128, Output::Manual)?;
     assert!(!s.prepared());
@@ -240,14 +200,11 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let cmd = json!({"op":"commit","version":1,"gesture":"draw","edits":[
       {"path":["notes","2"],"value":{"instrument":"tone","span":[1024,1152],"pitch":61,"velocity":64}}
     ]});
-    let err = s.command(cmd.clone()).unwrap_err();
-    assert!(err.is::<endpin_session::UpgradeRequired>());
-    let plan = s.preflight()?;
-    s.authorize_upgrade(&plan)?;
+    assert_eq!(s.preflight()?["schema"], 2);
     let release = s.command(cmd)?;
     assert!(release["operation"].is_string());
     drop(s);
-    let s = Session::open(&dir.path().join("w.sqlite"), &python(), "editor")?;
+    let s = Session::open_native(&dir.path().join("w.sqlite"), "editor", Stop::default())?;
     assert_eq!(s.object("notes", "2")["value"]["pitch"], 61);
     Ok(())
 }
@@ -279,7 +236,7 @@ fn stop_fences_an_in_flight_prepare() -> Result<()> {
     let hold = Arc::new(Held(entered, std::sync::Barrier::new(2)));
     let mut registry = Registry::default();
     registry.register(&format!("{:x}", Sha256::digest(PROCESSOR)), hold.clone());
-    let mut s = Session::open(&dir.path().join("w.sqlite"), &python(), "held")?;
+    let mut s = Session::open_native(&dir.path().join("w.sqlite"), "held", Stop::default())?;
     let stop = s.stop_handle();
     let epoch = stop.epoch();
     let owner = std::thread::spawn(move || -> Result<()> {

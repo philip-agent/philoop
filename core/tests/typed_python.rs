@@ -12,7 +12,6 @@ fn cold(db: &Path, requests: &[Value]) -> Result<Value> {
         cmd.arg("--session");
     }
     for name in [
-        "ENDPIN_PYTHON",
         "AIRLATHE_PYTHON_COMPILER",
         "AIRLATHE_CLANG",
         "AIRLATHE_FAUST",
@@ -24,7 +23,6 @@ fn cold(db: &Path, requests: &[Value]) -> Result<Value> {
     }
     let mut child = cmd
         .env("PATH", "")
-        .env("PYTHONPATH", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -183,6 +181,24 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
         ]}),
     )?;
     let first = play_export(db, &v, &ids, "first")?;
+    let independent = project(
+        db,
+        json!({"op":"play_graph","expected":v["token"],"authorized":ids}),
+    )?;
+    assert_eq!(
+        independent["project"]["nodes"]["score/voice/0/score/instrument/pulse"]["stage"]["spec"]
+            ["source"],
+        builds[0]["node"]["spec"]["source"]
+    );
+    if let Ok(binary) = std::env::var("ENDPIN_STAGE_ENGINE") {
+        let result = project(
+            db,
+            json!({"op":"preview","engine":binary,"authorized":ids,"expected":v["token"],"start":0,"stop":8195,"fresh":true,"store":temp.path().join("batch")}),
+        )?;
+        let samples: Vec<[f32; 2]> =
+            serde_json::from_value(result["targets"]["score/mix"].clone())?;
+        assert_eq!(samples.into_iter().flatten().collect::<Vec<_>>(), first);
+    }
     assert!(first[..512].iter().all(|&x| x == 0.));
     assert!(first[512..].iter().any(|x| x.abs() > 0.1));
     assert_ne!(
@@ -336,7 +352,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
 
 #[test]
 #[ignore = "explicitly build reviewed typed Python containing Unicode identifiers"]
-fn python_bindings_preserve_literal_source_and_comparison() -> Result<()> {
+fn typed_identifiers_preserve_literal_source_and_comparison() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("bindings.db");
     let v = cold(&db, &[json!({"op":"create","frames":256})])?;

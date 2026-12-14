@@ -262,7 +262,7 @@ and approve its identity explicitly.
   external changes and faults. Use version from status for gestures and
   epoch for transport. Notes and `["effects","fold","params","drive"]`
   updates replace only affected schedules without rebuilding modules.
-  Structural changes require re-preparation. The CLI never opens hardware.
+  Structural changes require re-preparation. Use manual output for device-free work.
 * `publish` creates a sealed sibling revision at `out`, optionally with a
   `decision` object. `fork` creates a separate sibling database.
   `recover` extracts retained input `name` to a new file at `out`.
@@ -278,21 +278,10 @@ and approve its identity explicitly.
   revision in Endpin for changes. Review all alternatives before sharing.
   External plugin binaries are excluded by rejecting such bundles.
 
-## Compatibility boundary
+## Independent playback
 
-Python remains optional for the Rust path. The existing Python authoring
-and storage APIs handle standard v1 scores, including older workspace
-checkpoints and native path deltas. Keep the original schema 1 database or
-[approve an upgrade](native.md#recovery-and-compatibility) explicitly.
-New processor nodes require this native reader. Earlier Python clients
-and Airlathe Batch cannot execute that graph extension. Use a fresh
-workspace for these additions and the frozen entry point for interchange.
-
-For legacy `op:"python"`, only an explicitly registered trusted kernel can supply
-native behavior. Otherwise review and render with the optional legacy
-environment separately. Unsupported plugins, downstream routing and media
-remain subject to [native admission](native.md#playback-eligibility).
-Python still provides the calibration and take-selection helpers, MIDI
-import, independent batch transforms, phrase comparisons, stem packing
-and continuous preview workflows. No device latency or musical quality
-claim follows from sample equality.
+Use `play_graph` with the approved identities to expand each compiled instrument
+lane and effect into an Airlathe stage. Keep the original editable revision.
+See [offline tools](listening.md) for the engine version requirement. Stock
+voices and host kernels require the native session. A portable listening
+bundle also carries the full editable graph and its inputs.

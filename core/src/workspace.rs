@@ -1,12 +1,18 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
+mod follow;
+pub use follow::Playback;
+mod handoff;
+mod preview;
+pub use handoff::{diff, export_session, open_session};
+pub use preview::mix_graph;
 mod layout;
 mod playback;
 mod reversal;
 mod revision;
 use layout::import;
 pub use playback::render;
-use playback::{bundle, export, listen};
+use playback::{bundle, listen};
 pub(crate) use revision::valid_hash;
 use revision::{check_files, publish, revision, view};
 
@@ -38,6 +44,11 @@ fn root(path: &Path) -> Result<PathBuf> {
         .parent()
         .context("missing parent")?
         .canonicalize()?)
+}
+pub fn apply_edits(score: &Value, edits: &[Value]) -> Result<Value> {
+    let mut next = score.clone();
+    apply(&mut next, edits)?;
+    Ok(next)
 }
 fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
     for e in edits {
@@ -159,6 +170,9 @@ fn difference(before: &Value, after: &Value) -> Vec<Value> {
                 1 => true,
                 2 => {
                     !processor
+                        || (matches!(old[key]["op"].as_str(), Some("native" | "stock"))
+                            && old[key]["op"] == new[key]["op"]
+                            && old[key]["source"] == new[key]["source"])
                         || (old[key]["op"] == "processor"
                             && old[key]["identity"] == new[key]["identity"])
                 }
@@ -307,13 +321,25 @@ fn archive(tx: &Transaction, root: &Path, files: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn create(path: &Path, origin: &Path, v: &Value) -> Result<Value> {
+fn staged_file(dir: &Path, shared: bool) -> Result<NamedTempFile> {
+    if shared {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            return Ok(tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o666))
+                .tempfile_in(dir)?);
+        }
+    }
+    Ok(NamedTempFile::new_in(dir)?)
+}
+fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> {
     let dir = root(path)?;
     ensure!(
         dir == root(origin)?,
         "workspace and revision must be siblings"
     );
-    let staged = NamedTempFile::new_in(&dir)?;
+    let staged = staged_file(&dir, shared)?;
     let mut db = connect(staged.path(), true)?;
     let tx = db.transaction()?;
     tx.execute_batch("CREATE TABLE workspace(identity TEXT,origin TEXT,revision TEXT,cursor INTEGER);
@@ -342,11 +368,11 @@ fn create(path: &Path, origin: &Path, v: &Value) -> Result<Value> {
     staged.persist_noclobber(path)?;
     Ok(read(path, 0)?.0)
 }
-fn new_workspace(path: &Path, v: &Value, parent: &Value) -> Result<Value> {
+fn new_workspace(path: &Path, v: &Value, parent: &Value, shared: bool) -> Result<Value> {
     ensure!(!path.try_exists()?, "workspace already exists");
     let origin = root(path)?.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
-    let verified = publish(&origin, v, parent, &json!({}))?;
-    create(path, &origin, &verified)
+    let verified = revision::publish_access(&origin, v, parent, &json!({}), shared)?;
+    create(path, &origin, &verified, shared)
 }
 fn exact(v: &Value, r: &Value) -> Result<()> {
     ensure!(
@@ -635,19 +661,73 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         registry.authorize(id);
     }
     let out = || string(&r, "out").map(Path::new);
+    let shared = r
+        .get("shared")
+        .map_or(Ok(false), |s| s.as_bool().context("shared flag"))?;
     match op {
         "describe" => {
             return Ok(json!({"version":1,"operations":[
                     "create","inspect","verify","verify_json","inspect_json","checkout","fork","publish",
                     "bundle","listen","route","changes","recover","edit","undo","redo","source","draft",
                     "digest","build","check","adopt","adopt_direct","preview_revert","revert",
-                    "export","span","beat_frame","arrange"],
+                    "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","save_revision","branch","diff","export_session","open_session","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","historical","token"],
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
                         "abi":1,"typed_python":"AIRLATHE_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
+                    "modes":["--session","--follow","--pcm"],
+                    "tools":{"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
+                    "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},
                     "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}))
         }
+        "calibrate"
+        | "passes"
+        | "punch"
+        | "import_notes"
+        | "note_events"
+        | "import_midi"
+        | "export_midi"
+        | "capture"
+        | "performance_project"
+        | "monitor_project"
+        | "backing_slices"
+        | "compare_phrases"
+        | "analyze"
+        | "analyze_wav"
+        | "compare_wav" => return crate::tools::tool(op, path, &r),
+        "save_revision" | "branch" => return handoff::save(path, &r),
+        "export_session" => {
+            return export_session(r["revisions"].as_array().context("revisions")?, path)
+        }
+        "open_session" => return Ok(json!(open_session(path)?)),
+        "diff" => {
+            return Ok(diff(
+                &revision(&path.canonicalize()?, Some(&r["expected"]), false)?,
+                &revision(
+                    &Path::new(string(&r, "other")?).canonicalize()?,
+                    Some(&r["other_id"]),
+                    false,
+                )?,
+            ))
+        }
+        "apply_edits" => return apply_edits(&r["score"], r["edits"].as_array().context("edits")?),
+        "retime" => {
+            return crate::time::Clock::new(
+                r["rate"].as_u64().context("rate")?.try_into()?,
+                r["frames"].as_u64().context("frames")?,
+                &r["score"],
+            )?
+            .retime(
+                &r["score"],
+                &r["interval"],
+                serde_json::from_value(r["new_span"].clone())?,
+            )
+        }
+        "preview" | "render" | "prepare_mix" | "play_graph" | "mix_route" | "mix_sync" => {
+            return preview::request(path, &r, registry)
+        }
+        "mix_graph" => return mix_graph(&r["controls"]),
+        "historical" | "token" => return history_request(&path.canonicalize()?, &r),
         "digest" => return crate::program::source_digest(&r),
         "route" => {
             let clock = crate::time::Clock::new(
@@ -698,7 +778,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                 if op == "verify_json" {
                     return Ok(v);
                 }
-                return create(out()?, path, &v);
+                return create(out()?, path, &v, shared);
             }
             ensure!(v["digest"] == r["expected"], "draft changed");
             if op == "verify_json" {
@@ -716,7 +796,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             }
             ensure!(root(out()?)? == dir, "checkout must be a sibling");
             v["files"] = check_files(&v["project"], &dir, &r["files"])?;
-            return new_workspace(out()?, &v, &Value::Null);
+            return new_workspace(out()?, &v, &Value::Null, shared);
         }
         "create" => {
             let base = r.get("project").cloned().unwrap_or_else(|| {
@@ -754,7 +834,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                     |_, _| Ok(()),
                 )?;
             }
-            return new_workspace(path, &v, &Value::Null);
+            return new_workspace(path, &v, &Value::Null, shared);
         }
         _ => {}
     }
@@ -806,14 +886,14 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
         }
         "bundle" => bundle(&path, &v, out()?, registry),
-        "export" => export(&path, &v, out()?, registry),
+        "export" => playback::export_range(&path, &v, out()?, registry, preview::interval(&v, &r)?),
         "publish" | "fork" => {
             ensure!(
                 root(out()?)? == root(&path)?,
                 "destination must be a sibling"
             );
             if op == "fork" {
-                new_workspace(out()?, &v, &v["origin"])
+                new_workspace(out()?, &v, &v["origin"], shared)
             } else {
                 publish(
                     out()?,
@@ -832,6 +912,47 @@ fn history_request(path: &Path, r: &Value) -> Result<Value> {
     let tx = db.transaction()?;
     let (id, last) = store::head(&tx)?;
     let token = format!("{id}.{last}");
+    if r["op"] == "token" {
+        return Ok(json!({"token":token}));
+    }
+    if r["op"] == "historical" {
+        let wanted = string(r, "expected")?
+            .strip_prefix(&format!("{id}."))
+            .context("different workspace")?
+            .parse::<u64>()?;
+        ensure!(wanted <= last, "future token");
+        let (origin, hash): (String, String) =
+            tx.query_row("SELECT origin,revision FROM workspace", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        ensure!(
+            Path::new(&origin).file_name() == Some(origin.as_ref())
+                && !origin.contains(['/', '\\', ':']),
+            "invalid origin"
+        );
+        let dir = root(path)?;
+        let origin = dir.join(origin).canonicalize()?;
+        ensure!(origin.parent() == Some(&dir), "origin outside workspace");
+        let base = revision(&origin, Some(&json!(hash)), false)?;
+        let mut score = base["score"].clone();
+        let mut query =
+            tx.prepare("SELECT sequence,edits FROM changes WHERE sequence<=? ORDER BY sequence")?;
+        let mut rows = query.query([wanted])?;
+        let mut pos = 0;
+        while let Some(row) = rows.next()? {
+            pos += 1;
+            ensure!(row.get::<_, u64>(0)? == pos, "history gap");
+            let edits: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            apply(&mut score, &edits)?;
+        }
+        ensure!(pos == wanted, "incomplete history");
+        let p = project_score(&base, &score)?;
+        let files = check_files(&p, &dir, &migration::pins(&tx)?)?;
+        let mut historical = view(p, files)?;
+        historical["token"] = r["expected"].clone();
+        historical["origin"] = base["id"].clone();
+        return Ok(historical);
+    }
     if r["op"] == "changes" {
         let since = string(r, "since")?
             .strip_prefix(&format!("{id}."))

@@ -303,7 +303,7 @@ impl Score {
             ensure!(
                 matches!(
                     self.raw["instruments"][inst]["op"].as_str(),
-                    Some("python" | "processor")
+                    Some("native" | "stock" | "processor")
                 ),
                 "unknown note instrument {inst}"
             );

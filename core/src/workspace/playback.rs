@@ -72,8 +72,26 @@ pub fn render(
     Ok(audio)
 }
 pub(super) fn export(path: &Path, v: &Value, out: &Path, registry: Registry) -> Result<Value> {
+    export_range(
+        path,
+        v,
+        out,
+        registry,
+        [0, v["frames"].as_u64().context("frames")?],
+    )
+}
+pub(super) fn export_range(
+    path: &Path,
+    v: &Value,
+    out: &Path,
+    registry: Registry,
+    [start, end]: [u64; 2],
+) -> Result<Value> {
     let mut file = NamedTempFile::new_in(root(out)?)?;
-    let frames = v["frames"].as_u64().context("frames")?;
+    let frames = end
+        .checked_sub(start)
+        .filter(|n| *n > 0)
+        .context("invalid range")?;
     ensure!(
         frames <= (u32::MAX as u64 - 128) / 8,
         "WAV exceeds RIFF limit"
@@ -87,8 +105,9 @@ pub(super) fn export(path: &Path, v: &Value, out: &Path, registry: Registry) -> 
             sample_format: hound::SampleFormat::Float,
         },
     )?;
-    listen(path, v, registry, frames, |_, block| {
-        for sample in block.iter().flatten() {
+    listen(path, v, registry, end, |at, block| {
+        let skip = start.saturating_sub(at).min(block.len() as u64) as usize;
+        for sample in block[skip..].iter().flatten() {
             wav.write_sample(*sample)?;
         }
         Ok(())
@@ -97,7 +116,7 @@ pub(super) fn export(path: &Path, v: &Value, out: &Path, registry: Registry) -> 
     let hash = airlathe_core::batch::sha(file.path())?;
     file.persist_noclobber(out)?;
     Ok(
-        json!({"token":v["token"],"frames":frames,"rate":v["rate"],"sha256":hash,"digest":v["digest"]}),
+        json!({"token":v["token"],"start":start,"stop":end,"frames":frames,"rate":v["rate"],"sha256":hash,"digest":v["digest"]}),
     )
 }
 

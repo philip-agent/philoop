@@ -1,45 +1,28 @@
 # Measure capture timing
 
 When input and output follow independent clocks, the same performance can
-start late and gradually drift. `ep.calibrate` estimates one affine map from
-a dedicated loopback channel. It reads arrays and never opens a device.
-
-```python
-import numpy as np
-import endpin as ep
-
-t = np.arange(100000)
-x = np.random.default_rng(7).normal(0, .05, len(t))
-y = np.interp((t - 123.3) / 1.0001, t, x)
-fit = ep.calibrate(x, y, windows=[[1000, 1512], [48000, 48512], [98000, 98512]],
-                   max_lag=3000)
-assert abs(fit["offset"] - 123.3) < .25
-assert abs(fit["drift_ppm"] - 100) < 3
-```
+start late and gradually drift. `calibrate` fits an affine map from two finite real arrays. Send reference, recorded, windows and max_lag to the JSON operation, or use `endpin_session::calibrate`. No device is opened.
 
 The output guide is `x`. The recorded guide is `y`. Both are real 1D arrays
 at the same nominal rate, starting at their respective session frame zero.
 For an output frame `t`, read the recording at
 `fit["offset"] + fit["speed"] * t`. A positive offset means the marker
 arrived late. A speed of 1.0001 consumes 100 extra recorded frames per
-million output frames. Pass the fit to `ep.punch(..., alignment=fit)` for
+million output frames. Pass the fit to the alignment field of `punch` for
 [clip placement](arrangement.md). Keep the original recording and fit
 together so you can revise the selection.
 
 ## Inspect what was recorded
 
-Use `ep.passes` with the report from an Airlathe recording or rehearsal
-that used a backing WAV. The take name must match a score key. In the
-[synthetic session](../examples/production.py), you can inspect the
-answer before choosing a performance.
+Supply a trusted Airlathe audio executable as PATH for capture. The default production trial uses no hardware. A file-only rehearsal requires fresh output names.
 
-```python
-region = ep.span(song, score, "answer")
-rows = ep.passes(report, "voice", region, alignment=fit)
-for row in rows:
-    print(row["id"], row["backing"], row["capture"], row["reasons"])
-choices = {row["id"]: row["clip"] for row in rows if row["clip"] is not None}
-```
+~~~json
+{"op":"capture","plan":{"mode":"rehearse","source":"input.wav","backing":"bed.wav","take":"dry.wav","monitor_file":"heard.wav","route":[[10,90],[10,90]]}}
+~~~
+
+Keep the observed report distinct from intended visits. Use `backing_slices`, `performance_project` or `monitor_project` with report and applicable relative source/backing filenames for replay. Only request record, play or perform for explicitly authorized devices. Monitor effects accept plugin chains and, on the stage-enabled engine, approved processor chains. For asynchronous control or live graph replacement use Airlathe's batch::session::run directly.
+
+Send report, take (a score key), region (two backing frames) and optional alignment to `passes`. Pass the same fields plus a zero-based visit to `punch` for a score clip. Visit counts continuous complete occurrences, including those with damaged audio. A damaged occurrence fails without substituting another one.
 
 Each row covers one uninterrupted slice overlapping the phrase, in playback
 order. A seek can split a pass. A stop can leave the final pass short.
@@ -55,7 +38,7 @@ report separately. The report supplies the applied playback map.
 | `output` | The overlap on the elapsed output clock. |
 | `capture` | Dry frames needed for the overlap, including any final interpolation neighbour. This estimate can extend outside the recording. |
 | `gaps`, `monitor_gaps` | Dry gaps intersecting `capture` and monitor gaps intersecting `output`, clipped to those intervals. A missing gap log gives `None`. |
-| `clip`, `reasons` | A score clip as returned by `ep.punch` and an empty list, or `None` and the reasons the phrase is unavailable. |
+| `clip`, `reasons` | A score clip as returned by `punch` and an empty list, or `None` and the reasons the phrase is unavailable. |
 
 All intervals are half-open. For `partial`, try the shorter `backing` interval.
 For `capture_gap`, inspect the damaged dry frames before shortening the edit.

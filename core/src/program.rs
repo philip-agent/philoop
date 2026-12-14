@@ -162,7 +162,6 @@ pub fn source(v: &Value, r: &Value) -> Result<Value> {
     let node = v["score"][kind]
         .get(id)
         .with_context(|| format!("unknown {kind}/{id}"))?;
-    ensure!(node["op"]!="python","{kind}/{id} uses legacy Python; inspect its pinned source file and use the optional Python workflow");
     ensure!(
         node["op"] == "processor",
         "{kind}/{id} has no source processor"
@@ -426,4 +425,46 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
         s.validate_events(events)?;
     }
     Ok(lanes)
+}
+
+/// Expand polyphony into independent Airlathe stages with the original
+/// approved sources, compiled images and schedules. No compilation or DSP.
+pub(crate) fn stages(project: &Value, registry: &crate::Registry) -> Result<Value> {
+    let mut result = project.clone();
+    for (name, node) in object(&project["nodes"])? {
+        ensure!(
+            !matches!(node["op"].as_str(), Some("native" | "stock")),
+            "{name} requires the native session"
+        );
+        if node["op"] != "processor" {
+            continue;
+        }
+        registry.check(node)?;
+        let source = spec(node)?;
+        let lanes = node["schedules"].as_array().context("missing schedules")?;
+        ensure!(!lanes.is_empty(), "empty schedules");
+        let mut inputs = json!({});
+        for (i, events) in lanes.iter().enumerate() {
+            let mut stage = json!({"op":"processor","stage":{"spec":source,"artifact":node["artifact"],"events":events}});
+            if let Some(ports) = node.get("inputs") {
+                stage["inputs"] = ports.clone();
+            }
+            if lanes.len() == 1 {
+                result["nodes"][name] = stage;
+            } else {
+                let id = format!("score/voice/{i}/{name}");
+                ensure!(result["nodes"].get(&id).is_none(), "duplicate voice ID");
+                result["nodes"][&id] = stage;
+                inputs[format!("lane{i:03}")] = json!(id);
+            }
+        }
+        if lanes.len() > 1 {
+            result["nodes"][name] = json!({"op":"mix","inputs":inputs});
+        }
+    }
+    // An independent playback graph is not itself an editable revision.
+    if let Some(meta) = result["metadata"].as_object_mut() {
+        meta.remove("arrangement");
+    }
+    Ok(result)
 }

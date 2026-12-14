@@ -40,16 +40,26 @@ fn silence() -> Value {
     json!({"op":"patch","graph":{"nodes":{"z":{"op":"control","value":0}},"outputs":["z","z"]}})
 }
 pub(crate) fn validate(graph: &Value) -> Result<()> {
+    for (_, node) in rows(graph, "nodes")? {
+        ensure!(
+            matches!(
+                node["op"].as_str(),
+                Some("sample" | "mix" | "patch" | "plugin" | "processor" | "stock" | "native")
+            ),
+            "unsupported graph operation {}",
+            node["op"]
+        );
+    }
     let target = graph["output"].as_str().context("output")?.to_string();
     // Validate topology with Airlathe v1 port equivalents. This projection is
     // never executed. Processor bodies are checked during score compilation.
     if object(&graph["nodes"])?
         .values()
-        .any(|n| n["op"] == "processor")
+        .any(|n| matches!(n["op"].as_str(), Some("processor" | "native" | "stock")))
     {
         let mut topology = graph.clone();
         for (id, n) in topology["nodes"].as_object_mut().unwrap() {
-            if n["op"] == "processor" {
+            if matches!(n["op"].as_str(), Some("processor" | "native" | "stock")) {
                 ensure!(
                     id.starts_with("score/instrument/") || id.starts_with("score/effect/"),
                     "processor outside arrangement"
@@ -282,6 +292,27 @@ fn compile_tracks(
                 "explicit processor inputs"
             );
             let mut spec = node.clone();
+            if op == "native" {
+                let source = node["source"].as_str().context("native source")?;
+                let relative = |p: &str| {
+                    !p.is_empty()
+                        && !p.contains(['\\', ':'])
+                        && p.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                };
+                ensure!(relative(source), "invalid source");
+                if let Some(files) = node.get("files") {
+                    let files = object(files)?;
+                    ensure!(
+                        !files.contains_key("kernel")
+                            && files.values().all(|v| v.as_str().is_some_and(relative)),
+                        "invalid native file map or reserved kernel"
+                    );
+                }
+                spec["files"]["kernel"] = json!(source);
+            }
+            if op == "stock" {
+                crate::stock::validate(node)?;
+            }
             if op == "processor" {
                 crate::program::verify(node, kind)?;
                 spec["schedules"] =
@@ -289,7 +320,7 @@ fn compile_tracks(
             }
             if kind == "effects" {
                 ensure!(
-                    matches!(op, "python" | "plugin" | "patch" | "mix" | "processor"),
+                    matches!(op, "native" | "plugin" | "patch" | "mix" | "processor"),
                     "invalid insert"
                 );
                 if op == "plugin" {
@@ -302,7 +333,7 @@ fn compile_tracks(
                 spec["inputs"] = json!({port:inserts.get(id.as_str()).map_or(zero,String::as_str)});
             } else {
                 ensure!(
-                    matches!(op, "python" | "sample" | "patch" | "processor"),
+                    matches!(op, "native" | "stock" | "sample" | "patch" | "processor"),
                     "invalid instrument"
                 );
                 if let Some(mut events) = midi.remove(id.as_str()) {

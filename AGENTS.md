@@ -1,6 +1,6 @@
 # Operating Endpin
 
-Start with [README.md](README.md), [the revision contract](docs/revisions.md), [the score contract](docs/arrangement.md) and [capture alignment](docs/alignment.md). Endpin is the headless music production library. The [synthetic session](examples/production.py) is a complete, device-free exercise.
+Start with [README.md](README.md), [the revision contract](docs/revisions.md), [the score contract](docs/arrangement.md) and [capture alignment](docs/alignment.md). Endpin is the headless music production library. The [synthetic session](core/examples/production.rs) is a complete, device-free exercise.
 
 ## Developing for increasingly capable agents
 
@@ -20,15 +20,12 @@ Roomful owns human controls, feedback and handoff to a replaceable agent harness
 
 ## Producing and testing
 
-* Install the two local checkouts as described in the README. On Windows use `.\endpin.cmd describe --section api --pretty` and `.\endpin.cmd script examples/production.py`. Elsewhere use `python -m endpin describe` and `python examples/production.py`.
-* Use `ep.inspect_revision` for declarations. For a trusted handoff use `ep.open_revision(path, expected=revision_id)`, branch a copy of `revision.score` or `revision.project` under a new filename, then `ep.export_session` to preserve the selected alternatives together. Keep old inputs intact. Never silently substitute a changed recording.
-* Compare identical frame windows and requested stems with `ep.compare_phrases`. Level matching is for listening. Test raw preview arrays against fresh renders and check the intervals intended to stay untouched. Run `python examples/song.py` for a full arrangement trial.
-* Run `python examples/shared.py` to test a [shared workspace](docs/workspace.md) and [live mix](docs/live.md). Try concurrent editors, stale writes, interrupted transactions, undo after reconnecting and replay of an applied fader change. Keep private workspace databases and packed stems local.
-* Run `python examples/continuous.py` to test [continuous playback](docs/playback.md) without a device. Keep verification, processor execution and workspace I/O on the preparation side. Preserve the last good audio on a missed deadline. Distinguish the edit token, prepared audio, emitted frames and what the output device actually played. Only follow trusted writers and code.
-* Run `python examples/responsive.py` for an [interactive session](docs/session.md). Keep Play, Stop, cursor and fader gestures responsive while an agent works. Measure cold opening, warm controls, cold jumps and missed buffers separately. Never count a request or padding as a delivered musical frame.
-* Call `ep.arrange` after score edits. Avoid hand edits to generated `score/` nodes. Save the new graph beside its inputs. Use `ep.route` for visits, `ep.passes` to inspect actual coverage and `ep.punch` for selection. Use `run.checkout` before changing a stored snapshot.
-* Inspect downloads first with `ep.inspect_project`. Trusted preview, render and monitor code can access local resources. Use Airlathe's pinned sandbox for restricted previews. Never retry an isolation failure in trusted mode. Use synthetic inputs and file-only `rehearse` by default. Recording accesses real input and playback produces sound.
-* Run `python -m unittest discover -v` and the synthetic session. Keep personal projects, recordings, plugin state, stores, absolute paths and build products out of commits. Review staged files before publishing. See [tasks](TASKS.md) for future work.
+* Build the locked Rust crate under core. Start with `endpin-native describe`, the production example and the full release tests in README. Run formatting, Clippy and the audit example before publishing.
+* Inspect declarations with inspect_json. Verify trusted input hashes and expected revision IDs. Branch into new names. Export selected alternatives and reopen session.json before discarding staging files.
+* Use the same expected workspace token throughout a proposal. Never auto-retry a conflict. Follow changes or poll a native Session, inspect peer edits and reconsider. Test selective Undo after reconnecting.
+* Compare identical frame intervals and stems. Test raw preview against fresh render and check unchanged regions. Level matching is for listening. Test Stop during preparation independently from emitted-frame continuity.
+* Prefer manual output and synthetic file-only rehearsal. Devices need explicit intent. Protect private workspaces, archives, builds and recordings. Only build reviewed isolated source. Typed Python is optional DSP input only.
+* Keep score edits reversible, call arrange after changing a graph and preserve generated nodes. Record applied visits, calibration uncertainty and reasons for a punch. See docs for contracts and TASKS.md for future work.
 
 ## Review changes
 

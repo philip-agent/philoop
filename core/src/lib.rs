@@ -1,14 +1,27 @@
 //! Native arrangement and transport over a verified Endpin workspace.
 mod arrange;
+mod tools;
+use tools::batch;
+pub mod alignment;
+pub mod listening;
+pub mod midi;
+pub mod takes;
+pub use alignment::calibrate;
+pub use listening::{analyze, compare_phrases};
+pub use midi::{export_midi, import_midi, import_notes, note_events};
+pub use takes::{capture, passes, punch};
 mod program;
 mod workspace;
 pub use arrange::{arrange, beat_frame, span};
-pub use workspace::{project, project_with_registry, render};
+pub use workspace::{
+    apply_edits, diff, export_session, mix_graph, open_session, project, project_with_registry,
+    render, Playback,
+};
 mod audio;
-mod binding;
 mod migration;
 mod score;
 mod selection;
+mod stock;
 mod store;
 mod time;
 
@@ -77,14 +90,6 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Compatibility signature. The interpreter argument is ignored.
-    pub fn open(path: &Path, _python: &Path, actor: &str) -> Result<Self> {
-        Self::open_native(path, actor, Stop::default())
-    }
-    /// Compatibility signature. The interpreter argument is ignored.
-    pub fn open_with_stop(path: &Path, _python: &Path, actor: &str, stop: Stop) -> Result<Self> {
-        Self::open_native(path, actor, stop)
-    }
     /// Verify the workspace and all active inputs without running any processor or compiler.
     pub fn open_native(path: &Path, actor: &str, stop: Stop) -> Result<Self> {
         let path = std::path::absolute(path)?;
