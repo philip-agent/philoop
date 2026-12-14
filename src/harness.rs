@@ -855,18 +855,22 @@ impl Harness {
             }
             let progress = preview_report(&j.stage).unwrap_or(j.progress);
             drop(j.cleanup);
-            let summary = if progress.is_null() {
-                "The harness received no mix previews.".into()
-            } else if snapshot(desk.path()?, None).is_ok_and(|v| v["token"] == progress["token"]) {
-                preview_summary(&progress)
-            } else {
-                "The harness did not preview the final edit.".into()
-            };
+            let summary = final_preview(desk.path()?, &progress);
             return Ok(Some(
                 json!({"finished":true,"reply":output,"status":format!("Harness exited with {status}"),"listening":summary}),
             ));
         }
         Ok(None)
+    }
+}
+
+pub(super) fn final_preview(path: &Path, progress: &Value) -> String {
+    if progress.is_null() {
+        "The harness received no mix previews.".into()
+    } else if snapshot(path, None).is_ok_and(|v| v["token"] == progress["token"]) {
+        preview_summary(progress)
+    } else {
+        "The harness did not preview the final edit.".into()
     }
 }
 

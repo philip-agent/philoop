@@ -146,6 +146,32 @@ fn verify_listen(heard: &Value, token: &Value, wav: &Path) -> Result<()> {
 }
 
 #[test]
+fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    let mut agent = Client::new(app(root, "roomful-agent"))?;
+    let new = agent.call(json!({"op":"new","path":root.join("song.sqlite"),"seconds":1}))?;
+    let listen = |v: &Value| {
+        json!({"op":"listen","token":v["token"],
+        "arguments":{"windows":[{"note":"tomorrow","after":128}]}})
+    };
+    let missing = agent.call(listen(&new))?;
+    assert_eq!(missing["content"].as_array().unwrap().len(), 1);
+    let info: Value = serde_json::from_str(missing["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(info["missing"], true);
+    let edited = agent.call(json!({"op":"edit","token":new["token"],"edits":[
+        {"path":["notes","tomorrow"],"value":{"instrument":"01","pitch":63,"span":[0,22000],"velocity":94}}
+    ]}))?;
+    assert!(agent.call(listen(&new)).is_err());
+    let verified = agent.call(json!({"op":"inspect"}))?;
+    assert_eq!(verified["token"], edited["token"]);
+    let first = agent.call(listen(&verified))?;
+    assert_eq!(first["content"][1]["type"], "audio");
+    assert_eq!(agent.call(listen(&verified))?, first);
+    Ok(())
+}
+
+#[test]
 fn standalone_agent_and_mcp() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
@@ -227,7 +253,20 @@ fn standalone_agent_and_mcp() -> Result<()> {
     );
     let heard = mcp.call(call(json!({})))?;
     assert_eq!(heard["result"]["content"][1]["type"], "audio");
+    let mut waiting = app(root, "roomful-agent");
+    waiting.arg("--listen").arg(root);
+    let mut unheard = Client::new(waiting)?;
+    unheard.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
+    let missing = unheard.call(call(json!({"windows":[{"note":"absent","after":1}]})))?;
+    assert_eq!(missing["result"]["content"].as_array().unwrap().len(), 1);
     cli.call(json!({"op":"edit","token":edited["token"],"edits":[{"path":["notes","n","pitch"],"value":63}]}))?;
+    let refused = unheard.call(call(json!({})))?;
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(refused["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Review the changed song"));
+    drop(unheard);
     let paired = mcp.call(call(json!({})))?;
     assert_eq!(
         heard["result"]["content"][1],
@@ -435,6 +474,9 @@ fn checked_build(typed: bool) -> Result<()> {
     }
     let mut peer = Client::new(app(root, "roomful-agent"))?;
     let peer_view = peer.call(json!({"op":"open","path":checkout}))?;
+    assert!(peer
+        .call(json!({"op":"listen","token":peer_view["token"]}))
+        .is_err());
     let before = desktop(root, checkout, &ids, true)?;
     let initial = fresh.call(json!({"op":"listen","token":copy["token"]}))?;
     verify_listen(&initial, &copy["token"], &wav)?;
@@ -446,12 +488,20 @@ fn checked_build(typed: bool) -> Result<()> {
         peer.call(json!({"op":"inspect"}))?["score"]["notes"]["hit"]["pitch"],
         66
     );
+    let reviewed = peer.call(json!({"op":"inspect"}))?;
+    assert_eq!(reviewed["token"], edited["token"]);
+    for id in &ids {
+        peer.call(json!({"op":"authorize","token":reviewed["token"],"identity":id}))?;
+    }
+    let first = peer.call(json!({"op":"listen","token":reviewed["token"]}))?;
+    assert_eq!(first["content"].as_array().unwrap().len(), 2);
     drop(peer);
     let after = desktop(root, checkout, &ids, true)?;
     assert_eq!(after["token"], edited["token"]);
     assert_ne!(after["pcm_sha256"], before["pcm_sha256"]);
     let edited_wav = root.join("edited.wav");
     fresh.call(json!({"op":"export","token":edited["token"],"path":edited_wav}))?;
+    verify_listen(&first, &edited["token"], &edited_wav)?;
     verify_mix(root, checkout, &ids, &edited_wav)?;
     let paired = fresh.call(json!({"op":"listen","token":edited["token"]}))?;
     assert_eq!(paired["content"][1], initial["content"][1]);

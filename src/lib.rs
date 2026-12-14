@@ -428,7 +428,10 @@ impl Desk {
                 )
             }
             "listen" => {
-                let listener = self.listener.get_or_insert_with(|| {
+                // A direct request has just verified its own token. Establish
+                // the comparison baseline only when we actually return audio.
+                // The MCP lease instead keeps its original approved scope.
+                let mut listener = self.listener.take().unwrap_or_else(|| {
                     listen::Listener::new(
                         &path,
                         &view,
@@ -436,13 +439,15 @@ impl Desk {
                         self.grants.clone(),
                     )
                 });
-                Ok(listener
-                    .call(
-                        cmd.get("arguments").unwrap_or(&json!({})),
-                        None,
-                        Some(token),
-                    )?
-                    .0)
+                let result = listener.call(
+                    cmd.get("arguments").unwrap_or(&json!({})),
+                    None,
+                    Some(token),
+                );
+                if listener.has_audio() {
+                    self.listener = Some(listener);
+                }
+                Ok(result?.0)
             }
             "section" => {
                 let mut regions = view["score"].get("regions").cloned().unwrap_or(json!({}));

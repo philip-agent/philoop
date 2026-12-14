@@ -116,11 +116,23 @@ impl Listener {
     pub fn scope(&self) -> &Value {
         &self.scope
     }
+    pub(super) fn has_audio(&self) -> bool {
+        self.count != 0
+    }
     pub fn call(
         &mut self,
         args: &Value,
         permission: Option<&Path>,
         expected: Option<&str>,
+    ) -> Result<(Value, Value)> {
+        self.call_with(args, permission, expected, ep::render)
+    }
+    fn call_with(
+        &mut self,
+        args: &Value,
+        permission: Option<&Path>,
+        expected: Option<&str>,
+        mut render: impl FnMut(&Path, &str, u64, u64, ep::Registry) -> Result<Vec<[f32; 2]>>,
     ) -> Result<(Value, Value)> {
         let permitted = || -> Result<()> {
             if let Some(p) = permission {
@@ -240,6 +252,7 @@ impl Listener {
             plan.push((key, bounds, info));
         }
         let mut content = vec![];
+        let mut originals = Vec::new();
         let mut pairs = 0;
         let mut n = 0;
         for (key, bounds, mut info) in plan {
@@ -249,7 +262,7 @@ impl Listener {
                 content.push(text(&info));
                 continue;
             };
-            let samples = ep::render(&self.path, token, a, b, self.grants.registry())?;
+            let samples = render(&self.path, token, a, b, self.grants.registry())?;
             ensure!(samples.len() as u64 == b - a, "Unexpected audio length");
             let bytes = wav(rate as u32, &samples, true)?;
             n += 1;
@@ -270,21 +283,26 @@ impl Listener {
             }
             content.push(audio(&bytes));
             if original {
-                self.cache.retain(|c| c.key != key);
-                self.cache.push_back(Original {
+                originals.push(Original {
                     key,
                     frames: [a, b],
                     bytes,
                 });
-                while self.cache.len() > 1024
-                    || self.cache.iter().map(|c| c.bytes.len()).sum::<usize>() > 32 * 1024 * 1024
-                {
-                    self.cache.pop_front();
-                }
             }
         }
         snapshot(&self.path, Some(token))?;
         permitted()?;
+        // Commit the whole batch together. Failed, stale or revoked calls
+        // must neither add unheard originals nor evict previously heard ones.
+        for entry in originals {
+            self.cache.retain(|c| c.key != entry.key);
+            self.cache.push_back(entry);
+            while self.cache.len() > 1024
+                || self.cache.iter().map(|c| c.bytes.len()).sum::<usize>() > 32 * 1024 * 1024
+            {
+                self.cache.pop_front();
+            }
+        }
         if n > 0 {
             self.count += 1
         }
@@ -293,6 +311,71 @@ impl Listener {
             json!({"token":token,"count":self.count,"excerpts":n,"missing":windows.len()-n,"pairs":pairs}),
         ))
     }
+}
+
+#[test]
+fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.sqlite");
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op":"new","seconds":1,"path":path}), false)?;
+    let view = desk.request(&json!({"op":"edit","token":v["token"],"edits":[
+        {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
+    ]}),false)?;
+    let mut listener = Listener::new(&path, &view, json!([[555, 795]]), Default::default());
+    let file = dir.path().join("scope.json");
+    let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
+    owner.try_lock()?;
+    listener.scope["harness_pid"] = json!(std::process::id());
+    fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
+    let (heard, progress) = listener.call(&json!({}), Some(&file), None)?;
+    let bytes = wav(
+        48000,
+        &desk.preview(field(&view, "token")?, &json!([555, 795]))?,
+        true,
+    )?;
+    assert_eq!(heard["content"][1], audio(&bytes));
+    assert_eq!(listener.cache[0].bytes, bytes);
+    let batch = json!({"windows":[{"start":556,"stop":700},{"start":710,"stop":794}]});
+    // Interrupt the final render after the first window has been staged.
+    // Both the captured audio and the lease checks use the production path.
+    for revoke in [true, false] {
+        let err = listener
+            .call_with(&batch, Some(&file), None, |p, t, a, b, registry| {
+                let samples = ep::render(p, t, a, b, registry)?;
+                if a == 710 {
+                    if revoke {
+                        fs::remove_file(&file)?;
+                    } else {
+                        ep::project(
+                            p,
+                            json!({"op":"edit","expected":t,"actor":"peer",
+                        "edits":[{"path":["notes","n","pitch"],"value":64}]}),
+                        )?;
+                    }
+                }
+                Ok(samples)
+            })
+            .unwrap_err();
+        if revoke {
+            assert!(err.downcast_ref::<std::io::Error>().is_some());
+            fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
+        } else {
+            assert!(err.to_string().contains("workspace changed"), "{err:#}");
+        }
+        assert_eq!(listener.count, 1);
+        assert_eq!(listener.cache.len(), 1);
+        assert_eq!(listener.cache[0].frames, [555, 795]);
+        assert_eq!(listener.cache[0].bytes, bytes);
+    }
+    assert!(harness::final_preview(&path, &progress).contains("did not preview the final edit"));
+    let (_, report) = listener.call(&batch, Some(&file), None)?;
+    assert_eq!(report["pairs"], 0);
+    let (paired, report) = listener.call(&json!({}), Some(&file), None)?;
+    assert_eq!(report["pairs"], 1);
+    assert_eq!(paired["content"][1], heard["content"][1]);
+    assert_ne!(paired["content"][1], paired["content"][2]);
+    Ok(())
 }
 
 pub fn serve(folder: &Path) -> Result<()> {
