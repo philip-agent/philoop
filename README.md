@@ -24,12 +24,11 @@ for isolated instruments and effects. The optional Python source compiler
 is a separate Rust tool. Approved archived modules play and export without
 a compiler or interpreter. Legacy Python scripts remain a separate workflow.
 
-Use [matching local checkouts](docs/native.md#build-from-two-trusted-checkouts)
-for this unpublished integration. With the local Cargo override in place,
-run the device-free Rust tests from the repository root.
+[Build with the pinned Airlathe revision](docs/native.md#build-with-cargo)
+and run the device-free Rust tests from the repository root.
 
 ~~~sh
-cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test project
+cargo test --manifest-path core/Cargo.toml --release --locked --test project
 ~~~
 
 The new processor nodes extend the editable graph. Use `bundle` to publish
@@ -38,11 +37,11 @@ Ordinary v1 projects keep their existing format and digest.
 
 ## Optional Python workflows
 
-Use Python 3.11 or later in a virtual environment. The commands assume a trusted Airlathe checkout beside Endpin, a current stable Rust toolchain and a platform linker. On Linux install ALSA development headers for device support.
+Use Python 3.11 or later in a virtual environment. Installing Endpin fetches the pinned Airlathe source and builds its runtime with Git, stable Rust and a platform linker. On Linux install ALSA development headers for device support.
 
 ~~~sh
-cargo build --manifest-path ../airlathe/core/Cargo.toml --release --locked
-python -m pip install -e ../airlathe -e .
+cargo build --manifest-path core/Cargo.toml --release --locked
+python -m pip install -e .
 python -m endpin describe --section api --pretty
 python -m unittest discover -v
 python examples/production.py

@@ -5,7 +5,7 @@ The [device-free trial](../core/tests/project.rs) plays the old song,
 builds alternate source, rejects a trap and a stale proposal, edits pitch
 and drive together, then checks the original audio again after Undo.
 
-[Build the two local crates](native.md#build-from-two-trusted-checkouts).
+[Build with Cargo](native.md#build-with-cargo).
 Review the [C reed](../examples/processors/reed.json), [Faust
 insert](../examples/processors/fold.json) and test code before running
 the explicit compiler trial. Select trusted compiler binaries with
@@ -13,7 +13,7 @@ the explicit compiler trial. Select trusted compiler binaries with
 trusted toolchain PATH. Only the build step needs compilers.
 
 ~~~sh
-cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test project native_proof -- --ignored --nocapture
+cargo test --manifest-path core/Cargo.toml --release --locked --test project native_proof -- --ignored --nocapture
 ~~~
 
 ## One contract for scripts and hosts
@@ -200,7 +200,7 @@ after edits, build failures, Undo, Redo and revision checkout.
 
 ~~~sh
 cargo build --manifest-path /path/to/airlathe/python-compiler/Cargo.toml --release --locked
-cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test typed_python -- --include-ignored --nocapture
+cargo test --manifest-path core/Cargo.toml --release --locked --test typed_python -- --include-ignored --nocapture
 ~~~
 
 Use typed positional float arguments in control order. An instrument's

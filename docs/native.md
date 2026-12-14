@@ -6,23 +6,16 @@ a fresh render, moves an attack, checks its predecessor's delay and cancels
 the edit. The [paced trial](../examples/native.py) measures changes in
 captured samples. Both run without a device.
 
-## Build from two trusted checkouts
+## Build with Cargo
 
-For the [native authoring API](authoring.md) use stable Rust, a platform
-linker and a matching Airlathe checkout. The tested Airlathe commit is
-`84c2ddc3173b47c51366400f9ba172792a9291fb`. Verify its checkout separately.
-The lockfile pins registry packages. The integration revision is local,
-so supply its source using a private `.deps/local.toml` in the directory
-where you invoke Cargo. Use an absolute path outside version control.
-
-```toml
-[patch.crates-io]
-airlathe-core = { path = "/path/to/airlathe/core" }
-```
+The [native authoring API](authoring.md) needs stable Rust, Git and a
+platform linker. Cargo fetches Airlathe at
+`84c2ddc3173b47c51366400f9ba172792a9291fb` from GitHub.
+Run these commands from the Endpin repository root.
 
 ```sh
-cargo --config .deps/local.toml build --manifest-path core/Cargo.toml --release --locked
-cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked --test project
+cargo build --manifest-path core/Cargo.toml --release --locked
+cargo test --manifest-path core/Cargo.toml --release --locked --test project
 ```
 
 Only the cross-language legacy tests in `core/tests/session.rs`, the
@@ -30,7 +23,7 @@ Python examples and Python suite require the optional Python environment
 and matching Airlathe library described in the README.
 
 ```sh
-cargo --config .deps/local.toml test --manifest-path core/Cargo.toml --release --locked
+cargo test --manifest-path core/Cargo.toml --release --locked
 python -m unittest discover -v
 python examples/native.py
 ```
@@ -46,11 +39,10 @@ The migration and repair tests extract earlier producers from Endpin
 `770ea2f` and `27f1596` into temporary directories. Run them in a checkout
 with those commits available. They skip when the historical source is unavailable.
 
-A Rust host adds `endpin-session = "0.1.0"` to its dependencies and
-overrides both crates in the host's local `[patch.crates-io]` table with
-`endpin-session = { path = "/path/to/endpin/core" }` and
-`airlathe-core = { path = "/path/to/airlathe/core" }`. Build the host with `cargo --config
-.deps/local.toml build --release`. Enable `endpin-session/devices` for a
+A Rust host using `endpin-session` from Git must also copy the
+`[patch.crates-io]` entry from [Endpin's manifest](../core/Cargo.toml)
+into its workspace root. Cargo only applies patches from the root.
+Enable `endpin-session/devices` for a
 host that explicitly requests hardware. Put the matching `airlathe-audio`
 executable beside the host or set `AIRLATHE_AUDIO`. Default builds use
 manual or paced output and need no physical audio device.

@@ -5,6 +5,7 @@ version = 4
 [[package]]
 name = "airlathe-core"
 version = "0.1.0"
+source = "git+https://github.com/philip-roy-jones/airlathe.git?rev=84c2ddc3173b47c51366400f9ba172792a9291fb#84c2ddc3173b47c51366400f9ba172792a9291fb"
 dependencies = [
  "anyhow",
  "base64",

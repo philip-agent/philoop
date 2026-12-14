@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.11"
-dependencies = ["airlathe>=0.1.0,<0.2", "numpy>=2,<3"]
+dependencies = ["airlathe @ git+https://github.com/philip-roy-jones/airlathe.git@84c2ddc3173b47c51366400f9ba172792a9291fb", "numpy>=2,<3"]
 
 [project.scripts]
 endpin = "endpin.__main__:main"
