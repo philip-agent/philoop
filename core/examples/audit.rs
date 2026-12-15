@@ -152,10 +152,16 @@ fn main() -> Result<()> {
             } else {
                 root.join(name)
             };
-            std::io::copy(
-                &mut fs::File::open(source)?,
-                &mut fs::File::create_new(&dest)?,
-            )?;
+            let mut input = fs::File::open(source)?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            if name == exe {
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                // Request only ordinary source permissions and let umask restrict them.
+                options.mode(input.metadata()?.permissions().mode() & 0o777);
+            }
+            std::io::copy(&mut input, &mut options.open(&dest)?)?;
             files[name] = json!(airlathe_core::batch::sha(&dest)?);
         }
         let smoke = Command::new(dir.join(exe))
