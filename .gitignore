@@ -21,6 +21,10 @@ artifacts/
 /trial/
 /comp-trial/
 /artifacts-*/
+/endpin/trial/
+/endpin/comp-trial/
+/airlathe/artifacts-*/
+/airlathe/next-edit/
 /release/
 /dist-endpin/
 /dist-airlathe/
