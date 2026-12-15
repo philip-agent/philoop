@@ -5,10 +5,10 @@ pub fn live(out: &Path, audio: &Path, seconds: usize) -> Result<()> {
     ensure!((2..=600).contains(&seconds), "expected 2 to 600 seconds");
     let frames = 48000 * seconds;
     let mut source = Signal::new(1, frames)?;
-    for i in 0..frames - 24000 {
+    for (i, sample) in source.row_mut(0)[..frames - 24000].iter_mut().enumerate() {
         let t = (i % 24000) as f64 / 48000.;
         if i % 24000 < 16000 {
-            source.data[i] = (0.31
+            *sample = (0.31
                 * (TAU * (55. * t + 2.1 * (1. - (-53. * t).exp()))).sin()
                 * (-17. * t).exp()
                 * if i % 48000 < 24000 { 1. } else { 0.62 }) as f32;
