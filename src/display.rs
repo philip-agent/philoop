@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 struct Peaks {
     rate: usize,
+    channels: usize,
     len: usize,
     bins: Vec<f32>,
 }
@@ -13,10 +14,16 @@ impl Peaks {
         let p = root.join(name).canonicalize()?;
         ensure!(p.starts_with(root), "Outside song");
         let mut w = Wave::open(&p)?;
-        ensure!(
-            w.channels <= 2 && w.frames > 0 && w.frames <= w.rate * 600,
-            "No thumbnail"
-        );
+        ensure!(w.channels <= 2 && w.frames > 0, "No thumbnail");
+        // Only the thumbnail is optional. Trimming still needs the WAV clock.
+        if w.frames > w.rate.saturating_mul(600) {
+            return Ok(Self {
+                rate: w.rate,
+                channels: w.channels,
+                len: w.frames,
+                bins: vec![],
+            });
+        }
         let step = w.frames.div_ceil(4096);
         let mut bins = vec![];
         for i in (0..w.frames).step_by(64 * step) {
@@ -33,11 +40,15 @@ impl Peaks {
         }
         Ok(Self {
             rate: w.rate,
+            channels: w.channels,
             len: w.frames,
             bins,
         })
     }
     fn cut(&self, clip: &Value, length: u64, rate: u32) -> Vec<f32> {
+        if self.bins.is_empty() {
+            return vec![];
+        }
         let speed = clip["speed"].as_f64().unwrap_or(1.);
         let offset = clip["offset"].as_f64().unwrap_or_default();
         // Preserve the first offset even if a later scaled age overflows.
@@ -67,9 +78,10 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let score = &view["score"];
     let frames = view["frames"].as_u64().context("Missing frames")?;
     let rate = view["rate"].as_u64().context("Missing rate")? as u32;
+    let clock = ep::Clock::new(rate, frames, score)?;
     let mut ticks = vec![];
     for i in 0..=65536 {
-        let frame = ep::beat_frame(score, rate, &json!(i as f64 / 4.))?;
+        let frame = clock.position(&json!({"beat":i as f64 / 4.}))?;
         ticks.push(frame.min(frames));
         if frame >= frames {
             break;
@@ -139,17 +151,19 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         let [start, end] = span(view, &v["span"])?;
         let name = field(v, "take")?;
         let file = field(&score["takes"], name)?;
-        let wave = waves
+        let peaks = waves
             .entry(file)
             .or_insert_with(|| Peaks::read(path.parent().unwrap(), file).ok())
-            .as_ref()
+            .as_ref();
+        let source_rate = peaks.map_or(0, |p| p.rate);
+        let wave = peaks
             .map(|p| p.cut(v, end - start, rate))
             .unwrap_or_default();
         let &i = ids
             .get(v["track"].as_str().unwrap_or("backing"))
             .context("Missing clip track")?;
         tracks[i]["clips"].as_array_mut().unwrap().push(json!({"id":id,"name":name,"start":start,"end":end,
-            "wave":wave,"offset":v["offset"].as_u64().unwrap_or(0),"speed":v["speed"].as_f64().unwrap_or(1.)}));
+            "source_rate":source_rate,"wave":wave,"offset":v["offset"].as_u64().unwrap_or(0),"speed":v["speed"].as_f64().unwrap_or(1.)}));
     }
     let bpm = score["tempo"][0][1]
         .as_str()
@@ -161,8 +175,72 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                 score["tempo"][0][1].to_string()
             }
         });
+    let pages = if score.get("playlist").is_some() {
+        let mut data = json!({"playlist":score["playlist"], "tracks":score["tracks"],"bounds":{}, "miniatures":{},
+            "clock":[rate, frames, score["tempo"]]});
+        let root = path.parent().context("Missing song directory")?;
+        let mut widths = HashMap::new();
+        for track in &mut tracks {
+            let id = field(track, "id")?;
+            let channels = ep::insert_channels(view, id, |file| {
+                if let Some(Some(p)) = waves.get(file) {
+                    return p.channels;
+                }
+                *widths.entry(file.to_owned()).or_insert_with(|| {
+                    root.join(file)
+                        .canonicalize()
+                        .ok()
+                        .filter(|p| p.starts_with(root))
+                        .and_then(|p| Wave::open(&p).ok())
+                        .map_or(0, |w| w.channels)
+                })
+            })?;
+            track["mono_insert"] = json!(channels == 1);
+        }
+        // A tempo change can fall inside one grid cell. Use Endpin's
+        // precise clock for every selected, played and exported boundary.
+        let list = ep::playlist::Playlist::read(score)?;
+        let mut boundaries = HashMap::new();
+        let mut at = |tick: u64| -> Result<u64> {
+            if let std::collections::hash_map::Entry::Vacant(row) = boundaries.entry(tick) {
+                row.insert(clock.position(&json!({"beat":ep::playlist::beat(tick)}))?);
+            }
+            Ok(boundaries[&tick])
+        };
+        for (id, p) in &list.placements {
+            let pattern = list.patterns.get(&p.pattern).context("Unknown pattern")?;
+            let end = p
+                .tick
+                .checked_add(pattern.length)
+                .context("Pattern position overflow")?;
+            data["bounds"][id] = json!([at(p.tick)?, at(end)?]);
+            // The Playlist is linear in frames. Convert musical event times
+            // once per projection, including changes inside a placement.
+            let mut miniatures = Vec::with_capacity(pattern.events.len());
+            for note in pattern.events.values() {
+                let start = p
+                    .tick
+                    .checked_add(note.tick)
+                    .context("Event position overflow")?;
+                let stop = start.saturating_add(note.duration).min(end);
+                miniatures.push((at(start)?, at(stop)?, note.pitch));
+            }
+            data["miniatures"][id] = json!(miniatures);
+        }
+        for kind in ["instruments", "effects"] {
+            data[kind] = json!({});
+            for (id, node) in score[kind].as_object().into_iter().flatten() {
+                // Never copy compiler artifacts and executable bytes to the GUI.
+                data[kind][id] =
+                    json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
+            }
+        }
+        data
+    } else {
+        Value::Null
+    };
     Ok(
-        json!({"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
+        json!({"pages":pages,"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
         "undo":false,"redo":false,"frames":frames,"rate":rate,"bpm":bpm,"ticks":ticks,"tracks":tracks,"regions":regions}),
     )
 }
@@ -171,8 +249,31 @@ fn field_str(key: &Value) -> Result<String> {
 }
 
 #[test]
+fn long_wav_keeps_trim_clock_without_a_thumbnail() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("long.wav");
+    let frames = 48000u32 * 600 + 1;
+    let size = frames * 4;
+    let mut header = listen::wav(48000, &[], true)?;
+    assert_eq!(header.len(), 44);
+    header[4..8].copy_from_slice(&(size + 36).to_le_bytes());
+    header[40..44].copy_from_slice(&size.to_le_bytes());
+    fs::write(&path, header)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(u64::from(size) + 44)?;
+    let p = Peaks::read(&root, "long.wav")?;
+    assert_eq!((p.rate, p.len), (48000, frames as usize));
+    assert!(p.cut(&json!({}), 100, 48000).is_empty());
+    Ok(())
+}
+
+#[test]
 fn display_matches_source_boundaries_and_reverse() {
     let peaks = Peaks {
+        channels: 1,
         rate: 48000,
         len: 3,
         bins: vec![0.25, 0.5, 1.],

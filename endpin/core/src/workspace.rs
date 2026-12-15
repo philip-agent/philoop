@@ -12,8 +12,9 @@ mod playback;
 mod reversal;
 mod revision;
 use layout::import;
-pub use playback::render;
+pub use layout::insert_channels;
 use playback::{bundle, listen};
+pub use playback::{render, write_stem};
 pub(crate) use revision::valid_hash;
 use revision::{check_files, publish, revision, view};
 
@@ -67,6 +68,31 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
             .as_array()
             .filter(|p| !p.is_empty() && p.iter().all(Value::is_string))
             .context("invalid edit path")?;
+        // Playlist maps are optional until the first row. Materialize just
+        // that collection, so the inverse removes it again on Undo. Never
+        // fabricate a missing instrument, placement or event for a field edit.
+        if score["playlist"].is_object() && e.get("value").is_some() {
+            let kind = path[0].as_str().unwrap();
+            if (path.len() == 2 || (path.len() == 3 && kind == "tracks" && path[1] == "backing"))
+                && matches!(
+                    kind,
+                    "tracks" | "clips" | "takes" | "notes" | "instruments" | "effects"
+                )
+                && score.get(kind).is_none()
+            {
+                score[kind] = json!({});
+            }
+            if path.len() == 3 && kind == "playlist" {
+                let map = path[1].as_str().unwrap();
+                if matches!(
+                    map,
+                    "patterns" | "placements" | "samplers" | "lanes" | "markers" | "renders"
+                ) && score[kind].get(map).is_none()
+                {
+                    score[kind][map] = json!({});
+                }
+            }
+        }
         if path.len() == 3
             && path[0] == "tracks"
             && path[1] == "backing"
@@ -155,7 +181,9 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
 
 // Log what actually changed, including implicit parents. Followers must be
 // able to replay this list on the unmodified score. Preserve whole processor
-// changes as a unit, but keep ordinary control edits incremental.
+// changes as a unit, but keep ordinary control edits incremental. Existing
+// playlist rows are independently editable down to each hit's fields. New
+// or deleted rows retain their whole identity for conflict checks.
 fn difference(before: &Value, after: &Value) -> Vec<Value> {
     fn visit(old: &Value, new: &Value, path: &mut Vec<String>, edits: &mut Vec<Value>) {
         let keys = old
@@ -181,6 +209,7 @@ fn difference(before: &Value, after: &Value) -> Vec<Value> {
                         || (old[key]["op"] == "processor"
                             && old[key]["identity"] == new[key]["identity"])
                 }
+                _ if path[0] == "playlist" => true,
                 3 => processor && key == "params",
                 _ => false,
             };
@@ -485,6 +514,9 @@ fn save(
     let mut result = v.clone();
     if let Some(inverse) = inverse {
         reversal::record(&tx, seq + 1, inverse)?;
+        if r["op"] == "revert" && v["score"].get("playlist").is_some() {
+            reversal::link(&tx, seq + 1, string(r, "target")?)?;
+        }
         result["reversible"] = json!(true);
     }
     result["token"] = json!(format!("{id}.{}", seq + 1));
@@ -535,6 +567,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         "upgrade requires explicit session approval or fork"
     );
     let mut admissions = vec![];
+    let mut detached = Vec::new();
     let mut candidates;
     let mut edits = vec![];
     let mut inverse = None;
@@ -613,6 +646,44 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
                 }
             }
         }
+        ensure!(
+            reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
+            "Keep the Playlist. Remove individual placements or patterns instead."
+        );
+        // A rendered track plays a WAV. Its original instruments and effects
+        // are disconnected and cannot be checked by auditioning that WAV.
+        // A bypassed patch can still be compiled before accepting its source.
+        if let Some(list) = raw.get("playlist") {
+            for (track, render) in rows(list, "renders")? {
+                let old = &v["score"]["playlist"]["renders"][track];
+                for kind in ["instruments", "effects", "samplers"] {
+                    ensure!(
+                        old.is_null() || old[kind] == render[kind],
+                        "Restore live playback on {track} before changing its routing"
+                    );
+                    if kind != "samplers" {
+                        for id in names(render, kind)? {
+                            ensure!(
+                                raw[kind][id] == v["score"][kind][id],
+                                "Restore live playback on {track} before editing {kind}/{id}"
+                            );
+                        }
+                    }
+                }
+            }
+            let mut connected = BTreeSet::new();
+            for (_, track) in rows(&raw, "tracks")? {
+                connected.extend(names(track, "effects")?);
+            }
+            for (id, spec) in rows(&raw, "effects")? {
+                if spec["op"] == "patch"
+                    && !connected.contains(id.as_str())
+                    && *spec != v["score"]["effects"][id]
+                {
+                    detached.push(id.clone());
+                }
+            }
+        }
         let p = project_score(&base, &raw)?;
         for (name, hash) in rows(r, "files")? {
             ensure!(
@@ -633,7 +704,11 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         let files = check_files(&p, &dir, &pins)?;
         let mut next = view(p, files)?;
         edits = difference(&v["score"], &next["score"]);
-        if adoption || reversing || reversal::controls(&edits, &raw) {
+        if adoption
+            || reversing
+            || raw.get("playlist").is_some()
+            || reversal::controls(&edits, &raw)
+        {
             inverse = Some(difference(&next["score"], &v["score"]));
         }
         for k in ["token", "schema", "origin", "can_undo", "can_redo"] {
@@ -663,14 +738,22 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
     for node in admissions {
         crate::program::restore(node)?;
     }
-    let mut data = v.clone();
-    import(&mut data, &dir)?;
-    Score::load(data)?.validate_layout()?;
+    let audition = adoption || op == "revert" || r["playable"] == true;
+    let prepare = r["prepare"] == true;
+    let score = layout::checked(&v, &dir, (audition || prepare).then_some(&registry))?;
+    for id in detached {
+        crate::audio::patch(&score.raw["effects"][&id], &score)
+            .with_context(|| format!("effect {id}"))?;
+    }
+    if prepare && !audition {
+        playback::prepare(&score, &dir, registry.clone())?;
+    }
+    drop(score);
     if op == "preview_revert" {
         v["target"] = r["target"].clone();
         return Ok(v);
     }
-    if adoption || reversing || r["playable"] == true {
+    if audition {
         listen(
             path,
             &v,
@@ -865,9 +948,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             let dir = root(path)?;
             let files = check_files(&p, &dir, &r["files"])?;
             let v = view(p, files)?;
-            let mut data = v.clone();
-            import(&mut data, &dir)?;
-            Score::load(data)?.validate_layout()?;
+            layout::checked(&v, &dir, (r["playable"] == true).then_some(&registry))?;
             if r["playable"] == true {
                 listen(
                     path,

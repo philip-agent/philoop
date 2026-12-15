@@ -2,6 +2,30 @@
 
 Call `arrange(project, score)` or send `{"op":"arrange","project":...,"score":...}` to compile a new graph. Load a sealed parent through verify first. The backing stays in the project. Recompilation protects the digest of generated score/ nodes and preserves downstream routing. All takes remain declared, including unused alternatives.
 
+## Playlist
+
+The optional `score.playlist` object stores reusable musical material. This fragment assumes a take named Kick and a mixer track named drums.
+
+```json
+{
+  "samplers":{"kit":{"track":"drums","pads":{"36":{"take":"Kick","frames":12000}}}},
+  "patterns":{"beat":{"name":"Pulse","instrument":"kit","length":3840,
+    "events":{"one":{"tick":0,"duration":240,"pitch":36,"velocity":110}}}},
+  "placements":{"first":{"pattern":"beat","tick":0,"lane":2}},
+  "markers":{"Opening":0},
+  "lanes":{},
+  "renders":{}
+}
+```
+
+Use 960 ticks per quarter note. Event ticks are relative to the pattern. Placement ticks are absolute. The tempo map resolves both at playback and export. A pattern holds events for one instrument. Multiple placements share the events. The sampler maps each pitch to a pinned take, with one-shot length in frames. Ordinary instrument notes use their duration in ticks. Tails can outlast a placement up to the end of the song.
+
+Use `markers` for named frame positions and `lanes` for ordinary clip IDs mapped to display lanes 0–255. Lanes and markers leave routing and sound unchanged. A rendered track stores its parked clips, instrument, sampler and effect assignments plus the replacement clip ID under `renders`. Restore the live track before changing its instruments, inserts or routing. The workspace checks the original channel layout when saving a pattern or sampler edit. Remove individual placements or patterns to clear music while preserving the Playlist.
+
+Endpin expands placements into transient `@pattern/` notes and clips for playback and compilation. Edit the pattern events or placement IDs in the score. The reserved prefix prevents collisions. Each compilation accepts up to 262,144 placed events. The workspace stores inverse receipts for Playlist edits. Only explicit reversals cancel corresponding changes in overlap checks.
+
+## Crossfade
+
 At 48 kHz and 120 bpm this score crossfades two takes for five milliseconds around beat six.
 
 ~~~json

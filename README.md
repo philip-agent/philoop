@@ -1,6 +1,6 @@
 # Philoop
 
-Philoop is a Rust desktop editor for musicians and agents working on the same Endpin score. Open **Night Bloom** to explore its notes and recorded sounds on one time axis. Press **2** and draw from left to right to sketch a phrase. Press **Space** to listen on the default output. You can work entirely by hand.
+Philoop is a Rust desktop editor for musicians and agents working on the same Endpin score. **After Hours** opens with eight repeats of a drum pattern and a chord. Press **Space** to play or stop. You can edit the entire song by hand.
 
 ## Build and open
 
@@ -27,7 +27,19 @@ cargo test --workspace --release --locked
 
 Open `philoop` in `target/release` (`philoop.exe` on Windows). Use `philoop-agent` there for editable songs. The same folder contains `endpin-native` for score operations and `airlathe` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
 
-The first launch creates a local six-track demo under the user's local app data directory in `Philoop/Night Bloom - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Philoop`. Set `PHILOOP_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
+The first launch creates a local song under the user's local app data directory in `Philoop/After Hours - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Philoop`. Set `PHILOOP_HOME` to change this location. Opening the editor leaves playback and agent harnesses stopped.
+
+## Try the five pages
+
+The depth selector on the left changes what you see. Your selection and playback range carry across pages. All changes save to the open song. Use **Ctrl+Z** and **Ctrl+Y** for Undo and Redo. A structural edit can interrupt Play. Press **Space** to hear the revised score.
+
+1. **Playlist**. Double-click the last Pocket block. A pattern belongs to one instrument and can appear on any lane. Moving it vertically keeps its mixer channel. Select a pattern in the bank and click an empty spot to place it. Drop a WAV onto a lane for independent audio. Drag across the ruler to select a listening range. A named marker identifies one instant. Sounds ring across it.
+2. **Material**. In the Step Sequencer, click halfway along the Snare row. All eight repeats change. Return to Playlist and choose **Clone here** on the last repeat. In the Piano Roll, drag that hit a little late. Only the last repeat changes. **+ Sound** adds a WAV to the sampler. Open a Playlist audio clip here to trim it at the cursor.
+3. **Controls**. Select a Glass placement and choose **Clone with sound** for independent notes, instrument, mixer and effects. Change **Brightness** in Controls. **Automate** takes you to the Playlist. Click to draw ramp endpoints or right-click to remove the nearest point. **Curves only** hides the clips. **Render track** puts the pre-fader audio on the Playlist and suspends the live part. **Restore live** returns to the originals.
+4. **Graph**. Trace a sound through its inserts and fader. Bypass an insert, reconnect it, change its order or add a gain stage. Expand a patch to search its nodes and change signal inputs.
+5. **Source**. Edit a patch and choose **Apply patch**. A failed check keeps your draft and the last playable revision. Use **Instrument and effect source** to inspect the original processor or build a trusted replacement.
+
+The first version covers serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Custom jumps and holds remain editable in Source. Rendering is an explicit choice. The project length is fixed. See [native authoring](NATIVE.md#playlist-operations) for the same editing model over CLI and MCP.
 
 ### Opening a Roomful project
 
@@ -35,9 +47,9 @@ Philoop uses a separate data folder. It leaves the old demo, tools and songs in 
 
 To find the original Night Bloom, look in `%LOCALAPPDATA%\Roomful\Night Bloom - Studio` on Windows or `~/.local/share/Roomful/Night Bloom - Studio` on Linux. If you set `ROOMFUL_HOME`, look under that folder instead. Update launch scripts to use `philoop`, `philoop-agent` and `PHILOOP_HOME`.
 
-## Play with time
+## Classic timeline
 
-Click the song title to start a new song, open an existing workspace or check out an Endpin project JSON beside the original. New songs start with four instruments, a duration in seconds and no sections. The reference tempo sets the optional beat guides. The current Endpin song length is fixed. Keep the original project and media beside each workspace.
+Click the song title to open **Night Bloom demo**, an existing workspace or an Endpin project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the five pages above.
 
 | Action | Gesture |
 | --- | --- |

@@ -112,6 +112,7 @@ pub(super) fn commands() -> Value {
     json!({"cold":cold,"--session":session,"--follow":follow,
         "--pcm":signatures(&[("plan","workspace","expected range quantum? fade? authorized? repeat? bounded?")]),
         "usage":[
+            "Optional score.playlist holds patterns and placements (960 ticks per beat), samplers, frame markers, clip lanes and rendered tracks. Edit the source events, never generated @pattern/ hits. See docs/arrangement.md.",
             "endpin-native PATH reads one JSON object with op. Use . for unused paths. New outputs must be absent.",
             "Session and follow modes read one object per line, beginning with open. PCM reads a single plan without op and emits stereo f32 little-endian.",
             "Create requires frames unless project supplies it. Inspect with offset requires the current expected token. Render requires out for native WAV or engine and store for Batch.",

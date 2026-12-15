@@ -8,6 +8,7 @@ mod check;
 mod editor;
 mod icon;
 mod model;
+mod pages;
 mod panels;
 #[cfg(test)]
 mod rehearsal;
@@ -57,6 +58,7 @@ struct Failures {
 }
 
 struct Studio {
+    pages: pages::Editor,
     bridge: Bridge,
     bench: bench::Bench,
     last_fader: Option<Id>,
@@ -104,13 +106,18 @@ struct Studio {
 
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        Self::start(ctx, json!({"op":"demo"}), endpin_session::Output::Device)
+        Self::start(
+            ctx,
+            json!({"op":"demo","playlist":true,"bpm":120}),
+            endpin_session::Output::Device,
+        )
     }
     fn start(ctx: &Context, open: Value, output: endpin_session::Output) -> std::io::Result<Self> {
         style::install(ctx);
         let mut bridge = Bridge::start(ctx.clone())?;
         bridge.send(open)?;
         Ok(Self {
+            pages: Default::default(),
             bridge,
             bench: Default::default(),
             last_fader: None,
@@ -161,6 +168,14 @@ impl Studio {
         let Some(ev) = self.bridge.settle(ev) else {
             return;
         };
+        if let (Some(receipt), Some(song)) = (&ev.receipt, &self.song) {
+            if receipt["path"] == json!(song.workspace) {
+                self.pages.record(receipt);
+                if receipt["base"] == song.token && receipt["token"] != song.token {
+                    self.bench.retired = Some(song.token.clone());
+                }
+            }
+        }
         if let Some(mut s) = ev.song {
             if !ev.opened {
                 if let Some(old) = &self.song {
@@ -177,6 +192,12 @@ impl Studio {
                         return;
                     }
                 }
+            }
+            // The follower can advance the revision before its replacement
+            // score arrives. Discard presses made on the outgoing view, even
+            // if the displayed score already carried the incoming token.
+            if self.reloading {
+                self.pages.cancel_drag();
             }
             self.reloading = false;
             if ev.opened {
@@ -213,6 +234,9 @@ impl Studio {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
             if ev.opened {
+                // History, source drafts and in-flight drags belong to one
+                // workspace even when a take shares the original timeline.
+                self.pages = Default::default();
                 let same_song = ev.take
                     && self
                         .song
@@ -425,11 +449,17 @@ impl Studio {
     }
 
     fn set_range(&mut self, range: Option<[u64; 2]>) {
-        if (self.range != range || !self.order.is_empty())
-            && self
-                .control
-                .as_ref()
-                .is_some_and(session::Control::preparing)
+        let playlist = self.song.as_ref().is_some_and(|s| s.pages.is_some());
+        let changed = self.range != range || !self.order.is_empty();
+        if range.is_some() && playlist {
+            self.canvas.pick = timeline::Pick::None;
+        }
+        if changed
+            && (self.playing_file
+                || self
+                    .control
+                    .as_ref()
+                    .is_some_and(session::Control::preparing))
         {
             self.stop();
         }
@@ -440,9 +470,11 @@ impl Studio {
         if release {
             self.jump(self.position, true);
         }
-        if !self.playing {
-            if let Some([a, _]) = range {
+        if let Some([a, _]) = range {
+            if !self.playing {
                 self.position = a;
+            } else if playlist && changed {
+                self.jump(a, false);
             }
         }
     }
@@ -511,6 +543,11 @@ impl Studio {
                         Key::N => self.dialog = Dialog::New,
                         Key::E => self.export(s),
                         _ => {}
+                    }
+                } else if s.pages.is_some() {
+                    if key == Key::Escape {
+                        self.pages.cancel_drag();
+                        self.set_range(None);
                     }
                 } else {
                     if self.pitches && modifiers.is_none() {
@@ -604,10 +641,13 @@ impl Studio {
             self.dialog = Dialog::Project;
         }
         if wide {
-            for (x, g, enabled, op) in [
+            for (x, g, mut enabled, op) in [
                 (383., ph::ARROW_COUNTER_CLOCKWISE, s.undo, "undo"),
                 (420., ph::ARROW_CLOCKWISE, s.redo, "redo"),
             ] {
+                if s.pages.is_some() {
+                    enabled = self.pages.history(op == "undo").is_some();
+                }
                 if enabled {
                     if tool(ui, pos2(x, y), g, op, false) {
                         self.send(json!({"op":op}));
@@ -746,7 +786,11 @@ impl Studio {
             });
             return;
         }
-        let left = (w * 0.165).clamp(220., 260.).round();
+        let left = if s.pages.is_some() {
+            195.
+        } else {
+            (w * 0.165).clamp(220., 260.).round()
+        };
         let right = if self.agent.open {
             (w * 0.206).clamp(268., 348.).round()
         } else {
@@ -757,8 +801,18 @@ impl Studio {
         let foot = r.bottom() - 32.;
         let y = top.bottom() + 1.;
         let h = foot - y;
-        self.sidebar(ui, s, rect(0., y, left, h));
-        self.field(ui, s, rect(left + 1., y, w - left - right - 2., h));
+        if let Some(project) = &s.pages {
+            self.pages_screen(
+                ui,
+                s,
+                project,
+                rect(0., y, left, h),
+                rect(left + 1., y, w - left - right - 2., h),
+            );
+        } else {
+            self.sidebar(ui, s, rect(0., y, left, h));
+            self.field(ui, s, rect(left + 1., y, w - left - right - 2., h));
+        }
         if right > 0. {
             self.agent_pane(ui, s, rect(w - right, y, right, h));
         }

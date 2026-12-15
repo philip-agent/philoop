@@ -1,0 +1,373 @@
+//! Reusable event material. A placement owns a time and a display lane.
+//! Only the instrument (or the sampler's output) determines where it sounds.
+//! Resolve into transient rows at the common graph and Session boundary.
+use crate::{arrange::object, time::Clock};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const PPQ: u64 = 960;
+pub const STEP: u64 = PPQ / 4;
+pub const BAR: u64 = 4 * PPQ;
+pub const LANES: u16 = 256;
+const LIMIT: usize = 262_144;
+const PREFIX: &str = "@pattern/";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Playlist {
+    pub patterns: BTreeMap<String, Pattern>,
+    pub placements: BTreeMap<String, Placement>,
+    pub samplers: BTreeMap<String, Sampler>,
+    pub markers: BTreeMap<String, u64>,
+    pub lanes: BTreeMap<String, u16>,
+    pub renders: BTreeMap<String, Render>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Render {
+    pub clip: String,
+    pub instruments: Vec<String>,
+    pub samplers: BTreeSet<String>,
+    pub effects: Vec<String>,
+    pub clips: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Pattern {
+    pub name: String,
+    pub instrument: String,
+    pub length: u64,
+    pub events: BTreeMap<String, Note>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub tick: u64,
+    pub duration: u64,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub pattern: String,
+    pub tick: u64,
+    pub lane: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Sampler {
+    pub track: String,
+    pub pads: BTreeMap<u8, Pad>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Pad {
+    pub take: String,
+    /// One-shot length in project frames, independent of the grid and tempo.
+    pub frames: u64,
+}
+
+pub fn beat(tick: u64) -> Value {
+    json!(format!("{tick}/{PPQ}"))
+}
+
+pub fn frame(score: &Value, rate: u32, tick: u64) -> Result<u64> {
+    crate::beat_frame(score, rate, &beat(tick))
+}
+
+pub(crate) fn generated(key: &str) -> bool {
+    key.starts_with(PREFIX)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty()
+        && id.len() <= 96
+        && !id.contains('/')
+        && !id.chars().any(char::is_control)
+}
+
+impl Playlist {
+    pub fn read(score: &Value) -> Result<Self> {
+        serde_json::from_value(
+            score
+                .get("playlist")
+                .context("Score has no playlist")?
+                .clone(),
+        )
+        .context("Invalid playlist")
+    }
+
+    pub fn clone_at(&mut self, placement: &str, id: &str) -> Result<()> {
+        ensure!(
+            valid_id(id) && !self.patterns.contains_key(id),
+            "Choose a new pattern ID"
+        );
+        let place = self
+            .placements
+            .get_mut(placement)
+            .context("Unknown placement")?;
+        let mut pattern = self
+            .patterns
+            .get(&place.pattern)
+            .context("Unknown pattern")?
+            .clone();
+        pattern.name.push_str(" · copy");
+        self.patterns.insert(id.into(), pattern);
+        place.pattern = id.into();
+        Ok(())
+    }
+
+    pub fn edit(&self) -> Value {
+        json!({"path":["playlist"],"value":self})
+    }
+
+    /// Remove the printed clip and reconnect a track. Apply these score
+    /// edits and the updated playlist together, also during layout preflight.
+    pub fn restore(&mut self, track: &str) -> Result<Vec<Value>> {
+        let render = self
+            .renders
+            .remove(track)
+            .context("Track is already live")?;
+        self.lanes.remove(&render.clip);
+        let mut edits = vec![
+            json!({"path":["clips",render.clip]}),
+            json!({"path":["tracks",track,"instruments"],"value":render.instruments}),
+            json!({"path":["tracks",track,"effects"],"value":render.effects}),
+        ];
+        for (id, clip) in render.clips {
+            edits.push(json!({"path":["clips",id],"value":clip}));
+        }
+        Ok(edits)
+    }
+
+    pub(crate) fn validate(&self, score: &Value, clock: &Clock, frames: u64) -> Result<()> {
+        let tracks = score.get("tracks").map(object).transpose()?;
+        for (id, s) in &self.samplers {
+            ensure!(
+                valid_id(id)
+                    && score["instruments"].get(id).is_none()
+                    && (s.track == "backing"
+                        || tracks.is_some_and(|rows| rows.contains_key(&s.track))),
+                "Invalid sampler or output {id}"
+            );
+            ensure!(
+                self.renders
+                    .get(&s.track)
+                    .is_none_or(|r| r.samplers.contains(id)),
+                "Restore live playback before routing sampler {id} to {}",
+                s.track
+            );
+            for (&pitch, pad) in &s.pads {
+                ensure!(
+                    pitch <= 127 && pad.frames > 0 && score["takes"][&pad.take].is_string(),
+                    "Sampler {id} needs a valid take and length at pitch {pitch}"
+                );
+            }
+        }
+        for (id, p) in &self.patterns {
+            ensure!(
+                valid_id(id) && !p.name.trim().is_empty() && p.length > 0,
+                "Invalid pattern {id}"
+            );
+            let sampler = self.samplers.get(&p.instrument);
+            ensure!(
+                sampler.is_some()
+                    || matches!(
+                        score["instruments"][&p.instrument]["op"].as_str(),
+                        Some("native" | "stock" | "processor")
+                    ),
+                "Pattern {id} requires a single playable instrument"
+            );
+            for (key, note) in &p.events {
+                ensure!(
+                    valid_id(key)
+                        && note.pitch <= 127
+                        && (1..=127).contains(&note.velocity)
+                        && note.duration > 0
+                        && note.tick < p.length
+                        && note.tick.checked_add(note.duration).is_some(),
+                    "Invalid event {key} in {id}"
+                );
+                ensure!(
+                    sampler.is_none_or(|s| s.pads.contains_key(&note.pitch)),
+                    "No sampler pad for event {key} at pitch {}",
+                    note.pitch
+                );
+            }
+        }
+        for (label, &at) in &self.markers {
+            ensure!(
+                !label.trim().is_empty() && at <= frames,
+                "Invalid marker {label}"
+            );
+        }
+        for (clip, &lane) in &self.lanes {
+            ensure!(
+                lane < LANES
+                    && (score["clips"].get(clip).is_some()
+                        || self.renders.values().any(|r| r.clips.contains_key(clip))),
+                "Invalid audio lane for {clip}"
+            );
+        }
+        if self.renders.is_empty() {
+            return Ok(());
+        }
+        // A render temporarily removes its live routes. Keep the IDs reserved
+        // so another track can't play them or prevent restoration.
+        let mut voices = BTreeSet::new();
+        let mut inserts = BTreeSet::new();
+        let mut parked = BTreeSet::new();
+        for (_, row) in tracks.into_iter().flatten() {
+            voices.extend(crate::arrange::names(row, "instruments")?);
+            inserts.extend(crate::arrange::names(row, "effects")?);
+        }
+        for (track, render) in &self.renders {
+            let row = &score["tracks"][track];
+            ensure!(
+                score["clips"][&render.clip]["track"] == *track
+                    && tracks.is_some_and(|rows| rows.contains_key(track))
+                    && ["instruments", "effects"].iter().all(|&k| row
+                        .get(k)
+                        .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)))
+                    && render
+                        .instruments
+                        .iter()
+                        .all(|i| score["instruments"].get(i).is_some() && voices.insert(i.as_str()))
+                    && render
+                        .samplers
+                        .iter()
+                        .all(|id| self.samplers.get(id).is_some_and(|s| s.track == *track))
+                    && render
+                        .effects
+                        .iter()
+                        .all(|i| score["effects"].get(i).is_some() && inserts.insert(i.as_str())),
+                "Invalid render on {track}. Restore live playback before changing its routing."
+            );
+            for (id, clip) in &render.clips {
+                ensure!(
+                    !id.is_empty()
+                        && !generated(id)
+                        && parked.insert(id)
+                        && clip["track"].as_str().unwrap_or("backing") == track
+                        && score["clips"].get(id).is_none(),
+                    "Invalid render source clip {id}"
+                );
+                crate::score::Score::validate_clip(score, clock, clip)
+                    .with_context(|| format!("Invalid render source clip {id}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn expand(raw: &mut Value, clock: &Clock, frames: u64) -> Result<()> {
+    if raw.get("playlist").is_none() {
+        return Ok(());
+    }
+    for kind in ["notes", "clips"] {
+        ensure!(
+            crate::arrange::rows(raw, kind)?.all(|(key, _)| !generated(key)),
+            "Reserved pattern event ID in {kind}"
+        );
+    }
+    let list = Playlist::read(raw)?;
+    list.validate(raw, clock, frames)?;
+    let position = |tick| clock.position(&json!({"beat":beat(tick)}));
+    let mut remaining = LIMIT;
+    for (key, place) in &list.placements {
+        let p = list
+            .patterns
+            .get(&place.pattern)
+            .with_context(|| format!("Unknown pattern in placement {key}"))?;
+        let at = |delta| {
+            position(
+                place
+                    .tick
+                    .checked_add(delta)
+                    .context("Pattern position overflow")?,
+            )
+        };
+        ensure!(
+            valid_id(key)
+                && place.lane < LANES
+                && at(0)? < at(p.length)?
+                && at(p.length)? <= frames,
+            "Placement {key} outside playlist"
+        );
+        remaining = remaining
+            .checked_sub(p.events.len())
+            .context("Too many placed pattern events")?;
+        let sampler = list.samplers.get(&p.instrument);
+        for (event, n) in &p.events {
+            let id = format!("{PREFIX}{key}/{event}");
+            let a = at(n.tick)?;
+            ensure!(a < frames, "Event outside song in placement {key}");
+            if let Some(s) = sampler {
+                if list.renders.contains_key(&s.track) {
+                    continue;
+                }
+                let pad = &s.pads[&n.pitch];
+                let b = a.saturating_add(pad.frames).min(frames);
+                raw["clips"][id] = json!({"track":s.track,"take":pad.take,"span":[a,b],"gain":n.velocity as f64 / 127.});
+            } else {
+                let b = at(n.tick + n.duration)?.min(frames);
+                ensure!(a < b, "Event shorter than a frame in placement {key}");
+                raw["notes"][id] = json!({"instrument":p.instrument,"pitch":n.pitch,"velocity":n.velocity,"span":[a,b]});
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::score::Score;
+
+    #[test]
+    fn expansion_preserves_absent_score_maps() -> Result<()> {
+        for sampler in [false, true] {
+            let mut score = json!({
+                "tracks":{"drums":{}},
+                "playlist":{
+                    "patterns":{"beat":{"name":"Pulse","instrument":"kit","length":3840,
+                        "events":{"one":{"tick":0,"duration":240,"pitch":36,"velocity":110}}}},
+                    "placements":{"first":{"pattern":"beat","tick":0,"lane":2}}
+                }
+            });
+            if sampler {
+                score["takes"] = json!({"Kick":"kick.wav"});
+                score["playlist"]["samplers"] =
+                    json!({"kit":{"track":"drums","pads":{"36":{"take":"Kick","frames":12000}}}});
+            } else {
+                score["instruments"] = json!({"kit":{"op":"stock","wave":"sine"}});
+                score["tracks"]["drums"]["instruments"] = json!(["kit"]);
+            }
+            let live = Score::load(
+                json!({"score":score,"output":"out","rate":48000,"frames":96000,"layout":{"tracks":{}}}),
+            )?;
+            let kind = if sampler { "clips" } else { "notes" };
+            assert!(live.raw[kind]["@pattern/first/one"].is_object());
+            assert_eq!(live.authored(), score);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn render_keeps_original_exact_beats_in_the_seal() {
+        let mut lo = json!({"playlist":{"renders":{"kit":{"clips":{"kick":{"span":[{"beat":0.0078125},5000]}}}}}});
+        let short = crate::time::timing_extension(&lo);
+        lo["playlist"]["renders"]["kit"]["clips"]["kick"]["span"][0]["beat"] =
+            serde_json::from_str("0.00781249999999999999").unwrap();
+        assert_ne!(short, crate::time::timing_extension(&lo));
+    }
+}

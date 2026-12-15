@@ -119,6 +119,8 @@ impl Layout {
 
 pub struct Score {
     pub raw: Value,
+    // Expansion can create a notes or clips object absent in the original.
+    omitted_maps: [bool; 2],
     pub rate: u32,
     pub frames: u64,
     pub clock: Clock,
@@ -199,11 +201,28 @@ fn solo(v: &Value) -> usize {
 }
 
 impl Score {
+    pub fn authored(&self) -> Value {
+        let mut score = self.raw.clone();
+        if score.get("playlist").is_some() {
+            for (kind, absent) in ["notes", "clips"].into_iter().zip(self.omitted_maps) {
+                if let Some(rows) = score.get_mut(kind).and_then(Value::as_object_mut) {
+                    rows.retain(|key, _| !crate::playlist::generated(key));
+                    if absent && rows.is_empty() {
+                        score.as_object_mut().unwrap().remove(kind);
+                    }
+                }
+            }
+        }
+        score
+    }
+
     pub fn load(mut data: Value) -> Result<Self> {
-        let raw = data["score"].take();
+        let mut raw = data["score"].take();
         let rate = data["rate"].as_u64().context("rate")?.try_into()?;
         let frames = data["frames"].as_u64().context("frames")?;
         let clock = Clock::new(rate, frames, &raw)?;
+        let omitted_maps = ["notes", "clips"].map(|k| raw.get(k).is_none());
+        crate::playlist::expand(&mut raw, &clock, frames)?;
         let solos = raw["tracks"]
             .as_object()
             .into_iter()
@@ -227,6 +246,7 @@ impl Score {
             }
         }
         Ok(Self {
+            omitted_maps,
             scheduled_notes,
             layout: Layout::new(data["layout"].take(), &raw)?,
             raw,
@@ -290,8 +310,8 @@ impl Score {
             crate::program::schedules(self, kind, id)?;
             return Ok(());
         }
-        let [a, b] = self.span(&v["span"])?;
         if kind == "notes" {
+            self.span(&v["span"])?;
             ensure!(
                 row.keys().all(|k| matches!(
                     k.as_str(),
@@ -322,32 +342,41 @@ impl Score {
                 "invalid MIDI note"
             );
         } else {
-            ensure!(
-                row.keys().all(|k| matches!(
-                    k.as_str(),
-                    "take" | "span" | "gain" | "speed" | "offset" | "fade_in" | "fade_out"
-                ) || (k == "track" && self.raw["tracks"].is_object())),
-                "unknown clip field"
-            );
-            let take = v["take"].as_str().context("take")?;
-            ensure!(self.raw["takes"][take].is_string(), "unknown take {take}");
-            if let Some(track) = v.get("track") {
-                ensure!(
-                    track == "backing"
-                        || self.raw["tracks"][track.as_str().context("track")?].is_object(),
-                    "unknown track"
-                );
-            }
-            let left = integer(v.get("fade_in"), 0)?;
-            let right = integer(v.get("fade_out"), 0)?;
-            ensure!(
-                left != 1 && right != 1 && left.checked_add(right).is_some_and(|n| n <= b - a),
-                "invalid clip fades"
-            );
-            integer(v.get("offset"), 0)?;
-            number(v.get("gain"), 1.)?;
-            number(v.get("speed"), 1.)?;
+            Self::validate_clip(&self.raw, &self.clock, v)?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn validate_clip(raw: &Value, clock: &Clock, v: &Value) -> Result<()> {
+        let row = v.as_object().context("expected clip")?;
+        let [a, b] = clock.span(raw, &v["span"])?;
+        ensure!(
+            row.keys().all(|k| matches!(
+                k.as_str(),
+                "take" | "span" | "gain" | "speed" | "offset" | "fade_in" | "fade_out"
+            ) || (k == "track" && raw["tracks"].is_object())),
+            "unknown clip field"
+        );
+        let take = v["take"].as_str().context("take")?;
+        ensure!(raw["takes"][take].is_string(), "unknown take {take}");
+        if let Some(track) = v.get("track") {
+            ensure!(
+                track == "backing" || raw["tracks"][track.as_str().context("track")?].is_object(),
+                "unknown track"
+            );
+        }
+        let left = integer(v.get("fade_in"), 0)?;
+        let right = integer(v.get("fade_out"), 0)?;
+        ensure!(
+            left != 1 && right != 1 && left.checked_add(right).is_some_and(|n| n <= b - a),
+            "invalid clip fades"
+        );
+        integer(v.get("offset"), 0)?;
+        ensure!(
+            (number(v.get("gain"), 1.)? as f32).is_finite(),
+            "Clip gain exceeds the playback range"
+        );
+        number(v.get("speed"), 1.)?;
         Ok(())
     }
 
@@ -363,6 +392,13 @@ impl Score {
         );
         let p = edit["path"].as_array().unwrap();
         let (kind, id) = (p[0].as_str().unwrap(), p[1].as_str().unwrap());
+        if self.raw.get("playlist").is_some() && matches!(kind, "clips" | "notes") {
+            ensure!(!crate::playlist::generated(id), "Edit the source pattern");
+            ensure!(
+                !self.omitted_maps[usize::from(kind == "clips")],
+                "Create the score map through a workspace edit first"
+            );
+        }
         if kind == "tracks" && p.len() == 2 {
             ensure!(
                 self.raw[kind].get(id).is_none_or(|v| v
@@ -372,6 +408,12 @@ impl Score {
             );
         }
         if matches!(kind, "instruments" | "effects") {
+            for (track, render) in crate::arrange::rows(&self.raw["playlist"], "renders")? {
+                ensure!(
+                    !crate::arrange::names(render, kind)?.any(|k| k == id),
+                    "Restore live playback on {track} before editing {kind}/{id}"
+                );
+            }
             ensure!(
                 self.raw[kind][id]["op"] == "processor" && self.raw[kind][id]["params"].is_object(),
                 "incremental controls require an isolated processor"
@@ -453,8 +495,21 @@ impl Score {
     ) -> Result<Vec<Value>> {
         let mut inverse = vec![];
         let result = (|| {
+            let mut check_playlist = false;
             for edit in edits {
                 inverse.push(self.swap(edit, keys)?);
+                let path = &edit["path"];
+                check_playlist |= (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
+                    || (path[0] == "tracks" && path[2].is_null());
+            }
+            // A live row edit can invalidate a lane, render or sampler even
+            // if the clip itself still validates. Check the final transaction.
+            if check_playlist && self.raw.get("playlist").is_some() {
+                crate::playlist::Playlist::read(&self.raw)?.validate(
+                    &self.raw,
+                    &self.clock,
+                    self.frames,
+                )?;
             }
             for (kind, id) in keys.iter() {
                 self.validate(

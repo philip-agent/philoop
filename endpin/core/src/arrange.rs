@@ -123,13 +123,19 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
             matches!(
                 key.as_str(),
                 "tempo" | "regions" | "takes" | "clips" | "backing_gain"
-            ) || tracks && matches!(key.as_str(), "tracks" | "notes" | "instruments" | "effects"),
+            ) || tracks
+                && matches!(
+                    key.as_str(),
+                    "tracks" | "notes" | "instruments" | "effects" | "playlist"
+                ),
             "unknown score field {key}"
         );
     }
     let score = Score::load(
         json!({"rate":graph["rate"],"frames":graph["frames"],"score":raw,"output":graph["output"],"layout":{"tracks":{}}}),
     )?;
+    let authored = raw;
+    let raw = &score.raw;
     for (_, v) in rows(raw, "regions")? {
         ensure!(v.is_array(), "expected region pair");
         score.span(v)?;
@@ -179,7 +185,7 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
         nodes["score/mix"] = json!({"op":"mix","inputs":sources["backing"],"params":gain});
     }
     graph["metadata"]["arrangement"] =
-        json!({"score":raw,"backing":backing,"digest":digest(&nodes)?});
+        json!({"score":authored,"backing":backing,"digest":digest(&nodes)?});
     let all = graph["nodes"].as_object_mut().unwrap();
     all.retain(|k, _| !k.starts_with("score/"));
     all.append(nodes.as_object_mut().unwrap());

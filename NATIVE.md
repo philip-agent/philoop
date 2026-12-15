@@ -2,11 +2,43 @@
 
 The desktop and `philoop-agent` share the Rust authoring service. They use Endpin's public project, timing, revision and Session APIs. The timeline is a display projection. Every save goes to the Endpin workspace. Airlathe owns execution, including the isolated processor runtime. Opening a workspace does not authorize code, compile source, start a harness or open an audio device.
 
-For clients moving from Roomful, start `philoop-agent` and read the executable path from `listening.philoop_agent` in a live harness request. The MCP server identifies itself as `philoop`. Its tool is still `listen`. The JSON operations, workspace tokens and Endpin project format are unchanged.
+For clients moving from Roomful, read the executable path from `listening.philoop_agent` in a live harness request. The temporary desktop MCP lease still exposes only `listen`. The full authoring server below is a separate, explicitly launched local process.
+
+## Playlist operations
+
+Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MCP over stdio. After MCP initialization use `tools/list` and call `philoop` with the same command object as the tool arguments. This grants the caller the full authoring interface and local file access. Keep the restricted `--listen` entry point for desktop listening sessions.
+
+Start with a new file in a writable directory. Replace T after every write with the latest returned token. Both interfaces can open the same database, including while the desktop is open. The desktop follows committed changes. On conflict inspect again and reconsider the edit.
+
+```jsonl
+{"op":"describe"}
+{"op":"new","path":"Beat.sqlite","playlist":true,"demo":true,"bpm":120}
+{"op":"arrange","token":"T","edits":[{"path":["playlist","patterns","beat","events","fill"],"value":{"tick":1920,"duration":240,"pitch":38,"velocity":110}}]}
+{"op":"clone_pattern","token":"T","placement":"beat7","id":"ending"}
+{"op":"arrange","token":"T","edits":[{"path":["playlist","patterns","ending","events","fill","tick"],"value":1970}]}
+{"op":"listen","token":"T","arguments":{"start":672000,"stop":768000}}
+```
+
+Each `arrange` call commits one set of score changes. Omit `value` to delete a path. Use `reverse_edit` with the current `token` and the original edit's returned token as `target`. A later overlapping change blocks reversal. A verified Undo of that later change lets you continue undoing earlier changes. To redo, target the Undo receipt. Use `inspect` to compare the saved score and digest after reopening.
+
+For an existing clip, `{"path":["clips","vocal","span"],"frames":[24000,36000]}` moves or trims the clip using the current tempo map. Each endpoint keeps its original unit, beats or frames. Use `value` instead to set the units explicitly. Independent edits to different hits in a shared pattern can be undone separately.
+
+To clear a Playlist, remove individual placements or patterns. The editor rejects deleting the Playlist itself. Before saving an edit, Philoop checks that the engine can prepare the proposed arrangement, including the live sources behind rendered tracks. A long sample repeated across many patterns can exceed the engine’s streaming limit. Shorten the sample or reduce the number of hits and try again.
+
+| Command | Fields and result |
+| --- | --- |
+| `clone_pattern` | Supply a placement and a new pattern ID. Add `own_sound:true` to give that occurrence an independent copy of the instrument, mixer and inserts. |
+| `import` | Supply a WAV path, start frame and optional lane for a Playlist clip. |
+| `load_pad` | Supply sampler ID, MIDI pitch and WAV path to assign a one-shot sound. |
+| `edit_patch` | Supply the effect ID and complete graph. Philoop checks playback and compiles a bypassed patch separately. Restore a rendered track to live playback before editing its inserts. |
+| `render_track` | Supply the track ID and optional lane. The resulting audio plays through the same mixer once. |
+| `restore_track` | Supply the track ID to resume the saved instrument, clips and effects. Restore before changing the instrument or inserts. Edits to pads and patterns must fit the original signal path. Render again to refresh the audio. |
+
+New desktop projects enable the Playlist automatically. In the API set `playlist:true` on `new` or `demo`. Omit it for classic scores. See the [score contract](endpin/docs/arrangement.md#playlist).
 
 ## Try a change
 
-1. Create a short song. Draw a few notes with **2**, then press **Space** to hear them and stop.
+1. Open a Glass pattern and draw notes in the Piano Roll. In the classic timeline use **2**. Press **Space** to hear them and stop.
 2. Select the track. Click the song title and choose **Sound source and controls**. The original starter source is readable here. **Draft C replacement** targets the selected instrument ID, preserving its notes. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool. **Reset draft** restores the saved processor at the displayed ID. For an unsaved insert, Reset restores its template and keeps its new ID and track assignment.
 3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `philoop-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
 4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in Project. These buttons remember this window's latest sound change. Later note edits survive. If another writer changed that same sound, review the new version before continuing.

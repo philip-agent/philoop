@@ -1,0 +1,647 @@
+//! A single project, exercised through the same requests as the desktop.
+use anyhow::Result;
+use philoop::Desk;
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn song(dir: &Path) -> Result<(Desk, Value)> {
+    let path = dir.join("song.sqlite");
+    let mut desk = Desk::default();
+    let v = desk.request(
+        &json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}),
+        false,
+    )?;
+    Ok((desk, v))
+}
+fn hear(desk: &Desk, v: &Value) -> Result<Vec<[f32; 2]>> {
+    desk.preview(v["token"].as_str().unwrap(), &json!([0, 768000]))
+}
+
+#[test]
+fn shared_kit_and_cloned_ending_survive_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    assert_eq!(v["score"]["clips"], json!({}));
+    assert_eq!(v["score"]["notes"], json!({}));
+    let original = hear(&desk, &v)?;
+    let a=desk.request(&json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","patterns","beat","events","fill"],"value":{"tick":1920,"duration":240,"pitch":38,"velocity":110}}]}),false)?;
+    let shared = hear(&desk, &a)?;
+    for bar in 0..8 {
+        let at = bar * 96000 + 48000;
+        assert_ne!(original[at..at + 500], shared[at..at + 500]);
+    }
+    let stale = desk.request(
+        &json!({"op":"clone_pattern","token":v["token"],"placement":"beat7","id":"ending"}),
+        false,
+    );
+    assert!(stale.is_err());
+    let b = desk.request(
+        &json!({"op":"clone_pattern","token":a["token"],"placement":"beat7","id":"ending"}),
+        false,
+    )?;
+    assert_eq!(shared, hear(&desk, &b)?);
+    let c = desk.request(
+        &json!({"op":"arrange","token":b["token"],"edits":[
+            {"path":["playlist","patterns","ending","events","fill","tick"],"value":1970},
+            {"path":["playlist","placements","beat7","lane"],"value":4},
+            {"path":["playlist","markers","Turn"],"value":720013}
+        ]}),
+        false,
+    )?;
+    let last = hear(&desk, &c)?;
+    assert_eq!(shared[..720000], last[..720000]);
+    assert_ne!(shared[720000..], last[720000..]);
+    let mut other = Desk::default();
+    let reopened = other.request(
+        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        false,
+    )?;
+    assert_eq!(last, hear(&other, &reopened)?);
+    let peer=other.request(&json!({"op":"arrange","token":c["token"],"edits":[{"path":["playlist","markers","End"],"value":767939}]}),false)?;
+    let undo = desk.request(
+        &json!({"op":"reverse_edit","token":peer["token"],"target":c["token"]}),
+        false,
+    )?;
+    assert_eq!(undo["score"]["playlist"]["markers"]["End"], 767939);
+    assert_eq!(shared, hear(&desk, &undo)?);
+    Ok(())
+}
+
+#[test]
+fn undo_keeps_a_peers_other_hit_in_a_shared_pattern() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut first, start) = song(dir.path())?;
+    let mut peer = Desk::default();
+    peer.request(
+        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        false,
+    )?;
+    let edit = |v: &Value, key: &str, velocity: u8| {
+        json!({
+            "op":"arrange","token":v["token"],"edits":[
+                {"path":["playlist","patterns","beat","events",key,"velocity"],"value":velocity}
+            ]
+        })
+    };
+    let kick = first.request(&edit(&start, "36-0", 42), false)?;
+    let snare = peer.request(&edit(&kick, "38-4", 87), false)?;
+    let undo = first.request(
+        &json!({"op":"reverse_edit","token":snare["token"],"target":kick["token"]}),
+        false,
+    )?;
+    let hits = &undo["score"]["playlist"]["patterns"]["beat"]["events"];
+    assert_eq!(hits["36-0"]["velocity"], 105);
+    assert_eq!(hits["38-4"]["velocity"], 87);
+    let changed = peer.request(&edit(&undo, "36-0", 78), false)?;
+    assert!(first
+        .request(
+            &json!({"op":"reverse_edit","token":changed["token"],"target":undo["token"]}),
+            false
+        )
+        .is_err());
+    assert_eq!(
+        peer.request(&json!({"op":"inspect"}), false)?["token"],
+        changed["token"]
+    );
+    Ok(())
+}
+
+#[test]
+fn waveform_edits_keep_independent_beat_and_frame_endpoints() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, song) = song(dir.path())?;
+    let clips = desk.request(
+        &json!({"op":"arrange","token":song["token"],"edits":[
+            {"path":["clips","beats"],"value":{"take":"Kick","span":[{"beat":1},{"beat":2}]}},
+            {"path":["clips","mixed"],"value":{"take":"Snare","span":[12000,{"beat":1}]}}
+        ]}),
+        false,
+    )?;
+    let trimmed = desk.request(
+        &json!({"op":"arrange","token":clips["token"],"edits":[
+            {"path":["clips","beats","span"],"frames":[24000,36000]},
+            {"path":["clips","mixed","span"],"frames":[36000,48000]}
+        ]}),
+        false,
+    )?;
+    assert_eq!(
+        trimmed["score"]["clips"]["beats"]["span"][0],
+        json!({"beat":1})
+    );
+    assert_eq!(trimmed["score"]["clips"]["mixed"]["span"][0], 36000);
+    let faster = desk.request(
+        &json!({"op":"arrange","token":trimmed["token"],"edits":[
+            {"path":["tempo"],"value":[[0,150]]}
+        ]}),
+        false,
+    )?;
+    let score = &faster["score"];
+    let bounds = |id: &str| endpin_session::span(score, 48000, 768000, &score["clips"][id]["span"]);
+    assert_eq!(bounds("beats")?, [19200, 28800]);
+    assert_eq!(bounds("mixed")?, [36000, 38400]);
+    Ok(())
+}
+
+#[test]
+fn render_preserves_live_sources_and_mix() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, mut state) = song(dir.path())?;
+    let before = hear(&desk, &state)?;
+    for track in ["kit", "backing"] {
+        let frozen = desk.request(
+            &json!({"op":"render_track","token":state["token"],"track":track,"lane":2}),
+            false,
+        )?;
+        assert_eq!(frozen["score"]["tracks"][track]["instruments"], json!([]));
+        assert!(frozen["score"]["playlist"]["renders"][track].is_object());
+        let printed = hear(&desk, &frozen)?;
+        assert_eq!(before.iter().zip(&printed).position(|(a, b)| a != b), None);
+        state = desk.request(
+            &json!({"op":"restore_track","track":track,"token":frozen["token"]}),
+            false,
+        )?;
+        assert!(state["score"]["playlist"]["renders"][track].is_null());
+        assert_eq!(before, hear(&desk, &state)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn streaming_limits_are_checked_in_both_edit_orders() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, start) = song(dir.path())?;
+    let wav = dir.path().join("long.wav");
+    std::fs::write(
+        &wav,
+        philoop::listen::wav(48000, &vec![[0.05, 0.03]; 288000], true)?,
+    )?;
+    let hits = |token: &Value, count: usize| {
+        let events = (0..count)
+            .map(|i| {
+                (
+                    format!("hat{i}"),
+                    json!({"pitch":42,"tick":192*i,"duration":120,"velocity":90}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        json!({"op":"arrange","token":token,"edits":[
+            {"path":["playlist","patterns","beat","events"],"value":events}
+        ]})
+    };
+    let load = |token: &Value| json!({"op":"load_pad","token":token,"sampler":"kit","pitch":42,"path":wav});
+    let refuse = |desk: &mut Desk, cmd: Value| -> Result<()> {
+        let err = desk.request(&cmd, false).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("too many streamed intervals"),
+            "{err:#}"
+        );
+        assert_eq!(
+            desk.request(&json!({"op":"inspect"}), false)?["token"],
+            cmd["token"]
+        );
+        Ok(())
+    };
+    let many = desk.request(&hits(&start["token"], 17), false)?;
+    refuse(&mut desk, load(&many["token"]))?;
+    let fewer = desk.request(&hits(&many["token"], 16), false)?;
+    let full = desk.request(&load(&fewer["token"]), false)?;
+    let before = hear(&desk, &full)?;
+    refuse(&mut desk, hits(&full["token"], 17))?;
+    assert_eq!(before, hear(&desk, &full)?);
+    Ok(())
+}
+
+#[test]
+fn playlist_refuses_destructive_or_unplayable_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, state) = song(dir.path())?;
+    let source = &state["score"]["instruments"]["01"]["source"];
+    assert!(source.is_string());
+    for (edit, reason) in [
+        (
+            json!({"path":["takes","idle"],"value":source}),
+            "mono or stereo WAV",
+        ),
+        (
+            json!({"path":["takes","Kick"],"value":source}),
+            "mono or stereo WAV",
+        ),
+        (json!({"path":["playlist"]}), "Keep the Playlist"),
+        (
+            json!({"path":["clips","extra"],"value":{"take":"Kick","span":[0,12000],"gain":1e100}}),
+            "Clip gain",
+        ),
+    ] {
+        let err = desk
+            .request(
+                &json!({"op":"arrange","edits":[edit],"token":state["token"]}),
+                false,
+            )
+            .unwrap_err();
+        assert!(format!("{err:#}").contains(reason), "{err:#}");
+        assert_eq!(
+            desk.request(&json!({"op":"inspect"}), false)?["token"],
+            state["token"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rendered_sampler_retains_a_playable_live_layout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, state) = song(dir.path())?;
+    let path = dir.path().join("Mono.wav");
+    let mut wav = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    wav.write_sample(4096i16)?;
+    wav.finalize()?;
+    let stereo = json!({"op":"patch","graph":{"nodes":{
+        "l":{"op":"input","channel":0},"r":{"op":"input","channel":1}
+    },"outputs":["l","r"]}});
+    let s = desk.request(
+        &json!({"op":"arrange","token":state["token"],"edits":[
+            {"path":["effects","pair"],"value":stereo},
+            {"path":["tracks","kit","effects"],"value":["pair"]}
+        ]}),
+        false,
+    )?;
+    let live = desk.request(
+        &json!({"op":"load_pad","sampler":"kit","pitch":55,"path":path,"token":s["token"]}),
+        false,
+    )?;
+    let original = hear(&desk, &live)?;
+    let frozen = desk.request(
+        &json!({"op":"render_track","track":"kit","token":live["token"]}),
+        false,
+    )?;
+    let t = &frozen["token"];
+    let edit = json!({"path":["playlist","patterns","beat","events"],"value":{
+        "hit":{"tick":0,"pitch":55,"duration":240,"velocity":90}
+    }});
+    let err = desk
+        .request(&json!({"op":"arrange","edits":[edit],"token":t}), false)
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("Cannot restore live playback"),
+        "{err:#}"
+    );
+    let restored = desk.request(
+        &json!({"op":"restore_track","track":"kit","token":t}),
+        false,
+    )?;
+    assert_eq!(original, hear(&desk, &restored)?);
+    Ok(())
+}
+
+#[test]
+fn inactive_patch_edits_cannot_break_restore_or_reconnect() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, live) = song(dir.path())?;
+    let original = hear(&desk, &live)?;
+    let mut graph = live["score"]["effects"]["colour"]["graph"].clone();
+    graph["nodes"]["warm_l"]["input"] = json!("warm_l");
+    let reject = |desk: &mut Desk, state: &Value, reason: &str| -> Result<()> {
+        for cmd in [
+            json!({"op":"edit_patch","id":"colour","graph":graph,"token":state["token"]}),
+            json!({"op":"arrange","token":state["token"],"edits":[
+                {"path":["effects","colour","graph"],"value":graph}
+            ]}),
+        ] {
+            let err = desk.request(&cmd, false).unwrap_err();
+            assert!(format!("{err:#}").contains(reason), "{err:#}");
+            assert_eq!(
+                desk.request(&json!({"op":"inspect"}), false)?["token"],
+                state["token"]
+            );
+        }
+        Ok(())
+    };
+    let frozen = desk.request(
+        &json!({"op":"render_track","track":"backing","token":live["token"]}),
+        false,
+    )?;
+    reject(&mut desk, &frozen, "Restore live playback")?;
+    let voice = json!({"path":["instruments","01","params","voice"], "value":"Unknown"});
+    let err = desk
+        .request(
+            &json!({"op":"arrange","edits":[voice],"token":frozen["token"]}),
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("Restore live playback"),
+        "{err:#}"
+    );
+    let restored = desk.request(
+        &json!({"op":"restore_track","track":"backing","token":frozen["token"]}),
+        false,
+    )?;
+    assert_eq!(hear(&desk, &restored)?, original);
+    let route = |state: &Value, effects: Value| {
+        json!({"op":"arrange","token":state["token"],
+        "edits":[{"path":["tracks","backing","effects"],"value":effects}]})
+    };
+    let bypassed = desk.request(&route(&restored, json!([])), false)?;
+    reject(&mut desk, &bypassed, "cycle")?;
+    let connected = desk.request(&route(&bypassed, json!(["colour"])), false)?;
+    assert_eq!(hear(&desk, &connected)?, original);
+    Ok(())
+}
+
+#[test]
+fn a_render_reserves_its_live_instruments_and_inserts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, song) = song(dir.path())?;
+    let before = hear(&desk, &song)?;
+    let frozen = desk.request(
+        &json!({"op":"render_track","track":"backing","token":song["token"]}),
+        false,
+    )?;
+    for (kind, ids) in [
+        ("instruments", json!(["02", "01"])),
+        ("effects", json!(["colour"])),
+    ] {
+        let req = json!({"op":"arrange","token":frozen["token"],"edits":[
+            {"path":["tracks","02",kind],"value":ids}
+        ]});
+        let err = desk.request(&req, false).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Invalid render on backing"),
+            "{err:#}"
+        );
+    }
+    let restored = desk.request(
+        &json!({"op":"restore_track","track":"backing","token":frozen["token"]}),
+        false,
+    )?;
+    assert_eq!(
+        hear(&desk, &restored)?
+            .iter()
+            .zip(before)
+            .position(|(a, b)| *a != b),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn deleting_a_named_interval_preserves_parked_audio() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, song) = song(dir.path())?;
+    let added=desk.request(&json!({"op":"arrange","token":song["token"],"edits":[
+        {"path":["regions"],"value":{"A":[0,12000]}},
+        {"path":["clips","extra"],"value":{"take":"Kick","track":"kit","span":"A","fade_out":4000}}
+    ]}),false)?;
+    let before = hear(&desk, &added)?;
+    let frozen = desk.request(
+        &json!({"op":"render_track","track":"kit","token":added["token"]}),
+        false,
+    )?;
+    for regions in [json!({}), json!({"A":[0,3000]})] {
+        assert!(desk
+            .request(
+                &json!({"op":"arrange","token":frozen["token"],"edits":[
+                    {"path":["regions"],"value":regions}
+                ]}),
+                false
+            )
+            .is_err());
+    }
+    let cleared = desk.request(
+        &json!({"op":"section","token":frozen["token"],"name":"A","remove":true}),
+        false,
+    )?;
+    let restored = desk.request(
+        &json!({"op":"restore_track","track":"kit","token":cleared["token"]}),
+        false,
+    )?;
+    assert_eq!(
+        restored["score"]["clips"]["extra"]["span"],
+        json!([0, 12000])
+    );
+    assert_eq!(
+        hear(&desk, &restored)?
+            .iter()
+            .zip(before)
+            .position(|(a, b)| *a != b),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_pattern_is_atomic() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    for (field, value) in [
+        ("instrument", json!(["kit", "01"])),
+        ("clips", json!({})),
+        ("patterns", json!({})),
+        ("instrument", json!("unknown")),
+        (
+            "events",
+            json!({"bad":{"tick":2,"pitch":111,"velocity":90,"duration":500}}),
+        ),
+    ] {
+        let result=desk.request(&json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","patterns","beat",field],"value":value}]}),false);
+        assert!(result.is_err(), "{field}");
+    }
+    assert_eq!(
+        desk.request(&json!({"op":"inspect"}), false)?["token"],
+        v["token"]
+    );
+    Ok(())
+}
+
+#[test]
+fn independent_sound_automation_and_nested_undo() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let original = hear(&desk, &v)?;
+    let copied=desk.request(&json!({"op":"clone_pattern","id":"quiet","placement":"chord7","own_sound":true,"token":v["token"]}),false)?;
+    assert_eq!(
+        copied["score"]["playlist"]["patterns"]["quiet"]["instrument"],
+        "part-quiet"
+    );
+    let before = hear(&desk, &copied)?;
+    assert_eq!(original[..672000], before[..672000]);
+    let mut graph = copied["score"]["effects"]["fx0-quiet"]["graph"].clone();
+    graph["nodes"]["warm_l"]["input"] = json!("warm_l");
+    assert!(desk
+        .request(
+            &json!({"op":"edit_patch","id":"fx0-quiet","graph":graph,"token":copied["token"]}),
+            false
+        )
+        .is_err());
+    let p = json!([
+        "effects",
+        "fx0-quiet",
+        "graph",
+        "nodes",
+        "Brightness",
+        "events"
+    ]);
+    let automate = |token: &Value, v| json!({"op":"arrange","token":token,"edits":[{"path":p,"value":[{"frame":672000,"value":v,"ramp":96000}]}]});
+    let a = desk.request(&automate(&copied["token"], 260), false)?;
+    let changed = hear(&desk, &a)?;
+    assert_eq!(changed[..672000], before[..672000]);
+    assert_ne!(changed[672000..], before[672000..]);
+    let b = desk.request(&automate(&a["token"], 1600), false)?;
+    let reverse = |from: &Value, target: &Value| json!({"op":"reverse_edit","token":from["token"],"target":target["token"]});
+    assert!(desk.request(&reverse(&b, &a), false).is_err());
+    let ub = desk.request(&reverse(&b, &b), false)?;
+    let ua = desk.request(&reverse(&ub, &a), false)?;
+    assert_eq!(ua["digest"], copied["digest"]);
+    let ra = desk.request(&reverse(&ua, &ua), false)?;
+    let rb = desk.request(&reverse(&ra, &ub), false)?;
+    assert_eq!(rb["digest"], b["digest"]);
+    Ok(())
+}
+
+#[test]
+fn markers_and_lanes_leave_tails_intact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let a=desk.request(&json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","patterns","beat","events","pickup"],"value":{"tick":3839,"duration":120,"pitch":38,"velocity":127}}]}),false)?;
+    let before = hear(&desk, &a)?;
+    let b = desk.request(
+        &json!({"op":"arrange","token":a["token"],"edits":[
+            {"path":["playlist","placements","beat3","lane"],"value":15},
+            {"path":["playlist","markers","Turn"],"value":96000},
+            {"path":["playlist","markers","Opening"]}
+        ]}),
+        false,
+    )?;
+    assert_eq!(before, hear(&desk, &b)?);
+    assert_eq!(
+        desk.preview(b["token"].as_str().unwrap(), &json!([95940, 97000]))?,
+        before[95940..97000]
+    );
+    Ok(())
+}
+
+#[test]
+fn live_deletion_cannot_break_a_render_or_audio_lane() -> Result<()> {
+    use endpin_session::{Session, Stop};
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let source = dir
+        .path()
+        .join(v["score"]["takes"]["Kick"].as_str().unwrap());
+    let imported = desk.request(
+        &json!({"op":"import","path":source,"start":100,"lane":3,"token":v["token"]}),
+        false,
+    )?;
+    let clip = imported["score"]["clips"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    let frozen = desk.request(
+        &json!({"op":"render_track","track":"kit","token":imported["token"]}),
+        false,
+    )?;
+    let render = frozen["score"]["playlist"]["renders"]["kit"]["clip"]
+        .as_str()
+        .unwrap();
+    for change in [
+        json!({"path":["playlist","samplers","kit","track"],"value":"02"}),
+        json!({"path":["playlist","samplers","second"],"value":{"track":"kit","pads":{}}}),
+    ] {
+        let attempt = desk.request(
+            &json!({"op":"arrange","token":frozen["token"],"edits":[change]}),
+            false,
+        );
+        assert!(attempt.is_err(), "A rendered sampler route was changed");
+    }
+    let path = dir.path().join("song.sqlite");
+    let mut live = Session::open_native(&path, "performer", Stop::default())?;
+    for id in [clip, render] {
+        let res = live.command(
+            json!({"op":"commit","version":live.status()["version"],"gesture":id,
+            "edits":[{"path":["clips",id]}]}),
+        );
+        assert!(res.is_err(), "A dangling reference was accepted");
+        let reopened = Desk::default().request(&json!({"op":"open","path":path}), false)?;
+        assert_eq!(reopened["token"], frozen["token"]);
+        assert_eq!(reopened["score"]["clips"], frozen["score"]["clips"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let wav = dir
+        .path()
+        .join(v["score"]["takes"]["Kick"].as_str().unwrap());
+    let a = desk.request(
+        &json!({"op":"arrange","token":v["token"],"edits":[
+            {"path":["clips"]},{"path":["takes"]},
+            {"path":["playlist","samplers","kit","pads"],"value":{}},
+            {"path":["playlist","patterns","beat","events"],"value":{}}
+        ]}),
+        false,
+    )?;
+    assert!(a["score"].get("clips").is_none() && a["score"].get("takes").is_none());
+    for cmd in [
+        json!({"op":"render_track","track":"backing"}),
+        json!({"op":"load_pad","sampler":"kit","pitch":36,"path":wav}),
+        json!({"op":"import","path":wav,"start":1000,"lane":4}),
+    ] {
+        let mut cmd = cmd;
+        cmd["token"] = desk.request(&json!({"op":"inspect"}), false)?["token"].clone();
+        let b = desk.request(&cmd, false)?;
+        assert!(b["score"]["takes"].is_object());
+        let restored = desk.request(
+            &json!({"op":"reverse_edit","token":b["token"],"target":b["token"]}),
+            false,
+        )?;
+        assert_eq!(restored["digest"], a["digest"]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "build the trusted, synthetic Flare and Veil examples"]
+fn clone_compiled_chain_with_no_recompilation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let mut specs = vec![];
+    for (id, kind) in [("lead", "instrument"), ("drive", "effect")] {
+        let spec = philoop::typed::template(kind)?;
+        let reviewed: airlathe_core::processor::Spec = serde_json::from_value(spec.clone())?;
+        let mut input = json!({"id":id,"spec":spec,"authorized_digest":reviewed.digest(),"params":{},"previous":null});
+        if kind == "instrument" {
+            input["voices"] = json!(5);
+        }
+        specs.push(input);
+    }
+    let proposal = desk.request(
+        &json!({"op":"propose","token":v["token"],"processors":specs,"edits":[
+            {"path":["tracks","new"],"value":{"instruments":["lead"],"effects":["drive"]}},
+            {"path":["playlist","patterns","chord","instrument"],"value":"lead"}
+        ]}),
+        false,
+    )?;
+    let built=desk.request(&json!({"op":"adopt","ticket":proposal["ticket"],"token":v["token"],"checked":proposal["checked"]}),false)?;
+    let cloned=desk.request(&json!({"op":"clone_pattern","token":built["token"],"placement":"chord7","id":"new-voice","own_sound":true}),false)?;
+    let score = &cloned["score"];
+    assert_eq!(
+        score["instruments"]["part-new-voice"],
+        score["instruments"]["lead"]
+    );
+    assert_eq!(score["effects"]["fx0-new-voice"], score["effects"]["drive"]);
+    assert!(hear(&desk, &cloned)?.iter().any(|s| s[0] != 0.));
+    Ok(())
+}

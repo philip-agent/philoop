@@ -1,0 +1,80 @@
+//! Explicit trusted stdio entry point. The short-lived listen-only lease has
+//! a separate entry point and never grants access to this command dispatcher.
+use crate::Desk;
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+
+pub fn describe() -> Value {
+    json!({
+        "session":"Use new with playlist:true or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
+        "operations":[
+            "describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
+            "import","load_pad","render_track","restore_track","reverse_edit","source","digest",
+            "typed_template","read_python","propose","adopt","authorize","edit","listen","handoff",
+            "publish","fork","export","bundle","undo","redo","preview_revert","revert","section"
+        ],
+        "playlist":{
+            "time":"960 ticks per beat, 240 per sixteenth. Markers and audio use frames.",
+            "arrange":"One transaction of edits [{path:[...],value:...}]. Omit value to remove an existing entry. Edit playlist.patterns[id].events to change every placement.",
+            "note":{"tick":0,"duration":240,"pitch":36,"velocity":95},
+            "placement":{"pattern":"beat","tick":0,"lane":0},
+            "clone_pattern":"placement, id (new pattern ID). Only the specified placement changes. Set own_sound:true to duplicate its instrument, mixer and inserts.",
+            "edit_patch":"id (patch effect), graph (nodes and outputs). Validate playback before committing.",
+            "load_pad":"sampler, pitch, path (WAV). Import uses path, start frame and optional lane.",
+            "render_track":"track, optional lane. Places a pre-fader render and suspends the original. restore_track takes track.",
+            "reverse_edit":"target (the token returned by the edit), token (current). Reverses only that operation if no later edit overlaps it."
+        }
+    })
+}
+
+fn dispatch(desk: &mut Desk, request: &Value, ready: &mut bool) -> Value {
+    let mut reply = json!({"jsonrpc":"2.0","id":request["id"]});
+    let params = &request["params"];
+    match request["method"].as_str() {
+        Some("initialize") => {
+            *ready = true;
+            let version = params["protocolVersion"]
+                .as_str()
+                .filter(|s| matches!(*s, "2025-03-26" | "2025-06-18"))
+                .unwrap_or("2025-11-25");
+            reply["result"] = json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"philoop","version":env!("CARGO_PKG_VERSION")}});
+        }
+        Some("ping") => reply["result"] = json!({}),
+        Some("tools/list") if *ready => {
+            reply["result"] = json!({"tools":[{
+                "name":"philoop","description":"Trusted local Philoop JSON command. Start with describe. Open or create an editable song, inspect it, listen, edit, reverse or export using the same operations as philoop-agent.",
+                "inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string"}},"additionalProperties":true}
+            }]});
+        }
+        Some("tools/call") if *ready && params["name"] == "philoop" => {
+            let input = &params["arguments"];
+            reply["result"] = match desk.request(input, false) {
+                Ok(out) if input["op"] == "listen" => out,
+                Ok(out) => json!({"content":[{"type":"text","text":out.to_string()}]}),
+                Err(error) => {
+                    json!({"isError":true,"content":[{"type":"text","text":format!("{error:#}")}]})
+                }
+            }
+        }
+        _ => reply["error"] = json!({"code":-32601,"message":"Unknown method or tool"}),
+    }
+    reply
+}
+
+pub fn serve(input: impl BufRead, mut output: impl Write) -> Result<()> {
+    let mut desk = Desk::default();
+    let mut ready = false;
+    for line in input.lines() {
+        let reply = match serde_json::from_str::<Value>(&line?) {
+            Ok(value) if value.get("id").is_none() => continue,
+            Ok(request) => dispatch(&mut desk, &request, &mut ready),
+            Err(_) => {
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Invalid JSON"}})
+            }
+        };
+        writeln!(output, "{reply}")?;
+        output.flush()?;
+    }
+    Ok(())
+}

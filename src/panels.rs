@@ -301,6 +301,10 @@ impl Studio {
                             stay = false;
                             self.import(s);
                         }
+                        if ui.button("After Hours").clicked() {
+                            stay = false;
+                            self.send(json!({"op":"demo","playlist":true,"bpm":120}));
+                        }
                         if ui.button("Night Bloom demo").clicked() {
                             stay = false;
                             self.send(json!({"op":"demo"}));
@@ -329,7 +333,7 @@ impl Studio {
                 }
             }
             Dialog::New => {
-                ui.label("Start with four instruments and a blank canvas. The song and its edit history inherit the permissions of the folder you choose.");
+                ui.label("Start with a sampler kit, four instruments and a blank beat. The song and its edit history inherit the permissions of the folder you choose.");
                 ui.add(Slider::new(&mut self.bpm, 60..=200).text("BPM"));
                 ui.add(Slider::new(&mut self.seconds, 1..=600).text("Seconds"));
                 if ui.button("Create song…").clicked() {
@@ -339,7 +343,7 @@ impl Studio {
                         .save_file()
                     {
                         self.send(
-                            json!({"op":"new","path":path,"bpm":self.bpm,"seconds":self.seconds}),
+                            json!({"op":"new","playlist":true,"path":path,"bpm":self.bpm,"seconds":self.seconds}),
                         );
                         stay = false;
                     }

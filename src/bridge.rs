@@ -21,6 +21,30 @@ pub struct Song {
     pub regions: Vec<Region>,
     pub tracks: Vec<Track>,
     pub ticks: Vec<u64>,
+    pub pages: Option<Pages>,
+}
+
+#[derive(Deserialize)]
+pub struct Pages {
+    pub playlist: endpin_session::playlist::Playlist,
+    #[serde(deserialize_with = "playlist_clock")]
+    pub clock: endpin_session::Clock,
+    pub bounds: std::collections::HashMap<String, [u64; 2]>,
+    pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
+    pub tracks: Value,
+    pub effects: Value,
+    pub instruments: Value,
+}
+
+fn playlist_clock<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<endpin_session::Clock, D::Error> {
+    let (rate, frames, tempo): (u32, u64, Value) = Deserialize::deserialize(input)?;
+    let mut timing = serde_json::json!({});
+    if !tempo.is_null() {
+        timing["tempo"] = tempo;
+    }
+    endpin_session::Clock::new(rate, frames, &timing).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize, Clone, PartialEq, Eq)]
@@ -34,6 +58,8 @@ pub struct Region {
 pub struct Track {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub mono_insert: bool,
     pub instrument: Option<String>,
     #[serde(default)]
     pub instruments: Vec<String>,
@@ -65,6 +91,8 @@ pub struct Clip {
     pub start: u64,
     pub end: u64,
     pub wave: Vec<f32>,
+    #[serde(default)]
+    pub source_rate: u64,
     #[serde(default)]
     pub offset: u64,
     #[serde(default = "unit_speed")]
@@ -124,6 +152,7 @@ pub struct Event {
     pub created: Vec<String>,
     pub report: Option<Value>,
     pub studio: Option<Value>,
+    pub receipt: Option<Value>,
     pub studio_error: Option<String>,
     pub review: Option<Value>,
     pub reply: Option<String>,

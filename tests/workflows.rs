@@ -317,12 +317,19 @@ fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
         }
         return Ok(());
     }
+    for playlist in [false, true] {
+        verify_sibling_access(playlist)?;
+    }
+    Ok(())
+}
+
+fn verify_sibling_access(playlist: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::write(root.join("sibling.txt"), b"")?;
     let mut d = Desk::default();
     let created = d.request(
-        &json!({"op":"new","demo":true,"path":root.join("song.sqlite")}),
+        &json!({"op":"new","demo":true,"playlist":playlist,"path":root.join("song.sqlite")}),
         false,
     )?;
     let input = tempfile::NamedTempFile::new_in(root)?;

@@ -18,6 +18,41 @@ pub(super) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()
     Ok(())
 }
 
+// Remember only explicit, validated inverses. A later hand edit that happens
+// to restore the old value is still an overlapping edit, even on a playlist.
+pub(super) fn link(tx: &Transaction, seq: u64, target: &str) -> Result<()> {
+    let (_, target) = target.rsplit_once('.').context("invalid target token")?;
+    let target = target.parse::<u64>()?;
+    ensure!(target < seq, "invalid reversal order");
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS playlist_reversals(sequence INTEGER PRIMARY KEY, target INTEGER NOT NULL)")?;
+    tx.execute(
+        "INSERT INTO playlist_reversals VALUES(?,?)",
+        params![seq, target],
+    )?;
+    Ok(())
+}
+
+fn paired(tx: &Transaction, seq: u64, last: u64) -> Result<BTreeSet<u64>> {
+    let mut cancelled = BTreeSet::new();
+    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='playlist_reversals')",[],|r|r.get(0))?;
+    if exists {
+        // A redo cancels its undo. Never skip a reversal of the requested
+        // edit itself, or one whose target predates the requested edit.
+        let mut q=tx.prepare("SELECT sequence,target FROM playlist_reversals WHERE target>? AND sequence<=? ORDER BY sequence DESC")?;
+        let mut rows = q.query(params![seq, last])?;
+        while let Some(row) = rows.next()? {
+            let action: u64 = row.get(0)?;
+            let target: u64 = row.get(1)?;
+            ensure!(action > target, "invalid reversal order");
+            if !cancelled.contains(&action) {
+                cancelled.insert(action);
+                cancelled.insert(target);
+            }
+        }
+    }
+    Ok(cancelled)
+}
+
 pub(super) fn controls(edits: &[Value], score: &Value) -> bool {
     edits.iter().all(|e| {
         let p = &e["path"];
@@ -77,6 +112,11 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     let inverse: Vec<Value> = serde_json::from_str(&inverse)?;
     let original: Vec<Value> = serde_json::from_str(&edits)?;
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
+    let cancelled = if current.get("playlist").is_some() {
+        paired(&tx, seq, last)?
+    } else {
+        BTreeSet::new()
+    };
     let mut query =
         tx.prepare("SELECT sequence,edits FROM changes WHERE sequence>? ORDER BY sequence")?;
     let mut rows = query.query([seq])?;
@@ -84,6 +124,9 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     while let Some(row) = rows.next()? {
         pos += 1;
         ensure!(row.get::<_, u64>(0)? == pos, "gap in workspace history");
+        if cancelled.contains(&pos) {
+            continue;
+        }
         for edit in serde_json::from_str::<Vec<Value>>(&row.get::<_, String>(1)?)? {
             let k = key(&edit)?;
             let overlap = (1..=k.len()).any(|n| keys.contains(&k[..n]))

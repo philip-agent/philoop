@@ -111,7 +111,7 @@ fn names(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
-fn patch(spec: &Value, score: &Score) -> Result<Box<dyn Effect>> {
+pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<dyn Effect>> {
     ensure!(
         spec.get("inputs")
             .is_none_or(|p| p.as_object().is_some_and(|m| m.is_empty()))

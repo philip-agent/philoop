@@ -1,0 +1,127 @@
+use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdout, Stdio},
+};
+
+struct Caller {
+    child: Child,
+    reader: BufReader<ChildStdout>,
+    mcp: bool,
+}
+impl Caller {
+    fn start(mcp: bool) -> Result<Self> {
+        let mut cmd = airlathe_core::helper(env!("CARGO_BIN_EXE_philoop-agent"));
+        if mcp {
+            cmd.arg("--mcp");
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let mut client = Self { child, reader, mcp };
+        if mcp {
+            let init=client.post(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}))?;
+            assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+            let info = client.post(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))?;
+            assert_eq!(info["result"]["tools"][0]["name"], "philoop");
+        }
+        Ok(client)
+    }
+    fn post(&mut self, cmd: Value) -> Result<Value> {
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{cmd}")?;
+        input.flush()?;
+        let mut line = String::new();
+        self.reader.read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
+    fn call(&mut self, cmd: Value) -> Result<Value> {
+        if !self.mcp {
+            let v = self.post(cmd)?;
+            ensure!(v.get("error").is_none(), "{}", v["error"]);
+            return Ok(v);
+        }
+        let v=self.post(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"philoop","arguments":cmd}}))?;
+        let r = &v["result"];
+        ensure!(r["isError"] != true, "{r}");
+        if cmd["op"] == "listen" {
+            return Ok(r.clone());
+        }
+        Ok(serde_json::from_str(
+            r["content"][0]["text"]
+                .as_str()
+                .context("No command response")?,
+        )?)
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn two_processes_one_playlist() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("beat.sqlite");
+    let wav = dir.path().join("direct.wav");
+    std::fs::write(
+        &wav,
+        philoop::listen::wav(48000, &[[0.25, -0.5]; 12000], false)?,
+    )?;
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
+    let opened = mcp.call(json!({"op":"open","path":path}))?;
+    assert_eq!(new["digest"], opened["digest"]);
+    let sampler = mcp.call(
+        json!({"op":"load_pad","sampler":"kit","pitch":55,"path":wav,"token":new["token"]}),
+    )?;
+    assert_eq!(sampler["score"]["clips"], json!({}));
+    let placed = cli
+        .call(json!({"op":"import","path":wav,"start":48000,"lane":0,"token":sampler["token"]}))?;
+    let beat=mcp.call(json!({"op":"arrange","token":placed["token"],"edits":[{"path":["playlist","patterns","beat","events","one"],"value":{"tick":0,"duration":240,"pitch":55,"velocity":127}}]}))?;
+    let target = dir.path().join("final.wav");
+    cli.call(json!({"op":"export","path":target,"token":beat["token"]}))?;
+    let data = hound::WavReader::open(target)?
+        .into_samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(data.len(), 192000);
+    assert!((data[0] - 0.19).abs() < 1e-6);
+    assert_eq!(data[24000], 0.);
+    assert_eq!(data[96000], 0.25);
+    let heard = mcp
+        .call(json!({"op":"listen","token":beat["token"],"arguments":{"start":0,"stop":96000}}))?;
+    let bytes = STANDARD.decode(
+        heard["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["type"] == "audio")
+            .context("Missing audio")?["data"]
+            .as_str()
+            .unwrap(),
+    )?;
+    let listen = hound::WavReader::new(std::io::Cursor::new(bytes))?
+        .into_samples::<i16>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(listen
+        .iter()
+        .copied()
+        .eq(data.iter().map(|s| (s * 32768.).round() as i16)));
+    let changed=mcp.call(json!({"op":"arrange","token":beat["token"],"edits":[{"path":["effects","colour","graph","nodes","Brightness","value"],"value":560}]}))?;
+    let read = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(
+        read["score"]["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        560
+    );
+    let undone =
+        cli.call(json!({"op":"reverse_edit","token":read["token"],"target":changed["token"]}))?;
+    let seen = mcp.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], undone["token"]);
+    assert_eq!(seen["digest"], beat["digest"]);
+    Ok(())
+}

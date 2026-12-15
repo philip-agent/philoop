@@ -11,7 +11,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     let tempo = json!({"tempo":[[0,bpm]]});
     let beat = |v: f64| ep::beat_frame(&tempo, RATE, &json!(v));
     let frames = if demo {
-        beat(64.)?
+        beat(if cmd["playlist"] == true { 32. } else { 64. })?
     } else if let Some(seconds) = cmd.get("seconds") {
         let n = seconds
             .as_u64()
@@ -54,7 +54,17 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
             json!({"name":name,"instruments":[id],"gain":gain,"pan":pan});
         score["instruments"][id] = json!({"op":"native","source":format!("{media}/Starter.rs"),"params":{"voice":voice,"delay":beat(0.75)?}});
     }
-    if demo {
+    if cmd["playlist"] == true {
+        super::arrangement::starter(&dir, &mut score, demo, frames)?;
+        for (id, name) in [
+            ("Kick", "Kick.wav"),
+            ("Snare", "Snare.wav"),
+            ("Hat", "Hat.wav"),
+        ] {
+            score["takes"][id] = json!(format!("{media}/{name}"));
+            pin(name)?;
+        }
+    } else if demo {
         phrase(&mut score);
         samples(&dir, beat)?;
         for (id, name, take, starts) in [

@@ -114,6 +114,7 @@ impl Studio {
     }
 
     pub(crate) fn abort(&mut self) {
+        self.pages.cancel_drag();
         self.cancel_preview();
         self.canvas.abort(&mut self.position);
         self.suppressed = true;
@@ -134,6 +135,12 @@ impl Studio {
             "undo" | "redo" => {
                 if self.gesture.is_some() || self.canvas.dragging() {
                     self.abort();
+                    return;
+                }
+                if self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
+                    if let Some(target) = self.pages.history(op == "undo") {
+                        self.send(json!({"op":"reverse_edit","target":target}));
+                    }
                     return;
                 }
                 return self.native(cmd);
@@ -315,8 +322,13 @@ impl Studio {
                 self.save_label = "Saved".into();
                 song.token = token.to_owned();
             }
-            song.undo = state["can_undo"] == true;
-            song.redo = state["can_redo"] == true;
+            if song.pages.is_some() {
+                song.undo = self.pages.history(true).is_some();
+                song.redo = self.pages.history(false).is_some();
+            } else {
+                song.undo = state["can_undo"] == true;
+                song.redo = state["can_redo"] == true;
+            }
         }
         for change in update.changes {
             if change.object.is_null() {

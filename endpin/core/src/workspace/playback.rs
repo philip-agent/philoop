@@ -5,6 +5,17 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::Path;
 use tempfile::NamedTempFile;
+
+/// Stage the same events and stream reservations as Play. A grid gesture
+/// needs to know whether the engine will accept the edit without waiting
+/// for every frame of the song to be rendered.
+pub(super) fn prepare(score: &Score, dir: &Path, registry: Registry) -> Result<()> {
+    let stop = Stop::default();
+    let epoch = stop.epoch();
+    let mut audio = Audio::prepare(score, dir, 128, Output::Manual, registry, stop, 1)?;
+    audio.engine.play(epoch, vec![[0, score.frames]], false)?;
+    Ok(())
+}
 pub(super) fn listen(
     path: &Path,
     v: &Value,
@@ -81,6 +92,37 @@ pub fn render(
         Ok(())
     })?;
     Ok(audio)
+}
+/// Stream a pre-fader, post-insert stem with the same scheduler as Play.
+/// The caller publishes the file only if the revision is still current.
+pub fn write_stem<W: std::io::Write + std::io::Seek>(
+    path: &Path,
+    expected: &str,
+    track: &str,
+    registry: Registry,
+    writer: W,
+) -> Result<()> {
+    let (v, _) = read(path, 0)?;
+    ensure!(v["token"] == expected, "Song changed before rendering");
+    let end = v["frames"].as_u64().context("frames")?;
+    ensure!(end <= (u32::MAX as u64 - 128) / 8, "WAV exceeds RIFF limit");
+    let mut wav = hound::WavWriter::new(
+        writer,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: v["rate"].as_u64().context("rate")?.try_into()?,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    listen_route(path, &v, registry, end, Some((track, true)), |_, block| {
+        for sample in block.iter().flatten() {
+            wav.write_sample(*sample)?;
+        }
+        Ok(())
+    })?;
+    wav.finalize()?;
+    Ok(())
 }
 pub(super) fn export(path: &Path, v: &Value, out: &Path, registry: Registry) -> Result<Value> {
     export_range(

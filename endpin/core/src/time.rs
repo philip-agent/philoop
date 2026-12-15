@@ -70,6 +70,22 @@ pub(crate) fn timing_extension(score: &Value) -> Value {
             }
         }
     }
+    // A render parks the original clips outside the active timeline. They
+    // remain editable sources whose exact beats determine restored samples.
+    for (track, render) in score["playlist"]["renders"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        for (id, clip) in render["clips"].as_object().into_iter().flatten() {
+            for i in 0..2 {
+                if let Some(value) = extra(&clip["span"][i]["beat"]) {
+                    out["playlist"]["renders"][track]["clips"][id][i.to_string()] =
+                        Value::String(value);
+                }
+            }
+        }
+    }
     out
 }
 
@@ -117,7 +133,8 @@ impl Clock {
         ensure!(!segments.is_empty(), "empty tempo");
         Ok(Self { segments, frames })
     }
-    pub(crate) fn position(&self, value: &Value) -> Result<u64> {
+    /// Resolve a frame or beat position without rebuilding the tempo map.
+    pub fn position(&self, value: &Value) -> Result<u64> {
         if let Some(f) = value.as_u64() {
             return Ok(f);
         }
@@ -150,6 +167,15 @@ impl Clock {
         ensure!(a < b && b <= self.frames, "span outside project or empty");
         Ok([a, b])
     }
+    fn beat_at(&self, frame: u64) -> Q {
+        let frame = Q::from_integer(frame.into());
+        let s = &self.segments[self.segments.partition_point(|p| p.frame <= frame) - 1];
+        &s.beat + (frame - &s.frame) / &s.step
+    }
+    /// Use the exact inverse tempo map, rounding only for drawing the playhead.
+    pub fn display_beat(&self, frame: u64) -> Option<f64> {
+        self.beat_at(frame).to_f64().filter(|v| v.is_finite())
+    }
     pub fn retime(&self, score: &Value, old: &Value, frames: [u64; 2]) -> Result<Value> {
         let original = self.span(score, old)?;
         if original == frames {
@@ -161,9 +187,7 @@ impl Clock {
                 continue;
             }
             pair[i] = if pair[i].get("beat").is_some() {
-                let frame = Q::from_integer(f.into());
-                let s = &self.segments[self.segments.partition_point(|p| p.frame <= frame) - 1];
-                let beat = &s.beat + (frame - &s.frame) / &s.step;
+                let beat = self.beat_at(f);
                 json!({"beat":format!("{}/{}",beat.numer(),beat.denom())})
             } else {
                 json!(f)

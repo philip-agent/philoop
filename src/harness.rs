@@ -801,6 +801,24 @@ impl Harness {
                     self.review = None;
                     self.catalog = Value::Null
                 }
+                if matches!(
+                    op,
+                    "arrange"
+                        | "edit_patch"
+                        | "clone_pattern"
+                        | "load_pad"
+                        | "render_track"
+                        | "restore_track"
+                        | "reverse_edit"
+                        | "import"
+                ) && result["score"].get("playlist").is_some()
+                {
+                    return Ok(json!({"status":"Song saved","receipt":{
+                        "op":op,"base":cmd["token"],"token":result["token"],"target":cmd["target"],
+                        "effect":cmd["id"],"submitted":cmd["submitted"],
+                        "reversible":result["reversible"],"path":desk.path()?
+                    }}));
+                }
                 if matches!(op, "section" | "import") {
                     result = json!({"status":"Song saved"})
                 }

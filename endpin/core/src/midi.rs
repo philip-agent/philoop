@@ -86,7 +86,7 @@ pub fn note_events(score: &Value, rate: u32, frames: u64, instrument: &str) -> R
         json!({"rate":rate,"frames":frames,"score":score,"output":"score/mix","layout":{"tracks":{}}}),
     )?;
     let mut result = vec![];
-    for (id, n) in rows(score, "notes")? {
+    for (id, n) in rows(&s.raw, "notes")? {
         s.validate("notes", id)?;
         if n["instrument"] != instrument {
             continue;

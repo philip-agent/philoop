@@ -76,7 +76,7 @@ try {
     }
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','AGENTS.md','NATIVE.md','README.md',
         'SESSION.md','audit.ps1','package.ps1','src/actions.rs','src/bench.rs','src/bridge.rs',
-        'src/lib.rs','src/typed.rs','src/rehearsal/processors.rs','src/rehearsal/processors/feedback.rs',
+        'src/lib.rs','src/mcp.rs','src/typed.rs','src/rehearsal/processors.rs','src/rehearsal/processors/feedback.rs',
         'src/rehearsal/processors/python.rs','tests/native.rs','Cargo.toml','Cargo.lock',
         'airlathe/.gitignore','airlathe/AGENTS.md','airlathe/README.md','airlathe/core/examples/processors/arc.json',
         'airlathe/core/examples/processors/glaze.json','airlathe/core/src/cli.rs','airlathe/core/src/processor/build.rs',

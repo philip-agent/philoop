@@ -8,6 +8,7 @@ use tools::batch;
 pub mod alignment;
 pub mod listening;
 pub mod midi;
+pub mod playlist;
 pub mod starter;
 pub mod takes;
 pub use alignment::calibrate;
@@ -17,9 +18,10 @@ pub use takes::{capture, passes, punch};
 mod program;
 mod workspace;
 pub use arrange::{arrange, beat_frame, span};
+pub use time::Clock;
 pub use workspace::{
-    apply_edits, diff, export_session, mix_graph, open_session, project, project_with_registry,
-    render, Playback,
+    apply_edits, diff, export_session, insert_channels, mix_graph, open_session, project,
+    project_with_registry, render, write_stem, Playback,
 };
 mod audio;
 mod migration;
@@ -220,7 +222,7 @@ impl Session {
     }
     pub fn snapshot(&self) -> Value {
         let mut state = self.status();
-        state["score"] = self.score.raw.clone();
+        state["score"] = self.score.authored();
         state
     }
     /// Cumulative block counts and nanoseconds from the independent paced sink.

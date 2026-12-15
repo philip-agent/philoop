@@ -1,8 +1,10 @@
 //! Shared, device-free authoring service. Only explicit requests can build or listen.
 //! Endpin owns validation, timeline, storage, history, and playback.
+mod arrangement;
 mod display;
 pub mod harness;
 pub mod listen;
+pub mod mcp;
 mod sources;
 pub use endpin_session::starter;
 mod template;
@@ -237,6 +239,7 @@ impl Desk {
         let op = field(cmd, "op")?;
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
+            "describe" => return Ok(mcp::describe()),
             "typed_template" => return typed::template(field(cmd, "kind")?),
             "read_python" => return typed::read(&target()?),
             "inspect" if cmd.get("path").is_some() => {
@@ -255,9 +258,14 @@ impl Desk {
             }
             "demo" | "new" | "open" => {
                 let mut path = if op == "demo" {
-                    let dir = home()?.join("Night Bloom - Studio");
+                    let title = if cmd["playlist"] == true {
+                        "After Hours"
+                    } else {
+                        "Night Bloom"
+                    };
+                    let dir = home()?.join(format!("{title} - Studio"));
                     fs::create_dir_all(&dir)?;
-                    editable(&dir.join("Night Bloom.sqlite"))?
+                    editable(&dir.join(format!("{title}.sqlite")))?
                 } else {
                     target()?
                 };
@@ -358,6 +366,8 @@ impl Desk {
             ep::project_with_registry(&path, req, self.grants.registry())
         };
         match op {
+            "arrange" | "edit_patch" | "clone_pattern" | "render_track" | "restore_track"
+            | "load_pad" | "reverse_edit" => self.arrangement(&view, cmd, actor),
             "preview_revert" => {
                 field(cmd, "target")?;
                 Ok(view)
@@ -508,6 +518,19 @@ impl Desk {
                             }
                         }
                     }
+                    // Preserve the same interval when a rendered track returns
+                    // to live playback after the region has been removed.
+                    for (track, render) in view["score"]["playlist"]["renders"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                    {
+                        for (id, clip) in render["clips"].as_object().into_iter().flatten() {
+                            if clip["span"] == name {
+                                edits.push(json!({"path":["playlist","renders",track,"clips",id,"span"],"value":bounds}));
+                            }
+                        }
+                    }
                 } else {
                     ensure!(
                         !name.is_empty() && regions.get(name).is_none(),
@@ -560,11 +583,25 @@ impl Desk {
                     .context("Missing filename")?
                     .to_string_lossy();
                 finish_import(&path, &name, &before, copy, || {
-                    run(json!({"op":"edit","files":{name.clone():before},"edits":[
-                        {"path":["tracks",key],"value":{"name":title}},
-                        {"path":["takes",key],"value":name},
-                        {"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}
-                    ]}))
+                    let mut edits = vec![
+                        json!({"path":["tracks",key],"value":{"name":title}}),
+                        json!({"path":["takes",key],"value":name}),
+                        json!({"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}),
+                    ];
+                    if view["score"].get("playlist").is_some() {
+                        let mut playlist = ep::playlist::Playlist::read(&view["score"])?;
+                        let lane = cmd
+                            .get("lane")
+                            .map(|v| v.as_u64().context("Expected lane"))
+                            .transpose()?
+                            .unwrap_or_default();
+                        playlist.lanes.insert(key.clone(), lane.try_into()?);
+                        edits.push(playlist.edit());
+                    }
+                    run(
+                        json!({"op":"edit","files":{name.clone():before},"edits":edits,
+                        "prepare":view["score"].get("playlist").is_some()}),
+                    )
                 })
             }
             _ => bail!("Unknown authoring operation {op}"),

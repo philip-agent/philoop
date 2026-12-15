@@ -1,0 +1,486 @@
+use super::*;
+use std::collections::BTreeMap;
+
+pub(super) struct Curve<'a> {
+    effect: &'a str,
+    name: &'a str,
+    node: &'a Value,
+}
+impl Curve<'_> {
+    fn limits(&self) -> (f64, f64) {
+        match self.name {
+            "Brightness" => (40., 20_000.),
+            _ => {
+                let base = self.node["value"].as_f64().unwrap_or_default();
+                (base.min(0.), base.max(1.) * 2.)
+            }
+        }
+    }
+    fn path(&self, key: &str) -> Value {
+        json!(["effects", self.effect, "graph", "nodes", self.name, key])
+    }
+}
+
+pub(super) fn curves(d: &Pages) -> Vec<Curve<'_>> {
+    let mut rows = vec![];
+    for (effect, spec) in d.effects.as_object().into_iter().flatten() {
+        if d.playlist
+            .renders
+            .values()
+            .any(|r| r.effects.contains(effect))
+        {
+            continue;
+        }
+        for (name, node) in spec["graph"]["nodes"].as_object().into_iter().flatten() {
+            if node["op"] == "control" {
+                rows.push(Curve { effect, name, node });
+            }
+        }
+    }
+    rows
+}
+
+fn names(row: &Value, kind: &str) -> Vec<String> {
+    row[kind]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn selected_track(app: &mut Studio, ui: &mut Ui, s: &Song) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, t) in s.tracks.iter().enumerate() {
+            let response = ui.selectable_label(app.track == i, &t.name);
+            app.pages.probe(&t.name, response.rect.center());
+            if response.clicked() {
+                app.choose_track(i);
+                app.pages.effect.clear();
+            }
+        }
+    });
+}
+
+fn node_block(p: &Painter, r: Rect, name: &str, description: &str, tint: Color32) {
+    p.block(r, 7, blend(PANEL, tint, 0.09));
+    p.outline(r, 7, blend(LINE, tint, 0.56));
+    let ink = p.with_clip_rect(r.shrink(4.).intersect(p.clip_rect()));
+    ink.bold(
+        r.min + vec2(10., 18.),
+        Align2::LEFT_CENTER,
+        name,
+        15.,
+        WHITE,
+    );
+    ink.label(
+        r.min + vec2(10., 40.),
+        Align2::LEFT_CENTER,
+        description,
+        12.,
+        tint,
+    );
+}
+
+impl Studio {
+    pub(super) fn curve_lane(&mut self, ui: &mut Ui, s: &Song, c: &Curve<'_>, r: Rect) {
+        let p = ui.painter();
+        let (lo, hi) = c.limits();
+        let px = |f: u64| r.left() + f as f32 / s.frames as f32 * r.width();
+        let py = |v: f64| r.bottom() - r.height() * ((v - lo) / (hi - lo)).clamp(0., 1.) as f32;
+        let tint = COLORS[1];
+        p.block(r, 4, rgb(0x272331));
+        let left = pos2(r.left() - 72., r.top() + 17.);
+        let label =
+            p.with_clip_rect(rect(left.x, r.top(), 71., r.height()).intersect(ui.clip_rect()));
+        label.bold(left, Align2::LEFT_CENTER, c.name, 12., tint);
+        label.label(
+            left + vec2(0., 21.),
+            Align2::LEFT_CENTER,
+            c.effect,
+            11.,
+            QUIET,
+        );
+        let response = ui.interact(
+            r,
+            self.pages.drag_id(ui, s, ("curve", c.effect, c.name)),
+            Sense::click(),
+        );
+        self.pages.probe(c.name, r.center());
+        let mut points = c.node["events"].as_array().cloned().unwrap_or_default();
+        let mut next_start = 0;
+        let mut continuous = true;
+        let mut prior = pos2(r.left(), py(c.node["value"].as_f64().unwrap_or(0.)));
+        for e in &points {
+            let at = e["frame"].as_u64().unwrap_or_default();
+            let ramp = e["ramp"].as_u64().unwrap_or_default();
+            next_start = if at == next_start && ramp > 0 && at.saturating_add(ramp) <= s.frames {
+                at + ramp
+            } else {
+                continuous = false;
+                0
+            };
+            let next = pos2(
+                px(at.saturating_add(ramp.saturating_sub(1)).min(s.frames)),
+                py(e["value"].as_f64().unwrap_or(0.)),
+            );
+            let corner = pos2(px(at), prior.y);
+            p.rule(prior, corner, tint);
+            p.line_segment([corner, next], Stroke::new(2_f32, tint));
+            p.circle_filled(next, 4., tint);
+            prior = next;
+        }
+        p.rule(prior, pos2(r.right(), prior.y), tint);
+        if !continuous {
+            p.label(
+                r.right_top() + vec2(-8., 11.),
+                Align2::RIGHT_CENTER,
+                "Custom event timing · edit in Source to preserve holds and jumps",
+                12.,
+                WHITE,
+            );
+            return;
+        }
+        if let Some(cursor) = response.hover_pos() {
+            let frame = (((cursor.x - r.left()) / r.width()) as f64 * s.frames as f64) as u64;
+            let frame = frame.min(s.frames - 1);
+            let value =
+                lo + (hi - lo) * ((r.bottom() - cursor.y) / r.height()).clamp(0., 1.) as f64;
+            p.circle_stroke(cursor, 4., Stroke::new(1_f32, WHITE));
+            p.label(
+                r.right_top() + vec2(-8., 11.),
+                Align2::RIGHT_CENTER,
+                &format!("{value:.2}  ·  click to add, right-click to remove"),
+                12.,
+                WHITE,
+            );
+            if response.clicked() || response.secondary_clicked() {
+                // Store the target frame of each point, then rebuild consecutive
+                // sample ramps. A ramp of N reaches the point on its Nth sample.
+                let mut knots: BTreeMap<u64, f64> = points
+                    .iter()
+                    .map(|e| {
+                        (
+                            e["frame"]
+                                .as_u64()
+                                .unwrap_or(0)
+                                .saturating_add(e["ramp"].as_u64().unwrap_or(0).saturating_sub(1)),
+                            e["value"].as_f64().unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                if response.clicked() {
+                    knots.insert(frame, value);
+                } else if let Some(&key) = knots.keys().min_by_key(|k| k.abs_diff(frame)) {
+                    knots.remove(&key);
+                }
+                points.clear();
+                let mut first = 0;
+                for (at, value) in knots {
+                    points.push(json!({"frame":first,"value":value,"ramp":at-first+1}));
+                    first = at + 1;
+                }
+                self.arrange(vec![json!({"path":c.path("events"),"value":points})]);
+            }
+        }
+    }
+
+    pub(super) fn control_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
+        ScrollArea::vertical().id_salt("mixer").show(ui, |ui| {
+            ui.label(muted("MIXER"));
+            for (i, t) in s.tracks.iter().enumerate() {
+                ui.push_id(&t.id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let choice=ui.add_sized([125., 32.], Button::new(&t.name).selected(self.track == i).truncate());
+                        self.pages.probe(&t.name,choice.rect.center());
+                        if choice.clicked() {
+                            self.choose_track(i);
+                        }
+                        let mut gain = t.gain;
+                        let mut pan = t.pan;
+                        let g = ui.add(Slider::new(&mut gain, 0.0..=1.5).clamping(SliderClamping::Edits).show_value(false));
+                        ui.monospace(db(gain));
+                        let b = ui.add(Slider::new(&mut pan, -1.0..=1.).clamping(SliderClamping::Edits).text("Pan"));
+                        let mut mute = t.mute;
+                        let mut solo = t.solo;
+                        let m = ui.toggle_value(&mut mute, "M");
+                        let so = ui.toggle_value(&mut solo, "S");
+                        for (response, k, value) in [(g, "gain", json!(gain)), (b, "pan", json!(pan)), (m, "mute", json!(mute)), (so, "solo", json!(solo))] {
+                            if let Some(value) = released(&response, value, &s.token, self.pages.gesture_epoch) {
+                                self.arrange(vec![json!({"path":["tracks",t.id,k],"value":value})]);
+                            }
+                        }
+                    });
+                });
+            }
+            ui.separator();
+            let row = &s.tracks[self.track];
+            ui.heading(&row.name);
+            let frozen = d.playlist.renders.contains_key(&row.id);
+            if frozen {
+                ui.label("Hearing a rendered clip. Restore the live signal to change the original.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(if frozen { "Restore live" } else { "Render track" }).clicked() {
+                    self.page_write(json!({"op":if frozen {"restore_track"}else{"render_track"},"track":row.id,"lane":self.track+2}));
+                }
+                if ui.button("Signal flow").clicked() {
+                    self.pages.page = Page::Graph;
+                }
+                if ui.button("Instrument and effect controls…").clicked() {
+                    self.send(json!({"op":"source"}));
+                }
+            });
+            for c in curves(d) {
+                if !names(&d.tracks[&row.id], "effects").iter().any(|k| k == c.effect) {
+                    continue;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let (lo, hi) = c.limits();
+                    let mut value = c.node["value"].as_f64().unwrap_or_default();
+                    let edit = ui.add(Slider::new(&mut value, lo..=hi).clamping(SliderClamping::Edits).text(c.name));
+                    self.pages.probe("control", edit.rect.left_center() + vec2(12., 0.));
+                    if let Some(value) = released(&edit, value, &s.token, self.pages.gesture_epoch) {
+                        self.arrange(vec![json!({"path":c.path("value"),"value":value})]);
+                    }
+                    let automate = ui.button("Automate");
+                    self.pages.probe("automate", automate.rect.center());
+                    if automate.clicked() {
+                        self.pages.curve_only = true;
+                        self.pages.page = Page::Playlist;
+                    }
+                    if ui.button("Trace").clicked() {
+                        self.pages.effect = c.effect.into();
+                        self.pages.page = Page::Graph;
+                    }
+                });
+            }
+        });
+    }
+
+    pub(super) fn graph_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
+        selected_track(self, ui, s);
+        let track = &s.tracks[self.track];
+        let row = &d.tracks[&track.id];
+        let effects = names(row, "effects");
+        let mut sources = names(row, "instruments");
+        sources.extend(
+            d.playlist
+                .samplers
+                .iter()
+                .filter(|(_, sampler)| {
+                    sampler.track == track.id && !d.playlist.renders.contains_key(&track.id)
+                })
+                .map(|(k, _)| k.clone()),
+        );
+        sources.extend(track.clips.iter().map(|c| c.name.clone()));
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.pages.search)
+                    .hint_text("Find a node…")
+                    .desired_width(144.),
+            );
+            if ui.button("Open source").clicked() {
+                self.pages.page = Page::Source;
+            }
+            if ui.button("Sound controls").clicked() {
+                self.pages.page = Page::Controls;
+            }
+        });
+        ScrollArea::both().id_salt("signal_chain").show(ui, |ui| {
+            let count = 3 + effects.len();
+            let height = sources.len().max(1) as f32 * 68. + 16.;
+            let (r, _) = ui.allocate_exact_size(vec2((count as f32 * 168.).max(ui.available_width()), height), Sense::hover());
+            let p = ui.painter().clone();
+            let block = |col: usize, y: f32| rect(r.left() + col as f32 * 168. + 2., y - 28., 141., 56.);
+            let middle = r.center().y;
+            let link = |a: Rect, b: Rect| {
+                p.line_segment([a.right_center(), b.left_center()], Stroke::new(1.6_f32, COLORS[2]));
+                p.circle_filled(a.right_center(), 3., WHITE);
+                p.circle_filled(b.left_center(), 3., COLORS[2]);
+            };
+            for (i, name) in sources.iter().enumerate() {
+                let r = block(0, r.top() + 39. + 68. * i as f32);
+                let op = d.instruments[name]["op"].as_str().unwrap_or(if d.playlist.samplers.contains_key(name) { "Sampler" } else { "Audio clip" });
+                node_block(&p, r, name, op, COLORS[0]);
+                link(r, block(1, middle));
+                if target(ui, r, ("source", i)).clicked() {
+                    self.pages.page = Page::Source;
+                }
+            }
+            for (i, key) in effects.iter().enumerate() {
+                let r = block(i + 1, middle);
+                node_block(&p, r, key, d.effects[key]["op"].as_str().unwrap_or("Insert"), COLORS[1]);
+                if target(ui, r, ("effect", key)).clicked() {
+                    self.pages.effect = key.clone();
+                }
+                link(r, block(i + 2, middle));
+            }
+            let fader = block(count - 2, middle);
+            node_block(&p, fader, &track.name, &db(track.gain), COLORS[2]);
+            link(fader, block(count - 1, middle));
+            node_block(&p, block(count - 1, middle), "Master", "Stereo out", WHITE);
+            if target(ui, fader, "fader").clicked() {
+                self.pages.page = Page::Controls;
+            }
+            let locked = d.playlist.renders.contains_key(&track.id);
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.label(muted("INSERT ORDER   ·   left to right"));
+                for (i, id) in effects.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(self.pages.effect == *id, id).clicked() {
+                            self.pages.effect = id.clone();
+                        }
+                        let mut order = effects.clone();
+                        if ui.add_enabled(i > 0, Button::new("Earlier")).clicked() {
+                            order.swap(i, i - 1);
+                        }
+                        if ui.add_enabled(i + 1 < order.len(), Button::new("Later")).clicked() {
+                            order.swap(i, i + 1);
+                        }
+                        if ui.button("Bypass").clicked() {
+                            order.remove(i);
+                        }
+                        if order != effects {
+                            self.arrange(vec![json!({"path":["tracks",track.id,"effects"],"value":order})]);
+                        }
+                    });
+                }
+                for id in d.effects.as_object().into_iter().flat_map(|m| m.keys()) {
+                    let assigned = d.tracks.as_object().into_iter().flat_map(|m| m.values()).any(|t| names(t, "effects").contains(id)) || d.playlist.renders.values().any(|r| r.effects.contains(id));
+                    if !assigned && ui.button(format!("Connect {id}")).clicked() {
+                        let mut order = effects.clone();
+                        order.push(id.clone());
+                        self.arrange(vec![json!({"path":["tracks",track.id,"effects"],"value":order})]);
+                    }
+                }
+                let add = ui.button("+ Gain stage");
+                self.pages.probe("add-gain", add.rect.center());
+                if add.clicked() {
+                    let id = format!("gain-{}", &fresh_id()[..8]);
+                    let mut order = effects.clone();
+                    order.push(id.clone());
+                    let mut patch = json!({"op":"patch","graph":{"nodes":{"a":{"op":"input","channel":0},"Gain":{"op":"control","value":1.0},"l":{"op":"mul","a":"a","b":"Gain"}},"outputs":["l"]}});
+                    if !track.mono_insert {
+                        let graph = &mut patch["graph"];
+                        graph["nodes"]["b"] = json!({"op":"input","channel":1});
+                        graph["nodes"]["r"] = json!({"op":"mul","a":"b","b":"Gain"});
+                        graph["outputs"] = json!(["l","r"]);
+                    }
+                    self.arrange(vec![json!({"path":["effects",id],"value":patch}), json!({"path":["tracks",track.id,"effects"],"value":order})]);
+                    self.pages.effect = id;
+                }
+            });
+            if locked {
+                ui.label("Restore live playback in Controls to edit the original chain.");
+            }
+            for id in &effects {
+                if let Some(nodes) = d.effects[id]["graph"]["nodes"].as_object() {
+                    CollapsingHeader::new(format!("{}  /  {id}", track.name)).default_open(true).show(ui, |ui| {
+                        for (key, node) in nodes {
+                            if !format!("{key} {node}").to_lowercase().contains(&self.pages.search.to_lowercase()) {
+                                continue;
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.selectable_label(false, format!("{key}   ·   {}", node["op"].as_str().unwrap_or(""))).clicked() {
+                                    self.pages.effect = id.clone();
+                                    self.pages.page = Page::Source;
+                                }
+                                for (pin, value) in node.as_object().into_iter().flatten() {
+                                    let Some(input) = value.as_str().filter(|v| pin != "op" && nodes.contains_key(*v)) else {
+                                        continue;
+                                    };
+                                    ui.label(muted(format!("{pin} ←")));
+                                    ComboBox::from_id_salt((id, key, pin)).selected_text(input).show_ui(ui, |ui| {
+                                        for option in nodes.keys().filter(|n| *n != key) {
+                                            if ui.selectable_label(option == input, option).clicked() && option != input {
+                                                let mut graph = d.effects[id]["graph"].clone();
+                                                graph["nodes"][key][pin] = json!(option);
+                                                self.page_write(json!({"op":"edit_patch","id":id,"graph":graph}));
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    pub(super) fn source_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
+        selected_track(self, ui, s);
+        let track = &s.tracks[self.track];
+        let row = &d.tracks[&track.id];
+        let ids = names(row, "effects");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Instrument and effect source…").clicked() {
+                self.send(json!({"op":"source"}));
+            }
+            for id in &ids {
+                if d.effects[id]["graph"].is_object()
+                    && ui.selectable_label(self.pages.effect == *id, id).clicked()
+                {
+                    self.pages.effect = id.clone();
+                }
+            }
+        });
+        let current = ids
+            .iter()
+            .find(|id| **id == self.pages.effect && d.effects[*id]["graph"].is_object())
+            .or_else(|| ids.iter().find(|id| d.effects[*id]["graph"].is_object()));
+        let dirty = self.pages.source != self.pages.source_saved;
+        if !dirty {
+            let Some(key) = current else {
+                ui.label(muted("Use the source editor above for compiled instruments and effects. Add a gain stage in Graph to edit its signal code here."));
+                return;
+            };
+            if !self.reloading
+                && (self.pages.source_id != *key || self.pages.source_base != s.token)
+            {
+                self.pages.source_id = key.clone();
+                self.pages.source = serde_json::to_string_pretty(&d.effects[key]["graph"]).unwrap();
+                self.pages.source_saved = self.pages.source.clone();
+                self.pages.source_base = s.token.clone();
+            }
+        }
+        let id = self.pages.source_id.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Patch  /  {id}")).strong());
+            if ui
+                .add_enabled(
+                    dirty && self.pages.source_base == s.token,
+                    Button::new("Apply patch"),
+                )
+                .clicked()
+            {
+                match serde_json::from_str::<Value>(&self.pages.source) {
+                    Ok(graph) => {
+                        self.page_write(json!({"op":"edit_patch","id":id,"graph":graph,"submitted":self.pages.source}));
+                    }
+                    Err(error) => self.dialog = Dialog::Error(format!("Invalid patch. {error}")),
+                }
+            }
+            if ui.button("Reload saved").clicked() {
+                self.pages.source = self.pages.source_saved.clone();
+                self.pages.source_base.clear();
+            }
+        });
+        if dirty && self.pages.source_base != s.token {
+            ui.colored_label(
+                ACCENT,
+                "The song changed. Copy your draft before reloading the saved patch.",
+            );
+        }
+        ScrollArea::both().id_salt("signal_source").show(ui, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut self.pages.source)
+                    .font(TextStyle::Monospace)
+                    .code_editor()
+                    .desired_width(ui.available_width())
+                    .desired_rows(19),
+            );
+        });
+    }
+}

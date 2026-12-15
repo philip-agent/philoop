@@ -16,21 +16,61 @@ fn width(n: &Value) -> usize {
         _ => 0,
     }
 }
+/// Input width for a new final insert, before the stereo stem. Use the
+/// compiled sources so sampler hits and clips outside the playhead count too.
+pub fn insert_channels(
+    view: &Value,
+    track: &str,
+    mut sample_channels: impl FnMut(&str) -> usize,
+) -> Result<usize> {
+    let score = &view["score"];
+    let last = names(&score["tracks"][track], "effects")?
+        .map(|id| &score["effects"][id])
+        .filter(|fx| fx["op"] != "mix")
+        .last();
+    if let Some(fx) = last {
+        return Ok(width(fx));
+    }
+    let nodes = &view["project"]["nodes"];
+    let source = &nodes[format!("score/source/{track}")];
+    Ok(rows(source, "inputs")?
+        .filter_map(|(_, id)| id.as_str())
+        .map(|id| {
+            let n = &nodes[id];
+            if n["op"] == "sample" {
+                n["files"]["audio"].as_str().map_or(0, &mut sample_channels)
+            } else {
+                width(n)
+            }
+        })
+        .max()
+        .unwrap_or(2))
+}
 fn layout(v: &Value, root: &Path) -> Result<Value> {
     let s = &v["score"];
     let mut result = json!({"tracks":{},"takes":{}});
     if s.get("tracks").is_none() {
         return Ok(result);
     }
+    let playlist = s.get("playlist").is_some();
     let mut headers = BTreeMap::new();
     let mut channels = |name: &str| {
-        *headers
-            .entry(name.to_string())
-            .or_insert_with(|| Wave::open(&root.join(name)).map_or(0, |w| w.channels))
+        *headers.entry(name.to_string()).or_insert_with(|| {
+            Wave::open(&root.join(name))
+                .ok()
+                .filter(|w| !playlist || w.frames > 0)
+                .map_or(0, |w| w.channels)
+        })
     };
     let mut widths = BTreeSet::from([0, 1, 2]);
     for (id, name) in rows(s, "takes")? {
         let w = channels(name.as_str().context("take path")?);
+        // A pinned file can also be source code. Validate even idle takes
+        // before a subsequent pad or clip edit can activate them.
+        anyhow::ensure!(
+            !playlist || matches!(w, 1 | 2),
+            "Playlist take {id} needs a readable, nonempty mono or stereo WAV"
+        );
         widths.insert(w);
         result["takes"][id] = json!(w);
     }
@@ -111,4 +151,40 @@ pub(super) fn import(v: &mut Value, root: &Path) -> Result<()> {
     v["clip_inputs"] = clips;
     v["layout"] = layout(v, root)?;
     Ok(())
+}
+
+/// Printed WAVs mask the widths of the original sources. Check the same
+/// restoration that the editor would perform, including expanded pad hits.
+/// Tracks feed independent insert chains, so one pass checks all of them.
+pub(super) fn checked(
+    v: &Value,
+    root: &Path,
+    registry: Option<&crate::Registry>,
+) -> Result<crate::score::Score> {
+    use crate::{playlist::Playlist, score::Score};
+    let mut data = v.clone();
+    import(&mut data, root)?;
+    let score = Score::load(data)?;
+    score.validate_layout()?;
+    if v["score"]["playlist"]["renders"]
+        .as_object()
+        .is_some_and(|r| !r.is_empty())
+    {
+        let mut list = Playlist::read(&v["score"])?;
+        let mut restored = v.clone();
+        while let Some(track) = list.renders.keys().next().cloned() {
+            super::apply(&mut restored["score"], &list.restore(&track)?)?;
+        }
+        restored["score"]["playlist"] = serde_json::to_value(list)?;
+        import(&mut restored, root)?;
+        let original = Score::load(restored)?;
+        original
+            .validate_layout()
+            .context("Cannot restore live playback after this edit")?;
+        if let Some(registry) = registry {
+            super::playback::prepare(&original, root, registry.clone())
+                .context("Cannot restore live playback after this edit")?;
+        }
+    }
+    Ok(score)
 }
