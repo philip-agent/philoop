@@ -1,0 +1,53 @@
+# Airlathe
+
+Airlathe is a Rust audio engine, standalone CLI and set of editable experiments. Use it by itself or under a producer such as Endpin. The engine owns rendering, device clocks, capture, replay and storage. Keep musical policy and interface code in the caller.
+
+## Start from a checkout
+
+Use stable Rust with a platform linker. Linux device builds need ALSA development headers. Add `--no-default-features` to build for files only.
+
+~~~sh
+cargo build --locked --release --manifest-path core/Cargo.toml --bins
+core/target/release/airlathe describe --section api --pretty
+core/target/release/airlathe inspect examples/native.json
+core/target/release/airlathe plan examples/native.json --start 12000 --stop 24000 --pretty
+core/target/release/airlathe render examples/native.json --wav new.wav
+~~~
+
+On Windows `.\airlathe.cmd` forwards to the release binary. Distribute `airlathe` and `airlathe-audio` together with both licenses. No compiler or language runtime is needed at playback. Use a new filename for each WAV. The render result gives a manifest for `verify MANIFEST`, `checkout MANIFEST NEW_DIRECTORY`, `export MANIFEST NEW.wav` or `render PROJECT --base MANIFEST`. Keep manifests inside their store. For older Hound recordings check [24-bit packing](docs/session.md#legacy-24-in-32-wav).
+
+* **Batch** runs [projects](docs/format.md) as fast as possible. Mix, resample, process through graphs, archived processors or native effects, [compare revisions](docs/revisions.md), [preview multiple windows](docs/incremental.md) and [manage storage](docs/storage.md). Repeat `--target NODE` for stems. Run independent renders with `batch A.json B.json --jobs 2`.
+* **Live** schedules [graphs](docs/live.md) against device time. [Rehearse and replay](docs/transport.md) with synthetic files, then inspect dry and monitor counters independently. A [persistent session](docs/session.md) supports overlapping sources, contextual starts, edits, loop visits and urgent Stop.
+* **Authoring** uses `airlathe_core` in Rust or the CLI. Try `describe`, `--help` and `request FILE.json`. The [processor guide](docs/processors.md) covers C, C++, Rust, Faust, Cmajor and optional typed Python DSP. The separate Rust compiler consumes typed source as data. Archived playback needs neither a builder nor an interpreter. For offline work with arbitrary channels, lookahead, [feedback](docs/feedback.md) or [checkpointed blocks](docs/checkpoints.md), register Rust functions via `batch::local::run`.
+
+## Try the experiments
+
+From the root after the build above, use new directories. Each run saves scores, source, manifests, a revision, a timing report and WAVs. The producer checks fresh, cached and preview output. [Glass Orchard](examples/glass/project.json) combines dispersed tines, moving quad reeds, ducking, feedback and convolution. Compare the sparse and woven JSON scores. [Seven Steps Offshore](examples/trial/README.md) generates two arrangements from a synthetic brush at half rate. The Live example tests a clocked FM score, monitor replay and an overdub.
+
+~~~sh
+cargo build --locked --release --manifest-path core/Cargo.toml --example studio
+core/target/release/examples/studio examples/pulse/project.json artifacts-pulse
+core/target/release/examples/studio examples/glass/project.json artifacts-glass
+core/target/release/examples/studio glass artifacts-variations
+core/target/release/examples/studio trial artifacts-trial
+core/target/release/examples/studio live artifacts-live core/target/release/airlathe-audio 12
+core/target/release/examples/studio revisit artifacts-grains stereo.wav notes.mid
+~~~
+
+Use `studio artifacts-pulse/revision/project.json next-edit` with the same
+executable to edit a published revision again. Each revision adds an unused
+mix node and checks its fresh render before exposing a writable project.
+The `glass` command renders all three scores from the checkout root, measures
+the rebalanced print and trims the Orchard revision to a 0.86 peak. Read
+`comparison.json` for the shared kick hash and differences between the
+sparse and woven mixes.
+
+Use the platform executable suffix for the audio helper. `revisit` takes authorized material and creates alternating reversed grains from [MIDI](docs/midi.md) onsets. Send the resulting mix to [CLAP](docs/clap.md) or [VST3](docs/vst3.md) in a separate sample project. `studio` is a Rust producer for the example kernels. Edit its Rust sources and rebuild when changing algorithms. The generic CLI never compiles project files.
+
+## Trust and migration
+
+Start with `inspect PROJECT` in a trusted checkout. Review all declared inputs. Use a [pinned Linux container](docs/sandbox.md) for isolated previews. Never retry a failed isolated request as trusted. Ordinary rendering, plugins, direct callbacks and explicit compilation retain user permissions. A disposable worker limits crashes and deadlines, without providing filesystem isolation. Only compile reviewed source. Only use independently approved executable identities.
+
+This alpha removes host scripting, language bindings and the arbitrary script node. See [coverage and migration](docs/validation.md) before moving an older project. Keep original projects, dry takes, references, plugins, manifests and sources intact. Fork a checkout and rewrite the DSP as Rust or an approved typed processor. Compare fresh output before adopting it. See [architecture](docs/design.md) and [operator guidance](AGENTS.md).
+
+Dual licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

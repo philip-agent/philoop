@@ -1,0 +1,33 @@
+name: Rust
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo fmt --manifest-path core/Cargo.toml -- --check
+      - run: cargo fmt --manifest-path python-compiler/Cargo.toml -- --check
+      - run: cargo clippy --locked --manifest-path core/Cargo.toml --all-features --all-targets -- -D warnings
+      - run: cargo build --locked --manifest-path core/Cargo.toml --release --bins
+      - run: cargo test --locked --manifest-path core/Cargo.toml --release
+      - run: cargo test --locked --manifest-path core/Cargo.toml --release --no-default-features
+      - run: cargo build --locked --manifest-path python-compiler/Cargo.toml --release
+      - run: cargo test --locked --manifest-path python-compiler/Cargo.toml --release
+      - shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          export AIRLATHE_PYTHON_COMPILER="$GITHUB_WORKSPACE/python-compiler/target/release/airlathe-python$suffix"
+          cargo test --locked --manifest-path core/Cargo.toml --release --test python_dsp -- --include-ignored
+          mkdir release
+          cp LICENSE-APACHE LICENSE-MIT "core/target/release/airlathe$suffix" "core/target/release/airlathe-audio$suffix" release/
+          cargo run --locked --manifest-path core/Cargo.toml --release --example audit -- release
+      - if: runner.os == 'Linux'
+        run: docker build -f sandbox/Dockerfile .

@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "latency": 0,
+  "language": "python",
+  "kind": "effect",
+  "controls": [
+    {
+      "name": "drive",
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    }
+  ],
+  "source": "tail: float = 0.0\n\ndef tick(rate: float, sample: float, drive: float) -> float:\n    global tail\n    delta = sample - tail\n    tail = tail + (0.1 + 0.5 * drive) * delta\n    return sample + drive * (tail - sample)\n"
+}

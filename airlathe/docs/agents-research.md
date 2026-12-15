@@ -1,0 +1,38 @@
+# What should an agent be able to control?
+
+Research snapshot, 12 December 2026. The comparisons below use upstream documentation and source. They are design recommendations. They do not imply that the corresponding products, transports or model endpoints were installed or tested locally.
+
+## What existing systems already do
+
+| System | Evidence | Design consequence |
+| --- | --- | --- |
+| [Ableton MCP](https://github.com/ahujasid/ableton-mcp) | Its Live Remote Script 1.7.2 receives socket commands, queues at most 64 and serves up to eight per main-thread display callback. The track meters in a snapshot are sampled on demand. | This works for editing an open session. Control arrival time is a poor musical clock. Submit an entire event sequence with frame offsets. Keep the samples behind a meter reading accessible. |
+| [Reaper Daemon](https://github.com/wretcher207/reaper-daemon) and [ReaScript](https://www.reaper.fm/sdk/reascript/reascript.php) | JSON files connect agents to a Lua bridge. MCP is optional. REAPER supports scripts and undo, and the bridge can measure before and after a change with SWS installed. | Preserve the benefits of batch scripts and reversible edits. Parallel branches should each name their starting state so that another edit to an open project cannot change their inputs. |
+| [Muser](https://github.com/claw-works/muser) | Headless JSON projects, CLI, MCP, plugin state, parameter auditions and per-bus measurements already exist. Its [workspace manifest](https://github.com/claw-works/muser/blob/main/Cargo.toml) separates the track/clip model from the Rust renderer. | An excellent baseline for arrangement. The differentiating test is whether a script can introduce a new processing algorithm, route an intermediate signal through it and inspect the result without modifying the engine. A rendered stem also makes a practical interchange format. |
+| [Sound Tools](https://github.com/casperleerink/sound-tools) | Live edits via watched JSON, headless playback via stdin, and offline inspection, rendering and analysis. One live opener per project. | A live preview can follow committed revisions. Publishing one revision atomically avoids rendering midway through an edit to several files. |
+
+Investigate reuse below the arrangement layer. Muser depends on [Manguebyte](https://manguebyte.org/features/), whose graph supports delayed feedback and frame-timed events. Its [host crate](https://docs.rs/manguebyte-host/latest/manguebyte_host/) scans CLAP, VST3 and LV2 out of process, splits main-thread plugin state from processing and loads native code into the caller. Evaluate it inside a disposable native worker. A scan surviving a hostile or buggy binary says nothing about render survival. Gate adoption on plugin state round trips, sidechain layout negotiation, latency, block-boundary events and forced worker death with no partial cache entry.
+
+## Choose a boundary by data volume and latency
+
+| Interface | Appropriate unit of work | Tradeoff or test |
+| --- | --- | --- |
+| Direct library + script | Construct graphs, generate thousands of events, loop over revisions and compute custom metrics over arrays in one program. | Lowest coordination overhead. Keep risky native processing in a separate process. Record the source, dependencies and materialized inputs to replay generative scripts. |
+| CLI + files | Submit one complete project or batch, capture JSON and exit status, return paths to large outputs. | Works from arbitrary languages and clean processes. Measure startup separately from DSP and cache reuse. |
+| Persistent local process + IPC | Reuse expensive instances for audition or keep a live engine open. Exchange revision IDs, request IDs, frame numbers, deadlines and cancellation via framed messages on a pipe or socket. | Benchmark warm vs cold sessions. Require explicit reset and restart from a snapshot. An ambiguous timeout after a write calls for checking the revision before retrying. |
+| Memory-mapped files or shared memory | Reopen immutable offline buffers [read-only](https://docs.python.org/3/library/mmap.html). For live streams, preallocate bounded rings with sequence numbers, layout, sample rate, stride, ownership and underrun counters. | [Lifetime rules](https://docs.python.org/3/library/multiprocessing.shared_memory.html) differ on Windows and Unix. Test reader death, stale handles and wraparound. Keep waits, allocation and file operations outside the [audio callback](https://portaudio.com/docs/v19-doxydocs/writing_a_callback.html). |
+| Optional MCP adapter | Publish schema discovery, job submission, status and selected artifacts via [tools](https://modelcontextprotocol.io/specification/latest/server/tools) and [stdio or Streamable HTTP](https://modelcontextprotocol.io/specification/latest/basic/transports). | MCP can carry audio. Prefer links and short excerpts. [Running loops in code](https://www.anthropic.com/engineering/code-execution-with-mcp) keeps intermediate data out of model context. Don't expose unrestricted script execution as a network tool. |
+
+At 48 kHz, stereo float32 consumes 384,000 bytes/s. Thirty-two one-minute taps take 737,280,000 bytes before serialization. Base64 adds about a third. A 128-frame live block at that rate leaves just 2.67 ms for the entire callback. These are arithmetic budgets, independent of actual backend speed. Return summaries, content identities and requested frame ranges. Support full access without requiring every tap to be copied through the control channel.
+
+## Can the operator listen?
+
+Check the **specific model, endpoint and harness** at deployment. A path in a prompt proves only that a filename reached the model.
+
+* [OpenAI audio understanding](https://developers.openai.com/api/docs/guides/audio-understanding) documents music analysis with GPT-6.3 Astra on Responses using uploaded or inline audio, including WAV. The documented limits include 20 minutes per clip and 64 MiB of decoded audio across a request. [Codex model selection](https://developers.openai.com/codex/models/) varies by client and account. Verify that the selected client actually delivers an audio part.
+* [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen) lists audio input. Google's [audio examples](https://ai.google.dev/gemini-api/docs/audio) cover clip descriptions, musical emotion and timestamped segments.
+* [Anthropic's model overview](https://platform.claude.com/docs/en/models/overview) documents text and image inputs across the current Claude lineup. [Claude Code voice dictation](https://code.claude.com/docs/en/voice-dictation) inserts transcribed speech. Neither establishes native listening to a rendered mix. Supply measurements, plots, or an explicitly selected external evaluator.
+
+Input support alone establishes no mixing expertise. [MusicListenBench](https://arxiv.org/html/2611.29375v1) reports 74.2% for Gemini 2.5 Pro versus 87.0% for listeners on rendered paired tests with both musical changes and nuisance changes. It did not test the newer Astra or Hydrogen endpoints or rank professional mixes.
+
+Calibrate a deployment using randomized, anonymously named pairs with known perturbations. Vary onset, pitch, channel polarity and timbre independently. Include identical repeats. Score detections and false alarms by perturbation size, logging model version and any downmix or resampling. Measure frame offsets, clipping and null residuals on the original samples locally. Keep preference judgments separate, with level-matched excerpts when appropriate. Preserve each full-resolution alternative and avoid uploading private recordings by default.

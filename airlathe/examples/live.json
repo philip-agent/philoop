@@ -1,0 +1,137 @@
+{
+  "nodes": {
+    "pitch": {
+      "op": "control",
+      "value": 220
+    },
+    "amp": {
+      "op": "control",
+      "value": 0
+    },
+    "color": {
+      "op": "control",
+      "value": 0
+    },
+    "ratio": {
+      "op": "control",
+      "value": 2.003
+    },
+    "mod_hz": {
+      "op": "mul",
+      "a": "pitch",
+      "b": "ratio"
+    },
+    "modulator": {
+      "op": "sine",
+      "hz": "mod_hz"
+    },
+    "depth": {
+      "op": "mul",
+      "a": "pitch",
+      "b": "color"
+    },
+    "deviation": {
+      "op": "mul",
+      "a": "modulator",
+      "b": "depth"
+    },
+    "hz": {
+      "op": "add",
+      "a": "pitch",
+      "b": "deviation"
+    },
+    "carrier": {
+      "op": "sine",
+      "hz": "hz"
+    },
+    "voice": {
+      "op": "mul",
+      "a": "carrier",
+      "b": "amp"
+    },
+    "mic": {
+      "op": "input",
+      "channel": 0
+    },
+    "level": {
+      "op": "abs",
+      "input": "mic"
+    },
+    "follow_hz": {
+      "op": "control",
+      "value": 14
+    },
+    "envelope": {
+      "op": "lowpass",
+      "input": "level",
+      "hz": "follow_hz"
+    },
+    "sensitivity": {
+      "op": "control",
+      "value": 6
+    },
+    "pressure": {
+      "op": "mul",
+      "a": "sensitivity",
+      "b": "envelope"
+    },
+    "duck": {
+      "op": "tanh",
+      "input": "pressure"
+    },
+    "unity": {
+      "op": "control",
+      "value": 1
+    },
+    "gain": {
+      "op": "sub",
+      "a": "unity",
+      "b": "duck"
+    },
+    "direct": {
+      "op": "add",
+      "a": "mic",
+      "b": "voice"
+    },
+    "send": {
+      "op": "mul",
+      "a": "voice",
+      "b": "gain"
+    },
+    "wet": {
+      "op": "control",
+      "value": 0.43
+    },
+    "return": {
+      "op": "mul",
+      "a": "send",
+      "b": "wet"
+    },
+    "early": {
+      "op": "delay",
+      "input": "return",
+      "frames": 18000,
+      "feedback": 0.45
+    },
+    "late": {
+      "op": "delay",
+      "input": "return",
+      "frames": 27001,
+      "feedback": -0.38
+    },
+    "left": {
+      "op": "add",
+      "a": "direct",
+      "b": "early"
+    },
+    "right": {
+      "op": "add",
+      "a": "direct",
+      "b": "late"
+    }
+  },
+  "outputs": [
+    "left",
+    "right"
+  ]
+}
