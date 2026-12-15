@@ -406,15 +406,20 @@ fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
 
 #[cfg(windows)]
 fn check_windows_acl(root: &Path) -> Result<()> {
-    let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let output=airlathe_core::helper(powershell).current_dir(root)
-    .args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'
+    let ps_home = Path::new(&std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0");
+    let script = r#"$ErrorActionPreference='Stop'
         $acl=(Get-Acl -LiteralPath sibling.txt).GetSecurityDescriptorSddlForm('Access')
         if (@(Get-ChildItem -Filter *.sqlite).Count -ne 5) { throw 'missing song' }
         foreach ($song in (Get-ChildItem -Recurse -File)) {
             if ((Get-Acl -LiteralPath $song.FullName).GetSecurityDescriptorSddlForm('Access') -ne $acl) { throw $song.Name }
-        }"#]).output()?;
+        }"#;
+    let output = airlathe_core::helper(ps_home.join("powershell.exe"))
+        .current_dir(root)
+        // A pwsh parent can put its incompatible modules ahead of Windows PowerShell's.
+        .env("PSModulePath", ps_home.join("Modules"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()?;
     assert!(
         output.status.success(),
         "{}",
