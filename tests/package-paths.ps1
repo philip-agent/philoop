@@ -1,0 +1,61 @@
+# Run from the workspace root after the isolated file-only tests. Never
+# replace installed files or change the workspace's regular build outputs.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string] $Scratch)
+$ErrorActionPreference = 'Stop'
+$Root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Scratch)
+if (Test-Path -LiteralPath $Root) { throw 'Choose a new regression directory.' }
+$Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
+$OldTarget = $env:CARGO_BUILD_TARGET
+$OldDir = $env:CARGO_TARGET_DIR
+$FileOnly = (Resolve-Path -LiteralPath 'target/file-only/release').Path
+function Assert-AuditRejection([string]$Folder, [string]$Expected) {
+    try { .\audit.ps1 -Package $Folder } catch {
+        if (!$_.Exception.Message.StartsWith($Expected)) { throw }
+        Write-Host "Rejected as expected: $($_.Exception.Message)"
+        return
+    }
+    throw "Audit accepted $Folder"
+}
+try {
+    $env:CARGO_BUILD_TARGET = $Triple
+    $env:CARGO_TARGET_DIR = Join-Path $Root 'Cargo outputs'
+    $Stale = Join-Path $env:CARGO_TARGET_DIR 'release'
+    New-Item -ItemType Directory -Path $Stale | Out-Null
+    foreach ($Name in 'airlathe.exe','airlathe-audio.exe') {
+        Copy-Item -LiteralPath (Join-Path $FileOnly $Name) -Destination $Stale
+    }
+    $Good = Join-Path $Root 'Target Variant'
+    .\package.ps1 -Destination $Good
+    .\audit.ps1 -Package $Good
+    $Binaries = @(Get-ChildItem -LiteralPath $Good -Filter '*.exe' -File)
+    if ($Binaries.Count -ne 6) { throw 'Expected six shipped executables.' }
+    foreach ($Binary in $Binaries) {
+        $Built = Join-Path $env:CARGO_TARGET_DIR "$Triple/release/$($Binary.Name)"
+        if ((Get-FileHash -LiteralPath $Built).Hash -ne (Get-FileHash -LiteralPath $Binary.FullName).Hash) {
+            throw "Wrong host artifact for $($Binary.Name)"
+        }
+    }
+
+    # Check byte rejection against the good build. Then simulate a bad
+    # staging source with identical bytes to exercise both capability checks.
+    $Mixed = Join-Path $Root 'Mixed'
+    Copy-Item -LiteralPath $Good -Destination $Mixed -Recurse
+    Copy-Item -LiteralPath (Join-Path $Stale 'airlathe-audio.exe') -Destination $Mixed
+    Assert-AuditRejection $Mixed 'Package byte mismatch airlathe-audio.exe'
+
+    $env:CARGO_TARGET_DIR = Join-Path $Root 'Simulated build'
+    $Mirror = Join-Path $env:CARGO_TARGET_DIR "$Triple/release"
+    New-Item -ItemType Directory -Path $Mirror | Out-Null
+    Get-ChildItem -LiteralPath $Mixed -Filter '*.exe' -File | Copy-Item -Destination $Mirror
+    Assert-AuditRejection $Mixed 'Packaged audio helper failed output-v1 probe'
+    $Pair = Join-Path $Root 'File only'
+    Copy-Item -LiteralPath $Mixed -Destination $Pair -Recurse
+    foreach ($Folder in $Pair,$Mirror) {
+        Copy-Item -LiteralPath (Join-Path $Stale 'airlathe.exe') -Destination $Folder
+    }
+    Assert-AuditRejection $Pair 'Packaged transport lacks playback support'
+} finally {
+    $env:CARGO_BUILD_TARGET = $OldTarget
+    $env:CARGO_TARGET_DIR = $OldDir
+}

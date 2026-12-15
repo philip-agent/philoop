@@ -9,10 +9,33 @@ $EngineInputs = @('airlathe/core/examples/processors/arc.py','airlathe/core/exam
 $Audits = @('audit.ps1','airlathe/core/examples/airlathe_audit.rs','endpin/core/examples/endpin_audit.rs')
 $Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|ROOMFUL_PYTHON|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
+function Assert-RoomfulPlayback([string]$Folder) {
+    $Transport = & (Join-Path $Folder 'airlathe.exe') describe --section transport | ConvertFrom-Json
+    if ($LASTEXITCODE -or $Transport.device_support -isnot [bool] -or !$Transport.device_support -or
+        $Transport.binary_present -isnot [bool] -or !$Transport.binary_present -or
+        $Transport.commands -cnotcontains 'play' -or $Transport.commands -cnotcontains 'rehearse') {
+        throw 'Packaged transport lacks playback support.'
+    }
+    # CLI discovery only checks that a sibling exists. The real output handler
+    # rejects a missing mapping before it can attach or access a device.
+    $Start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Folder 'airlathe-audio.exe'), 'output-v1')
+    $Start.UseShellExecute = $false
+    $Start.CreateNoWindow = $true
+    $Start.RedirectStandardError = $true
+    $Probe = [Diagnostics.Process]::Start($Start)
+    try {
+        $Reason = $Probe.StandardError.ReadToEnd().Trim()
+        $Probe.WaitForExit()
+        if ($Probe.ExitCode -ne 1 -or $Reason -cne 'missing device mapping') {
+            throw "Packaged audio helper failed output-v1 probe: $Reason"
+        }
+    } finally { $Probe.Dispose() }
+    Write-Host 'Verified playback transport and output-v1 handler without a device.'
+}
 function Test-LockedGraph {
     $Metadata = cargo metadata --locked --format-version 1 --filter-platform $Triple | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Locked metadata failed.' }
-    $Tree = cargo tree --workspace --locked -e normal,build,dev --prefix none
+    $Tree = cargo tree --workspace --locked --target $Triple -e normal,build,dev --prefix none
     if ($LASTEXITCODE) { throw 'Locked dependency tree failed.' }
     $Lock = Get-Content -LiteralPath Cargo.lock
     if ($Lock -match '^source = "git\+') { throw 'Unexpected Git dependency.' }
@@ -89,11 +112,13 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked -p roomful -p endpin-session -p airlathe-core --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p roomful -p endpin-session -p airlathe-core --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy)\S* ')) {
         throw 'Check runtime tree for compiler-only dependencies.'
     }
     if ($Package) {
+        if ($Triple -notmatch '-windows-') { throw 'The portable package requires a Windows host.' }
+        $HostRelease = Join-Path $Main.target_directory "$Triple/release"
         $Expected = $TypedFiles + @('roomful.exe','roomful-agent.exe','endpin-native.exe','airlathe.exe','airlathe-audio.exe','airlathe-python.exe',
             'README.md','NATIVE.md','SESSION.md','AGENTS.md','PHILOSOPHY.md','TASKS.md','LICENSE-APACHE','LICENSE-MIT','examples/rush.json','examples/bloom.json',
             'examples/cross.json','examples/dusk.json','examples/lift.json',
@@ -120,11 +145,13 @@ try {
         $Delta = Compare-Object -ReferenceObject $Expected -DifferenceObject $Actual -CaseSensitive
         if ($Delta) { throw "Unexpected package contents $($Delta.InputObject)" }
         foreach ($File in $Expected) {
-            $From = if ($File.EndsWith('.exe')) { Join-Path $Main.target_directory 'release' } else { $PSScriptRoot }
+            $From = if ($File.EndsWith('.exe')) { $HostRelease } else { $PSScriptRoot }
             if ((Get-FileHash -LiteralPath (Join-Path $From $File)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $Package $File)).Hash) {
                 throw "Package byte mismatch $File"
             }
         }
+        # Only run the staged tools after every name and byte has been checked.
+        Assert-RoomfulPlayback $Package
         Write-Host "Verified all $($Expected.Count) portable files."
     }
 } finally { Pop-Location }
