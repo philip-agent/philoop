@@ -138,10 +138,9 @@ fn mono_take_and_stereo_stage_match_scalar_history_and_replay() -> Result<()> {
     let mut dry = Signal::new(1, frames)?;
     let mut wet = Signal::new(2, frames)?;
     let mut history = 0.;
-    for i in 0..frames {
-        let sample = ((i * 17 % 53) as f32 - 26.) / 64.;
-        dry.data[i] = sample;
-        let x = f64::from(sample);
+    for (i, sample) in dry.row_mut(0).iter_mut().enumerate() {
+        *sample = ((i * 17 % 53) as f32 - 26.) / 64.;
+        let x = f64::from(*sample);
         let drive = match i {
             0..512 => f64::from(0.4f32),
             512..1030 => 0.75,

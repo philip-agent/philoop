@@ -2,7 +2,7 @@
 //! set of immutable visit checkpoints. PCM is never retained or substituted.
 //! Render-side restores use only the current route's preallocated snapshots.
 use super::*;
-use crate::processor::{Program, Schedule, Scheduled, State};
+use crate::processor::{reserve_budget, Program, Schedule, Scheduled, State};
 use std::{any::Any, collections::BTreeSet, sync::atomic::AtomicUsize};
 
 const MIB: usize = 1024 * 1024;
@@ -17,10 +17,7 @@ const CHUNK: u64 = 128;
 pub(super) struct Reservation(Arc<AtomicUsize>, usize);
 impl Reservation {
     fn new(used: &Arc<AtomicUsize>, size: usize) -> Option<Self> {
-        used.fetch_update(SeqCst, SeqCst, |n| {
-            (n + size <= MAX_TOTAL).then_some(n + size)
-        })
-        .ok()?;
+        reserve_budget(used, size, MAX_TOTAL, SeqCst)?;
         Some(Self(used.clone(), size))
     }
 }

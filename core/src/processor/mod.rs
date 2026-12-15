@@ -490,13 +490,28 @@ pub(crate) struct Budget {
     events: Arc<AtomicUsize>,
 }
 struct Lease(Arc<AtomicUsize>, usize);
+
+// The sandbox builds with Rust 1.94, where AtomicUsize::try_update is unstable.
+pub(crate) fn reserve_budget(
+    counter: &AtomicUsize,
+    amount: usize,
+    limit: usize,
+    order: Ordering,
+) -> Option<()> {
+    let mut used = counter.load(order);
+    loop {
+        let next = used.checked_add(amount).filter(|&n| n <= limit)?;
+        match counter.compare_exchange_weak(used, next, order, order) {
+            Ok(_) => return Some(()),
+            Err(current) => used = current,
+        }
+    }
+}
+
 impl Lease {
     fn reserve(counter: &Arc<AtomicUsize>, n: usize, limit: usize) -> Result<Self> {
-        counter
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                (used + n <= limit).then_some(used + n)
-            })
-            .map_err(|_| anyhow::anyhow!("session processor or automation budget exceeded"))?;
+        reserve_budget(counter, n, limit, Ordering::Relaxed)
+            .context("session processor or automation budget exceeded")?;
         Ok(Self(counter.clone(), n))
     }
 }
