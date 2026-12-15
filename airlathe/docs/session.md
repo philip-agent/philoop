@@ -13,7 +13,7 @@ playback admission never prints, replaces, bypasses or changes that node.
 
 Use a stable Rust toolchain and build both executables and the library with
 `cargo build --manifest-path core/Cargo.toml --release --locked`. For a
-headless build add `--no-default-features`. Linux device builds require ALSA
+headless build add `--no-default-features --target-dir ../target/file-only`. Linux device builds require ALSA
 development headers. Use package `airlathe-core` from the Roomful workspace's `airlathe/core`
 directory. The desktop and Endpin inherit this path from the root manifest.
 
@@ -401,11 +401,11 @@ at the same completed block. Elapsed times include thread preemption.
 A paced miss need not lose capture samples. These measurements do not
 measure hardware latency or distinguish CPU time from OS scheduling.
 
-Run device-free checks from the repository root.
+Run device-free checks from `airlathe/`.
 
 ```sh
 cargo test --manifest-path core/Cargo.toml --locked
-cargo test --manifest-path core/Cargo.toml --locked --no-default-features
+cargo test --manifest-path core/Cargo.toml --locked --no-default-features --target-dir ../target/file-only
 cargo test --manifest-path core/Cargo.toml --release --locked --test playback -- --include-ignored --nocapture --test-threads=1
 cargo run --manifest-path core/Cargo.toml --release --locked --example session_latency
 cargo test --locked --manifest-path core/Cargo.toml --test context

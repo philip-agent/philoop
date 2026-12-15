@@ -7,7 +7,7 @@ cargo fmt --manifest-path core/Cargo.toml -- --check
 cargo clippy --manifest-path core/Cargo.toml --locked --all-targets --all-features -- -D warnings
 cargo build --manifest-path core/Cargo.toml --locked --release --bins
 cargo test --manifest-path core/Cargo.toml --locked --release
-cargo test --manifest-path core/Cargo.toml --locked --release --no-default-features
+cargo test --manifest-path core/Cargo.toml --locked --release --no-default-features --target-dir ../target/file-only
 cargo test --manifest-path core/Cargo.toml --locked --release --features preserve-order
 ~~~
 

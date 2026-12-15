@@ -491,7 +491,7 @@ pub(crate) struct Budget {
 }
 struct Lease(Arc<AtomicUsize>, usize);
 
-// The sandbox builds with Rust 1.94, where AtomicUsize::try_update is unstable.
+// Keep this usable on toolchains predating stable AtomicUsize::try_update.
 pub(crate) fn reserve_budget(
     counter: &AtomicUsize,
     amount: usize,

@@ -12,7 +12,17 @@ These public main commits are historical inputs. The imports preserve both Git h
 | philip-roy-jones/endpin | `6e1106ca4ae9cf83af527f4aedea34a85aa5d646` | `endpin/` |
 | philip-roy-jones/airlathe | `d0cdb2f8c23dd9afa3e630722681b4b65234195f` | `airlathe/` |
 
-For a focused run, use `cargo test -p endpin-session --release --locked` or `cargo test -p airlathe-core --release --locked --no-default-features`. Select a package explicitly for feature tests so a different member cannot enable devices. The [root workflow](.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows and Linux. It builds the container from the Roomful root and stages the portable product on Windows. Component manuals use paths relative to their component directory. Cargo output defaults to the root `target/` throughout.
+For focused checks, run these commands from the Roomful root. Use a separate target directory for the file-only build so the desktop keeps its playback helper. A package-only build of `roomful` leaves the existing helper in place. To restore a replaced helper, rebuild the full workspace with the same target settings as the desktop.
+
+```sh
+cargo build --workspace --release --locked
+cargo test -p endpin-session --release --locked
+cargo test -p airlathe-core --release --locked --no-default-features --target-dir target/file-only
+```
+
+With default Cargo settings, `target/release/airlathe describe --section transport` should still report playback. The CLI in `target/file-only/release` should list only rehearsal. On Windows, run `.\tests\package-paths.ps1 -Scratch .\dist\package-regression` after these checks with a new scratch directory. It tests a configured host build, stale release files and mismatched helpers.
+
+The [root workflow](.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows and Linux. It points Endpin's independent Stage, Batch and rehearsal tests at the workspace CLI and audio helper. It builds the container from the Roomful root and stages the portable product on Windows. Component manuals use paths relative to their component directory.
 
 ## What changed
 

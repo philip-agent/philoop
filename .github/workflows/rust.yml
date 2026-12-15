@@ -44,14 +44,30 @@ jobs:
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           export AIRLATHE_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/airlathe-python$suffix"
+          export ENDPIN_AUDIO="$GITHUB_WORKSPACE/target/release/airlathe-audio$suffix"
+          export ENDPIN_BATCH="$GITHUB_WORKSPACE/target/release/airlathe$suffix"
+          export ENDPIN_STAGE_ENGINE="$ENDPIN_BATCH"
           mkdir dist-airlathe
           cp airlathe/LICENSE-APACHE airlathe/LICENSE-MIT "target/release/airlathe$suffix" "target/release/airlathe-audio$suffix" dist-airlathe/
           cargo run -p airlathe-core --locked --release --example airlathe_audit -- "$GITHUB_WORKSPACE/dist-airlathe"
           cargo test -p airlathe-core --locked --release --test python_dsp -- --include-ignored
-          cargo test -p endpin-session --locked --release --test typed_python -- --include-ignored
+          cargo test -p endpin-session --locked --release --test typed_python -- --include-ignored --nocapture
+          cargo test -p endpin-session --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p roomful --locked --release --bin roomful typed_python -- --ignored
           cargo test -p roomful --locked --release --test native typed_python -- --ignored
-      - run: cargo test -p airlathe-core --locked --release --no-default-features
+      - name: Keep file-only tests separate from desktop playback
+        shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          cargo test -p airlathe-core --locked --release --no-default-features --target-dir target/file-only
+          for tool in airlathe airlathe-audio; do
+            cmp "dist-airlathe/$tool$suffix" "target/release/$tool$suffix"
+          done
+          "target/file-only/release/airlathe$suffix" describe --section transport | grep -F '"device_support":false'
+          "target/release/airlathe$suffix" describe --section transport | grep -F '"device_support":true'
+          if message=$("target/release/airlathe-audio$suffix" output-v1 2>&1); then exit 1; fi
+          test "$message" = "missing device mapping"
       - if: runner.os == 'Windows'
         name: Package and rehearse without an interpreter
         shell: pwsh
@@ -61,5 +77,6 @@ jobs:
           $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Roomful/airlathe-python.exe).Path
           cargo test --locked --release --bin roomful typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/package-paths.ps1 -Scratch ./dist/package-regression
       - if: runner.os == 'Linux'
         run: docker build -f airlathe/sandbox/Dockerfile .

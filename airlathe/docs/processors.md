@@ -6,7 +6,7 @@ The public API is `airlathe_core::processor`. The Rust session renderer runs the
 
 ## First render
 
-Build `cargo build --manifest-path core/Cargo.toml --release --locked`. For headless systems add `--no-default-features`. Ask the native executable for `describe --section processors --pretty`. Paths indicate discovery only. The tests below actually compile the sources. Use absolute paths to trusted executables, or an operator-controlled PATH. The two examples require Clang with wasm32, wasm-ld and Faust.
+Build `cargo build --manifest-path core/Cargo.toml --release --locked`. For headless systems add `--no-default-features --target-dir ../target/file-only` and use the CLI under `../target/file-only/release`. Ask the native executable for `describe --section processors --pretty`. Paths indicate discovery only. The tests below actually compile the sources. Use absolute paths to trusted executables, or an operator-controlled PATH. The two examples require Clang with wasm32, wasm-ld and Faust.
 
 Only run the following from a trusted checkout after reviewing **these specific example files**. In a product, get authorization independently for the exact reviewed Spec digest and retain the resulting artifact identity. Never automatically approve a digest from a download, an agent-generated file or a project manifest.
 

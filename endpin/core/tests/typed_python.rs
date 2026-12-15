@@ -198,6 +198,10 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
         let samples: Vec<[f32; 2]> =
             serde_json::from_value(result["targets"]["score/mix"].clone())?;
         assert_eq!(samples.into_iter().flatten().collect::<Vec<_>>(), first);
+        eprintln!(
+            "Independent Stage preview matched all {} stereo frames",
+            first.len() / 2
+        );
     }
     assert!(first[..512].iter().all(|&x| x == 0.));
     assert!(first[512..].iter().any(|x| x.abs() > 0.1));
