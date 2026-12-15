@@ -149,7 +149,7 @@ fn commands(cli: &Path, config: &Path, name: &str, limits: &Limits) -> (Command,
         &limits.image,
         "--signal=KILL",
         &limits.timeout.as_secs_f64().ceil().to_string(),
-        "/opt/airlathe/airlathe",
+        "/opt/airlathe/core/target/release/airlathe",
         "--sandbox-worker",
         &memory.to_string(),
     ]);

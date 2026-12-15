@@ -143,6 +143,15 @@ fn main() -> Result<()> {
             .parent()
             .unwrap()
             .join(&exe);
+        // The headless CLI statically links the workspace audio engine.
+        let workspace = root.parent().context("missing Roomful root")?;
+        for name in ["airlathe/LICENSE-MIT", "airlathe/LICENSE-APACHE"] {
+            let dest = dir.join(name);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            let mut src = fs::File::open(workspace.join(name))?;
+            std::io::copy(&mut src, &mut fs::File::create_new(&dest)?)?;
+            files[name] = json!(airlathe_core::batch::sha(&dest)?);
+        }
         release.push(&exe);
         for name in release {
             let dest = dir.join(name);

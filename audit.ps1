@@ -15,6 +15,7 @@ function Test-LockedGraph {
     $Tree = cargo tree --workspace --locked -e normal,build,dev --prefix none
     if ($LASTEXITCODE) { throw 'Locked dependency tree failed.' }
     $Lock = Get-Content -LiteralPath Cargo.lock
+    if ($Lock -match '^source = "git\+') { throw 'Unexpected Git dependency.' }
     if (($Tree + $Lock) -match $Forbidden) { throw 'Interpreter or binding in dependency graph.' }
     if ($Metadata.resolve.nodes.features -match 'pyo3|cpython|python[-_]sys') {
         throw 'Python binding feature enabled.'
@@ -47,6 +48,9 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $Files = git ls-files
     if ($LASTEXITCODE) { throw 'Run the source audit in a Git checkout.' }
+    if (@($Files -match '(^|/)Cargo\.lock$').Count -ne 1 -or 'Cargo.lock' -cnotin $Files) {
+        throw 'Expected only the root workspace lockfile.'
+    }
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','AGENTS.md','NATIVE.md','README.md',
         'SESSION.md','audit.ps1','package.ps1','src/actions.rs','src/bench.rs','src/bridge.rs',
         'src/lib.rs','src/typed.rs','src/rehearsal/processors.rs','src/rehearsal/processors/feedback.rs',
@@ -86,7 +90,7 @@ try {
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
     $Runtime = cargo tree --locked -p roomful -p endpin-session -p airlathe-core --all-features -e normal,build,dev --prefix none
-    if ($LASTEXITCODE -or ($Runtime -match '^(airlathe-python|.*python|waspy)\S* ')) {
+    if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy)\S* ')) {
         throw 'Check runtime tree for compiler-only dependencies.'
     }
     if ($Package) {
@@ -94,6 +98,21 @@ try {
             'README.md','NATIVE.md','SESSION.md','AGENTS.md','PHILOSOPHY.md','TASKS.md','LICENSE-APACHE','LICENSE-MIT','examples/rush.json','examples/bloom.json',
             'examples/cross.json','examples/dusk.json','examples/lift.json',
             'endpin/LICENSE-APACHE','endpin/LICENSE-MIT','airlathe/LICENSE-APACHE','airlathe/LICENSE-MIT')
+        $Expected += @(
+            'airlathe/AGENTS.md','airlathe/README.md','airlathe/docs/agents-research.md',
+            'airlathe/docs/checkpoints.md','airlathe/docs/clap.md','airlathe/docs/design.md',
+            'airlathe/docs/engines.md','airlathe/docs/feedback.md','airlathe/docs/format.md',
+            'airlathe/docs/incremental.md','airlathe/docs/live.md','airlathe/docs/midi.md',
+            'airlathe/docs/monitor.md','airlathe/docs/processors.md','airlathe/docs/revisions.md',
+            'airlathe/docs/sandbox.md','airlathe/docs/session.md','airlathe/docs/storage.md',
+            'airlathe/docs/transport.md','airlathe/docs/validation.md','airlathe/docs/vst3.md',
+            'endpin/AGENTS.md','endpin/README.md','endpin/docs/alignment.md',
+            'endpin/docs/arrangement.md','endpin/docs/authoring.md','endpin/docs/listening.md',
+            'endpin/docs/live.md','endpin/docs/mixer.md','endpin/docs/native.md',
+            'endpin/docs/notes.md','endpin/docs/output.md','endpin/docs/playback.md',
+            'endpin/docs/port.md','endpin/docs/revisions.md','endpin/docs/session.md',
+            'endpin/docs/workspace.md'
+        )
         $Actual = @(Get-ChildItem -LiteralPath $Package -Force -Recurse | ForEach-Object {
             if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Link in package' }
             if (!$_.PSIsContainer) { $_.FullName.Substring($Package.Length + 1).Replace('\','/') }

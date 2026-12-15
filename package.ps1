@@ -24,7 +24,10 @@ try {
     }
     foreach ($Component in 'airlathe','endpin') {
         New-Item -ItemType Directory -Path (Join-Path $Out $Component) | Out-Null
-        foreach ($File in 'LICENSE-APACHE','LICENSE-MIT') {
+        New-Item -ItemType Directory -Path (Join-Path $Out "$Component/docs") | Out-Null
+        $Manuals = git ls-files -- "$Component/docs/*.md"
+        if ($LASTEXITCODE) { throw "Cannot list $Component reference files." }
+        foreach ($File in @('LICENSE-APACHE','LICENSE-MIT','README.md','AGENTS.md') + @($Manuals | ForEach-Object { $_.Substring($Component.Length + 1) })) {
             [System.IO.File]::Copy((Join-Path $PSScriptRoot "$Component/$File"), (Join-Path $Out "$Component/$File"), $false)
         }
     }
@@ -34,6 +37,10 @@ try {
         [System.IO.File]::Copy((Join-Path $PSScriptRoot "examples/$File"), (Join-Path $Examples $File), $false)
     }
     & (Join-Path $PSScriptRoot 'audit.ps1') -Package $Out
+    foreach ($Tool in 'endpin-native.exe','airlathe.exe') {
+        & (Join-Path $Out $Tool) describe | Out-Null
+        if ($LASTEXITCODE) { throw "Packaged $Tool discovery failed." }
+    }
     $PreviousPackage = $env:ROOMFUL_PACKAGE
     $PreviousCompiler = $env:AIRLATHE_PYTHON_COMPILER
     try {
