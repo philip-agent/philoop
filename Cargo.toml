@@ -40,5 +40,5 @@ harness = false
 rusqlite = { version = "0.37", features = ["bundled"] }
 
 [patch.crates-io]
-endpin-session = { git = "https://github.com/philip-roy-jones/endpin.git", rev = "0d4d522664bf24867fa43906040110be28c608e0" }
-airlathe-core = { git = "https://github.com/philip-roy-jones/airlathe.git", rev = "84c2ddc3173b47c51366400f9ba172792a9291fb" }
+endpin-session = { git = "https://github.com/philip-roy-jones/endpin.git", rev = "11b9817c41a256f3b19d1b567e54a6a08ea08c12" }
+airlathe-core = { git = "https://github.com/philip-roy-jones/airlathe.git", rev = "d299f74c21c6a0c90562494162a00a0f842d6def" }
