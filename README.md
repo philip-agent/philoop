@@ -4,15 +4,28 @@ Roomful is a Rust desktop editor for musicians and agents working on the same En
 
 ## Build and open
 
-Use current Rust and Git from a trusted checkout. **Integration branch** — the published pin in Cargo.toml predates Endpin's shared Starter v1 and cannot build this branch. Use matching Rust-only Endpin and Airlathe checkouts as described in [the integration instructions](SESSION.md). Once both upstream revisions are published, update the pins and lock together. On Windows run this in PowerShell with a fresh destination.
+**Windows portable folder** — Open `roomful.exe` to start the editor. Keep `airlathe-audio.exe` beside it for speaker output. The matching `roomful-agent.exe` supplies the local authoring CLI and listening tool.
+
+New songs, Night Bloom, editing, listening and replay of approved saved processors work without DSP compilers. Python is optional as a typed source language for instruments and effects. The bundled `airlathe-python.exe` is a Rust compiler for those sources. Building and running Roomful require no Python interpreter.
+
+**Build from source** — Use a trusted Git checkout and current stable Rust. Cargo uses the Endpin and Airlathe revisions in `Cargo.toml` and `Cargo.lock`. Before those revisions are available on the remotes, see [building with cached Git objects](SESSION.md#integration-build).
+
+On Windows with the MSVC build tools and Windows SDK, run this from the checkout root in PowerShell. Choose a destination that does not exist.
 
 ```powershell
 .\package.ps1 -Destination .\dist\Roomful
 ```
 
-This builds a portable folder. Open `roomful.exe` there. The matching `roomful-agent.exe` supplies the local authoring CLI and listening tool. Airlathe's `airlathe-audio.exe` provides speaker output. The optional fourth executable, `airlathe-python.exe`, is a Rust compiler for typed instruments and effects. New songs, demo playback, edits, listening and saved builds work without compilers or an interpreter.
+The script builds with locked dependencies, checks the package and tests playback on synthetic music. Open `dist\Roomful\roomful.exe` when it finishes.
 
-For a direct build on other platforms use `cargo build --release --locked --bins -p roomful` and `cargo build --release --locked -p airlathe-core --bin airlathe-audio`. Run `target/release/roomful`. See [native authoring](NATIVE.md) for the optional external compilers used when building new processors.
+For a direct build of the desktop, agent and audio helper, run both commands.
+
+```sh
+cargo build --release --locked --bins -p roomful
+cargo build --release --locked -p airlathe-core --bin airlathe-audio
+```
+
+The default output folder is `target/release`. See [native authoring](NATIVE.md) for the optional compilers used to build new processors.
 
 The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
 
