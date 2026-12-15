@@ -128,7 +128,8 @@ fn main() -> Result<()> {
         &json!({"op":"new","path":song.join("song.sqlite"),"seconds":1}),
         false,
     )?;
-    let mut h = Harness::default();
+    // System Node and provider installations must never enter this rehearsal.
+    let mut h = Harness::default().path_only();
     let scan = json!({"op":"discover_harnesses"});
     let catalog = h.handle(&mut d, &scan)?;
     assert_eq!(catalog["catalog"]["items"].as_array().unwrap().len(), 2);

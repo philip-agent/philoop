@@ -183,13 +183,7 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
 }
 
 fn program(p: &Path) -> Command {
-    let mut c = Command::new(p);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
-    }
-    c
+    airlathe_core::helper(p)
 }
 fn nonce() -> String {
     Uuid::new_v4().simple().to_string()
@@ -239,9 +233,7 @@ impl Install {
         Ok(())
     }
 }
-fn scan(root: &Path) -> Result<Value> {
-    let dir = home()?.join("Harnesses");
-    let cwd = env::current_dir()?.canonicalize()?;
+fn installation_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![];
     if let Some(home) =
         env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
@@ -267,6 +259,16 @@ fn scan(root: &Path) -> Result<Value> {
             "/usr/bin".into(),
         ])
     }
+    dirs
+}
+fn scan(root: &Path, path_only: bool) -> Result<Value> {
+    let dir = home()?.join("Harnesses");
+    let cwd = env::current_dir()?.canonicalize()?;
+    let mut dirs = if path_only {
+        Vec::new()
+    } else {
+        installation_dirs()
+    };
     dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
     dirs.retain(|p| p.is_absolute() && !p.to_string_lossy().starts_with(r"\\"));
     let safe = |p: PathBuf| {
@@ -375,12 +377,12 @@ fn verify(pins: &[(PathBuf, String)]) -> Result<()> {
     }
     Ok(())
 }
-fn review(desk: &Desk, cmd: &Value) -> Result<Review> {
+fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
     let path = desk.path()?;
     let root = path.parent().unwrap();
     let v = desk.view(cmd)?;
     let mut data = task(path, &v, cmd)?;
-    let cat = scan(root)?;
+    let cat = scan(root, path_only)?;
     let key = field(cmd, "provider")?;
     let p = provider(&cat, key)?;
     ensure!(
@@ -462,6 +464,7 @@ fn review(desk: &Desk, cmd: &Value) -> Result<Review> {
 
 #[derive(Default)]
 pub struct Harness {
+    path_only: bool,
     review: Option<Review>,
     catalog: Value,
     tools: Vec<(PathBuf, String)>,
@@ -621,6 +624,13 @@ fn spawn(
     })
 }
 impl Harness {
+    /// Skip system installation directories when rehearsing with synthetic tools.
+    /// Managed installations still come from the caller's Roomful home.
+    pub fn path_only(mut self) -> Self {
+        self.path_only = true;
+        self
+    }
+
     pub fn fence(&self) -> Fence {
         self.fence.clone()
     }
@@ -643,7 +653,7 @@ impl Harness {
         );
         match op {
             "discover_harnesses" => {
-                let cat = scan(desk.path()?.parent().unwrap())?;
+                let cat = scan(desk.path()?.parent().unwrap(), self.path_only)?;
                 self.tools.clear();
                 if cat["npm"].is_string() {
                     for k in ["node", "npm"] {
@@ -657,7 +667,7 @@ impl Harness {
                 let reviewed = self.catalog.take();
                 let key = field(cmd, "provider")?;
                 let root = desk.path()?.parent().unwrap();
-                let current = scan(root)?;
+                let current = scan(root, self.path_only)?;
                 let p = provider(&current, key)?;
                 ensure!(
                     self.installer.is_none()
@@ -722,7 +732,7 @@ impl Harness {
             }
             "review" => {
                 self.review = None;
-                let mut plan = review(desk, cmd)?;
+                let mut plan = review(desk, cmd, self.path_only)?;
                 plan.epoch = self.fence.0.lock().unwrap().epoch;
                 let result = json!({"review":plan.info});
                 self.review = Some(plan);

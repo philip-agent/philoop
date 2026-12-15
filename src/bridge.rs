@@ -138,13 +138,7 @@ pub struct Event {
 
 #[cfg(test)]
 pub fn background_command(path: PathBuf) -> Command {
-    let mut cmd = Command::new(path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd
+    airlathe_core::helper(path)
 }
 
 pub struct Bridge {
