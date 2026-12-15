@@ -12,11 +12,11 @@ These public main commits are historical inputs. The imports preserve both Git h
 | philip-roy-jones/endpin | `6e1106ca4ae9cf83af527f4aedea34a85aa5d646` | `endpin/` |
 | philip-roy-jones/airlathe | `d0cdb2f8c23dd9afa3e630722681b4b65234195f` | `airlathe/` |
 
-For focused checks, run these commands from the Roomful root. Use a separate target directory for the file-only build so the desktop keeps its playback helper. A package-only build of `roomful` leaves the existing helper in place. To restore a replaced helper, rebuild the full workspace with the same target settings as the desktop.
+For focused checks, run these commands from the Roomful root. Keep both file-only builds in a separate target directory to preserve the workspace CLI and desktop playback helper. A package-only build of `roomful` leaves the existing helper in place. To restore a replaced helper, rebuild the full workspace with the same target settings as the desktop.
 
 ```sh
 cargo build --workspace --release --locked
-cargo test -p endpin-session --release --locked
+cargo test -p endpin-session --release --locked --target-dir target/file-only
 cargo test -p airlathe-core --release --locked --no-default-features --target-dir target/file-only
 ```
 

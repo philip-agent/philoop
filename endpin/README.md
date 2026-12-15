@@ -4,16 +4,16 @@ Endpin is a headless Rust music production library and JSON command line. It own
 
 ## First song
 
-Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `endpin/`. The release executable is `../target/release/endpin-native` with `.exe` on Windows.
+Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `endpin/`. The workspace CLI is `../target/release/endpin-native` with `.exe` on Windows. The focused commands below keep their own device-free CLI in `../target/file-only/release`.
 
 ~~~sh
-cargo build --manifest-path core/Cargo.toml --release --locked
-cargo run --manifest-path core/Cargo.toml --release --locked --example production -- trial
+cargo build --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only
+cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example production -- trial
 ~~~
 
 [The example](core/examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, reopens both revisions from the handoff, and checks raw previews against exports.
 
-For a device-free [capture and comp trial](core/examples/comp.rs), set `ENDPIN_AUDIO` to a trusted `airlathe-audio` executable. Run `cargo run --manifest-path core/Cargo.toml --release --locked --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
+For a device-free [capture and comp trial](core/examples/comp.rs), set `ENDPIN_AUDIO` to a trusted `airlathe-audio` executable. Run `cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
 
 Put the executable on PATH or invoke it by its full path. No runtime installation, account, DSP compiler, interpreter or audio device is needed to use stock voices, edit scores, audition arrays or export approved builds. In a shell that supports single-quoted strings, run these in a new project directory.
 
@@ -46,9 +46,9 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 
 ~~~sh
 cargo fmt --manifest-path core/Cargo.toml --check
-cargo clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
-cargo test --manifest-path core/Cargo.toml --release --locked
-cargo run --manifest-path core/Cargo.toml --release --locked --example endpin_audit -- ../dist-endpin
+cargo clippy --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --all-targets -- -D warnings
+cargo test --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only
+cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example endpin_audit -- ../dist-endpin
 ~~~
 
 The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution includes the manual and DSP fixtures. Code links and Cargo commands refer to the source repository.

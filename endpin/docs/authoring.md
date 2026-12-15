@@ -13,7 +13,7 @@ the explicit compiler trial. Select trusted compiler binaries with
 trusted toolchain PATH. Only the build step needs compilers.
 
 ~~~sh
-cargo test --manifest-path core/Cargo.toml --release --locked --test project native_proof -- --ignored --nocapture
+cargo test --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --test project native_proof -- --ignored --nocapture
 ~~~
 
 ## One contract for scripts and hosts
@@ -204,7 +204,7 @@ after edits, build failures, Undo, Redo and revision checkout.
 
 ~~~sh
 cargo build -p airlathe-python --release --locked
-cargo test --manifest-path core/Cargo.toml --release --locked --test typed_python -- --include-ignored --nocapture
+cargo test --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --test typed_python -- --include-ignored --nocapture
 ~~~
 
 Use typed positional float arguments in control order. An instrument's

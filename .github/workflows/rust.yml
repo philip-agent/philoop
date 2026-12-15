@@ -28,11 +28,11 @@ jobs:
       - run: cargo build --workspace --locked --release --bins
       - run: cargo test --workspace --locked --release
       # Also check each engine with its own features, without caller unification.
-      - run: cargo clippy -p endpin-session --release --locked --all-targets -- -D warnings
-      - run: cargo build -p endpin-session --release --locked
-      - run: cargo test -p endpin-session --release --locked
-      - run: cargo run -p endpin-session --release --locked --example production -- trial
-      - run: cargo run -p endpin-session --release --locked --example endpin_audit -- dist-endpin
+      - run: cargo clippy -p endpin-session --target-dir target/file-only --release --locked --all-targets -- -D warnings
+      - run: cargo build -p endpin-session --target-dir target/file-only --release --locked
+      - run: cargo test -p endpin-session --target-dir target/file-only --release --locked
+      - run: cargo run -p endpin-session --target-dir target/file-only --release --locked --example production -- trial
+      - run: cargo run -p endpin-session --target-dir target/file-only --release --locked --example endpin_audit -- dist-endpin
       - run: cargo clippy -p airlathe-core --locked --all-features --all-targets -- -D warnings
       - run: cargo build -p airlathe-core --locked --release --bins
       - run: cargo test -p airlathe-core --locked --release
@@ -51,8 +51,8 @@ jobs:
           cp airlathe/LICENSE-APACHE airlathe/LICENSE-MIT "target/release/airlathe$suffix" "target/release/airlathe-audio$suffix" dist-airlathe/
           cargo run -p airlathe-core --locked --release --example airlathe_audit -- "$GITHUB_WORKSPACE/dist-airlathe"
           cargo test -p airlathe-core --locked --release --test python_dsp -- --include-ignored
-          cargo test -p endpin-session --locked --release --test typed_python -- --include-ignored --nocapture
-          cargo test -p endpin-session --locked --release --test bank --test musical --test production -- --ignored
+          cargo test -p endpin-session --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
+          cargo test -p endpin-session --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p roomful --locked --release --bin roomful typed_python -- --ignored
           cargo test -p roomful --locked --release --test native typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback

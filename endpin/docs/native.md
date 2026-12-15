@@ -17,7 +17,7 @@ there is no durable receipt yet. Poll and inspect before retrying.
 
 ## Build with Cargo
 
-Run `cargo build --manifest-path core/Cargo.toml --release --locked`. Use [authoring](authoring.md) for cold project operations and [session](session.md) for the line protocol.
+Run `cargo build --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only`. Use [authoring](authoring.md) for cold project operations and [session](session.md) for the line protocol.
 
 The [workspace](../../Cargo.toml) resolves `endpin-session` and its `airlathe-core` dependency locally.
 Enable `endpin-session/devices` for a
