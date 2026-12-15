@@ -57,7 +57,7 @@ fn main() -> Result<()> {
             .any(|suffix| lower.ends_with(suffix)),
             "unexpected artifact {name}"
         );
-        if !name.ends_with(".md") && name != "core/examples/audit.rs" {
+        if !name.ends_with(".md") && name != "core/examples/endpin_audit.rs" {
             let folded = text.to_ascii_lowercase();
             for bad in [
                 "pyo3",

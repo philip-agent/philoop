@@ -9,7 +9,7 @@ publish = false
 devices = ["airlathe-core/devices"]
 
 [dependencies]
-airlathe-core = { version = "0.1.0", default-features = false }
+airlathe-core.workspace = true
 hound = "3.5"
 anyhow = "1"
 num-rational = "0.4"
@@ -20,6 +20,3 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
-
-[patch.crates-io]
-airlathe-core = { git = "https://github.com/philip-roy-jones/airlathe.git", rev = "d299f74c21c6a0c90562494162a00a0f842d6def" }

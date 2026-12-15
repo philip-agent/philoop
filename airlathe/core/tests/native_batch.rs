@@ -424,8 +424,9 @@ fn rehearse_clap(root: &Path, gain: &Path, crash: &Path, expected: &[f32]) -> Re
 #[cfg(windows)]
 fn checkout_discovers_local_vst3_build_without_compilers() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let root = temp.path();
-    let bin = root.join("core/target/release");
+    let root = &temp.path().join("airlathe");
+    fs::create_dir(root)?;
+    let bin = temp.path().join("target/release");
     fs::create_dir_all(&bin)?;
     fs::copy(env!("CARGO_BIN_EXE_airlathe"), bin.join("airlathe.exe"))?;
     fs::write(

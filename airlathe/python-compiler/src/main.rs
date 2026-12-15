@@ -30,7 +30,7 @@ fn compile() -> Result<()> {
     fs::write("waspy.wasm", &raw)?;
     let unit = lower::adapt(&raw, effect, names.len())
         .with_context(|| format!("{tick_location}: unsupported Waspy output"))?;
-    fs::write("compiler.lock", include_bytes!("../Cargo.lock"))?;
+    fs::write("compiler.lock", include_bytes!("../../../Cargo.lock"))?;
 
     fs::write("unit.wasm", unit)?;
     Ok(())
