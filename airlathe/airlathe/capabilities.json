@@ -121,7 +121,7 @@
         "out"
       ]
     },
-    "test": "cargo test --manifest-path core/Cargo.toml --test live",
+    "test": "cargo test -p airlathe-core --locked --test live",
     "hardware": "perform and play use output. record uses input plus output with graph.",
     "ports": "input after optional monitor effects and raw backing, zero based. Mono output can broadcast.",
     "timing": "set, replace and seek use absolute output frames in nondecreasing order",
@@ -142,7 +142,7 @@
       "language": "Rust",
       "required": true,
       "project_json_depth": 128,
-      "build": "cargo build --manifest-path core/Cargo.toml --release --locked",
+      "build": "cargo build -p airlathe-core --release --locked",
       "standalone": [
         "describe",
         "inspect",
@@ -208,7 +208,7 @@
     }
   },
   "transport": {
-    "build": "cargo build --manifest-path core/Cargo.toml --release --locked",
+    "build": "cargo build -p airlathe-core --release --locked",
     "commands": [
       "devices",
       "record",

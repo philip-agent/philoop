@@ -18,6 +18,12 @@ artifacts/
 .env
 .env.*
 /target/
+/trial/
+/comp-trial/
+/artifacts-*/
+/release/
+/dist-endpin/
+/dist-airlathe/
 *.sqlite
 *.sqlite-*
 roomful-*/

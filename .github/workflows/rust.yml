@@ -1,28 +1,65 @@
-name: Rust desktop and authoring
+name: Roomful Rust
 on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  portable:
-    runs-on: windows-latest
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build and rehearse without an interpreter
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
+      - if: runner.os == 'Windows'
+        name: Remove interpreters from the build path
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
           $env:PATH = ($env:PATH.Split(';') | Where-Object {
             $dir = $_
             $dir -and !(@("python", "python3", "py") | Where-Object { Test-Path -LiteralPath "$dir/$_.exe" })
           }) -join ';'
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
-          cargo fmt --check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo clippy --locked --release --all-targets -- -D warnings
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PATH=$env:PATH" >> $env:GITHUB_ENV
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --locked --release --all-targets -- -D warnings
+      - run: cargo build --workspace --locked --release --bins
+      - run: cargo test --workspace --locked --release
+      # Also check each engine with its own features, without caller unification.
+      - run: cargo clippy -p endpin-session --release --locked --all-targets -- -D warnings
+      - run: cargo build -p endpin-session --release --locked
+      - run: cargo test -p endpin-session --release --locked
+      - run: cargo run -p endpin-session --release --locked --example production -- trial
+      - run: cargo run -p endpin-session --release --locked --example endpin_audit -- dist-endpin
+      - run: cargo clippy -p airlathe-core --locked --all-features --all-targets -- -D warnings
+      - run: cargo build -p airlathe-core --locked --release --bins
+      - run: cargo test -p airlathe-core --locked --release
+      - run: cargo build -p airlathe-python --locked --release
+      - run: cargo test -p airlathe-python --locked --release
+      - name: Check headless distribution and reviewed typed DSP
+        shell: bash
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          export AIRLATHE_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/airlathe-python$suffix"
+          mkdir dist-airlathe
+          cp airlathe/LICENSE-APACHE airlathe/LICENSE-MIT "target/release/airlathe$suffix" "target/release/airlathe-audio$suffix" dist-airlathe/
+          cargo run -p airlathe-core --locked --release --example airlathe_audit -- "$GITHUB_WORKSPACE/dist-airlathe"
+          cargo test -p airlathe-core --locked --release --test python_dsp -- --include-ignored
+          cargo test -p endpin-session --locked --release --test typed_python -- --include-ignored
+          cargo test -p roomful --locked --release --bin roomful typed_python -- --ignored
+          cargo test -p roomful --locked --release --test native typed_python -- --ignored
+      - run: cargo test -p airlathe-core --locked --release --no-default-features
+      - if: runner.os == 'Windows'
+        name: Package and rehearse without an interpreter
+        shell: pwsh
+        run: |
+          if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
           ./package.ps1 -Destination ./dist/Roomful
           $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Roomful/airlathe-python.exe).Path
           cargo test --locked --release --bin roomful typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - if: runner.os == 'Linux'
+        run: docker build -f airlathe/sandbox/Dockerfile .

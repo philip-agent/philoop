@@ -2,7 +2,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::{env, path::Path};
 
-const USAGE: &str = "cargo run --manifest-path core/Cargo.toml --locked --example build_vst3 -- \
+const USAGE: &str = "cargo run -p airlathe-core --locked --example build_vst3 -- \
     [--sdk SDK_DIRECTORY] [--compiler g++]";
 
 fn main() -> Result<()> {

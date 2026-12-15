@@ -216,7 +216,7 @@ supports scalar calculations, comparisons, bounded loops and calls to
 earlier helpers. Imports, arbitrary top-level code, dynamic calls and
 recursion fail. The compiler reports line and column in the combined
 `processor.py`, including any inline dependencies prepended to the source.
-No CPython interpreter, package resolver or external linker is involved.
+No Python interpreter, package resolver or external linker is involved.
 
 The [reviewed compiler](native.md) resolves Python identifiers using
 Unicode NFKC and supports `!=`. Diagnostics identify the authored spelling

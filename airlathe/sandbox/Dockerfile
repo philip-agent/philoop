@@ -1,23 +1,24 @@
-# Build from the root of a trusted checkout. The build context uses an allowlist.
-FROM rust:1.94-slim-bookworm AS native
-WORKDIR /src/core
-COPY core/Cargo.toml core/Cargo.lock ./
-COPY core/src/*.rs ./src/
-COPY core/src/processor/*.rs core/src/processor/*.h core/src/processor/*.rs.in ./src/processor/
-COPY core/examples/processors/*.json ./examples/processors/
-COPY LICENSE-MIT LICENSE-APACHE /licenses/
-COPY core/src/batch/*.rs ./src/batch/
-COPY core/src/session/*.rs ./src/session/
-COPY airlathe/project.schema.json airlathe/capabilities.json /src/airlathe/
-COPY examples/studio.rs examples/takes.rs examples/live.json /src/examples/
-COPY examples/pulse/sound.rs /src/examples/pulse/
-COPY examples/glass/space.rs examples/glass/instruments.rs /src/examples/glass/
-COPY examples/trial/voices.rs /src/examples/trial/
-RUN cargo build --release --locked --no-default-features --lib --bins
+# Build from the Roomful root. Only the context allowlist is visible here.
+FROM rust:1.98-slim-bookworm AS native
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+# Cargo discovers targets for every workspace manifest, even with -p.
+COPY src/lib.rs src/main.rs ./src/
+COPY tests/providers.rs ./tests/
+COPY endpin/core/Cargo.toml ./endpin/core/
+COPY endpin/core/src/lib.rs ./endpin/core/src/
+COPY airlathe/python-compiler/Cargo.toml ./airlathe/python-compiler/
+COPY airlathe/python-compiler/src/main.rs ./airlathe/python-compiler/src/
+COPY airlathe/core/Cargo.toml ./airlathe/core/
+COPY airlathe/core/src/ ./airlathe/core/src/
+COPY airlathe/core/examples/processors/reed.json ./airlathe/core/examples/processors/
+COPY airlathe/airlathe/project.schema.json airlathe/airlathe/capabilities.json ./airlathe/airlathe/
+COPY airlathe/examples/studio.rs ./airlathe/examples/
+COPY airlathe/LICENSE-MIT airlathe/LICENSE-APACHE /licenses/
+RUN cargo build -p airlathe-core --release --locked --no-default-features --lib --bins
 
 FROM debian:bookworm-slim
-COPY --from=native /src/core/target/release/airlathe-audio /opt/airlathe/core/target/release/airlathe-audio
-COPY --from=native /src/core/target/release/airlathe /opt/airlathe/core/target/release/airlathe
+COPY --from=native /src/target/release/airlathe-audio /src/target/release/airlathe /opt/airlathe/
 COPY --from=native /licenses /licenses
 USER 65534:65534
 WORKDIR /tmp

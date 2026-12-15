@@ -42,7 +42,10 @@ fn main() -> Result<()> {
             .any(|ext| name.ends_with(ext)),
             "unexpected artifact {path}"
         );
-        if name.ends_with(".md") || name.ends_with(".py") || path == "core/examples/airlathe_audit.rs" {
+        if name.ends_with(".md")
+            || name.ends_with(".py")
+            || path == "core/examples/airlathe_audit.rs"
+        {
             continue;
         }
         let body = fs::read_to_string(path)?.to_ascii_lowercase();
@@ -80,7 +83,8 @@ fn main() -> Result<()> {
                             | "core/src/processor/build.rs"
                             | "core/src/cli.rs"
                             | "core/tests/python_dsp.rs"
-                            | ".github/workflows/rust.yml"
+                            | "sandbox/Dockerfile"
+                            | "sandbox/Dockerfile.dockerignore"
                             | ".gitignore"
                     ),
                 "{path}: unexpected language reference"

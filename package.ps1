@@ -1,4 +1,4 @@
-# Run from a reviewed checkout with the pinned Cargo sources available.
+# Run from a reviewed checkout with the root lockfile.
 # Creates a fresh portable folder. Never installs into a live application.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string] $Destination)
@@ -10,30 +10,23 @@ try {
     $HostTriple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
     $Metadata = cargo metadata --format-version 1 --locked --filter-platform $HostTriple | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve locked dependencies.' }
-    $Core = @($Metadata.packages | Where-Object { $_.name -eq 'airlathe-core' })
-    if ($Core.Count -ne 1) { throw 'Expected one Airlathe dependency.' }
-    # Resolve the compiler from exactly the same source as the audio engine.
-    $Airlathe = Split-Path (Split-Path $Core[0].manifest_path)
-    $Compiler = Join-Path $Airlathe 'python-compiler/Cargo.toml'
     $Release = Join-Path $Metadata.target_directory 'release'
-    cargo build --release --locked --bins -p roomful
-    if ($LASTEXITCODE -ne 0) { throw 'Roomful build failed.' }
-    cargo build --release --locked --bin airlathe-audio -p airlathe-core
-    if ($LASTEXITCODE -ne 0) { throw 'Matching audio helper build failed.' }
-    # Build under its independent lock, without any local Roomful Cargo patch.
-    Push-Location -LiteralPath (Split-Path $Compiler)
-    try {
-        cargo build --release --locked --target-dir $Metadata.target_directory --bin airlathe-python
-        if ($LASTEXITCODE -ne 0) { throw 'Matching typed Python compiler build failed.' }
-    } finally { Pop-Location }
+    cargo build --workspace --release --locked --bins
+    if ($LASTEXITCODE -ne 0) { throw 'Roomful workspace build failed.' }
     cargo test --locked --release --test native standalone_agent_and_mcp
     if ($LASTEXITCODE -ne 0) { throw 'Cannot play a fresh workspace. Check the Endpin native kernel contract.' }
     New-Item -ItemType Directory -Path $Out | Out-Null
-    foreach ($File in 'roomful.exe', 'roomful-agent.exe', 'airlathe-audio.exe', 'airlathe-python.exe') {
+    foreach ($File in 'roomful.exe', 'roomful-agent.exe', 'endpin-native.exe', 'airlathe.exe', 'airlathe-audio.exe', 'airlathe-python.exe') {
         [System.IO.File]::Copy((Join-Path $Release $File), (Join-Path $Out $File), $false)
     }
     foreach ($File in 'README.md', 'NATIVE.md', 'SESSION.md', 'AGENTS.md', 'PHILOSOPHY.md', 'TASKS.md', 'LICENSE-APACHE', 'LICENSE-MIT') {
         [System.IO.File]::Copy((Join-Path $PSScriptRoot $File), (Join-Path $Out $File), $false)
+    }
+    foreach ($Component in 'airlathe','endpin') {
+        New-Item -ItemType Directory -Path (Join-Path $Out $Component) | Out-Null
+        foreach ($File in 'LICENSE-APACHE','LICENSE-MIT') {
+            [System.IO.File]::Copy((Join-Path $PSScriptRoot "$Component/$File"), (Join-Path $Out "$Component/$File"), $false)
+        }
     }
     $Examples = Join-Path $Out 'examples'
     New-Item -ItemType Directory -Path $Examples | Out-Null
