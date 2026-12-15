@@ -209,6 +209,14 @@ fn discovery_and_midi_round_trip() -> Result<()> {
     let commands = if cfg!(feature = "devices") {
         json!(["devices", "record", "play", "perform", "rehearse"])
     } else {
+        assert_eq!(
+            transport["build_working_directory"],
+            "Roomful workspace root (parent of airlathe/)"
+        );
+        assert!(transport["build"]
+            .as_str()
+            .unwrap()
+            .contains("--no-default-features --target-dir target/file-only"));
         json!(["rehearse"])
     };
     assert_eq!(transport["commands"], commands);

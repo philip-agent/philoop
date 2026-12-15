@@ -2,6 +2,7 @@
 .endpin/
 .deps/
 build/
+/target/
 /core/target/
 /python-compiler/target/
 *.wav.json

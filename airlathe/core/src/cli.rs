@@ -251,6 +251,8 @@ fn describe(options: &Value) -> Result<Value> {
         info["transport"]["device_access"] = json!("Built without audio device support");
         info["transport"]["build"] =
             json!("cargo build -p airlathe-core --release --locked --no-default-features --target-dir target/file-only");
+        info["transport"]["build_working_directory"] =
+            json!("Roomful workspace root (parent of airlathe/)");
         info["transport"]["timing"] = json!("rehearse follows the source WAV, optionally paced");
         info["transport"]["route"] = json!("1 to 65536 backing frame pairs for rehearse");
         info["live"]["hardware"] = json!("File rehearsal only");

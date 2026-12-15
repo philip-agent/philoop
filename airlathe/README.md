@@ -4,7 +4,9 @@ Airlathe is a Rust audio engine, standalone CLI and set of editable experiments.
 
 ## Start from a checkout
 
-Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `airlathe/` unless specified otherwise. Linux device builds need ALSA development headers. For files only, add `--no-default-features --target-dir ../target/file-only` and run the binaries from `../target/file-only/release`. This keeps desktop playback available.
+Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `airlathe/` unless specified otherwise. Linux device builds need ALSA development headers.
+
+For files only, add `--no-default-features --target-dir ../target/file-only` to the build below and run the binaries from `../target/file-only/release`. This keeps desktop playback available. If you copy the `build` command from `describe --section transport`, run it from the Roomful workspace root, one level above `airlathe/`.
 
 ~~~sh
 cargo build --locked --release --manifest-path core/Cargo.toml --bins
