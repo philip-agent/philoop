@@ -1,10 +1,14 @@
 # Philoop open design questions
 
-These three decisions are deferred. The examples describe the proposed editor. Use the [five principles](PHILOSOPHY.md) to judge possible answers.
+The examples describe the proposed editor. Use the [five principles](PHILOSOPHY.md) to judge possible answers.
 
 ## How much of a program should appear in the editor?
 
 An agent writes one program that generates a bass line, synthesizes the sound and processes it. The musician likes the sound and wants to move one note, adjust the attack and bypass just the distortion.
+
+**Design decision.** The Level 4 project graph should show one **Bass Synth** node. The musician should be able to expand it in place to inspect and edit its stages, for example to bypass just the distortion. Collapsing the synth keeps large projects manageable.
+
+**Still open**
 
 - What should the program expose as editable notes, controls and graph nodes? What can reasonably stay inside the Level 5 source?
 - How can a musician trace a control to its implementation when several operations share one block of code?
