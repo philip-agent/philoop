@@ -1,0 +1,328 @@
+use anyhow::Result;
+use endpin_session::*;
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn noise() -> Vec<f64> {
+    let mut x = 27u32;
+    (0..100000)
+        .map(|_| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            x as i32 as f64 / i32::MAX as f64
+        })
+        .collect()
+}
+#[test]
+fn fractional_delay_drift_inversion() -> Result<()> {
+    let x = noise();
+    let y: Vec<_> = (0..x.len())
+        .map(|i| {
+            let t = (i as f64 - 123.3) / 1.0001;
+            let j = t as usize;
+            3. - 0.3 * (x[j] + (x[j + 1] - x[j]) * t.fract())
+        })
+        .collect();
+    let f = calibrate(
+        &x,
+        &y,
+        &[[1000, 1512], [48000, 48512], [98000, 98512]],
+        3000,
+    )?;
+    assert_eq!(f["polarity"], -1);
+    assert!((f["offset"].as_f64().unwrap() - 123.3).abs() < 0.25);
+    assert!((f["drift_ppm"].as_f64().unwrap() - 100.).abs() < 3.);
+    Ok(())
+}
+#[test]
+fn guide_failures_and_edges() -> Result<()> {
+    let x = noise();
+    let w = [[0, 128], [512, 640], [1000, 1128]];
+    let f = calibrate(&x, &x, &w, 8)?;
+    assert_eq!(f["offset"], 0.);
+    for y in [
+        vec![],
+        vec![0.; 1200],
+        vec![f64::NAN; 1200],
+        x[5000..6500].to_vec(),
+    ] {
+        assert!(calibrate(&x, &y, &w, 16).is_err());
+    }
+    let mut y = x.clone();
+    y[512..640].iter_mut().for_each(|v| *v *= -1.);
+    assert!(calibrate(&x, &y, &w, 8).is_err());
+    y[516..644].copy_from_slice(&x[512..640]);
+    assert!(calibrate(&x, &y, &w, 8).is_err());
+    assert!(calibrate(&x, &x, &[[0, 16], [14, 30]], 4).is_err());
+    let periodic = x[0..8].repeat(200);
+    assert!(calibrate(&periodic, &periodic, &w, 16).is_err());
+    Ok(())
+}
+#[test]
+fn seek_slices_preserve_observation_ids() -> Result<()> {
+    let mut report = json!({"mode":"record","frames":800,"played_frames":600,"backing_frames":500,
+ "route":[[40,160],[40,160]],"gaps":[],"graph":{"seeks":[{"frame":100,"position":70},{"frame":100,"position":118},{"frame":301,"position":0}]}});
+    let fit = json!({"offset":22,"speed":1.002});
+    let rows = passes(&report, "v", [41, 160], None)?;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["reasons"], json!(["partial"]));
+    assert_eq!(
+        punch(&report, "v", [41, 160], 1, Some(&fit))?,
+        json!({"take":"v","span":[41,160],"offset":325,"speed":1.002})
+    );
+    report["gaps"] = json!([[444, 455]]);
+    let aligned = passes(&report, "v", [42, 160], Some(&fit))?;
+    assert_eq!(rows[2]["id"], aligned[2]["id"]);
+    assert!(punch(&report, "v", [41, 160], 1, Some(&fit)).is_err());
+    assert!(punch(&report, "v", [41, 160], 3, None).is_err());
+    Ok(())
+}
+#[test]
+fn interpolation_monitor_and_dry_evidence() -> Result<()> {
+    let mut r = json!({"mode":"record","frames":30,"played_frames":30,"backing_frames":10,"route":[[0,10],[0,10],[0,10]],"gaps":[[10,20]],"monitor_gaps":[[0,12]]});
+    let rows = passes(&r, "v", [0, 10], None)?;
+    assert!(rows[0]["clip"].is_object());
+    assert_eq!(rows[1]["monitor_gaps"], json!([[10, 12]]));
+    assert_eq!(rows[2]["gaps"], json!([]));
+    let rows = passes(&r, "v", [0, 10], Some(&json!({"speed":1.001})))?;
+    assert_eq!(rows[0]["capture"], json!([0, 11]));
+    assert_eq!(rows[0]["reasons"], json!(["capture_gap"]));
+    assert_eq!(rows[2]["reasons"], json!(["truncated"]));
+    r["gaps"] = Value::Null;
+    r["frames"] = Value::Null;
+    assert_eq!(
+        passes(&r, "v", [0, 10], Some(&json!({"offset":-1})))?[0]["reasons"],
+        json!(["before_capture", "unknown_length", "unknown_gaps"])
+    );
+    Ok(())
+}
+#[test]
+fn midi_file_and_boundary_retrigger() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let file = d.path().join("song.mid");
+    let score = json!({"instruments":{"keys":{"op":"stock"}},"notes":{
+ "z":{"instrument":"keys","pitch":62,"channel":2,"velocity":85,"span":[0,4000]},
+ "a":{"instrument":"keys","pitch":62,"channel":2,"velocity":43,"release":19,"span":[4000,8000]}}});
+    let events = note_events(&score, 8000, 8000, "keys")?;
+    assert_eq!(events[1]["midi"], json!([130, 62, 0]));
+    assert_eq!(events[3]["frame"], 8000);
+    assert_eq!(
+        import_notes(&events, "keys", "line")?["notes"],
+        score["notes"]
+    );
+    export_midi(&file, 8000, &events)?;
+    assert!(export_midi(&file, 8000, &events).is_err());
+    let data = import_midi(&file, 8000, "keys", "line")?;
+    assert_eq!(data["notes"]["line-1"]["span"], json!([0, 4000]));
+    assert_eq!(data["notes"]["line-2"]["release"], 19);
+    Ok(())
+}
+#[test]
+fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let file = d.path().join("duo.mid");
+    let mut events = vec![
+        json!({"frame":30,"track":1,"midi":[144,62,100]}),
+        json!({"frame":90,"track":2,"midi":[144,62,70]}),
+        json!({"frame":127,"track":2,"midi":[128,62,12]}),
+        json!({"frame":130,"track":1,"midi":[128,62,22]}),
+    ];
+    export_midi(&file, 48000, &events)?;
+    assert_eq!(
+        project(&file, json!({"op":"read_midi","rate":48000}))?,
+        json!(events)
+    );
+    let notes = import_midi(&file, 48000, "duo", "n")?["notes"].clone();
+    assert_eq!(notes["n-1"]["midi_track"], 1);
+    assert_eq!(notes["n-2"]["midi_track"], 2);
+    let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"stock"}},"notes":notes});
+    project(
+        &d.path().join("duo.sqlite"),
+        json!({"op":"create","score":score,"frames":256,"playable":true}),
+    )?;
+    let mut saved = note_events(&score, 48000, 256, "duo")?;
+    let copy = d.path().join("second.mid");
+    export_midi(&copy, 48000, &saved)?;
+    assert_eq!(import_midi(&copy, 48000, "duo", "n")?["notes"], notes);
+    for e in &mut saved {
+        e["track"] = json!(1);
+    }
+    assert!(export_midi(&d.path().join("flatten.mid"), 48000, &saved).is_err());
+    events.push(json!({"frame":117,"track":2,"midi":[144,62,40]}));
+    let ambiguous = d.path().join("ambiguous.mid");
+    export_midi(&ambiguous, 48000, &events)?;
+    assert!(import_midi(&ambiguous, 48000, "duo", "n").is_err());
+    let selected = project(
+        &ambiguous,
+        json!({"op":"import_midi","rate":48000,"instrument":"solo","track":1}),
+    )?;
+    assert_eq!(selected["notes"]["note-1"]["span"], json!([30, 130]));
+    assert_eq!(selected["notes"]["note-1"]["release"], 22);
+    assert_eq!(selected["notes"].as_object().unwrap().len(), 1);
+    Ok(())
+}
+#[test]
+fn midi_ambiguity_and_non_notes() -> Result<()> {
+    let on = json!({"frame":0,"midi":[144,34,64]});
+    let off = json!({"frame":3,"midi":[144,34,0]});
+    let cc = json!({"frame":1,"midi":[176,3,25]});
+    assert_eq!(
+        import_notes(&[on.clone(), cc.clone(), off.clone()], "k", "k")?["other"],
+        json!([cc])
+    );
+    for bad in [
+        json!([on]),
+        json!([off]),
+        json!([on, on, off, off]),
+        json!([on,{"frame":0,"midi":[128,34,0]}]),
+        json!([{"frame":1,"midi":[128,128,2]}]),
+    ] {
+        assert!(import_notes(bad.as_array().unwrap(), "k", "k").is_err());
+    }
+    Ok(())
+}
+#[test]
+fn protected_listening_levels() -> Result<()> {
+    let clip = |name: &str, x: f64| json!({"name":name,"rate":8000,"start":12,"stop":14,"audio":[[x,x/2.],[x,x/2.]]});
+    let mut clips = [clip("base", 2.), clip("soft", 0.2), clip("silence", 0.)];
+    let raw = compare_phrases(&clips, None, false)?;
+    assert_eq!(raw["report"]["versions"]["soft"]["gain"], 0.5);
+    let matched = compare_phrases(&clips, None, true)?;
+    assert_eq!(matched["audio"]["base"], matched["audio"]["soft"]);
+    assert_eq!(matched["report"]["versions"]["base"]["levels"]["peak"], 2.);
+    assert_eq!(
+        matched["report"]["versions"]["silence"]["difference"]["peak_error"],
+        2.
+    );
+    assert!(compare_phrases(&clips, Some("missing"), true).is_err());
+    clips[1]["rate"] = json!(44100);
+    assert!(compare_phrases(&clips, None, false).is_err());
+    Ok(())
+}
+
+fn wav(file: &Path, rate: u32, samples: &[f32]) -> Result<()> {
+    let mut w = hound::WavWriter::create(
+        file,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    for &x in samples {
+        w.write_sample(x)?;
+    }
+    w.finalize()?;
+    Ok(())
+}
+#[test]
+#[ignore = "requires ENDPIN_AUDIO pointing at the trusted Airlathe audio process"]
+fn file_rehearsal_partial_pass() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let input = root.join("in.wav");
+    let bed = root.join("bed.wav");
+    let dry = root.join("dry.wav");
+    let samples: Vec<_> = (0..192).map(|i| i as f32 / 192.).collect();
+    wav(&input, 8000, &samples)?;
+    wav(&bed, 8000, &[0.; 100])?;
+    let plan = json!({"mode":"rehearse","source":input,"backing":bed,"take":dry,"monitor_file":root.join("heard.wav"),"route":vec![[10,90];4]});
+    let binary = std::path::PathBuf::from(std::env::var("ENDPIN_AUDIO")?);
+    let report = capture(&binary, &plan)?;
+    assert!(capture(&binary, &plan).is_err());
+    let rows = passes(&report, "v", [14, 88], None)?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0]["id"],
+        "044ec3358595c251fa93c705591e7cedc0544d3654ccdbabf745db727f04c26e"
+    );
+    assert_eq!(rows[2]["capture"], json!([164, 192]));
+    assert_eq!(rows[2]["reasons"], json!(["partial"]));
+    assert_eq!(
+        hound::WavReader::open(dry)?
+            .samples::<f32>()
+            .collect::<Result<Vec<_>, _>>()?,
+        samples
+    );
+    Ok(())
+}
+
+#[test]
+fn exact_tempo_region_retime_and_route() -> Result<()> {
+    let score =
+        json!({"tempo":[[0,123],["7/3",100]],"regions":{"line":[{"beat":"7/3"},{"beat":4}]}});
+    let expected = [54634, 102634];
+    assert_eq!(span(&score, 48000, 150000, &json!("line"))?, expected);
+    let r = project(
+        Path::new("."),
+        json!({"op":"retime","score":score,"rate":48000,"frames":150000,"interval":"line","new_span":[54633,102637]}),
+    )?;
+    assert_eq!(span(&score, 48000, 150000, &r)?, [54633, 102637]);
+    let route = project(
+        Path::new("."),
+        json!({"op":"route","score":score,"rate":48000,"frames":150000,"visits":["line",r,"line"]}),
+    )?;
+    assert_eq!(route, json!([expected, [54633, 102637], expected]));
+    assert!(span(&score, 48000, 150000, &json!([0, 150001])).is_err());
+    assert_eq!(beat_frame(&json!({}), 48000, &json!("1/48000"))?, 1);
+    Ok(())
+}
+
+#[test]
+fn graph_ownership_downstream_and_fades() -> Result<()> {
+    let p = json!({"version":1,"rate":8000,"frames":8000,"output":"bed","nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}}});
+    let mut score = json!({"takes":{"t":"dry.wav","alternative":"two.wav"},"clips":{"hit":{"span":[200,210],"take":"t","fade_in":4,"fade_out":6}}});
+    let mut a = arrange(&p, &score)?;
+    a["nodes"]["bus"] = json!({"op":"mix","inputs":{"audio":"score/mix"},"params":{"audio":0.25}});
+    a["output"] = json!("bus");
+    score["clips"]["hit"]["take"] = json!("alternative");
+    let b = arrange(&a, &score)?;
+    assert_eq!(b["output"], "bus");
+    assert_eq!(b["nodes"]["score/clip/hit"]["files"]["audio"], "two.wav");
+    assert_eq!(b["nodes"]["score/take/t"]["files"]["audio"], "dry.wav");
+    assert_eq!(b["nodes"]["bus"], a["nodes"]["bus"]);
+    a["nodes"]["score/clip/hit"]["params"]["offset"] = json!(12);
+    assert!(arrange(&a, &score).is_err());
+    score["clips"]["hit"]["fade_out"] = json!(7);
+    assert!(arrange(&p, &score).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "trusted audio and Batch executables, file only"]
+fn monitor_replay_from_sealed_dry_take() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path();
+    let input = root.join("input.wav");
+    let bed = root.join("bed.wav");
+    let take = root.join("dry.wav");
+    let heard = root.join("monitor.wav");
+    let data: Vec<_> = (0..2048).map(|i| ((i as f32) * 0.03).sin() * 0.1).collect();
+    wav(&input, 8000, &data)?;
+    wav(&bed, 8000, &data[50..562])?;
+    let graph = json!({"nodes":{"v":{"op":"input","channel":0},"b":{"op":"backing","channel":0}},"outputs":["v","b"]});
+    let plan = json!({"mode":"rehearse","source":input,"take":take,"backing":bed,"monitor_file":heard,"graph":graph,"output_channels":2,"route":vec![[0,512];4]});
+    let report = capture(Path::new(&std::env::var("ENDPIN_AUDIO")?), &plan)?;
+    let clip = punch(&report, "dry", [32, 96], 2, None)?;
+    assert_eq!(clip["offset"], 1056);
+    let graph = project(
+        root,
+        json!({"op":"performance_project","report":report,"source":"dry.wav","backing":"bed.wav"}),
+    )?;
+    let path = root.join("performance.json");
+    let saved = project(
+        &path,
+        json!({"op":"save_revision","project":graph,"files":{"dry.wav":airlathe_core::batch::sha(&take)?,"bed.wav":airlathe_core::batch::sha(&bed)?},"decision":{"clip":clip,"report":report}}),
+    )?;
+    let preview = project(
+        &path,
+        json!({"op":"preview","engine":std::env::var("ENDPIN_BATCH")?,"store":root.join("store"),"expected":saved["id"]}),
+    )?;
+    let samples: Vec<[f32; 2]> =
+        serde_json::from_value(preview["targets"][graph["output"].as_str().unwrap()].clone())?;
+    let wet = hound::WavReader::open(heard)?
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(samples.into_iter().flatten().collect::<Vec<_>>(), wet);
+    Ok(())
+}

@@ -1,0 +1,16 @@
+name: Rust
+on: [push, pull_request]
+jobs:
+  native:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --manifest-path core/Cargo.toml --check
+      - run: cargo clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
+      - run: cargo build --manifest-path core/Cargo.toml --release --locked
+      - run: cargo test --manifest-path core/Cargo.toml --release --locked
+      - run: cargo run --manifest-path core/Cargo.toml --release --locked --example production -- trial
+      - run: cargo run --manifest-path core/Cargo.toml --release --locked --example audit -- release

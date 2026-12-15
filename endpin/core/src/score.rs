@@ -1,0 +1,516 @@
+use crate::time::Clock;
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Keys = BTreeSet<(String, String)>;
+
+fn mix_field(key: &str) -> bool {
+    matches!(key, "gain" | "pan" | "mute" | "solo" | "name")
+}
+#[derive(Debug)]
+pub(crate) struct LayoutConflict(String);
+impl std::fmt::Display for LayoutConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "channel layout conflict: {}", self.0)
+    }
+}
+impl std::error::Error for LayoutConflict {}
+
+// The cold importer derives these constraints from the same graphs used for
+// standalone edits. Count sources, not hits in a playback window. Even a
+// silent, muted or future clip participates in the Batch channel layout.
+struct Layout {
+    rules: Value,
+    counts: BTreeMap<String, BTreeMap<u64, usize>>,
+    dirty: BTreeSet<String>,
+    invalid: BTreeMap<String, String>,
+}
+
+impl Layout {
+    fn new(rules: Value, raw: &Value) -> Result<Self> {
+        let mut counts = BTreeMap::new();
+        for (key, track) in rules["tracks"].as_object().context("missing layout")? {
+            let mut widths = BTreeMap::new();
+            for w in track["fixed"].as_array().context("source channels")? {
+                *widths
+                    .entry(w.as_u64().context("source width")?)
+                    .or_default() += 1;
+            }
+            counts.insert(key.clone(), widths);
+        }
+        let mut layout = Self {
+            rules,
+            dirty: counts.keys().cloned().collect(),
+            counts,
+            invalid: BTreeMap::new(),
+        };
+        for clip in raw["clips"]
+            .as_object()
+            .into_iter()
+            .flat_map(|clips| clips.values())
+        {
+            if let Some((key, width)) = layout.route(clip) {
+                *layout
+                    .counts
+                    .get_mut(&key)
+                    .unwrap()
+                    .entry(width)
+                    .or_default() += 1;
+            }
+        }
+        layout.refresh();
+        Ok(layout)
+    }
+    fn route(&self, clip: &Value) -> Option<(String, u64)> {
+        let key = clip["track"].as_str().unwrap_or("backing");
+        let width = self.rules["takes"][clip["take"].as_str()?].as_u64()?;
+        self.counts
+            .contains_key(key)
+            .then(|| (key.to_owned(), width))
+    }
+    fn change(&mut self, old: Option<(String, u64)>, clip: &Value) {
+        let new = self.route(clip);
+        if old == new {
+            return;
+        }
+        if let Some((key, width)) = old {
+            let counts = self.counts.get_mut(&key).unwrap();
+            let n = counts.get_mut(&width).unwrap();
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&width);
+            }
+            self.dirty.insert(key);
+        }
+        if let Some((key, width)) = new {
+            *self.counts.get_mut(&key).unwrap().entry(width).or_default() += 1;
+            self.dirty.insert(key);
+        }
+    }
+    // Older workspaces can already contain invalid buses. Keep their errors
+    // resident so a repair can be applied without rescanning unaffected tracks.
+    fn refresh(&mut self) {
+        for key in std::mem::take(&mut self.dirty) {
+            if let Some(error) = self.error(&key) {
+                self.invalid.insert(key, error);
+            } else {
+                self.invalid.remove(&key);
+            }
+        }
+    }
+    fn error(&self, key: &str) -> Option<String> {
+        let counts = &self.counts[key];
+        let mut wide = counts.range(2..);
+        let width = wide
+            .next()
+            .or_else(|| counts.first_key_value())
+            .map_or(2, |(w, _)| *w);
+        if wide.next().is_some() {
+            return Some(format!(
+                "score/source/{key}: mix expects matched channels or mono"
+            ));
+        }
+        self.rules["tracks"][key]["errors"][width.to_string()]
+            .as_str()
+            .map(str::to_owned)
+    }
+}
+
+pub struct Score {
+    pub raw: Value,
+    pub rate: u32,
+    pub frames: u64,
+    pub clock: Clock,
+    pub files: Value,
+    pub backing: Value,
+    pub output: String,
+    clip_inputs: Value,
+    pub solos: usize,
+    layout: Layout,
+    // Only isolated instruments need whole ordered schedules. Keep ordinary
+    // voice and clip gestures independent of the total note count.
+    pub scheduled_notes: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Match the v1 seal. Decimal and exponent tokens are binary64, integers
+/// retain their exact spelling. A float and an integer are distinct.
+pub(crate) fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Number(x)), Some(Value::Number(y))) if x != y => {
+            let float = |n: &serde_json::Number| n.as_str().contains(['.', 'e', 'E']);
+            float(x)
+                && float(y)
+                && x.as_f64()
+                    .zip(y.as_f64())
+                    .is_some_and(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        (Some(Value::Array(x)), Some(Value::Array(y))) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(Some(a), Some(b)))
+        }
+        (Some(Value::Object(x)), Some(Value::Object(y))) => {
+            x.len() == y.len() && x.iter().all(|(k, a)| same(Some(a), y.get(k)))
+        }
+        _ => a == b,
+    }
+}
+
+pub fn supported(e: &Value) -> bool {
+    let Some(p) = e["path"].as_array() else {
+        return false;
+    };
+    if (p.len() == 4 || (p.len() == 3 && e["value"].is_object()))
+        && matches!(p[0].as_str(), Some("instruments" | "effects"))
+        && p[2] == "params"
+    {
+        return p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    }
+    if !(2..=3).contains(&p.len()) || !p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+        return false;
+    }
+    match p[0].as_str().unwrap() {
+        "tracks" if p.len() == 2 => {
+            p[1] == "backing"
+                && e.get("value").is_none_or(|v| {
+                    v.as_object()
+                        .is_some_and(|row| row.keys().all(|k| mix_field(k)))
+                })
+        }
+        "tracks" => mix_field(p[2].as_str().unwrap()),
+        "clips" | "notes" => true,
+        _ => false,
+    }
+}
+
+fn number(v: Option<&Value>, default: f64) -> Result<f64> {
+    v.map_or(Ok(default), |x| {
+        x.as_f64()
+            .filter(|n| n.is_finite())
+            .context("expected finite number")
+    })
+}
+fn integer(v: Option<&Value>, default: u64) -> Result<u64> {
+    v.map_or(Ok(default), |x| {
+        x.as_u64().context("expected nonnegative integer")
+    })
+}
+fn solo(v: &Value) -> usize {
+    usize::from(v["solo"] == true)
+}
+
+impl Score {
+    pub fn load(mut data: Value) -> Result<Self> {
+        let raw = data["score"].take();
+        let rate = data["rate"].as_u64().context("rate")?.try_into()?;
+        let frames = data["frames"].as_u64().context("frames")?;
+        let clock = Clock::new(rate, frames, &raw)?;
+        let solos = raw["tracks"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .map(solo)
+            .sum();
+        let mut scheduled_notes = BTreeMap::new();
+        for (name, node) in crate::arrange::rows(&raw, "instruments")? {
+            if node["op"] == "processor" {
+                scheduled_notes.insert(name.clone(), BTreeSet::new());
+            }
+        }
+        if !scheduled_notes.is_empty() {
+            for (key, note) in crate::arrange::rows(&raw, "notes")? {
+                if let Some(notes) = note["instrument"]
+                    .as_str()
+                    .and_then(|i| scheduled_notes.get_mut(i))
+                {
+                    notes.insert(key.clone());
+                }
+            }
+        }
+        Ok(Self {
+            scheduled_notes,
+            layout: Layout::new(data["layout"].take(), &raw)?,
+            raw,
+            rate,
+            frames,
+            clock,
+            files: data["files"].take(),
+            backing: data["backing"].take(),
+            clip_inputs: data["clip_inputs"].take(),
+            output: data["output"].as_str().context("output")?.into(),
+            solos,
+        })
+    }
+    pub fn validate_layout(&self) -> Result<()> {
+        if let Some((_, msg)) = self.layout.invalid.first_key_value() {
+            return Err(LayoutConflict(msg.clone()).into());
+        }
+        Ok(())
+    }
+    pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
+        self.clock.span(&self.raw, v)
+    }
+    pub fn levels(&self, id: &str) -> [f32; 2] {
+        let t = &self.raw["tracks"][id];
+        if t["mute"] == true || (self.solos > 0 && solo(t) == 0) {
+            return [0.; 2];
+        }
+        let g = t["gain"].as_f64().unwrap_or(1.);
+        let p = t["pan"].as_f64().unwrap_or(0.);
+        [(g * (1. - p.max(0.))) as f32, (g * (1. + p.min(0.))) as f32]
+    }
+    pub(crate) fn validate(&self, kind: &str, id: &str) -> Result<()> {
+        let Some(v) = self.raw[kind].get(id) else {
+            ensure!(
+                kind != "clips" || self.clip_inputs.get(id).is_none(),
+                "clip {id} is routed directly by the project"
+            );
+            return Ok(());
+        };
+        let row = v.as_object().context("expected object")?;
+        if kind == "tracks" {
+            ensure!(
+                v.get("name").is_none_or(Value::is_string)
+                    && ["mute", "solo"]
+                        .iter()
+                        .all(|k| v.get(k).is_none_or(Value::is_boolean)),
+                "invalid track fields"
+            );
+            ensure!(
+                (0.0..=f32::MAX as f64).contains(&number(v.get("gain"), 1.)?)
+                    && number(v.get("pan"), 0.)?.abs() <= 1.,
+                "invalid gain or pan"
+            );
+            return Ok(());
+        }
+        if matches!(kind, "instruments" | "effects") {
+            ensure!(
+                v["op"] == "processor",
+                "incremental controls require an isolated processor"
+            );
+            crate::program::schedules(self, kind, id)?;
+            return Ok(());
+        }
+        let [a, b] = self.span(&v["span"])?;
+        if kind == "notes" {
+            ensure!(
+                row.keys().all(|k| matches!(
+                    k.as_str(),
+                    "instrument"
+                        | "span"
+                        | "velocity"
+                        | "release"
+                        | "pitch"
+                        | "channel"
+                        | "midi_track"
+                )),
+                "unknown note field"
+            );
+            let inst = v["instrument"].as_str().context("instrument")?;
+            ensure!(
+                matches!(
+                    self.raw["instruments"][inst]["op"].as_str(),
+                    Some("native" | "stock" | "processor")
+                ),
+                "unknown note instrument {inst}"
+            );
+            ensure!(
+                integer(v.get("pitch"), 128)? <= 127
+                    && (1..=127).contains(&integer(v.get("velocity"), 0)?)
+                    && integer(v.get("release"), 0)? <= 127
+                    && integer(v.get("channel"), 0)? <= 15
+                    && integer(v.get("midi_track"), 0)? < 65535,
+                "invalid MIDI note"
+            );
+        } else {
+            ensure!(
+                row.keys().all(|k| matches!(
+                    k.as_str(),
+                    "take" | "span" | "gain" | "speed" | "offset" | "fade_in" | "fade_out"
+                ) || (k == "track" && self.raw["tracks"].is_object())),
+                "unknown clip field"
+            );
+            let take = v["take"].as_str().context("take")?;
+            ensure!(self.raw["takes"][take].is_string(), "unknown take {take}");
+            if let Some(track) = v.get("track") {
+                ensure!(
+                    track == "backing"
+                        || self.raw["tracks"][track.as_str().context("track")?].is_object(),
+                    "unknown track"
+                );
+            }
+            let left = integer(v.get("fade_in"), 0)?;
+            let right = integer(v.get("fade_out"), 0)?;
+            ensure!(
+                left != 1 && right != 1 && left.checked_add(right).is_some_and(|n| n <= b - a),
+                "invalid clip fades"
+            );
+            integer(v.get("offset"), 0)?;
+            number(v.get("gain"), 1.)?;
+            number(v.get("speed"), 1.)?;
+        }
+        Ok(())
+    }
+
+    fn swap(&mut self, edit: &Value, keys: &mut Keys) -> Result<Value> {
+        ensure!(
+            supported(edit)
+                && edit
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|k| k == "path" || k == "value"),
+            "unsupported edit path"
+        );
+        let p = edit["path"].as_array().unwrap();
+        let (kind, id) = (p[0].as_str().unwrap(), p[1].as_str().unwrap());
+        if kind == "tracks" && p.len() == 2 {
+            ensure!(
+                self.raw[kind].get(id).is_none_or(|v| v
+                    .as_object()
+                    .is_some_and(|row| row.keys().all(|k| mix_field(k)))),
+                "structural backing change requires workspace editing"
+            );
+        }
+        if matches!(kind, "instruments" | "effects") {
+            ensure!(
+                self.raw[kind][id]["op"] == "processor" && self.raw[kind][id]["params"].is_object(),
+                "incremental controls require an isolated processor"
+            );
+        }
+        let routed = kind == "clips" && (p.len() == 2 || p[2] == "track" || p[2] == "take");
+        let previous = if routed {
+            self.layout.route(&self.raw[kind][id])
+        } else {
+            None
+        };
+        let old_instrument = if kind == "notes" && !self.scheduled_notes.is_empty() {
+            self.raw[kind][id]["instrument"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
+        let mut parent = &mut self.raw;
+        for segment in &p[..p.len() - 1] {
+            parent = parent
+                .get_mut(segment.as_str().unwrap())
+                .context("missing parent")?;
+        }
+        let parent = parent.as_object_mut().context("expected object")?;
+        let key = p.last().unwrap().as_str().unwrap();
+        let old = if let Some(v) = edit.get("value") {
+            parent.insert(key.into(), v.clone())
+        } else {
+            Some(parent.remove(key).context("cannot remove missing key")?)
+        };
+        if kind == "tracks" && p.len() == 2 {
+            self.solos -= old.as_ref().map_or(0, solo);
+            self.solos += solo(&edit["value"]);
+        } else if kind == "tracks" && key == "solo" {
+            self.solos -= usize::from(old.as_ref().is_some_and(|v| v == true));
+            self.solos += usize::from(edit["value"] == true);
+        }
+        if routed {
+            self.layout.change(previous, &self.raw[kind][id]);
+        }
+        if kind == "notes" && !self.scheduled_notes.is_empty() {
+            if let Some(inst) = old_instrument {
+                if let Some(notes) = self.scheduled_notes.get_mut(&inst) {
+                    notes.remove(id);
+                    // Keep dependencies distinct from explicit edits. A neutral
+                    // parameter in the same gesture cannot cancel a note change.
+                    keys.insert(("schedules".into(), inst));
+                }
+            }
+            if let Some(inst) = self.raw[kind][id]["instrument"].as_str() {
+                if let Some(notes) = self.scheduled_notes.get_mut(inst) {
+                    notes.insert(id.into());
+                    keys.insert(("schedules".into(), inst.into()));
+                }
+            }
+        }
+        keys.insert((kind.into(), id.into()));
+        let mut inverse = json!({"path":p});
+        if let Some(old) = old {
+            inverse["value"] = old
+        }
+        Ok(inverse)
+    }
+
+    pub fn apply(&mut self, edits: &[Value], keys: &mut Keys) -> Result<Vec<Value>> {
+        let inverse = self.replay(edits, keys)?;
+        if let Err(e) = self.validate_layout() {
+            self.restore(&inverse);
+            return Err(e);
+        }
+        Ok(inverse)
+    }
+    /// A peer's committed score can have the same unplayable layout as a
+    /// freshly opened workspace. Keep its indexed channel errors for local
+    /// edit and audio admission without discarding the committed changes.
+    pub fn replay<'a>(
+        &mut self,
+        edits: impl IntoIterator<Item = &'a Value>,
+        keys: &mut Keys,
+    ) -> Result<Vec<Value>> {
+        let mut inverse = vec![];
+        let result = (|| {
+            for edit in edits {
+                inverse.push(self.swap(edit, keys)?);
+            }
+            for (kind, id) in keys.iter() {
+                self.validate(
+                    if kind == "schedules" {
+                        "instruments"
+                    } else {
+                        kind
+                    },
+                    id,
+                )?;
+            }
+            self.layout.refresh();
+            Ok(())
+        })();
+        inverse.reverse();
+        if let Err(e) = result {
+            self.restore(&inverse);
+            return Err(e);
+        }
+        Ok(inverse)
+    }
+    pub fn restore(&mut self, inverse: &[Value]) {
+        self.restore_with_keys(inverse, &mut Keys::new());
+    }
+    /// An exact inverse can restore a legacy draft that fails current
+    /// admission. Maintain the indexes without treating it as a new edit.
+    pub fn restore_with_keys(&mut self, inverse: &[Value], keys: &mut Keys) {
+        for edit in inverse {
+            self.swap(edit, keys).expect("inverse of accepted edit");
+        }
+        self.layout.refresh();
+    }
+}
+
+#[cfg(test)]
+mod equality_tests {
+    use super::same;
+    use serde_json::Value;
+    #[test]
+    fn canonical_numeric_comparison_matches_v1() {
+        for (a, b, equal) in [
+            ("0.500", "0.5", true),
+            ("1e-06", "0.000001", true),
+            ("-0.0", "0.0", false),
+            ("1", "1.0", false),
+            ("9007199254740992", "9007199254740993", false),
+            ("18446744073709551616", "18446744073709551617", false),
+            ("[{\"level\":0.500}]", "[{\"level\":0.5}]", true),
+        ] {
+            let x: Value = serde_json::from_str(a).unwrap();
+            let y: Value = serde_json::from_str(b).unwrap();
+            assert_eq!(same(Some(&x), Some(&y)), equal);
+            assert_eq!(
+                crate::arrange::digest(&x).unwrap() == crate::arrange::digest(&y).unwrap(),
+                equal
+            );
+        }
+    }
+}

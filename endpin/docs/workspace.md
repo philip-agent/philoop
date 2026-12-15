@@ -1,0 +1,7 @@
+# Concurrent editing
+
+Create a schema 2 workspace in a trusted project folder. Its sibling origin, input pins and retained evidence are essential. The database can include full recordings and source code even after a score edit removes a reference. Protect the entire folder. For cross-account use set shared true at create, fork or checkout. On Unix this requests normal file creation permissions subject to umask for the database and any new origin. Windows inherits the directory ACL. Use a private folder for private work. Existing files and input permissions never change.
+
+Read inspect for a verified view, token for the current head, historical with an expected earlier token for a replayed score. Use changes with since for ordered transactions. Apply an event's edits to a score via apply_edits. A historical view is verified again and can fail if inputs have been lost. Recover retained bytes into a new file using recover. Verify hashes before restoring any original path.
+
+Always edit with the expected token and a stable actor. Treat conflicts as a request to reconsider. `undo` and `redo` in the cold API move the global cursor with [explicit guards](authoring.md). For editing one actor's gesture after reconnecting use [session](session.md) undo and redo. For a committed sound receipt preview_revert and revert can preserve later independent peer notes. Overlapping changes reject the reversal.
