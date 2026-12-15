@@ -8,7 +8,7 @@ Roomful is a Rust desktop editor for musicians and agents working on the same En
 
 New songs, Night Bloom, editing, listening and replay of approved saved processors work without DSP compilers. Python is optional as a typed source language for instruments and effects. The bundled `airlathe-python.exe` is a Rust compiler for those sources. Building and running Roomful require no Python interpreter.
 
-**Build from source** — Use a trusted Git checkout and current stable Rust. Cargo uses the Endpin and Airlathe revisions in `Cargo.toml` and `Cargo.lock`. Before those revisions are available on the remotes, see [building with cached Git objects](SESSION.md#integration-build).
+**Build from source** — Use a trusted Git checkout and current stable Rust. The desktop, agent, music library, audio engine and optional DSP helper share one Cargo workspace and root `Cargo.lock`. The engines build from this checkout. Linux builds with device support require ALSA development headers.
 
 On Windows with the MSVC build tools and Windows SDK, run this from the checkout root in PowerShell. Choose a destination that does not exist.
 
@@ -18,14 +18,14 @@ On Windows with the MSVC build tools and Windows SDK, run this from the checkout
 
 The script builds with locked dependencies, checks the package and tests playback on synthetic music. Open `dist\Roomful\roomful.exe` when it finishes.
 
-For a direct build of the desktop, agent and audio helper, run both commands.
+To build and test from the checkout root on Windows or Linux, run
 
 ```sh
-cargo build --release --locked --bins -p roomful
-cargo build --release --locked -p airlathe-core --bin airlathe-audio
+cargo build --workspace --release --locked
+cargo test --workspace --release --locked
 ```
 
-The default output folder is `target/release`. See [native authoring](NATIVE.md) for the optional compilers used to build new processors.
+Open `roomful` in `target/release` (`roomful.exe` on Windows). Use `roomful-agent` there for editable songs. The same folder contains `endpin-native` for score operations and `airlathe` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
 
 The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
 
@@ -83,7 +83,7 @@ If Endpin cannot play the arrangement, Roomful shows the reason. Play never rend
 
 Select **Copy song path** and give it to a trusted local client. Use [roomful-agent](NATIVE.md) with UTF-8 JSON lines to open, inspect, edit, listen, publish, bundle and export the same workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
-Matching standalone Endpin plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. An Endpin `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
+The included `endpin-native` plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. An Endpin `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
 
 ## Ask for an edit
 
@@ -151,12 +151,12 @@ The first window stays put. The second follows the clip to frames `[92160, 10656
 
 One call previews up to 64 windows totaling at most 15 seconds per version, including repeats. Windows can be as short as a single frame. Results stay in request order. Each JSON block lists the absolute frames and labels the WAVs immediately following it. A matching original comes first, with `original_frames` identifying its position. The in-memory cache retains up to 32 MiB and 1,024 original excerpts for this run. Temporary files stay outside the song. Closing the run revokes the tool. The harness still has its own folder permissions.
 
-For a local comparison without a harness, [Endpin's worked example](https://github.com/philip-roy-jones/endpin/blob/main/docs/listening.md#follow-a-kick-across-edits) writes the individual parts and mix to WAV files and keeps the original score intact.
+For a local comparison without a harness, [Endpin's worked example](endpin/docs/listening.md#follow-a-kick-across-edits) writes the individual parts and mix to WAV files and keeps the original score intact.
 
 ## Development
 
-Run `cargo test --release --locked`, `cargo clippy --release --locked --all-targets -- -D warnings` and `cargo fmt --check`. See [native device-free checks](NATIVE.md#device-free-checks), [test coverage and integration](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+Run `cargo test --release --locked`, `cargo clippy --release --locked --all-targets -- -D warnings` and `cargo fmt --all --check`. See [native device-free checks](NATIVE.md#device-free-checks), [test coverage and integration](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
 
 ## License
 
-You may use Roomful under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).
+You may use Roomful under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [Endpin](endpin/LICENSE-MIT) and [Airlathe](airlathe/LICENSE-MIT) notices and their Apache licenses with the distribution.

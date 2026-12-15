@@ -1,10 +1,10 @@
-# Endpin
+# Roomful score and session reference
 
-Endpin is a headless Rust music production library and JSON command line. It owns musical time, scores, arrangement, timing estimation and take selection. Airlathe owns signal execution, capture, storage and device clocks. Roomful is an optional client.
+Endpin is a headless Rust music production library and JSON command line. It owns musical time, scores, arrangement, timing estimation and take selection. Airlathe owns signal execution, capture, storage and device clocks. The editor and agent call this library directly. The headless tools can run on their own.
 
 ## First song
 
-Use stable Rust, Git and a platform linker to build. Cargo pins Airlathe in [core/Cargo.toml](core/Cargo.toml). The usual release executable is `core/target/release/endpin-native` with `.exe` on Windows.
+Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `endpin/`. The release executable is `../target/release/endpin-native` with `.exe` on Windows.
 
 ~~~sh
 cargo build --manifest-path core/Cargo.toml --release --locked
@@ -48,9 +48,9 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 cargo fmt --manifest-path core/Cargo.toml --check
 cargo clippy --manifest-path core/Cargo.toml --release --locked --all-targets -- -D warnings
 cargo test --manifest-path core/Cargo.toml --release --locked
-cargo run --manifest-path core/Cargo.toml --release --locked --example audit -- release
+cargo run --manifest-path core/Cargo.toml --release --locked --example endpin_audit -- ../dist-endpin
 ~~~
 
 The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution includes the manual and DSP fixtures. Code links and Cargo commands refer to the source repository.
 
-For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `ENDPIN_AUDIO` and `ENDPIN_BATCH` to the Airlathe audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. For a matching stage-enabled Airlathe build set `ENDPIN_STAGE_ENGINE` to its CLI to compare independent execution of the typed instrument and insert.
+For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `ENDPIN_AUDIO` and `ENDPIN_BATCH` to the Airlathe audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `ENDPIN_STAGE_ENGINE` to its CLI to compare independent execution of the typed instrument and insert.

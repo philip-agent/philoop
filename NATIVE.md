@@ -22,7 +22,7 @@ On Windows the desktop and agent use the matching `airlathe-python.exe` beside t
 
 ## Tools and trust
 
-For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Airlathe's processor ABI](https://github.com/philip-roy-jones/airlathe/blob/main/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
+For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Airlathe's processor ABI](airlathe/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
 
 The app's examples are templates, not an allowlist. Supply any supported Spec to the agent interface. Endpin schedules pitch, velocity and gate into the instrument controls named `freq`, `level` and `gate`. Choose sufficient voices and release frames for overlapping notes. Over-budget or unsupported work fails explicitly. Manual checks cannot promise real-time deadlines on a particular device.
 
@@ -127,18 +127,18 @@ Supply the current `token` with each request. Use fresh output names.
 ## Device-free checks
 
 ```sh
-cargo test --release --locked --test native standalone_agent_and_mcp
-cargo test --release --locked native_proof -- --ignored --nocapture
+cargo test -p roomful --release --locked --test native standalone_agent_and_mcp
+cargo test -p roomful --release --locked native_proof -- --ignored --nocapture
 ```
 
 The second command explicitly compiles the reviewed C and Faust fixtures and test edits. Run only with trusted compilers. It drives egui without a window, exercises an intervening writer and compares real Manual playback with export. The standalone test copies the built executables to an isolated folder and removes tools from PATH. It launches the desktop's `--check-desktop` mode to check silent open, inject Space only on explicit `--play`, hash that session's stereo float samples and check for silence after Stop. Add `--play --loop 23936 24448` to capture two visits to this exact interval on a song long enough for it. It does not test a physical output device, a live harness, an installer or an existing application.
 
-Run `cargo test --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.
+Run `cargo test -p roomful --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.
 
 ## Compare a selection
 
 Set a range or section order and press **Space**. For a nonzero start or a seek the playback worker asks Endpin for in-song state with the current session version and Stop epoch. Airlathe prepares the earlier history off the UI and output callbacks, then plays through the native transport. Revisiting an unchanged start can reuse that state. This consumes bounded memory and time, and unsupported requests report an error. No PCM render is queued for Play. A pending start can be stopped independently, including by a superseding edit. After a committed change invalidates the history for a repeat, Roomful asks for a fresh Space press. The current pass of a single visit can continue with live changes.
 
-For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
+For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p roomful --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
 
-For all six languages set absolute trusted tool paths in `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ`, `AIRLATHE_RUSTC` and `AIRLATHE_PYTHON_COMPILER`. The Rust compiler needs wasm32-unknown-unknown, optionally through `AIRLATHE_RUST_SYSROOT`. Run `cargo test --release --locked --test native six_language_project -- --ignored --nocapture`. The project layers Rush and Flare through Bloom, Lift, Dusk, Cross and Veil. It checks source after reopening, approves the seven saved identities in a fresh process without compilers and compares desktop, listening and WAV audio.
+For all six languages set absolute trusted tool paths in `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ`, `AIRLATHE_RUSTC` and `AIRLATHE_PYTHON_COMPILER`. The Rust compiler needs wasm32-unknown-unknown, optionally through `AIRLATHE_RUST_SYSROOT`. Run `cargo test -p roomful --release --locked --test native six_language_project -- --ignored --nocapture`. The project layers Rush and Flare through Bloom, Lift, Dusk, Cross and Veil. It checks source after reopening, approves the seven saved identities in a fresh process without compilers and compares desktop, listening and WAV audio.

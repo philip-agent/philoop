@@ -1,6 +1,6 @@
 # Operating Endpin
 
-Start with [README.md](README.md), [the revision contract](docs/revisions.md), [the score contract](docs/arrangement.md) and [capture alignment](docs/alignment.md). Endpin is the headless music production library. The [synthetic session](core/examples/production.rs) is a complete, device-free exercise.
+Use the [Roomful workspace](../SESSION.md#integration-build) and its root lock. Commands here assume `endpin/`. Start with [README.md](README.md), [the revision contract](docs/revisions.md), [the score contract](docs/arrangement.md) and [capture alignment](docs/alignment.md). Endpin is the headless music production library. The [synthetic session](core/examples/production.rs) is a complete, device-free exercise.
 
 ## Developing for increasingly capable agents
 
@@ -20,7 +20,7 @@ Roomful owns human controls, feedback and handoff to a replaceable agent harness
 
 ## Producing and testing
 
-* Build the locked Rust crate under core. Start with `endpin-native describe`, the production example and the full release tests in README. Run formatting, Clippy and the audit example before publishing.
+* Build the locked Rust crate under core. Start with `endpin-native describe`, the production example and the full release tests in README. Run formatting, Clippy and the `endpin_audit` example before publishing.
 * Inspect declarations with inspect_json. Verify trusted input hashes and expected revision IDs. Branch into new names. Export selected alternatives and reopen session.json before discarding staging files.
 * Use the same expected workspace token throughout a proposal. Never auto-retry a conflict. Follow changes or poll a native Session, inspect peer edits and reconsider. Test selective Undo after reconnecting.
 * Compare identical frame intervals and stems. Test raw preview against fresh render and check unchanged regions. Level matching is for listening. Test Stop during preparation independently from emitted-frame continuity.

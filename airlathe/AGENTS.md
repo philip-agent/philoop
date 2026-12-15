@@ -1,6 +1,6 @@
 # Operating Airlathe
 
-Start with [README.md](README.md) and [the processor contract](docs/format.md). This checkout contains a library, CLI and editable projects. The instrument and effect code lives with each project.
+Use the [Roomful workspace](../SESSION.md#integration-build) and its root lock. Commands here assume `airlathe/`. Start with [README.md](README.md) and [the processor contract](docs/format.md). This checkout contains a library, CLI and editable projects. The instrument and effect code lives with each project.
 
 ## Developing for increasingly capable agents
 

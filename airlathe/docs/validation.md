@@ -1,6 +1,6 @@
 # Validation and migration
 
-Start in a clean checkout. Rust and Cargo are sufficient for the default build with a linker and system audio headers. Remove interpreter directories and optional compiler tools from PATH. Keep the system toolchain available. Use synthetic files with new destinations. No physical audio access is needed.
+Start in `airlathe/` in a clean Roomful checkout. Rust and Cargo are sufficient for the default build with a linker and system audio headers. Remove interpreter directories and optional compiler tools from PATH. Keep the system toolchain available. Use synthetic files with new destinations. No physical audio access is needed.
 
 ~~~sh
 cargo fmt --manifest-path core/Cargo.toml -- --check
@@ -11,7 +11,7 @@ cargo test --manifest-path core/Cargo.toml --locked --release --no-default-featu
 cargo test --manifest-path core/Cargo.toml --locked --release --features preserve-order
 ~~~
 
-Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). Run the [optional compiler suite](processors.md) in a separate step. After fetching both locked trees run `cargo run --manifest-path core/Cargo.toml --locked --release --example audit`. Append `-- DIRECTORY` to check an ordinary release containing the two executables and both license files. Run on staged or committed sources. The audit checks tracked names, dependency markers, both resolved feature trees and exact DSP fixture identity. It is a regression check, not a sandbox or proof about arbitrary build scripts. Review changed build scripts and generated artifacts separately. [CI](../.github/workflows/rust.yml) exercises Windows, Linux and the headless guest recipe.
+Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). Run the [optional compiler suite](processors.md) in a separate step. After the [workspace build](../../README.md#build-and-open) run `cargo run --manifest-path core/Cargo.toml --locked --release --example airlathe_audit`. Append `-- ABSOLUTE_DIRECTORY` to check an ordinary release containing the two executables and both license files. Run on staged or committed sources. The audit checks tracked names, dependency markers, both resolved feature trees and exact DSP fixture identity. It is a regression check, not a sandbox or proof about arbitrary build scripts. Review changed build scripts and generated artifacts separately. [CI](../../.github/workflows/rust.yml) exercises Windows, Linux and the headless guest recipe.
 
 ## Coverage map
 

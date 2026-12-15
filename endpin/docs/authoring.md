@@ -203,7 +203,7 @@ the reviewed synthetic sources and compares fresh CLI Play and export
 after edits, build failures, Undo, Redo and revision checkout.
 
 ~~~sh
-cargo build --manifest-path /path/to/airlathe/python-compiler/Cargo.toml --release --locked
+cargo build -p airlathe-python --release --locked
 cargo test --manifest-path core/Cargo.toml --release --locked --test typed_python -- --include-ignored --nocapture
 ~~~
 

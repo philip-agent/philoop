@@ -2,16 +2,17 @@
 
 ## Integration build
 
-Roomful and Endpin use the same Airlathe engine. Endpin supplies Starter v1 through `endpin_session::starter` and its default registry. The checked-in manifest and lockfile select these Git revisions.
+Follow [Build and open](README.md#build-and-open) at the Roomful root. The workspace builds all four packages with one lock. Run `cargo tree --workspace --locked --depth 1` to inspect the graph. The desktop and `roomful-agent` use the same Rust authoring service. Both call [Endpin](endpin/README.md) for musical operations and sessions, including Starter v1. [Airlathe](airlathe/README.md) executes the audio graph. The Rust compiler in `airlathe/python-compiler` accepts optional typed DSP. It is a separate executable and embeds the root lock for build provenance. New builds can have different identities. Keep approved archives and source together.
 
-| Dependency | Git source | Revision |
+These public main commits are historical inputs. The imports preserve both Git histories. Cargo only uses local paths for the components. No other checkout, Git dependency or Cargo patch is required.
+
+| Source | Commit | Location |
 | --- | --- | --- |
-| `endpin-session` | https://github.com/philip-roy-jones/endpin.git | `11b9817c41a256f3b19d1b567e54a6a08ea08c12` |
-| `airlathe-core` | https://github.com/philip-roy-jones/airlathe.git | `d299f74c21c6a0c90562494162a00a0f842d6def` |
+| philip-roy-jones/roomful | `65f3de37df1f7dbf30d5a72a6686875b9b606bab` | root |
+| philip-roy-jones/endpin | `6e1106ca4ae9cf83af527f4aedea34a85aa5d646` | `endpin/` |
+| philip-roy-jones/airlathe | `d0cdb2f8c23dd9afa3e630722681b4b65234195f` | `airlathe/` |
 
-**Normal build.** Once both revisions are reachable on their remotes, Cargo fetches them directly. From a clean Roomful checkout, run `cargo tree --locked --depth 1` to check the selected revisions, then follow [Build and open](README.md#build-and-open). No sibling checkouts or local overrides are needed.
-
-**Before publication.** A fresh remote build cannot fetch an unpublished commit. Use a separate PowerShell session with `CARGO_HOME` pointing to a trusted, isolated Cargo cache containing both exact Git objects under their canonical remotes, the registry index and the required crate archives. Include the crates for Airlathe's separate `python-compiler/Cargo.lock` for Windows packaging and the audit. Set `$env:CARGO_NET_OFFLINE = "true"` in that session and run the same locked commands. If an object is missing, obtain the matching cache or wait for publication. Keep the manifest and lockfile unchanged.
+For a focused run, use `cargo test -p endpin-session --release --locked` or `cargo test -p airlathe-core --release --locked --no-default-features`. Select a package explicitly for feature tests so a different member cannot enable devices. The [root workflow](.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows and Linux. It builds the container from the Roomful root and stages the portable product on Windows. Component manuals use paths relative to their component directory. Cargo output defaults to the root `target/` throughout.
 
 ## What changed
 
@@ -37,7 +38,8 @@ Obsolete format 1 migration, historical writer emulation, interpreter hosting, a
 From the checkout root on Windows, use PowerShell and choose a new package destination. If you already built the folder, skip `package.ps1` and point the final audit at that folder.
 
 ```powershell
-cargo fmt --check
+cargo fmt --all --check
+cargo build --workspace --release --locked
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 .\audit.ps1
@@ -47,7 +49,7 @@ cargo test --release --locked
 
 The Windows workflow removes interpreter directories from PATH. The ACL comparison uses Windows PowerShell on a synthetic folder. On Unix, `cargo test --locked --release --test workflows workspaces_and_required_assets_inherit_sibling_access` compares new databases, origins, inputs and journals with normal siblings under umasks 0002 and 0077. Its second writer uses the same OS account. To confirm cross-account access use a trusted shared test directory and a separate account with group access.
 
-`package.ps1` builds the release binaries with `--locked`, including the optional typed DSP compiler from the same Airlathe revision under its own lockfile. It audits the portable folder and runs the packaged smoke tests. The portable check copies the desktop and agent to a new directory, sets PATH and home folders there, and plays a synthetic song without a DSP compiler. The typed test adds `airlathe-python.exe` for the build, removes the copy before replay and checks the editable result. Python is supported only as optional typed DSP source. No interpreter, provider, physical device or installed application is needed.
+`package.ps1` builds the release binaries with `--locked`, including the optional typed DSP compiler from this workspace. It audits the portable folder and runs the packaged smoke tests. The portable check copies the desktop and agent to a new directory, sets PATH and home folders there, and plays a synthetic song without a DSP compiler. The typed test adds `airlathe-python.exe` for the build, removes the copy before replay and checks the editable result. Python is supported only as optional typed DSP source. No interpreter, provider, physical device or installed application is needed.
 
 To repeat the compiler-free desktop, agent and listening check against that folder, run this in a fresh PowerShell session with the same Cargo setup.
 
@@ -58,4 +60,4 @@ cargo test --release --locked --test native standalone_agent_and_mcp -- --nocapt
 
 See [device-free checks](NATIVE.md#device-free-checks) for the optional processor tests.
 
-The audit checks tracked inputs, both locked dependency trees including build dependencies, active host build scripts, and exact portable contents and hashes. It is a regression guard, not a proof about arbitrary third-party code. The two .py files are optional numerical DSP examples for Flare and Veil. The optional airlathe-python executable is Rust, with RustPython parser crates and waspy for compilation. The binding feature in malachite-nz 0.4.22 is disabled and the audit rejects its activation. The main application has neither parser nor interpreter dependencies. Remaining language references describe the compiler contract, editable drafts, negative compiler fixtures, checks or documentation.
+The audit checks tracked inputs, the locked workspace graph including build dependencies and the separate runtime tree, active host build scripts, and exact portable contents and hashes. It is a regression guard, not a proof about arbitrary third-party code. The portable folder contains two typed DSP inputs for Flare and Veil. Each engine has another pair of test inputs in the source tree. The optional airlathe-python executable is Rust, with RustPython parser crates and waspy for compilation. The binding feature in malachite-nz 0.4.22 is disabled and the audit rejects its activation. The main application has neither parser nor interpreter dependencies. Remaining language references describe the compiler contract, editable drafts, negative compiler fixtures, checks or documentation.

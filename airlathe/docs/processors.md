@@ -11,7 +11,7 @@ Build `cargo build --manifest-path core/Cargo.toml --release --locked`. For head
 Only run the following from a trusted checkout after reviewing **these specific example files**. In a product, get authorization independently for the exact reviewed Spec digest and retain the resulting artifact identity. Never automatically approve a digest from a download, an agent-generated file or a project manifest.
 
 ```powershell
-$bin = ".\core\target\release\airlathe.exe"
+$bin = "..\target\release\airlathe.exe"
 $parts = foreach ($name in "reed","fold") {
     $file = "core/examples/processors/$name.json"
     $spec = & $bin processor-inspect $file | ConvertFrom-Json
@@ -64,12 +64,12 @@ The first five languages use wasm-ld (tested 19.1.7). Select tools with `AIRLATH
 
 ## Typed Python
 
-Build the optional compiler from the reviewed checkout. Keep it outside project directories. It needs no Python interpreter and never executes project code during compilation. The ordinary Rust host does not build this helper.
+Build the optional compiler from the reviewed checkout. Keep it outside project directories. It needs no Python interpreter and never executes project code during compilation. Building `-p airlathe-core` alone skips the helper. The Roomful workspace build includes it.
 
 ```powershell
 cargo build --manifest-path python-compiler/Cargo.toml --locked --release
-$env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path python-compiler/target/release/airlathe-python.exe).Path
-.\core\target\release\airlathe.exe describe --section processors
+$env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ../target/release/airlathe-python.exe).Path
+..\target\release\airlathe.exe describe --section processors
 ```
 
 On Unix use the executable without the .exe suffix. Both full and section discovery in the native CLI expose `processors`. The `python.compiler_found` flag reports a file, without starting it. Playback of authorized archives needs only the host (`archive_playback`). Select `arc` and `glaze` in the first render example after reviewing those files. To edit an external .py, read its UTF-8 text into `spec.source` and save that new Spec before review. The .py examples match the JSON sources with LF endings. Only the inline source participates in the identity.

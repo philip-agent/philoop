@@ -1,17 +1,17 @@
-# Airlathe
+# Roomful audio engine reference
 
 Airlathe is a Rust audio engine, standalone CLI and set of editable experiments. Use it by itself or under a producer such as Endpin. The engine owns rendering, device clocks, capture, replay and storage. Keep musical policy and interface code in the caller.
 
 ## Start from a checkout
 
-Use stable Rust with a platform linker. Linux device builds need ALSA development headers. Add `--no-default-features` to build for files only.
+Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `airlathe/` unless specified otherwise. Linux device builds need ALSA development headers. Add `--no-default-features` to build for files only.
 
 ~~~sh
 cargo build --locked --release --manifest-path core/Cargo.toml --bins
-core/target/release/airlathe describe --section api --pretty
-core/target/release/airlathe inspect examples/native.json
-core/target/release/airlathe plan examples/native.json --start 12000 --stop 24000 --pretty
-core/target/release/airlathe render examples/native.json --wav new.wav
+../target/release/airlathe describe --section api --pretty
+../target/release/airlathe inspect examples/native.json
+../target/release/airlathe plan examples/native.json --start 12000 --stop 24000 --pretty
+../target/release/airlathe render examples/native.json --wav new.wav
 ~~~
 
 On Windows `.\airlathe.cmd` forwards to the release binary. Distribute `airlathe` and `airlathe-audio` together with both licenses. No compiler or language runtime is needed at playback. Use a new filename for each WAV. The render result gives a manifest for `verify MANIFEST`, `checkout MANIFEST NEW_DIRECTORY`, `export MANIFEST NEW.wav` or `render PROJECT --base MANIFEST`. Keep manifests inside their store. For older Hound recordings check [24-bit packing](docs/session.md#legacy-24-in-32-wav).
@@ -22,16 +22,16 @@ On Windows `.\airlathe.cmd` forwards to the release binary. Distribute `airlathe
 
 ## Try the experiments
 
-From the root after the build above, use new directories. Each run saves scores, source, manifests, a revision, a timing report and WAVs. The producer checks fresh, cached and preview output. [Glass Orchard](examples/glass/project.json) combines dispersed tines, moving quad reeds, ducking, feedback and convolution. Compare the sparse and woven JSON scores. [Seven Steps Offshore](examples/trial/README.md) generates two arrangements from a synthetic brush at half rate. The Live example tests a clocked FM score, monitor replay and an overdub.
+From `airlathe/` after the build above, use new directories. Each run saves scores, source, manifests, a revision, a timing report and WAVs. The producer checks fresh, cached and preview output. [Glass Orchard](examples/glass/project.json) combines dispersed tines, moving quad reeds, ducking, feedback and convolution. Compare the sparse and woven JSON scores. [Seven Steps Offshore](examples/trial/README.md) generates two arrangements from a synthetic brush at half rate. The Live example tests a clocked FM score, monitor replay and an overdub.
 
 ~~~sh
 cargo build --locked --release --manifest-path core/Cargo.toml --example studio
-core/target/release/examples/studio examples/pulse/project.json artifacts-pulse
-core/target/release/examples/studio examples/glass/project.json artifacts-glass
-core/target/release/examples/studio glass artifacts-variations
-core/target/release/examples/studio trial artifacts-trial
-core/target/release/examples/studio live artifacts-live core/target/release/airlathe-audio 12
-core/target/release/examples/studio revisit artifacts-grains stereo.wav notes.mid
+../target/release/examples/studio examples/pulse/project.json artifacts-pulse
+../target/release/examples/studio examples/glass/project.json artifacts-glass
+../target/release/examples/studio glass artifacts-variations
+../target/release/examples/studio trial artifacts-trial
+../target/release/examples/studio live artifacts-live ../target/release/airlathe-audio 12
+../target/release/examples/studio revisit artifacts-grains stereo.wav notes.mid
 ~~~
 
 Use `studio artifacts-pulse/revision/project.json next-edit` with the same
