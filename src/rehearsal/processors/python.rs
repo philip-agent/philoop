@@ -197,7 +197,7 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
     let mut d = desktop(dir);
     let keys = hear(&mut d);
     panel(&mut d);
-    assert_eq!(d.app.bench.source, roomful::starter::SOURCE);
+    assert_eq!(d.app.bench.source, philoop::starter::SOURCE);
     d.click(d.app.bench.bass.unwrap().center());
     d.frame(vec![]);
     let (rect, enabled) = d.app.bench.save_controls.unwrap();

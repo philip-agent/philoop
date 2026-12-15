@@ -399,18 +399,18 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
     }
     argv.push(json!(entry));
     let host =
-        env::current_exe()?.with_file_name(format!("roomful-agent{}", env::consts::EXE_SUFFIX));
+        env::current_exe()?.with_file_name(format!("philoop-agent{}", env::consts::EXE_SUFFIX));
     ensure!(!host.starts_with(root), "Keep the app outside the song");
     pins.push(pin(&host)?);
     let run = nonce();
     let folder = env::temp_dir()
         .canonicalize()?
-        .join(format!("roomful-listen-{run}"));
+        .join(format!("philoop-listen-{run}"));
     ensure!(
         !folder.starts_with(root),
         "Choose a temporary directory outside the song"
     );
-    let server = format!("roomful_{}", &run[..10]);
+    let server = format!("philoop_{}", &run[..10]);
     let spans = data.get("spans").cloned().unwrap_or_else(|| {
         json!([data
             .get("frames")
@@ -444,11 +444,11 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
             json!("--model"),
             p["model"].clone(),
             json!("--prompt"),
-            json!("Follow the Roomful JSON request."),
+            json!("Follow the Philoop JSON request."),
         ]);
     }
-    data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"roomful_agent":host,
-        "workflow":"Verify the approved workspace independently. Use roomful_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Endpin edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
+    data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":host,
+        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Endpin edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
     }
@@ -507,7 +507,7 @@ impl Fence {
         };
         let fence = self.clone();
         thread::Builder::new()
-            .name("Roomful listening lifetime".into())
+            .name("Philoop listening lifetime".into())
             .spawn(move || {
                 #[cfg(windows)]
                 {
@@ -625,7 +625,7 @@ fn spawn(
 }
 impl Harness {
     /// Skip system installation directories when rehearsing with synthetic tools.
-    /// Managed installations still come from the caller's Roomful home.
+    /// Managed installations still come from the caller's Philoop home.
     pub fn path_only(mut self) -> Self {
         self.path_only = true;
         self
@@ -929,7 +929,7 @@ fn installation_requires_a_local_entry_and_vacant_destination() -> Result<()> {
 
 #[test]
 fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()> {
-    const ROOT: &str = "ROOMFUL_TEST_HARNESS_ROOT";
+    const ROOT: &str = "PHILOOP_TEST_HARNESS_ROOT";
     if let Some(p) = env::var_os(ROOT) {
         let dir = PathBuf::from(p);
         fs::write(dir.join("running"), b"")?;

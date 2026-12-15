@@ -211,7 +211,7 @@ fn discovery_and_midi_round_trip() -> Result<()> {
     } else {
         assert_eq!(
             transport["build_working_directory"],
-            "Roomful workspace root (parent of airlathe/)"
+            "Philoop workspace root (parent of airlathe/)"
         );
         assert!(transport["build"]
             .as_str()

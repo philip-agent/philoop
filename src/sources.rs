@@ -120,7 +120,7 @@ impl Desk {
     pub(crate) fn propose(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
         self.pending = None;
         let path = self.path()?.to_owned();
-        let draft = path.with_file_name(format!("roomful-{}.draft.json", Uuid::new_v4()));
+        let draft = path.with_file_name(format!("philoop-{}.draft.json", Uuid::new_v4()));
         // Keep the musician's exact input on compile, validation and CAS errors.
         // Never store a capability or silently execute a recovered draft.
         let mut specs = cmd

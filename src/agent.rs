@@ -213,7 +213,7 @@ impl Studio {
         if offline {
             let Some(path) = FileDialog::new()
                 .set_directory(s.workspace.parent().unwrap())
-                .set_file_name("Idea.roomful.json")
+                .set_file_name("Idea.philoop.json")
                 .set_title("Save request beside the song")
                 .add_filter("JSON", &["json"])
                 .save_file()

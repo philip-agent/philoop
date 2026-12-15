@@ -6,7 +6,7 @@ mod icon;
 fn main() {
     // Store the same mark in Explorer and in the native window.
     println!("cargo:rerun-if-changed=src/icon.rs");
-    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("roomful.ico");
+    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("philoop.ico");
     let n = icon::SIZE;
     let bytes = n * n * 4 + n * n / 8;
     let mut data = vec![0, 0, 1, 0, 1, 0, n as u8, n as u8, 0, 0, 1, 0, 32, 0];
@@ -22,8 +22,8 @@ fn main() {
     std::fs::write(&path, data).unwrap();
     winresource::WindowsResource::new()
         .set_icon(path.to_str().unwrap())
-        .set("FileDescription", "Roomful")
-        .set("ProductName", "Roomful")
+        .set("FileDescription", "Philoop")
+        .set("ProductName", "Philoop")
         .compile()
         .unwrap();
 }

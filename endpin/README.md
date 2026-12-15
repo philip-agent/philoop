@@ -1,10 +1,10 @@
-# Roomful score and session reference
+# Philoop score and session reference
 
 Endpin is a headless Rust music production library and JSON command line. It owns musical time, scores, arrangement, timing estimation and take selection. Airlathe owns signal execution, capture, storage and device clocks. The editor and agent call this library directly. The headless tools can run on their own.
 
 ## First song
 
-Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `endpin/`. The workspace CLI is `../target/release/endpin-native` with `.exe` on Windows. The focused commands below keep their own device-free CLI in `../target/file-only/release`.
+Follow the [Philoop build](../README.md#build-and-open). Run commands in this reference and its guides from `endpin/`. The workspace CLI is `../target/release/endpin-native` with `.exe` on Windows. The focused commands below keep their own device-free CLI in `../target/file-only/release`.
 
 ~~~sh
 cargo build --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only
@@ -31,7 +31,7 @@ Use the returned token for `expected` below. The CLI reads one JSON object from 
 {"op":"export","expected":"NEW_TOKEN","out":"answer.wav"}
 ~~~
 
-Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same keys, pad, bass and pluck in Endpin and Roomful. Keep the pinned source file with the song. To read it, send `{"op":"source","expected":"TOKEN","kind":"instruments","id":"02"}` to the workspace.
+Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same keys, pad, bass and pluck in Endpin and Philoop. Keep the pinned source file with the song. To read it, send `{"op":"source","expected":"TOKEN","kind":"instruments","id":"02"}` to the workspace.
 
 ## Contracts
 

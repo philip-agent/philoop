@@ -1,4 +1,4 @@
-//! One focused panel for the actual score nodes, shared with roomful-agent.
+//! One focused panel for the actual score nodes, shared with philoop-agent.
 use super::*;
 use anyhow::{ensure, Result};
 
@@ -122,7 +122,7 @@ impl Bench {
     }
     fn instrument(&mut self, id: &str, typed: bool) {
         let spec: Value = if typed {
-            roomful::typed::template("instrument").unwrap()
+            philoop::typed::template("instrument").unwrap()
         } else {
             serde_json::from_str(include_str!("../examples/rush.json")).unwrap()
         };
@@ -133,7 +133,7 @@ impl Bench {
     }
     fn effect(&mut self, track: &str, typed: bool) {
         if typed {
-            self.insert(track, "Veil", roomful::typed::template("effect").unwrap());
+            self.insert(track, "Veil", philoop::typed::template("effect").unwrap());
         } else {
             self.insert(
                 track,
@@ -195,7 +195,7 @@ impl Bench {
         ui: &mut Ui,
         song: &Song,
         track: &bridge::Track,
-        grants: &roomful::Grants,
+        grants: &philoop::Grants,
     ) -> Option<Value> {
         let mut command = None;
         let current = self.view["token"] == song.token;
@@ -209,7 +209,7 @@ impl Bench {
         }
         if self.busy {
             ui.spinner();
-            ui.label("Saving or checking this revision. Keep this panel open until Roomful reports the result.");
+            ui.label("Saving or checking this revision. Keep this panel open until Philoop reports the result.");
             return None;
         }
         if !current {
@@ -496,7 +496,7 @@ impl Bench {
                 .as_str()
                 .unwrap_or_default()
                 .replace("\r\n", "\n")
-                == roomful::starter::SOURCE.replace("\r\n", "\n")
+                == philoop::starter::SOURCE.replace("\r\n", "\n")
         {
             ui.label(
                 "Built-in Rust instrument. Review its source below or start a new draft above.",

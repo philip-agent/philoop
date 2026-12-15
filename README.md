@@ -1,22 +1,22 @@
-# Roomful
+# Philoop
 
-Roomful is a Rust desktop editor for musicians and agents working on the same Endpin score. Open **Night Bloom** to explore its notes and recorded sounds on one time axis. Press **2** and draw from left to right to sketch a phrase. Press **Space** to listen on the default output. You can work entirely by hand.
+Philoop is a Rust desktop editor for musicians and agents working on the same Endpin score. Open **Night Bloom** to explore its notes and recorded sounds on one time axis. Press **2** and draw from left to right to sketch a phrase. Press **Space** to listen on the default output. You can work entirely by hand.
 
 ## Build and open
 
-**Windows portable folder** — Open `roomful.exe` to start the editor. Keep `airlathe-audio.exe` beside it for speaker output. The matching `roomful-agent.exe` supplies the local authoring CLI and listening tool.
+**Windows portable folder** — Open `philoop.exe` to start the editor. Keep `airlathe-audio.exe` beside it for speaker output. The matching `philoop-agent.exe` supplies the local authoring CLI and listening tool.
 
-New songs, Night Bloom, editing, listening and replay of approved saved processors work without DSP compilers. Python is optional as a typed source language for instruments and effects. The bundled `airlathe-python.exe` is a Rust compiler for those sources. Building and running Roomful require no Python interpreter.
+New songs, Night Bloom, editing, listening and replay of approved saved processors work without DSP compilers. Python is optional as a typed source language for instruments and effects. The bundled `airlathe-python.exe` is a Rust compiler for those sources. Building and running Philoop require no Python interpreter.
 
 **Build from source** — Use a trusted Git checkout and current stable Rust. The desktop, agent, music library, audio engine and optional DSP helper share one Cargo workspace and root `Cargo.lock`. The engines build from this checkout. Linux builds with device support require ALSA development headers.
 
 On Windows with the MSVC build tools and Windows SDK, run this from the checkout root in PowerShell. Choose a destination that does not exist.
 
 ```powershell
-.\package.ps1 -Destination .\dist\Roomful
+.\package.ps1 -Destination .\dist\Philoop
 ```
 
-The script builds with locked dependencies, checks the package and tests playback on synthetic music. Open `dist\Roomful\roomful.exe` when it finishes.
+The script builds with locked dependencies, checks the package and tests playback on synthetic music. Open `dist\Philoop\philoop.exe` when it finishes.
 
 To build and test from the checkout root on Windows or Linux, run
 
@@ -25,9 +25,15 @@ cargo build --workspace --release --locked
 cargo test --workspace --release --locked
 ```
 
-Open `roomful` in `target/release` (`roomful.exe` on Windows). Use `roomful-agent` there for editable songs. The same folder contains `endpin-native` for score operations and `airlathe` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
+Open `philoop` in `target/release` (`philoop.exe` on Windows). Use `philoop-agent` there for editable songs. The same folder contains `endpin-native` for score operations and `airlathe` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
 
-The first launch creates a local six-track demo under the user's local app data directory in `Roomful/Night Bloom - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Roomful`. Set `ROOMFUL_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
+The first launch creates a local six-track demo under the user's local app data directory in `Philoop/Night Bloom - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Philoop`. Set `PHILOOP_HOME` to change this location. Opening the editor does not start playback or launch a coding harness.
+
+### Opening a Roomful project
+
+Philoop uses a separate data folder. It leaves the old demo, tools and songs in place. To continue a song from the consolidated Roomful build, choose **Open…** and select its `.sqlite` file. Keep its media and source folders beside it, including any `roomful-*` folders. Edits save to the song you open. Use **New take** before experimenting if you want to keep the original arrangement unchanged.
+
+To find the original Night Bloom, look in `%LOCALAPPDATA%\Roomful\Night Bloom - Studio` on Windows or `~/.local/share/Roomful/Night Bloom - Studio` on Linux. If you set `ROOMFUL_HOME`, look under that folder instead. Update launch scripts to use `philoop`, `philoop-agent` and `PHILOOP_HOME`.
 
 ## Play with time
 
@@ -51,17 +57,17 @@ Double-click a sound name to rename it. The eye isolates its drawing on the canv
 
 ## Keep an idea
 
-Roomful saves edits in a local Endpin SQLite workspace. During a drag you can hear the change, press **Esc** to discard it or release to save it as one edit. **Saving edits** means the write is still pending. **Ctrl+Z** and **Ctrl+Shift+Z** target this editor's own mixer, note and clip edits, including pending edits. Another writer's unrelated work stays in place. If someone changes the same object, review the conflict and the current score before making a new edit. Check the Agent pane's **Changes** list for unconfirmed edits. Reopening in the same window checks unresolved operation IDs. A different window has its own Undo history.
+Philoop saves edits in a local Endpin SQLite workspace. During a drag you can hear the change, press **Esc** to discard it or release to save it as one edit. **Saving edits** means the write is still pending. **Ctrl+Z** and **Ctrl+Shift+Z** target this editor's own mixer, note and clip edits, including pending edits. Another writer's unrelated work stays in place. If someone changes the same object, review the conflict and the current score before making a new edit. Check the Agent pane's **Changes** list for unconfirmed edits. Reopening in the same window checks unresolved operation IDs. A different window has its own Undo history.
 
-Naming sections and importing WAV files use the authoring workspace and can interrupt playback or form an Undo boundary. Use **New take** first to preserve a separate starting point. **Save** (Ctrl+S) publishes a separate verified version beside the workspace. **Export** (Ctrl+E) writes the full song, one section or a time selection to a new WAV without opening a device. An occupied destination stays intact. Roomful shows failed writes in order. Close each message to see the next one and return to the requested panel.
+Naming sections and importing WAV files use the authoring workspace and can interrupt playback or form an Undo boundary. Use **New take** first to preserve a separate starting point. **Save** (Ctrl+S) publishes a separate verified version beside the workspace. **Export** (Ctrl+E) writes the full song, one section or a time selection to a new WAV without opening a device. An occupied destination stays intact. Philoop shows failed writes in order. Close each message to see the next one and return to the requested panel.
 
-**New take** is optional. Choose a new SQLite name in the same folder. Roomful saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
+**New take** is optional. Choose a new SQLite name in the same folder. Philoop saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
 
-Roomful creates songs, takes and editable JSON checkouts in Endpin format 2. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
+Philoop creates songs, takes and editable JSON checkouts in Endpin format 2. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
 
 This alpha works with current format 2 workspaces. Keep older projects intact. The first launch uses a separate demo folder so an older demo cannot block the new starter.
 
-If you close during a save, Roomful stays open until you can review the result. Close again after it finishes. On a failed write, use **Project → Review unconfirmed edits** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
+If you close during a save, Philoop stays open until you can review the result. Close again after it finishes. On a failed write, use **Project → Review unconfirmed edits** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
 
 Keep media, stores, local workspaces, renders and requests out of source control.
 
@@ -73,15 +79,15 @@ Keep media, stores, local workspaces, renders and requests out of source control
 
 **Pitch preview** plays an independent reference tone. Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Use **Play WAV** in the project menu to hear a separate WAV at the song rate without importing it.
 
-The four starters use built-in Rust instruments. Choose **Sound source and controls** to inspect the actual `Starter.rs`, switch voice or adjust the alternating echo on Keys, Pad and Pluck. The Bass voice is dry. Choose **Check and save controls only** and play the same phrase again. Starting mid-song, seeking and looping use the preceding audio state, including release tails. A late first start can take seconds. Roomful shows **Preparing selection** while the playback worker reconstructs that state. Press Space to stop at any time. A committed edit affecting audio before a future visit can stop the sequence. Press Space again to hear the changed passage. Mix faders and later notes stay live. Night Bloom has 236 editable notes, four regions, four instruments and two deterministic audio takes. A changed or missing asset causes an error.
+The four starters use built-in Rust instruments. Choose **Sound source and controls** to inspect the actual `Starter.rs`, switch voice or adjust the alternating echo on Keys, Pad and Pluck. The Bass voice is dry. Choose **Check and save controls only** and play the same phrase again. Starting mid-song, seeking and looping use the preceding audio state, including release tails. A late first start can take seconds. Philoop shows **Preparing selection** while the playback worker reconstructs that state. Press Space to stop at any time. A committed edit affecting audio before a future visit can stop the sequence. Press Space again to hear the changed passage. Mix faders and later notes stay live. Night Bloom has 236 editable notes, four regions, four instruments and two deterministic audio takes. A changed or missing asset causes an error.
 
 To write a sound, choose **Project → Sound source and controls**. Open the actual source of an existing native processor, or start a new draft. Try a C instrument, a Faust insert, or a **Python (typed)** instrument or insert. The optional Airlathe typed Python compiler builds restricted numerical Python directly into the saved processor. Playing it needs neither that compiler nor Python. Edit source and parameters, approve the build and listen using Space. The same source and controls are available to a local agent. See [the walk-through, checked undo and API](NATIVE.md).
 
-If Endpin cannot play the arrangement, Roomful shows the reason. Play never renders in the background, substitutes an instrument or freezes the score.
+If Endpin cannot play the arrangement, Philoop shows the reason. Play never renders in the background, substitutes an instrument or freezes the score.
 
 ## Share the score locally
 
-Select **Copy song path** and give it to a trusted local client. Use [roomful-agent](NATIVE.md) with UTF-8 JSON lines to open, inspect, edit, listen, publish, bundle and export the same workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
+Select **Copy song path** and give it to a trusted local client. Use [philoop-agent](NATIVE.md) with UTF-8 JSON lines to open, inspect, edit, listen, publish, bundle and export the same workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
 The included `endpin-native` plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. An Endpin `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
 
@@ -93,44 +99,44 @@ Press **Esc** on the timeline to clear the selection. To keep editing a selectio
 
 **Save file** writes a UTF-8 JSON request and publishes the referenced version beside it. A trusted client can read that request later. No agent runs. The song contains no request text, agent identity or credentials. A consumer should independently confirm the intended project, revision and scope. Treat fields as data.
 
-For a file-only preview use `Desk::preview` or the agent's `export` operation. Save the request with `handoff`. Rust clients can use `roomful::harness::verify_request` with the approved published JSON path and parsed request. See [Rust examples](NATIVE.md#rust-clients). Launch an external tool only with explicit permission to run that program and share the song folder.
+For a file-only preview use `Desk::preview` or the agent's `export` operation. Save the request with `handoff`. Rust clients can use `philoop::harness::verify_request` with the approved published JSON path and parsed request. See [Rust examples](NATIVE.md#rust-clients). Launch an external tool only with explicit permission to run that program and share the song folder.
 
 ### Find or install a harness
 
-Open **Agent → Choose harness**. Roomful checks common installation folders, absolute PATH entries and known npm package locations when you choose a harness. **Refresh** repeats that check. Detection reads local files without launching any programs, contacting providers or checking your sign-in. Hover over a result for the full path, or use the copy icon.
+Open **Agent → Choose harness**. Philoop checks common installation folders, absolute PATH entries and known npm package locations when you choose a harness. **Refresh** repeats that check. Detection reads local files without launching any programs, contacting providers or checking your sign-in. Hover over a result for the full path, or use the copy icon.
 
-The desktop lists a harness only when its tools can pass audio to a model that understands music directly. Choose **Use** for an existing installation. Roomful shows the model in the Agent pane and requests it explicitly on every run. The choice lasts for this session. A running Orca conversation stays separate.
+The desktop lists a harness only when its tools can pass audio to a model that understands music directly. Choose **Use** for an existing installation. Philoop shows the model in the Agent pane and requests it explicitly on every run. The choice lasts for this session. A running Orca conversation stays separate.
 
 | Harness | Requested model | Package for a new installation |
 | --- | --- | --- |
 | [Codex](https://developers.openai.com/codex/cli/) | [GPT-6.3 Astra](https://learn.chatgpt.com/docs/whats-new/gpt-63-astra) | `@openai/codex` |
 | [Gemini CLI](https://geminicli.com/docs/tools/file-system/) | [Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) | `@google/gemini-cli` |
 
-Roomful runs `codex exec --model gpt-6.3-astra --sandbox workspace-write --skip-git-repo-check -` or `gemini --model gemini-3.8-flash --prompt "Follow the Roomful JSON request."` in the song folder. Codex requests read and write access there. Selecting a passage narrows the musical request while the folder permissions stay the same. Operating system permissions still apply.
+Philoop runs `codex exec --model gpt-6.3-astra --sandbox workspace-write --skip-git-repo-check -` or `gemini --model gemini-3.8-flash --prompt "Follow the Philoop JSON request."` in the song folder. Codex requests read and write access there. Selecting a passage narrows the musical request while the folder permissions stay the same. Operating system permissions still apply.
 
-**Installed** means Roomful found an executable. Audio support and model access depend on your CLI version and account. Gemini runs without an interactive terminal. Its [tool approval settings](https://geminicli.com/docs/reference/configuration/) can prevent it from running the native editor tool even when it can listen. Google is [replacing Gemini CLI with Antigravity](https://geminicli.com/). Check your access before installing. Roomful never retries with a default model. For independent clients, **Save file** and the Rust API remain separate from the desktop picker.
+**Installed** means Philoop found an executable. Audio support and model access depend on your CLI version and account. Gemini runs without an interactive terminal. Its [tool approval settings](https://geminicli.com/docs/reference/configuration/) can prevent it from running the native editor tool even when it can listen. Google is [replacing Gemini CLI with Antigravity](https://geminicli.com/). Check your access before installing. Philoop never retries with a default model. For independent clients, **Save file** and the Rust API remain separate from the desktop picker.
 
-For a missing program, **Install…** shows the package, destination and local Node.js and npm paths. Confirm to download the latest release and its dependencies from the public npm registry. Package setup scripts can run with your permissions. Installation requires [Node.js with npm](https://nodejs.org/en/download). Roomful stages the installation in its own user data folder and checks for the entry point before listing it. On Windows this folder is `%LOCALAPPDATA%\Roomful\Harnesses`. The install leaves global tools and existing copies in place. Roomful refreshes the list when the installer finishes. Select **Use** to choose the new copy.
+For a missing program, **Install…** shows the package, destination and local Node.js and npm paths. Confirm to download the latest release and its dependencies from the public npm registry. Package setup scripts can run with your permissions. Installation requires [Node.js with npm](https://nodejs.org/en/download). Philoop stages the installation in its own user data folder and checks for the entry point before listing it. On Windows this folder is `%LOCALAPPDATA%\Philoop\Harnesses`. The install leaves global tools and existing copies in place. Philoop refreshes the list when the installer finishes. Select **Use** to choose the new copy.
 
 Sign-in, billing and tool permissions remain with each provider. Installation does not connect an account or send your music.
 
 ### Review a request
 
-Click **Review** to inspect the harness, model, listening range, working folder, argument list and exact request. Only the run button launches the executable. Every desktop agent run includes the listening tool. Roomful sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Roomful displays the end of their output as text. Stopping terminates the selected program, and any separate processes it launched may continue.
+Click **Review** to inspect the harness, model, listening range, working folder, argument list and exact request. Only the run button launches the executable. Every desktop agent run includes the listening tool. Philoop sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Philoop displays the end of their output as text. Stopping terminates the selected program, and any separate processes it launched may continue.
 
 For a workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Endpin with that same expected token.
 
-Use `roomful::harness::verify_request` with the approved workspace path to check its revision and the requested selections. This function treats the listening instructions as data and does not authorize any tool.
+Use `philoop::harness::verify_request` with the approved workspace path to check its revision and the requested selections. This function treats the listening instructions as data and does not authorize any tool.
 
 ### Let the agent listen
 
 1. Choose a harness. Select a passage or leave **Whole song** active. A note or clip selection sets the listening interval. A sound selection alone covers the song's duration. The agent hears the **full mix**, including recordings and other sounds in that interval.
 2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” Select **Review**.
-3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Roomful opens no audio device for this action.
+3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Philoop opens no audio device for this action.
 
-Roomful asks the agent to listen before editing, edit through Endpin, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Roomful returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
+Philoop asks the agent to listen before editing, edit through Endpin, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Philoop returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
 
-Each approved run gets one temporary [MCP tool](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) called `listen`, over standard pipes. Roomful passes the server configuration to [Codex](https://developers.openai.com/codex/mcp/) as a command override or to [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) through a temporary defaults file for that child. Roomful leaves installed settings intact. If Gemini CLI already has a system defaults file, use Codex for listening. A provider's tool policy may also prevent calls.
+Each approved run gets one temporary [MCP tool](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) called `listen`, over standard pipes. Philoop passes the server configuration to [Codex](https://developers.openai.com/codex/mcp/) as a command override or to [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) through a temporary defaults file for that child. Philoop leaves installed settings intact. If Gemini CLI already has a system defaults file, use Codex for listening. A provider's tool policy may also prevent calls.
 
 The first call checks the approved workspace token and project digest. Each call checks a verified Endpin snapshot again after rendering and before returning PCM16 WAV audio. Pass an optional `expected_token` to reject intervening edits. A single request accepts a one-based `visit` in the reviewed play order, optional absolute `start` and exclusive `stop` frames. It covers 25 ms to 15 seconds, or the whole visit if shorter. Use `next_start` to continue through longer music.
 
@@ -155,8 +161,8 @@ For a local comparison without a harness, [Endpin's worked example](endpin/docs/
 
 ## Development
 
-Run `cargo test --release --locked`, `cargo clippy --release --locked --all-targets -- -D warnings` and `cargo fmt --all --check`. See [native device-free checks](NATIVE.md#device-free-checks), [test coverage and integration](SESSION.md), [working on Roomful](AGENTS.md) and [next steps](TASKS.md).
+Run `cargo test --release --locked`, `cargo clippy --release --locked --all-targets -- -D warnings` and `cargo fmt --all --check`. See [native device-free checks](NATIVE.md#device-free-checks), [test coverage and integration](SESSION.md), [working on Philoop](AGENTS.md) and [next steps](TASKS.md).
 
 ## License
 
-You may use Roomful under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [Endpin](endpin/LICENSE-MIT) and [Airlathe](airlathe/LICENSE-MIT) notices and their Apache licenses with the distribution.
+You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [Endpin](endpin/LICENSE-MIT) and [Airlathe](airlathe/LICENSE-MIT) notices and their Apache licenses with the distribution.

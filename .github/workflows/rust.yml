@@ -1,4 +1,4 @@
-name: Roomful Rust
+name: Philoop Rust
 on: [push, pull_request]
 permissions:
   contents: read
@@ -53,8 +53,8 @@ jobs:
           cargo test -p airlathe-core --locked --release --test python_dsp -- --include-ignored
           cargo test -p endpin-session --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
           cargo test -p endpin-session --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
-          cargo test -p roomful --locked --release --bin roomful typed_python -- --ignored
-          cargo test -p roomful --locked --release --test native typed_python -- --ignored
+          cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
+          cargo test -p philoop --locked --release --test native typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |
@@ -73,9 +73,9 @@ jobs:
         shell: pwsh
         run: |
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
-          ./package.ps1 -Destination ./dist/Roomful
-          $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Roomful/airlathe-python.exe).Path
-          cargo test --locked --release --bin roomful typed_python -- --ignored
+          ./package.ps1 -Destination ./dist/Philoop
+          $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/airlathe-python.exe).Path
+          cargo test --locked --release --bin philoop typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/package-paths.ps1 -Scratch ./dist/package-regression
       - if: runner.os == 'Linux'

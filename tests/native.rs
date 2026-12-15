@@ -14,7 +14,7 @@ fn app(root: &Path, name: &str) -> Command {
     let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = airlathe_core::helper(path);
     cmd.current_dir(root)
-        .env("ROOMFUL_HOME", root.join("data"))
+        .env("PHILOOP_HOME", root.join("data"))
         .env("HOME", root)
         .env("USERPROFILE", root)
         .env("LOCALAPPDATA", root)
@@ -30,11 +30,11 @@ fn app(root: &Path, name: &str) -> Command {
 fn package() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     for program in [
-        env!("CARGO_BIN_EXE_roomful"),
-        env!("CARGO_BIN_EXE_roomful-agent"),
+        env!("CARGO_BIN_EXE_philoop"),
+        env!("CARGO_BIN_EXE_philoop-agent"),
     ] {
         let name = Path::new(program).file_name().unwrap();
-        let source = std::env::var_os("ROOMFUL_PACKAGE")
+        let source = std::env::var_os("PHILOOP_PACKAGE")
             .map_or_else(|| PathBuf::from(program), |p| PathBuf::from(p).join(name));
         fs::copy(source, dir.path().join(name))?;
     }
@@ -72,7 +72,7 @@ fn run_desktop(
     play: bool,
     repeat: Option<[u64; 2]>,
 ) -> Result<Value> {
-    let mut cmd = app(root, "roomful");
+    let mut cmd = app(root, "philoop");
     cmd.arg("--check-desktop").arg(path);
     if let Some([a, b]) = repeat {
         cmd.arg("--loop").arg(a.to_string()).arg(b.to_string());
@@ -149,7 +149,7 @@ fn verify_listen(heard: &Value, token: &Value, wav: &Path) -> Result<()> {
 fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
-    let mut agent = Client::new(app(root, "roomful-agent"))?;
+    let mut agent = Client::new(app(root, "philoop-agent"))?;
     let new = agent.call(json!({"op":"new","path":root.join("song.sqlite"),"seconds":1}))?;
     let listen = |v: &Value| {
         json!({"op":"listen","token":v["token"],
@@ -185,7 +185,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
         "fe1548ac379f2f84d71d28fec2f7f25a16b3288d5b975ecfebd9d2af5b0ea125"
     );
     let path = root.join("test.sqlite");
-    let mut cli = Client::new(app(root, "roomful-agent"))?;
+    let mut cli = Client::new(app(root, "philoop-agent"))?;
     let new = cli.call(json!({"op":"new","seconds":1,"path":path}))?;
     let edited=cli.call(json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
     let request = json!({"op":"source","token":edited["token"],"kind":"instruments","id":"01"});
@@ -198,10 +198,10 @@ fn standalone_agent_and_mcp() -> Result<()> {
         from_endpin["builtin"],
         json!({"name":"starter","version":1})
     );
-    assert_eq!(from_endpin["text"], roomful::starter::SOURCE);
+    assert_eq!(from_endpin["text"], philoop::starter::SOURCE);
     assert_eq!(from_room["sources"][0]["node"]["text"], from_endpin["text"]);
     let source = root.join(from_endpin["source"].as_str().unwrap());
-    assert_eq!(roomful::hash(&source)?, from_endpin["source_digest"]);
+    assert_eq!(philoop::hash(&source)?, from_endpin["source_digest"]);
     let wav = root.join("test.wav");
     cli.call(json!({"op":"export","token":edited["token"],"path":wav}))?;
     verify_mix(root, &path, &[], &wav)?;
@@ -218,34 +218,35 @@ fn standalone_agent_and_mcp() -> Result<()> {
         .eq(hound::WavReader::open(&wav)?
             .samples::<f32>()
             .map(Result::unwrap)));
-    fs::write(&source, format!("{}\n// edited", roomful::starter::SOURCE))?;
+    fs::write(&source, format!("{}\n// edited", philoop::starter::SOURCE))?;
     assert!(desktop(root, &path, &[], false).is_err());
     assert!(cli.call(json!({"op":"inspect"})).is_err());
-    fs::write(&source, roomful::starter::SOURCE)?;
+    fs::write(&source, philoop::starter::SOURCE)?;
     assert_eq!(cli.call(json!({"op":"inspect"}))?["token"], edited["token"]);
-    let handoff = root.join("edit.roomful.json");
+    let handoff = root.join("edit.philoop.json");
     cli.call(json!({"op":"handoff","path":handoff,"text":"Lift the second half","token":edited["token"],"frames":[0,1200]}))?;
     let task: Value = serde_json::from_slice(&fs::read(handoff)?)?;
-    let approved = root.join("edit.roomful.song.json");
-    roomful::harness::verify_request(&approved, &task)?;
-    assert!(roomful::harness::verify_request(&path, &task).is_err());
+    let approved = root.join("edit.philoop.song.json");
+    philoop::harness::verify_request(&approved, &task)?;
+    assert!(philoop::harness::verify_request(&path, &task).is_err());
     assert_eq!(task["frames"], json!([0, 1200]));
     let revision =
-        endpin_session::project(&root.join("edit.roomful.song.json"), json!({"op":"verify"}))?;
+        endpin_session::project(&root.join("edit.philoop.song.json"), json!({"op":"verify"}))?;
     assert_eq!(task["project_sha256"], revision["project_sha256"]);
     let scope =
-        roomful::listen::Listener::new(&path, &edited, json!([[0, 1200]]), Default::default());
+        philoop::listen::Listener::new(&path, &edited, json!([[0, 1200]]), Default::default());
     let file = root.join("scope.json");
     let owner = fs::File::create_new(root.join("owner.lock"))?;
     owner.try_lock()?;
-    let harness = Client::new(app(root, "roomful-agent"))?;
+    let harness = Client::new(app(root, "philoop-agent"))?;
     let mut permission = scope.scope().clone();
     permission["harness_pid"] = json!(harness.0.id());
     fs::write(&file, serde_json::to_vec(&permission)?)?;
-    let mut cmd = app(root, "roomful-agent");
+    let mut cmd = app(root, "philoop-agent");
     cmd.arg("--listen").arg(root);
     let mut mcp = Client::new(cmd)?;
-    mcp.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
+    let init = mcp.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
+    assert_eq!(init["result"]["serverInfo"]["name"], "philoop");
     let call = |args: Value| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"listen","arguments":args}});
     assert_eq!(
         mcp.call(call(json!({"stop":1201})))?["result"]["isError"],
@@ -253,7 +254,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     );
     let heard = mcp.call(call(json!({})))?;
     assert_eq!(heard["result"]["content"][1]["type"], "audio");
-    let mut waiting = app(root, "roomful-agent");
+    let mut waiting = app(root, "philoop-agent");
     waiting.arg("--listen").arg(root);
     let mut unheard = Client::new(waiting)?;
     unheard.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
@@ -278,7 +279,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     );
     // A workspace switch is not an edit, even with the same path and rate.
     drop(cli);
-    let mut second = Client::new(app(root, "roomful-agent"))?;
+    let mut second = Client::new(app(root, "philoop-agent"))?;
     let replacement = root.join("second.sqlite");
     second.call(json!({"op":"new","seconds":1,"path":replacement}))?;
     drop(second);
@@ -302,7 +303,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     #[cfg(windows)]
     {
         assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
-        let mut next = app(root, "roomful-agent");
+        let mut next = app(root, "philoop-agent");
         next.arg("--listen").arg(root);
         let mut fresh = Client::new(next)?;
         fresh.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
@@ -311,7 +312,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     // Simulate a host dying before it could remove the scope file.
     drop(owner);
     assert_eq!(mcp.call(call(json!({})))?["result"]["isError"], true);
-    let mut next = app(root, "roomful-agent");
+    let mut next = app(root, "philoop-agent");
     next.arg("--listen").arg(root);
     let mut fresh = Client::new(next)?;
     fresh.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
@@ -337,7 +338,7 @@ fn checked_build(typed: bool) -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let path = root.join("test.sqlite");
-    let mut cmd = app(root, "roomful-agent");
+    let mut cmd = app(root, "philoop-agent");
     if typed {
         let compiler = std::env::var_os("AIRLATHE_PYTHON_COMPILER")
             .expect("Supply a reviewed Airlathe compiler");
@@ -385,7 +386,7 @@ fn checked_build(typed: bool) -> Result<()> {
             let read = cli.call(json!({"op":"read_python","path":file}))?;
             let spec = cli.call(json!({"op":"typed_template","kind":kind}))?;
             assert_eq!(read["source"], text);
-            assert_eq!(spec, roomful::typed::template(kind)?);
+            assert_eq!(spec, philoop::typed::template(kind)?);
             assert_eq!(spec["source"], text);
             let review: airlathe_core::processor::Spec = serde_json::from_value(spec.clone())?;
             specs.push(json!({"id":id,"spec":spec,"authorized_digest":review.digest(),"params":params,"previous":null}));
@@ -448,7 +449,7 @@ fn checked_build(typed: bool) -> Result<()> {
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(desktop(root, &path, &[], false)?["token"], built["token"]);
     assert!(desktop(root, &path, &[], true).is_err());
-    let mut cli = Client::new(app(root, "roomful-agent"))?;
+    let mut cli = Client::new(app(root, "philoop-agent"))?;
     let saved = cli.call(json!({"op":"open","path":path}))?;
     assert_eq!(saved["digest"], proposal["checked"]);
     assert_eq!(saved["token"], built["token"]);
@@ -463,7 +464,7 @@ fn checked_build(typed: bool) -> Result<()> {
     let version = root.join("editable.json");
     cli.call(json!({"op":"publish","token":saved["token"],"path":version}))?;
     drop(cli);
-    let mut fresh = Client::new(app(root, "roomful-agent"))?;
+    let mut fresh = Client::new(app(root, "philoop-agent"))?;
     let report = fresh.call(json!({"op":"inspect","path":version}))?;
     let copy = fresh
         .call(json!({"op":"open","path":version,"digest":report["report"]["project_sha256"]}))?;
@@ -472,7 +473,7 @@ fn checked_build(typed: bool) -> Result<()> {
     for id in &ids {
         fresh.call(json!({"op":"authorize","token":copy["token"],"identity":id}))?;
     }
-    let mut peer = Client::new(app(root, "roomful-agent"))?;
+    let mut peer = Client::new(app(root, "philoop-agent"))?;
     let peer_view = peer.call(json!({"op":"open","path":checkout}))?;
     assert!(peer
         .call(json!({"op":"listen","token":peer_view["token"]}))
@@ -537,7 +538,7 @@ fn checked_build(typed: bool) -> Result<()> {
 fn exact_section_scope_and_checked_global_history() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
-    let mut cli = Client::new(app(root, "roomful-agent"))?;
+    let mut cli = Client::new(app(root, "philoop-agent"))?;
     let path = root.join("agent.sqlite");
     let sound = cli.call(json!({"op":"new","path":path,"seconds":2,"bpm":120}))?;
     let wav = root.join("tone.wav");
@@ -610,7 +611,7 @@ fn six_language_project() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let path = root.join("six.sqlite");
-    let mut cmd = app(root, "roomful-agent");
+    let mut cmd = app(root, "philoop-agent");
     for (key, v) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("AIRLATHE_") {
             cmd.env(key, v);
@@ -631,7 +632,7 @@ fn six_language_project() -> Result<()> {
     }
     for (id, kind) in [("flare", "instrument"), ("veil", "effect")] {
         let spec: airlathe_core::processor::Spec =
-            serde_json::from_value(roomful::typed::template(kind)?)?;
+            serde_json::from_value(philoop::typed::template(kind)?)?;
         processors.push(json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":{}}));
     }
     let built=agent.call(json!({"op":"change","token":song["token"],"processors":processors,"edits":[
@@ -642,7 +643,7 @@ fn six_language_project() -> Result<()> {
     drop(agent);
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(ids.len(), 7);
-    let mut replay = Client::new(app(root, "roomful-agent"))?;
+    let mut replay = Client::new(app(root, "philoop-agent"))?;
     let saved = replay.call(json!({"op":"open","path":path}))?;
     for id in &ids {
         replay.call(json!({"op":"authorize","identity":id,"token":saved["token"]}))?;
@@ -668,6 +669,25 @@ fn six_language_project() -> Result<()> {
 }
 
 #[test]
+fn first_launch_keeps_the_roomful_home_separate() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    let old = root.join("Roomful");
+    let demo = Path::new("Night Bloom - Studio").join("Night Bloom.sqlite");
+    fs::create_dir_all(old.join(demo.parent().unwrap()))?;
+    fs::write(old.join(&demo), b"existing song")?;
+
+    let mut cmd = app(root, "philoop-agent");
+    cmd.env_remove("PHILOOP_HOME").env("ROOMFUL_HOME", &old);
+    let mut agent = Client::new(cmd)?;
+    let opened = agent.call(json!({"op":"demo"}))?;
+    let expected = root.join("Philoop").join(&demo).canonicalize()?;
+    assert_eq!(Path::new(opened["workspace"].as_str().unwrap()), expected);
+    assert_eq!(fs::read(old.join(&demo))?, b"existing song");
+    Ok(())
+}
+
+#[test]
 fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
@@ -675,13 +695,13 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     fs::create_dir_all(&home)?;
     let occupied = home.join("Night Bloom - Studio");
     fs::write(&occupied, b"untouched")?;
-    let mut agent = Client::new(app(root, "roomful-agent"))?;
+    let mut agent = Client::new(app(root, "philoop-agent"))?;
     assert!(agent.call(json!({"op":"demo"})).is_err());
     let path = root.join("first.sqlite");
     let new = agent.call(json!({"op":"new","seconds":1,"path":path}))?;
     drop(agent.0.stdin.take());
     assert!(agent.0.wait()?.success());
-    assert_eq!(new["token"], roomful::snapshot(&path, None)?["token"]);
+    assert_eq!(new["token"], philoop::snapshot(&path, None)?["token"]);
     assert_eq!(fs::read(occupied)?, b"untouched");
     Ok(())
 }

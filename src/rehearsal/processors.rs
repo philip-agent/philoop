@@ -1,6 +1,6 @@
 //! Explicit, trusted cross-product rehearsal. No Python, windows or devices.
 use super::*;
-use roomful::Desk;
+use philoop::Desk;
 use std::{fs, path::Path};
 mod feedback;
 mod python;
@@ -65,7 +65,7 @@ fn simultaneous_build(typed: bool) {
         let make = |id, kind, params| {
             processor(
                 id,
-                &roomful::typed::template(kind).unwrap().to_string(),
+                &philoop::typed::template(kind).unwrap().to_string(),
                 params,
             )
         };

@@ -1,12 +1,12 @@
 # Operating Endpin
 
-Use the [Roomful workspace](../SESSION.md#integration-build) and its root lock. Commands here assume `endpin/`. Start with [README.md](README.md), [the revision contract](docs/revisions.md), [the score contract](docs/arrangement.md) and [capture alignment](docs/alignment.md). Endpin is the headless music production library. The [synthetic session](core/examples/production.rs) is a complete, device-free exercise.
+Use the [Philoop workspace](../SESSION.md#integration-build) and its root lock. Commands here assume `endpin/`. Start with [README.md](README.md), [the revision contract](docs/revisions.md), [the score contract](docs/arrangement.md) and [capture alignment](docs/alignment.md). Endpin is the headless music production library. The [synthetic session](core/examples/production.rs) is a complete, device-free exercise.
 
 ## Developing for increasingly capable agents
 
 Assume the primary operator can write programs, reason about audio and revise its own methods. Design for the next operator to be better at all three. A project should outlive the agent, prompt and software session that made it.
 
-Roomful owns human controls, feedback and handoff to a replaceable agent harness. Both can call Endpin. Endpin owns musical time, scores, arrangement, timing estimation and take selection. Airlathe owns signal execution, device timing, dry capture, replay and storage. Keep the dependency one-way. Use Airlathe's public API. A compiled project must remain playable without Roomful, Endpin or the original agent.
+Philoop owns human controls, feedback and handoff to a replaceable agent harness. Both can call Endpin. Endpin owns musical time, scores, arrangement, timing estimation and take selection. Airlathe owns signal execution, device timing, dry capture, replay and storage. Keep the dependency one-way. Use Airlathe's public API. A compiled project must remain playable without Philoop, Endpin or the original agent.
 
 * Start with a musical question. Identify a small experiment, the signals to hear and how to reverse the decision. A loop may need one dry take, several visits and competing edits.
 * Keep musical judgment in replaceable programs. Leave notation, search, ranking, listening tests and creative goals open to a better operator. Preserve direct access to the score, frame intervals, graphs, events and arrays. Avoid encoding a model's limits or tool syntax into saved state.

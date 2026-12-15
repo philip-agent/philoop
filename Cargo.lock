@@ -2656,6 +2656,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "philoop"
+version = "0.3.0"
+dependencies = [
+ "airlathe-core",
+ "anyhow",
+ "base64",
+ "eframe",
+ "egui-phosphor",
+ "endpin-session",
+ "hound",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2970,28 +2992,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "roomful"
-version = "0.3.0"
-dependencies = [
- "airlathe-core",
- "anyhow",
- "base64",
- "eframe",
- "egui-phosphor",
- "endpin-session",
- "hound",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
- "windows-sys 0.61.2",
- "winresource",
 ]
 
 [[package]]

@@ -173,13 +173,13 @@ impl Desktop {
     }
     fn reference(&self) -> Vec<[f32; 2]> {
         let path = self.dir.path().join("test.sqlite");
-        let v = roomful::snapshot(&path, None).unwrap();
+        let v = philoop::snapshot(&path, None).unwrap();
         endpin_session::render(
             &path,
             v["token"].as_str().unwrap(),
             0,
             v["frames"].as_u64().unwrap(),
-            roomful::starter::registry(),
+            philoop::starter::registry(),
         )
         .unwrap()
     }
@@ -200,7 +200,7 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
     let mut d = Desktop::open("demo", Output::Manual);
     let root = d.dir.path();
     let path = root.join("test.sqlite");
-    let old = roomful::snapshot(&path, None).unwrap();
+    let old = philoop::snapshot(&path, None).unwrap();
     let expected = d.reference();
     // Frozen Night Bloom from Roomful 8d12a74, before moving the voices
     // into Endpin. Check the echo taps, later sections and final release
@@ -238,10 +238,10 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
     d.space();
     compare(&d.pull(expected.len()), &expected);
     for (file, pin) in old["files"].as_object().unwrap() {
-        assert_eq!(roomful::hash(&d.dir.path().join(file)).unwrap(), *pin);
+        assert_eq!(philoop::hash(&d.dir.path().join(file)).unwrap(), *pin);
     }
     let new = d.dir.path().join("new.sqlite");
-    let mut desk = roomful::Desk::default();
+    let mut desk = philoop::Desk::default();
     let native = desk
         .request(&json!({"op":"new","path":new,"demo":true}), false)
         .unwrap();

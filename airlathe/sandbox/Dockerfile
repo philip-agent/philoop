@@ -1,4 +1,4 @@
-# Build from the Roomful root. Only the context allowlist is visible here.
+# Build from the Philoop root. Only the context allowlist is visible here.
 FROM rust:1.98-slim-bookworm AS native
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

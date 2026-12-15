@@ -7,9 +7,9 @@ $TypedFiles = @('examples/flare.py','examples/veil.py')
 $EngineInputs = @('airlathe/core/examples/processors/arc.py','airlathe/core/examples/processors/glaze.py',
     'endpin/examples/processors/pulse.py','endpin/examples/processors/shimmer.py')
 $Audits = @('audit.ps1','airlathe/core/examples/airlathe_audit.rs','endpin/core/examples/endpin_audit.rs')
-$Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|ROOMFUL_PYTHON|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
+$Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|ROOMFUL_PYTHON|PHILOOP_PYTHON|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
-function Assert-RoomfulPlayback([string]$Folder) {
+function Assert-PhiloopPlayback([string]$Folder) {
     $Transport = & (Join-Path $Folder 'airlathe.exe') describe --section transport | ConvertFrom-Json
     if ($LASTEXITCODE -or $Transport.device_support -isnot [bool] -or !$Transport.device_support -or
         $Transport.binary_present -isnot [bool] -or !$Transport.binary_present -or
@@ -101,7 +101,7 @@ try {
     }
     $Main = Test-LockedGraph
     $Local = @{
-        'roomful' = 'Cargo.toml'
+        'philoop' = 'Cargo.toml'
         'endpin-session' = 'endpin/core/Cargo.toml'
         'airlathe-core' = 'airlathe/core/Cargo.toml'
         'airlathe-python' = 'airlathe/python-compiler/Cargo.toml'
@@ -112,14 +112,14 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p roomful -p endpin-session -p airlathe-core --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p endpin-session -p airlathe-core --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy)\S* ')) {
         throw 'Check runtime tree for compiler-only dependencies.'
     }
     if ($Package) {
         if ($Triple -notmatch '-windows-') { throw 'The portable package requires a Windows host.' }
         $HostRelease = Join-Path $Main.target_directory "$Triple/release"
-        $Expected = $TypedFiles + @('roomful.exe','roomful-agent.exe','endpin-native.exe','airlathe.exe','airlathe-audio.exe','airlathe-python.exe',
+        $Expected = $TypedFiles + @('philoop.exe','philoop-agent.exe','endpin-native.exe','airlathe.exe','airlathe-audio.exe','airlathe-python.exe',
             'README.md','NATIVE.md','SESSION.md','AGENTS.md','PHILOSOPHY.md','TASKS.md','LICENSE-APACHE','LICENSE-MIT','examples/rush.json','examples/bloom.json',
             'examples/cross.json','examples/dusk.json','examples/lift.json',
             'endpin/LICENSE-APACHE','endpin/LICENSE-MIT','airlathe/LICENSE-APACHE','airlathe/LICENSE-MIT')
@@ -151,7 +151,7 @@ try {
             }
         }
         # Only run the staged tools after every name and byte has been checked.
-        Assert-RoomfulPlayback $Package
+        Assert-PhiloopPlayback $Package
         Write-Host "Verified all $($Expected.Count) portable files."
     }
 } finally { Pop-Location }

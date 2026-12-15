@@ -144,7 +144,7 @@ fn main() -> Result<()> {
             .unwrap()
             .join(&exe);
         // The headless CLI statically links the workspace audio engine.
-        let workspace = root.parent().context("missing Roomful root")?;
+        let workspace = root.parent().context("missing Philoop root")?;
         for name in ["airlathe/LICENSE-MIT", "airlathe/LICENSE-APACHE"] {
             let dest = dir.join(name);
             fs::create_dir_all(dest.parent().unwrap())?;

@@ -1,7 +1,7 @@
 //! Standalone integration process. The only tools on its path are copies
 //! of itself in a new temporary directory. No provider, npm or Node runs.
 use anyhow::{ensure, Result};
-use roomful::{
+use philoop::{
     harness::{self, Harness},
     Desk,
 };
@@ -36,10 +36,14 @@ fn tool(name: &str) -> Result<()> {
         return Ok(());
     }
     assert_eq!(request["listening"]["tool"], "listen");
+    let host = Path::new(request["listening"]["philoop_agent"].as_str().unwrap());
+    assert!(host.is_file());
+    assert_eq!(host.file_stem().unwrap(), "philoop-agent");
+    let server = request["listening"]["server"].as_str().unwrap();
+    assert!(server.starts_with("philoop_"));
     if name == "gemini" {
         let path = env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH").unwrap();
         let settings: Value = serde_json::from_slice(&fs::read(path)?)?;
-        let server = request["listening"]["server"].as_str().unwrap();
         assert_eq!(
             settings["mcpServers"][server]["includeTools"],
             json!(["listen"])
@@ -91,10 +95,10 @@ fn main() -> Result<()> {
     let exe = |name: &str| -> PathBuf { bin.join(format!("{name}{}", env::consts::EXE_SUFFIX)) };
     let copy = |name: &str| fs::copy(&me, exe(name));
     if name != "providers" {
-        // The test harness expects a sibling roomful-agent, just like the app.
+        // The test harness expects a sibling philoop-agent, just like the app.
         fs::copy(
-            env!("CARGO_BIN_EXE_roomful-agent"),
-            app.join(format!("roomful-agent{}", env::consts::EXE_SUFFIX)),
+            env!("CARGO_BIN_EXE_philoop-agent"),
+            app.join(format!("philoop-agent{}", env::consts::EXE_SUFFIX)),
         )?;
         let driver = app.join(format!("providers{}", env::consts::EXE_SUFFIX));
         fs::copy(&me, &driver)?;
@@ -106,7 +110,7 @@ fn main() -> Result<()> {
     }
     // This is a single-threaded test executable with no other tests in it.
     for key in [
-        "ROOMFUL_HOME",
+        "PHILOOP_HOME",
         "HOME",
         "USERPROFILE",
         "APPDATA",

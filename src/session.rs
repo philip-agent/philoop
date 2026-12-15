@@ -3,7 +3,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
 use endpin_session::{Output, Session, Stop};
-use roomful::starter;
+use philoop::starter;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -115,7 +115,7 @@ impl Control {
         actor: String,
         journal: Journal,
         output: Output,
-        grants: roomful::Grants,
+        grants: philoop::Grants,
     ) -> Self {
         let path = path.to_owned();
         let stop = Stop::default();
@@ -266,7 +266,7 @@ impl Drop for Control {
 }
 
 struct Worker {
-    grants: roomful::Grants,
+    grants: philoop::Grants,
     session: Session,
     journal: Journal,
     stop: Stop,
@@ -285,7 +285,7 @@ impl Worker {
         stop: Stop,
         output: Output,
         journal: Journal,
-        grants: roomful::Grants,
+        grants: philoop::Grants,
     ) -> Self {
         Self {
             session,

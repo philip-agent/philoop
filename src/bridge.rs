@@ -144,8 +144,8 @@ pub fn background_command(path: PathBuf) -> Command {
 pub struct Bridge {
     writer: Option<std::thread::JoinHandle<()>>,
     pending: usize,
-    fence: roomful::harness::Fence,
-    pub grants: roomful::Grants,
+    fence: philoop::harness::Fence,
+    pub grants: philoop::Grants,
     commands: Option<std::sync::mpsc::Sender<Value>>,
     pub events: Receiver<Event>,
     requested: u64,
@@ -178,12 +178,12 @@ impl Bridge {
     pub fn start(ctx: Context) -> std::io::Result<Self> {
         let (commands, writer) = channel::<Value>();
         let (tx, events) = channel();
-        let desk = roomful::Desk::default();
+        let desk = philoop::Desk::default();
         let grants = desk.grants.clone();
-        let harness = roomful::harness::Harness::default();
+        let harness = philoop::harness::Harness::default();
         let fence = harness.fence();
         let owner = std::thread::Builder::new()
-            .name("Roomful authoring".into())
+            .name("Philoop authoring".into())
             .spawn(move || author(desk, harness, writer, tx, ctx))?;
         Ok(Self {
             writer: Some(owner),
@@ -259,8 +259,8 @@ impl Bridge {
 }
 
 fn author(
-    mut desk: roomful::Desk,
-    mut harness: roomful::harness::Harness,
+    mut desk: philoop::Desk,
+    mut harness: philoop::harness::Harness,
     rx: Receiver<Value>,
     tx: std::sync::mpsc::Sender<Event>,
     ctx: Context,

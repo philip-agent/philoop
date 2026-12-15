@@ -427,7 +427,7 @@ pub fn serve(folder: &Path) -> Result<()> {
                     .as_str()
                     .filter(|v| matches!(*v, "2025-03-26" | "2025-06-18"))
                     .unwrap_or("2025-11-25");
-                reply["result"] = json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"roomful","version":"1.0"}})
+                reply["result"] = json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"philoop","version":"1.0"}})
             }
             Some("ping") => reply["result"] = json!({}),
             Some("tools/list") if ready => reply["result"] = json!({"tools":[tool]}),

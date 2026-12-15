@@ -74,7 +74,7 @@ impl Studio {
                 }
             });
         });
-        ui.label("Roomful pairs each harness with a model that can listen to music.");
+        ui.label("Philoop pairs each harness with a model that can listen to music.");
         if let Some((failed, message)) = &self.agent.notice {
             let color = if *failed { ACCENT } else { COLORS[2] };
             ScrollArea::vertical()
@@ -137,7 +137,7 @@ impl Studio {
                     let status = if pending {
                         "Installing…"
                     } else if item.managed {
-                        "Installed by Roomful"
+                        "Installed by Philoop"
                     } else if installed {
                         "Installed"
                     } else if item.occupied {
@@ -243,17 +243,17 @@ impl Studio {
             ui.label(RichText::new(note).color(ACCENT));
         }
         if item.occupied {
-            ui.label("Roomful found an existing install folder but could not locate a runnable program. It will leave these files untouched.");
+            ui.label("Philoop found an existing install folder but could not locate a runnable program. It will leave these files untouched.");
             ui.monospace(catalog.root.join(key).display().to_string());
             ui.label("Check Node.js and the program files, then refresh the list.");
             return true;
         }
         let (Some(node), Some(npm)) = (&catalog.node, &catalog.npm) else {
-            ui.label("Roomful needs Node.js with npm to install this harness. Install the LTS version, then refresh the list or restart Roomful.");
+            ui.label("Philoop needs Node.js with npm to install this harness. Install the LTS version, then refresh the list or restart Philoop.");
             ui.hyperlink_to("Get Node.js with npm", "https://nodejs.org/en/download");
             return true;
         };
-        ui.label("Roomful will download the latest release and its dependencies from the public npm registry. Package setup scripts may run with your permissions.");
+        ui.label("Philoop will download the latest release and its dependencies from the public npm registry. Package setup scripts may run with your permissions.");
         ui.separator();
         ui.strong("Package");
         ui.monospace(format!("{}@latest", item.package));
@@ -263,7 +263,7 @@ impl Studio {
         ui.monospace(node);
         ui.monospace(npm);
         ui.separator();
-        ui.label("This copy stays in Roomful’s folder. Installation leaves global tools in place and does not send a song request.");
+        ui.label("This copy stays in Philoop’s folder. Installation leaves global tools in place and does not send a song request.");
         if ui
             .add_enabled(
                 self.agent.installing.is_none() && !self.agent.scanning,

@@ -1,12 +1,12 @@
-# Roomful audio engine reference
+# Philoop audio engine reference
 
 Airlathe is a Rust audio engine, standalone CLI and set of editable experiments. Use it by itself or under a producer such as Endpin. The engine owns rendering, device clocks, capture, replay and storage. Keep musical policy and interface code in the caller.
 
 ## Start from a checkout
 
-Follow the [Roomful build](../README.md#build-and-open). Run commands in this reference and its guides from `airlathe/` unless specified otherwise. Linux device builds need ALSA development headers.
+Follow the [Philoop build](../README.md#build-and-open). Run commands in this reference and its guides from `airlathe/` unless specified otherwise. Linux device builds need ALSA development headers.
 
-For files only, add `--no-default-features --target-dir ../target/file-only` to the build below and run the binaries from `../target/file-only/release`. This keeps desktop playback available. If you copy the `build` command from `describe --section transport`, run it from the Roomful workspace root, one level above `airlathe/`.
+For files only, add `--no-default-features --target-dir ../target/file-only` to the build below and run the binaries from `../target/file-only/release`. This keeps desktop playback available. If you copy the `build` command from `describe --section transport`, run it from the Philoop workspace root, one level above `airlathe/`.
 
 ~~~sh
 cargo build --locked --release --manifest-path core/Cargo.toml --bins

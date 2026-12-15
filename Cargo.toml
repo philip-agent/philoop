@@ -10,12 +10,12 @@ airlathe-core = { path = "airlathe/core", default-features = false }
 opt-level = 1
 
 [package]
-name = "roomful"
+name = "philoop"
 version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
-default-run = "roomful"
+default-run = "philoop"
 
 [features]
 default = ["devices"]

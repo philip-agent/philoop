@@ -1,6 +1,6 @@
 # Validation and migration
 
-Start in `airlathe/` in a clean Roomful checkout. Rust and Cargo are sufficient for the default build with a linker and system audio headers. Remove interpreter directories and optional compiler tools from PATH. Keep the system toolchain available. Use synthetic files with new destinations. No physical audio access is needed.
+Start in `airlathe/` in a clean Philoop checkout. Rust and Cargo are sufficient for the default build with a linker and system audio headers. Remove interpreter directories and optional compiler tools from PATH. Keep the system toolchain available. Use synthetic files with new destinations. No physical audio access is needed.
 
 ~~~sh
 cargo fmt --manifest-path core/Cargo.toml -- --check

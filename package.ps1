@@ -17,9 +17,9 @@ try {
     cargo test --locked --release --target $HostTriple --test native standalone_agent_and_mcp
     if ($LASTEXITCODE -ne 0) { throw 'Cannot play a fresh workspace. Check the Endpin native kernel contract.' }
     cargo build --workspace --release --locked --target $HostTriple --bins
-    if ($LASTEXITCODE -ne 0) { throw 'Roomful workspace build failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Philoop workspace build failed.' }
     New-Item -ItemType Directory -Path $Out | Out-Null
-    foreach ($File in 'roomful.exe', 'roomful-agent.exe', 'endpin-native.exe', 'airlathe.exe', 'airlathe-audio.exe', 'airlathe-python.exe') {
+    foreach ($File in 'philoop.exe', 'philoop-agent.exe', 'endpin-native.exe', 'airlathe.exe', 'airlathe-audio.exe', 'airlathe-python.exe') {
         [System.IO.File]::Copy((Join-Path $Release $File), (Join-Path $Out $File), $false)
     }
     foreach ($File in 'README.md', 'NATIVE.md', 'SESSION.md', 'AGENTS.md', 'PHILOSOPHY.md', 'TASKS.md', 'LICENSE-APACHE', 'LICENSE-MIT') {
@@ -44,15 +44,15 @@ try {
         & (Join-Path $Out $Tool) describe | Out-Null
         if ($LASTEXITCODE) { throw "Packaged $Tool discovery failed." }
     }
-    $PreviousPackage = $env:ROOMFUL_PACKAGE
+    $PreviousPackage = $env:PHILOOP_PACKAGE
     $PreviousCompiler = $env:AIRLATHE_PYTHON_COMPILER
     try {
-        $env:ROOMFUL_PACKAGE = $Out
+        $env:PHILOOP_PACKAGE = $Out
         $env:AIRLATHE_PYTHON_COMPILER = Join-Path $Out 'airlathe-python.exe'
         cargo test --locked --release --target $HostTriple --test native -- --include-ignored --skip native_proof_standalone --skip six_language_project
         if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop or agent checks failed.' }
     } finally {
-        $env:ROOMFUL_PACKAGE = $PreviousPackage
+        $env:PHILOOP_PACKAGE = $PreviousPackage
         $env:AIRLATHE_PYTHON_COMPILER = $PreviousCompiler
     }
 } finally {

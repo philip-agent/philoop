@@ -1,4 +1,4 @@
-# Roomful next steps
+# Philoop next steps
 
 Start with the [phrase preview and edit request](README.md). Run `cargo test --release --locked` before changing the bridge. See [integration and verification](SESSION.md) for toolchain setup.
 

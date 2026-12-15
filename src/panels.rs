@@ -142,7 +142,7 @@ impl Studio {
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Project => "Project",
             Dialog::Rename => "Rename track",
-            Dialog::Error(_) => "Roomful",
+            Dialog::Error(_) => "Philoop",
             Dialog::None => return,
         };
         let picker = matches!(
@@ -200,7 +200,7 @@ impl Studio {
         match current {
             Dialog::Sources => return song.is_some_and(|s| self.source_panel(ui, s)),
             Dialog::Recovery => {
-                ui.label("Roomful could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
+                ui.label("Philoop could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
                 let report = serde_json::to_string_pretty(&self.unconfirmed).unwrap();
                 ScrollArea::vertical().max_height(230.).show(ui, |ui| {
                     ui.monospace(&report);
@@ -246,7 +246,7 @@ impl Studio {
             Dialog::Project => {
                 if let Some(s) = song {
                     ui.label(RichText::new(&s.title).size(18.));
-                    ui.label("Roomful saves edits automatically. Save a version to keep a separate, verified copy.");
+                    ui.label("Philoop saves edits automatically. Save a version to keep a separate, verified copy.");
                     ui.horizontal(|ui| {
                         let ready = !self.playing && !self.pending() && !self.agent.running;
                         if ui
@@ -353,7 +353,7 @@ impl Studio {
                 ui.separator();
                 ui.label("Open only if you trust the files and all writers. Review external processor identities before allowing playback or export.");
                 if !digest.is_empty() {
-                    ui.label("Roomful keeps the original and creates a new workspace beside it. Anyone who can read the new database can access copies of the project's audio and processor files.");
+                    ui.label("Philoop keeps the original and creates a new workspace beside it. Anyone who can read the new database can access copies of the project's audio and processor files.");
                 }
                 if ui.button("Trust and open").clicked() {
                     self.send(json!({"op":"open","path":path,"digest":digest}));

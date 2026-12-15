@@ -14,7 +14,7 @@ playback admission never prints, replaces, bypasses or changes that node.
 Use a stable Rust toolchain and build both executables and the library with
 `cargo build --manifest-path core/Cargo.toml --release --locked`. For a
 headless build add `--no-default-features --target-dir ../target/file-only`. Linux device builds require ALSA
-development headers. Use package `airlathe-core` from the Roomful workspace's `airlathe/core`
+development headers. Use package `airlathe-core` from the Philoop workspace's `airlathe/core`
 directory. The desktop and Endpin inherit this path from the root manifest.
 
 ```rust

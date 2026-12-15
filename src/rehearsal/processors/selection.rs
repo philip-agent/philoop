@@ -360,7 +360,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let wav = dir.path().join("pulse.wav");
     fs::write(
         &wav,
-        roomful::listen::wav(48000, &[[0.375; 2]; 1024], false).unwrap(),
+        philoop::listen::wav(48000, &[[0.375; 2]; 1024], false).unwrap(),
     )
     .unwrap();
     let imported = request(

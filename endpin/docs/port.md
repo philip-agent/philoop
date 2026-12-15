@@ -14,7 +14,7 @@ Base 0d4d522 had 18 host modules, nine runnable script examples, 25 test or supp
 | Immediate interactive play, Stop, seeks, contextual loops, output and pacing | Session, Stop, Output, --session, --pcm | tests/project context, tests/session preparation cancellation, reference, 50k-note scale, tests/production raw PCM with empty PATH |
 | Continuous playback through structural revisions | Playback, --follow, --pcm, prepare_mix | tests/production quantized swap, fade, missing evidence, retry, loop clock |
 | Stock and custom sound | stock, starter, Processor, Registry, program, play_graph | starter v1 samples and echoes, tests/starter silent assignments, source pins, CLI and Rust Play, tests/session independent reference and roles, tests/project approved C and Faust, tests/typed_python compiler-free restore and optional independent stage comparison |
-| Launch, discovery, packaging | endpin-native describe, Rust public API, Cargo, [Roomful CI](../../.github/workflows/rust.yml) | examples/endpin_audit, CLI subprocess tests and device-free trial |
+| Launch, discovery, packaging | endpin-native describe, Rust public API, Cargo, [Philoop CI](../../.github/workflows/rust.yml) | examples/endpin_audit, CLI subprocess tests and device-free trial |
 
 ## Deliberate changes and limits
 

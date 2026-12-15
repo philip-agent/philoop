@@ -1,6 +1,6 @@
-# Roomful’s philosophy
+# Philoop’s philosophy
 
-The output of Roomful is a musical project. The rendered waveform is one expression of that project.
+The output of Philoop is a musical project. The rendered waveform is one expression of that project.
 
 Music expresses human intention. A musician may begin with a rough idea, hear something unexpected, change direction and discover what they wanted by taking something away. The first prompt is one moment in that process. The musician needs to be able to keep a surprising detail, change the rest and follow the idea wherever it leads.
 

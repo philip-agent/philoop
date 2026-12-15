@@ -568,7 +568,7 @@ impl Studio {
         p.bold(
             pos2(60., y - 1.),
             Align2::LEFT_CENTER,
-            "Roomful",
+            "Philoop",
             22.,
             WHITE,
         );
@@ -883,7 +883,7 @@ impl Studio {
                     ui.painter().bold(
                         c - vec2(34., 20.),
                         Align2::LEFT_CENTER,
-                        "Roomful",
+                        "Philoop",
                         26.,
                         WHITE,
                     );
@@ -938,7 +938,7 @@ impl Studio {
 
 fn main() -> eframe::Result {
     #[cfg(windows)]
-    roomful::use_bundled_compiler();
+    philoop::use_bundled_compiler();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--check-desktop")
@@ -951,7 +951,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("Roomful")
+            .with_title("Philoop")
             .with_icon(IconData {
                 rgba: icon::pixels(),
                 width: icon::SIZE,
@@ -963,7 +963,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Roomful",
+        "Philoop",
         options,
         Box::new(|cc| Ok(Box::new(Studio::new(&cc.egui_ctx)?))),
     )

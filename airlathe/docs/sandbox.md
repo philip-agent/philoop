@@ -6,16 +6,16 @@ Start from a trusted checkout and executable search path. Use `airlathe inspect 
 
 Use a current Linux Docker Engine with [cgroup v1 or v2](https://docs.docker.com/engine/containers/runmetrics/), private cgroup namespaces, the default syscall filter and memory and PID controls. Docker Desktop must be running Linux containers on Windows. The wrapper connects through the local default Docker socket or Windows named pipe. It ignores remote contexts, proxy configuration and user-supplied Docker options.
 
-Build the image from a clean, trusted Roomful checkout. The [build recipe](../sandbox/Dockerfile) builds both headless Rust executables. The guest checks confinement before reading input. The [context filter](../sandbox/Dockerfile.dockerignore) selects the package and native build inputs. Building can download base images, packages and Rust dependencies. Do this separately from evaluating any downloaded projects.
+Build the image from a clean, trusted Philoop checkout. The [build recipe](../sandbox/Dockerfile) builds both headless Rust executables. The guest checks confinement before reading input. The [context filter](../sandbox/Dockerfile.dockerignore) selects the package and native build inputs. Building can download base images, packages and Rust dependencies. Do this separately from evaluating any downloaded projects.
 
-Some Docker clients still traverse ignored directories while preparing the build. If you have local projects or a render cache in your checkout, use a separate clean checkout or copy only the files listed in the context filter plus both files in `airlathe/sandbox/` into an empty build directory, preserving their relative paths. Run these commands from the Roomful root.
+Some Docker clients still traverse ignored directories while preparing the build. If you have local projects or a render cache in your checkout, use a separate clean checkout or copy only the files listed in the context filter plus both files in `airlathe/sandbox/` into an empty build directory, preserving their relative paths. Run these commands from the Philoop root.
 
 ~~~sh
 docker build -f airlathe/sandbox/Dockerfile -t airlathe-sandbox:local .
 docker image inspect --format '{{.Id}}' airlathe-sandbox:local
 ~~~
 
-Return to `airlathe/` in the trusted Roomful checkout for the preview. The minimal build directory omits the example project. Set `AIRLATHE_SANDBOX_IMAGE` to the complete local image ID, including the `sha256:` prefix. On PowerShell you can capture it directly.
+Return to `airlathe/` in the trusted Philoop checkout for the preview. The minimal build directory omits the example project. Set `AIRLATHE_SANDBOX_IMAGE` to the complete local image ID, including the `sha256:` prefix. On PowerShell you can capture it directly.
 
 ~~~powershell
 $env:AIRLATHE_SANDBOX_IMAGE = docker image inspect --format '{{.Id}}' airlathe-sandbox:local

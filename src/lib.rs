@@ -37,14 +37,14 @@ pub fn use_bundled_compiler() {
 }
 
 pub fn home() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("ROOMFUL_HOME") {
+    if let Some(dir) = std::env::var_os("PHILOOP_HOME") {
         return Ok(dir.into());
     }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| Path::new(&p).join(".local/share")))
-        .context("Set ROOMFUL_HOME to a writable location")?;
-    Ok(base.join("Roomful"))
+        .context("Set PHILOOP_HOME to a writable location")?;
+    Ok(base.join("Philoop"))
 }
 pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
@@ -528,7 +528,7 @@ impl Desk {
                 let frames = view["frames"].as_u64().unwrap();
                 ensure!(start < frames, "Place the playhead inside the song");
                 let key = Uuid::new_v4().simple().to_string();
-                let name = format!("roomful-{key}.wav");
+                let name = format!("philoop-{key}.wav");
 
                 let mut copy = song_file(root)?;
                 let before = hash(src)?;

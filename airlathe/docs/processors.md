@@ -64,7 +64,7 @@ The first five languages use wasm-ld (tested 19.1.7). Select tools with `AIRLATH
 
 ## Typed Python
 
-Build the optional compiler from the reviewed checkout. Keep it outside project directories. It needs no Python interpreter and never executes project code during compilation. Building `-p airlathe-core` alone skips the helper. The Roomful workspace build includes it.
+Build the optional compiler from the reviewed checkout. Keep it outside project directories. It needs no Python interpreter and never executes project code during compilation. Building `-p airlathe-core` alone skips the helper. The Philoop workspace build includes it.
 
 ```powershell
 cargo build --manifest-path python-compiler/Cargo.toml --locked --release

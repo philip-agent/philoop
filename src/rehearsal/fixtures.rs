@@ -41,13 +41,13 @@ fn double(root: &Path) -> Result<()> {
     Ok(())
 }
 pub fn verify_double(root: &Path) -> Result<()> {
-    let v = roomful::snapshot(&root.join("test.sqlite"), None)?;
+    let v = philoop::snapshot(&root.join("test.sqlite"), None)?;
     let file = v["score"]["takes"]
         .as_object()
         .unwrap()
         .values()
         .filter_map(Value::as_str)
-        .find(|s| s.starts_with("roomful-"))
+        .find(|s| s.starts_with("philoop-"))
         .unwrap();
     assert_eq!(
         fs::read(root.join(file))?,
@@ -61,7 +61,7 @@ pub fn verify_double(root: &Path) -> Result<()> {
     Ok(())
 }
 pub fn verify_gain(path: &Path, gain: f64, sequence: &str) {
-    let v = roomful::snapshot(path, None).unwrap();
+    let v = philoop::snapshot(path, None).unwrap();
     assert!(v["token"]
         .as_str()
         .unwrap()
@@ -70,7 +70,7 @@ pub fn verify_gain(path: &Path, gain: f64, sequence: &str) {
 }
 pub fn edit(root: &Path, edits: Value) -> Result<Value> {
     let path = root.join("test.sqlite");
-    let v = roomful::snapshot(&path, None)?;
+    let v = philoop::snapshot(&path, None)?;
     project(
         &path,
         json!({"op":"edit","actor":"arranger","expected":v["token"],"edits":edits}),
@@ -86,7 +86,7 @@ pub fn gain(root: &Path, track: &str, gain: &str) {
 pub fn create(root: &Path, mode: &str) -> Result<()> {
     let path = root.join("test.sqlite");
     if mode == "demo" {
-        roomful::Desk::default().request(&json!({"op":"new","path":path,"demo":true}), false)?;
+        philoop::Desk::default().request(&json!({"op":"new","path":path,"demo":true}), false)?;
         return Ok(());
     }
     let count = mode.parse::<usize>().unwrap_or_default();
@@ -131,10 +131,10 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
             let source = if mode == "offline" {
                 "// Unknown Rust instrument. Never compile on open."
             } else {
-                roomful::starter::SOURCE
+                philoop::starter::SOURCE
             };
             fs::write(root.join("sound.rs"), source)?;
-            files["sound.rs"] = json!(roomful::hash(&root.join("sound.rs"))?);
+            files["sound.rs"] = json!(philoop::hash(&root.join("sound.rs"))?);
             if mode.starts_with("starter-") {
                 frames = 16384;
                 wave(root, "dry.wav", 48000, 1, vec![0.375; frames])?;
@@ -194,7 +194,7 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
         .values()
         .filter_map(Value::as_str)
     {
-        files[file] = json!(roomful::hash(&root.join(file))?);
+        files[file] = json!(philoop::hash(&root.join(file))?);
     }
     let view = project(
         &path,

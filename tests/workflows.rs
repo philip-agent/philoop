@@ -1,6 +1,6 @@
 //! File-only artist and agent regressions, with no compiler or output device.
 use anyhow::Result;
-use roomful::{
+use philoop::{
     harness,
     listen::{self, Listener},
     Desk,
@@ -69,7 +69,7 @@ fn take_is_independent_and_preserves_starter_pins() -> Result<()> {
         assert!(name.ends_with("Starter.rs"));
         assert_eq!(
             fs::read_to_string(root.join(name))?,
-            roomful::starter::SOURCE
+            philoop::starter::SOURCE
         );
     }
     let a = d.request(
@@ -87,7 +87,7 @@ fn take_is_independent_and_preserves_starter_pins() -> Result<()> {
     assert_eq!(fork["score"], b["score"]);
     assert_eq!(fork["files"], v["files"]);
     d.request(&json!({"op":"edit","token":fork["token"],"edits":[{"path":["tracks","backing","pan"],"value":0.9}]}),false)?;
-    assert_eq!(roomful::snapshot(&original, None)?["score"], b["score"]);
+    assert_eq!(philoop::snapshot(&original, None)?["score"], b["score"]);
     assert!(d
         .request(
             &json!({"op":"section","token":fork["token"],"name":"Early","remove":true}),
@@ -130,7 +130,7 @@ fn malformed_media_leave_no_private_copy_or_receipt() -> Result<()> {
             .is_err());
         assert_eq!(fs::read(&path)?, data);
         assert_eq!(files(), before);
-        assert_eq!(roomful::snapshot(d.path()?, None)?["token"], v["token"]);
+        assert_eq!(philoop::snapshot(d.path()?, None)?["token"], v["token"]);
     }
     Ok(())
 }
@@ -302,11 +302,11 @@ fn note_clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
 fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
     // Run with two real umasks without changing any sibling test's process.
     #[cfg(unix)]
-    if std::env::var_os("ROOMFUL_TEST_MASK").is_none() {
+    if std::env::var_os("PHILOOP_TEST_MASK").is_none() {
         for mask in ["0002", "0077"] {
             let status = std::process::Command::new("/bin/sh")
-                .env("ROOMFUL_TEST_MASK", mask)
-                .args(["-c", r#"umask "$ROOMFUL_TEST_MASK" && exec "$@""#, "sh"])
+                .env("PHILOOP_TEST_MASK", mask)
+                .args(["-c", r#"umask "$PHILOOP_TEST_MASK" && exec "$@""#, "sh"])
                 .arg(std::env::current_exe()?)
                 .args([
                     "--exact",
@@ -359,7 +359,7 @@ fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
         paths.push(d.path()?.to_owned());
     }
     for path in paths {
-        let current = roomful::snapshot(&path, None)?;
+        let current = philoop::snapshot(&path, None)?;
         let db = rusqlite::Connection::open(&path)?;
         let origin: String = db.query_row("SELECT origin FROM workspace", [], |r| r.get(0))?;
         let mut files = vec![path.clone(), root.join(origin)];
@@ -395,7 +395,7 @@ fn workspaces_and_required_assets_inherit_sibling_access() -> Result<()> {
         )?;
         assert_ne!(other["token"], current["token"]);
         assert_eq!(
-            roomful::snapshot(&path, None)?["score"]["tracks"]["backing"]["gain"],
+            philoop::snapshot(&path, None)?["score"]["tracks"]["backing"]["gain"],
             0.37
         );
     }

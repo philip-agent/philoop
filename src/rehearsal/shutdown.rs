@@ -74,7 +74,7 @@ fn repeated_space_down_cannot_restart_a_queued_play() {
 
 #[test]
 fn close_with_same_frame_release_defers_exit_until_saved() {
-    const ROOT: &str = "ROOMFUL_TEST_CLOSE_ROOT";
+    const ROOT: &str = "PHILOOP_TEST_CLOSE_ROOT";
     if let Some(parent) = std::env::var_os(ROOT) {
         let mut d = Desktop::open_in("0", Output::Manual, tempfile::tempdir_in(parent).unwrap());
         let p = d.level(0.4);
@@ -117,7 +117,7 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
 
 #[test]
 fn accepted_export_and_section_survive_process_exit() {
-    const ROOT: &str = "ROOMFUL_TEST_EXPORT_ROOT";
+    const ROOT: &str = "PHILOOP_TEST_EXPORT_ROOT";
     if let Some(parent) = std::env::var_os(ROOT) {
         let dir = tempfile::tempdir_in(parent).unwrap();
         let path = dir.path().join("song.sqlite");
@@ -164,6 +164,6 @@ fn accepted_export_and_section_survive_process_exit() {
             .duration(),
         96000
     );
-    let read = roomful::snapshot(&song.join("song.sqlite"), None).unwrap();
+    let read = philoop::snapshot(&song.join("song.sqlite"), None).unwrap();
     assert_eq!(read["score"]["regions"]["Return"], json!([123, 456]));
 }

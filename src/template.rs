@@ -31,7 +31,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
         original.symlink_metadata().is_err(),
         "Original already exists. Choose another name."
     );
-    let media = format!("roomful-{}", Uuid::new_v4().simple());
+    let media = format!("philoop-{}", Uuid::new_v4().simple());
     let dir = root.join(&media);
     fs::create_dir(&dir)?;
     let mut source = song_file(&dir)?;

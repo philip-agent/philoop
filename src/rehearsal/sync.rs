@@ -88,7 +88,7 @@ fn mixer_edits_preserve_overlapping_paint_order_and_pick_the_top_note() {
     assert!(d.app.canvas.ids.contains(&top));
     d.key(Key::ArrowUp, Modifiers::NONE);
     d.saved();
-    let score = &roomful::snapshot(&d.dir.path().join("test.sqlite"), None).unwrap()["score"];
+    let score = &philoop::snapshot(&d.dir.path().join("test.sqlite"), None).unwrap()["score"];
     assert_eq!(score["notes"][&top]["pitch"], 61);
     for id in ["hit", "z"] {
         assert_eq!(score["notes"][id]["pitch"], 60);
@@ -129,7 +129,7 @@ fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
         }
         assert!(!path.exists());
         std::fs::rename(&moved, path).unwrap();
-        assert_eq!(roomful::snapshot(path, None).unwrap()["token"], token);
+        assert_eq!(philoop::snapshot(path, None).unwrap()["token"], token);
     }
 }
 
@@ -178,10 +178,10 @@ fn invalid_peer_layout_cannot_partially_commit_gain() {
     let gain = json!({"path":["tracks","one","gain"],"value":0.3});
     let root = d.dir.path();
     let path = root.join("test.sqlite");
-    let before = roomful::snapshot(&path, None).unwrap();
+    let before = philoop::snapshot(&path, None).unwrap();
     let error = fixtures::edit(root, json!([gain,{"path":["clips","stereo"]}])).unwrap_err();
     assert!(format!("{error:#}").contains("channel"), "{error:#}");
-    assert_eq!(roomful::snapshot(&path, None).unwrap(), before);
+    assert_eq!(philoop::snapshot(&path, None).unwrap(), before);
     fixtures::edit(root, json!([gain])).unwrap();
     d.wait_for_layout(1);
     d.followed(1, true);

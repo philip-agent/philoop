@@ -1,16 +1,18 @@
 # Editing the same sound by hand and by agent
 
-The desktop and `roomful-agent` share the Rust authoring service. They use Endpin's public project, timing, revision and Session APIs. The timeline is a display projection. Every save goes to the Endpin workspace. Airlathe owns execution, including the isolated processor runtime. Opening a workspace does not authorize code, compile source, start a harness or open an audio device.
+The desktop and `philoop-agent` share the Rust authoring service. They use Endpin's public project, timing, revision and Session APIs. The timeline is a display projection. Every save goes to the Endpin workspace. Airlathe owns execution, including the isolated processor runtime. Opening a workspace does not authorize code, compile source, start a harness or open an audio device.
+
+For clients moving from Roomful, start `philoop-agent` and read the executable path from `listening.philoop_agent` in a live harness request. The MCP server identifies itself as `philoop`. Its tool is still `listen`. The JSON operations, workspace tokens and Endpin project format are unchanged.
 
 ## Try a change
 
 1. Create a short song. Draw a few notes with **2**, then press **Space** to hear them and stop.
 2. Select the track. Click the song title and choose **Sound source and controls**. The original starter source is readable here. **Draft C replacement** targets the selected instrument ID, preserving its notes. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool. **Reset draft** restores the saved processor at the displayed ID. For an unsaved insert, Reset restores its template and keeps its new ID and track assignment.
-3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `roomful-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
+3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `philoop-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
 4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in Project. These buttons remember this window's latest sound change. Later note edits survive. If another writer changed that same sound, review the new version before continuing.
 5. After reopening, review each processor and approve its exact saved build for this session. The identity covers source and compiled archive. Only trust builds with known provenance. An offline hash is not evidence that a compiler produced a particular binary from the displayed text. Choose **Inspect previous revision** or **Inspect next revision** to review a history target, including its own identities. Those restore buttons undo or redo the **entire workspace edit**, potentially including another writer's work. They check the reviewed digest and current token. Timeline Ctrl+Z continues to target this editor's gestures.
 
-**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. Roomful and matching standalone Endpin share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Endpin. Arbitrary native source requires a host with its own explicit registration.
+**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. Philoop and matching standalone Endpin share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Endpin. Arbitrary native source requires a host with its own explicit registration.
 
 Endpin's separate `stock` instruments show their **Score declaration**. The panel has no wave sliders for them. Use a checked score edit for stock parameters. After another writer changes a sound choose **Reload current source** to refresh the open panel before editing. For a new algorithm, draft a replacement. For effects try **More insert drafts**, with [Dusk](examples/dusk.json) in Rust, [Lift](examples/lift.json) in C++ and [Cross](examples/cross.json) in Cmajor.
 
@@ -18,7 +20,7 @@ Endpin's separate `stock` instruments show their **Score declaration**. The pane
 
 Choose a track with notes. In **Sound source and controls**, the **Python (typed)** row can start Flare as an instrument or insert Veil after the other effects. Both are ordinary UTF-8 Python source files in [examples](examples). Try changing the return multiplier in [Flare](examples/flare.py) from `0.54` to `0.35`. In [Veil](examples/veil.py), `memory` holds the previous filter state. Try increasing the coefficient `0.06` for a brighter response. **Load .py into draft** replaces the text in the editor without overwriting the original file or executing it. Keep the function signature consistent with the controls.
 
-On Windows the desktop and agent use the matching `airlathe-python.exe` beside them for explicit builds. To override it or use a separate build, set `AIRLATHE_PYTHON_COMPILER` to the absolute path of a trusted, matching `airlathe-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `roomful-*.draft.0.py`, `.1.py` and so on. The saved Endpin revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python.
+On Windows the desktop and agent use the matching `airlathe-python.exe` beside them for explicit builds. To override it or use a separate build, set `AIRLATHE_PYTHON_COMPILER` to the absolute path of a trusted, matching `airlathe-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `philoop-*.draft.0.py`, `.1.py` and so on. The saved Endpin revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python.
 
 ## Tools and trust
 
@@ -28,10 +30,10 @@ The app's examples are templates, not an allowlist. Supply any supported Spec to
 
 ## Rust clients
 
-Use `roomful::Desk` for the same operations as the standalone agent. Supply paths independently, keep each desk local to one trusted caller and refresh after edits.
+Use `philoop::Desk` for the same operations as the standalone agent. Supply paths independently, keep each desk local to one trusted caller and refresh after edits.
 
 ```rust
-use roomful::{Desk, field};
+use philoop::{Desk, field};
 use serde_json::json;
 fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
     let mut desk = Desk::default();
@@ -46,11 +48,11 @@ fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
 }
 ```
 
-`roomful::harness::verify_request(approved_path, &data)?` compares a saved request to a verified revision or a live request to a workspace. It checks selections, filenames and digests. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `roomful::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
+`philoop::harness::verify_request(approved_path, &data)?` compares a saved request to a verified revision or a live request to a workspace. It checks selections, filenames and digests. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
 
 ## Native agent interface
 
-Launch `roomful-agent` directly with UTF-8 pipes. Send one JSON object per line. Each reply is one JSON object, including failures with an `error` string. One process owns one open workspace, a listening cache, explicit identity grants and at most one staged proposal. A new process starts with no external grants. Use a separately approved path. Never execute a handoff file as commands. The caller is a trusted local author with filesystem access.
+Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line. Each reply is one JSON object, including failures with an `error` string. One process owns one open workspace, a listening cache, explicit identity grants and at most one staged proposal. A new process starts with no external grants. Use a separately approved path. Never execute a handoff file as commands. The caller is a trusted local author with filesystem access.
 
 ```json
 {"op":"new","path":"Sketch.sqlite","seconds":4,"bpm":108}
@@ -127,18 +129,18 @@ Supply the current `token` with each request. Use fresh output names.
 ## Device-free checks
 
 ```sh
-cargo test -p roomful --release --locked --test native standalone_agent_and_mcp
-cargo test -p roomful --release --locked native_proof -- --ignored --nocapture
+cargo test -p philoop --release --locked --test native standalone_agent_and_mcp
+cargo test -p philoop --release --locked native_proof -- --ignored --nocapture
 ```
 
 The second command explicitly compiles the reviewed C and Faust fixtures and test edits. Run only with trusted compilers. It drives egui without a window, exercises an intervening writer and compares real Manual playback with export. The standalone test copies the built executables to an isolated folder and removes tools from PATH. It launches the desktop's `--check-desktop` mode to check silent open, inject Space only on explicit `--play`, hash that session's stereo float samples and check for silence after Stop. Add `--play --loop 23936 24448` to capture two visits to this exact interval on a song long enough for it. It does not test a physical output device, a live harness, an installer or an existing application.
 
-Run `cargo test -p roomful --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.
+Run `cargo test -p philoop --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.
 
 ## Compare a selection
 
-Set a range or section order and press **Space**. For a nonzero start or a seek the playback worker asks Endpin for in-song state with the current session version and Stop epoch. Airlathe prepares the earlier history off the UI and output callbacks, then plays through the native transport. Revisiting an unchanged start can reuse that state. This consumes bounded memory and time, and unsupported requests report an error. No PCM render is queued for Play. A pending start can be stopped independently, including by a superseding edit. After a committed change invalidates the history for a repeat, Roomful asks for a fresh Space press. The current pass of a single visit can continue with live changes.
+Set a range or section order and press **Space**. For a nonzero start or a seek the playback worker asks Endpin for in-song state with the current session version and Stop epoch. Airlathe prepares the earlier history off the UI and output callbacks, then plays through the native transport. Revisiting an unchanged start can reuse that state. This consumes bounded memory and time, and unsupported requests report an error. No PCM render is queued for Play. A pending start can be stopped independently, including by a superseding edit. After a committed change invalidates the history for a repeat, Philoop asks for a fresh Space press. The current pass of a single visit can continue with live changes.
 
-For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p roomful --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
+For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p philoop --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
 
-For all six languages set absolute trusted tool paths in `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ`, `AIRLATHE_RUSTC` and `AIRLATHE_PYTHON_COMPILER`. The Rust compiler needs wasm32-unknown-unknown, optionally through `AIRLATHE_RUST_SYSROOT`. Run `cargo test -p roomful --release --locked --test native six_language_project -- --ignored --nocapture`. The project layers Rush and Flare through Bloom, Lift, Dusk, Cross and Veil. It checks source after reopening, approves the seven saved identities in a fresh process without compilers and compares desktop, listening and WAV audio.
+For all six languages set absolute trusted tool paths in `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ`, `AIRLATHE_RUSTC` and `AIRLATHE_PYTHON_COMPILER`. The Rust compiler needs wasm32-unknown-unknown, optionally through `AIRLATHE_RUST_SYSROOT`. Run `cargo test -p philoop --release --locked --test native six_language_project -- --ignored --nocapture`. The project layers Rush and Flare through Bloom, Lift, Dusk, Cross and Veil. It checks source after reopening, approves the seven saved identities in a fresh process without compilers and compares desktop, listening and WAV audio.
