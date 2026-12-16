@@ -109,9 +109,20 @@ struct Studio {
 fn startup(path: Option<std::ffi::OsString>) -> std::io::Result<Value> {
     match path {
         None => Ok(json!({"op":"demo","playlist":true,"bpm":120})),
-        Some(p) => Ok(
-            json!({"op":"open","path":p.to_str().ok_or_else(||std::io::Error::other("Invalid project path"))?}),
-        ),
+        Some(p) => {
+            let path = p
+                .to_str()
+                .ok_or_else(|| std::io::Error::other("Invalid project path"))?;
+            let op = if std::path::Path::new(path)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
+            {
+                "open"
+            } else {
+                "inspect"
+            };
+            Ok(json!({"op":op,"path":path}))
+        }
     }
 }
 impl Studio {
@@ -1175,6 +1186,10 @@ mod tests {
     #[test]
     fn startup_never_substitutes_demo() {
         assert_eq!(startup(None).unwrap()["op"], "demo");
+        assert_eq!(
+            startup(Some("song.json".into())).unwrap(),
+            json!({"op":"inspect","path":"song.json"})
+        );
         assert_eq!(
             startup(Some("missing.sqlite".into())).unwrap(),
             json!({"op":"open","path":"missing.sqlite"})

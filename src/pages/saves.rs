@@ -353,6 +353,16 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
     let next = philoop_music::project_edits(&data.score, &plan.edits)?;
+    // Resolve every visible span before changing the displayed assignment.
+    // A rejected timing edit must leave the whole projection intact.
+    let mut spans = std::collections::BTreeMap::new();
+    if let Some(clips) = next["clips"].as_object() {
+        for clip in song.tracks.iter().flat_map(|track| &track.clips) {
+            if let Some(row) = clips.get(&clip.id) {
+                spans.insert(clip.id.clone(), data.clock.span(&next, &row["span"])?);
+            }
+        }
+    }
     if data.score["playlist"] != next["playlist"] {
         let list = philoop_music::playlist::Playlist::read(&next)?;
         ensure!(
@@ -377,10 +387,7 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
             let Some(v) = next["clips"].get(&clip.id) else {
                 return false;
             };
-            if let Ok([start, end]) = data.clock.span(&next, &v["span"]) {
-                clip.start = start;
-                clip.end = end;
-            }
+            [clip.start, clip.end] = spans[&clip.id];
             clip.offset = v["offset"].as_u64().unwrap_or(0);
             true
         });

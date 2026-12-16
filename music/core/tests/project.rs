@@ -1252,6 +1252,15 @@ fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
         }
     }
     for suffix in ["-wal", "-shm", "-journal"] {
+        if suffix != "-journal" {
+            let extra = dir.path().join(format!("song.sqlite{suffix}"));
+            let original = std::fs::read(&path)?;
+            std::fs::write(&extra, b"unexpected")?;
+            assert!(project(&path, json!({"op":"token"})).is_err());
+            assert_eq!(std::fs::read(&path)?, original);
+            assert_eq!(std::fs::read(&extra)?, b"unexpected");
+            std::fs::remove_file(extra)?;
+        }
         let file = dir.path().join(format!("branch.sqlite{suffix}"));
         std::fs::write(&file, b"occupied")?;
         let count = std::fs::read_dir(dir.path())?.count();

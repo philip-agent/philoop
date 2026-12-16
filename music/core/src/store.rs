@@ -236,6 +236,14 @@ pub(crate) const VERSION: u32 = 1;
 // file first, without asking SQLite to interpret a foreign journal.
 pub(crate) fn check_header(path: &Path) -> Result<()> {
     use std::io::Read;
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        ensure!(
+            matches!(std::fs::symlink_metadata(&sidecar), Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+            "Unexpected {suffix} file beside a DELETE-mode workspace"
+        );
+    }
     let mut header = [0; 100];
     let mut file = std::fs::File::open(path)?;
     file.read_exact(&mut header)?;
