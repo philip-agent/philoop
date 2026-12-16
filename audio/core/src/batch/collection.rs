@@ -7,7 +7,7 @@ use std::{io::ErrorKind, path::Component, time::SystemTime};
 // publication directories are outside the managed namespace.
 const KINDS: [&str; 5] = ["runs", "objects", "chunks", "projects", "assets"];
 const FORMAT: &[u8] = b"philoop.store/1";
-const MARKER: &str = ".philoop.lock";
+pub(super) const MARKER: &str = ".philoop.lock";
 
 pub(super) fn plain(path: &Path, directory: bool) -> Result<Option<fs::Metadata>> {
     let meta = match fs::symlink_metadata(path) {

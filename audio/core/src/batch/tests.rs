@@ -257,57 +257,82 @@ fn refuse_invalid_bases_before_publishing_any_output() -> Result<()> {
         }
         Ok(files)
     }
-    let root = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    fs::write(root.path().join("context.md"), b"timing")?;
-    let mut req = example(root.path(), scratch.path());
-    req["environment"]["patch_sha256"] = json!("c".repeat(64));
-    let store = root.path().join("store");
-    let run = native(req.clone())?;
-    let path = publish(&store, &run)?;
-    req["base"] = json!(path);
-    req["project"]["nodes"]["out"]["params"]["a"] = json!(0.6);
-    for (parent, field) in [
-        ("", "format"),
-        ("", "retain"),
-        ("/nodes/out", "retained"),
-        ("", "environment"),
-        ("/environment", "patch_sha256"),
-    ] {
-        let mut bad = run.clone();
-        bad.pointer_mut(parent)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove(field)
-            .unwrap();
-        fs::write(&path, serde_json::to_vec(&bad)?)?;
-        let before = tree(root.path())?;
-        assert!(verify(&path, None, None).is_err());
-        for output in [&store, &root.path().join("new")] {
-            req["store"] = json!(output);
-            for op in ["plan", "render"] {
-                req["action"] = json!(op);
-                assert!(native(req.clone()).is_err(), "{field} {op}");
-                assert!(super::iteration::locks(&req, true).is_err());
-                assert_eq!(tree(root.path())?, before);
+    for retention in ["all", "targets", "metrics"] {
+        let root = tempfile::tempdir()?;
+        let scratch = tempfile::tempdir()?;
+        fs::write(root.path().join("context.md"), b"timing")?;
+        let mut req = example(root.path(), scratch.path());
+        req["retain"] = json!(retention);
+        let store = root.path().join("store");
+        let mut run = native(req.clone())?;
+        run.as_object_mut().unwrap().remove("storage");
+        for node in run["nodes"].as_object_mut().unwrap().values_mut() {
+            node.as_object_mut().unwrap().remove("computed_frames");
+        }
+        let path = publish(&store, &run)?;
+        verify(&path, None, None)?;
+        req["retain"] = json!("all");
+        req["base"] = json!(path);
+        req["project"]["nodes"]["out"]["params"]["a"] = json!(0.6);
+        for (parent, field) in [
+            ("", "format"),
+            ("", "retain"),
+            ("/nodes/out", "retained"),
+            ("", "environment"),
+            ("/environment", "patch_sha256"),
+            ("/environment", "changed patch"),
+        ] {
+            let mut bad = run.clone();
+            if field == "changed patch" {
+                bad["environment"]["patch_sha256"] = json!("0".repeat(64));
+            } else {
+                bad.pointer_mut(parent)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field)
+                    .unwrap();
+            }
+            fs::write(&path, serde_json::to_vec(&bad)?)?;
+            let before = tree(root.path())?;
+            assert!(verify(&path, None, None).is_err());
+            for output in [&store, &root.path().join("new")] {
+                req["store"] = json!(output);
+                for op in ["plan", "render"] {
+                    req["action"] = json!(op);
+                    assert!(native(req.clone()).is_err(), "{field} {op}");
+                    assert!(super::iteration::locks(&req, true).is_err());
+                    assert_eq!(tree(root.path())?, before);
+                }
+            }
+        }
+        fs::write(&path, serde_json::to_vec(&run)?)?;
+        req["store"] = json!(store);
+        let second = tempfile::tempdir()?;
+        req["job"] = json!(second.path());
+        let reused = native(req.clone())?;
+        req["store"] = json!(root.path().join("fresh"));
+        req.as_object_mut().unwrap().remove("base");
+        let third = tempfile::tempdir()?;
+        req["job"] = json!(third.path());
+        let fresh = native(req)?;
+        assert_eq!(
+            reused["nodes"]["out"]["sha256"],
+            fresh["nodes"]["out"]["sha256"]
+        );
+        assert_eq!(reused["nodes"]["voice"]["cached"], retention == "all");
+        let fresh_dir = root.path().join("fresh");
+        let mut wave = None;
+        for (manifest, dir) in [(&reused, &store), (&fresh, &fresh_dir)] {
+            let path = publish(dir, manifest)?;
+            let destination = dir.with_extension("wav");
+            verify(&path, Some(&destination), None)?;
+            let bytes = fs::read(destination)?;
+            if let Some(prior) = wave.replace(bytes.clone()) {
+                assert_eq!(prior, bytes);
             }
         }
     }
-    fs::write(&path, serde_json::to_vec(&run)?)?;
-    req["store"] = json!(store);
-    let second = tempfile::tempdir()?;
-    req["job"] = json!(second.path());
-    let reused = native(req.clone())?;
-    req["store"] = json!(root.path().join("fresh"));
-    req.as_object_mut().unwrap().remove("base");
-    let third = tempfile::tempdir()?;
-    req["job"] = json!(third.path());
-    let fresh = native(req)?;
-    assert_eq!(
-        reused["nodes"]["out"]["sha256"],
-        fresh["nodes"]["out"]["sha256"]
-    );
-    assert_eq!(reused["nodes"]["voice"]["cached"], true);
+
     Ok(())
 }

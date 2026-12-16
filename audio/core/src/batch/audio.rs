@@ -439,6 +439,7 @@ pub(super) fn write_wave_as(
     pcm: bool,
     replace: bool,
 ) -> Result<()> {
+    super::project::editable(path)?;
     let parent = path.parent().unwrap_or(Path::new("."));
     if replace {
         fs::create_dir_all(parent)?;

@@ -1,8 +1,6 @@
-//! Hash exactly the v1 canonical JSON, including ASCII escapes, the
-//! distinction between 1 and 1.0, and the exponent spelling of finite floats.
+//! Sorted UTF-8 project JSON. Keep integral tokens distinct from floating
+//! controls and round-trip decimal controls through the engine's binary64.
 use super::*;
-use std::fmt::Write as _;
-
 pub fn sha(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).with_context(|| path.display().to_string())?;
     let mut hash = Sha256::new();
@@ -15,7 +13,7 @@ fn encode(v: &Value, out: &mut String) -> Result<()> {
         Value::Object(map) => {
             out.push('{');
             // A downstream crate can enable serde_json/preserve_order.
-            // Object insertion order must never change a v1 digest.
+            // Object insertion order must never change a project digest.
             let mut entries: Vec<_> = map.iter().collect();
             entries.sort_unstable_by_key(|(key, _)| *key);
             for (i, (key, val)) in entries.into_iter().enumerate() {
@@ -40,30 +38,7 @@ fn encode(v: &Value, out: &mut String) -> Result<()> {
         }
         Value::Number(n) if n.as_str().contains(['.', 'e', 'E']) => {
             let f = n.as_f64().context("expected a finite number")?;
-            let repr = serde_json::to_string(&f)?;
-            if let Some((m, e)) = repr.split_once('e') {
-                write!(out, "{m}e{:+03}", e.parse::<i32>()?)?;
-            } else if f != 0. && f.abs() < 1e-4 {
-                let digits = repr
-                    .trim_start_matches('-')
-                    .trim_start_matches("0.")
-                    .trim_start_matches('0');
-                if f < 0. {
-                    out.push('-');
-                }
-                out.push_str(&digits[..1]);
-                if digits.len() > 1 {
-                    out.push('.');
-                    out.push_str(&digits[1..]);
-                }
-                write!(
-                    out,
-                    "e-{:02}",
-                    repr.len() - digits.len() - 1 - usize::from(f < 0.)
-                )?;
-            } else {
-                out.push_str(&repr);
-            }
+            out.push_str(&serde_json::to_string(&f)?);
         }
         _ => out.push_str(&v.to_string()),
     }
@@ -73,21 +48,10 @@ fn encode(v: &Value, out: &mut String) -> Result<()> {
 pub(super) fn canonical(v: &Value) -> Result<String> {
     let mut raw = String::new();
     encode(v, &mut raw)?;
-    if !raw.is_ascii() || raw.contains('\u{7f}') {
-        let mut ascii = String::with_capacity(raw.len());
-        for unit in raw.encode_utf16() {
-            if unit >= 127 {
-                write!(ascii, "\\u{unit:04x}")?;
-            } else {
-                ascii.push(unit as u8 as char);
-            }
-        }
-        raw = ascii;
-    }
     Ok(raw)
 }
 
-/// SHA-256 over the canonical v1 project JSON representation.
+/// SHA-256 over the canonical Philoop project JSON representation.
 pub fn digest(v: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(canonical(v)?.as_bytes())))
 }

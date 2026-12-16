@@ -42,6 +42,18 @@ pub(super) fn layout(
         ensure!(is_hash(key), "invalid object identifier");
         let keep = policy == "all" || (policy == "targets" && targets.contains(name));
         ensure!(info["retained"] == keep, "invalid run retention");
+        if p["nodes"][name]["op"] == "patch" {
+            ensure!(
+                is_hash(text(&m["environment"], "patch_sha256")),
+                "missing patch identity"
+            );
+        }
+        if !keys[name].is_null() {
+            ensure!(
+                info.get("recipe").unwrap_or(&info["key"]) == &keys[name],
+                "object recipe differs from node: {name}"
+            );
+        }
         if !keep {
             continue;
         }
@@ -54,12 +66,6 @@ pub(super) fn layout(
             ensure!(
                 info.get(k) == meta.get(k),
                 "object metadata changed: {name}"
-            );
-        }
-        if !keys[name].is_null() {
-            ensure!(
-                info.get("recipe").unwrap_or(&info["key"]) == &keys[name],
-                "object recipe differs from node: {name}"
             );
         }
         store::contract(
@@ -169,6 +175,7 @@ pub fn publish(store: &Path, manifest: &Value) -> Result<PathBuf> {
 
 /// Copy, never link, every editable input. Each alias gets an independent file.
 pub fn checkout(store: &Path, m: &Value, destination: &Path) -> Result<PathBuf> {
+    project::editable(destination)?;
     verify_manifest(store, m, None, None, None)?;
     let root = store.join("projects").join(text(m, "snapshot"));
     if let Some(parent) = destination.parent() {

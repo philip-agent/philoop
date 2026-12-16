@@ -17,6 +17,13 @@ pub fn files(p: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+pub(super) fn uses_vst3(p: &Value, order: &[String]) -> bool {
+    order.iter().any(|id| {
+        let node = &p["nodes"][id];
+        node["op"] == "plugin" && text(node, "path").to_ascii_lowercase().ends_with(".vst3")
+    })
+}
+
 pub fn parents(n: &Value) -> BTreeSet<&str> {
     fields(&n["inputs"])
         .values()
@@ -388,7 +395,10 @@ pub fn validate_nodes(
             "attachments",
         ],
     )?;
-    ensure!(p["format"] == "philoop.graph/1", "expected philoop.graph/1");
+    ensure!(
+        p["format"] == "philoop.graph/1" && p["metadata"].get("philoop").is_none(),
+        "expected philoop.graph/1 without a revision seal"
+    );
     for key in ["rate", "frames"] {
         ensure!(num(&p[key]) > 0, "invalid {key}");
     }
@@ -459,6 +469,31 @@ pub fn validate_nodes(
     Ok(order)
 }
 
+/// User outputs must not modify archived projects, even when the store is
+/// renamed. Check the resolved directory as well as missing lexical parents.
+pub fn editable(path: &Path) -> Result<()> {
+    let full = std::path::absolute(path)?;
+    let check = |dir: &Path| -> Result<()> {
+        ensure!(
+            !dir.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(".philoop"))
+                && !dir.join(super::collection::MARKER).try_exists()?,
+            "Check out the snapshot in a writable song folder first."
+        );
+        Ok(())
+    };
+    for dir in full.ancestors().skip(1) {
+        check(dir)?;
+        if dir.try_exists()? {
+            for parent in dir.canonicalize()?.ancestors() {
+                check(parent)?;
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// The trusted load/save API and CLI use the same decoder and graph contract.
 /// Untrusted inspection has an additional protected reader in intake.
 pub(super) fn dispatch(r: &Value) -> Result<Value> {
@@ -478,6 +513,7 @@ pub(super) fn dispatch(r: &Value) -> Result<Value> {
         "save_project" => {
             let p = &r["project"];
             validate(p, &[text(p, "output").to_owned()])?;
+            editable(path)?;
             let parent = path.parent().context("missing project filename")?;
             fs::create_dir_all(parent)?;
             let mut tmp = tempfile::NamedTempFile::new_in(parent)?;

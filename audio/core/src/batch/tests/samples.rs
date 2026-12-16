@@ -482,16 +482,18 @@ fn mix_recipe_order_matches_cached_and_fresh_audio() -> Result<()> {
         }}),
     )?;
     let cold = f.native("render", json!({}))?;
-    let legacy = identity::recipes(
+    let mut different_mix = cold["environment"].clone();
+    different_mix["mix_port_order"] = json!("different-order");
+    let changed = identity::recipes(
         &f.project,
         &["voice".into(), "out".into()],
         &json!({}),
-        &json!({"mix":{"backend":"rust"}}),
+        &different_mix,
         false,
         false,
     )?;
-    assert_ne!(cold["nodes"]["out"]["key"], legacy["out"]);
-    assert_eq!(cold["nodes"]["voice"]["key"], legacy["voice"]);
+    assert_ne!(cold["nodes"]["out"]["key"], changed["out"]);
+    assert_eq!(cold["nodes"]["voice"]["key"], changed["voice"]);
     f.project["nodes"]["out"]["inputs"] = json!({"a":"voice","c":"voice","b":"voice"});
     let warm = f.native("render", json!({}))?;
     let fresh = f.native("render", json!({"fresh":true}))?;

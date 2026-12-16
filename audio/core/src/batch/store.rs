@@ -579,6 +579,9 @@ pub fn publish(
     if let Some(state) = &product.state {
         m["state_sha256"] = json!(format!("{:x}", Sha256::digest(state)));
     }
+    if !recipe.is_null() && dest.file_name().unwrap().to_str() != recipe.as_str() {
+        m["recipe"] = recipe.clone();
+    }
     let Some(tmp) = tmp else {
         return Ok(m);
     };
@@ -596,9 +599,6 @@ pub fn publish(
     }
     if let Some(points) = &product.checkpoints {
         m["checkpoints"] = points.clone();
-    }
-    if !recipe.is_null() && dest.file_name().unwrap().to_str() != recipe.as_str() {
-        m["recipe"] = recipe.clone();
     }
     fs::write(tmp.path().join("meta.json"), serde_json::to_vec(&m)?)?;
     if install(tmp, dest)? {

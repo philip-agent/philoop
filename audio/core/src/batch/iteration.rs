@@ -46,14 +46,10 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
         serde_json::from_value(req["targets"].clone()).context("targets must be a nonempty list")?
     };
     let order = project::validate(p, &targets)?;
-    if let Some(adapter) = req["_host"]["vst3"].as_str().filter(|_| {
-        order.iter().any(|id| {
-            p["nodes"][id]["op"] == "plugin"
-                && text(&p["nodes"][id], "path")
-                    .to_ascii_lowercase()
-                    .ends_with(".vst3")
-        })
-    }) {
+    if let Some(adapter) = req["_host"]["vst3"]
+        .as_str()
+        .filter(|_| project::uses_vst3(p, &order))
+    {
         r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
     }
     let p = &r["project"];
@@ -91,9 +87,11 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     }
     r["targets"] = json!(targets);
     r["retain"] = json!(retain);
-    if !plan && req["fresh"] == true {
-        r["base"] = Value::Null;
-    } else if let Some(base) = req["base"].as_str() {
+    ensure!(
+        req.get("base").is_none_or(|v| v.is_null() || v.is_string()),
+        "Expected base manifest path"
+    );
+    if let Some(base) = req["base"].as_str() {
         r["base"] = json!(std::path::absolute(base)?);
     }
     Ok(r)

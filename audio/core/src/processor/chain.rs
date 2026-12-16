@@ -1,4 +1,4 @@
-//! A small portable audition, independent of the Batch v1 document and store.
+//! A small portable audition, independent of the graph store.
 //! For overlapping parts, buses, samples and incremental edits use Session directly.
 use super::*;
 use crate::session::{Edit, Output, Session};
@@ -16,7 +16,7 @@ pub struct Stage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chain {
-    pub version: u32,
+    pub format: String,
     pub rate: u32,
     pub frames: u64,
     pub chain: Vec<Stage>,
@@ -25,7 +25,7 @@ impl Chain {
     /// Inspect and hash only. Does not instantiate guest code.
     pub fn inspect(&self) -> Result<String> {
         ensure!(
-            self.version == 1
+            self.format == "philoop.chain/1"
                 && (1..=384000).contains(&self.rate)
                 && (1..=16_777_216).contains(&self.frames)
                 && (1..=16).contains(&self.chain.len()),

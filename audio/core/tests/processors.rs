@@ -214,7 +214,7 @@ fn revise_replay_and_export() -> Result<()> {
     let a = build(&reed())?;
     let b = build(&fold())?;
     let mut chain = Chain {
-        version: 1,
+        format: "philoop.chain/1".into(),
         rate: 48000,
         frames: 12000,
         chain: vec![
@@ -314,7 +314,7 @@ fn trap_and_fuel_are_contained() -> Result<()> {
         proc.reset()?;
         proc.process(0, &mut dry, &[])?;
         let c = Chain {
-            version: 1,
+            format: "philoop.chain/1".into(),
             rate: 48000,
             frames: 32,
             chain: vec![stage(&p, vec![ev(3, 1, 1.)])?],

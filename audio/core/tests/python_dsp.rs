@@ -34,7 +34,7 @@ fn stage(p: &Program, events: Vec<Event>) -> Result<Stage> {
 }
 fn patch() -> Result<Chain> {
     Ok(Chain {
-        version: 1,
+        format: "philoop.chain/1".into(),
         rate: 48000,
         frames: 48000,
         chain: vec![
@@ -620,7 +620,7 @@ fn cli_reports_fault_and_frame_without_publishing() -> Result<()> {
         );
         let p = build(&spec)?;
         let chain = Chain {
-            version: 1,
+            format:"philoop.chain/1".into(),
             rate: 48000,
             frames: 3,
             chain: vec![stage(&p, vec![e(1, 2, 0.)])?],
@@ -702,7 +702,7 @@ fn render_all_numeric_comparisons() -> Result<()> {
             "def tick(rate: float, x: float) -> float:\n    if x {op} 0.0:\n        return 0.25\n    return 0.125\n"
         ));
         let chain = Chain {
-            version: 1,
+            format: "philoop.chain/1".into(),
             rate: 44100,
             frames: 3,
             chain: vec![stage(

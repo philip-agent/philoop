@@ -277,7 +277,20 @@ impl Job {
         let store = PathBuf::from(text(&request, "store"));
         let work = PathBuf::from(text(&request, "job"));
         let fresh = request["fresh"] == true;
-        let environment = identity::current(request["environment"].take());
+        let uses_patch = order.iter().any(|id| p["nodes"][id]["op"] == "patch");
+        let mut environment = identity::current(request["environment"].take());
+        ensure!(environment.is_object(), "expected render environment");
+        if uses_patch {
+            // Patches execute inside this renderer. A local Rust caller has
+            // no external worker to attach that identity on its behalf.
+            if environment.get("patch_sha256").is_none() {
+                environment["patch_sha256"] = json!(sha(&std::env::current_exe()?)?);
+            }
+            ensure!(
+                is_hash(text(&environment, "patch_sha256")),
+                "invalid patch identity"
+            );
+        }
         let hashes = if request["action"] == "pinned" {
             request["hashes"].take()
         } else {
