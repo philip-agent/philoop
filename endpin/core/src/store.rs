@@ -89,7 +89,7 @@ impl History {
             self.solo = seq;
         }
         for e in edits {
-            if !crate::score::supported(e) {
+            if !crate::score::supported(e) && !crate::score::visual(e) {
                 self.fence = seq;
                 continue;
             }
@@ -387,7 +387,7 @@ impl Db {
             let batch: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
             if batch.iter().any(|e| {
                 let p = &e["path"];
-                !crate::score::supported(e)
+                (!crate::score::supported(e) && !crate::score::visual(e))
                     || (matches!(p[0].as_str(), Some("instruments" | "effects"))
                         && !self.scheduled.contains(&(
                             p[0].as_str().unwrap().to_owned(),

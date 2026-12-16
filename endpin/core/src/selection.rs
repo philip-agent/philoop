@@ -37,7 +37,7 @@ fn onset(score: &Score, edit: &Value) -> Option<u64> {
     let id = p[1].as_str()?;
     match kind {
         // Faders and solo/mute come after the track's stateful inserts.
-        "tracks" => None,
+        "tracks" | "playlist" => None,
         "instruments" | "effects" => Some(0),
         "notes" | "clips" => {
             // Include both old and new onsets for a move or deletion.

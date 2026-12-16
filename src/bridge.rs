@@ -16,6 +16,7 @@ pub struct Song {
     pub rate: u64,
     pub frames: u64,
     pub bpm: String,
+    pub history: Option<[Vec<String>; 2]>,
     pub undo: bool,
     pub redo: bool,
     pub regions: Vec<Region>,

@@ -10,6 +10,7 @@ pub use preview::mix_graph;
 mod layout;
 mod playback;
 mod reversal;
+pub use reversal::edit_history;
 mod revision;
 use layout::import;
 pub use layout::insert_channels;

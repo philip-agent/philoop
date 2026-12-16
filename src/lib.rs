@@ -2,6 +2,7 @@
 //! Endpin owns validation, timeline, storage, history, and playback.
 mod arrangement;
 mod display;
+mod monitor;
 pub use display::PlaylistGeometry;
 pub mod harness;
 pub mod listen;
@@ -193,6 +194,7 @@ impl Grants {
 
 #[derive(Default)]
 pub struct Desk {
+    monitor: Option<monitor::Monitor>,
     path: Option<PathBuf>,
     pub grants: Grants,
     pending: Option<sources::Proposal>,
@@ -214,10 +216,19 @@ impl Desk {
         );
         view["workspace"] = json!(path);
         let response = if desktop {
-            json!({"song":display::song(&path,&view)?,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
+            let mut song = display::song(&path, &view)?;
+            if view["score"].get("playlist").is_some() {
+                song["history"] = json!(ep::edit_history(
+                    &path,
+                    field(&view, "token")?,
+                    Some("musician")
+                )?);
+            }
+            json!({"song":song,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
         } else {
             view
         };
+        self.monitor = None;
         self.path = Some(path);
         self.listener = None;
         self.pending = None;
@@ -308,6 +319,11 @@ impl Desk {
                     json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
                 )
             }
+            "start_monitor" | "audition" | "cancel" | "pull" | "commit" | "stop_monitor"
+                if !desktop =>
+            {
+                return self.monitor(cmd)
+            }
             "inspect" => return snapshot(self.path()?, None),
             "refresh" => {
                 return Ok(
@@ -376,7 +392,19 @@ impl Desk {
             "revert" => run(
                 json!({"op":"revert","target":field(cmd,"target")?,"checked":field(cmd,"checked")?}),
             ),
+            "edit_history" => {
+                Ok(json!({"history":ep::edit_history(&path,token,Some(actor))?,"token":token}))
+            }
             "changes" => ep::project(&path, json!({"op":"changes","since":field(cmd,"since")?})),
+            "preview" | "render" | "play_graph" => {
+                let mut request = cmd.clone();
+                request.as_object_mut().unwrap().remove("token");
+                ensure!(
+                    request.get("authorized").is_none(),
+                    "Use authorize for approved identities"
+                );
+                run(request)
+            }
             "bundle" => run(json!({"op":"bundle","out":target()?})),
             "source" => sources::read(&view, &path, cmd),
             "authorize" => {

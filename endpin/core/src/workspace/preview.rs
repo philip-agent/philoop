@@ -126,7 +126,10 @@ pub(super) fn route<'a>(v: &Value, target: &'a str) -> Result<Option<(&'a str, b
                     false,
                 )
             };
-            ensure!(track=="backing" || v["score"]["tracks"].get(track).is_some(), "Unknown track");
+            ensure!(
+                track == "backing" || v["score"]["tracks"].get(track).is_some(),
+                "Unknown track"
+            );
             Some((track, pre))
         } else {
             None

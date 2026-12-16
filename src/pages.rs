@@ -87,6 +87,10 @@ impl Editor {
     fn drag_id(&self, ui: &Ui, s: &Song, key: impl std::hash::Hash) -> Id {
         ui.id().with((&s.workspace, self.gesture_epoch, key))
     }
+    pub fn restore_history(&mut self, undo: Vec<String>, redo: Vec<String>) {
+        self.undo = undo;
+        self.redo = redo;
+    }
     pub fn history(&self, undo: bool) -> Option<String> {
         if undo {
             self.undo.last()

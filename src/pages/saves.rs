@@ -18,6 +18,9 @@ pub(crate) struct Saves {
 }
 
 impl Saves {
+    pub(super) fn count(&self) -> usize {
+        self.commands.len()
+    }
     pub fn active(&self) -> bool {
         !self.lineage.is_empty()
     }
@@ -164,6 +167,8 @@ impl Studio {
     }
 
     fn reject_pages(&mut self, error: String) {
+        self.gesture = None;
+        self.native(json!({"op":"cancel"}));
         let saves = std::mem::take(&mut self.pages.saves);
         self.cancel_inspection();
         self.pages.cancel_drag();
@@ -202,6 +207,7 @@ impl Studio {
     // Acknowledge a gesture without replacing a newer visible draft.
     pub(crate) fn page_reply(&mut self, ev: &mut Event) -> bool {
         let song = self.song.as_ref().unwrap();
+        let displayed = song.token.clone();
         let Some(receipt) = ev.receipt.take().filter(|r| {
             r["base"] == json!(self.pages.saves.lineage.back())
                 && r["path"] == json!(song.workspace)
@@ -222,6 +228,9 @@ impl Studio {
             .is_some_and(|c| replaces_score(&c))
         {
             self.pages.cancel_drag();
+        }
+        if receipt["token"] == receipt["base"] && self.gesture.is_none() {
+            self.native(json!({"op":"cancel"}));
         }
         let saves = &mut self.pages.saves;
         if receipt["token"] != receipt["base"] {
@@ -258,7 +267,7 @@ impl Studio {
             self.reject_pages("Saved, but the score was missing from the reply.".into());
             return false;
         };
-        next.token = song.token.clone();
+        next.token = displayed;
         true
     }
 

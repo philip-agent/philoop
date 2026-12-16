@@ -844,3 +844,78 @@ fn patch_formatting_survives_receipt_before_follower() {
     assert_eq!(d.app.pages.source_saved, source);
     assert_eq!(d.app.pages.source, source);
 }
+
+#[test]
+fn late_ride_under_writer_lock() {
+    let mut d = open();
+    let original = d.reference();
+    let before = token(&d);
+    click(&mut d, "Controls");
+    let a = d.app.pages.probes["gain-kit"];
+    let start = 672000;
+    d.app
+        .send(json!({"op":"play","visits":[[start,start+8192]],"repeat":true}));
+    d.wait(|s| !s.control.as_ref().unwrap().preparing());
+    let lock = lock_writer(&d);
+    compare(&d.pull(128), &original[start..start + 128]);
+    d.motion(a);
+    d.button(a, true);
+    let mut at = start + 128;
+    for x in [-36., 24., -14.] {
+        let t = Instant::now();
+        d.motion(a + vec2(x, 0.));
+        let audio = d.pull(512);
+        let reference = &original[at..at + 512];
+        let first = audio
+            .iter()
+            .zip(reference)
+            .position(|(a, b)| (a[0] - b[0]).abs() > 1e-5);
+        eprintln!(
+            "Manual pointer {x} first changed sample {first:?} block returned {:?} peak {}",
+            t.elapsed(),
+            audio.iter().flatten().map(|v| v.abs()).fold(0f32, f32::max)
+        );
+        assert!(first.is_some(), "silent gesture");
+        at += 512;
+    }
+    d.key(Key::Escape, Modifiers::NONE);
+    d.button(a, false);
+    d.pull(512);
+    at += 512;
+    compare(&d.pull(256), &original[at..at + 256]);
+    assert_eq!(token(&d), before);
+    let t = Instant::now();
+    drag(&mut d, "gain-kit", vec2(-30., 0.));
+    assert_eq!(token(&d), before);
+    drop(lock);
+    settle(&mut d, &before);
+    eprintln!("Release to saved {:?}", t.elapsed());
+    assert_eq!(token(&d).rsplit('.').next(), Some("1"));
+    let after = d.reference();
+    assert!(original != after);
+    for (op, expected) in [("undo", &original), ("redo", &after)] {
+        let current = token(&d);
+        d.app
+            .send(json!({"op":"open","path":d.dir.path().join("test.sqlite")}));
+        d.wait(|s| !s.opening() && !s.bridge.unsettled());
+        d.app.send(json!({"op":op}));
+        settle(&mut d, &current);
+        assert!(&d.reference() == expected);
+    }
+}
+
+#[test]
+fn lane_move_leaves_running_loop_unchanged() {
+    let mut d = open();
+    let reference = d.reference();
+    let before = token(&d);
+    d.app
+        .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+    d.wait(|s| !s.control.as_ref().unwrap().preparing());
+    compare(&d.pull(1024), &reference[672000..673024]);
+    drag(&mut d, "beat7", vec2(0., 69.));
+    settle(&mut d, &before);
+    assert_eq!(data(&d).playlist.placements["beat7"].lane, 1);
+    compare(&d.pull(3072), &reference[673024..676096]);
+    compare(&d.pull(4096), &reference[672000..676096]);
+}

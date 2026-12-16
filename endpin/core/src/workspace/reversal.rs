@@ -151,3 +151,61 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     );
     Ok(inverse)
 }
+
+/// Rebuild the stacks from committed inverses. Neither a failed operation
+/// nor a pending gesture can appear here. Global cursor moves are barriers.
+pub fn edit_history(path: &Path, expected: &str, actor: Option<&str>) -> Result<[Vec<String>; 2]> {
+    let mut db = connect(path, false)?;
+    let tx = db.transaction()?;
+    let (id, last) = store::head(&tx)?;
+    ensure!(expected == format!("{id}.{last}"), "stale workspace token");
+    let exists = |name: &str| {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    let mut undo = Vec::new();
+    let mut redo = Vec::new();
+    if exists("sound_inverses")? {
+        let links = if exists("playlist_reversals")? {
+            "playlist_reversals"
+        } else {
+            "(SELECT NULL AS sequence,NULL AS target)"
+        };
+        let mut q=tx.prepare(&format!("SELECT c.sequence,c.action,c.actor,i.sequence,r.target FROM changes c LEFT JOIN sound_inverses i USING(sequence) LEFT JOIN {links} r USING(sequence) ORDER BY c.sequence"))?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(1)? != "edit" {
+                undo.clear();
+                redo.clear();
+                continue;
+            }
+            let Some(seq) = row.get::<_, Option<u64>>(3)? else {
+                continue;
+            };
+            let owner = row.get::<_, String>(2)?;
+            if actor.is_some_and(|a| a != owner) {
+                continue;
+            }
+            let receipt = format!("{id}.{seq}");
+            if let Some(target) = row.get::<_, Option<u64>>(4)? {
+                let target = format!("{id}.{target}");
+                if undo.last() == Some(&target) {
+                    undo.pop();
+                    redo.push(receipt);
+                    continue;
+                }
+                if redo.last() == Some(&target) {
+                    redo.pop();
+                    undo.push(receipt);
+                    continue;
+                }
+            }
+            undo.push(receipt);
+            redo.clear();
+        }
+    }
+    Ok([undo, redo])
+}

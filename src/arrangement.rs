@@ -193,10 +193,19 @@ impl Desk {
                 let custom_voice = score["instruments"]
                     .as_object()
                     .is_some_and(|voices| voices.values().any(|v| v["op"] == "processor"));
-                let check = custom_voice
-                    || changes
-                        .iter()
-                        .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips")));
+                let mixer = changes.iter().all(|e| {
+                    e["path"][0] == "tracks"
+                        && matches!(
+                            e["path"][2].as_str(),
+                            Some("gain" | "pan" | "mute" | "solo")
+                        )
+                        && e["path"].as_array().is_some_and(|p| p.len() == 3)
+                });
+                let check = !mixer
+                    && (custom_voice
+                        || changes
+                            .iter()
+                            .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips"))));
                 return run(json!({"op":"edit","edits":changes,"playable":check}));
             }
             "clone_pattern" => {

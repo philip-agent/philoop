@@ -265,8 +265,20 @@ impl Studio {
                         }
                         let so = ui.toggle_value(&mut solo, "S");
                         for (response, k, value) in [(g, "gain", json!(gain)), (b, "pan", json!(pan)), (m, "mute", json!(mute)), (so, "solo", json!(solo))] {
+                            let valid=self.pages.pressed==Some(self.pages.gesture_epoch);
+                            if valid && response.dragged() && !self.reloading && !self.pages.needs_refresh {
+                                self.preview(json!({"op":"track","track":t.id,"field":k,"value":value}));
+                            }
                             if let Some(value) = released(&response, value, self.pages.gesture_epoch) {
+                                let pending=self.pages.saves.count();
                                 self.arrange(vec![json!({"path":["tracks",t.id,k],"value":value})]);
+                                if self.pages.saves.count()>pending {
+                                    // The follower installs the release atomically over the
+                                    // audition. Cancelling here would ramp back during a save.
+                                    self.gesture=None;
+                                } else { self.cancel_preview(); }
+                            } else if response.drag_stopped() {
+                                self.cancel_preview();
                             }
                         }
                     });

@@ -157,6 +157,17 @@ pub(crate) fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// These paths never affect generated event identity, timing or routing.
+pub(crate) fn visual(e: &Value) -> bool {
+    let Some(p) = e["path"].as_array() else {
+        return false;
+    };
+    p.iter().all(Value::is_string)
+        && p.first().is_some_and(|v| v == "playlist")
+        && ((p.len() == 4 && p[1] == "placements" && p[3] == "lane")
+            || ((2..=3).contains(&p.len()) && matches!(p[1].as_str(), Some("lanes" | "markers"))))
+}
+
 pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
@@ -382,7 +393,7 @@ impl Score {
 
     fn swap(&mut self, edit: &Value, keys: &mut Keys) -> Result<Value> {
         ensure!(
-            supported(edit)
+            (supported(edit) || visual(edit))
                 && edit
                     .as_object()
                     .unwrap()
@@ -469,7 +480,9 @@ impl Score {
                 }
             }
         }
-        keys.insert((kind.into(), id.into()));
+        if !visual(edit) {
+            keys.insert((kind.into(), id.into()));
+        }
         let mut inverse = json!({"path":p});
         if let Some(old) = old {
             inverse["value"] = old
@@ -499,7 +512,8 @@ impl Score {
             for edit in edits {
                 inverse.push(self.swap(edit, keys)?);
                 let path = &edit["path"];
-                check_playlist |= (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
+                check_playlist |= visual(edit)
+                    || (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
                     || (path[0] == "tracks" && path[2].is_null());
             }
             // A live row edit can invalidate a lane, render or sampler even

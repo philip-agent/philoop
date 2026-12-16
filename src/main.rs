@@ -261,6 +261,9 @@ impl Studio {
                 // History, source drafts and in-flight drags belong to one
                 // workspace even when a take shares the original timeline.
                 self.pages = Default::default();
+                if let Some([undo, redo]) = s.history.take() {
+                    self.pages.restore_history(undo, redo);
+                }
                 let same_song = ev.take
                     && self
                         .song
@@ -581,7 +584,7 @@ impl Studio {
                     }
                 } else if s.pages.is_some() {
                     if key == Key::Escape {
-                        self.pages.cancel_drag();
+                        self.abort();
                         self.set_range(None);
                     }
                 } else {

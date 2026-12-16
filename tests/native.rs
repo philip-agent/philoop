@@ -705,3 +705,77 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     assert_eq!(fs::read(occupied)?, b"untouched");
     Ok(())
 }
+
+#[test]
+fn workstation_monitor_cli_and_mcp() -> Result<()> {
+    for mcp in [false, true] {
+        let root = package()?;
+        let path = root.path().join("session.sqlite");
+        let mut command = app(root.path(), "philoop-agent");
+        if mcp {
+            command.arg("--mcp");
+        }
+        let mut process = Client::new(command)?;
+        if mcp {
+            process.call(json!({"jsonrpc":"2.0","method":"initialize","params":{},"id":1}))?;
+        }
+        let mut run = |q: Value| -> Result<Value> {
+            if !mcp {
+                return process.call(q);
+            }
+            let r=process.call(json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"philoop","arguments":q},"id":2}))?;
+            ensure!(r["result"]["isError"] != true, "{r}");
+            Ok(serde_json::from_str(
+                r["result"]["content"][0]["text"].as_str().unwrap(),
+            )?)
+        };
+        let v = run(json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}))?;
+        let token = &v["token"];
+        let reference = endpin_session::render(
+            &path,
+            token.as_str().unwrap(),
+            672000,
+            676096,
+            philoop::starter::registry(),
+        )?;
+        run(json!({"op":"start_monitor","token":token,"visits":[[672000,676096]],"repeat":true}))?;
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        let mut at = 0;
+        let ride = |gain: f64| json!({"op":"audition","token":token,"gesture":"ride","edits":[{"path":["tracks","kit","gain"],"value":gain}]});
+        let pull = json!({"op":"pull","frames":512,"token":token});
+        for gain in [0.2, 0.9, 0.45] {
+            let t = std::time::Instant::now();
+            run(ride(gain))?;
+            let result = run(pull.clone())?;
+            let audio: Vec<[f32; 2]> = serde_json::from_value(result["audio"].clone())?;
+            let first = audio
+                .iter()
+                .zip(&reference[at..])
+                .position(|(a, b)| (a[0] - b[0]).abs() > 1e-5);
+            eprintln!(
+                "Manual MCP={mcp} gain={gain} first delta {first:?} response {:?}",
+                t.elapsed()
+            );
+            assert!(first.is_some());
+            assert_eq!(result["state"]["gaps"], 0);
+            at += 512;
+        }
+        run(json!({"op":"cancel","gesture":"ride","token":token}))?;
+        let audio: Vec<[f32; 2]> = serde_json::from_value(run(pull)?["audio"].clone())?;
+        assert_eq!(audio[128..], reference[at + 128..at + 512]);
+        run(ride(0.33))?;
+        drop(db);
+        let t = std::time::Instant::now();
+        let saved = run(json!({"op":"commit","gesture":"ride","token":token}))?;
+        eprintln!("Manual MCP={mcp} persistence {:?}", t.elapsed());
+        let reopened = run(json!({"op":"open","path":path}))?;
+        assert_eq!(reopened["token"], saved["token"]);
+        let history = run(json!({"op":"edit_history","token":saved["token"]}))?;
+        assert_eq!(history["history"], json!([[saved["token"]], []]));
+        let undo =
+            run(json!({"op":"reverse_edit","token":saved["token"],"target":saved["token"]}))?;
+        assert_eq!(undo["score"], v["score"]);
+    }
+    Ok(())
+}
