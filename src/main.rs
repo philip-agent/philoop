@@ -281,6 +281,11 @@ impl Studio {
                 // History, source drafts and in-flight drags belong to one
                 // workspace even when a take shares the original timeline.
                 self.pages = Default::default();
+                for (id, digest, text) in s.recipe_drafts.drain(..) {
+                    self.pages
+                        .recipes
+                        .insert((s.workspace.clone(), id, digest), text);
+                }
                 if let Some([undo, redo]) = s.history.take() {
                     self.pages.restore_history(undo, redo);
                 }

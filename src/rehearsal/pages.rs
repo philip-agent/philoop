@@ -1211,3 +1211,99 @@ fn proof_discovery_keeps_playback_and_draft() {
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(2048), &first[256..2304]);
 }
+
+#[test]
+#[ignore = "requires the trusted philoop-render next to this test executable"]
+fn printed_graph_draft_recovers_for_manual_reprint() {
+    let mut d = open();
+    let path = d.dir.path().join("test.sqlite");
+    let project: Value =
+        serde_json::from_str(include_str!("../../audio/examples/native.json")).unwrap();
+    let mut peer = philoop::Desk::default();
+    peer.request(&json!({"op":"open","path":path}), false)
+        .unwrap();
+    let old = token(&d);
+    let v=peer.request(&json!({"op":"print_graph","engine":std::env::var("ENDPIN_BATCH").unwrap(),"token":old,"start":0,"project":project,"checked":philoop::graph_digest(&project).unwrap()}),false).unwrap();
+    let (id, recipe) = v["score"]["playlist"]["recipes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    let source = &v["score"]["takes"][id];
+    let graph = json!({"version":1,"rate":48000,"frames":4096,"output":"half","nodes":{"half":{"op":"sample","files":{"audio":source},"params":{"gain":0.5,"slices":[[0,4096,2000]]}}}});
+    let text = graph.to_string();
+    let enter = |d: &mut Desktop| {
+        d.app.track = d
+            .app
+            .song
+            .as_ref()
+            .unwrap()
+            .tracks
+            .iter()
+            .position(|t| t.id == *id)
+            .unwrap();
+        click(d, "Source");
+        click(d, "recipe-header");
+        for _ in 0..15 {
+            d.frame(vec![]);
+        }
+    };
+    settle(&mut d, &old);
+    enter(&mut d);
+    click(&mut d, "recipe-text");
+    d.key(Key::A, Modifiers::COMMAND);
+    d.frame(vec![Input::Text(text.clone())]);
+    d.wait(|s| !s.bridge.unsettled());
+    let key = (
+        d.app.song.as_ref().unwrap().workspace.clone(),
+        id.clone(),
+        recipe["digest"].as_str().unwrap().to_owned(),
+    );
+    assert_eq!(d.app.pages.recipes[&key], text);
+    let Desktop { dir, app } = d;
+    drop(app);
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"open","path":path}),
+        Output::Manual,
+    )
+    .unwrap();
+    let mut d = Desktop { dir, app };
+    d.wait(|s| !s.opening() && s.song.is_some());
+    assert_eq!(d.app.pages.recipes[&key], text);
+    enter(&mut d);
+    let old = token(&d);
+    click(&mut d, "recipe-print");
+    settle(&mut d, &old);
+    let result = philoop::snapshot(&path, None).unwrap();
+    assert_eq!(result["score"]["playlist"]["recipes"][id], *recipe);
+    let (new_id, rendered) = result["score"]["playlist"]["recipes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| *k != id)
+        .unwrap();
+    assert_eq!(rendered["project"], graph);
+    let samples = |key: &str| {
+        hound::WavReader::open(
+            d.dir
+                .path()
+                .join(result["score"]["takes"][key].as_str().unwrap()),
+        )
+        .unwrap()
+        .into_samples::<f32>()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+    };
+    let original = samples(id);
+    let changed = samples(new_id);
+    assert_eq!(changed.len(), 4096);
+    for (i, x) in changed.iter().enumerate() {
+        assert_eq!(*x, original[i + 2000] * 0.5);
+    }
+    let old = token(&d);
+    d.key(Key::Z, Modifiers::COMMAND);
+    settle(&mut d, &old);
+    assert_eq!(philoop::snapshot(&path, None).unwrap()["score"], v["score"]);
+}

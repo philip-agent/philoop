@@ -229,6 +229,7 @@ impl Desk {
         let mut response = if desktop {
             let mut song = display::song(&path, &view)?;
             song["links"] = view["links"].clone();
+            song["recipe_drafts"] = ep::graph_drafts(&path, field(&view, "token")?)?;
             if view["score"].get("playlist").is_some() {
                 song["history"] = json!(ep::edit_history(
                     &path,
@@ -408,6 +409,13 @@ impl Desk {
                     song["history"] = json!(ep::edit_history(path, field(&v, "token")?, None)?);
                 }
                 return Ok(json!({"song":song,"status":"Shared edit received"}));
+            }
+            "graph_drafts" => {
+                return Ok(json!({"drafts":ep::graph_drafts(self.path()?,field(cmd,"token")?)?}))
+            }
+            "save_graph_draft" => {
+                ep::save_graph_draft(self.path()?, cmd)?;
+                return Ok(json!({"token":cmd["token"],"draft_saved":true}));
             }
             "graph_digest" => return Ok(json!({"digest":graph_digest(&cmd["project"])?})),
             "digest" => {
@@ -733,10 +741,18 @@ impl Desk {
                         }
                         edits.push(playlist.edit());
                     }
-                    run(
-                        json!({"op":"edit","files":{name.clone():before},"edits":edits,
-                        "prepare":view["score"].get("playlist").is_some()}),
-                    )
+                    let request = json!({"op":"edit","actor":actor,"expected":token,"files":{name.clone():before},"edits":edits,
+                        "prepare":view["score"].get("playlist").is_some()});
+                    if let Some(result) = &printed {
+                        ep::project_with_prints(
+                            &path,
+                            request,
+                            self.grants.registry(),
+                            &json!({key.clone():result.recipe}),
+                        )
+                    } else {
+                        run(request)
+                    }
                 })
             }
             _ => bail!("Unknown authoring operation {op}"),

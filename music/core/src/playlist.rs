@@ -34,6 +34,8 @@ pub struct Playlist {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_sha256: String,
     pub project: Value,
     pub inputs: BTreeMap<String, String>,
     pub renderer: String,
@@ -274,6 +276,18 @@ impl Playlist {
             ensure!(
                 score["takes"][take].is_string() && recipe.project.is_object(),
                 "Missing printed take or graph"
+            );
+            ensure!(
+                philoop_engine::batch::digest(&recipe.project)? == recipe.digest
+                    && philoop_engine::batch::project::files(&recipe.project)
+                        == recipe.inputs.keys().map(String::as_str).collect(),
+                "Printed graph or its input list changed for {take}"
+            );
+            ensure!(
+                score["clips"]
+                    .get(take)
+                    .is_none_or(|clip| clip["take"] == *take),
+                "Keep the printed take on its original clip"
             );
             for name in recipe.inputs.keys() {
                 ensure!(

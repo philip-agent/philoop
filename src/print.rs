@@ -79,9 +79,11 @@ pub(crate) fn render(root: &Path, view: &Value, cmd: &Value, desktop: bool) -> R
         false,
     )?;
     ensure!(hash(&binary)? == renderer, "Renderer changed");
+    let output_sha256 = hash(&file)?;
     Ok(Print {
         file,
         recipe: Recipe {
+            output_sha256,
             project: project.clone(),
             renderer,
             digest,

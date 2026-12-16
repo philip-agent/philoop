@@ -190,8 +190,59 @@ fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
         let j = if i < 2048 { i + 6000 } else { i - 2048 + 2000 };
         assert!((x - samples[j] * 0.5).abs() < 1e-6);
     }
+    assert_eq!(
+        derived["output_sha256"],
+        philoop::hash(
+            &dir.path()
+                .join(second["score"]["takes"][take].as_str().unwrap())
+        )?
+    );
+    let mut modified = derived.clone();
+    modified["project"]["nodes"]["chop"]["params"]["gain"] = json!(0.25);
+    modified["digest"] = json!(philoop::graph_digest(&modified["project"])?);
+    for op in ["arrange", "edit"] {
+        for e in [
+            json!({"path":["playlist","recipes",take,"project","nodes","chop","params","gain"],"value":0.25}),
+            json!({"path":["playlist","recipes",take],"value":modified}),
+            json!({"path":["playlist","recipes",take]}),
+        ] {
+            assert!(mcp
+                .call(json!({"op":op,"token":second["token"],"edits":[e]}))
+                .is_err());
+        }
+    }
+    let draft = json!({"op":"save_graph_draft","token":second["token"],"take":take,"digest":derived["digest"],"prior":null,"draft":"unfinished {"});
+    reopened.call(draft.clone())?;
+    assert!(mcp.call(draft).is_err());
+    let child = dir.path().join("idea.sqlite");
+    mcp.call(json!({"op":"branch_take","token":second["token"],"path":child}))?;
+    let branch = mcp.call(json!({"op":"open","path":child}))?;
+    assert_eq!(
+        mcp.call(json!({"op":"graph_drafts","token":branch["token"]}))?["drafts"],
+        json!([])
+    );
+    let new_print=mcp.call(json!({"op":"print_graph","engine":engine,"start":0,"project":modified["project"],"checked":modified["digest"],"token":branch["token"]}))?;
+    let identity = branch["token"].as_str().unwrap().split_once('.').unwrap().0;
+    let cmp=reopened.call(json!({"op":"compare_take","token":second["token"],"identity":identity,"name":"idea.sqlite"}))?;
+    let choices = cmp["comparison"]["choices"].as_array().unwrap();
+    let mut adopt = json!({"op":"adopt_take","token":second["token"],"identity":identity,"name":"idea.sqlite","source":new_print["token"],"choices":choices.iter().enumerate().filter(|(_,v)|v["edit"]["path"][1]!="recipes").map(|(i,_)|i).collect::<Vec<_>>()});
+    assert!(reopened.call(adopt.clone()).is_err());
+    adopt["choices"] = json!((0..choices.len()).collect::<Vec<_>>());
+    let saved = reopened.call(adopt)?;
+    assert_eq!(saved["score"], new_print["score"]);
+    let back = reopened
+        .call(json!({"op":"reverse_edit","token":saved["token"],"target":saved["token"]}))?;
+    assert_eq!(back["score"], second["score"]);
+    drop(mcp);
+    let mut mcp = Caller::start(true)?;
+    let restored = mcp.call(json!({"op":"open","path":path}))?;
+    assert_eq!(restored["score"], second["score"]);
+    assert_eq!(
+        mcp.call(json!({"op":"graph_drafts","token":restored["token"]}))?["drafts"],
+        json!([[take, derived["digest"], "unfinished {"]])
+    );
     let undo =
-        mcp.call(json!({"op":"reverse_edit","token":second["token"],"target":second["token"]}))?;
+        mcp.call(json!({"op":"reverse_edit","token":restored["token"],"target":second["token"]}))?;
     assert_eq!(undo["score"], first["score"]);
     assert_eq!(samples, data(original)?);
     std::fs::rename(dir.path().join(original), dir.path().join("missing.wav"))?;

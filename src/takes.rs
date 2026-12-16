@@ -83,7 +83,7 @@ impl Desk {
             for required in choices[*index]["requires"].as_array().into_iter().flatten() {
                 ensure!(
                     seen.contains(&(required.as_u64().unwrap() as usize)),
-                    "Select the entire pattern and its placement together"
+                    "Select the entire pattern and its placement together, or the print with its graph and media"
                 );
             }
         }
@@ -100,12 +100,22 @@ impl Desk {
         if !candidates.is_empty() {
             req["op"] = json!("check");
             req["candidates"] = json!(candidates);
-            let checked = ep::project_with_registry(path, req.clone(), self.grants.registry())?;
+            let checked = ep::project_with_prints(
+                path,
+                req.clone(),
+                self.grants.registry(),
+                &source["score"]["playlist"]["recipes"],
+            )?;
             req["op"] = json!("adopt");
             req["checked"] = checked["digest"].clone();
         }
         snapshot(&other, Some(revision))?;
-        ep::project_with_registry(path, req, self.grants.registry())
+        ep::project_with_prints(
+            path,
+            req,
+            self.grants.registry(),
+            &source["score"]["playlist"]["recipes"],
+        )
     }
 }
 
@@ -254,6 +264,42 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
             for &index in &group {
                 choices[index]["requires"] = json!(group);
             }
+        }
+    }
+    // Treat the recipe, media, editable track and any newly introduced
+    // inputs as one decision. Nested prints may depend on each other.
+    for (id, recipe) in incoming["playlist"]["recipes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if base["playlist"]["recipes"].get(id).is_some() {
+            continue;
+        }
+        let mut group = BTreeSet::new();
+        for (j, row) in choices.iter().enumerate() {
+            let p = &row["edit"]["path"];
+            let input = p[0] == "takes"
+                && row["edit"]["value"]
+                    .as_str()
+                    .is_some_and(|name| recipe["inputs"].get(name).is_some());
+            let media = matches!(p[0].as_str(), Some("takes" | "clips" | "tracks")) && p[1] == *id;
+            let detail = p[0] == "playlist"
+                && matches!(p[1].as_str(), Some("lanes" | "recipes"))
+                && (p[2].is_null() || p[2] == *id);
+            if media || detail || input {
+                group.insert(j);
+                group.extend(
+                    row["requires"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_u64().map(|n| n as usize)),
+                );
+            }
+        }
+        for &index in &group {
+            choices[index]["requires"] = json!(group);
         }
     }
     Ok(choices)

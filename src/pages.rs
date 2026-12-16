@@ -51,7 +51,7 @@ pub struct Editor {
     curve_only: bool,
     undo: Vec<String>,
     redo: Vec<String>,
-    recipes: std::collections::BTreeMap<(std::path::PathBuf, String, String), String>,
+    pub(super) recipes: std::collections::BTreeMap<(std::path::PathBuf, String, String), String>,
     source_id: String,
     source_pending: bool,
     #[cfg(test)]

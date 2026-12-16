@@ -8,8 +8,10 @@ mod help;
 pub use follow::Playback;
 mod handoff;
 mod preview;
+mod prints;
 pub use handoff::{diff, export_session, open_session};
 pub use preview::mix_graph;
+pub use prints::{graph_drafts, save_graph_draft};
 mod layout;
 mod playback;
 pub(crate) mod reversal;
@@ -540,7 +542,13 @@ fn save(
     Ok(result)
 }
 
-fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value> {
+fn change(
+    path: &Path,
+    r: &Value,
+    registry: Registry,
+    op: &str,
+    prints: Option<&Value>,
+) -> Result<Value> {
     let reversing = matches!(op, "preview_revert" | "revert");
     let adoption = matches!(op, "check" | "adopt" | "adopt_direct");
     if matches!(op, "adopt" | "revert") {
@@ -633,6 +641,24 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         } else {
             apply_edits(&v["score"], &edits)?
         };
+        if !reversing {
+            let prior = &v["score"]["playlist"]["recipes"];
+            let next = &raw["playlist"]["recipes"];
+            for (id, recipe) in rows(&v["score"]["playlist"], "recipes")? {
+                ensure!(
+                    next[id] == *recipe && v["score"]["takes"][id] == raw["takes"][id],
+                    "Keep the original print {id}. Edit a draft and render a new track."
+                );
+            }
+            for (id, recipe) in rows(&raw["playlist"], "recipes")? {
+                if prior.get(id).is_none() {
+                    ensure!(
+                        prints.is_some_and(|checked| checked[id] == *recipe),
+                        "Add recipes only by rendering or adopting the complete print"
+                    );
+                }
+            }
+        }
         for ((kind, id), n) in &built {
             // Unassigned candidates do not enter the song render, but still
             // require explicit authorization and valid module initialization.
@@ -780,7 +806,27 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
 pub fn project(path: &Path, request: Value) -> Result<Value> {
     project_with_registry(path, request, Registry::default())
 }
-pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> Result<Value> {
+pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Result<Value> {
+    project_inner(path, r, registry, None)
+}
+
+/// The host supplies the exact receipts from its render or verified linked
+/// score separately. A serialized authoring request cannot authorize itself.
+pub fn project_with_prints(
+    path: &Path,
+    r: Value,
+    registry: Registry,
+    receipts: &Value,
+) -> Result<Value> {
+    project_inner(path, r, registry, Some(receipts))
+}
+
+fn project_inner(
+    path: &Path,
+    r: Value,
+    mut registry: Registry,
+    prints: Option<&Value>,
+) -> Result<Value> {
     let op = string(&r, "op")?;
     for id in names(&r, "authorized")? {
         registry.authorize(id);
@@ -976,7 +1022,7 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
         op,
         "edit" | "undo" | "redo" | "adopt" | "adopt_direct" | "check" | "preview_revert" | "revert"
     ) {
-        return change(&path, &r, registry, op);
+        return change(&path, &r, registry, op, prints);
     }
     if matches!(op, "changes" | "recover") {
         return history_request(&path, &r);

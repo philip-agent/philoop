@@ -864,6 +864,7 @@ impl Harness {
                 if matches!(
                     op,
                     "print_graph"
+                        | "route_effect"
                         | "adopt_take"
                         | "set_hit"
                         | "set_pattern_hit"

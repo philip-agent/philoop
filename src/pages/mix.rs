@@ -497,27 +497,42 @@ impl Studio {
         let track = &s.tracks[self.track];
         let row = &d.tracks[&track.id];
         if let Some(recipe) = d.playlist.recipes.get(&track.id) {
-            ui.collapsing("Rendered graph and inputs", |ui| {
+            let header=ui.collapsing("Rendered graph and inputs", |ui| {
                 ui.label(format!("Renderer SHA-256  {}",recipe.renderer));
                 ui.label(format!("Graph SHA-256  {}",recipe.digest));
                 for (name, hash) in &recipe.inputs {
                     ui.label(format!("{name}  {hash}"));
                 }
                 let key=(s.workspace.clone(),track.id.clone(),recipe.digest.clone());
-                let text=self.pages.recipes.entry(key).or_insert_with(||serde_json::to_string_pretty(&recipe.project).unwrap());
-                eframe::egui::ScrollArea::vertical().max_height(240.).show(ui,|ui|{
-                    ui.add(eframe::egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY));
-                });
-                if ui.button("Restore saved graph").clicked(){
-                    *text=serde_json::to_string_pretty(&recipe.project).unwrap();
+                let original=serde_json::to_string_pretty(&recipe.project).unwrap();
+                let prior=self.pages.recipes.get(&key).cloned();
+                if prior.is_some(){ ui.label("Draft in this take. The original print is unchanged."); }
+                let mut text=prior.clone().unwrap_or_else(||original.clone());
+                let changed=eframe::egui::ScrollArea::vertical().max_height(240.).show(ui,|ui|{
+                    let area=ui.add(eframe::egui::TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY));
+                    self.pages.probe("recipe-text", area.rect.min + vec2(6.,8.));
+                    area.changed()
+                }).inner;
+                let restore=ui.button("Restore saved graph").clicked();
+                if restore{ text.clone_from(&original); }
+                if changed||restore{
+                    let draft=(text!=original).then(||text.clone());
+                    if let Some(v)=&draft{self.pages.recipes.insert(key,v.clone());}else{self.pages.recipes.remove(&key);}
+                    if let Err(e)=self.bridge.send(json!({"op":"save_graph_draft","token":s.token,"take":track.id,"digest":recipe.digest,"prior":prior,"draft":draft})){
+                        self.pages.error=e.to_string();
+                    }
                 }
-                if ui.add_enabled(!self.pages.saves.active() && !self.reloading && !self.pages.needs_refresh, Button::new("Render a new track")).on_hover_text("Keep the original and print this graph with the bundled renderer. Solo each track to compare.").clicked(){
-                    match serde_json::from_str::<Value>(text).map_err(anyhow::Error::from).and_then(|project|Ok((philoop::graph_digest(&project)?,project))) {
+                let render=ui.add_enabled(!self.pages.saves.active() && !self.reloading && !self.pages.needs_refresh, Button::new("Render a new track")).on_hover_text("Keep the original and print this graph with the bundled renderer. Solo each track to compare.");
+                self.pages.probe("recipe-print",render.rect.center());
+                if render.clicked(){
+                    match serde_json::from_str::<Value>(&text).map_err(anyhow::Error::from).and_then(|project|Ok((philoop::graph_digest(&project)?,project))) {
                         Ok((checked,project))=>self.page_write(json!({"op":"print_graph","project":project,"start":track.clips.first().map_or(0,|c|c.start),"lane":self.track+1,"checked":checked})),
                         Err(error)=>self.pages.error=error.to_string(),
                     }
                 }
             });
+            self.pages
+                .probe("recipe-header", header.header_response.rect.center());
         }
         let ids = names(row, "effects");
         ui.horizontal_wrapped(|ui| {
