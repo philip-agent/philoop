@@ -12,10 +12,12 @@ An agent should be free to invent synthesis techniques, write custom processors 
 - Manipulability — Anything the agent creates can be independently modified by the human.
 - Explainability — The agent can explain how a sound was achieved and demonstrate the contribution of individual decisions.
 - Reversibility — Creative experimentation never destroys previous possibilities.
-- Learnability — Working with the system gradually develops the musician's understanding and independence.
+- Learnability — Musicians learn to hear what makes a difference and give more precise creative direction.
 
 ## Learning by listening
 
 Suppose a musician asks why the chorus feels wider. If the project uses doubled vocals panned left and right, an agent should be able to point to the takes and prepare two previews of the same chorus, one with the doubles and one without. Everything else stays the same. The musician can hear how much the doubles contribute, try a narrower pan and return to the original mix.
 
-A faithful remake gives a musician a chance to study a technique they recognize by ear. Once they understand how it works, they can use it in an original song, by hand or through a more precise prompt.
+A faithful remake gives a musician a chance to study a technique they recognize by ear. What they hear can turn “make the chorus bigger” into a more precise prompt for their own song. “Keep the voice close and alone until the last line. Then bring in the doubles wide on either side.”
+
+The musician can make those edits by hand if they want. They can also direct the entire session by listening, deciding what to keep and telling the agent what to try next.
