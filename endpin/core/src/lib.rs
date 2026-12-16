@@ -26,6 +26,7 @@ pub use workspace::{
 };
 mod audio;
 mod migration;
+mod rides;
 mod score;
 mod selection;
 mod stock;

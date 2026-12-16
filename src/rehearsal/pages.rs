@@ -919,3 +919,110 @@ fn lane_move_leaves_running_loop_unchanged() {
     compare(&d.pull(3072), &reference[673024..676096]);
     compare(&d.pull(4096), &reference[672000..676096]);
 }
+#[test]
+fn reviewer_double() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    eprintln!("tracks {}", data(&d).tracks);
+    d.app
+        .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+    d.wait(|s| !s.control.as_ref().unwrap().preparing());
+    d.pull(128);
+    let lock = lock_writer(&d);
+    drag(&mut d, "gain-kit", vec2(-30., 0.));
+    d.pull(128);
+    let a = d.app.pages.probes["gain-kit"];
+    d.motion(a);
+    d.button(a, true);
+    let p = a + vec2(25., 0.);
+    d.motion(p);
+    let out = d.inspect(|s| s.pull(128)).unwrap();
+    d.app.receive();
+    eprintln!(
+        "second drag held, status {} | preview {:?} | peak {} | pending {}",
+        d.app.status,
+        d.app.gesture,
+        out.iter().flatten().copied().fold(0f32, f32::max),
+        d.app.pages.saves.active()
+    );
+    d.check();
+    d.button(p, false);
+    drop(lock);
+    saved(&mut d);
+    assert_eq!(data(&d).tracks["kit"]["gain"], 1.25);
+    assert!(token(&d).ends_with(".2"));
+    for expected in [0.15, 0.76] {
+        let old = token(&d);
+        d.app
+            .send(json!({"op":"open","path":d.dir.path().join("test.sqlite")}));
+        d.wait(|s| !s.opening() && !s.bridge.unsettled());
+        d.app.send(json!({"op":"undo"}));
+        settle(&mut d, &old);
+        let actual = data(&d).tracks["kit"]["gain"].as_f64().unwrap();
+        eprintln!("reopened undo gain {actual}");
+        if expected == 0.76 {
+            assert_eq!(actual, expected);
+        } else {
+            assert!(actual < 0.4);
+        }
+    }
+}
+
+#[test]
+fn pending_rides_hold_across_confirmations() {
+    for first in ["gain-kit", "gain-backing"] {
+        let mut d = open();
+        click(&mut d, "Controls");
+        let lock = lock_writer(&d);
+        drag(&mut d, first, vec2(-30., 0.));
+        let gain = data(&d).tracks["kit"]["gain"].clone();
+        d.app
+            .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+        d.wait(|s| !s.control.as_ref().unwrap().preparing());
+        let prior = d.pull(4096);
+        let a = d.app.pages.probes["gain-kit"];
+        d.motion(a);
+        d.button(a, true);
+        for x in [-10., 22., -22., 25.] {
+            d.motion(a + vec2(x, 0.));
+        }
+        let held = d.pull(4096);
+        assert!(held[128..] != prior[128..]);
+        drop(lock);
+        saved(&mut d);
+        assert!(d.app.gesture.is_some());
+        let confirmed = d.pull(4096);
+        compare(&confirmed[128..], &held[128..]);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.button(a, false);
+        let cancelled = d.pull(4096);
+        compare(&cancelled[128..], &prior[128..]);
+        assert_eq!(data(&d).tracks["kit"]["gain"], gain);
+        assert!(token(&d).ends_with(".1"));
+    }
+}
+
+#[test]
+fn pending_rides_rejected_while_held() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    d.app
+        .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
+    d.wait(|s| !s.control.as_ref().unwrap().preparing());
+    let reference = d.pull(4096);
+    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'synthetic rejection'); END; BEGIN IMMEDIATE").unwrap();
+    drag(&mut d, "gain-kit", vec2(-30., 0.));
+    let a = d.app.pages.probes["gain-kit"];
+    d.motion(a);
+    d.button(a, true);
+    d.motion(a + vec2(25., 0.));
+    assert!(d.pull(4096)[128..] != reference[128..]);
+    drop(db);
+    saved(&mut d);
+    d.button(a, false);
+    assert!(d.app.gesture.is_none());
+    assert!(!d.app.unconfirmed.is_empty());
+    assert!(token(&d).ends_with(".0"));
+    compare(&d.pull(4096)[128..], &reference[128..]);
+}

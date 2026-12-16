@@ -5,6 +5,7 @@ use super::*;
 pub(crate) struct Monitor {
     session: ep::Session,
     gesture: Option<(String, Vec<Value>)>,
+    last_token: String,
 }
 
 impl Desk {
@@ -12,8 +13,7 @@ impl Desk {
         let token = field(cmd, "token")?;
         let op = field(cmd, "op")?;
         if op == "start_monitor" {
-            let mut session =
-                ep::Session::open_native(self.path()?, "monitor", ep::Stop::default())?;
+            let mut session = ep::Session::open_native(self.path()?, "agent", ep::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
             session.prepare(128, ep::Output::Manual, self.grants.registry())?;
@@ -21,6 +21,7 @@ impl Desk {
             self.monitor = Some(Monitor {
                 session,
                 gesture: None,
+                last_token: token.to_owned(),
             });
         }
         let m = self
@@ -32,21 +33,23 @@ impl Desk {
             self.monitor = None;
             return Ok(json!({"stopped":true}));
         }
-        for event in m.session.poll() {
-            ensure!(
-                event["kind"] != "error",
-                "Monitor failed: {}",
-                event["error"]
-            );
-        }
-        let state = m.session.status();
         ensure!(
-            state["token"] == token && state["blocked"] != true,
-            "Monitor changed. Restart from a reviewed token."
+            token == m.last_token,
+            "Use the token from the last monitor response"
         );
+        let receipts = m.session.poll();
+        if let Some(event) = receipts.iter().find(|e| e["kind"] != "saved") {
+            self.monitor = None;
+            bail!("Monitor changed. Inspect before restarting. {event}");
+        }
+        let mut state = m.session.status();
+        ensure!(state["blocked"] != true, "Monitor unavailable");
+        m.last_token = field(&state, "token")?.into();
+        state["receipts"] = json!(receipts);
+
         let version = &state["version"];
         match op {
-            "start_monitor" => {}
+            "start_monitor" | "monitor_status" => return Ok(state),
             "pull" => {
                 let count = cmd["frames"]
                     .as_u64()
@@ -63,22 +66,34 @@ impl Desk {
                 )?;
                 m.gesture = Some((id.into(), edits.clone()));
             }
-            "cancel" | "commit" => {
+            "release" | "commit" => {
                 let (id, edits) = m.gesture.as_ref().context("No audition")?;
                 ensure!(id == field(cmd, "gesture")?, "Wrong gesture");
-                if op == "commit" {
-                    let request = json!({"op":"arrange","token":token,"edits":edits});
-                    let result = self.request(&request, false);
-                    let m = self.monitor.as_mut().unwrap();
-                    if result.as_ref().is_err()
-                        || result.as_ref().is_ok_and(|v| v["token"] == token)
-                    {
-                        m.session
-                            .command(json!({"op":"cancel","version":version}))?;
-                    }
-                    m.gesture = None;
-                    return result;
+                let receipt = m
+                    .session
+                    .command(json!({"op":"commit","gesture":id,"version":version,"edits":edits}))?;
+                m.gesture = None;
+                if op == "release" {
+                    return Ok(
+                        json!({"operation":receipt["operation"],"state":m.session.status(),"receipts":receipts}),
+                    );
                 }
+                while m.session.status()["pending"] != 0 {
+                    for event in m.session.poll() {
+                        if event["kind"] != "saved" {
+                            self.monitor = None;
+                            bail!("Check the workspace and pending edits. {event}");
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                m.last_token = field(&m.session.status(), "token")?.into();
+                let saved = m.last_token.clone();
+                return snapshot(self.path()?, Some(&saved));
+            }
+            "cancel" => {
+                let (id, _) = m.gesture.as_ref().context("No audition")?;
+                ensure!(id == field(cmd, "gesture")?, "Wrong gesture");
                 m.session
                     .command(json!({"op":"cancel","version":version}))?;
                 m.gesture = None;

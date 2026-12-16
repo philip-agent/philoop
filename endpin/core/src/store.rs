@@ -169,6 +169,7 @@ pub enum Event {
 }
 
 struct Db {
+    playlist: bool,
     routed_backing: bool,
     scheduled: BTreeSet<(String, String)>,
     path: PathBuf,
@@ -275,6 +276,7 @@ impl Db {
             imported <= seq,
             "workspace history rewound during verification"
         );
+        self.playlist = data["score"].get("playlist").is_some();
         self.identity = identity;
         self.seq = imported;
         self.scheduled.clear();
@@ -357,6 +359,9 @@ impl Db {
             )? == 1,
             "receipt rejected"
         );
+        if self.playlist && req.action == "edit" {
+            crate::workspace::reversal::record(&tx, next, inverse)?;
+        }
         tx.commit()?;
         self.seq = next;
         Ok(())
@@ -587,6 +592,7 @@ impl Store {
             bail!("empty actor")
         }
         let mut db = Db {
+            playlist: false,
             routed_backing: false,
             scheduled: BTreeSet::new(),
             path: path.to_owned(),

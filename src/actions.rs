@@ -61,11 +61,13 @@ impl Studio {
     }
 
     pub(crate) fn native(&mut self, cmd: Value) {
-        if self.opening() && cmd["op"] != "cancel" {
+        if self.opening() && !matches!(cmd["op"].as_str(), Some("ride" | "cancel")) {
             self.status = "Opening song…".into();
             return;
         }
-        if (self.reloading || self.pages.needs_refresh) && cmd["op"] != "cancel" {
+        if (self.reloading || self.pages.needs_refresh)
+            && !matches!(cmd["op"].as_str(), Some("ride" | "cancel"))
+        {
             self.stop();
             self.dialog = Dialog::Error(
                 "The arrangement changed. Review the refreshed song before editing or playing."
@@ -75,7 +77,7 @@ impl Studio {
         }
         if let Some(control) = &mut self.control {
             let op = cmd["op"].as_str().unwrap_or_default();
-            if !matches!(op, "pitch" | "repeat" | "cancel")
+            if !matches!(op, "pitch" | "repeat" | "cancel" | "ride")
                 && control.cancel_priming()
                 && !matches!(op, "play" | "play_file" | "seek")
             {
@@ -111,8 +113,12 @@ impl Studio {
     }
 
     pub fn cancel_preview(&mut self) {
-        if self.gesture.take().is_some() {
-            self.native(json!({"op":"cancel"}));
+        if let Some((_, draft)) = self.gesture.take() {
+            if draft["op"] == "ride" {
+                self.native(json!({"op":"ride","phase":"cancel"}));
+            } else {
+                self.native(json!({"op":"cancel"}));
+            }
         }
     }
 
@@ -141,7 +147,10 @@ impl Studio {
                         return;
                     }
                 }
-                if self.pages.saves.active() && matches!(op, "play" | "seek") {
+                if self.pages.saves.active()
+                    && !self.pages.saves.mixer_only()
+                    && matches!(op, "play" | "seek")
+                {
                     self.pages.saves.play = Some(cmd);
                     return;
                 }

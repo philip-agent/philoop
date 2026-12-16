@@ -6,7 +6,7 @@ use rusqlite::{params, Transaction};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
 
-pub(super) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()> {
+pub(crate) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS sound_inverses(sequence INTEGER PRIMARY KEY, inverse TEXT NOT NULL)")?;
     ensure!(
         tx.execute(

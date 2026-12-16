@@ -11,7 +11,7 @@ pub use handoff::{diff, export_session, open_session};
 pub use preview::mix_graph;
 mod layout;
 mod playback;
-mod reversal;
+pub(crate) mod reversal;
 pub use reversal::edit_history;
 mod revision;
 use layout::import;

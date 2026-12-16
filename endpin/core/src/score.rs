@@ -118,6 +118,7 @@ impl Layout {
 }
 
 pub struct Score {
+    pub(crate) rides: crate::rides::Rides,
     pub raw: Value,
     // Expansion can create a notes or clips object absent in the original.
     omitted_maps: [bool; 2],
@@ -257,6 +258,7 @@ impl Score {
             }
         }
         Ok(Self {
+            rides: Default::default(),
             omitted_maps,
             scheduled_notes,
             layout: Layout::new(data["layout"].take(), &raw)?,
@@ -285,8 +287,10 @@ impl Score {
         if t["mute"] == true || (self.solos > 0 && solo(t) == 0) {
             return [0.; 2];
         }
-        let g = t["gain"].as_f64().unwrap_or(1.);
-        let p = t["pan"].as_f64().unwrap_or(0.);
+        let g = self
+            .rides
+            .level(id, "gain", t["gain"].as_f64().unwrap_or(1.));
+        let p = self.rides.level(id, "pan", t["pan"].as_f64().unwrap_or(0.));
         [(g * (1. - p.max(0.))) as f32, (g * (1. + p.min(0.))) as f32]
     }
     pub(crate) fn validate(&self, kind: &str, id: &str) -> Result<()> {

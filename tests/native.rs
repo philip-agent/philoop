@@ -776,6 +776,44 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
         let undo =
             run(json!({"op":"reverse_edit","token":saved["token"],"target":saved["token"]}))?;
         assert_eq!(undo["score"], v["score"]);
+        let token = &undo["token"];
+        run(json!({"op":"start_monitor","token":token,"visits":[[672000,676096]],"repeat":true}))?;
+        let lock = rusqlite::Connection::open(&path)?;
+        lock.execute_batch("BEGIN IMMEDIATE")?;
+        for (i, value) in [0.14, 1.25].into_iter().enumerate() {
+            let id = format!("fast-{i}");
+            run(
+                json!({"op":"audition","gesture":id,"token":token,"edits":[{"path":["tracks","kit","gain"],"value":value}]}),
+            )?;
+            let r = run(json!({"op":"release","gesture":id,"token":token}))?;
+            assert_eq!(r["state"]["pending"], i + 1);
+            let audio = run(json!({"op":"pull","frames":4096,"token":token}))?;
+            assert_eq!(audio["state"]["gaps"], 0);
+            let samples: Vec<[f32; 2]> = serde_json::from_value(audio["audio"].clone())?;
+            let peak = samples[128..]
+                .iter()
+                .flatten()
+                .map(|s| s.abs())
+                .fold(0f32, f32::max);
+            eprintln!("Manual MCP={mcp} release {i} pending peak {peak}");
+            assert_eq!(peak > 0.6, i == 1);
+        }
+        drop(lock);
+        let mut head = token.clone();
+        let start = std::time::Instant::now();
+        loop {
+            let status = run(json!({"op":"monitor_status","token":head}))?;
+            head = status["token"].clone();
+            if status["pending"] == 0 {
+                break;
+            }
+            ensure!(start.elapsed().as_secs() < 10, "Writer timeout");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let after = run(json!({"op":"open","path":path}))?;
+        assert_eq!(after["score"]["tracks"]["kit"]["gain"], 1.25);
+        let first = run(json!({"op":"reverse_edit","target":head,"token":head}))?;
+        assert_eq!(first["score"]["tracks"]["kit"]["gain"], 0.14);
     }
     Ok(())
 }

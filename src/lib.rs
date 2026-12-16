@@ -336,7 +336,8 @@ impl Desk {
                     json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
                 )
             }
-            "start_monitor" | "audition" | "cancel" | "pull" | "commit" | "stop_monitor"
+            "start_monitor" | "audition" | "release" | "monitor_status" | "cancel" | "pull"
+            | "commit" | "stop_monitor"
                 if !desktop =>
             {
                 return self.monitor(cmd)

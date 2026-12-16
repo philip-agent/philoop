@@ -267,14 +267,17 @@ impl Studio {
                         for (response, k, value) in [(g, "gain", json!(gain)), (b, "pan", json!(pan)), (m, "mute", json!(mute)), (so, "solo", json!(solo))] {
                             let valid=self.pages.pressed==Some(self.pages.gesture_epoch);
                             if valid && response.dragged() && !self.reloading && !self.pages.needs_refresh {
-                                self.preview(json!({"op":"track","track":t.id,"field":k,"value":value}));
+                                self.preview(json!({"op":"ride","phase":"hold","edits":[{"path":["tracks",t.id,k],"value":value}]}));
                             }
                             if let Some(value) = released(&response, value, self.pages.gesture_epoch) {
                                 let pending=self.pages.saves.count();
-                                self.arrange(vec![json!({"path":["tracks",t.id,k],"value":value})]);
+                                let edit=json!({"path":["tracks",t.id,k],"value":value});
+                                self.arrange(vec![edit.clone()]);
                                 if self.pages.saves.count()>pending {
-                                    // The follower installs the release atomically over the
-                                    // audition. Cancelling here would ramp back during a save.
+                                    if matches!(k,"gain"|"pan"){
+                                        self.pages.saves.riding=true;
+                                        self.native(json!({"op":"ride","phase":"release","edits":[edit]}));
+                                    }
                                     self.gesture=None;
                                 } else { self.cancel_preview(); }
                             } else if response.drag_stopped() {

@@ -14,12 +14,25 @@ pub(crate) struct Saves {
     lineage: VecDeque<String>,
     started: Option<Instant>,
     pub play: Option<Value>,
+    pub(super) riding: bool,
     preview_from: Option<usize>,
 }
 
 impl Saves {
     pub(super) fn count(&self) -> usize {
         self.commands.len()
+    }
+    pub(crate) fn mixer_only(&self) -> bool {
+        self.riding
+            && self.commands.iter().all(|cmd| {
+                cmd["op"] == "arrange"
+                    && cmd["edits"].as_array().is_some_and(|edits| {
+                        edits.iter().all(|e| {
+                            e["path"][0] == "tracks"
+                                && matches!(e["path"][2].as_str(), Some("gain" | "pan"))
+                        })
+                    })
+            })
     }
     pub fn active(&self) -> bool {
         !self.lineage.is_empty()
@@ -168,7 +181,7 @@ impl Studio {
 
     fn reject_pages(&mut self, error: String) {
         self.gesture = None;
-        self.native(json!({"op":"cancel"}));
+        self.native(json!({"op":"ride","phase":"reject"}));
         let saves = std::mem::take(&mut self.pages.saves);
         self.cancel_inspection();
         self.pages.cancel_drag();
@@ -228,9 +241,6 @@ impl Studio {
             .is_some_and(|c| replaces_score(&c))
         {
             self.pages.cancel_drag();
-        }
-        if receipt["token"] == receipt["base"] && self.gesture.is_none() {
-            self.native(json!({"op":"cancel"}));
         }
         let saves = &mut self.pages.saves;
         if receipt["token"] != receipt["base"] {
@@ -303,7 +313,11 @@ impl Studio {
                     }
                 }
                 let play = saves.play.take();
+                let riding = saves.riding;
                 *saves = Saves::default();
+                if riding {
+                    self.native(json!({"op":"ride","phase":"settle"}));
+                }
                 if let Some(cmd) = play {
                     self.native(cmd);
                 }
@@ -311,6 +325,7 @@ impl Studio {
         } else if saves.commands.is_empty() {
             // A peer followed our last commit before the next poll.
             *saves = Saves::default();
+            self.native(json!({"op":"ride","phase":"reject"}));
             self.cancel_inspection();
             if self.pages.source_pending {
                 self.pages.source_pending = false;

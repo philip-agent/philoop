@@ -494,6 +494,15 @@ impl Worker {
         update: &mut Update,
     ) -> Result<()> {
         let op = input["op"].as_str().context("Missing action")?;
+        if op == "ride" {
+            return self.session.ride(
+                input["phase"].as_str().context("Missing phase")?,
+                input["edits"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            );
+        }
         if op == "cancel" {
             self.cancel();
             return Ok(());
