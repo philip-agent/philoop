@@ -194,7 +194,43 @@ impl Listener {
                 "Invalid listening scope"
             );
             let mut info = json!({"token":token,"rate":rate,"visit":visit});
-            let (key, bounds) = if batch && (w.get("clip").is_some() || w.get("note").is_some()) {
+            let (key, bounds) = if batch && w.get("placement").is_some() {
+                keys(w, &["visit", "placement", "event", "before", "after"])?;
+                let placement = field(w, "placement")?;
+                let event = field(w, "event")?;
+                let before = number(w, "before", 0)?;
+                let after = number(w, "after", 0)?;
+                ensure!(after > 0, "Supply after in frames");
+                let list = ep::playlist::Playlist::read(&view["score"])?;
+                info["placement"] = json!(placement);
+                info["event"] = json!(event);
+                let bounds = list
+                    .placements
+                    .get(placement)
+                    .and_then(|p| {
+                        list.patterns
+                            .get(&p.pattern)?
+                            .events
+                            .get(event)
+                            .map(|n| (p, n))
+                    })
+                    .map(|(p, n)| -> Result<_> {
+                        let tick = p
+                            .tick
+                            .checked_add(n.tick)
+                            .context("Event position overflow")?;
+                        let a = ep::playlist::frame(&view["score"], rate.try_into()?, tick)?;
+                        Ok([
+                            a.checked_sub(before).context("Before song")?,
+                            a.checked_add(after).context("After song")?,
+                        ])
+                    })
+                    .transpose()?;
+                (
+                    json!([visit, "hit", placement, event, before, after]),
+                    bounds,
+                )
+            } else if batch && (w.get("clip").is_some() || w.get("note").is_some()) {
                 let kind = if w.get("clip").is_some() {
                     "clip"
                 } else {

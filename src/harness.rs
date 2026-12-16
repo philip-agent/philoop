@@ -21,6 +21,7 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                     | "regions"
                     | "notes"
                     | "clips"
+                    | "selection"
                     | "provider"
                     | "model"
                     | "entry"
@@ -65,6 +66,41 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
     } else if let Some(interval) = cmd.get("frames") {
         ensure!(interval.is_array(), "Supply a frame pair");
         t["frames"] = json!(span(v, interval)?)
+    }
+    if let Some(selection) = cmd.get("selection") {
+        let track = field(cmd, "track")?;
+        let pattern = field(selection, "pattern")?;
+        let event = field(selection, "event")?;
+        let list = ep::playlist::Playlist::read(&v["score"])?;
+        let p = list.patterns.get(pattern).context("Missing pattern")?;
+        ensure!(
+            p.events.contains_key(event)
+                && (list
+                    .samplers
+                    .get(&p.instrument)
+                    .is_some_and(|s| s.track == track)
+                    || v["score"]["tracks"][track]["instruments"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(p.instrument)))),
+            "Selected hit or track changed"
+        );
+        if let Some(place) = selection.get("placement") {
+            ensure!(
+                list.placements
+                    .get(place.as_str().context("Missing placement")?)
+                    .is_some_and(|a| a.pattern == pattern),
+                "Placement changed"
+            );
+        }
+        ensure!(
+            selection
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|k| matches!(k.as_str(), "pattern" | "event" | "placement")),
+            "Unexpected selection fields"
+        );
+        t["selection"] = selection.clone();
     }
     if let Some(track) = cmd.get("track") {
         let key = field(cmd, "track")?;
@@ -148,7 +184,7 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
         )?
     };
     let mut cmd = json!({"text":field(data,"request")?});
-    for k in ["track", "notes", "clips"] {
+    for k in ["track", "notes", "clips", "selection"] {
         if let Some(v) = data.get(k) {
             cmd[k] = v.clone();
         }
@@ -803,7 +839,9 @@ impl Harness {
                 }
                 if matches!(
                     op,
-                    "arrange"
+                    "set_hit"
+                        | "set_pattern_hit"
+                        | "arrange"
                         | "edit_patch"
                         | "clone_pattern"
                         | "load_pad"

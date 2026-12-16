@@ -645,3 +645,65 @@ fn clone_compiled_chain_with_no_recompilation() -> Result<()> {
     assert!(hear(&desk, &cloned)?.iter().any(|s| s[0] != 0.));
     Ok(())
 }
+
+#[test]
+fn one_scoped_snare_and_shared_choice_survive_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let path = desk.path()?.to_owned();
+    let selection = json!({"pattern":"beat","event":"38-4","placement":"beat7"});
+    let request = philoop::harness::task(
+        &path,
+        &v,
+        &json!({"text":"Soften this hit","track":"kit","selection":selection}),
+    )?;
+    philoop::harness::verify_request(&path, &request)?;
+    let old = hear(&desk, &v)?;
+    let change = desk.request(
+        &json!({"op":"set_hit","token":v["token"],"selection":request["selection"],"velocity":39}),
+        false,
+    )?;
+    let changed = hear(&desk, &change)?;
+    assert!(old[..696000] == changed[..696000]);
+    assert!(old[696000..708000] != changed[696000..708000]);
+    assert!(old[708000..] == changed[708000..]);
+    let diff = desk.request(
+        &json!({"op":"source","token":change["token"],"offset":-1}),
+        false,
+    )?;
+    assert!(diff["differences"].to_string().contains("beat7"));
+    let mut current = change.clone();
+    for (stack, expected) in [(0, &v), (1, &change), (0, &v)] {
+        desk = Desk::default();
+        let opened = desk.request(&json!({"op":"open","path":path}), false)?;
+        assert_eq!(current["token"], opened["token"]);
+        let h = desk.request(
+            &json!({"op":"edit_history","token":current["token"]}),
+            false,
+        )?;
+        let target = h["history"][stack].as_array().unwrap().last().unwrap();
+        current = desk.request(
+            &json!({"op":"reverse_edit","target":target,"token":current["token"]}),
+            false,
+        )?;
+        assert_eq!(current["score"], expected["score"]);
+    }
+    let done = desk.request(
+        &json!({"op":"sequence","token":current["token"],"operations":[
+            {"op":"set_pattern_hit","selection":{"pattern":"beat","event":"38-4"},"velocity":39},
+            {"op":"arrange","edits":[{"path":["tracks","backing","gain"],"value":0.6}]}
+        ]}),
+        false,
+    )?;
+    assert_eq!(done["receipts"].as_array().unwrap().len(), 2);
+    let shared = desk.request(
+        &json!({"op":"reverse_edit","token":done["token"],"target":done["receipts"][1]}),
+        false,
+    )?;
+    let all = hear(&desk, &shared)?;
+    for bar in 0..8 {
+        let start = bar * 96000 + 24000;
+        assert!(all[start..start + 512] != old[start..start + 512]);
+    }
+    Ok(())
+}

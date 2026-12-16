@@ -314,7 +314,12 @@ impl Studio {
             WHITE,
         );
         let t = &s.tracks[self.track];
-        let selected = Scope::selection(&self.canvas, t, self.range, &self.order);
+        let mut selected = Scope::selection(&self.canvas, t, self.range, &self.order);
+        if matches!(selected, Scope::Sound(_)) {
+            if let Some(hit) = self.pages.selection(s, &t.id) {
+                selected = Scope::Hit(t.id.clone(), hit);
+            }
+        }
         let can_toggle = selected != Scope::Song;
         let mut swap = false;
         if can_toggle {

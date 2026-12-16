@@ -324,6 +324,46 @@ impl Desk {
             {
                 return self.monitor(cmd)
             }
+            "sequence" if !desktop => {
+                let mut token = field(cmd, "token")?.to_owned();
+                let operations = cmd["operations"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .context("Supply musical operations")?;
+                let mut receipts = vec![];
+                for operation in operations {
+                    ensure!(
+                        matches!(
+                            operation["op"].as_str(),
+                            Some(
+                                "arrange"
+                                    | "set_hit"
+                                    | "set_pattern_hit"
+                                    | "edit_patch"
+                                    | "clone_pattern"
+                                    | "edit"
+                                    | "reverse_edit"
+                            )
+                        ) && operation.get("token").is_none(),
+                        "Expected musical operations with one outer token"
+                    );
+                }
+                for mut operation in operations.clone() {
+                    operation["token"] = json!(token);
+                    match self.request(&operation, false) {
+                        Ok(result) => {
+                            token = field(&result, "token")?.to_owned();
+                            receipts.push(token.clone());
+                        }
+                        Err(e) => {
+                            return Ok(
+                                json!({"token":token,"receipts":receipts,"stopped":format!("{e:#}")}),
+                            )
+                        }
+                    }
+                }
+                return Ok(json!({"token":token,"receipts":receipts}));
+            }
             "inspect" => return snapshot(self.path()?, None),
             "refresh" => {
                 return Ok(
@@ -383,8 +423,10 @@ impl Desk {
             ep::project_with_registry(&path, req, self.grants.registry())
         };
         match op {
-            "arrange" | "edit_patch" | "clone_pattern" | "render_track" | "restore_track"
-            | "load_pad" | "reverse_edit" => self.arrangement(&view, cmd, actor),
+            "set_hit" | "set_pattern_hit" | "arrange" | "edit_patch" | "clone_pattern"
+            | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
+                self.arrangement(&view, cmd, actor)
+            }
             "preview_revert" => {
                 field(cmd, "target")?;
                 Ok(view)

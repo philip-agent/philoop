@@ -208,6 +208,39 @@ impl Desk {
                             .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips"))));
                 return run(json!({"op":"edit","edits":changes,"playable":check}));
             }
+            "set_hit" | "set_pattern_hit" => {
+                let scope = &cmd["selection"];
+                let pattern = field(scope, "pattern")?;
+                let event = field(scope, "event")?;
+                let placement = if op == "set_hit" {
+                    Some(field(scope, "placement")?)
+                } else {
+                    ensure!(
+                        scope.get("placement").is_none(),
+                        "Remove placement to edit a shared pattern"
+                    );
+                    None
+                };
+                let mut n = *list
+                    .patterns
+                    .get(pattern)
+                    .and_then(|p| p.events.get(event))
+                    .context("Missing selected event")?;
+                let original = n;
+                if let Some(value) = cmd.get("note") {
+                    n = serde_json::from_value(value.clone())?;
+                } else {
+                    n.velocity = serde_json::from_value(cmd["velocity"].clone())?;
+                }
+                ensure!(original != n, "Nothing to change");
+                list.edit_hit(
+                    pattern,
+                    event,
+                    placement,
+                    n,
+                    &Uuid::new_v4().simple().to_string(),
+                )?;
+            }
             "clone_pattern" => {
                 let id = field(cmd, "id")?;
                 list.clone_at(field(cmd, "placement")?, id)?;

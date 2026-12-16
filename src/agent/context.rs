@@ -8,6 +8,7 @@ pub(super) enum Scope {
     #[default]
     Song,
     Sound(String),
+    Hit(String, Value),
     Notes(String, Vec<String>, [u64; 2]),
     Clip(String, String, [u64; 2]),
     Passage([u64; 2]),
@@ -63,6 +64,7 @@ impl Scope {
     pub(super) fn request(&self, text: &str) -> Value {
         match self {
             Self::Song => json!({"text":text}),
+            Self::Hit(track, selection) => json!({"text":text,"track":track,"selection":selection}),
             Self::Sound(track) => json!({"text":text,"track":track}),
             Self::Notes(track, ids, span) => {
                 json!({"text":text,"track":track,"notes":ids,"frames":span})
@@ -76,7 +78,10 @@ impl Scope {
     }
 
     pub(super) fn uses_sound(&self) -> bool {
-        matches!(self, Self::Sound(_) | Self::Notes(..) | Self::Clip(..))
+        matches!(
+            self,
+            Self::Hit(..) | Self::Sound(_) | Self::Notes(..) | Self::Clip(..)
+        )
     }
 
     pub(super) fn detail(&self, song: &Song) -> (String, String) {
@@ -84,6 +89,14 @@ impl Scope {
         match self {
             Self::Song => (
                 format!("{} sounds", song.tracks.len()),
+                times([0, song.frames]),
+            ),
+            Self::Hit(_, selection) => (
+                format!(
+                    "{} / {}",
+                    selection["placement"].as_str().unwrap_or("Shared"),
+                    selection["event"].as_str().unwrap_or_default()
+                ),
                 times([0, song.frames]),
             ),
             Self::Sound(_) => ("Selected sound".into(), times([0, song.frames])),

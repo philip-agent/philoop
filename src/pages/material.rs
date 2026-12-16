@@ -35,7 +35,7 @@ impl Studio {
         let offset = place.map_or(0, |p| p.tick);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&pattern.name).size(18.).strong().color(id_color(&id)));
-            ui.label(muted(format!("{count} placements · editing all")));
+            ui.label(muted(format!("{count} linked placements")));
             if sampler.is_some() {
                 let button = ui.selectable_label(steps, "Step Sequencer");
                 self.pages.probe("sequencer", button.rect.center());
@@ -79,6 +79,10 @@ impl Studio {
             if let Some(row) = pattern.events.get(&self.pages.note) {
                 let mut n = *row;
                 ui.label(RichText::new(note_label(n.pitch)).strong());
+                if place.is_some() && count>1 {
+                    let local=ui.checkbox(&mut self.pages.only_here,"This hit only");
+                    self.pages.probe("only-here",local.rect.center());
+                }
                 ui.label(muted("Tick"));
                 let t = ui.add(DragValue::new(&mut n.tick).range(0..=pattern.length - 1));
                 ui.label(muted("Velocity"));
@@ -103,9 +107,11 @@ impl Studio {
                     .find_map(|r| released(r, n, self.pages.gesture_epoch))
                     .filter(|n| row != n)
                 {
-                    self.arrange(vec![
-                        json!({"path":event_path(&id,&self.pages.note),"value":n}),
-                    ]);
+                    if self.pages.only_here && place.is_some() && count>1 {
+                        self.page_write(json!({"op":"set_hit","selection":{"pattern":id,"placement":self.pages.place,"event":self.pages.note},"note":n}));
+                    } else {
+                        self.arrange(vec![json!({"path":event_path(&id,&self.pages.note),"value":n})]);
+                    }
                 }
                 if ui.button("Delete hit").clicked() {
                     self.arrange(vec![json!({"path":event_path(&id,&self.pages.note)})]);

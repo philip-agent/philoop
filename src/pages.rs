@@ -41,6 +41,7 @@ pub struct Editor {
     audio: String,
     note: String,
     piano: bool,
+    only_here: bool,
     marker: String,
     zoom: u32,
     curve_only: bool,
@@ -63,6 +64,24 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub(super) fn selection(&self, s: &Song, track: &str) -> Option<Value> {
+        if !self.audio.is_empty() {
+            return None;
+        }
+        let d = s.pages.as_ref()?;
+        let pattern = d.playlist.patterns.get(&self.pattern)?;
+        if track_for(d, &pattern.instrument)? != track || !pattern.events.contains_key(&self.note) {
+            return None;
+        }
+        let mut scope = json!({"pattern":self.pattern,"event":self.note});
+        if !self.place.is_empty() {
+            if d.playlist.placements.get(&self.place)?.pattern != self.pattern {
+                return None;
+            }
+            scope["placement"] = json!(self.place);
+        }
+        Some(scope)
+    }
     pub(crate) fn inspecting(&self) -> bool {
         self.inspection.is_some()
     }

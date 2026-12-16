@@ -106,6 +106,45 @@ impl Playlist {
         .context("Invalid playlist")
     }
 
+    /// An occurrence edit is a single reversible change, including any
+    /// copy-on-write needed to keep the other placements linked.
+    pub fn edit_hit(
+        &mut self,
+        pattern: &str,
+        event: &str,
+        placement: Option<&str>,
+        replacement: Note,
+        new_id: &str,
+    ) -> Result<()> {
+        let mut target = pattern;
+        if let Some(id) = placement {
+            ensure!(
+                self.placements
+                    .get(id)
+                    .is_some_and(|p| p.pattern == pattern),
+                "Selection no longer refers to this placement"
+            );
+            if self
+                .placements
+                .values()
+                .filter(|p| p.pattern == pattern)
+                .nth(1)
+                .is_some()
+            {
+                self.clone_at(id, new_id)?;
+                target = new_id;
+            }
+        }
+        *self
+            .patterns
+            .get_mut(target)
+            .context("Missing pattern")?
+            .events
+            .get_mut(event)
+            .context("Missing event")? = replacement;
+        Ok(())
+    }
+
     pub fn clone_at(&mut self, placement: &str, id: &str) -> Result<()> {
         ensure!(
             valid_id(id) && !self.patterns.contains_key(id),
@@ -269,6 +308,10 @@ impl Playlist {
     }
 }
 
+pub fn occurrence_id(placement: &str, event: &str) -> String {
+    format!("{PREFIX}{placement}/{event}")
+}
+
 pub(crate) fn expand(raw: &mut Value, clock: &Clock, frames: u64) -> Result<()> {
     if raw.get("playlist").is_none() {
         return Ok(());
@@ -308,7 +351,7 @@ pub(crate) fn expand(raw: &mut Value, clock: &Clock, frames: u64) -> Result<()> 
             .context("Too many placed pattern events")?;
         let sampler = list.samplers.get(&p.instrument);
         for (event, n) in &p.events {
-            let id = format!("{PREFIX}{key}/{event}");
+            let id = occurrence_id(key, event);
             let a = at(n.tick)?;
             ensure!(a < frames, "Event outside song in placement {key}");
             if let Some(s) = sampler {
