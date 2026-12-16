@@ -4,6 +4,7 @@ use super::*;
 use bridge::Pages;
 use endpin_session::playlist::{Note as Hit, Pattern, Placement, BAR, LANES, STEP};
 use uuid::Uuid;
+mod inspection;
 mod material;
 mod mix;
 mod playlist;
@@ -34,7 +35,7 @@ pub struct Editor {
     pub(crate) failed: String,
     pub(crate) needs_refresh: bool,
     pub(crate) review_before_leaving: bool,
-    inspect_after_save: Option<(Page, String)>,
+    inspection: Option<inspection::Inspection>,
     pattern: String,
     place: String,
     audio: String,
@@ -62,6 +63,10 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub(crate) fn inspecting(&self) -> bool {
+        self.inspection.is_some()
+    }
+
     pub(crate) fn patch_draft(&self) -> bool {
         !self.error.is_empty() || self.source != self.source_saved
     }
@@ -334,21 +339,6 @@ impl Studio {
             Page::Controls => self.control_page(ui, s, d),
             Page::Graph => self.graph_page(ui, s, d),
             Page::Source => self.source_page(ui, s, d),
-        }
-        // Source inspection is a token-checked read. Wait for a settled
-        // score without interrupting a drag or opening on another track.
-        if let Some((page, track)) = &self.pages.inspect_after_save {
-            if self.pages.page != *page
-                || s.tracks[self.track].id != *track
-                || self.editing_paused()
-                || self.pages.needs_refresh
-                || ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape))
-            {
-                self.pages.inspect_after_save = None;
-            } else if !self.pending() && !self.reloading && !ui.input(|i| i.pointer.any_down()) {
-                self.pages.inspect_after_save = None;
-                self.send(json!({"op":"source"}));
-            }
         }
     }
     fn page_rail(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {

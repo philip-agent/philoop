@@ -1,6 +1,7 @@
 use super::*;
 
 mod apply;
+mod inspection;
 
 pub(super) fn open() -> Desktop {
     let dir = tempfile::tempdir().unwrap();

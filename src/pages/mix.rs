@@ -85,7 +85,7 @@ fn node_block(p: &Painter, r: Rect, name: &str, description: &str, tint: Color32
 impl Studio {
     pub(crate) fn review_patch(&mut self, leaving: bool) {
         self.pages.review_before_leaving = leaving;
-        self.pages.inspect_after_save = None;
+        self.cancel_inspection();
         self.pages.page = Page::Source;
         self.pages.effect.clone_from(&self.pages.source_id);
         if let Some(index) = self.song.as_ref().and_then(|s| {
@@ -98,16 +98,16 @@ impl Studio {
         }
     }
 
-    fn inspect_button(&mut self, ui: &mut Ui, track: &str, title: &str) {
-        let queued = self.pages.inspect_after_save.is_some();
+    fn inspect_button(&mut self, ui: &mut Ui, song: &Song, title: &str) {
+        let queued = self.pages.inspecting();
         let can_read = !self.pending() && !self.reloading && !self.pages.needs_refresh;
         let inspect = ui
             .add_enabled(
-                self.pages.saves.active() || can_read,
+                queued || self.pages.saves.active() || can_read,
                 Button::new(title).selected(queued),
             )
             .on_hover_text(if queued {
-                "Open after saving. Click again to cancel."
+                "Waiting for the saved sound. Click again to cancel."
             } else if self.pages.saves.active() {
                 "Open this sound after the pending edits are saved."
             } else {
@@ -116,11 +116,9 @@ impl Studio {
         self.pages.probe("inspect-sound", inspect.rect.center());
         if inspect.clicked() {
             if queued {
-                self.pages.inspect_after_save = None;
-            } else if can_read {
-                self.send(json!({"op":"source"}));
+                self.cancel_inspection();
             } else {
-                self.pages.inspect_after_save = Some((self.pages.page, track.into()));
+                self.inspect_sound(song);
             }
         }
     }
@@ -288,7 +286,7 @@ impl Studio {
                 if ui.button("Signal flow").clicked() {
                     self.pages.page = Page::Graph;
                 }
-                self.inspect_button(ui, &row.id, "Instrument and effect controls…");
+                self.inspect_button(ui, s, "Instrument and effect controls…");
             });
             for c in curves(d) {
                 if !names(&d.tracks[&row.id], "effects").iter().any(|k| k == c.effect) {
@@ -484,7 +482,7 @@ impl Studio {
         let row = &d.tracks[&track.id];
         let ids = names(row, "effects");
         ui.horizontal_wrapped(|ui| {
-            self.inspect_button(ui, &track.id, "Instrument and effect source…");
+            self.inspect_button(ui, s, "Instrument and effect source…");
             for id in &ids {
                 if d.effects[id]["graph"].is_object()
                     && ui.selectable_label(self.pages.effect == *id, id).clicked()

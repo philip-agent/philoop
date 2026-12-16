@@ -43,7 +43,7 @@ A slow save shows progress in the footer. If another writer gets there first or 
 
 **Apply patch** and processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them. While a patch is checked you can keep editing beats and mixer levels. Only that patch’s controls and wiring wait for validation. A rejected patch stays in **Source**. Click the footer warning to review it. Before closing or switching songs, apply your draft or copy it and choose **Reload saved** to discard it.
 
-Opening instrument and effect source during a save waits for the confirmed score. Click again or leave the track or page to cancel. While checking a sound you can change the controls and submit the new settings when the previous check finishes.
+Opening instrument and effect source waits for the confirmed score. Keep editing while it loads. Click again, press **Esc** or leave the track, page or song to cancel. While checking a sound you can change the controls and submit the new settings when the previous check finishes.
 
 The first version covers serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Custom jumps and holds remain editable in Source. Rendering is an explicit choice. The project length is fixed. See [native authoring](NATIVE.md#playlist-operations) for the same editing model over CLI and MCP.
 

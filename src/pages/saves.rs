@@ -93,6 +93,9 @@ impl Editor {
 
 impl Studio {
     pub(crate) fn queue_page(&mut self, cmd: Value) {
+        // Release first. If the same view still wants to inspect the
+        // sound, it needs a fresh read after this edit is confirmed.
+        self.defer_inspection();
         let history = matches!(cmd["op"].as_str(), Some("undo" | "redo"));
         let saves = &mut self.pages.saves;
         if self.reloading
@@ -162,7 +165,7 @@ impl Studio {
 
     fn reject_pages(&mut self, error: String) {
         let saves = std::mem::take(&mut self.pages.saves);
-        self.pages.inspect_after_save = None;
+        self.cancel_inspection();
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
         self.pages.new_pattern = None;
@@ -299,7 +302,7 @@ impl Studio {
         } else if saves.commands.is_empty() {
             // A peer followed our last commit before the next poll.
             *saves = Saves::default();
-            self.pages.inspect_after_save = None;
+            self.cancel_inspection();
             if self.pages.source_pending {
                 self.pages.source_pending = false;
                 self.pages.source_base.clear();

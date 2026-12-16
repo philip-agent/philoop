@@ -157,6 +157,8 @@ pub struct Event {
     pub direct: bool,
     #[serde(skip)]
     pub refresh: bool,
+    #[serde(skip)]
+    pub inspection_id: Option<String>,
     pub studio_error: Option<String>,
     pub review: Option<Value>,
     pub reply: Option<String>,
@@ -177,6 +179,7 @@ pub fn background_command(path: PathBuf) -> Command {
 pub struct Bridge {
     writer: Option<std::thread::JoinHandle<()>>,
     pending: usize,
+    inspections: usize,
     fence: philoop::harness::Fence,
     pub grants: philoop::Grants,
     commands: Option<std::sync::mpsc::Sender<Value>>,
@@ -204,6 +207,11 @@ impl Bridge {
     pub fn unsettled(&self) -> bool {
         self.pending > 0
     }
+    // A cancelled read still drains before shutdown. It cannot write to
+    // the old project or prevent the next load on this same serial worker.
+    pub fn blocks_switch(&self) -> bool {
+        self.pending > self.inspections
+    }
     pub fn revoke(&self) {
         self.fence.revoke()
     }
@@ -221,6 +229,7 @@ impl Bridge {
         Ok(Self {
             writer: Some(owner),
             pending: 0,
+            inspections: 0,
             fence,
             grants,
             commands: Some(commands),
@@ -241,6 +250,9 @@ impl Bridge {
     pub fn settle(&mut self, mut event: Event) -> Option<Event> {
         if event.completed {
             self.pending -= 1;
+            if event.inspection_id.is_some() {
+                self.inspections -= 1;
+            }
         }
         if event.closed {
             self.received = self.requested;
@@ -280,15 +292,25 @@ impl Bridge {
         if message["op"] == "cancel_harness" {
             self.revoke()
         }
+        let inspection = inspection_id(&message).is_some();
         self.commands.as_ref().unwrap().send(message).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Authoring bridge closed")
         })?;
         self.pending += 1;
+        if inspection {
+            self.inspections += 1;
+        }
         if load {
             self.requested += 1;
         }
         Ok(())
     }
+}
+
+fn inspection_id(cmd: &Value) -> Option<&str> {
+    cmd["inspection_id"]
+        .as_str()
+        .filter(|_| cmd["op"] == "source")
 }
 
 fn author(
@@ -309,6 +331,7 @@ fn author(
         event.completed = command.is_some();
         event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
         event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
+        event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
         let sent = tx.send(event).is_ok();
         ctx.request_repaint();
         sent

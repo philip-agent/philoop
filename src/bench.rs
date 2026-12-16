@@ -42,6 +42,11 @@ pub struct Bench {
 }
 
 impl Bench {
+    pub fn cancel_read(&mut self) {
+        self.busy = false;
+        self.submitted = None;
+    }
+
     pub fn begin(&mut self) {
         self.busy = true;
         self.error.clear();

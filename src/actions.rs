@@ -125,9 +125,12 @@ impl Studio {
 
     pub fn send(&mut self, mut cmd: Value) {
         let op = cmd["op"].as_str().unwrap_or_default();
-        if matches!(op, "new" | "open" | "demo" | "fork") && self.pages.patch_draft() {
-            self.review_patch(true);
-            return;
+        if matches!(op, "new" | "open" | "demo" | "fork") {
+            self.cancel_inspection();
+            if self.pages.patch_draft() {
+                self.review_patch(true);
+                return;
+            }
         }
         match op {
             "stop" => return self.stop(),
@@ -196,7 +199,7 @@ impl Studio {
                     self.stop();
                 }
                 if self.pending()
-                    || (self.bridge.unsettled()
+                    || (self.bridge.blocks_switch()
                         && !self.bridge.opening()
                         && matches!(op, "new" | "open" | "fork" | "demo"))
                     || self.gesture.is_some()

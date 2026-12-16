@@ -272,7 +272,7 @@ impl Studio {
                             .add_enabled(ready, Button::new("Sound source and controls…"))
                             .clicked()
                         {
-                            self.send(json!({"op":"source"}));
+                            self.inspect_sound(s);
                             stay = false;
                         }
                         for (op, text, target) in [

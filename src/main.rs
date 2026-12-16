@@ -168,6 +168,10 @@ impl Studio {
         let Some(mut ev) = self.bridge.settle(ev) else {
             return;
         };
+        if ev.inspection_id.is_some() {
+            self.inspection_reply(ev);
+            return;
+        }
         if ev.direct && !self.page_reply(&mut ev) {
             return;
         }
@@ -948,6 +952,9 @@ impl Studio {
     // reply in a batch is a read-only refresh with no status of its own.
     fn display_status(&self) -> &str {
         if !self.closing && self.bench.slow() {
+            if self.pages.inspecting() {
+                return "Reading sound source… Press Esc to cancel.";
+            }
             return "Checking the sound…";
         }
         if !self.closing {
@@ -1036,6 +1043,7 @@ impl Studio {
                 }
             });
         self.dialogs(ctx, song.as_deref());
+        self.finish_inspection(ctx);
         drop(song);
         self.show_release();
         if self.pending() || self.playing {
