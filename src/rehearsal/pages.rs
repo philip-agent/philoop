@@ -1386,6 +1386,16 @@ fn paired_eq_undo_after_reopening() {
 #[test]
 fn paired_follow_pause_and_resume() {
     let mut d = open();
+    let prior = token(&d);
+    d.app.page_write(json!({"op":"arrange","edits":[
+        {"path":["tracks","bass"],"value":{"instruments":["low"],"name":"Bass Synth"}},
+        {"path":["instruments","low"],"value":{"op":"stock","params":{"wave":"sine","release":0.2,"gain":0.3}}},
+        {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["wave","release"]}},
+        {"path":["playlist","patterns","riff"],"value":{"name":"Bass","instrument":"low","length":3840,"events":{"a":{"tick":0,"duration":480,"velocity":100,"pitch":36}}}},
+        {"path":["playlist","placements","line"],"value":{"pattern":"riff","lane":2,"tick":0}}
+    ]}));
+    settle(&mut d, &prior);
+    let mut film = motion::Film("duet", 0);
     let main = d.dir.path().join("test.sqlite");
     let base = philoop::snapshot(&main, None).unwrap();
     d.app.send(json!({"op":"fork","paired":true}));
@@ -1404,9 +1414,26 @@ fn paired_follow_pause_and_resume() {
     let initial = agent(json!({"op":"open","path":path,"identity":peer["identity"]}));
     let t = &initial["token"];
     agent(json!({"op":"start_monitor","token":t,"visits":[[0,48000]],"repeat":true}));
-    agent(
-        json!({"op":"audition","gesture":"private","token":t,"edits":[{"path":["tracks","kit","gain"],"value":0.11}]}),
-    );
+    click(&mut d, "Controls");
+    d.app.range = Some([0, 4096]);
+    d.app.repeat = true;
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    let before = d.reference();
+    compare(&d.pull(4096), &before[..4096]);
+    let prior = token(&d);
+    let a = d.app.pages.probes["gain-kit"];
+    let b = a + vec2(-18., 0.);
+    d.motion(a);
+    d.button(a, true);
+    d.motion(b);
+    let edits = json!([{"path":["instruments","low","params","wave"],"value":"square"}]);
+    agent(json!({"op":"audition","gesture":"private","token":t,"edits":edits}));
+    let candidate = agent(json!({"op":"preview","start":0,"stop":4096,"token":t,"edits":edits}));
+    let expected: Vec<[f32; 2]> =
+        serde_json::from_value(candidate["targets"][candidate["target"].as_str().unwrap()].clone())
+            .unwrap();
+    assert_ne!(&expected[..], &before[..4096]);
     let private = agent(json!({"op":"pull","token":t,"frames":4096,"share_page":2}));
     assert!(private.get("shared_frame").is_none());
     assert!(philoop_music::take_links(&path)
@@ -1416,22 +1443,38 @@ fn paired_follow_pause_and_resume() {
         .iter()
         .all(|l| l.get("view").is_none()));
     assert_eq!(private["heard"]["private"], true);
-    click(&mut d, "Controls");
-    d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    let before = d.reference();
-    compare(&d.pull(4096), &before[..4096]);
-    let prior = token(&d);
-    drag(&mut d, "gain-kit", vec2(-18., 0.));
+    compare(
+        &serde_json::from_value::<Vec<[f32; 2]>>(private["audio"].clone()).unwrap(),
+        &expected,
+    );
+    let riding = d.pull(4096);
+    assert_ne!(riding[..], before[..4096]);
+    film.snap(
+        &mut d,
+        "Second loop · musician holds kit fader · agent privately auditions square bass",
+    );
+    d.button(b, false);
     settle(&mut d, &prior);
     let player_score = philoop::snapshot(&player, None).unwrap();
+    let fresh = philoop_music::render(
+        &player,
+        token(&d).as_str(),
+        0,
+        4096,
+        philoop::starter::registry(),
+    )
+    .unwrap();
+    compare(&riding[64..], &fresh[64..]);
+    compare(&d.pull(4096), &fresh);
     assert_ne!(player_score["score"], initial["score"]);
     assert_eq!(
         philoop::snapshot(&path, None).unwrap()["score"],
         initial["score"]
     );
     agent(json!({"op":"cancel","token":t,"gesture":"private"}));
-    agent(json!({"op":"show_workspace","token":t,"frame":4096,"page":3,"track":"backing"}));
+    agent(
+        json!({"op":"show_workspace","token":t,"frame":4096,"page":3,"track":"bass","placement":"line"}),
+    );
     d.app.stop();
     for key in [
         "Playlist",
@@ -1450,7 +1493,7 @@ fn paired_follow_pause_and_resume() {
         .unwrap();
     d.app.send(json!({"op":"open","take":true,"path":path}));
     d.wait(|s| s.pages.following && s.pages.agent_frame == Some(4096) && !s.opening());
-    let mut film = motion::Film("follow", 0);
+    assert_eq!(d.app.song.as_ref().unwrap().tracks[d.app.track].id, "bass");
     film.snap(
         &mut d,
         "Entered agent take · following Controls at frame 4096",
@@ -1459,8 +1502,8 @@ fn paired_follow_pause_and_resume() {
     assert!(!d.app.pages.following);
     let p = agent(json!({"op":"pull","token":t,"frames":4096,"share_page":1}));
     compare(
-        &serde_json::from_value::<Vec<[f32; 2]>>(p["audio"].clone()).unwrap()[64..],
-        &before[4160..8192],
+        &serde_json::from_value::<Vec<[f32; 2]>>(p["audio"].clone()).unwrap(),
+        &before[4096..8192],
     );
     assert_eq!(p["shared_frame"], 8192);
     d.wait(|a| {
@@ -1483,13 +1526,37 @@ fn paired_follow_pause_and_resume() {
     film.snap(&mut d, "Follow Agent resumes · Playlist at frame 8192");
     d.space();
     d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    compare(&d.pull(256), &before[..256]);
     agent(
-        json!({"op":"audition","token":t,"gesture":"public","edits":[{"path":["tracks","kit","gain"],"value":0.18}]}),
+        json!({"op":"audition","token":t,"gesture":"public","edits":[
+            {"path":["instruments","low","params","wave"],"value":"triangle"},
+            {"path":["tracks","kit","gain"],"value":0.18}
+        ]}),
+    );
+    compare(&d.pull(256), &before[..256]);
+    film.snap(
+        &mut d,
+        "Agent tries triangle bass · listener still hears confirmed sine",
     );
     let committed = agent(json!({"op":"commit","token":t,"gesture":"public"}));
     let t = &committed["token"];
-    d.wait(|s| s.song.as_ref().unwrap().token == *t && !s.reloading);
+    agent(
+        json!({"op":"show_workspace","token":t,"page":3,"frame":8192,"track":"bass","placement":"line"}),
+    );
+    d.wait(|s| {
+        s.song.as_ref().unwrap().token == *t && !s.reloading && s.pages.agent_frame == Some(8192)
+    });
+    assert!(d.app.playing);
+    assert_eq!(
+        d.app
+            .song
+            .as_ref()
+            .unwrap()
+            .pages
+            .as_ref()
+            .unwrap()
+            .instruments["low"]["params"]["wave"],
+        "triangle"
+    );
     let fresh = philoop_music::render(
         &path,
         t.as_str().unwrap(),
@@ -1502,7 +1569,7 @@ fn paired_follow_pause_and_resume() {
     compare(&d.pull(1792)[64..], &fresh[320..2048]);
     film.snap(
         &mut d,
-        "Confirmed fader · following audio agrees with fresh render after ramp",
+        "Saved triangle bass and kit gain · following matches fresh render after ramp",
     );
     d.app.stop();
     d.app.send(json!({"op":"open","take":true,"path":player}));

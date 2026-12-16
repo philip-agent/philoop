@@ -576,3 +576,102 @@ fn typed_python_chord_balance() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn delegated_comp_keeps_kick_and_adapts_bass_without_touching_the_pair() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("main.sqlite");
+    let mut musician = Caller::start(false)?;
+    let mut agent = Caller::start(true)?;
+    let base =
+        musician.call(json!({"op":"new","path":path,"playlist":true,"demo":true,"bpm":120}))?;
+    let own = musician.call(json!({"op":"fork","paired":true,"token":base["token"]}))?;
+    let peer = own["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "agent")
+        .unwrap();
+    let alt = agent.call(json!({"op":"open","path":path.with_file_name(peer["name"].as_str().unwrap()),"identity":peer["identity"]}))?;
+    let other = alt["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "musician")
+        .unwrap();
+    let chord = musician.call(json!({"op":"arrange","token":own["token"],"edits":[
+        {"path":["playlist","patterns","chord","events","key0","pitch"],"value":49},
+        {"path":["playlist","patterns","beat","events","36-0","tick"],"value":120}
+    ]}))?;
+    let line = agent.call(json!({"op":"arrange","token":alt["token"],"edits":[
+        {"path":["playlist","patterns","beat","events","36-0","tick"],"value":240},
+        {"path":["playlist","patterns","bass"],"value":{"name":"Bass","instrument":"03","length":3840,"events":{"a":{"pitch":36,"velocity":90,"tick":240,"duration":720}}}},
+        {"path":["playlist","placements","line"],"value":{"pattern":"bass","lane":5,"tick":0}}
+    ]}))?;
+    let t = &line["token"];
+    agent.call(json!({"op":"show_workspace","page":2,"frame":6000,"placement":"line","track":"03","token":t}))?;
+    let view = agent.call(json!({"op":"take_links","token":t}))?;
+    assert!(view
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["view"]["frame"] == 6000));
+    let report = agent.call(
+        json!({"op":"compare_take","token":t,"name":other["name"],"identity":other["identity"]}),
+    )?;
+    let r = &report["comparison"];
+    let choices = r["choices"].as_array().unwrap();
+    assert!(choices
+        .iter()
+        .any(|row| row["conflict"] == true && row["edit"]["path"][4] == "36-0"));
+    assert!(r["listen_for"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h.as_str().unwrap().contains("line/a")));
+    // The delegated client keeps its own kick. It tries both pitches against
+    // the musician's new voicing before proposing the octave below its root.
+    let selected = choices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (c["conflict"] == false).then_some(i))
+        .collect::<Vec<_>>();
+    let comp=agent.call(json!({"op":"fork","comp":true,"token":t,"name":other["name"],"identity":other["identity"],"source":chord["token"],"choices":selected}))?;
+    let pitch = comp["score"]["playlist"]["patterns"]["chord"]["events"]["key0"]["pitch"]
+        .as_u64()
+        .unwrap()
+        - 12;
+    let edits = json!([{"path":["playlist","patterns","bass","events","a","pitch"],"value":pitch}]);
+    let preview = |c: &mut Caller, t: &Value, edits: Value| -> Result<Vec<[f32; 2]>> {
+        let v = c.call(json!({"op":"preview","token":t,"edits":edits,"start":0,"stop":12288}))?;
+        Ok(serde_json::from_value(
+            v["targets"][v["target"].as_str().unwrap()].clone(),
+        )?)
+    };
+    let together = preview(&mut agent, &comp["token"], json!([]))?;
+    let adapted = preview(&mut agent, &comp["token"], edits.clone())?;
+    assert!(together[..6000] == adapted[..6000] && together[6000..] != adapted[6000..]);
+    assert_eq!(agent.call(json!({"op":"inspect"}))?["token"], comp["token"]);
+    let changed = agent.call(json!({"op":"arrange","token":comp["token"],"edits":edits}))?;
+    assert_eq!(
+        changed["score"]["playlist"]["patterns"]["beat"]["events"]["36-0"]["tick"],
+        240
+    );
+    let reopened = musician.call(json!({"op":"open","path":comp["workspace"]}))?;
+    assert!(preview(&mut musician, &reopened["token"], json!([]))? == adapted);
+    for original in [&line, &chord, &base] {
+        let file = if original["token"] == *t {
+            &alt["workspace"]
+        } else if original["token"] == chord["token"] {
+            &own["workspace"]
+        } else {
+            &base["workspace"]
+        };
+        assert_eq!(
+            philoop::snapshot(std::path::Path::new(file.as_str().unwrap()), None)?["score"],
+            original["score"]
+        );
+    }
+    eprintln!("Two proposed kick times, revoicing and bass clash. Adapted pitch {pitch}, first 6000 frames identical, entire 12288-frame proposal verified on reopen.");
+    Ok(())
+}

@@ -173,7 +173,7 @@ struct Db {
     links: Value,
     playlist: bool,
     routed_backing: bool,
-    scheduled: BTreeSet<(String, String)>,
+    live_parameters: BTreeSet<(String, String)>,
     path: PathBuf,
     actor: String,
     identity: String,
@@ -330,11 +330,11 @@ impl Db {
         self.playlist = data["score"].get("playlist").is_some();
         self.identity = identity;
         self.seq = imported;
-        self.scheduled.clear();
+        self.live_parameters.clear();
         for kind in ["instruments", "effects"] {
             for (id, n) in crate::arrange::rows(&data["score"], kind)? {
-                if n["op"] == "processor" {
-                    self.scheduled.insert((kind.into(), id.clone()));
+                if crate::score::live_parameters(kind, n) {
+                    self.live_parameters.insert((kind.into(), id.clone()));
                 }
             }
         }
@@ -456,7 +456,7 @@ impl Db {
                 let p = &e["path"];
                 (!crate::score::supported(e) && !crate::score::visual(e))
                     || (matches!(p[0].as_str(), Some("instruments" | "effects"))
-                        && !self.scheduled.contains(&(
+                        && !self.live_parameters.contains(&(
                             p[0].as_str().unwrap().to_owned(),
                             p[1].as_str().unwrap().to_owned(),
                         )))
@@ -690,7 +690,7 @@ impl Store {
             links: Value::Null,
             playlist: false,
             routed_backing: false,
-            scheduled: BTreeSet::new(),
+            live_parameters: BTreeSet::new(),
             path: path.to_owned(),
             actor: actor.to_string(),
             identity: String::new(),

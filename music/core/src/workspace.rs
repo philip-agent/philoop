@@ -164,7 +164,10 @@ fn preserve_numbers(before: &Value, after: &mut Value) {
 pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
     let mut before = json!({});
     for e in edits {
-        ensure!(crate::score::supported(e), "unsupported edit path");
+        ensure!(
+            crate::score::supported(e),
+            "For edits outside the live monitor, use preview with edits, then arrange to save"
+        );
         let path = &e["path"];
         let (kind, id) = (path[0].as_str().unwrap(), path[1].as_str().unwrap());
         ensure!(score.raw[kind].is_object(), "missing parent");
@@ -177,10 +180,10 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
         if matches!(kind, "instruments" | "effects") {
             let node = &score.raw[kind][id];
             ensure!(
-                node["op"] == "processor",
-                "incremental controls require an isolated processor"
+                crate::score::live_parameters(kind, node),
+                "Live controls require a processor or stock instrument with params. Use preview with edits."
             );
-            before[kind][id] = json!({"op":"processor","params":node["params"]});
+            before[kind][id] = json!({"op":node["op"],"params":node["params"]});
         } else if let Some(row) = score.raw[kind].get(id) {
             before[kind][id] = row.clone();
         }

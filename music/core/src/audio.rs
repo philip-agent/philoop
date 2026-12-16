@@ -679,6 +679,22 @@ impl Audio {
                 }
             }
         }
+        // Stock voices are stateless functions of note age. Replace the
+        // affected hits at their original spans, including active releases.
+        // The control thread builds the replacement once per affected hit.
+        for (kind, inst) in keys {
+            if kind == "instruments"
+                && score.raw[kind][inst]["op"] == "stock"
+                && self.instruments.contains_key(inst)
+            {
+                for (note, row) in crate::arrange::rows(&score.raw, "notes")? {
+                    if row["instrument"] == *inst && !keys.contains(&("notes".into(), note.clone()))
+                    {
+                        edits.push(Edit::Put(self.hit(score, "notes", note)?));
+                    }
+                }
+            }
+        }
         for (kind, key) in keys {
             if matches!(
                 kind.as_str(),

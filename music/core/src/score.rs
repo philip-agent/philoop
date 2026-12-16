@@ -169,6 +169,11 @@ pub(crate) fn visual(e: &Value) -> bool {
             || ((2..=3).contains(&p.len()) && matches!(p[1].as_str(), Some("lanes" | "markers"))))
 }
 
+pub(crate) fn live_parameters(kind: &str, node: &Value) -> bool {
+    (node["op"] == "processor" || (kind == "instruments" && node["op"] == "stock"))
+        && node["params"].is_object()
+}
+
 pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
@@ -422,6 +427,9 @@ impl Score {
             return Ok(());
         }
         if matches!(kind, "instruments" | "effects") {
+            if kind == "instruments" && v["op"] == "stock" {
+                return crate::stock::validate(v);
+            }
             ensure!(
                 v["op"] == "processor",
                 "incremental controls require an isolated processor"
@@ -540,8 +548,8 @@ impl Score {
                 );
             }
             ensure!(
-                self.raw[kind][id]["op"] == "processor" && self.raw[kind][id]["params"].is_object(),
-                "incremental controls require an isolated processor"
+                live_parameters(kind, &self.raw[kind][id]),
+                "Live controls require a processor or stock instrument with params"
             );
         }
         let routed = kind == "clips" && (p.len() == 2 || p[2] == "track" || p[2] == "take");

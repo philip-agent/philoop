@@ -16,6 +16,7 @@ pub fn describe() -> Value {
         ],
         "monitor":"start_monitor with token, visits and optional repeat. audition with gesture and edits, pull with frames, commit or cancel with gesture. For repeated gestures use release with a unique gesture to enqueue a write and monitor_status for receipts. All monitor requests require token. Manual output only.",
         "playlist":{
+            "private_preview":"Use preview with token, start, stop and proposed edits to hear the full mix with unsaved pattern, instrument or graph changes. Drop it to discard. Use arrange with the same token to save. For continuous audition use monitor gestures for mixer controls and existing stock or processor params.",
             "route_effect":"track, effect, connected. Reconnecting on the same track restores its previous position.",
             "show_workspace":"Explicitly share the paired agent page (1-5), frame, optional track and placement with the desktop. Use a confirmed token after edits or pulls. Use share_page on pull to publish its returned playhead. Never sends audition data.",
             "instrument_panels":"arrange playlist/panels/<instrument> as {name,pins:[parameter names]}. Add actual params on instruments/<instrument>/params in the same edit. Slash-separated patch node IDs group stages recursively in Graph.",
