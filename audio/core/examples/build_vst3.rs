@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         .parent()
         .unwrap()
         .join("native");
-    let target = native.join("airlathe_vst3.dll");
+    let target = native.join("philoop_vst3.dll");
     let status = philoop_engine::helper(&compiler)
         .args(["-std=c++17", "-O2", "-Wall", "-Wextra", "-isystem"])
         .arg(sdk)

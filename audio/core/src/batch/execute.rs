@@ -377,7 +377,7 @@ pub fn commit(
         results[name] = recorded;
     }
     Ok(
-        json!({"snapshot":job.snapshot,"files":job.hashes,"environment":job.environment,
+        json!({"format":"philoop.run/1","snapshot":job.snapshot,"files":job.hashes,"environment":job.environment,
         "rate":job.rate,"frames":job.frames,"snapshot_seconds":snapshot_seconds,"storage":storage,"retain":job.retain,
         "output":p["output"],"targets":job.targets,"nodes":results}),
     )

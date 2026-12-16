@@ -56,7 +56,7 @@ fn main() -> Result<()> {
             "python -",
             "pythonpath",
             "pythonhome",
-            "airlathe_python\"",
+            "philoop_python\"",
             "maturin",
             "setuptools",
             "pip install",

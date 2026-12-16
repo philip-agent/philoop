@@ -77,7 +77,7 @@ pub(super) fn commands() -> Value {
     let session = signatures(&[
         ("open", "workspace", "actor expected"),
         (
-            "status snapshot poll capture timing stop preflight prepare_audition",
+            "status snapshot poll capture timing stop prepare_audition",
             "open session",
             "",
         ),
@@ -91,7 +91,6 @@ pub(super) fn commands() -> Value {
         ("repeat", "open session", "epoch repeat"),
         ("pull", "open session", "frames"),
         ("audition_wav", "open session", "epoch path"),
-        ("authorize_upgrade", "open session", "preflight"),
         ("commit audition", "open session", "version gesture edits"),
         ("cancel", "open session", "version"),
         ("undo redo", "open session", "version gesture? target?"),

@@ -5,6 +5,7 @@ use std::f64::consts::{PI, TAU};
 const RATE: u32 = 48000;
 
 pub fn create(path: &Path, cmd: &Value) -> Result<()> {
+    ep::vacant_workspace(path)?;
     let demo = cmd["op"] == "demo" || cmd["demo"] == true;
     let bpm = cmd["bpm"].as_u64().unwrap_or(108);
     ensure!((60..=200).contains(&bpm), "Choose 60 to 200 BPM");

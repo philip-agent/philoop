@@ -2,7 +2,7 @@
 use super::{root, string};
 use crate::{
     arrange::{arrange, digest, object, rows, validate},
-    migration,
+    evidence,
 };
 use anyhow::{ensure, Context, Result};
 use philoop_engine::batch::project as graph;
@@ -24,7 +24,7 @@ pub(super) fn check_files(p: &Value, root: &Path, pins: &Value) -> Result<Value>
             .as_str()
             .with_context(|| format!("missing pin for {name}"))?;
         ensure!(
-            migration::verify(None, root, name, expected, &mut [0; 65536])?,
+            evidence::verify(None, root, name, expected, &mut [0; 65536])?,
             "workspace input changed: {name}"
         );
         active[name] = json!(expected);
@@ -53,13 +53,13 @@ fn timing(p: &Value) -> Result<Value> {
 
 pub(super) fn view(p: Value, files: Value) -> Result<Value> {
     let mut identities = BTreeSet::new();
-    let mut legacy = vec![];
+    let mut external_nodes = vec![];
     for (id, n) in rows(&p, "nodes")? {
         if n["op"] == "processor" {
             identities.insert(string(n, "identity")?);
         }
         if matches!(n["op"].as_str(), Some("native" | "plugin")) {
-            legacy.push(id);
+            external_nodes.push(id);
         }
     }
     let timing = timing(&p)?;
@@ -68,7 +68,7 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
         review["timing"] = timing.clone();
     }
     let mut v = json!({"rate":p["rate"],"frames":p["frames"],"score":p["metadata"]["arrangement"].get("score").cloned().unwrap_or(json!({})),
-    "authorizations":identities,"legacy":legacy,"digest":digest(&review)?,"files":files,"timing":timing});
+    "authorizations":identities,"external_nodes":external_nodes,"digest":digest(&review)?,"files":files,"timing":timing});
     let score = &v["score"];
     for (take, recipe) in rows(&score["playlist"], "recipes")? {
         let output = string(&score["takes"], take)?;
@@ -76,9 +76,8 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
             valid_hash(&recipe["renderer"]) && valid_hash(&recipe["digest"]),
             "Invalid print identity"
         );
-        // Older recipes rely on the project media pin. New versions also
-        // bind the output directly so a different take cannot stand in for it.
-        if let Some(hash) = recipe.get("output_sha256") {
+        {
+            let hash = &recipe["output_sha256"];
             ensure!(
                 valid_hash(hash) && files[output] == *hash,
                 "Printed output changed: {take}"
@@ -104,21 +103,16 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
     let mut p: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     validate(&p)?;
     let original = digest(&p)?;
-    let r = p["metadata"]["endpin"].clone();
-    let sealed = p["metadata"].get("endpin").is_some();
+    let r = p["metadata"]["philoop"].clone();
+    let sealed = p["metadata"].get("philoop").is_some();
     if sealed {
         let exact = timing(&p)?;
-        if exact.is_null() {
-            ensure!(
-                r["version"] == 1 && object(&r)?.len() == 5,
-                "invalid v1 revision"
-            );
-        } else {
-            ensure!(
-                r["version"] == 2 && object(&r)?.len() == 6 && r["timing"] == exact,
-                "revision does not bind exact beat or tempo digits, review source and reseal"
-            );
-        }
+        ensure!(
+            r["format"] == "philoop.revision/1"
+                && object(&r)?.len() == 6
+                && r.get("timing") == Some(&exact),
+            "invalid revision or exact beat timing"
+        );
         ensure!(
             r["decision"].is_object()
                 && (r.get("parent") == Some(&Value::Null) || valid_hash(&r["parent"]))
@@ -134,7 +128,7 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
                     == graph::files(&p),
             "incomplete revision pins"
         );
-        p["metadata"]["endpin"]
+        p["metadata"]["philoop"]
             .as_object_mut()
             .unwrap()
             .remove("id");
@@ -142,7 +136,7 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
             r["id"] == digest(&p)? && expected.is_none_or(|id| id == &r["id"]),
             "unexpected revision id or revision contents changed"
         );
-        p["metadata"].as_object_mut().unwrap().remove("endpin");
+        p["metadata"].as_object_mut().unwrap().remove("philoop");
     } else {
         ensure!(inspect, "expected a sealed Philoop revision");
     }
@@ -184,21 +178,15 @@ pub(super) fn publish_access(
     ensure!(decision.is_object(), "decision must be an object");
     let mut p = v["project"].clone();
     ensure!(
-        p.get("metadata").is_none_or(Value::is_object) && p["metadata"].get("endpin").is_none(),
+        p.get("metadata").is_none_or(Value::is_object) && p["metadata"].get("philoop").is_none(),
         "expected editable project"
     );
-    p["metadata"]["endpin"] =
-        json!({"version":1,"parent":parent,"decision":decision,"files":v["files"]});
-    let exact = timing(&p)?;
-    if !exact.is_null() {
-        p["metadata"]["endpin"]["version"] = json!(2);
-        p["metadata"]["endpin"]["timing"] = exact;
-    }
-    p["metadata"]["endpin"]["id"] = json!(digest(&p)?);
+    p["metadata"]["philoop"] = json!({"format":"philoop.revision/1","parent":parent,"decision":decision,"files":v["files"],"timing":timing(&p)?});
+    p["metadata"]["philoop"]["id"] = json!(digest(&p)?);
     let mut file = super::staged_file(&root(path)?, shared)?;
     serde_json::to_writer(&mut file, &p)?;
     file.flush()?;
-    let verified = revision(file.path(), Some(&p["metadata"]["endpin"]["id"]), false)?;
+    let verified = revision(file.path(), Some(&p["metadata"]["philoop"]["id"]), false)?;
     file.persist_noclobber(path)?;
     Ok(verified)
 }

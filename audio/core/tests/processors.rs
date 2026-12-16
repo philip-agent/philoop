@@ -272,7 +272,7 @@ fn revise_replay_and_export() -> Result<()> {
     let render = |auth: &str| {
         helper(env!("CARGO_BIN_EXE_philoop-render"))
             .env("PATH", "")
-            .env("AIRLATHE_FAUST", "missing")
+            .env("PHILOOP_FAUST", "missing")
             .args(["processor-render"])
             .arg(&file)
             .args(["--authorize", auth, "--wav"])

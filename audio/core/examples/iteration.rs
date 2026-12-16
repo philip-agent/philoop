@@ -47,7 +47,7 @@ fn main() -> Result<()> {
         .map(|i| json!({"frame":i,"hz":330.}))
         .collect();
     let mut request = json!({"action":"render","store":store,"root":dir,"project":{
-        "version":1,"rate":48000,"frames":frames,"output":"tail","nodes":{
+        "format":"philoop.graph/1","rate":48000,"frames":frames,"output":"tail","nodes":{
             "hit":{"op":"kernel","source":"iteration.rs","events":notes,"capabilities":{"range":true,"event_causal":true,"channels":1}},
             "tail":{"op":"kernel","source":"iteration.rs","inputs":{"dry":"hit"},"capabilities":{"block":512,"checkpoint_every":32,"channels":1}}
         }

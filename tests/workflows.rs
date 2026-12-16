@@ -434,3 +434,82 @@ fn check_windows_acl(root: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn foreign_workspace_and_graph_leave_song_and_sidecars_intact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut d, v) = song(root, 1)?;
+    let path = root.join("unknown.sqlite");
+    fs::copy(d.path()?, &path)?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("PRAGMA application_id=0; PRAGMA user_version=2;")?;
+    drop(db);
+    let input = fs::read(&path)?;
+    let open = json!({"op":"open","path":path});
+    assert!(
+        d.request(&open, true).is_err(),
+        "accepted a foreign workspace"
+    );
+    for suffix in ["-journal", "-wal", "-shm"] {
+        fs::write(root.join(format!("unknown.sqlite{suffix}")), b"keep")?;
+    }
+    assert!(d.request(&open, false).is_err());
+    assert!(philoop_music::link_take(
+        d.path()?,
+        v["token"].as_str().unwrap(),
+        &path,
+        v["token"].as_str().unwrap()
+    )
+    .is_err());
+    for suffix in ["-journal", "-wal", "-shm"] {
+        assert_eq!(
+            fs::read(root.join(format!("unknown.sqlite{suffix}")))?,
+            b"keep"
+        );
+    }
+    assert_eq!(fs::read(path)?, input);
+    let path = root.join("old.json");
+    for graph in [
+        json!({"format":"philoop.graph/1","frames":32,"rate":48000,"nodes":{"out":{"op":"sum"}},"output":"out"}),
+        json!({"format":"philoop.graph/1","nodes":{}}),
+    ] {
+        fs::write(&path, graph.to_string())?;
+        let before = fs::read_dir(root)?.count();
+        assert!(d
+            .request(&json!({"op":"inspect","path":path}), false)
+            .is_err());
+        assert!(d
+            .request(&json!({"op":"open","path":path,"digest":"bad"}), true)
+            .is_err());
+        assert_eq!(fs::read_dir(root)?.count(), before);
+        assert_eq!(fs::read_to_string(&path)?, graph.to_string());
+    }
+    assert_eq!(
+        d.request(&json!({"op":"inspect"}), false)?["token"],
+        v["token"]
+    );
+    Ok(())
+}
+
+#[test]
+fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut d, v) = song(dir.path(), 2)?;
+    let path = dir.path().join("new.sqlite");
+    for suffix in ["-journal", "-shm", "-wal"] {
+        let file = dir.path().join(format!("new.sqlite{suffix}"));
+        fs::write(&file, b"retain")?;
+        let count = fs::read_dir(dir.path())?.count();
+        for op in ["new", "fork", "branch_take"] {
+            assert!(d
+                .request(&json!({"op":op,"path":path,"token":v["token"]}), false)
+                .is_err());
+            assert_eq!(count, fs::read_dir(dir.path())?.count());
+            assert_eq!(fs::read(&file)?, b"retain");
+        }
+        fs::remove_file(file)?;
+    }
+    d.request(&json!({"op":"new","path":path}), false)?;
+    Ok(())
+}

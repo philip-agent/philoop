@@ -216,7 +216,7 @@ fn wav(file: &Path, rate: u32, samples: &[f32]) -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore = "requires ENDPIN_AUDIO pointing at the trusted Philoop audio process"]
+#[ignore = "requires PHILOOP_OUTPUT pointing at the trusted Philoop audio process"]
 fn file_rehearsal_partial_pass() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -227,7 +227,7 @@ fn file_rehearsal_partial_pass() -> Result<()> {
     wav(&input, 8000, &samples)?;
     wav(&bed, 8000, &[0.; 100])?;
     let plan = json!({"mode":"rehearse","source":input,"backing":bed,"take":dry,"monitor_file":root.join("heard.wav"),"route":vec![[10,90];4]});
-    let binary = std::path::PathBuf::from(std::env::var("ENDPIN_AUDIO")?);
+    let binary = std::path::PathBuf::from(std::env::var("PHILOOP_OUTPUT")?);
     let report = capture(&binary, &plan)?;
     assert!(capture(&binary, &plan).is_err());
     let rows = passes(&report, "v", [14, 88], None)?;
@@ -270,7 +270,7 @@ fn exact_tempo_region_retime_and_route() -> Result<()> {
 
 #[test]
 fn graph_ownership_downstream_and_fades() -> Result<()> {
-    let p = json!({"version":1,"rate":8000,"frames":8000,"output":"bed","nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}}});
+    let p = json!({"format":"philoop.graph/1","rate":8000,"frames":8000,"output":"bed","nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}}});
     let mut score = json!({"takes":{"t":"dry.wav","alternative":"two.wav"},"clips":{"hit":{"span":[200,210],"take":"t","fade_in":4,"fade_out":6}}});
     let mut a = arrange(&p, &score)?;
     a["nodes"]["bus"] = json!({"op":"mix","inputs":{"audio":"score/mix"},"params":{"audio":0.25}});
@@ -302,7 +302,7 @@ fn monitor_replay_from_sealed_dry_take() -> Result<()> {
     wav(&bed, 8000, &data[50..562])?;
     let graph = json!({"nodes":{"v":{"op":"input","channel":0},"b":{"op":"backing","channel":0}},"outputs":["v","b"]});
     let plan = json!({"mode":"rehearse","source":input,"take":take,"backing":bed,"monitor_file":heard,"graph":graph,"output_channels":2,"route":vec![[0,512];4]});
-    let report = capture(Path::new(&std::env::var("ENDPIN_AUDIO")?), &plan)?;
+    let report = capture(Path::new(&std::env::var("PHILOOP_OUTPUT")?), &plan)?;
     let clip = punch(&report, "dry", [32, 96], 2, None)?;
     assert_eq!(clip["offset"], 1056);
     let graph = project(
@@ -316,7 +316,7 @@ fn monitor_replay_from_sealed_dry_take() -> Result<()> {
     )?;
     let preview = project(
         &path,
-        json!({"op":"preview","engine":std::env::var("ENDPIN_BATCH")?,"store":root.join("store"),"expected":saved["id"]}),
+        json!({"op":"preview","engine":std::env::var("PHILOOP_RENDER")?,"store":root.join("store"),"expected":saved["id"]}),
     )?;
     let samples: Vec<[f32; 2]> =
         serde_json::from_value(preview["targets"][graph["output"].as_str().unwrap()].clone())?;

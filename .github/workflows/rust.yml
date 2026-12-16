@@ -43,10 +43,9 @@ jobs:
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
-          export AIRLATHE_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
-          export ENDPIN_AUDIO="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
-          export ENDPIN_BATCH="$GITHUB_WORKSPACE/target/release/philoop-render$suffix"
-          export ENDPIN_STAGE_ENGINE="$ENDPIN_BATCH"
+          export PHILOOP_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
+          export PHILOOP_OUTPUT="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
+          export PHILOOP_RENDER="$GITHUB_WORKSPACE/target/release/philoop-render$suffix"
           mkdir dist-audio
           cp audio/LICENSE-APACHE audio/LICENSE-MIT "target/release/philoop-render$suffix" "target/release/philoop-output$suffix" dist-audio/
           cargo run -p philoop-engine --locked --release --example audio_audit -- "$GITHUB_WORKSPACE/dist-audio"
@@ -55,7 +54,7 @@ jobs:
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cp "$ENDPIN_BATCH" "target/release/deps/philoop-render$suffix"
+          cp "$PHILOOP_RENDER" "target/release/deps/philoop-render$suffix"
           cargo test -p philoop --locked --release --test playlist_agent --bin philoop printed_graph -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
@@ -76,7 +75,7 @@ jobs:
         run: |
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
           ./package.ps1 -Destination ./dist/Philoop
-          $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/philoop-python.exe).Path
+          $env:PHILOOP_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/philoop-python.exe).Path
           cargo test --locked --release --bin philoop typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/package-paths.ps1 -Scratch ./dist/package-regression

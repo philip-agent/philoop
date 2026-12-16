@@ -12,12 +12,12 @@ fn cold(db: &Path, requests: &[Value]) -> Result<Value> {
         cmd.arg("--session");
     }
     for name in [
-        "AIRLATHE_PYTHON_COMPILER",
-        "AIRLATHE_CLANG",
-        "AIRLATHE_FAUST",
-        "AIRLATHE_CMAJ",
-        "AIRLATHE_WASM_LD",
-        "AIRLATHE_RUSTC",
+        "PHILOOP_PYTHON_COMPILER",
+        "PHILOOP_CLANG",
+        "PHILOOP_FAUST",
+        "PHILOOP_CMAJ",
+        "PHILOOP_WASM_LD",
+        "PHILOOP_RUSTC",
     ] {
         cmd.env(name, "missing");
     }
@@ -84,7 +84,7 @@ fn review_without_toolchain() -> Result<()> {
         let error = cold(&db, std::slice::from_ref(&req))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("AIRLATHE_PYTHON_COMPILER"), "{error}");
+        assert!(error.contains("PHILOOP_PYTHON_COMPILER"), "{error}");
         let mut changed = req.clone();
         changed["draft"]["dependencies"] = json!({"code":"# new text"});
         assert!(project(&db, changed)
@@ -190,7 +190,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
             ["source"],
         builds[0]["node"]["spec"]["source"]
     );
-    if let Ok(binary) = std::env::var("ENDPIN_STAGE_ENGINE") {
+    if let Ok(binary) = std::env::var("PHILOOP_RENDER") {
         let result = project(
             db,
             json!({"op":"preview","engine":binary,"authorized":ids,"expected":v["token"],"start":0,"stop":8195,"fresh":true,"store":temp.path().join("batch")}),

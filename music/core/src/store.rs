@@ -1,6 +1,6 @@
 //! One writer and follower per session. Never touch SQLite on the control thread.
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -146,7 +146,6 @@ impl History {
 }
 
 pub struct Request {
-    pub approval: Option<std::sync::Arc<Value>>,
     pub gesture: String,
     pub generation: u64,
     pub expected: u64,
@@ -163,7 +162,7 @@ enum Work {
 pub enum Event {
     Links(Value),
     Saved(String, u64),
-    External(Vec<Vec<Value>>, u64, Option<History>, u32),
+    External(Vec<Vec<Value>>, u64, Option<History>),
     Reset(Value, History),
     Failed(String),
     Fatal(String),
@@ -230,12 +229,40 @@ fn retry_only_a_transient_rollback_read() {
     assert_eq!(denied, 1);
 }
 
-pub(crate) fn head(db: &Connection) -> Result<(String, u64)> {
-    let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?;
+pub(crate) const SCHEMA: &str = "philoop.workspace/1";
+pub(crate) const APP_ID: u32 = u32::from_be_bytes(*b"PHLP");
+pub(crate) const VERSION: u32 = 1;
+
+// Even a read-only SQLite connection can create WAL sidecars. Inspect the
+// file first, without asking SQLite to interpret a foreign journal.
+pub(crate) fn check_header(path: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut header = [0; 100];
+    let mut file = std::fs::File::open(path)?;
+    file.read_exact(&mut header)?;
     ensure!(
-        matches!(version, 1 | 2),
-        "unsupported workspace schema {version}"
+        &header[..16] == b"SQLite format 3\0"
+            && header[18..20] == [1, 1]
+            && header[60..64] == VERSION.to_be_bytes()
+            && header[68..72] == APP_ID.to_be_bytes(),
+        "Unsupported workspace or journal format. Expected {SCHEMA}"
     );
+    Ok(())
+}
+
+// Recheck after opening and when reading the head under the transaction.
+pub(crate) fn check_schema(db: &Connection, name: &str) -> Result<()> {
+    let pragma =
+        |key: &str| db.query_row(&format!("PRAGMA {name}.{key}"), [], |r| r.get::<_, u32>(0));
+    ensure!(
+        pragma("application_id")? == APP_ID && pragma("user_version")? == VERSION,
+        "Expected {SCHEMA}"
+    );
+    Ok(())
+}
+
+pub(crate) fn head(db: &Connection) -> Result<(String, u64)> {
+    check_schema(db, "main")?;
     Ok(db.query_row(
         "SELECT identity,COALESCE((SELECT MAX(sequence) FROM changes),0) FROM workspace",
         [],
@@ -297,14 +324,8 @@ fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
 
 impl Db {
     fn connect(&self, write: bool) -> Result<Connection> {
-        let flags = if write {
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-        };
-        let db = Connection::open_with_flags(&self.path, flags)?;
+        let db = crate::workspace::connect(&self.path, write)?;
         db.busy_timeout(Duration::from_secs(6))?;
-        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
         Ok(db)
     }
     fn load(&mut self) -> Result<(Value, History)> {
@@ -341,7 +362,7 @@ impl Db {
         let backing = &data["score"]["tracks"]["backing"];
         self.routed_backing =
             backing.get("instruments").is_some() || backing.get("effects").is_some();
-        let h = if data["schema"] == 1 || imported == 0 {
+        let h = if imported == 0 {
             History {
                 soloed: soloed(&data["score"]["tracks"]),
                 ..History::default()
@@ -372,7 +393,6 @@ impl Db {
             (&g.edits, &g.inverse)
         };
         let encoded = serde_json::to_string(edits)?;
-        crate::migration::upgrade(&tx, &self.path, seq, req.approval.as_deref())?;
         // Targeted Undo/Redo are conditional inverse edits. Never move the
         // global cursor backwards over another editor's disjoint operation.
         tx.execute("DELETE FROM history WHERE position>?", [cursor])?;
@@ -385,17 +405,20 @@ impl Db {
             "history rejected"
         );
         ensure!(
-            tx.execute(
-                "UPDATE workspace SET cursor=?,writer_serial=writer_serial+1",
-                [position]
-            )? == 1,
+            tx.execute("UPDATE workspace SET cursor=?", [position])? == 1,
             "workspace missing"
         );
         let next = seq + 1;
         ensure!(
             tx.execute(
                 "INSERT INTO changes(sequence,action,actor,gesture,edits) VALUES(?,?,?,?,?)",
-                params![next, req.action, self.actor, req.gesture, encoded]
+                params![
+                    next,
+                    if self.playlist { "edit" } else { &req.action },
+                    self.actor,
+                    req.gesture,
+                    encoded
+                ]
             )? == 1,
             "change rejected"
         );
@@ -414,7 +437,15 @@ impl Db {
             )? == 1,
             "receipt rejected"
         );
-        if self.playlist && req.action == "edit" {
+        if self.playlist {
+            if req.action != "edit" {
+                let prior: u64 = tx.query_row(
+                    "SELECT MAX(sequence) FROM operations WHERE target=? AND sequence<?",
+                    params![g.id, next],
+                    |r| r.get(0),
+                )?;
+                crate::workspace::reversal::link(&tx, next, &format!("{identity}.{prior}"))?;
+            }
             crate::workspace::reversal::record(&tx, next, inverse)?;
         }
         tx.commit()?;
@@ -473,12 +504,11 @@ impl Db {
             edits.push(batch);
         }
         ensure!(expected == seq, "incomplete history");
-        let schema = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let h = (same_actor && schema == 2)
+        let h = same_actor
             .then(|| history(&tx, &self.actor, seq))
             .transpose()?;
         self.seq = seq;
-        Ok(Some(Event::External(edits, seq, h, schema)))
+        Ok(Some(Event::External(edits, seq, h)))
     }
     fn run(&mut self, rx: Receiver<Work>, tx: &Sender<Event>, watch: &Watch) -> Result<()> {
         let mut verified = self.seq;
@@ -567,10 +597,6 @@ impl Drop for Priming {
 
 pub struct Store {
     watch: Watch,
-    pub schema: u32,
-    pub approval: Option<std::sync::Arc<Value>>,
-    nonce: uuid::Uuid,
-    origin: String,
     path: PathBuf,
     pub rx: Receiver<Event>,
     tx: Option<Sender<Work>>,
@@ -599,29 +625,6 @@ impl Store {
         state.active = Some((stop, epoch));
         Ok(Priming(self.watch.0.clone()))
     }
-    pub fn invalidate(&mut self, schema: u32) {
-        self.schema = schema;
-        self.approval = None;
-        self.nonce = uuid::Uuid::new_v4();
-    }
-    pub fn preflight(&self, active: &Value) -> Result<Value> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.execute_batch("PRAGMA trusted_schema=OFF")?;
-        let tx = db.unchecked_transaction()?;
-        let (identity, seq) = head(&tx)?;
-        ensure!(
-            self.identity == identity && self.seq == seq,
-            "stale workspace token"
-        );
-        let mut data = crate::migration::preflight(&tx, &self.path, active)?;
-        ensure!(
-            data["schema"] == self.schema && data["origin"] == self.origin,
-            "workspace changed"
-        );
-        data["token"] = Value::String(self.token());
-        data["session"] = Value::String(self.nonce.to_string());
-        Ok(data)
-    }
     pub fn enqueue(&self, req: Request) -> bool {
         self.tx
             .as_ref()
@@ -634,12 +637,9 @@ impl Store {
         }
     }
     pub fn receipt(&self, id: &str) -> Result<Value> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let db = crate::workspace::connect(&self.path, false)?;
         let tx = db.unchecked_transaction()?;
         ensure!(head(&tx)?.0 == self.identity, "workspace replaced");
-        if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? == 1 {
-            return Ok(Value::Null);
-        }
         let mut q = tx.prepare("SELECT sequence,action,actor,target FROM operations WHERE id=?")?;
         let mut rows = q.query([id])?;
         if let Some(r) = rows.next()? {
@@ -656,7 +656,7 @@ impl Store {
         &self,
         pending: &std::collections::VecDeque<crate::Pending>,
     ) -> Result<String> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let db = crate::workspace::connect(&self.path, false)?;
         db.busy_timeout(Duration::ZERO)?;
         db.execute_batch("PRAGMA trusted_schema=OFF")?;
         let tx = db.unchecked_transaction()?;
@@ -702,10 +702,6 @@ impl Store {
         let (events, rx) = mpsc::channel();
         let mut store = Self {
             watch: Watch::default(),
-            schema: data["schema"].as_u64().context("workspace schema")? as u32,
-            approval: None,
-            nonce: uuid::Uuid::new_v4(),
-            origin: data["origin"].as_str().context("origin revision")?.into(),
             path: path.into(),
             rx,
             tx: Some(tx),

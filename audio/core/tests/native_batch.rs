@@ -18,7 +18,7 @@ fn save(root: &Path, project: &Value) -> Result<()> {
 fn cold_preview_matches_committed_audio_and_warm_plan_reuses_it() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     fs::write(root.join("score.json"), EXAMPLE)?;
     assert_eq!(
         cli(root, &["check", "score.json"])?["order"],
@@ -86,7 +86,7 @@ fn cold_preview_matches_committed_audio_and_warm_plan_reuses_it() -> Result<()> 
 fn inspect_does_not_open_inputs_or_load_modules() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    let p = json!({"version":1,"rate":48000,"frames":10,"output":"x","nodes":{
+    let p = json!({"format":"philoop.graph/1","rate":48000,"frames":10,"output":"x","nodes":{
         "x":{"op":"kernel","source":"missing.rs","files":{"resource":"absent.wav"}}
     }});
     save(root, &p)?;
@@ -94,7 +94,7 @@ fn inspect_does_not_open_inputs_or_load_modules() -> Result<()> {
     assert_eq!(report["files"], json!(["absent.wav", "missing.rs"]));
     assert_eq!(report["executed"], false);
     assert_eq!(report["executable"][0]["node"], "x");
-    assert!(!root.join(".airlathe").exists());
+    assert!(!root.join(".philoop").exists());
     Ok(())
 }
 
@@ -110,7 +110,7 @@ fn option_like_names_and_private_json_keys_survive_graph_replacement() -> Result
     let graph = control("$serde_json::private::Number", 0.5);
     let replacement = control("$serde_json::private::RawValue", -0.25);
     let edits = json!([{"op":"replace","graph":replacement,"frame":2,"fade":0}]);
-    let project = json!({"version":1,"rate":48000,"frames":4,"output":"--pretty",
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":4,"output":"--pretty",
       "metadata":[{"$serde_json::private::Number":"123"},
                   {"$serde_json::private::RawValue":"123"}],
       "nodes":{"--pretty":{"op":"patch","graph":graph,"edits":edits}}});
@@ -183,7 +183,7 @@ fn controls_must_fit_f64_but_custom_payloads_can_use_wide_integers() -> Result<(
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let huge: Value = serde_json::from_str(&format!("1{}", "0".repeat(400)))?;
-    let mut p = json!({"version":1,"rate":48000,"frames":8,"output":"x",
+    let mut p = json!({"format":"philoop.graph/1","rate":48000,"frames":8,"output":"x",
         "nodes":{"x":{"op":"kernel","source":"custom.rs","params":{"big":huge},
                       "events":[{"frame":0,"big":huge}]}}});
     save(root, &p)?;
@@ -210,7 +210,7 @@ fn selected_native_target_skips_kernel_but_checks_unreachable_cycles() -> Result
     p["output"] = json!("external");
     save(root, &p)?;
     fails(root, &["render", "score.json"], "kernel")?;
-    assert!(!root.join(".airlathe").exists());
+    assert!(!root.join(".philoop").exists());
     let run = cli(
         root,
         &[
@@ -236,9 +236,10 @@ fn exclusive_store_lock_and_timeout_prevent_publication_then_allow_retry() -> Re
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     fs::write(root.join("score.json"), EXAMPLE)?;
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     fs::create_dir(&store)?;
-    let lock = fs::File::create_new(store.join(".endpin.lock"))?;
+    let lock = fs::File::create_new(store.join(".philoop.lock"))?;
+    std::io::Write::write_all(&mut &lock, b"philoop.store/1")?;
     lock.try_lock()?;
     fails(root, &["render", "score.json"], "busy")?;
     drop(lock);
@@ -289,7 +290,7 @@ fn clap_recalls_state_checks_pins_and_recovers_from_worker_death() -> Result<()>
     }
     let info = cli(root, &["probe", "gain.clap"])?;
     assert_eq!(info["binary_sha256"], batch::sha(&gain)?);
-    assert_eq!(info["id"], "org.endpin.gain");
+    assert_eq!(info["id"], "org.philoop.gain");
     assert_eq!(info["input_ports"][0]["channels"], 2);
     assert_eq!(info["output_ports"][0]["main"], true);
     assert_eq!(info["params"]["41"]["name"], "Gain");
@@ -300,7 +301,7 @@ fn clap_recalls_state_checks_pins_and_recovers_from_worker_death() -> Result<()>
         "invalid CLAP index",
     )?;
     common::write(&root.join("dry.wav"), 2, &[1.; 2 * 1031])?;
-    let mut p = json!({"version":1,"rate":48000,"frames":1031,"output":"wet","nodes":{
+    let mut p = json!({"format":"philoop.graph/1","rate":48000,"frames":1031,"output":"wet","nodes":{
         "dry":{"op":"sample","files":{"audio":"dry.wav"}},
         "wet":{"op":"plugin","path":gain,"binary_sha256":batch::sha(&gain)?,"inputs":{"audio":"dry"},
                "automation":{"41":{"mode":"step","points":[[2,0.25],[511,1.5],[513,0.75]]}}}
@@ -338,7 +339,7 @@ fn clap_recalls_state_checks_pins_and_recovers_from_worker_death() -> Result<()>
     expected[..2 * 511].fill(0.25);
     expected[2 * 511..2 * 513].fill(1.5);
     check_audio(&root.join("wet.wav"), 2, &expected)?;
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     let object = store
         .join("objects")
         .join(run["nodes"]["wet"]["key"].as_str().unwrap());
@@ -424,7 +425,7 @@ fn rehearse_clap(root: &Path, gain: &Path, crash: &Path, expected: &[f32]) -> Re
 #[cfg(windows)]
 fn checkout_discovers_local_vst3_build_without_compilers() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let root = &temp.path().join("airlathe");
+    let root = &temp.path().join("philoop");
     fs::create_dir(root)?;
     let bin = temp.path().join("target/release");
     fs::create_dir_all(&bin)?;
@@ -442,14 +443,14 @@ fn checkout_discovers_local_vst3_build_without_compilers() -> Result<()> {
             .current_dir(root)
             .args(["/d", "/c", "philoop-render.cmd", "describe"])
             .args(args.split_whitespace())
-            .env_remove("AIRLATHE_VST3_ADAPTER")
+            .env_remove("PHILOOP_VST3_ADAPTER")
             .output()?;
         ensure!(result.status.success(), "{result:?}");
         Ok(serde_json::from_slice(&result.stdout)?)
     };
     assert_eq!(probe("--section plugins")?["vst3_build_present"], false);
     // Discovery should only check the path, never load the adapter.
-    fs::write(root.join("native/airlathe_vst3.dll"), b"fixture")?;
+    fs::write(root.join("native/philoop_vst3.dll"), b"fixture")?;
     assert_eq!(probe("--section plugins")?["vst3_build_present"], true);
     assert_eq!(
         probe("--pretty --section plugins")?["vst3_build_present"],
@@ -503,11 +504,11 @@ fn discovery_batch_and_pcm_export_need_no_interpreter() -> Result<()> {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
-#[ignore = "requires trusted AIRLATHE_VST3_ADAPTER and AIRLATHE_MSED_VST3"]
+#[ignore = "requires trusted PHILOOP_VST3_ADAPTER and PHILOOP_MSED_VST3"]
 fn vst3_steps_bad_index_and_state() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    let plugin = std::env::var("AIRLATHE_MSED_VST3")?;
+    let plugin = std::env::var("PHILOOP_MSED_VST3")?;
     let run = |args: &[&str], success: bool| -> Result<Value> {
         let result = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-render"))
             .current_dir(root)
@@ -540,7 +541,7 @@ fn vst3_steps_bad_index_and_state() -> Result<()> {
         false,
     )?;
     common::write(&root.join("mid.wav"), 2, &vec![0.25; 2 * 96035])?;
-    let mut p = json!({"version":1,"rate":48000,"frames":96035,"output":"wet","nodes":{
+    let mut p = json!({"format":"philoop.graph/1","rate":48000,"frames":96035,"output":"wet","nodes":{
         "dry":{"op":"sample","files":{"audio":"mid.wav"}},
         "wet":{"op":"plugin","path":plugin,"binary_sha256":info["binary_sha256"],"inputs":{"audio":"dry"},
                "automation":{(mid):{"mode":"step","points":[[0,0],[48007,1]]}}}

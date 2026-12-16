@@ -1242,7 +1242,7 @@ fn printed_graph_draft_recovers_for_manual_reprint() {
     peer.request(&json!({"op":"open","path":path}), false)
         .unwrap();
     let old = token(&d);
-    let v=peer.request(&json!({"op":"print_graph","engine":std::env::var("ENDPIN_BATCH").unwrap(),"token":old,"start":0,"project":project,"checked":philoop::graph_digest(&project).unwrap()}),false).unwrap();
+    let v=peer.request(&json!({"op":"print_graph","engine":std::env::var("PHILOOP_RENDER").unwrap(),"token":old,"start":0,"project":project,"checked":philoop::graph_digest(&project).unwrap()}),false).unwrap();
     let (id, recipe) = v["score"]["playlist"]["recipes"]
         .as_object()
         .unwrap()
@@ -1250,7 +1250,7 @@ fn printed_graph_draft_recovers_for_manual_reprint() {
         .next()
         .unwrap();
     let source = &v["score"]["takes"][id];
-    let graph = json!({"version":1,"rate":48000,"frames":4096,"output":"half","nodes":{"half":{"op":"sample","files":{"audio":source},"params":{"gain":0.5,"slices":[[0,4096,2000]]}}}});
+    let graph = json!({"format":"philoop.graph/1","rate":48000,"frames":4096,"output":"half","nodes":{"half":{"op":"sample","files":{"audio":source},"params":{"gain":0.5,"slices":[[0,4096,2000]]}}}});
     let text = graph.to_string();
     let enter = |d: &mut Desktop| {
         d.app.track = d

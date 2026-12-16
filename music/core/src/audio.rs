@@ -590,7 +590,6 @@ impl Audio {
         keys: &Keys,
         solo_changed: bool,
         version: u64,
-        validate_only: bool,
     ) -> Result<()> {
         if !self.prepared() {
             return Ok(());
@@ -715,9 +714,6 @@ impl Audio {
                 edits.push(Edit::Remove(*id));
                 active.push((*id, false));
             }
-        }
-        if validate_only {
-            return Ok(());
         }
         self.engine.submit(self.revision, version, edits)?;
         self.levels.extend(changed);

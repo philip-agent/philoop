@@ -75,7 +75,7 @@ impl Session {
         }
         let old = std::mem::replace(&mut self.score.rides, next);
         if let Some(audio) = &mut self.audio {
-            if let Err(e) = audio.update(&self.score, &keys, false, self.version + 1, false) {
+            if let Err(e) = audio.update(&self.score, &keys, false, self.version + 1) {
                 if matches!(phase, "hold" | "release") {
                     self.score.rides = old;
                 } else {

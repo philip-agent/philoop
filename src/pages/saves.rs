@@ -149,13 +149,6 @@ impl Studio {
 
     fn dispatch_page(&mut self) {
         let mut cmd = self.pages.saves.commands.front().unwrap().clone();
-        if matches!(cmd["op"].as_str(), Some("undo" | "redo")) {
-            let Some(target) = self.pages.history(cmd["op"] == "undo") else {
-                self.reject_pages("No matching edit to reverse.".into());
-                return;
-            };
-            cmd = json!({"op":"reverse_edit","target":target});
-        }
         let saves = &mut self.pages.saves;
         cmd["token"] = json!(saves.lineage.back().unwrap());
         cmd["direct"] = json!(true);

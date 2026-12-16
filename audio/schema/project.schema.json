@@ -4,9 +4,9 @@
   "description": "A finite signal graph for Batch mode. Use philoop-render check for graph references, cycles, sample bounds, ordering and host path checks.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "rate", "frames", "nodes", "output"],
+  "required": ["format", "rate", "frames", "nodes", "output"],
   "properties": {
-    "version": {"type": "integer", "const": 1},
+    "format": {"const": "philoop.graph/1"},
     "rate": {"type": "integer", "minimum": 1, "description": "Project sample rate in Hz."},
     "frames": {"type": "integer", "minimum": 1, "description": "Exact length of every node output, including any tail."},
     "seed": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Combined with node name to seed each processor's random stream."},

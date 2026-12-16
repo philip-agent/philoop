@@ -212,7 +212,7 @@ pub(super) fn bundle(path: &Path, v: &Value, out: &Path, registry: Registry) -> 
     files["edit/revision.json"] = json!(philoop_engine::batch::sha(&branch)?);
     let mix = export(path, v, &dir.join("mix.wav"), registry)?;
     files["mix.wav"] = mix["sha256"].clone();
-    let graph = json!({"version":1,"rate":v["rate"],"frames":v["frames"],"output":"master","nodes":{"master":{"op":"sample","files":{"audio":"mix.wav"}}},"attachments":attachments});
+    let graph = json!({"format":"philoop.graph/1","rate":v["rate"],"frames":v["frames"],"output":"master","nodes":{"master":{"op":"sample","files":{"audio":"mix.wav"}}},"attachments":attachments});
     let frozen = publish(
         &dir.join("play.json"),
         &view(graph, files)?,

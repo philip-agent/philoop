@@ -367,7 +367,7 @@ pub fn validate(p: &Value, targets: &[String]) -> Result<Vec<String>> {
     only(
         p,
         &[
-            "version",
+            "format",
             "rate",
             "frames",
             "seed",
@@ -377,7 +377,7 @@ pub fn validate(p: &Value, targets: &[String]) -> Result<Vec<String>> {
             "attachments",
         ],
     )?;
-    ensure!(p["version"].as_u64() == Some(1), "expected version 1");
+    ensure!(p["format"] == "philoop.graph/1", "expected philoop.graph/1");
     for key in ["rate", "frames"] {
         ensure!(num(&p[key]) > 0, "invalid {key}");
     }

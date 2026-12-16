@@ -50,12 +50,12 @@ fn run(dir: &Path, tool: &Option<PathBuf>, name: &str, args: &[&str]) -> Result<
 impl Toolchain {
     pub fn discover() -> Self {
         Self {
-            clang: find("AIRLATHE_CLANG", "clang"),
-            wasm_ld: find("AIRLATHE_WASM_LD", "wasm-ld"),
-            rustc: find("AIRLATHE_RUSTC", "rustc"),
-            faust: find("AIRLATHE_FAUST", "faust"),
-            cmaj: find("AIRLATHE_CMAJ", "cmaj"),
-            python_compiler: find("AIRLATHE_PYTHON_COMPILER", "philoop-python"),
+            clang: find("PHILOOP_CLANG", "clang"),
+            wasm_ld: find("PHILOOP_WASM_LD", "wasm-ld"),
+            rustc: find("PHILOOP_RUSTC", "rustc"),
+            faust: find("PHILOOP_FAUST", "faust"),
+            cmaj: find("PHILOOP_CMAJ", "cmaj"),
+            python_compiler: find("PHILOOP_PYTHON_COMPILER", "philoop-python"),
         }
     }
 
@@ -91,7 +91,7 @@ impl Toolchain {
                 "-o",
                 "unit.o",
             ];
-            let sysroot = env::var("AIRLATHE_RUST_SYSROOT");
+            let sysroot = env::var("PHILOOP_RUST_SYSROOT");
             if let Ok(path) = &sysroot {
                 args.extend(["--sysroot", path]);
             }
@@ -209,7 +209,7 @@ impl Toolchain {
         run(
             dir,
             &self.python_compiler,
-            "philoop-python (AIRLATHE_PYTHON_COMPILER)",
+            "philoop-python (PHILOOP_PYTHON_COMPILER)",
             &args,
         )?;
         let path = dir.join("unit.wasm");
@@ -245,7 +245,7 @@ impl Toolchain {
         fs::write(dir.join("unit.cmajor"), &spec.source)?;
         fs::write(
             dir.join("unit.cmajorpatch"),
-            r#"{"CmajorVersion":1,"ID":"dev.airlathe.dsp","version":"1.0","name":"Unit","source":"unit.cmajor"}"#,
+            r#"{"CmajorVersion":1,"ID":"dev.philoop.dsp","version":"1.0","name":"Unit","source":"unit.cmajor"}"#,
         )?;
         for (target, file) in [("llvm-wasm32", "unit.s"), ("javascript", "unit.js")] {
             run(

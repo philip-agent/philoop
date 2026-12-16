@@ -26,8 +26,8 @@ fn wav(path: &Path, samples: &[f32]) -> Result<()> {
 
 fn main() -> Result<()> {
     let binary = PathBuf::from(
-        std::env::var_os("ENDPIN_AUDIO")
-            .context("set ENDPIN_AUDIO to the trusted philoop-output executable")?,
+        std::env::var_os("PHILOOP_OUTPUT")
+            .context("set PHILOOP_OUTPUT to the trusted philoop-output executable")?,
     );
     let dir = PathBuf::from(
         std::env::args_os()
@@ -89,7 +89,7 @@ fn main() -> Result<()> {
     let v = project(
         &song,
         json!({"op":"create","files":files,"project":{
-        "version":1,"rate":48000,"frames":24000,"output":"bed",
+        "format":"philoop.graph/1","rate":48000,"frames":24000,"output":"bed",
         "nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}},
         "attachments":{"decision":"decision.json","input":"input.wav","heard":"monitor.wav"}},
         "score":{"tracks":{"backing":{}},"takes":{"dry":"dry.wav"},"clips":{"attack":attack,"answer":answer}}}),

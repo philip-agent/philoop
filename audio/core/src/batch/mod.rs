@@ -360,6 +360,19 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
     }
     let start = Instant::now();
     let mut job = Job::new(request)?;
+    let _guard = if job.store.as_os_str().is_empty() {
+        ensure!(
+            !matches!(text(&job.request, "action"), "snapshot" | "render"),
+            "missing store"
+        );
+        None
+    } else {
+        collection::lock(
+            &job.store,
+            matches!(text(&job.request, "action"), "snapshot" | "render"),
+            false,
+        )?
+    };
     if matches!(text(&job.request, "action"), "inspect" | "snapshot") {
         let mut metrics = json!({});
         if job.request["action"] == "snapshot" {

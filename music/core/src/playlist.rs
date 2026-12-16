@@ -75,7 +75,6 @@ pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub output_sha256: String,
     pub project: Value,
     pub inputs: BTreeMap<String, String>,
@@ -117,7 +116,7 @@ pub struct Note {
     pub duration: u64,
     pub pitch: u8,
     pub velocity: u8,
-    /// Stereo balance in percent. Omit center for legacy scores and receipts.
+    /// Stereo balance in percent. Center is implicit.
     #[serde(default, skip_serializing_if = "center")]
     pub pan: i8,
 }

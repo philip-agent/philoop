@@ -4,7 +4,7 @@ use super::*;
 
 fn session() -> Result<Fixture> {
     let f = Fixture::new(
-        json!({"version":1,"frames":83,"rate":48000,"seed":4,"output":"out","nodes":{
+        json!({"format":"philoop.graph/1","frames":83,"rate":48000,"seed":4,"output":"out","nodes":{
             "voice":{"op":"kernel","source":"dsp.rs","capabilities":{"range":true,"event_causal":true},
                 "events":[{"frame":3,"level":0.125},{"frame":53,"level":0.25}]},
             "send":{"op":"mix","inputs":{"bus":"voice"},"params":{"bus":0.75}},

@@ -106,11 +106,19 @@ struct Studio {
     projection_token: String,
 }
 
+fn startup(path: Option<std::ffi::OsString>) -> std::io::Result<Value> {
+    match path {
+        None => Ok(json!({"op":"demo","playlist":true,"bpm":120})),
+        Some(p) => Ok(
+            json!({"op":"open","path":p.to_str().ok_or_else(||std::io::Error::other("Invalid project path"))?}),
+        ),
+    }
+}
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
         Self::start(
             ctx,
-            json!({"op":"demo","playlist":true,"bpm":120}),
+            startup(std::env::args_os().nth(1))?,
             philoop_music::Output::Device,
         )
     }
@@ -1164,6 +1172,14 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
+    #[test]
+    fn startup_never_substitutes_demo() {
+        assert_eq!(startup(None).unwrap()["op"], "demo");
+        assert_eq!(
+            startup(Some("missing.sqlite".into())).unwrap(),
+            json!({"op":"open","path":"missing.sqlite"})
+        );
+    }
     #[test]
     fn playback_order_depends_only_on_the_selected_section_bounds() {
         let section = |name: &str, end| bridge::Region {

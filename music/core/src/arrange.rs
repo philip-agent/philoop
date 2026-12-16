@@ -87,7 +87,7 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
         .as_object()
         .context("expected object metadata")?;
     ensure!(
-        !meta.contains_key("endpin"),
+        !meta.contains_key("philoop"),
         "open the sealed revision first"
     );
     let prior = meta.get("arrangement");

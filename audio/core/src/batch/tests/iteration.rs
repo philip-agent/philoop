@@ -2,7 +2,7 @@ use super::*;
 
 fn chain() -> Result<Fixture> {
     let f = Fixture::new(
-        json!({"version":1,"rate":48000,"frames":128,"output":"out","nodes":{
+        json!({"format":"philoop.graph/1","rate":48000,"frames":128,"output":"out","nodes":{
             "voice":{"op":"sample","files":{"audio":"tone.wav"}},
             "fir":{"op":"mix","inputs":{"bus":"voice"},"params":{"bus":0.25}},
             "twice":{"op":"mix","inputs":{"bus":"fir"},"params":{"bus":0.25}},

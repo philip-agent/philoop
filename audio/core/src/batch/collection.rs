@@ -6,7 +6,8 @@ use std::{io::ErrorKind, path::Component, time::SystemTime};
 // Remove manifests before their contents. Unknown top-level files and incomplete
 // publication directories are outside the managed namespace.
 const KINDS: [&str; 5] = ["runs", "objects", "chunks", "projects", "assets"];
-const MARKER: &str = ".endpin.lock";
+const FORMAT: &[u8] = b"philoop.store/1";
+const MARKER: &str = ".philoop.lock";
 
 pub(super) fn plain(path: &Path, directory: bool) -> Result<Option<fs::Metadata>> {
     let meta = match fs::symlink_metadata(path) {
@@ -171,26 +172,46 @@ fn inspect_file(path: &Path) -> Result<Stamp> {
 fn check_lock(file: &fs::File, path: &Path) -> Result<()> {
     let (current, links) = stamp(file, path)?;
     ensure!(
-        current.bytes == 0 && links == 1,
+        current.bytes == FORMAT.len() as u64 && links == 1,
         "invalid Philoop lock file"
     );
+    let mut reader = file;
+    std::io::Seek::rewind(&mut reader)?;
+    let mut magic = [0; FORMAT.len()];
+    std::io::Read::read_exact(&mut reader, &mut magic)?;
+    ensure!(magic == FORMAT, "invalid Philoop lock file");
     ensure!(inspect_file(path)? == current, "store lock changed");
     Ok(())
 }
 
-/// Earlier v1 binaries lock the same file. Dropping the
-/// returned handle releases this client's lock.
+/// Only an empty directory may become a new Philoop store.
 pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<fs::File>> {
     let root = directory(root)?;
     if create {
         fs::create_dir_all(&root)?;
     }
     let path = root.join(MARKER);
-    if plain(&path, false)?.is_none() && !create {
-        return Ok(None);
+    if plain(&path, false)?.is_none() {
+        if !root.try_exists()? {
+            return Ok(None);
+        }
+        ensure!(
+            fs::read_dir(&root)?.next().is_none() || plain(&path, false)?.is_some(),
+            "unrecognized store"
+        );
+        if !create {
+            return Ok(None);
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(root.parent().context("store parent")?)?;
+        std::io::Write::write_all(&mut staged, FORMAT)?;
+        staged.as_file().sync_all()?;
+        if let Err(e) = staged.persist_noclobber(&path) {
+            if e.error.kind() != ErrorKind::AlreadyExists {
+                return Err(e.into());
+            }
+        }
     }
-    let file = open_plain().write(create).create(create).open(&path)?;
-    check_lock(&file, &path)?;
+    let file = open_plain().open(&path)?;
     if exclusive {
         file.try_lock()
     } else {
@@ -495,6 +516,7 @@ impl<'a> Scan<'a> {
 
     fn manifest(&mut self, name: &str, live: bool, projects: &Map, objects: &Map) -> Result<()> {
         let m = strict_json(&self.root.join("runs").join(name))?;
+        archive::check_run(&m)?;
         let snap = text(&m, "snapshot");
         let p = projects.get(snap).context("missing project snapshot")?;
         let targets: Vec<String> = serde_json::from_value(m["targets"].clone())?;
@@ -517,14 +539,15 @@ impl<'a> Scan<'a> {
                 .as_str()
                 .filter(|s| is_hash(s))
                 .context("invalid asset identifier")?;
-            // Legacy snapshots may contain private copies without parent assets.
+            ensure!(
+                self.entries["assets"].contains_key(id),
+                "missing snapshot asset"
+            );
             if live {
                 self.keep.get_mut("assets").unwrap().insert(id.into());
             }
         }
-        let policy = m
-            .get("retain")
-            .map_or("all", |p| p.as_str().unwrap_or_default());
+        let policy = text(&m, "retain");
         ensure!(
             matches!(policy, "all" | "targets" | "metrics"),
             "invalid run retention"
@@ -535,20 +558,12 @@ impl<'a> Scan<'a> {
             let key = text(info, "key");
             ensure!(is_hash(key), "invalid object identifier");
             let retained = policy == "all" || (policy == "targets" && targets.contains(node));
-            ensure!(
-                info.get("retained").unwrap_or(&Value::Bool(true)) == retained,
-                "invalid run retention"
-            );
+            ensure!(info["retained"] == retained, "invalid run retention");
             if !retained {
                 continue;
             }
             let meta = objects.get(key).context("missing object")?;
-            if !recipes[node].is_null()
-                && (m["storage"].get("checkpoint_bytes").is_some()
-                    || ["computed_frames", "recipe", "chunks"]
-                        .iter()
-                        .any(|&k| info.get(k).is_some()))
-            {
+            if !recipes[node].is_null() {
                 ensure!(
                     info.get("recipe").unwrap_or(&info["key"]) == &recipes[node],
                     "object recipe differs from node: {node}"
@@ -587,19 +602,13 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
-    fn check(&mut self, retire: &Keys, marked: bool) -> Result<()> {
+    fn check(&mut self, retire: &Keys) -> Result<()> {
         ensure!(
             retire
                 .iter()
                 .all(|name| self.entries["runs"].contains_key(name)),
             "unknown run to retire"
         );
-        if self.verify && !marked && self.entries["runs"].is_empty() {
-            ensure!(
-                self.entries.values().all(BTreeMap::is_empty),
-                "unrecognized store without a lock or run manifest"
-            );
-        }
         for key in self.entries["assets"].keys().cloned().collect::<Vec<_>>() {
             let folder = self.root.join("assets").join(&key);
             self.entries["assets"][&key].layout(&folder, BTreeSet::from(["data"]), false)?;
@@ -725,22 +734,12 @@ pub fn run(request: &Value) -> Result<Value> {
         verify || (!apply && retire.is_empty()),
         "inventory cannot retire files"
     );
-    let marked = plain(&root.join(MARKER), false)?.is_some();
-    if apply && !marked {
-        // Only a fully verified legacy run can authorize creating the marker.
-        // The second scan below repeats verification under the new lock.
-        let mut legacy = Scan::new(&root, verify)?;
-        legacy.check(&retire, false)?;
-        if legacy.entries["runs"].is_empty() {
-            return legacy.report(budget, apply);
-        }
-    }
-    let guard = lock(&root, apply, true)?;
+    let guard = lock(&root, false, true)?;
     let mut scan = Scan::new(&root, verify)?;
-    scan.check(&retire, guard.is_some())?;
+    scan.check(&retire)?;
     let report = scan.report(budget, apply)?;
-    if apply {
-        scan.remove(guard.as_ref().context("missing store lock")?)?;
+    if let (true, Some(guard)) = (apply, guard) {
+        scan.remove(&guard)?;
     }
     Ok(report)
 }
@@ -764,7 +763,7 @@ mod tests {
         }
         files.sort();
         let mut scan = Scan::new(&root, true)?;
-        scan.check(&Keys::new(), true)?;
+        scan.check(&Keys::new())?;
         fs::write(&files[1], b"changed after verification")?;
         assert!(scan.remove(&guard).is_err());
         assert!(files[0].is_file());

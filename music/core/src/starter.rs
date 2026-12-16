@@ -11,19 +11,11 @@ use std::sync::{Arc, LazyLock};
 pub const SOURCE: &str = include_str!("starter/v1.rs");
 pub const VERSION: u32 = 1;
 
-// Both line endings were in circulation. Match the complete verified file
-// digest, without normalizing or executing any data supplied by a project.
-pub(crate) static DIGESTS: LazyLock<[String; 2]> = LazyLock::new(|| {
-    let lf = SOURCE.replace("\r\n", "\n");
-    let crlf = lf.replace('\n', "\r\n");
-    [lf, crlf].map(|source| format!("{:x}", Sha256::digest(source)))
-});
+pub(crate) static DIGEST: LazyLock<String> =
+    LazyLock::new(|| format!("{:x}", Sha256::digest(SOURCE)));
 
 pub(crate) fn resolve(digest: &str) -> Option<Arc<dyn Processor>> {
-    DIGESTS
-        .iter()
-        .any(|d| d == digest)
-        .then(|| Arc::new(v1::Starter) as Arc<dyn Processor>)
+    (*DIGEST == digest).then(|| Arc::new(v1::Starter) as Arc<dyn Processor>)
 }
 
 /// The standard registry includes the starter. Project-supplied compiled
@@ -44,17 +36,13 @@ impl Voice for Reference {
 
 #[cfg(test)]
 mod tests {
-    use super::{v1::Starter, DIGESTS};
+    use super::{v1::Starter, DIGEST};
 
     #[test]
-    fn v1_matches_the_reviewed_lf_and_crlf_files() {
+    fn starter_source_has_one_pinned_identity() {
         assert_eq!(
-            DIGESTS[0],
-            "9d7daf67eef48b363e1d486891616541c3e4f72c7abb36d30eeb996a39115547"
-        );
-        assert_eq!(
-            DIGESTS[1],
-            "f26ce661dbd763211b8e2b4f1efd409f87e88659a3a2231844be6622b4ef9080"
+            *DIGEST,
+            "5ea35030136b658ebedb84da33a7dcb9c852b0ce5ce588b0b997c77a753ee632"
         );
     }
     #[test]

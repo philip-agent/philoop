@@ -37,7 +37,7 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     }
     r["root"] = json!(std::path::absolute(r["root"].as_str().unwrap_or("."))?);
     r["store"] = json!(std::path::absolute(
-        req["store"].as_str().unwrap_or(".airlathe")
+        req["store"].as_str().unwrap_or(".philoop")
     )?);
     let p = &r["project"];
     let targets: Vec<String> = if req["targets"].is_null() {

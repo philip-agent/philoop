@@ -76,7 +76,7 @@ pub(super) fn monitor(config: &Value, source: &Value) -> Result<Value> {
         nodes[&name] = node;
         previous = name;
     }
-    let project = json!({"version":1,"rate":config["rate"],"frames":config["frames"],"nodes":nodes,"output":previous});
+    let project = json!({"format":"philoop.graph/1","rate":config["rate"],"frames":config["frames"],"nodes":nodes,"output":previous});
     project::validate(&project, &[previous])?;
     Ok(project)
 }
@@ -202,8 +202,7 @@ fn performance(report: &Value, source: &Value, backing: &Value) -> Result<Value>
     if !gaps.is_empty() {
         nodes["monitor"]["input_gaps"] = json!(gaps);
     }
-    let project =
-        json!({"version":1,"frames":frames,"rate":report["rate"],"output":"monitor","nodes":nodes});
+    let project = json!({"format":"philoop.graph/1","frames":frames,"rate":report["rate"],"output":"monitor","nodes":nodes});
     project::validate(&project, &["monitor".into()])?;
     Ok(project)
 }

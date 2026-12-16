@@ -72,7 +72,7 @@ fn late_edit_restores_verified_state_with_future_and_sparse_reads() -> Result<()
     let root = dir.path();
     fs::write(root.join("author.rs"), include_bytes!("author.rs"))?;
     let mut q = json!({"action":"render","root":root,"store":root.join("cache"),
-    "project":{"version":1,"frames":83,"rate":48000,"output":"fx","nodes":{
+    "project":{"format":"philoop.graph/1","frames":83,"rate":48000,"output":"fx","nodes":{
         "source":{"op":"kernel","source":"author.rs","capabilities":{"range":true,"event_causal":true},
         "events":[{"frame":8,"gain":1.0},{"frame":65,"gain":0.25}]},
         "fx":{"op":"kernel","source":"author.rs","inputs":{"in":"source"},"capabilities":{"block":8,"checkpoint_every":2,"lookahead":1},
@@ -125,7 +125,7 @@ fn fixed_block_score_views_survive_late_edits_and_short_tail() -> Result<()> {
     let root = dir.path();
     fs::write(root.join("voice.rs"), include_bytes!("author.rs"))?;
     let mut q = json!({"action":"render","root":root,"store":root.join("cache"),
-    "project":{"version":1,"rate":48000,"frames":15,"output":"a","nodes":{
+    "project":{"format":"philoop.graph/1","rate":48000,"frames":15,"output":"a","nodes":{
         "a":{"op":"kernel","source":"voice.rs","capabilities":{"block":4,"checkpoint_every":1},
                 "events":[{"frame":9,"v":2},{"frame":1,"v":1},{"frame":9,"v":3},{"frame":12,"v":0}]}
     }}});

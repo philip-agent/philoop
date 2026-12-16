@@ -67,7 +67,7 @@ fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
     let mut ids = Vec::new();
     for (file, freq) in [("a.json", 220.), ("b.json", 330.)] {
         let instrument = stage(&voice, vec![e(0, 0, freq), e(0, 1, 1.)])?;
-        let project = json!({"version":1,"rate":48000,"frames":513,"output":"out",
+        let project = json!({"format":"philoop.graph/1","rate":48000,"frames":513,"output":"out",
             "nodes":{"out":{"op":"processor","stage":instrument}}});
         ids.push(batch::digest(&project)?);
         fs::write(dir.path().join(file), serde_json::to_vec(&project)?)?;
@@ -76,7 +76,7 @@ fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
         let mut cmd = helper(env!("CARGO_BIN_EXE_philoop-render"));
         cmd.current_dir(dir.path())
             .env("PATH", "")
-            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .env_remove("PHILOOP_PYTHON_COMPILER")
             .args([
                 "batch", "a.json", "b.json", "--store", "runs", "--jobs", "2",
             ]);
@@ -128,7 +128,7 @@ fn mono_take_and_stereo_stage_match_scalar_history_and_replay() -> Result<()> {
         let r = helper(env!("CARGO_BIN_EXE_philoop-render"))
             .current_dir(root)
             .env("PATH", "")
-            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .env_remove("PHILOOP_PYTHON_COMPILER")
             .args(args)
             .output()?;
         ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
@@ -236,10 +236,10 @@ fn inspect_sources_without_tools() -> Result<()> {
         .err()
         .unwrap()
         .to_string()
-        .contains("AIRLATHE_PYTHON_COMPILER"));
+        .contains("PHILOOP_PYTHON_COMPILER"));
     let report = helper(env!("CARGO_BIN_EXE_philoop-render"))
         .env("PATH", "")
-        .env_remove("AIRLATHE_PYTHON_COMPILER")
+        .env_remove("PHILOOP_PYTHON_COMPILER")
         .args(["describe", "--section", "processors"])
         .output()?;
     let info: serde_json::Value = serde_json::from_slice(&report.stdout)?;
@@ -303,7 +303,7 @@ fn python_edits_and_cold_archive() -> Result<()> {
     let done = helper(env!("CARGO_BIN_EXE_philoop-render"))
         .current_dir(dir.path())
         .env("PATH", "")
-        .env_remove("AIRLATHE_PYTHON_COMPILER")
+        .env_remove("PHILOOP_PYTHON_COMPILER")
         .args(["processor-render"])
         .arg(&file)
         .args(["--authorize", &old, "--wav"])
@@ -630,7 +630,7 @@ fn cli_reports_fault_and_frame_without_publishing() -> Result<()> {
         let out = helper(env!("CARGO_BIN_EXE_philoop-render"))
             .current_dir(dir.path())
             .env("PATH", "")
-            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .env_remove("PHILOOP_PYTHON_COMPILER")
             .args(["processor-render", "chain.json", "--authorize", &chain.inspect()?, "--wav", "out.wav"])
             .output()?;
         assert!(!out.status.success() && !dir.path().join("out.wav").exists());
@@ -738,7 +738,7 @@ fn approved_batch_and_monitor_match_session() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let chain = patch()?;
     let reference = render(&chain, 96)?;
-    let project = json!({"version":1,"rate":48000,"frames":48000,"output":"wet","nodes":{
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":48000,"output":"wet","nodes":{
         "dry":{"op":"processor","stage":chain.chain[0]},
         "wet":{"op":"processor","stage":chain.chain[1],"inputs":{"audio":"dry"}}
     }});
@@ -747,7 +747,7 @@ fn approved_batch_and_monitor_match_session() -> Result<()> {
         let r = helper(env!("CARGO_BIN_EXE_philoop-render"))
             .current_dir(dir.path())
             .env("PATH", "")
-            .env_remove("AIRLATHE_PYTHON_COMPILER")
+            .env_remove("PHILOOP_PYTHON_COMPILER")
             .args(args)
             .output()?;
         ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));

@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()> {
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS sound_inverses(sequence INTEGER PRIMARY KEY, inverse TEXT NOT NULL)")?;
     ensure!(
         tx.execute(
             "INSERT INTO sound_inverses VALUES(?,?)",
@@ -20,11 +19,10 @@ pub(crate) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()
 
 // Remember only explicit, validated inverses. A later hand edit that happens
 // to restore the old value is still an overlapping edit, even on a playlist.
-pub(super) fn link(tx: &Transaction, seq: u64, target: &str) -> Result<()> {
+pub(crate) fn link(tx: &Transaction, seq: u64, target: &str) -> Result<()> {
     let (_, target) = target.rsplit_once('.').context("invalid target token")?;
     let target = target.parse::<u64>()?;
     ensure!(target < seq, "invalid reversal order");
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS playlist_reversals(sequence INTEGER PRIMARY KEY, target INTEGER NOT NULL)")?;
     tx.execute(
         "INSERT INTO playlist_reversals VALUES(?,?)",
         params![seq, target],
@@ -34,8 +32,7 @@ pub(super) fn link(tx: &Transaction, seq: u64, target: &str) -> Result<()> {
 
 fn paired(tx: &Transaction, seq: u64, last: u64) -> Result<BTreeSet<u64>> {
     let mut cancelled = BTreeSet::new();
-    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='playlist_reversals')",[],|r|r.get(0))?;
-    if exists {
+    {
         // A redo cancels its undo. Never skip a reversal of the requested
         // edit itself, or one whose target predates the requested edit.
         let mut q=tx.prepare("SELECT sequence,target FROM playlist_reversals WHERE target>? AND sequence<=? ORDER BY sequence DESC")?;
@@ -344,22 +341,17 @@ pub fn edit_history(path: &Path, expected: &str, actor: Option<&str>) -> Result<
     let tx = db.transaction()?;
     let (id, last) = store::head(&tx)?;
     ensure!(expected == format!("{id}.{last}"), "stale workspace token");
-    let exists = |name: &str| {
-        tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
-            [name],
-            |r| r.get::<_, bool>(0),
-        )
-    };
+    // A linked take has one history even when its editor changes hands.
+    let child = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM take_links WHERE child=0)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
+    let actor = actor.filter(|_| !child);
     let mut undo = Vec::new();
     let mut redo = Vec::new();
-    if exists("sound_inverses")? {
-        let links = if exists("playlist_reversals")? {
-            "playlist_reversals"
-        } else {
-            "(SELECT NULL AS sequence,NULL AS target)"
-        };
-        let mut q=tx.prepare(&format!("SELECT c.sequence,c.action,c.actor,i.sequence,r.target FROM changes c LEFT JOIN sound_inverses i USING(sequence) LEFT JOIN {links} r USING(sequence) ORDER BY c.sequence"))?;
+    {
+        let mut q=tx.prepare("SELECT c.sequence,c.action,c.actor,i.sequence,r.target FROM changes c LEFT JOIN sound_inverses i USING(sequence) LEFT JOIN playlist_reversals r USING(sequence) ORDER BY c.sequence")?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
             if row.get::<_, String>(1)? != "edit" {

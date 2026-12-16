@@ -7,7 +7,7 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 fn score(root: &Path, gain: f32) -> Result<()> {
-    let project = json!({"version":1,"rate":48000,"frames":32,"output":"print","nodes":{
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":32,"output":"print","nodes":{
         "dry":{"op":"sample","files":{"audio":"dry.wav"}},
         "print":{"op":"mix","inputs":{"x":"dry"},"params":{"x":gain}}
     }});

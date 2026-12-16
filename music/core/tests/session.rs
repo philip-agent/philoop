@@ -200,7 +200,7 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let cmd = json!({"op":"commit","version":1,"gesture":"draw","edits":[
       {"path":["notes","2"],"value":{"instrument":"tone","span":[1024,1152],"pitch":61,"velocity":64}}
     ]});
-    assert_eq!(s.preflight()?["schema"], 2);
+    assert_eq!(s.status()["schema"], "philoop.workspace/1");
     let release = s.command(cmd)?;
     assert!(release["operation"].is_string());
     drop(s);

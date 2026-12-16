@@ -240,7 +240,7 @@
     "manifest": "render result.manifest holds the saved JSON path",
     "audio": "batch::local::audio(manifest, name, [start,stop])",
     "state": "batch::read_bytes with action read_state or checkpoint",
-    "default_store": ".airlathe"
+    "default_store": ".philoop"
   },
   "plugins": {
     "CLAP": "effects, plain step changes",

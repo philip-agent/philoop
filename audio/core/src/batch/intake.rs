@@ -154,7 +154,7 @@ pub(super) fn sandbox_request(req: &Value) -> Result<Value> {
     // Only selected node dependencies authorize host reads. Never send private
     // metadata, attachments, or source files for unused branches to the guest.
     let mut subset = json!({
-        "version":p["version"], "rate":p["rate"], "frames":frames,
+        "format":p["format"], "rate":p["rate"], "frames":frames,
         "output":targets[0], "nodes":{}
     });
     if let Some(seed) = p.get("seed") {
@@ -235,7 +235,7 @@ mod tests {
 
     fn request(root: &Path) -> Value {
         json!({"root":root,"project":{
-            "version":1, "frames":16, "rate":48000, "seed":123, "output":"mix",
+            "format":"philoop.graph/1", "frames":16, "rate":48000, "seed":123, "output":"mix",
             "attachments":{"private":"other.txt"}, "metadata":{"note":"secret"},
             "nodes":{
                 "src":{"op":"kernel","source":"src/tone.rs"},

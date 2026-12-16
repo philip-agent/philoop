@@ -12,7 +12,7 @@ fn project(root: &Path) -> Result<Value> {
     fs::write(root.join("event.rs"), include_bytes!("producers.rs"))?;
     Ok(
         json!({"action":"render","root":root,"store":root.join("cache"),
-        "project":{"version":1,"rate":48000,"frames":48011,"output":"mix","seed":773,
+        "project":{"format":"philoop.graph/1","rate":48000,"frames":48011,"output":"mix","seed":773,
         "nodes":{"tone":{"op":"kernel","source":"event.rs","capabilities":{"range":true},
             "events":[{"frame":202,"id":1},{"frame":0,"id":2},{"frame":202,"id":3}]},
             "mix":{"op":"mix","inputs":{"direct":"tone"},"params":{"direct":0.5}}}}}),
@@ -151,11 +151,11 @@ fn network_rejects_wrong_width_and_nonfinite_channels() {
 }
 
 #[test]
-#[ignore = "requires a pinned local Docker image in AIRLATHE_SANDBOX_TEST_IMAGE"]
+#[ignore = "requires a pinned local Docker image in PHILOOP_SANDBOX_TEST_IMAGE"]
 fn real_container_transfers_only_ephemeral_finite_patch_audio() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let image = std::env::var("AIRLATHE_SANDBOX_TEST_IMAGE")?;
-    let project = json!({"version":1,"rate":48000,"frames":100,"output":"voice","nodes":{
+    let image = std::env::var("PHILOOP_SANDBOX_TEST_IMAGE")?;
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":100,"output":"voice","nodes":{
         "voice":{"op":"patch","graph":{"nodes":{"level":{"op":"control","value":0.125}},"outputs":["level"]}},
         "unused":{"op":"sample","files":{"audio":"absent.wav"}}}});
     let req = json!({"action":"host_sandbox","project":project,"root":tmp.path(),"image":image,"start":97,"stop":100});

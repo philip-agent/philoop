@@ -7,7 +7,7 @@ fn limits() -> Limits {
 
 fn fixture() -> Result<Value> {
     intake::sandbox_request(&json!({
-        "project":{"version":1,"rate":48000,"frames":16,"output":"mix",
+        "project":{"format":"philoop.graph/1","rate":48000,"frames":16,"output":"mix",
             "metadata":{"private":"text"},"attachments":{"private":"sibling"},
             "nodes":{"src":{"op":"patch","graph":{"nodes":{"x":{"op":"control","value":0.125}},"outputs":["x"]}},
             "mix":{"op":"mix","inputs":{"main":"src"},"params":{"main":0.25}},
@@ -156,7 +156,7 @@ fn docker_receives_local_socket_private_settings_and_no_mounts() {
     let (run, cleanup) = commands(
         Path::new("docker"),
         Path::new("/config"),
-        "airlathe-test",
+        "philoop-test",
         &limits,
     );
     let args: Vec<_> = run.get_args().map(|v| v.to_str().unwrap()).collect();
@@ -200,7 +200,7 @@ fn docker_receives_local_socket_private_settings_and_no_mounts() {
         "SystemRoot" | "HOME" | "USERPROFILE" | "TMP" | "TEMP" | "TMPDIR"
     )));
     let cleanup: Vec<_> = cleanup.get_args().map(|v| v.to_str().unwrap()).collect();
-    assert!(cleanup.ends_with(&["rm", "--force", "airlathe-test"]));
+    assert!(cleanup.ends_with(&["rm", "--force", "philoop-test"]));
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn cgroups_must_bound_memory_swap_cpu_and_processes() -> Result<()> {
 
 #[test]
 fn guest_requires_zero_capabilities_no_new_privileges_and_seccomp_filter() -> Result<()> {
-    let status = "Name:\tairlathe\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\n";
+    let status = "Name:\tphiloop\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\n";
     container::restrictions(status)?;
     for (field, value) in [("CapEff", "80"), ("NoNewPrivs", "0"), ("Seccomp", "1")] {
         let incomplete = status

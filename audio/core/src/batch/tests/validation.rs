@@ -1,7 +1,7 @@
 use super::*;
 
 fn project_with(node: Value) -> Value {
-    json!({"version":1, "rate":48000, "frames":73, "output":"fx", "nodes":{
+    json!({"format":"philoop.graph/1", "rate":48000, "frames":73, "output":"fx", "nodes":{
         "dry":{"op":"sample","files":{"audio":"a.wav"}},
         "fx": node
     }})
@@ -90,7 +90,8 @@ fn deep_chains_are_sorted_and_cycles_rejected() -> Result<()> {
     for pair in names.windows(2) {
         nodes[&pair[1]] = json!({"op":"mix","inputs":{"prev":pair[0]}});
     }
-    let mut p = json!({"version":1,"frames":100,"rate":48000,"nodes":nodes,"output":"1999"});
+    let mut p =
+        json!({"format":"philoop.graph/1","frames":100,"rate":48000,"nodes":nodes,"output":"1999"});
     assert_eq!(validate(&p)?, names);
     p["nodes"]["0"] = json!({"op":"mix","inputs":{"cycle":"1999"}});
     assert!(validate(&p).unwrap_err().to_string().contains("cycle"));

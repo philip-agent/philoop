@@ -914,11 +914,18 @@ impl Harness {
                         | "render_track"
                         | "restore_track"
                         | "reverse_edit"
+                        | "undo"
+                        | "redo"
                         | "import"
                 ) && result["score"].get("playlist").is_some()
                 {
+                    let (op, target) = if matches!(op, "undo" | "redo") {
+                        ("reverse_edit", &result["target"])
+                    } else {
+                        (op, &cmd["target"])
+                    };
                     let mut reply = json!({"receipt":{
-                        "op":op,"base":cmd["token"],"token":result["token"],"target":cmd["target"],
+                        "op":op,"base":cmd["token"],"token":result["token"],"target":target,
                         "effect":cmd["id"],"submitted":cmd["submitted"],
                         "reversible":result["reversible"],"path":desk.path()?
                     }});

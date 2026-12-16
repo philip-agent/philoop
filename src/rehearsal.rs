@@ -202,7 +202,7 @@ fn night_bloom_all_voices_and_taps_match_score() {
     let path = root.join("test.sqlite");
     let old = philoop::snapshot(&path, None).unwrap();
     let expected = d.reference();
-    // Frozen Night Bloom from Roomful 8d12a74, before moving the voices
+    // Night Bloom reference audio, before moving the voices
     // into Philoop. Check the echo taps, later sections and final release
     // independently of today's template, registry and render path.
     assert_eq!(expected.len(), 1_706_667);

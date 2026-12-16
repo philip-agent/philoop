@@ -21,7 +21,7 @@ fn app(root: &Path, name: &str) -> Command {
         .env("APPDATA", root)
         .env("PATH", root);
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("AIRLATHE_") {
+        if k.to_string_lossy().starts_with("PHILOOP_") && k != "PHILOOP_HOME" {
             cmd.env_remove(k);
         }
     }
@@ -347,7 +347,7 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     let path = root.join("test.sqlite");
     let mut cmd = app(root, "philoop-agent");
     if typed {
-        let compiler = std::env::var_os("AIRLATHE_PYTHON_COMPILER")
+        let compiler = std::env::var_os("PHILOOP_PYTHON_COMPILER")
             .expect("Supply a reviewed Philoop compiler");
         #[cfg(windows)]
         {
@@ -356,13 +356,13 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
             fs::create_dir_all(root.join("data"))?;
         }
         #[cfg(not(windows))]
-        cmd.env("AIRLATHE_PYTHON_COMPILER", compiler);
+        cmd.env("PHILOOP_PYTHON_COMPILER", compiler);
     } else {
         let tc = philoop_engine::processor::Toolchain::discover();
         for (key, value) in [
-            ("AIRLATHE_CLANG", tc.clang),
-            ("AIRLATHE_WASM_LD", tc.wasm_ld),
-            ("AIRLATHE_FAUST", tc.faust),
+            ("PHILOOP_CLANG", tc.clang),
+            ("PHILOOP_WASM_LD", tc.wasm_ld),
+            ("PHILOOP_FAUST", tc.faust),
         ] {
             cmd.env(
                 key,
@@ -641,7 +641,7 @@ fn six_language_project() -> Result<()> {
     let path = root.join("six.sqlite");
     let mut cmd = app(root, "philoop-agent");
     for (key, v) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("AIRLATHE_") {
+        if key.to_string_lossy().starts_with("PHILOOP_") {
             cmd.env(key, v);
         }
     }
@@ -697,11 +697,11 @@ fn six_language_project() -> Result<()> {
 }
 
 #[test]
-fn first_launch_keeps_the_roomful_home_separate() -> Result<()> {
+fn first_launch_ignores_unrelated_environment() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
-    let old = root.join("Roomful");
-    let demo = Path::new("Night Bloom - Studio").join("Night Bloom.sqlite");
+    let old = root.join("unrelated");
+    let demo = Path::new("Demos/Night Bloom").join("Night Bloom.sqlite");
     fs::create_dir_all(old.join(demo.parent().unwrap()))?;
     fs::write(old.join(&demo), b"existing song")?;
 
@@ -721,7 +721,7 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     let root = dir.path();
     let home = root.join("data");
     fs::create_dir_all(&home)?;
-    let occupied = home.join("Night Bloom - Studio");
+    let occupied = home.join("Demos");
     fs::write(&occupied, b"untouched")?;
     let mut agent = Client::new(app(root, "philoop-agent"))?;
     assert!(agent.call(json!({"op":"demo"})).is_err());

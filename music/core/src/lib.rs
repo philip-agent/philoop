@@ -1,7 +1,5 @@
 //! Native arrangement and transport over a verified Philoop workspace.
-// Keep the public import in the v1 instrument file byte-identical to the
-// archived source that earlier clients pinned in their projects.
-extern crate self as endpin_session;
+
 mod arrange;
 mod tools;
 use tools::batch;
@@ -23,10 +21,10 @@ pub use workspace::{
     apply_edits, diff, difference, edit_history, export_session, graph_drafts, insert_channels,
     link_take, mix_graph, open_session, pair_takes, project, project_with_prints,
     project_with_registry, render, save_graph_draft, show_workspace, take_base, take_links,
-    write_stem, Playback,
+    vacant_workspace, write_stem, Playback,
 };
 mod audio;
-mod migration;
+mod evidence;
 mod rides;
 mod score;
 mod selection;
@@ -47,16 +45,6 @@ use std::{
     sync::Arc,
 };
 use store::{Event, Group, History, Request, Store};
-
-/// A valid release would upgrade an unapproved v1 workspace.
-#[derive(Debug)]
-pub struct UpgradeRequired;
-impl std::fmt::Display for UpgradeRequired {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("workspace upgrade requires authorization")
-    }
-}
-impl std::error::Error for UpgradeRequired {}
 
 struct Pending {
     action: String,
@@ -197,23 +185,6 @@ impl Session {
     pub fn receipt(&self, id: &str) -> Result<Value> {
         self.store.receipt(id)
     }
-    /// Cold inspection only. Reads and checks historical inputs outside playback.
-    pub fn preflight(&self) -> Result<Value> {
-        ensure!(
-            !self.blocked && self.pending.is_empty(),
-            "wait for workspace recovery or outstanding writes"
-        );
-        self.store.preflight(&self.score.files)
-    }
-    /// Approve only this session's displayed, verified workspace and file pins.
-    pub fn authorize_upgrade(&mut self, preflight: &Value) -> Result<()> {
-        ensure!(
-            self.store.schema == 1 && &self.preflight()? == preflight,
-            "stale upgrade preflight"
-        );
-        self.store.approval = Some(Arc::new(preflight.clone()));
-        Ok(())
-    }
     pub fn object(&self, kind: &str, id: &str) -> Value {
         let Some(v) = self.score.raw[kind].get(id) else {
             return Value::Null;
@@ -246,8 +217,7 @@ impl Session {
         let undo = self.history.undo.last();
         let redo = self.history.redo.last();
         json!({
-            "schema":self.store.schema, "upgrade_required":self.store.schema==1 && self.store.approval.is_none(),
-            "upgrade_authorized":self.store.approval.is_some(),
+            "schema":store::SCHEMA,
             "token": self.store.token(), "version": self.version,
             "saved": self.saved, "pending": self.pending.len(),
             "frames": self.score.frames, "rate": self.score.rate,
@@ -486,8 +456,6 @@ impl Session {
         if noop && self.preview.is_none() {
             return Ok(self.reply(&[], None));
         }
-        let needs_approval =
-            durable && !noop && self.store.schema == 1 && self.store.approval.is_none();
         if same {
             diff.clear()
         } else if !noop {
@@ -502,7 +470,6 @@ impl Session {
                 &keys,
                 was_solo != (self.score.solos > 0),
                 self.version + 1,
-                needs_approval,
             ) {
                 if op == "cancel" {
                     // Cancelling must always discard the draft, even if a
@@ -515,11 +482,6 @@ impl Session {
                     return Err(e);
                 }
             }
-        }
-        if needs_approval {
-            self.score.restore(&inverse);
-            self.score.restore(restore_preview);
-            return Err(UpgradeRequired.into());
         }
         self.version += 1;
         self.preview = None;
@@ -538,11 +500,6 @@ impl Session {
                 changes_solo: false,
             });
             let req = Request {
-                approval: if self.pending.is_empty() {
-                    self.store.approval.clone()
-                } else {
-                    None
-                },
                 gesture: gesture_id,
                 generation: self.store.generation,
                 expected: self.store.seq + self.pending.len() as u64,
@@ -631,7 +588,6 @@ impl Session {
                 &keys,
                 was_solo != (self.score.solos > 0),
                 self.version,
-                false,
             )
         });
         if matches!(playback, Some(Err(_))) {
@@ -652,7 +608,6 @@ impl Session {
         Ok(())
     }
     fn failed(&mut self, error: String) -> Value {
-        self.store.invalidate(self.store.schema);
         self.eligible = (false, false);
         self.blocked = true;
         self.stop.stop();
@@ -686,16 +641,13 @@ impl Session {
                         break;
                     }
                     self.store.seq = seq;
-                    if self.store.schema == 1 {
-                        self.store.invalidate(2)
-                    }
                     self.saved = p.version;
                     let mut v = self.reply(&[], Some(&id));
                     v["kind"] = json!("saved");
                     v["saved"] = json!(self.saved);
                     out.push(v)
                 }
-                Event::External(edits, seq, h, schema) => {
+                Event::External(edits, seq, h) => {
                     self.store.generation += 1;
                     if self.blocked {
                         // The writer may already have queued later deltas.
@@ -707,7 +659,7 @@ impl Session {
                         self.blocked = false;
                     }
                     match self.external(edits, seq, h, &mut out) {
-                        Ok(()) => self.store.invalidate(schema),
+                        Ok(()) => (),
                         Err(e) => {
                             out.push(self.failed(format!("reloading workspace: {e:#}")));
                             self.store.reload(seq);
@@ -719,7 +671,7 @@ impl Session {
                     if !self.blocked && !self.pending.is_empty() {
                         out.push(self.failed("conflict: external edit won".into()))
                     }
-                    let schema = data["schema"].as_u64().unwrap() as u32;
+
                     let seq = data["token"]
                         .as_str()
                         .unwrap()
@@ -751,7 +703,6 @@ impl Session {
                                         keys,
                                         (self.score.solos > 0) != (score.solos > 0),
                                         self.version + 1,
-                                        false,
                                     ) {
                                         self.stop.stop();
                                         self.audio = None;
@@ -762,7 +713,7 @@ impl Session {
                                 self.stop.stop();
                                 self.audio = None;
                             }
-                            self.store.invalidate(schema);
+
                             self.store.seq = seq;
                             self.score = score;
                             self.history = h;

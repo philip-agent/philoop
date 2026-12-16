@@ -127,11 +127,11 @@ fn two_processes_one_playlist() -> Result<()> {
 }
 
 #[test]
-#[ignore = "explicit trusted ENDPIN_BATCH renderer"]
+#[ignore = "explicit trusted PHILOOP_RENDER renderer"]
 fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("print.sqlite");
-    let engine = std::env::var("ENDPIN_BATCH")?;
+    let engine = std::env::var("PHILOOP_RENDER")?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
@@ -171,7 +171,7 @@ fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
     let loaded = reopened.call(json!({"op":"open","path":path}))?;
     assert_eq!(&loaded["score"]["playlist"]["recipes"], recipes);
     job["token"] = loaded["token"].clone();
-    job["project"] = json!({"version":1,"rate":48000,"frames":4096,"output":"chop","nodes":{"chop":{"op":"sample","files":{"audio":original},"params":{"gain":0.5,"slices":[[0,2048,6000],[2048,4096,2000]]}}}});
+    job["project"] = json!({"format":"philoop.graph/1","rate":48000,"frames":4096,"output":"chop","nodes":{"chop":{"op":"sample","files":{"audio":original},"params":{"gain":0.5,"slices":[[0,2048,6000],[2048,4096,2000]]}}}});
     job["checked"] = json!(philoop::graph_digest(&job["project"])?);
     let second = reopened.call(job.clone())?;
     let (take, derived) = second["score"]["playlist"]["recipes"]
@@ -555,7 +555,7 @@ fn typed_python_chord_balance() -> Result<()> {
         Ok(serde_json::from_value(samples["audio"].clone())?)
     };
     let heard = live(&mut client, t)?;
-    let offline=client.call(json!({"op":"preview","engine":std::env::var("ENDPIN_BATCH")?,"token":t,"store":root.path().join("store"),"fresh":true,"start":0,"stop":8192,"targets":["score/instrument/low"]}))?;
+    let offline=client.call(json!({"op":"preview","engine":std::env::var("PHILOOP_RENDER")?,"token":t,"store":root.path().join("store"),"fresh":true,"start":0,"stop":8192,"targets":["score/instrument/low"]}))?;
     let batch: Vec<[f32; 2]> =
         serde_json::from_value(offline["targets"]["score/instrument/low"].clone())?;
     assert_eq!(batch.len(), 8192);

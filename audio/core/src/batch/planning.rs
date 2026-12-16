@@ -23,6 +23,7 @@ impl Baseline {
             .context("invalid manifest path")?
             .to_owned();
         let manifest = read_json(path)?;
+        archive::check_run(&manifest)?;
         let key = text(&manifest, "snapshot");
         ensure!(
             is_hash(key)

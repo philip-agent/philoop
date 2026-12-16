@@ -153,6 +153,10 @@ fn snapshot_with(
         let path = input(&root, name)?;
         if !published {
             ensure!(
+                sha(&assets.join(h.as_str().unwrap()).join("data"))? == *h,
+                "modified snapshot asset"
+            );
+            ensure!(
                 sha(&path)? == h.as_str().unwrap(),
                 "modified snapshot: {name}"
             );
@@ -618,7 +622,7 @@ mod tests {
 
     fn job(root: &Path, label: usize) -> Result<Job> {
         Job::new(json!({
-            "project": {"version":1,"frames":19,"rate":7,"output":"voice","metadata":label,
+            "project": {"format":"philoop.graph/1","frames":19,"rate":7,"output":"voice","metadata":label,
                 "nodes":{"voice":{"op":"kernel","source":"source.rs"}}},
             "root":root, "store":root.join("store"), "action":"render"
         }))

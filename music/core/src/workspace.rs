@@ -26,7 +26,7 @@ use revision::{check_files, publish, revision, view};
 
 use crate::{
     arrange::{arrange, names, object, rows},
-    migration,
+    evidence,
     score::Score,
     store, Registry,
 };
@@ -273,7 +273,13 @@ fn checkpoint(tx: &Transaction, mut cursor: i64) -> Result<Value> {
     }
     bail!("nothing to undo or redo")
 }
-fn connect(path: &Path, write: bool) -> Result<Connection> {
+pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection> {
+    store::check_header(path)?;
+    let db = open_database(path, write)?;
+    store::check_schema(&db, "main")?;
+    Ok(db)
+}
+fn open_database(path: &Path, write: bool) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
         if write {
@@ -311,7 +317,6 @@ fn read_checkpoint(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     let mut db = connect(path, false)?;
     let tx = db.transaction()?;
     let token = token(&tx)?;
-    let schema: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let (name, id, end): (String, String, i64) = tx.query_row(
         "SELECT origin,revision,(SELECT max(position) FROM history) FROM workspace",
         [],
@@ -320,7 +325,7 @@ fn read_checkpoint(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     let position = cursor(&tx)? + shift;
     ensure!(position >= 0 && position <= end, "nothing to undo or redo");
     let score = checkpoint(&tx, position)?;
-    let pins = migration::pins(&tx)?;
+    let pins = evidence::pins(&tx)?;
     drop(tx);
     let root = root(path)?;
     ensure!(
@@ -348,7 +353,7 @@ fn read_checkpoint(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     let mut v = view(p, files)?;
     v["origin"] = json!(id);
     v["token"] = json!(token);
-    v["schema"] = json!(schema);
+    v["schema"] = json!(store::SCHEMA);
     v["can_undo"] = json!(position > 0);
     v["can_redo"] = json!(position < end);
     Ok((v, pins, base))
@@ -368,7 +373,7 @@ fn archive(tx: &Transaction, root: &Path, files: &Value) -> Result<()> {
             |r| r.get(0),
         )?;
         ensure!(
-            migration::verify((!saved).then_some(tx), root, name, hash, &mut [0; 65536])?,
+            evidence::verify((!saved).then_some(tx), root, name, hash, &mut [0; 65536])?,
             "workspace input changed: {name}"
         );
         tx.execute(
@@ -396,14 +401,29 @@ fn staged_file(dir: &Path, shared: bool) -> Result<NamedTempFile> {
     }
     Ok(NamedTempFile::new_in(dir)?)
 }
+/// Reserve the whole SQLite name, including orphaned recovery data.
+/// Use link metadata so a dangling link is also an occupied destination.
+pub fn vacant_workspace(path: &Path) -> Result<()> {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match std::fs::symlink_metadata(&name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+            Ok(_) => bail!("Workspace or recovery files already exist. Choose a new name."),
+        }
+    }
+    Ok(())
+}
 fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> {
+    vacant_workspace(path)?;
     let dir = root(path)?;
     ensure!(
         dir == root(origin)?,
         "workspace and revision must be siblings"
     );
     let staged = staged_file(&dir, shared)?;
-    let mut db = connect(staged.path(), true)?;
+    let mut db = open_database(staged.path(), true)?;
     let tx = db.transaction()?;
     tx.execute_batch("CREATE TABLE workspace(identity TEXT,origin TEXT,revision TEXT,cursor INTEGER);
     CREATE TABLE history(position INTEGER PRIMARY KEY,score TEXT NOT NULL);
@@ -411,7 +431,14 @@ fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> 
     CREATE TABLE changes(sequence INTEGER PRIMARY KEY,action TEXT,actor TEXT,gesture TEXT,edits TEXT);
     CREATE TABLE evidence(digest TEXT,part INTEGER,data BLOB,PRIMARY KEY(digest,part));
     CREATE TABLE operations(id TEXT PRIMARY KEY,sequence INTEGER UNIQUE NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,edits TEXT NOT NULL,inverse TEXT NOT NULL);
-    PRAGMA user_version=2;")?;
+    CREATE TABLE sound_inverses(sequence INTEGER PRIMARY KEY, inverse TEXT NOT NULL);
+    CREATE TABLE playlist_reversals(sequence INTEGER PRIMARY KEY, target INTEGER NOT NULL);
+    CREATE TABLE take_links(name TEXT NOT NULL, identity TEXT PRIMARY KEY, base TEXT NOT NULL, child INTEGER NOT NULL);
+    CREATE TABLE take_roles(identity TEXT PRIMARY KEY, role TEXT NOT NULL);
+    CREATE TABLE take_view(slot INTEGER PRIMARY KEY, token TEXT, page INTEGER, frame INTEGER, track TEXT, placement TEXT);
+    CREATE TABLE graph_drafts(take TEXT,digest TEXT,draft TEXT NOT NULL,PRIMARY KEY(take,digest));")?;
+    tx.pragma_update(None, "application_id", store::APP_ID)?;
+    tx.pragma_update(None, "user_version", store::VERSION)?;
     tx.execute(
         "INSERT INTO workspace VALUES(?,?,?,0)",
         params![
@@ -424,15 +451,15 @@ fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> 
         ],
     )?;
     tx.execute("INSERT INTO history VALUES(0,?)", [v["score"].to_string()])?;
-    migration::upgrade(&tx, path, 0, None)?;
     archive(&tx, &dir, &v["files"])?;
     tx.commit()?;
     drop(db);
+    vacant_workspace(path)?;
     staged.persist_noclobber(path)?;
     Ok(read(path, 0)?.0)
 }
 fn new_workspace(path: &Path, v: &Value, parent: &Value, shared: bool) -> Result<Value> {
-    ensure!(!path.try_exists()?, "workspace already exists");
+    vacant_workspace(path)?;
     let origin = root(path)?.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
     let verified = revision::publish_access(&origin, v, parent, &json!({}), shared)?;
     create(path, &origin, &verified, shared)
@@ -480,7 +507,6 @@ fn save(
         )?;
         ensure!(own,"global {} may move another editor's work; inspect offset {shift} and pass checked, or explicitly request global:true",string(r,"op")?);
     }
-    migration::upgrade(&tx, path, seq, None)?;
     let mut pos = cursor(&tx)?;
     let gesture = if r["op"] == "edit" && r.get("gesture").is_some() {
         Some(string(r, "gesture")?)
@@ -527,10 +553,7 @@ fn save(
     };
     archive(&tx, &root(path)?, new_files)?;
     ensure!(
-        tx.execute(
-            "UPDATE workspace SET cursor=?,writer_serial=writer_serial+1",
-            [pos]
-        )? == 1,
+        tx.execute("UPDATE workspace SET cursor=?", [pos])? == 1,
         "workspace missing"
     );
     ensure!(
@@ -558,7 +581,7 @@ fn save(
     result["token"] = json!(format!("{id}.{}", seq + 1));
     result["edit_token"] = result["token"].clone();
     result["changed"] = json!(true);
-    result["schema"] = json!(2);
+    result["schema"] = json!(store::SCHEMA);
     result["can_undo"] = json!(pos > 0);
     result["can_redo"] = json!(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM history WHERE position>?)",
@@ -606,10 +629,6 @@ fn change(
     }
     let (mut v, mut pins, base) = read_base(path, shift)?;
     exact(&v, r)?;
-    ensure!(
-        v["schema"] == 2,
-        "upgrade requires explicit session approval or fork"
-    );
     let mut admissions = vec![];
     let mut detached = Vec::new();
     let mut candidates;
@@ -758,7 +777,7 @@ fn change(
             } else {
                 pins[name] = hash.clone();
             }
-            // A migrated historical pin may have no retained evidence. Only
+            // A historical pin may have no retained evidence. Only
             // archive reintroduced bytes when this writer supplies their pin.
             if v["files"].get(name).is_none() {
                 added[name] = hash.clone();
@@ -869,24 +888,26 @@ fn project_inner(
         .map_or(Ok(false), |s| s.as_bool().context("shared flag"))?;
     match op {
         "describe" => {
-            return Ok(json!({"version":1,"operations":[
+            return Ok(
+                json!({"workspace_schema":store::SCHEMA,"graph_format":"philoop.graph/1","revision_format":"philoop.revision/1","operations":[
                     "create","inspect","verify","verify_json","inspect_json","checkout","fork","publish",
                     "bundle","listen","route","changes","recover","edit","undo","redo","source","draft",
                     "digest","build","check","adopt","adopt_direct","preview_revert","revert",
                     "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","read_midi","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","save_revision","branch","diff","export_session","open_session","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","historical","token"],
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
-                        "abi":1,"typed_python":"AIRLATHE_PYTHON_COMPILER","approval":"authorized_digest",
+                        "abi":1,"typed_python":"PHILOOP_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
                     "starter":{"op":"native","version":crate::starter::VERSION,
                         "voices":["Keys","Pad","Bass","Pluck"],"delay":"frames",
-                        "sha256":&*crate::starter::DIGESTS},
+                        "sha256":&*crate::starter::DIGEST},
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
                     "modes":["--session","--follow","--pcm"],
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
                     "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
                     "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},
-                    "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}))
+                    "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
+            )
         }
         "calibrate"
         | "passes"
@@ -1014,7 +1035,7 @@ fn project_inner(
         "create" => {
             let base = r.get("project").cloned().unwrap_or_else(|| {
                 json!({
-                    "version":1,"rate":r.get("rate").unwrap_or(&json!(48000)),
+                    "format":"philoop.graph/1","rate":r.get("rate").unwrap_or(&json!(48000)),
                     "frames":r["frames"],"output":"silence",
                     "nodes":{"silence":{"op":"patch","graph":{
                         "nodes":{"zero":{"op":"control","value":0}},
@@ -1050,6 +1071,29 @@ fn project_inner(
         _ => {}
     }
     let path = path.canonicalize()?;
+    // Playlist undo always appends a checked inverse. The global cursor
+    // remains available for reading historical checkpoints and for scores
+    // without a Playlist. Resolve the receipt again under the expected head.
+    if matches!(op, "undo" | "redo") {
+        let (current, _) = read(&path, 0)?;
+        exact(&current, &r)?;
+        if current["score"].get("playlist").is_some() {
+            ensure!(
+                r.get("global").is_none() && r.get("target").is_none(),
+                "Use revert for a specific receipt"
+            );
+            let history = edit_history(&path, string(&r, "expected")?, Some(string(&r, "actor")?))?;
+            let target = history[usize::from(op == "redo")]
+                .last()
+                .with_context(|| format!("Nothing to {op}"))?;
+            let mut request = r.clone();
+            request["op"] = json!("revert");
+            request["target"] = json!(target);
+            let mut result = change(&path, &request, registry, "revert", prints)?;
+            result["target"] = json!(target);
+            return Ok(result);
+        }
+    }
     if matches!(
         op,
         "edit" | "undo" | "redo" | "adopt" | "adopt_direct" | "check" | "preview_revert" | "revert"
@@ -1166,7 +1210,7 @@ fn history_request(path: &Path, r: &Value) -> Result<Value> {
         }
         ensure!(pos == wanted, "incomplete history");
         let p = project_score(&base, &score)?;
-        let files = check_files(&p, &dir, &migration::pins(&tx)?)?;
+        let files = check_files(&p, &dir, &evidence::pins(&tx)?)?;
         let mut historical = view(p, files)?;
         historical["token"] = r["expected"].clone();
         historical["origin"] = base["id"].clone();
@@ -1194,6 +1238,7 @@ fn history_request(path: &Path, r: &Value) -> Result<Value> {
     ensure!(r["expected"] == token, "stale workspace token");
     let name = string(r, "name")?;
     let dest = Path::new(string(r, "out")?);
+    vacant_workspace(dest)?;
     let digest: String = tx.query_row("SELECT digest FROM files WHERE name=?", [name], |row| {
         row.get(0)
     })?;
@@ -1211,6 +1256,7 @@ fn history_request(path: &Path, r: &Value) -> Result<Value> {
         pos > 0 && philoop_engine::batch::sha(file.path())? == digest,
         "missing or corrupt archive"
     );
+    vacant_workspace(dest)?;
     file.persist_noclobber(dest)?;
     Ok(json!({"sha256":digest,"token":token}))
 }

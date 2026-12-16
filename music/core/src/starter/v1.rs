@@ -1,6 +1,6 @@
 //! Compiler-free instruments. The archived Rust is data, never compiled on open.
+use crate::{Delay, Effect, Processor, Voice};
 use anyhow::{bail, Context, Result};
-use endpin_session::{Delay, Effect, Processor, Voice};
 use serde_json::Value;
 use std::{f64::consts::TAU, sync::Arc};
 

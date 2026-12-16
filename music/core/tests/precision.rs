@@ -53,12 +53,15 @@ fn unused_region_and_tempo_are_bound_even_when_nodes_match() -> Result<()> {
             &other,
             json!({"op":"publish","out":ordinary,"expected":w["token"]}),
         )?;
-        let mut legacy: Value = serde_json::from_slice(&fs::read(&ordinary)?)?;
-        assert_eq!(legacy["metadata"]["endpin"]["version"], 1);
-        *legacy["metadata"]["arrangement"]
+        let mut ordinary_graph: Value = serde_json::from_slice(&fs::read(&ordinary)?)?;
+        assert_eq!(
+            ordinary_graph["metadata"]["philoop"]["format"],
+            "philoop.revision/1"
+        );
+        *ordinary_graph["metadata"]["arrangement"]
             .pointer_mut(field)
             .unwrap() = serde_json::from_str(literal)?;
-        fs::write(&changed, legacy.to_string())?;
+        fs::write(&changed, ordinary_graph.to_string())?;
         assert!(project(&changed, json!({"op":"verify","expected":b["id"]})).is_err());
         assert_eq!(a["project"]["nodes"], b["project"]["nodes"]);
         assert_ne!(a["id"], b["id"]);

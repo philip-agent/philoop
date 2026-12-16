@@ -95,7 +95,7 @@ pub fn prepare(out: &Path) -> Result<()> {
                 );
             }
         }
-        let score = json!({"version":1,"rate":48000,"frames":768000,"seed":103,"nodes":nodes,"output":"deck"});
+        let score = json!({"format":"philoop.graph/1","rate":48000,"frames":768000,"seed":103,"nodes":nodes,"output":"deck"});
         fs::write(
             out.join(format!("{variant}.json")),
             serde_json::to_vec_pretty(&score)?,

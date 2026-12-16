@@ -1284,5 +1284,5 @@
   "output": "print",
   "rate": 48000,
   "seed": 374,
-  "version": 1
+  "format": "philoop.graph/1"
 }

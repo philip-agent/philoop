@@ -32,7 +32,7 @@ use uuid::Uuid;
 /// compiler path and never look in the opened song or working directory.
 #[cfg(windows)]
 pub fn use_bundled_compiler() {
-    const KEY: &str = "AIRLATHE_PYTHON_COMPILER";
+    const KEY: &str = "PHILOOP_PYTHON_COMPILER";
     if std::env::var_os(KEY).is_none() {
         if let Ok(exe) = std::env::current_exe() {
             let compiler = exe.with_file_name("philoop-python.exe");
@@ -86,27 +86,11 @@ fn song_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
     Ok(tempfile::NamedTempFile::new_in(dir)?)
 }
 
-// A saved JSON becomes the required origin of any checkout made from it.
-// Philoop’s publish operation currently stages private files even with shared
-// set. Keep the seal entirely in Philoop, and verify the sibling we install.
 fn publish_song(path: &Path, token: &str, out: &Path) -> Result<Value> {
-    let root = path.parent().context("Missing song folder")?;
-    ensure!(out.parent() == Some(root), "Save beside the song");
-    let sealed = tempfile::Builder::new()
-        .suffix(".json")
-        .make_in(root, |p| {
-            ep::project(path, json!({"op":"publish","expected":token,"out":p}))
-                .map_err(std::io::Error::other)
-        })?;
-    let mut copy = song_file(root)?;
-    std::io::copy(&mut fs::File::open(sealed.path())?, &mut copy)?;
-    copy.as_file().sync_all()?;
-    let verified = ep::project(
-        copy.path(),
-        json!({"op":"verify","expected":sealed.as_file()["id"]}),
-    )?;
-    copy.persist_noclobber(out)?;
-    Ok(verified)
+    ep::project(
+        path,
+        json!({"op":"publish","expected":token,"out":out,"shared":true}),
+    )
 }
 fn editable(path: &Path) -> Result<PathBuf> {
     let p = if path.exists() {
@@ -124,7 +108,7 @@ fn editable(path: &Path) -> Result<PathBuf> {
                 .to_string_lossy()
                 .to_ascii_lowercase()
                 .as_str(),
-            ".endpin" | ".airlathe"
+            ".philoop"
         )),
         "Check out the snapshot in a writable song folder first."
     );
@@ -213,10 +197,6 @@ impl Desk {
     }
     fn open(&mut self, path: PathBuf, cmd: &Value, desktop: bool) -> Result<Value> {
         let mut view = snapshot(&path, None)?;
-        ensure!(
-            view["schema"] == 2,
-            "Open a current Philoop workspace or check out a new copy from a reviewed project."
-        );
         if let Some(identity) = cmd.get("identity") {
             ensure!(
                 identity.as_str().is_some()
@@ -234,14 +214,7 @@ impl Desk {
                 song["history"] = json!(ep::edit_history(
                     &path,
                     field(&view, "token")?,
-                    if view["links"]
-                        .as_array()
-                        .is_some_and(|links| links.iter().any(|l| l["child"] == false))
-                    {
-                        None
-                    } else {
-                        Some("musician")
-                    }
+                    Some("musician")
                 )?);
             }
             json!({"song":song,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
@@ -298,13 +271,13 @@ impl Desk {
                     } else {
                         "Night Bloom"
                     };
-                    let dir = home()?.join(format!("{title} - Studio"));
+                    let dir = home()?.join("Demos").join(title);
                     fs::create_dir_all(&dir)?;
                     editable(&dir.join(format!("{title}.sqlite")))?
                 } else {
                     target()?
                 };
-                if op == "new" || (op == "demo" && !path.exists()) {
+                if op == "new" || (op == "demo" && !path.try_exists()?) {
                     ensure!(
                         sqlite(&path) && path.symlink_metadata().is_err(),
                         "Choose a new .sqlite name"
@@ -317,6 +290,13 @@ impl Desk {
                         field(cmd, "digest")? == field(&report, "project_sha256")?,
                         "Project changed. Review this JSON before opening"
                     );
+                    ensure!(
+                        report["project"]["metadata"]["arrangement"]["score"].is_object(),
+                        "Open a Philoop song. Inspect raw graphs or print them to a Playlist."
+                    );
+                    if desktop {
+                        display::song(&path, &report)?;
+                    }
                     if report["id"].is_string() {
                         ep::project(
                             &path,
@@ -401,12 +381,12 @@ impl Desk {
                 let path = self.path()?;
                 let v = snapshot(path, None)?;
                 let mut song = display::song(path, &v)?;
-                if v["score"].get("playlist").is_some()
-                    && ep::take_links(path)?
-                        .as_array()
-                        .is_some_and(|links| links.iter().any(|l| l["child"] == false))
-                {
-                    song["history"] = json!(ep::edit_history(path, field(&v, "token")?, None)?);
+                if v["score"].get("playlist").is_some() {
+                    song["history"] = json!(ep::edit_history(
+                        path,
+                        field(&v, "token")?,
+                        Some("musician")
+                    )?);
                 }
                 return Ok(json!({"song":song,"status":"Shared edit received"}));
             }
@@ -430,6 +410,9 @@ impl Desk {
         }
         let path = self.path()?.to_owned();
         let keys: &[&str] = match op {
+            "undo" | "redo" if desktop && cmd["direct"] == true => {
+                &["op", "token", "direct", "checked"]
+            }
             "undo" | "redo" | "workspace_undo" | "workspace_redo" => &["op", "token", "checked"],
             "processor_undo" | "processor_redo" | "preview_revert" => &["op", "token", "target"],
             "revert" => &["op", "token", "target", "checked"],
@@ -508,6 +491,21 @@ impl Desk {
                 self.grants.allow(id)?;
                 Ok(json!({"status":"Processor approved for this session"}))
             }
+            "undo" | "redo"
+                if desktop && cmd["direct"] == true && view["score"].get("playlist").is_some() =>
+            {
+                let history = ep::edit_history(&path, token, Some(actor))?;
+                let target = history[usize::from(op == "redo")]
+                    .last()
+                    .context("No matching edit to reverse")?;
+                let preview = run(json!({"op":"preview_revert","target":target}))?;
+                ep::project_with_prints(
+                    &path,
+                    json!({"op":op,"expected":token,"actor":actor,"checked":preview["digest"],"approved_comp":true}),
+                    self.grants.registry(),
+                    &Value::Null,
+                )
+            }
             "undo" | "redo" => {
                 run(json!({"op":op,"playable":true,"checked":field(cmd,"checked")?}))
             }
@@ -581,6 +579,8 @@ impl Desk {
                 let id = Uuid::new_v4().simple().to_string();
                 let player = path.with_file_name(format!("Musician-{}.sqlite", &id[..12]));
                 let agent = path.with_file_name(format!("Agent-{}.sqlite", &id[..12]));
+                ep::vacant_workspace(&player)?;
+                ep::vacant_workspace(&agent)?;
                 let a = self.branch(token, &player)?;
                 let b = self.branch(token, &agent)?;
                 ep::pair_takes(
@@ -714,10 +714,6 @@ impl Desk {
                 run(json!({"op":"edit","edits":edits}))
             }
             "import" | "print_graph" => {
-                ensure!(
-                    view["schema"] == 2,
-                    "Open a current workspace before importing audio"
-                );
                 let printed = if op == "print_graph" {
                     ensure!(
                         view["score"].get("playlist").is_some(),

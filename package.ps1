@@ -45,15 +45,15 @@ try {
         if ($LASTEXITCODE) { throw "Packaged $Tool discovery failed." }
     }
     $PreviousPackage = $env:PHILOOP_PACKAGE
-    $PreviousCompiler = $env:AIRLATHE_PYTHON_COMPILER
+    $PreviousCompiler = $env:PHILOOP_PYTHON_COMPILER
     try {
         $env:PHILOOP_PACKAGE = $Out
-        $env:AIRLATHE_PYTHON_COMPILER = Join-Path $Out 'philoop-python.exe'
+        $env:PHILOOP_PYTHON_COMPILER = Join-Path $Out 'philoop-python.exe'
         cargo test --locked --release --target $HostTriple --test native -- --include-ignored --skip native_proof_standalone --skip six_language_project
         if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop or agent checks failed.' }
     } finally {
         $env:PHILOOP_PACKAGE = $PreviousPackage
-        $env:AIRLATHE_PYTHON_COMPILER = $PreviousCompiler
+        $env:PHILOOP_PYTHON_COMPILER = $PreviousCompiler
     }
 } finally {
     Pop-Location

@@ -68,15 +68,15 @@ fn main() -> Result<()> {
                 "pip install",
                 "setup-python",
                 "#!/usr/bin/env python",
-                "endpin_python",
+                "philoop_python",
                 "pythonpath",
                 "py_initialize",
                 "cdylib",
                 "maturin",
-                "import endpin",
-                "import airlathe",
-                "from endpin",
-                "from airlathe",
+                "import philoop",
+                "import philoop",
+                "from philoop",
+                "from philoop",
             ] {
                 ensure!(!folded.contains(bad), "{name} mentions {bad}");
             }
@@ -90,7 +90,7 @@ fn main() -> Result<()> {
                         matches!(name, "core/src/program.rs" | "core/src/workspace.rs")
                             && (line.contains("language::python")
                                 || line.contains("\"python\"")
-                                || line.contains("airlathe_python_compiler")),
+                                || line.contains("philoop_python_compiler")),
                         "review runtime reference {name}: {line}"
                     );
                 }

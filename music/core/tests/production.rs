@@ -255,12 +255,12 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
 }
 
 #[test]
-#[ignore = "trusted ENDPIN_BATCH executable"]
+#[ignore = "trusted PHILOOP_RENDER executable"]
 fn independent_graph_preview_and_render() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.sqlite");
     let v = media(&db)?;
-    let binary = std::env::var("ENDPIN_BATCH")?;
+    let binary = std::env::var("PHILOOP_RENDER")?;
     let store = dir.path().join("store");
     let rendered = project(
         &db,

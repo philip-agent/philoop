@@ -55,7 +55,7 @@ fn stereo_pairs_in_sorted_order_and_bounded_files() -> Result<()> {
 }
 
 #[test]
-#[ignore = "trusted ENDPIN_AUDIO for a file-only backing graph rehearsal"]
+#[ignore = "trusted PHILOOP_OUTPUT for a file-only backing graph rehearsal"]
 fn replay_last_pair_through_renderer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -77,7 +77,7 @@ fn replay_last_pair_through_renderer() -> Result<()> {
     let output = root.join("heard.wav");
     let plan = json!({"mode":"rehearse","source":source,"take":root.join("dry.wav"),"monitor_file":output,
         "backing":packed["path"],"graph":packed["graph"],"output_channels":2});
-    capture(Path::new(&std::env::var("ENDPIN_AUDIO")?), &plan)?;
+    capture(Path::new(&std::env::var("PHILOOP_OUTPUT")?), &plan)?;
     let mut wav = hound::WavReader::open(output)?;
     assert_eq!(wav.duration(), 128);
     for (i, x) in wav.samples::<f32>().enumerate() {

@@ -2,6 +2,17 @@
 use super::*;
 
 /// Verify without executing source code or opening any external plugin.
+pub(super) fn check_run(m: &Value) -> Result<()> {
+    ensure!(
+        m["format"] == "philoop.run/1"
+            && matches!(m["retain"].as_str(), Some("all" | "targets" | "metrics"))
+            && m["nodes"]
+                .as_object()
+                .is_some_and(|nodes| nodes.values().all(|i| i["retained"].is_boolean())),
+        "expected a philoop.run/1 manifest"
+    );
+    Ok(())
+}
 pub fn verify(manifest: &Path, export: Option<&Path>, node: Option<&str>) -> Result<()> {
     let store = manifest
         .parent()
@@ -47,6 +58,8 @@ fn verify_manifest(
     node: Option<&str>,
     mut stamps: Option<&mut Map>,
 ) -> Result<Value> {
+    check_run(m)?;
+    let _guard = collection::lock(store, false, false)?.context("unrecognized store")?;
     let snapshot = text(m, "snapshot");
     ensure!(is_hash(snapshot), "invalid snapshot");
     let root = store.join("projects").join(snapshot);
@@ -71,23 +84,13 @@ fn verify_manifest(
         ensure!(sha(&path)? == *h, "snapshot input changed: {name}");
     }
     let keys = identity::recipes(&p, &order, &m["files"], &m["environment"], false, false)?;
-    let policy = m
-        .get("retain")
-        .map_or(Some("all"), Value::as_str)
-        .context("invalid retention")?;
-    ensure!(
-        matches!(policy, "all" | "targets" | "metrics"),
-        "invalid retention"
-    );
+    let policy = text(m, "retain");
     for name in &order {
         let info = &m["nodes"][name];
         let key = text(info, "key");
         ensure!(is_hash(key), "invalid object identifier");
         let keep = policy == "all" || (policy == "targets" && targets.contains(name));
-        ensure!(
-            info.get("retained").unwrap_or(&Value::Bool(true)) == keep,
-            "invalid retention"
-        );
+        ensure!(info["retained"] == keep, "invalid retention");
         if !keep {
             continue;
         }
@@ -106,12 +109,7 @@ fn verify_manifest(
                 "object metadata changed: {name}"
             );
         }
-        if !keys[name].is_null()
-            && (m["storage"].get("checkpoint_bytes").is_some()
-                || info.get("computed_frames").is_some()
-                || info.get("recipe").is_some()
-                || info.get("chunks").is_some())
-        {
+        if !keys[name].is_null() {
             ensure!(
                 info.get("recipe").unwrap_or(&info["key"]) == &keys[name],
                 "object recipe differs from node: {name}"
@@ -141,6 +139,8 @@ fn verify_manifest(
 
 /// Publish only after the renderer and any disposable worker have completed.
 pub fn publish(store: &Path, manifest: &Value) -> Result<PathBuf> {
+    check_run(manifest)?;
+    let _guard = collection::lock(store, false, false)?.context("unrecognized store")?;
     let runs = store.join("runs");
     fs::create_dir_all(&runs)?;
     let path = runs.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
@@ -391,6 +391,7 @@ pub(super) fn dispatch(req: &Value) -> Result<Value> {
                 .context("invalid manifest location")?;
             let _guard = collection::lock(store, false, false)?;
             let manifest = read_json(path)?;
+            check_run(&manifest)?;
             let snapshot = text(&manifest, "snapshot");
             ensure!(
                 is_hash(snapshot)

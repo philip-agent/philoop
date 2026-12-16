@@ -10,7 +10,7 @@ fn sample(path: &Path, params: Value, rate: usize, [start, stop]: Span) -> Resul
         "action":"pinned", "hashes":{}, "pinned":{}, "environment":{},
         "job":work.path(), "destination":work.path(), "root":path.parent(),
         "start":start, "stop":stop,
-        "project":{"version":1, "rate":rate, "frames":stop, "output":"x", "nodes":{"x":node}}
+        "project":{"format":"philoop.graph/1", "rate":rate, "frames":stop, "output":"x", "nodes":{"x":node}}
     });
     let result = native(request)?;
     let row = &result["plan"]["nodes"]["x"];
@@ -476,7 +476,7 @@ fn native_rate_preserves_signed_zero_in_both_directions() -> Result<()> {
 #[test]
 fn mix_recipe_order_matches_cached_and_fresh_audio() -> Result<()> {
     let mut f = Fixture::new(
-        json!({"version":1,"rate":48000,"frames":17,"output":"out","nodes":{
+        json!({"format":"philoop.graph/1","rate":48000,"frames":17,"output":"out","nodes":{
             "voice":{"op":"patch","graph":{"nodes":{"v":{"op":"control","value":0.5}},"outputs":["v"]}},
             "out":{"op":"mix","inputs":{"a":"voice","b":"voice","c":"voice"},"params":{"a":1_u64<<60,"b":-(1_i64<<60),"c":1}}
         }}),

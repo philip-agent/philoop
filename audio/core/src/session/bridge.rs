@@ -273,7 +273,7 @@ pub(super) fn start(
     feedback: Arc<driver::Feedback>,
     binary: Option<std::path::PathBuf>,
 ) -> Result<JoinHandle<()>> {
-    let path = if let Some(path) = binary.or_else(|| env::var_os("AIRLATHE_AUDIO").map(Into::into))
+    let path = if let Some(path) = binary.or_else(|| env::var_os("PHILOOP_OUTPUT").map(Into::into))
     {
         path
     } else {
@@ -319,7 +319,7 @@ fn start_with(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
-        .context("start matching philoop-output (set AIRLATHE_AUDIO)")?;
+        .context("start matching philoop-output (set PHILOOP_OUTPUT)")?;
     let mut child = scopeguard::guard(child, |mut c| {
         let _ = c.kill();
         let _ = c.wait();
@@ -457,7 +457,7 @@ fn isolation_ring_fences_pcm_already_queued() {
 // can open the same named mapping after startup.
 #[test]
 fn cross_process_cutoff() -> Result<()> {
-    const KEY: &str = "AIRLATHE_TEST_OUTPUT_LINK";
+    const KEY: &str = "PHILOOP_TEST_OUTPUT_LINK";
     if let Ok(name) = env::var(KEY) {
         let mut receiver = Receiver {
             link: Arc::new(Link::map(name, false)?),

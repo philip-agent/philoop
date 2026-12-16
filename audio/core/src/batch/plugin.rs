@@ -411,12 +411,12 @@ impl<'a> Adapter<'a> {
         let mut out = input
             .map(|s| Signal::new(s.channels, s.frames))
             .transpose()?;
-        // SAFETY: The trusted adapter owns its return buffer until airlathe_free.
+        // SAFETY: The trusted adapter owns its return buffer until philoop_free.
         // All pointer arguments are backed by storage lasting through the call.
         unsafe {
             let lib = libloading::Library::new(self.0)?;
-            let run = lib.get::<Run>(b"airlathe_run\0")?;
-            let free = lib.get::<Free>(b"airlathe_free\0")?;
+            let run = lib.get::<Run>(b"philoop_run\0")?;
+            let free = lib.get::<Free>(b"philoop_free\0")?;
             let raw = run(
                 path.as_ptr(),
                 index.try_into()?,

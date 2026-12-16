@@ -11,7 +11,7 @@ pub fn graph_drafts(path: &Path, expected: &str) -> Result<Value> {
         "Take changed while reading graph drafts"
     );
     let mut out = vec![];
-    if tx.table_exists(None, "graph_drafts")? {
+    {
         let mut q = tx.prepare("SELECT take,digest,draft FROM graph_drafts")?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
@@ -38,7 +38,6 @@ pub fn save_graph_draft(path: &Path, r: &Value) -> Result<()> {
         token(&tx)? == r["token"],
         "Take changed. Keep this draft and review the latest print."
     );
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS graph_drafts(take TEXT,digest TEXT,draft TEXT NOT NULL,PRIMARY KEY(take,digest))")?;
     let prior: Option<String> = tx
         .query_row(
             "SELECT draft FROM graph_drafts WHERE take=? AND digest=?",

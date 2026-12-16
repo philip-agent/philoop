@@ -60,7 +60,7 @@ impl Fixture {
 
 fn example(root: &Path, work: &Path) -> Value {
     let graph = json!({"nodes":{"v":{"op":"control","value":0.5}},"outputs":["v"]});
-    let p = json!({"version":1,"frames":17,"rate":8,"output":"out",
+    let p = json!({"format":"philoop.graph/1","frames":17,"rate":8,"output":"out",
     "attachments":{"context":"context.md"},"nodes":{
         "voice":{"op":"patch","graph":graph},
         "out":{"op":"mix","inputs":{"a":"voice","b":"voice"},"params":{"a":0.25,"b":-0.5}}
@@ -81,6 +81,7 @@ fn snapshot_detects_changes_and_never_links_a_mutable_source() -> Result<()> {
     fs::write(&src, b"old")?;
     let request = example(root.path(), work.path());
     let job = Job::new(request.clone())?;
+    drop(collection::lock(&job.store, true, false)?);
     fs::write(&src, b"new")?;
     assert!(store::snapshot(&job, &mut json!({}))
         .unwrap_err()
@@ -204,7 +205,7 @@ fn sparse_preview_skips_invalid_audio_between_windows() -> Result<()> {
     data.data[99_999] = 0.5;
     write_wave(&root.path().join("a.wav"), 48000, &data)?;
     let mut req = example(root.path(), work.path());
-    req["project"] = json!({"version":1,"frames":100000,"rate":48000,"output":"out",
+    req["project"] = json!({"format":"philoop.graph/1","frames":100000,"rate":48000,"output":"out",
         "nodes":{"out":{"op":"sample","files":{"audio":"a.wav"}}}});
     req["action"] = json!("preview");
     req["destination"] = json!(work.path());

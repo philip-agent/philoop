@@ -127,7 +127,7 @@ pub fn revisit(out: &Path, wav: &Path, midi: &Path) -> Result<()> {
         .as_array_mut()
         .context("missing events")?
         .retain(|e| num(&e["frame"]) < frames);
-    let p = json!({"version":1,"rate":rate,"frames":frames,"nodes":{
+    let p = json!({"format":"philoop.graph/1","rate":rate,"frames":frames,"nodes":{
         "stem":{"op":"sample","files":{"audio":"excerpt.wav"}},
         "reply":{"op":"kernel","source":"takes.rs","inputs":{"source":"stem"},"events":events},
         "combined":{"op":"mix","inputs":{"lead":"stem","grains":"reply"},"params":{"grains":0.81}}

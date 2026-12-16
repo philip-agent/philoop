@@ -12,7 +12,7 @@ fn score(root: &Path, frames: usize, gain: f64) -> Result<()> {
     if !voice.exists() {
         write(&voice, 1, &vec![0.25; frames])?;
     }
-    let project = json!({"version":1,"rate":48000,"frames":frames,"output":"out","nodes":{
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":frames,"output":"out","nodes":{
         "v":{"op":"sample","files":{"audio":"voice.wav"}},
         "out":{"op":"mix","inputs":{"x":"v"},"params":{"x":gain}}
     }});
@@ -36,7 +36,7 @@ fn retire(root: &Path, run: &Value) -> Result<Value> {
 fn retirement_preserves_shared_content_and_predicts_physical_usage() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     assert_eq!(cli(root, &["inventory"])?["bytes"], 0);
     assert_eq!(cli(root, &["collect", "--apply"])?["reclaimable_bytes"], 0);
     assert!(!store.exists());
@@ -165,7 +165,7 @@ fn unknown_foreign_and_tampered_runs_block_all_deletions() -> Result<()> {
             "collect",
             "--apply",
             "--retire",
-            &format!(".airlathe/runs/{}.json", "1".repeat(32)),
+            &format!(".philoop/runs/{}.json", "1".repeat(32)),
         ],
         "unknown run",
     )?;
@@ -199,7 +199,7 @@ fn unexpected_files_and_corruption_prevent_even_orphan_removal() -> Result<()> {
     let root = tmp.path();
     score(root, 64, 1.0)?;
     let run = render(root)?;
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     let obj = store
         .join("objects")
         .join(run["nodes"]["v"]["key"].as_str().unwrap());
@@ -236,7 +236,7 @@ fn orphan_cleanup_leaves_unmanaged_files_alone() -> Result<()> {
     let root = tmp.path();
     score(root, 64, 1.0)?;
     let run = render(root)?;
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     let pending = store.join("objects/tmp-scratch");
     fs::create_dir(&pending)?;
     let paths = [
@@ -263,11 +263,11 @@ fn orphan_cleanup_leaves_unmanaged_files_alone() -> Result<()> {
 }
 
 #[test]
-fn only_verified_legacy_runs_authorize_creating_a_lock() -> Result<()> {
+fn unmarked_stores_are_never_adopted() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    let store = root.join(".airlathe");
-    let lock = store.join(".endpin.lock");
+    let store = root.join(".philoop");
+    let lock = store.join(".philoop.lock");
     let chunks = store.join("chunks");
     fs::create_dir_all(&chunks)?;
     let raw = root.join("unrelated");
@@ -277,22 +277,25 @@ fn only_verified_legacy_runs_authorize_creating_a_lock() -> Result<()> {
     fs::create_dir(store.join("runs"))?;
     let bad = store.join("runs").join(format!("{}.json", "0".repeat(32)));
     fs::write(&bad, "{}")?;
-    fails(root, &["collect", "--apply"], "missing project snapshot")?;
+    fails(root, &["collect", "--apply"], "unrecognized store")?;
     assert!(!lock.exists());
     assert_eq!(fs::read_to_string(&bad)?, "{}");
     fs::remove_file(bad)?;
     fails(root, &["collect", "--apply"], "unrecognized store")?;
     assert_eq!(fs::read(&item)?, fs::read(raw)?);
     assert!(!lock.exists());
-
+    score(root, 64, 1.0)?;
+    assert!(render(root).is_err());
+    assert!(!lock.exists());
+    let fresh = tempfile::tempdir()?;
+    let root = fresh.path();
     score(root, 64, 1.0)?;
     let run = render(root)?;
+    let lock = root.join(".philoop/.philoop.lock");
     fs::remove_file(&lock)?;
-    let plan = cli(root, &["collect", "--retire", manifest(&run)])?;
-    assert!(plan["reclaimable_bytes"].as_u64().unwrap() > 0);
+    assert!(retire(root, &run).is_err());
+    assert!(Path::new(manifest(&run)).is_file());
     assert!(!lock.exists());
-    assert_eq!(retire(root, &run)?["projected_bytes"], 0);
-    assert!(lock.is_file());
     Ok(())
 }
 
@@ -302,7 +305,7 @@ fn linked_markers_must_never_authorize_deletion() -> Result<()> {
     let root = tmp.path();
     score(root, 64, 1.0)?;
     let run = render(root)?;
-    let marker = root.join(".airlathe/.endpin.lock");
+    let marker = root.join(".philoop/.philoop.lock");
     fs::hard_link(&marker, root.join("other.lock"))?;
     fails(
         root,
@@ -321,12 +324,12 @@ fn path_normalization_never_hides_links_to_a_store_or_chunk() -> Result<()> {
     let root = tmp.path();
     score(root, 64, 1.0)?;
     let run = render(root)?;
-    let store = root.join(".airlathe");
+    let store = root.join(".philoop");
     symlink(&store, root.join("alias"))?;
     for (alias, reason) in [
         ("alias", "plain store entry"),
         ("missing/../alias", "missing directory"),
-        ("alias/../.airlathe", "plain store entry"),
+        ("alias/../.philoop", "plain store entry"),
     ] {
         fails(
             root,

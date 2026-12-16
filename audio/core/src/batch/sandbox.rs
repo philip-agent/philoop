@@ -33,13 +33,13 @@ struct Limits {
 impl Limits {
     fn from_request(req: &Value) -> Result<Self> {
         let image = if req["image"].is_null() {
-            env::var("AIRLATHE_SANDBOX_IMAGE").unwrap_or_default()
+            env::var("PHILOOP_SANDBOX_IMAGE").unwrap_or_default()
         } else {
             text(req, "image").to_owned()
         };
         ensure!(
             image.strip_prefix("sha256:").is_some_and(is_hash),
-            "set image or AIRLATHE_SANDBOX_IMAGE to a trusted local sha256: image ID"
+            "set image or PHILOOP_SANDBOX_IMAGE to a trusted local sha256: image ID"
         );
         let memory_mb = req
             .get("memory_mb")

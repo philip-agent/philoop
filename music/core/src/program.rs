@@ -93,7 +93,7 @@ pub fn normalize_score(score: &mut Value) -> Result<()> {
 pub fn editable_graph(input: &Value) -> Result<Value> {
     let mut graph = input.clone();
     ensure!(
-        graph["metadata"].get("endpin").is_none(),
+        graph["metadata"].get("philoop").is_none(),
         "open the sealed revision first"
     );
     if let Some(rows) = graph.get_mut("nodes").and_then(Value::as_object_mut) {
@@ -189,9 +189,7 @@ pub fn source(v: &Value, r: &Value, root: &std::path::Path) -> Result<Value> {
             format!("{:x}", Sha256::digest(&bytes)) == hash,
             "native source changed"
         );
-        let builtin = crate::starter::DIGESTS
-            .iter()
-            .any(|d| d == hash)
+        let builtin = (crate::starter::DIGEST.as_str() == hash)
             .then(|| json!({"name":"starter","version":crate::starter::VERSION}));
         return Ok(json!({
             "kind":kind,"id":id,"token":v["token"],"digest":v["digest"],

@@ -109,7 +109,7 @@ fn dry_capture_is_independent_of_mix_and_replays_at_the_requested_offset() -> Re
         mix.extend([src[0] * 0.25 + b, src[1] * 0.25 - b]);
     }
     check_audio(&root.join("mix.wav"), 2, &mix)?;
-    let project = json!({"version":1,"rate":48000,"frames":48211,"output":"dry",
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":48211,"output":"dry",
         "nodes":{"dry":{"op":"sample","files":{"audio":TAKE},"params":{"start":137}}},
         "metadata":{"take":report}});
     let mut expected = vec![0.; 48211 * 16];
@@ -261,7 +261,7 @@ fn graph_state_is_independent_of_block_partitions_and_matches_batch() -> Result<
         assert_eq!(frame[0], x[i * 3 + 2] + if i < 301 { x[i] } else { 0.0 });
     }
     assert!(mix.as_chunks::<2>().0.iter().any(|s| s[1].abs() > 0.001));
-    let project = json!({"version":1,"rate":48000,"frames":13037,"output":"mix","nodes":{
+    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":13037,"output":"mix","nodes":{
         "src":{"op":"sample","files":{"audio":format!("1024/{TAKE}")}},
         "backing":{"op":"sample","files":{"audio":"backing.wav"}},
         "mix":{"op":"patch","graph":graph,"inputs":{"input":"src","backing":"backing"}}}});
@@ -318,7 +318,7 @@ fn batch_preview_clips_backing_slices_and_validates_intervals() -> Result<()> {
     let root = dir.path();
     let x = signal(200);
     write(&root.join("source.wav"), 1, &x)?;
-    let mut p = json!({"version":1,"rate":48000,"frames":17,"metadata":null,"output":"a",
+    let mut p = json!({"format":"philoop.graph/1","rate":48000,"frames":17,"metadata":null,"output":"a",
         "nodes":{"a":{"op":"sample","files":{"audio":"source.wav"},
             "params":{"slices":[[2,6,100],[6,11,0],[14,17,50]]}}}});
     let path = root.join("project.json");
@@ -366,7 +366,7 @@ fn control_value_near_a_float32_midpoint_survives_the_replay_journal() -> Result
     assert_eq!(patch["graph"], graph);
     let expected = [value as f32; 67];
     check_audio(&root.join("mix.wav"), 1, &expected)?;
-    let p = json!({"version":1,"rate":48000,"frames":67,"output":"mix","nodes":{"mix":patch}});
+    let p = json!({"format":"philoop.graph/1","rate":48000,"frames":67,"output":"mix","nodes":{"mix":patch}});
     replay(root, p, 1, &expected)
 }
 
@@ -378,7 +378,7 @@ fn replay_pauses_input_during_monitor_gaps_while_backing_advances() -> Result<()
     let backing = signal(49);
     write(&root.join("source.wav"), 1, &x)?;
     write(&root.join("backing.wav"), 1, &backing)?;
-    let p = json!({"version":1,"rate":48000,"frames":67,"output":"mix","nodes":{
+    let p = json!({"format":"philoop.graph/1","rate":48000,"frames":67,"output":"mix","nodes":{
         "dry":{"op":"sample","files":{"audio":"source.wav"}},
         "band":{"op":"sample","files":{"audio":"backing.wav"}},
         "mix":{"op":"patch","inputs":{"input":"dry","backing":"band"},"input_gaps":[[0,20],[37,39]],
@@ -526,8 +526,7 @@ fn scheduled_edits_taps_crossfade_and_partial_stop_replay() -> Result<()> {
         edits[1]["graph"]["nodes"]["v"]["events"],
         json!([{"frame":4,"value":-0.375}])
     );
-    let mut p =
-        json!({"version":1,"rate":48000,"frames":frames,"output":"wet","nodes":{"wet":patch}});
+    let mut p = json!({"format":"philoop.graph/1","rate":48000,"frames":frames,"output":"wet","nodes":{"wet":patch}});
     replay(root, p.clone(), 2, &stereo)?;
     p["nodes"]["wet"]["edits"][1]["fade"] = json!(0);
     fs::write(root.join("edit.json"), p.to_string())?;

@@ -7,7 +7,7 @@ use std::fs;
 fn missing_local_engine_rejects_native_preview_before_export() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
-    let p = json!({"version":1,"rate":48000,"frames":100,"output":"voice",
+    let p = json!({"format":"philoop.graph/1","rate":48000,"frames":100,"output":"voice",
     "nodes":{"voice":{"op":"patch","graph":{
         "nodes":{"level":{"op":"control","value":0.125}},"outputs":["level"]
     }}}});
@@ -17,7 +17,7 @@ fn missing_local_engine_rejects_native_preview_before_export() -> Result<()> {
         let output = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-render"))
             .current_dir(&root)
             .env("PATH", "")
-            .env("AIRLATHE_SANDBOX_IMAGE", id)
+            .env("PHILOOP_SANDBOX_IMAGE", id)
             .args([
                 "sandbox",
                 "score.json",
@@ -37,7 +37,7 @@ fn missing_local_engine_rejects_native_preview_before_export() -> Result<()> {
             "{error}"
         );
         assert!(!root.join("preview.wav").exists());
-        assert!(!root.join(".airlathe").exists());
+        assert!(!root.join(".philoop").exists());
     }
     Ok(())
 }

@@ -4,8 +4,8 @@
 use super::*;
 use std::fs;
 
-const KEY: &str = "AIRLATHE_TEST_RECEIVER";
-const DIR: &str = "AIRLATHE_TEST_EXCHANGE";
+const KEY: &str = "PHILOOP_TEST_RECEIVER";
+const DIR: &str = "PHILOOP_TEST_EXCHANGE";
 
 fn wait(mut ready: impl FnMut() -> bool) {
     let begin = Instant::now();

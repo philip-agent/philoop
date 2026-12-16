@@ -73,11 +73,6 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
             )?;
             Ok(s.status())
         }
-        "preflight" => s.preflight(),
-        "authorize_upgrade" => {
-            s.authorize_upgrade(&cmd["preflight"])?;
-            Ok(s.status())
-        }
         "operation_id" => Ok(json!({"operation":s.operation_id(gesture(&cmd)?)})),
         "receipt" if cmd.get("gesture").is_some() => {
             ensure!(cmd.get("id").is_none(), "use either id or gesture");

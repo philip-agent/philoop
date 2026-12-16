@@ -259,8 +259,8 @@ fn describe(options: &Value) -> Result<Value> {
     }
     info["transport"]["mixer"] = json!("rust");
     info["plugins"]["vst3_build_present"] =
-        json!(env::var_os("AIRLATHE_VST3_ADAPTER").is_some_and(|p| Path::new(&p).is_file()));
-    info["example"] = json!({"version":1,"rate":48000,"frames":48000,"output":"osc",
+        json!(env::var_os("PHILOOP_VST3_ADAPTER").is_some_and(|p| Path::new(&p).is_file()));
+    info["example"] = json!({"format":"philoop.graph/1","rate":48000,"frames":48000,"output":"osc",
         "nodes":{"osc":{"op":"patch","graph":info["live"]["example"]}}});
     info["example_files"] = json!({});
     info["usage"] = json!(USAGE);
@@ -454,7 +454,7 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
         "inventory" | "collect" => {
             r["action"] = json!(op);
             if r["store"].is_null() {
-                r["store"] = json!(".airlathe");
+                r["store"] = json!(".philoop");
             }
             if r["retire"].is_null() {
                 r["retire"] = json!([]);

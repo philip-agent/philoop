@@ -19,13 +19,8 @@ pub fn take_links(path: &Path) -> Result<Value> {
 }
 
 pub(crate) fn read_links(db: &rusqlite::Connection) -> Result<Value> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_links')",
-        [],
-        |r| r.get(0),
-    )?;
     let mut links = vec![];
-    if exists {
+    {
         let mut q = db.prepare("SELECT name,identity,base,child FROM take_links ORDER BY rowid")?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
@@ -45,11 +40,7 @@ pub(crate) fn read_links(db: &rusqlite::Connection) -> Result<Value> {
         }
     }
     if let Some(peer) = links.iter_mut().find(|l| l["role"] == "musician") {
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_view')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
+        {
             let mut q =
                 db.prepare("SELECT token,page,frame,track,placement FROM take_view WHERE slot=1")?;
             if let Some(r) = q.query([])?.next()? {
@@ -75,6 +66,7 @@ pub fn link_take(parent: &Path, expected: &str, child: &Path, created: &str) -> 
         sibling(s)?;
         Ok(s.to_owned())
     };
+    read(child, 0)?;
     let mut db = connect(parent, true)?;
     db.execute(
         "ATTACH DATABASE ? AS other",
@@ -82,6 +74,7 @@ pub fn link_take(parent: &Path, expected: &str, child: &Path, created: &str) -> 
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (id, seq) = store::head(&tx)?;
+    store::check_schema(&tx, "other")?;
     let (peer, count): (String, u64) = tx.query_row(
         "SELECT identity,(SELECT count(*) FROM other.changes) FROM other.workspace",
         [],
@@ -94,7 +87,6 @@ pub fn link_take(parent: &Path, expected: &str, child: &Path, created: &str) -> 
     for (schema, file, identity, is_child) in
         [("main", child, peer, true), ("other", parent, id, false)]
     {
-        tx.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {schema}.take_links(name TEXT NOT NULL, identity TEXT PRIMARY KEY, base TEXT NOT NULL, child INTEGER NOT NULL)"))?;
         tx.execute(
             &format!("INSERT INTO {schema}.take_links VALUES(?,?,?,?)"),
             params![name(file)?, identity, expected, is_child],
@@ -112,11 +104,7 @@ pub fn take_base(path: &Path, expected: &str) -> Result<Value> {
 }
 
 fn has_pairs(db: &rusqlite::Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_roles')",
-        [],
-        |r| r.get(0),
-    )?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM take_roles)", [], |r| r.get(0))?)
 }
 
 pub(crate) fn protected(db: &rusqlite::Connection) -> Result<bool> {
@@ -137,6 +125,7 @@ pub fn pair_takes(parent: &Path, expected: &str, parts: [(&Path, &str); 2]) -> R
             root(parent)? == root(file)? && file.is_file(),
             "Expected sibling"
         );
+        read(file, 0)?;
         db.execute(
             &format!("ATTACH DATABASE ? AS {schema}"),
             [file.to_str().context("Take path")?],
@@ -148,11 +137,10 @@ pub fn pair_takes(parent: &Path, expected: &str, parts: [(&Path, &str); 2]) -> R
     let parent_id = store::head(&tx)?.0;
     let labels = ["musician", "agent"];
     let schemas = ["player", "idea"];
-    for table in ["main", "player", "idea"] {
-        tx.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {table}.take_roles(identity TEXT PRIMARY KEY, role TEXT NOT NULL)"))?;
-    }
+
     for (i, (file, created)) in parts.iter().enumerate() {
         let schema = schemas[i];
+        store::check_schema(&tx, schema)?;
         let id:String=tx.query_row(&format!("SELECT identity FROM {schema}.workspace WHERE (SELECT count(*) FROM {schema}.changes)=0"),[],|r|r.get(0))?;
         let name = file
             .file_name()
@@ -200,7 +188,6 @@ pub fn show_workspace(
         has("main") && has("musician") && (1..=5).contains(&page),
         "Use a paired agent take and page 1–5"
     );
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS take_view(slot INTEGER PRIMARY KEY, token TEXT, page INTEGER, frame INTEGER, track TEXT, placement TEXT)")?;
     tx.execute(
         "INSERT OR REPLACE INTO take_view VALUES(1,?,?,?,?,?)",
         params![expected, page, frame, track, placement],

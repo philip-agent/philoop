@@ -237,6 +237,7 @@ pub fn state(manifest: &Path, name: &str, frame: Option<usize>) -> Result<Option
         .and_then(Path::parent)
         .context("missing store")?;
     let m = read_json(manifest)?;
+    archive::check_run(&m)?;
     let req = json!({"action":if frame.is_some(){"checkpoint"}else{"read_state"},"store":root,"info":m["nodes"][name],"frame":frame});
     let mut result = None;
     let code = read_bytes(&req, |tag, data| {

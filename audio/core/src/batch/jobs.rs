@@ -14,7 +14,7 @@ pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
     r["_host"] = json!({"binary":binary,"patch_binary":binary});
     r["environment"] = json!({"runtime":hash,"system":std::env::consts::OS,"machine":std::env::consts::ARCH,
             "mix":{"backend":"rust","sha256":hash},"core_sha256":hash,"worker_sha256":hash});
-    if let Some(adapter) = std::env::var_os("AIRLATHE_VST3_ADAPTER") {
+    if let Some(adapter) = std::env::var_os("PHILOOP_VST3_ADAPTER") {
         let path = std::path::absolute(adapter)?;
         r["environment"]["vst3_sha256"] = json!(sha(&path)?);
         r["_host"]["vst3"] = json!(path);

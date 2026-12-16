@@ -2,7 +2,7 @@ use super::*;
 
 fn assets() -> Result<Fixture> {
     let f = Fixture::new(
-        json!({"version":1,"rate":48000,"frames":11,"output":"voice",
+        json!({"format":"philoop.graph/1","rate":48000,"frames":11,"output":"voice",
         "nodes":{"voice":{"op":"kernel","source":"code.rs","files":{"audio":"asset.dat"}}}}),
     )?;
     fs::write(f.root.path().join("code.rs"), b"unexecuted")?;
@@ -128,7 +128,7 @@ fn inspection_pins_plugins_without_publishing_and_rejects_directories() -> Resul
 }
 
 #[test]
-fn legacy_snapshots_without_blobs_still_require_original_inputs() -> Result<()> {
+fn incomplete_snapshot_cannot_be_reused() -> Result<()> {
     let f = assets()?;
     let mut p = f.project.clone();
     p["metadata"] = json!({"label":1});
@@ -140,14 +140,8 @@ fn legacy_snapshots_without_blobs_still_require_original_inputs() -> Result<()> 
         fs::copy(f.root.path().join(name), old.join(name))?;
     }
     fs::write(old.join("project.json"), serde_json::to_vec(&p)?)?;
-    let (actual, info) = freeze(&f, 1)?;
-    assert_eq!(old, actual);
-    assert_eq!(info["added_bytes"], 0);
-    fs::write(old.join("code.rs"), b"changed")?;
-    assert!(freeze(&f, 1)
-        .unwrap_err()
-        .to_string()
-        .contains("modified snapshot"));
+    assert!(freeze(&f, 1).is_err());
+    assert_eq!(read_json(&old.join("project.json"))?, p);
     Ok(())
 }
 
@@ -166,8 +160,10 @@ fn project_identity_distinguishes_one_from_true() -> Result<()> {
 }
 
 fn samples() -> Result<(Fixture, audio::Signal)> {
-    let f = Fixture::new(json!({"version":1,"rate":7,"frames":19,"output":"x",
-        "nodes":{"x":{"op":"sample","files":{"audio":"input.wav"}}}}))?;
+    let f = Fixture::new(
+        json!({"format":"philoop.graph/1","rate":7,"frames":19,"output":"x",
+        "nodes":{"x":{"op":"sample","files":{"audio":"input.wav"}}}}),
+    )?;
     let mut data = audio::Signal::new(3, 19)?;
     for (i, x) in data.data.iter_mut().enumerate() {
         *x = i as f32;

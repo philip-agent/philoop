@@ -8,8 +8,8 @@ fn cli(path: &Path, request: Value) -> Result<Value> {
     let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
         .arg(path)
         .env("PATH", "")
-        .env("AIRLATHE_CLANG", "missing")
-        .env("AIRLATHE_FAUST", "missing")
+        .env("PHILOOP_CLANG", "missing")
+        .env("PHILOOP_FAUST", "missing")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -306,7 +306,7 @@ fn plain_legacy_projection_agrees_with_preflight() -> Result<()> {
     let d = tempfile::tempdir()?;
     let draft = d.path().join("plain.json");
     let db = d.path().join("plain.db");
-    let graph = json!({"version":1,"frames":512,"rate":48000,"output":"quiet","nodes":{"quiet":{"op":"patch","graph":{"nodes":{"zero":{"op":"control","value":0}},"outputs":["zero","zero"]}}}});
+    let graph = json!({"format":"philoop.graph/1","frames":512,"rate":48000,"output":"quiet","nodes":{"quiet":{"op":"patch","graph":{"nodes":{"zero":{"op":"control","value":0}},"outputs":["zero","zero"]}}}});
     std::fs::write(&draft, graph.to_string())?;
     let expected = project(&draft, json!({"op":"inspect_json"}))?;
     let plain = project(
@@ -950,9 +950,8 @@ fn timing_controls_and_source_authorization() -> Result<()> {
     Ok(())
 }
 
-// ep.inspect_project(ep.new_song(frames=100)) from the original v1 producer.
 #[test]
-fn preserve_v1_project_identity() -> Result<()> {
+fn empty_philoop_graph_identity() -> Result<()> {
     let d = tempfile::tempdir()?;
     let v = project(
         &d.path().join("w.sqlite"),
@@ -960,7 +959,7 @@ fn preserve_v1_project_identity() -> Result<()> {
     )?;
     assert_eq!(
         v["project_sha256"],
-        "dc87ac7b01d319ee5e5b38d01e911da8dfb5c260fa5212a5cf44e0c0c130a12c"
+        "f9ab0fd69b4f885e7e5e868a5c688cdd385f7043ad789fce7d1477a6fad36128"
     );
     Ok(())
 }
@@ -971,7 +970,7 @@ fn preserve_v1_project_identity() -> Result<()> {
 fn contextual_patch_repeats_and_direct_jumps() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("patch.db");
-    let graph = json!({"version":1,"rate":48000,"frames":22000,"output":"tone","nodes":{"tone":{"op":"patch","graph":{
+    let graph = json!({"format":"philoop.graph/1","rate":48000,"frames":22000,"output":"tone","nodes":{"tone":{"op":"patch","graph":{
         "nodes":{"hz":{"op":"control","value":431},"osc":{"op":"sine","hz":"hz"},
             "echo":{"op":"delay","input":"osc","frames":121,"feedback":0.2}},
         "outputs":["osc","echo"]
