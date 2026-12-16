@@ -1128,3 +1128,81 @@ fn compare_new_bass_against_revoiced_chord_in_a_third_take() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
+    for (instrument, track) in [("03", "03"), ("kit", "kit")] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("song.sqlite");
+        let mut d = Desk::default();
+        let new = d.request(
+            &json!({"op":"new","playlist":true,"path":path,"bpm":120,"bars":1}),
+            false,
+        )?;
+        let initial=d.request(&json!({"op":"arrange","token":new["token"],"edits":[
+ {"path":["playlist","patterns","part"],"value":{"name":"Single","length":3840,"instrument":instrument,"events":{"n":{"tick":0,"duration":1920,"pitch":36,"velocity":86}}}},
+ {"path":["playlist","placements","p"],"value":{"pattern":"part","lane":3,"tick":0}}]}),false)?;
+        let prepare = |v: &Value, name: &str| {
+            philoop_music::project_with_registry(
+                &path,
+                json!({"op":"prepare_mix","expected":v["token"],"out":dir.path().join(name),"start":0,"stop":8192}),
+                philoop::starter::registry(),
+            )
+        };
+        let check = |v: &Value, b: &Value, valid: bool| {
+            for op in ["mix_sync", "mix_route"] {
+                let r = philoop_music::project(
+                    &path,
+                    json!({"op":op,"expected":v["token"],"bank":b,"visits":[[0,8192]]}),
+                );
+                assert_eq!(r.is_ok(), valid, "{instrument} {op} {r:?}");
+            }
+        };
+        let before = prepare(&initial, "center.wav")?;
+        let center = d.preview(initial["token"].as_str().unwrap(), &json!([0, 8192]))?;
+        assert!(center.iter().any(|f| f[0].abs() > 0.001));
+        let mut v = initial.clone();
+        for pan in [-100, 35] {
+            v=d.request(&json!({"op":"set_hit","selection":{"pattern":"part","placement":"p","event":"n"},"token":v["token"],"pan":pan}),false)?;
+            d = Desk::default();
+            let opened = d.request(&json!({"op":"open","path":path}), false)?;
+            check(&opened, &before, false);
+            let bank = prepare(&opened, &format!("pan{pan}.wav"))?;
+            check(&opened, &bank, true);
+            let mut wav = hound::WavReader::open(bank["path"].as_str().unwrap())?;
+            let channels = wav.spec().channels as usize;
+            let ix = 2 * bank["controls"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .position(|k| k == track)
+                .unwrap();
+            let gain = bank["controls"][track]["gain"].as_f64().unwrap() as f32;
+            let data = wav.samples::<f32>().collect::<Result<Vec<_>, _>>()?;
+            let audio = d.preview(opened["token"].as_str().unwrap(), &json!([0, 8192]))?;
+            let q = pan as f32 / 100.;
+            for ((stereo, base), frame) in
+                audio.iter().zip(&center).zip(data.chunks_exact(channels))
+            {
+                for (i, balance) in [1. - q.max(0.), 1. + q.min(0.)].into_iter().enumerate() {
+                    assert!((stereo[i] - base[i] * balance).abs() < 0.000001);
+                    assert!((stereo[i] - frame[ix + i] * gain).abs() < 0.000001);
+                }
+            }
+            let mixed=d.request(&json!({"op":"arrange","token":opened["token"],"edits":[{"path":["tracks",track,"gain"],"value":0.37},{"path":["playlist","placements","p","lane"],"value":4}]}),false)?;
+            check(&mixed, &bank, true);
+            v = d.request(
+                &json!({"op":"reverse_edit","token":mixed["token"],"target":v["edit_token"]}),
+                false,
+            )?;
+            check(&v, &before, true);
+            v = d.request(
+                &json!({"op":"reverse_edit","token":v["token"],"target":mixed["edit_token"]}),
+                false,
+            )?;
+            assert_eq!(v["score"], initial["score"]);
+            eprintln!("{instrument} {pan}: rejected stale bank, checked 8192 frames, reused on gain and lane, restored after Undo");
+        }
+    }
+    Ok(())
+}

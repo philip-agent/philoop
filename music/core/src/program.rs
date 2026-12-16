@@ -421,6 +421,7 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
             .with_context(|| format!("instrument {id}: polyphony exceeded at note {key}"))?;
         free[lane] = b.saturating_add(release);
         let events = &mut lanes[lane];
+        ensure!(n["pan"].as_f64().unwrap_or_default()==0.,"Per-note balance requires a native voice or sampler. Use a processor control or a separate mixer track for {id}.");
         let pitch = n["pitch"].as_f64().context("pitch")?;
         let velocity = n["velocity"].as_f64().context("velocity")?;
         let level = node["params"]["level"].as_f64().unwrap_or(1.);

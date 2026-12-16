@@ -174,6 +174,24 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
         nodes[&key] = json!({"op":"sample","files":{"audio":raw["takes"][v["take"].as_str().unwrap()]},
         "params":{"start":a,"offset":v.get("offset").unwrap_or(&json!(0)),"speed":v.get("speed").unwrap_or(&json!(1))},
         "automation":{"gain":{"mode":if left+right>0 {"linear"}else{"step"},"points":points}}});
+        // The mix bank hashes the generated pre-fader graph. Keep the
+        // public clip output stereo, including when a pad uses mono media.
+        if let Some(pan) = v["pan"].as_f64().filter(|p| *p != 0.) {
+            let sample = format!("score/sample/{id}");
+            let stereo = format!("score/stereo/{id}");
+            let input = nodes[&key].take();
+            nodes[&sample] = input;
+            nodes[&stereo] =
+                json!({"op":"mix","inputs":{"sample":sample,"silence":"score/silence"}});
+            nodes[&key] = json!({"op":"patch","inputs":{"input":stereo},"graph":{"nodes":{
+                "L":{"op":"input","channel":0},"R":{"op":"input","channel":1},
+                "l":{"op":"control","value":1.-pan.max(0.)},"r":{"op":"control","value":1.+pan.min(0.)},
+                "left":{"op":"mul","a":"L","b":"l"},"right":{"op":"mul","a":"R","b":"r"}
+            },"outputs":["left","right"]}});
+            if !tracks {
+                nodes["score/silence"] = silence();
+            }
+        }
         sources
             .get_mut(v["track"].as_str().unwrap_or("backing"))
             .context("unknown clip track")?[&key] = json!(key);
@@ -339,7 +357,16 @@ fn compile_tracks(
                         spec["events"] = json!([]);
                     }
                     let list = spec["events"].as_array_mut().context("instrument events")?;
-                    list.extend(events.into_iter().map(|(f,status,key,c,p,v)|json!({"frame":f,"midi":[status as u64+c,p,v],"note_id":key})));
+                    list.extend(events.into_iter().map(|(f, status, key, c, p, v)| {
+                        let mut event =
+                            json!({"frame":f,"midi":[status as u64+c,p,v],"note_id":key});
+                        if status == 144
+                            && raw["notes"][key]["pan"].as_f64().is_some_and(|v| v != 0.)
+                        {
+                            event["pan"] = raw["notes"][key]["pan"].clone();
+                        }
+                        event
+                    }));
                     list.sort_by_key(|e| e["frame"].as_u64());
                 }
             }
