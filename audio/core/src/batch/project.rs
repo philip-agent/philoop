@@ -494,6 +494,65 @@ pub fn editable(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn output_key(dest: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(dest)?;
+    let parent = path.parent().context("missing WAV parent")?;
+    let existing = parent
+        .ancestors()
+        .find(|p| p.exists())
+        .context("missing WAV root")?;
+    let mut key = existing.canonicalize()?;
+    for part in parent.strip_prefix(existing)?.components() {
+        if part == std::path::Component::ParentDir {
+            key.pop();
+        } else {
+            key.push(part);
+        }
+    }
+    key.push(path.file_name().context("missing WAV filename")?);
+    #[cfg(windows)]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    Ok(key)
+}
+
+/// Check the entire output set before creating any store, snapshot or WAV.
+/// Include the prospective store even when its marker does not exist yet.
+pub fn wav_destinations(
+    store: Option<&Path>,
+    destinations: &[PathBuf],
+    replace: bool,
+) -> Result<()> {
+    let store = store.map(output_key).transpose()?;
+    let mut seen = BTreeSet::new();
+    for dest in destinations {
+        editable(dest)?;
+        let key = output_key(dest)?;
+        if let Some(root) = &store {
+            ensure!(
+                !key.starts_with(root) && !root.starts_with(&key),
+                "WAV must be outside the render store"
+            );
+        }
+        ensure!(
+            seen.insert(key),
+            "use a different --wav path for each window"
+        );
+        match dest.symlink_metadata() {
+            Ok(meta) => ensure!(replace && meta.is_file(), "WAV destination already exists"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        if !replace {
+            let absolute = std::path::absolute(dest)?;
+            ensure!(
+                absolute.parent().is_some_and(Path::is_dir),
+                "missing WAV parent"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The trusted load/save API and CLI use the same decoder and graph contract.
 /// Untrusted inspection has an additional protected reader in intake.
 pub(super) fn dispatch(r: &Value) -> Result<Value> {
@@ -519,6 +578,7 @@ pub(super) fn dispatch(r: &Value) -> Result<Value> {
             let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
             serde_json::to_writer_pretty(&mut tmp, p)?;
             writeln!(tmp)?;
+            editable(path)?;
             tmp.persist_noclobber(path)?;
             Ok(json!(true))
         }

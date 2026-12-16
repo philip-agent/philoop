@@ -577,3 +577,138 @@ fn vst3_steps_bad_index_and_state() -> Result<()> {
     run(&["render", "score.json"], false)?;
     Ok(())
 }
+
+#[test]
+fn reject_nested_stores_and_all_protected_waves_before_publication() -> Result<()> {
+    fn tree(root: &Path) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root)? {
+            let p = entry?.path();
+            if p.is_dir() {
+                files.extend(tree(&p)?);
+                files.insert(p, vec![]);
+            } else {
+                files.insert(p.clone(), fs::read(p)?);
+            }
+        }
+        Ok(files)
+    }
+    let wave = |path: &Path, x: f32| {
+        batch::media::write_wav(
+            path,
+            &json!({"rate":48000,"channels":1,"frames":4,"pcm16":false}),
+            &x.to_le_bytes().repeat(4),
+        )
+    };
+    for name in [".philoop", "renamed"] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let input = root.join("pulse.wav");
+        wave(&input, 0.5)?;
+        save(
+            root,
+            &json!({"format":"philoop.graph/1","frames":4,"rate":48000,"output":"p","nodes":{"p":{"op":"sample","files":{"audio":"pulse.wav"}}}}),
+        )?;
+        let rendered = cli(
+            root,
+            &[
+                "render",
+                "score.json",
+                "--store",
+                name,
+                "--wav",
+                "first.wav",
+            ],
+        )?;
+        let manifest = rendered["manifest"].as_str().unwrap();
+        let snap = Path::new(rendered["project"].as_str().unwrap())
+            .parent()
+            .unwrap();
+        let protected = snap.join("copy.wav");
+        let dest = protected.to_str().unwrap();
+        let before = tree(root)?;
+        fails(snap, &["render", "project.json"], "snapshot")?;
+        fails(
+            root,
+            &[
+                "render",
+                "score.json",
+                "--store",
+                snap.join("new").to_str().unwrap(),
+            ],
+            "snapshot",
+        )?;
+        for store in [name, "elsewhere"] {
+            fails(
+                root,
+                &["render", "score.json", "--store", store, "--wav", dest],
+                "snapshot",
+            )?;
+        }
+        fails(
+            root,
+            &[
+                "render",
+                "score.json",
+                "--store",
+                "new",
+                "--wav",
+                "new/out.wav",
+            ],
+            "outside",
+        )?;
+        fails(
+            root,
+            &[
+                "preview",
+                "score.json",
+                "--window",
+                "0",
+                "2",
+                "--window",
+                "2",
+                "4",
+                "--wav",
+                "no.wav",
+                "--wav",
+                dest,
+            ],
+            "snapshot",
+        )?;
+        for bad in [
+            protected,
+            snap.join("pulse.wav"),
+            snap.join("missing/child.wav"),
+        ] {
+            assert!(wave(&bad, 0.25).is_err());
+        }
+        assert_eq!(tree(root)?, before);
+        cli(root, &["verify", manifest])?;
+        cli(root, &["collect", "--store", name])?;
+        cli(root, &["checkout", manifest, "writable"])?;
+        let editable = root.join("writable/pulse.wav");
+        assert_eq!(fs::read(&editable)?, fs::read(&input)?);
+        wave(&editable, 0.25)?;
+        assert_eq!(read(&editable, 1)?, [0.25; 4]);
+        assert_eq!(read(&input, 1)?, [0.5; 4]);
+        let reused = cli(
+            root,
+            &[
+                "render",
+                "score.json",
+                "--store",
+                name,
+                "--base",
+                manifest,
+                "--wav",
+                "second.wav",
+            ],
+        )?;
+        assert_eq!(reused["nodes"]["p"]["cached"], true);
+        assert_eq!(
+            fs::read(root.join("first.wav"))?,
+            fs::read(root.join("second.wav"))?
+        );
+    }
+    Ok(())
+}

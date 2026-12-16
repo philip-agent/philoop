@@ -475,6 +475,7 @@ pub(super) fn write_wave_as(
         }
     }
     out.finalize()?;
+    super::project::editable(path)?;
     if replace {
         tmp.persist(path)?;
     } else {

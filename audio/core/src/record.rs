@@ -139,6 +139,7 @@ fn prepare(
         bits_per_sample: 32,
         sample_format: SampleFormat::Float,
     };
+    crate::batch::project::editable(path)?;
     let file = File::create_new(path).with_context(|| format!("create take {}", path.display()))?;
     let mut wav = WavWriter::new(BufWriter::with_capacity(65536, file.try_clone()?), spec)?;
     wav.flush()?;

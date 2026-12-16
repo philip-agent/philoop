@@ -213,6 +213,9 @@ impl Plan {
             (1..=65536).contains(&req.block) && (2..=65536).contains(&req.slots),
             "invalid block or slot count"
         );
+        for file in req.monitor_file.iter().chain(&req.take) {
+            crate::batch::project::editable(file)?;
+        }
         if let Some(m) = &req.monitor_file {
             ensure!(
                 Some(m) != req.take.as_ref() && !m.try_exists()?,

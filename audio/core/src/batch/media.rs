@@ -26,6 +26,7 @@ pub(super) fn dispatch(request: &Value) -> Result<Value> {
                         .context("expected MIDI events")?,
                     rate,
                 )?;
+                project::editable(path)?;
                 fs::File::create_new(path)?.write_all(&bytes)?;
                 Ok(json!(true))
             }
@@ -170,6 +171,7 @@ pub fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
     };
     ensure!(bytes.len() as u64 == input_size, "WAV input size mismatch");
     let parent = path.parent().context("expected WAV filename")?;
+    project::editable(path)?;
     fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     let mut out = BufWriter::new(&mut tmp);
@@ -210,6 +212,7 @@ pub fn write_wav(path: &Path, request: &Value, bytes: &[u8]) -> Result<()> {
     }
     out.flush()?;
     drop(out);
+    project::editable(path)?;
     tmp.persist(path)?;
     Ok(())
 }

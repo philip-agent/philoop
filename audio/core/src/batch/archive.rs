@@ -175,6 +175,7 @@ fn verify_manifest(
 pub fn publish(store: &Path, manifest: &Value) -> Result<PathBuf> {
     check_run(manifest)?;
     let _guard = collection::lock(store, false, false)?.context("unrecognized store")?;
+    project::editable(store)?;
     let runs = store.join("runs");
     fs::create_dir_all(&runs)?;
     let path = runs.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
@@ -183,6 +184,7 @@ pub fn publish(store: &Path, manifest: &Value) -> Result<PathBuf> {
         .suffix(".tmp")
         .tempfile_in(&runs)?;
     serde_json::to_writer(&mut temp, manifest)?;
+    project::editable(store)?;
     temp.persist_noclobber(&path)?;
     Ok(path)
 }

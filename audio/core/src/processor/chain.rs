@@ -76,6 +76,7 @@ impl Chain {
 
     /// Stream stereo f32. Publish only after a successful complete render.
     pub fn export(&self, authorized: &str, path: &Path) -> Result<()> {
+        crate::batch::project::editable(path)?;
         let mut s = self.prepare(authorized, 128, Output::Manual)?;
         s.play(0, vec![[0, self.frames]], false)?;
         let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
@@ -95,6 +96,7 @@ impl Chain {
             }
         }
         w.finalize()?;
+        crate::batch::project::editable(path)?;
         tmp.persist_noclobber(path)?;
         Ok(())
     }

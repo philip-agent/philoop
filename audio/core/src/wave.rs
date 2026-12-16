@@ -228,6 +228,7 @@ pub fn convert_hound_24_in_32(source: &Path, destination: &Path) -> Result<()> {
         wave.rate as u64 * wave.channels as u64 * 3 <= u32::MAX as u64,
         "WAV byte rate too large"
     );
+    crate::batch::project::editable(destination)?;
     let parent = destination.parent().unwrap_or(Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     let mut writer = hound::WavWriter::new(
@@ -256,6 +257,7 @@ pub fn convert_hound_24_in_32(source: &Path, destination: &Path) -> Result<()> {
         left -= n;
     }
     writer.finalize()?;
+    crate::batch::project::editable(destination)?;
     tmp.persist_noclobber(destination)?;
     Ok(())
 }

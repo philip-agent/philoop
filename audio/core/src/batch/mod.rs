@@ -64,6 +64,7 @@ fn export_range(info: &Value, range: Span, dest: &Path, replace: bool) -> Result
 
 /// Export one target using the caller's window order and packed offsets.
 pub fn export_clips(info: &Value, dests: &[PathBuf], replace: bool) -> Result<()> {
+    project::wav_destinations(None, dests, replace)?;
     let Some(ranges) = info.get("ranges") else {
         ensure!(dests.len() == 1, "expected one WAV destination");
         return export_clip(info, &dests[0], replace);

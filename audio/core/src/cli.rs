@@ -2,7 +2,6 @@ use anyhow::{bail, ensure, Context, Result};
 use philoop_engine::batch;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
     env, fs,
     io::Read,
     path::{Path, PathBuf},
@@ -317,27 +316,6 @@ fn configure(r: &mut Value, probe: bool) -> Result<()> {
     batch::jobs::configure(r, &env::current_exe()?, probe)
 }
 
-fn wav_key(dest: &Path) -> Result<PathBuf> {
-    let path = std::path::absolute(dest)?;
-    let parent = path.parent().context("missing WAV parent")?;
-    let existing = parent
-        .ancestors()
-        .find(|p| p.exists())
-        .context("missing WAV root")?;
-    let mut key = existing.canonicalize()?;
-    for part in parent.strip_prefix(existing)?.components() {
-        if part == std::path::Component::ParentDir {
-            key.pop();
-        } else {
-            key.push(part);
-        }
-    }
-    key.push(path.file_name().context("missing WAV filename")?);
-    #[cfg(windows)]
-    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
-    Ok(key)
-}
-
 fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<Value> {
     let mut op = args.next().context(USAGE)?;
     if op == "--pretty" {
@@ -360,19 +338,8 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
             wavs.len() == r["windows"].as_array().map_or(1, Vec::len),
             "provide one --wav per window"
         );
-        let mut seen = BTreeSet::new();
-        for dest in &wavs {
-            ensure!(
-                replace || !dest.try_exists()?,
-                "WAV destination already exists"
-            );
-            if wavs.len() > 1 {
-                ensure!(
-                    seen.insert(wav_key(dest)?),
-                    "use a different --wav path for each window"
-                );
-            }
-        }
+        let store = (op == "render").then(|| Path::new(r["store"].as_str().unwrap_or(".philoop")));
+        batch::project::wav_destinations(store, &wavs, replace)?;
     }
     match op {
         "describe" => describe(&r),

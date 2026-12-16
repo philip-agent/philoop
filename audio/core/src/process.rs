@@ -92,6 +92,7 @@ pub fn process(line: &str) -> Result<Value> {
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
+    philoop_engine::batch::project::editable(&output)?;
     let mut writer = hound::WavWriter::new(BufWriter::new(File::create_new(output)?), spec)?;
     let mut out = vec![0.; channels];
     let (mut cursor, mut gap) = (0, 0);

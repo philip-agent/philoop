@@ -29,6 +29,7 @@ fn rehearse(
 ) -> Result<()> {
     let req = &plan.req;
     let mut monitor = if let Some(path) = &req.monitor_file {
+        philoop_engine::batch::project::editable(path)?;
         let spec = hound::WavSpec {
             channels: req.output_channels as u16,
             sample_rate: plan.rate,
@@ -296,6 +297,7 @@ fn run(req: Request) -> Result<String> {
         effects: effects.map(|worker| worker.report(&plan)),
     })?;
     if let Some(path) = sidecar {
+        philoop_engine::batch::project::editable(&path)?;
         let mut file = File::create_new(path).context("cannot create take report")?;
         file.write_all(report.as_bytes())?;
         file.write_all(b"\n")?;

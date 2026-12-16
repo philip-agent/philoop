@@ -188,6 +188,7 @@ fn check_lock(file: &fs::File, path: &Path) -> Result<()> {
 pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<fs::File>> {
     let root = directory(root)?;
     if create {
+        project::editable(&root)?;
         fs::create_dir_all(&root)?;
     }
     let path = root.join(MARKER);
@@ -685,6 +686,9 @@ pub fn run(request: &Value) -> Result<Value> {
     let root = directory(Path::new(
         request["store"].as_str().context("missing store")?,
     ))?;
+    if apply {
+        project::editable(&root)?;
+    }
     let retire = retirements(&root, request)?;
     ensure!(
         verify || (!apply && retire.is_empty()),
