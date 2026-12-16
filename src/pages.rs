@@ -7,6 +7,7 @@ use uuid::Uuid;
 mod material;
 mod mix;
 mod playlist;
+mod saves;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -28,6 +29,10 @@ const PAGES: [(Page, &str, &str); 5] = [
 #[derive(Default)]
 pub struct Editor {
     page: Page,
+    pub(crate) saves: saves::Saves,
+    pub(crate) error: String,
+    pub(crate) failed: String,
+    pub(crate) needs_refresh: bool,
     pattern: String,
     place: String,
     audio: String,
@@ -39,11 +44,14 @@ pub struct Editor {
     undo: Vec<String>,
     redo: Vec<String>,
     source_id: String,
+    source_pending: bool,
+    #[cfg(test)]
+    pub patch_area: Option<Rect>,
     source_base: String,
-    source: String,
-    source_saved: String,
+    pub(super) source: String,
+    pub(super) source_saved: String,
     gesture_epoch: u64,
-    pressed: Option<(String, u64)>,
+    pressed: Option<u64>,
     new_pattern: Option<String>,
     search: String,
     effect: String,
@@ -52,6 +60,10 @@ pub struct Editor {
 }
 
 impl Editor {
+    #[cfg(test)]
+    pub fn drag_epoch(&self) -> u64 {
+        self.gesture_epoch
+    }
     #[cfg(test)]
     pub fn selected_event(&self) -> &str {
         &self.note
@@ -62,7 +74,7 @@ impl Editor {
     // egui dispatches pointer release to the widget that captured the
     // press. Invalidate that widget if a peer writes or we abort.
     fn drag_id(&self, ui: &Ui, s: &Song, key: impl std::hash::Hash) -> Id {
-        ui.id().with((&s.token, self.gesture_epoch, key))
+        ui.id().with((&s.workspace, self.gesture_epoch, key))
     }
     pub fn history(&self, undo: bool) -> Option<String> {
         if undo {
@@ -76,6 +88,7 @@ impl Editor {
         if v["op"] == "edit_patch" && v["base"] == self.source_base && v["effect"] == self.source_id
         {
             if let Some(text) = v["submitted"].as_str() {
+                self.error.clear();
                 self.source_saved = text.into();
                 self.source_base = v["token"].as_str().unwrap_or_default().into();
             }
@@ -119,35 +132,28 @@ fn fresh_id() -> String {
 
 // The score is immutable for a frame. Keep the last value egui actually
 // changed until release, and reject a gesture if the revision moved.
-fn released<T: Clone + Send + Sync + 'static>(
-    r: &Response,
-    value: T,
-    token: &str,
-    epoch: u64,
-) -> Option<T> {
+fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T, epoch: u64) -> Option<T> {
     let key = r.id.with(("widget-gesture", epoch));
     let cancel = r.ctx.input(|i| i.key_pressed(Key::Escape));
     let moved = r.drag_delta() != Vec2::ZERO;
     r.ctx.data_mut(|d| {
         if cancel {
-            d.remove::<(String, Option<T>)>(key);
+            d.remove::<Option<T>>(key);
             return None;
         }
         if r.drag_started() {
-            d.insert_temp(key, (token.to_owned(), None::<T>));
+            d.insert_temp(key, None::<T>);
         }
         if r.dragged() && (r.changed() || moved) {
             // A move back to the saved value clears an earlier pending edit.
-            if let Some((base, _)) = d.get_temp::<(String, Option<T>)>(key) {
-                d.insert_temp(key, (base, r.changed().then(|| value.clone())));
+            if d.get_temp::<Option<T>>(key).is_some() {
+                d.insert_temp(key, r.changed().then(|| value.clone()));
             }
         }
         if r.drag_stopped() {
-            let entry = d.get_temp::<(String, Option<T>)>(key);
-            d.remove::<(String, Option<T>)>(key);
-            return entry
-                .filter(|(base, _)| base == token)
-                .and_then(|(_, saved)| if r.changed() { Some(value) } else { saved });
+            let entry = d.get_temp::<Option<T>>(key);
+            d.remove::<Option<T>>(key);
+            return entry.and_then(|saved| if r.changed() { Some(value) } else { saved });
         }
         (r.changed() && !r.dragged()).then_some(value)
     })
@@ -213,27 +219,18 @@ impl Studio {
     fn arrange(&mut self, changes: Vec<Value>) {
         self.page_write(json!({"op":"arrange","edits":changes}));
     }
-    fn page_write(&mut self, cmd: Value) {
+    pub(super) fn page_write(&mut self, cmd: Value) {
         // Ordinary buttons and toggles can keep their widget ID across
         // refreshes. Never apply a click to music first seen on release.
-        if self.pages.pressed.as_ref().is_some_and(|(base, epoch)| {
-            *epoch != self.pages.gesture_epoch
-                || self.song.as_ref().is_none_or(|song| &song.token != base)
-        }) {
+        if self
+            .pages
+            .pressed
+            .is_some_and(|epoch| epoch != self.pages.gesture_epoch)
+        {
             self.status = "Edit cancelled. Try again on the current version.".into();
             return;
         }
-        if self.reloading || self.bench.retired.is_some() || self.bridge.unsettled() {
-            self.status = "The last change is saving. Try again when it finishes.".into();
-            return;
-        }
-        self.status = if cmd["op"] == "render_track" {
-            "Rendering the selected track…"
-        } else {
-            "Saving…"
-        }
-        .into();
-        self.send(cmd);
+        self.queue_page(cmd);
     }
     fn select_pattern(&mut self, s: &Song, d: &Pages, id: &str, place: &str) {
         self.pages.select(id, place);
@@ -251,7 +248,7 @@ impl Studio {
     pub fn pages_screen(&mut self, ui: &mut Ui, s: &Song, d: &Pages, rail: Rect, body: Rect) {
         ui.input(|i| {
             if i.pointer.any_pressed() {
-                self.pages.pressed = Some((s.token.clone(), self.pages.gesture_epoch));
+                self.pages.pressed = Some(self.pages.gesture_epoch);
             } else if !i.pointer.any_down() && !i.pointer.any_released() {
                 self.pages.pressed = None;
             }

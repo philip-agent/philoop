@@ -2,6 +2,7 @@
 //! Endpin owns validation, timeline, storage, history, and playback.
 mod arrangement;
 mod display;
+pub use display::PlaylistGeometry;
 pub mod harness;
 pub mod listen;
 pub mod mcp;

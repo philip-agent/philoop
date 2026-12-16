@@ -199,14 +199,18 @@ impl Studio {
                         let mut gain = t.gain;
                         let mut pan = t.pan;
                         let g = ui.add(Slider::new(&mut gain, 0.0..=1.5).clamping(SliderClamping::Edits).show_value(false));
-                        ui.monospace(db(gain));
+                        ui.add_sized([76.,20.],Label::new(RichText::new(db(gain)).monospace()));
                         let b = ui.add(Slider::new(&mut pan, -1.0..=1.).clamping(SliderClamping::Edits).text("Pan"));
                         let mut mute = t.mute;
                         let mut solo = t.solo;
                         let m = ui.toggle_value(&mut mute, "M");
+                        #[cfg(test)] {
+                           self.pages.probe(&format!("gain-{}",t.id),g.rect.center());
+                           self.pages.probe(&format!("mute-{}",t.id),m.rect.center());
+                        }
                         let so = ui.toggle_value(&mut solo, "S");
                         for (response, k, value) in [(g, "gain", json!(gain)), (b, "pan", json!(pan)), (m, "mute", json!(mute)), (so, "solo", json!(solo))] {
-                            if let Some(value) = released(&response, value, &s.token, self.pages.gesture_epoch) {
+                            if let Some(value) = released(&response, value, self.pages.gesture_epoch) {
                                 self.arrange(vec![json!({"path":["tracks",t.id,k],"value":value})]);
                             }
                         }
@@ -238,9 +242,10 @@ impl Studio {
                 ui.horizontal_wrapped(|ui| {
                     let (lo, hi) = c.limits();
                     let mut value = c.node["value"].as_f64().unwrap_or_default();
+                    ui.spacing_mut().interact_size.x = 76.;
                     let edit = ui.add(Slider::new(&mut value, lo..=hi).clamping(SliderClamping::Edits).text(c.name));
                     self.pages.probe("control", edit.rect.left_center() + vec2(12., 0.));
-                    if let Some(value) = released(&edit, value, &s.token, self.pages.gesture_epoch) {
+                    if let Some(value) = released(&edit, value, self.pages.gesture_epoch) {
                         self.arrange(vec![json!({"path":c.path("value"),"value":value})]);
                     }
                     let automate = ui.button("Automate");
@@ -338,7 +343,9 @@ impl Studio {
                         if ui.add_enabled(i + 1 < order.len(), Button::new("Later")).clicked() {
                             order.swap(i, i + 1);
                         }
-                        if ui.button("Bypass").clicked() {
+                        let bypass = ui.button("Bypass");
+                        #[cfg(test)] self.pages.probe(&format!("bypass-{id}"),bypass.rect.center());
+                        if bypass.clicked() {
                             order.remove(i);
                         }
                         if order != effects {
@@ -348,7 +355,10 @@ impl Studio {
                 }
                 for id in d.effects.as_object().into_iter().flat_map(|m| m.keys()) {
                     let assigned = d.tracks.as_object().into_iter().flat_map(|m| m.values()).any(|t| names(t, "effects").contains(id)) || d.playlist.renders.values().any(|r| r.effects.contains(id));
-                    if !assigned && ui.button(format!("Connect {id}")).clicked() {
+                    if assigned { continue; }
+                    let connect = ui.button(format!("Connect {id}"));
+                    #[cfg(test)] self.pages.probe(&format!("connect-{id}"),connect.rect.center());
+                    if connect.clicked() {
                         let mut order = effects.clone();
                         order.push(id.clone());
                         self.arrange(vec![json!({"path":["tracks",track.id,"effects"],"value":order})]);
@@ -431,56 +441,78 @@ impl Studio {
             .find(|id| **id == self.pages.effect && d.effects[*id]["graph"].is_object())
             .or_else(|| ids.iter().find(|id| d.effects[*id]["graph"].is_object()));
         let dirty = self.pages.source != self.pages.source_saved;
-        if !dirty {
+        if !dirty && !self.pages.saves.applying() {
             let Some(key) = current else {
                 ui.label(muted("Use the source editor above for compiled instruments and effects. Add a gain stage in Graph to edit its signal code here."));
                 return;
             };
             if !self.reloading
-                && (self.pages.source_id != *key || self.pages.source_base != s.token)
+                && !self.pages.needs_refresh
+                && (self.pages.source_id != *key
+                    || self.pages.source_base != s.token
+                    || self.pages.saves.active())
             {
-                self.pages.source_id = key.clone();
-                self.pages.source = serde_json::to_string_pretty(&d.effects[key]["graph"]).unwrap();
-                self.pages.source_saved = self.pages.source.clone();
+                self.pages.source_pending = self.pages.saves.active();
+                if self.pages.source_id != *key
+                    || serde_json::from_str::<Value>(&self.pages.source_saved)
+                        .ok()
+                        .as_ref()
+                        != Some(&d.effects[key]["graph"])
+                {
+                    self.pages.source_id = key.clone();
+                    self.pages.source =
+                        serde_json::to_string_pretty(&d.effects[key]["graph"]).unwrap();
+                    self.pages.source_saved = self.pages.source.clone();
+                    self.pages.error.clear();
+                }
                 self.pages.source_base = s.token.clone();
             }
         }
         let id = self.pages.source_id.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Patch  /  {id}")).strong());
-            if ui
-                .add_enabled(
-                    dirty && self.pages.source_base == s.token,
+            let apply = ui.add_enabled(
+                    dirty && !self.pages.saves.active() && !self.reloading && !self.pages.needs_refresh && self.pages.source_base == s.token,
                     Button::new("Apply patch"),
-                )
-                .clicked()
-            {
+                );
+            self.pages.probe("apply", apply.rect.center());
+            if apply.clicked() {
+                self.pages.error.clear();
                 match serde_json::from_str::<Value>(&self.pages.source) {
                     Ok(graph) => {
                         self.page_write(json!({"op":"edit_patch","id":id,"graph":graph,"submitted":self.pages.source}));
                     }
-                    Err(error) => self.dialog = Dialog::Error(format!("Invalid patch. {error}")),
+                    Err(error) => self.pages.error = format!("Invalid patch. {error}"),
                 }
             }
-            if ui.button("Reload saved").clicked() {
+            if ui.add_enabled(!self.pages.saves.active(),Button::new("Reload saved")).clicked() {
+                self.pages.error.clear();
                 self.pages.source = self.pages.source_saved.clone();
                 self.pages.source_base.clear();
             }
         });
-        if dirty && self.pages.source_base != s.token {
-            ui.colored_label(
-                ACCENT,
-                "The song changed. Copy your draft before reloading the saved patch.",
-            );
-        }
+        let message = if dirty && !self.pages.saves.active() && self.pages.source_base != s.token {
+            "The song changed. Copy your draft before reloading the saved patch."
+        } else if self.pages.saves.applying() && self.pages.saves.slow() {
+            "Checking patch… You can keep editing."
+        } else {
+            &self.pages.error
+        };
+        ui.add(Label::new(RichText::new(message).color(ACCENT)).truncate())
+            .on_hover_text(message);
         ScrollArea::both().id_salt("signal_source").show(ui, |ui| {
-            ui.add(
+            let _text = ui.add(
                 TextEdit::multiline(&mut self.pages.source)
+                    .id_salt("patch-text")
                     .font(TextStyle::Monospace)
                     .code_editor()
                     .desired_width(ui.available_width())
                     .desired_rows(19),
             );
+            #[cfg(test)]
+            {
+                self.pages.patch_area = Some(_text.rect);
+            }
         });
     }
 }

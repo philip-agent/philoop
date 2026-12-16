@@ -12,6 +12,9 @@ pub struct Bench {
     item: Value,
     edits: Vec<Value>,
     pub busy: bool,
+    submitted: Option<(std::time::Instant, Value, String)>,
+    #[cfg(test)]
+    pub text: Option<Rect>,
     // A successful write can return before the playback owner has observed
     // it. Do not issue another review against the retired revision.
     pub retired: Option<String>,
@@ -39,9 +42,34 @@ pub struct Bench {
 }
 
 impl Bench {
-    pub fn receive(&mut self, data: Value, track: &bridge::Track) {
+    pub fn begin(&mut self) {
+        self.busy = true;
+        self.error.clear();
+        self.submitted = Some((
+            std::time::Instant::now(),
+            self.item.clone(),
+            self.source.clone(),
+        ));
+    }
+    pub fn slow(&self) -> bool {
+        self.busy
+            && self.submitted.as_ref().is_some_and(|(start, _, _)| {
+                start.elapsed() >= std::time::Duration::from_millis(750)
+            })
+    }
+
+    pub fn receive(&mut self, mut data: Value, track: &bridge::Track) -> bool {
+        let edited = self
+            .submitted
+            .take()
+            .is_some_and(|(_, item, source)| self.item != item || self.source != source);
         self.busy = false;
         self.error.clear();
+        if edited && (data["source"].is_string() || data["sources"].is_array()) {
+            self.error =
+                "Kept the edits you made while loading. Copy your draft before reloading.".into();
+            return true;
+        }
         if let Some(text) = data["source"].as_str() {
             self.source = text.into();
         } else if let Some(items) = data["sources"].as_array() {
@@ -89,8 +117,26 @@ impl Bench {
                 self.undo = None;
                 self.redo = None
             }
-            self.view = Value::Null;
+            if let Some(error) = data["refresh_error"].as_str() {
+                self.error = error.into();
+                return true;
+            }
+            self.view = data["updated"].take();
+            if let Some(index) = self.selected() {
+                let draft = self.item.clone();
+                let text = std::mem::take(&mut self.source);
+                self.select(index);
+                // Only the submitted bytes and controls became the baseline.
+                // Continue editing the same buffer, including post-click input.
+                self.source = text;
+                for field in ["params", "dependencies", "voices", "release"] {
+                    if let Some(value) = draft["node"].get(field) {
+                        self.item["node"][field] = value.clone();
+                    }
+                }
+            }
         }
+        edited
     }
     // A draft can target a different processor from the one the musician
     // was inspecting. A new insert has no counterpart in the saved score.
@@ -199,34 +245,44 @@ impl Bench {
     ) -> Option<Value> {
         let mut command = None;
         let current = self.view["token"] == song.token;
-        if !self.error.is_empty() {
-            ScrollArea::vertical()
-                .id_salt("build_error")
-                .max_height(70.)
-                .show(ui, |ui| {
-                    ui.colored_label(ACCENT, &self.error);
-                });
-        }
-        if self.busy {
-            ui.spinner();
-            ui.label("Saving or checking this revision. Keep this panel open until Philoop reports the result.");
-            return None;
-        }
-        if !current {
-            ui.label("The song changed. Copy any draft you want to keep before reloading.");
-            if ui.button("Reload current source").clicked() {
-                return Some(json!({"op":"source"}));
+        // A fixed strip keeps diagnostics from pushing the text under the
+        // cursor. Pending builds fence submissions only, never the draft.
+        let waiting = self.busy || self.retired.is_some();
+        let message = if !self.error.is_empty() {
+            &self.error
+        } else if self.slow() {
+            "Checking the sound… You can keep editing."
+        } else if !current && !waiting {
+            "The song changed. Copy your draft before reloading."
+        } else {
+            ""
+        };
+        let mut reload = false;
+        ui.horizontal(|ui| {
+            if !current && !waiting {
+                reload = ui.button("Reload current source").clicked();
             }
+            if !self.error.is_empty() && ui.button("Copy error").clicked() {
+                ui.ctx().copy_text(self.error.clone());
+            }
+            ui.add(Label::new(RichText::new(message).color(ACCENT)).truncate())
+                .on_hover_text(message);
+        });
+        if reload {
+            command = Some(json!({"op":"source"}));
         }
         let offset = self.view["offset"].as_i64().unwrap_or(0);
-        if current {
+        if current || waiting {
             ui.horizontal(|ui| {
                 if offset == 0 {
                     for (key, delta, title) in [
                         ("can_undo", -1, "Inspect previous revision"),
                         ("can_redo", 1, "Inspect next revision"),
                     ] {
-                        if self.view[key] == true && ui.button(title).clicked() {
+                        if ui
+                            .add_enabled(!waiting && self.view[key] == true, Button::new(title))
+                            .clicked()
+                        {
                             command =
                                 Some(json!({"op":"source","offset":delta,"token":song.token}));
                         }
@@ -259,83 +315,85 @@ impl Bench {
                     });
             }
         }
-        ui.horizontal(|ui| {
-            let current = self.selected();
-            let mut selected = current;
-            ComboBox::from_id_salt("processor")
-                .width(230.)
-                .selected_text(label(&self.item))
-                .show_ui(ui, |ui| {
-                    if self.insert_template.is_some() {
-                        ui.selectable_value(&mut selected, None, label(&self.item));
+        ui.add_enabled_ui(!waiting, |ui| {
+            ui.horizontal(|ui| {
+                let current = self.selected();
+                let mut selected = current;
+                ComboBox::from_id_salt("processor")
+                    .width(230.)
+                    .selected_text(label(&self.item))
+                    .show_ui(ui, |ui| {
+                        if self.insert_template.is_some() {
+                            ui.selectable_value(&mut selected, None, label(&self.item));
+                        }
+                        for (i, s) in self.view["sources"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .enumerate()
+                        {
+                            ui.selectable_value(&mut selected, Some(i), label(s));
+                        }
+                    });
+                if let Some(i) = selected.filter(|_| current != selected) {
+                    self.select(i)
+                }
+                if ui.button("Reset draft").clicked() {
+                    self.reset()
+                }
+                if ui.button("Copy text").clicked() {
+                    ui.ctx().copy_text(self.source.clone())
+                }
+            });
+            if offset == 0 {
+                ui.horizontal(|ui| {
+                    if let Some(id) = &track.instrument {
+                        if ui.button(format!("Draft C replacement for {id}")).clicked() {
+                            self.instrument(id, false)
+                        }
                     }
-                    for (i, s) in self.view["sources"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
+                    if ui
+                        .button(format!("Draft Faust insert on {}", track.name))
+                        .clicked()
                     {
-                        ui.selectable_value(&mut selected, Some(i), label(s));
+                        self.effect(&track.id, false)
                     }
                 });
-            if let Some(i) = selected.filter(|_| current != selected) {
-                self.select(i)
-            }
-            if ui.button("Reset draft").clicked() {
-                self.reset()
-            }
-            if ui.button("Copy text").clicked() {
-                ui.ctx().copy_text(self.source.clone())
-            }
-        });
-        if offset == 0 {
-            ui.horizontal(|ui| {
-                if let Some(id) = &track.instrument {
-                    if ui.button(format!("Draft C replacement for {id}")).clicked() {
-                        self.instrument(id, false)
+                ui.menu_button("More insert drafts", |ui| {
+                    for (name, language, source) in [
+                        ("Dusk", "Rust", include_str!("../examples/dusk.json")),
+                        ("Lift", "C++", include_str!("../examples/lift.json")),
+                        ("Cross", "Cmajor", include_str!("../examples/cross.json")),
+                    ] {
+                        if ui.button(format!("{name} ({language})")).clicked() {
+                            self.insert(&track.id, name, serde_json::from_str(source).unwrap());
+                            ui.close_menu();
+                        }
                     }
-                }
-                if ui
-                    .button(format!("Draft Faust insert on {}", track.name))
-                    .clicked()
-                {
-                    self.effect(&track.id, false)
-                }
-            });
-            ui.menu_button("More insert drafts", |ui| {
-                for (name, language, source) in [
-                    ("Dusk", "Rust", include_str!("../examples/dusk.json")),
-                    ("Lift", "C++", include_str!("../examples/lift.json")),
-                    ("Cross", "Cmajor", include_str!("../examples/cross.json")),
-                ] {
-                    if ui.button(format!("{name} ({language})")).clicked() {
-                        self.insert(&track.id, name, serde_json::from_str(source).unwrap());
-                        ui.close_menu();
+                });
+                ui.horizontal(|ui| {
+                    ui.strong("Python (typed)");
+                    if let Some(id) = &track.instrument {
+                        let button = ui.button(format!("Draft replacement for {id}"));
+                        #[cfg(test)]
+                        {
+                            self.python_instrument = Some(button.rect);
+                        }
+                        if button.clicked() {
+                            self.instrument(id, true)
+                        }
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.strong("Python (typed)");
-                if let Some(id) = &track.instrument {
-                    let button = ui.button(format!("Draft replacement for {id}"));
+                    let button = ui.button(format!("Draft insert on {}", track.name));
                     #[cfg(test)]
                     {
-                        self.python_instrument = Some(button.rect);
+                        self.python_insert = Some(button.rect);
                     }
                     if button.clicked() {
-                        self.instrument(id, true)
+                        self.effect(&track.id, true)
                     }
-                }
-                let button = ui.button(format!("Draft insert on {}", track.name));
-                #[cfg(test)]
-                {
-                    self.python_insert = Some(button.rect);
-                }
-                if button.clicked() {
-                    self.effect(&track.id, true)
-                }
-            });
-        }
+                });
+            }
+        });
         if self.item.is_null() {
             ui.label("No sound on this track. Choose a source or draft an insert.");
             return command;
@@ -384,13 +442,20 @@ impl Bench {
         let node = &self.item["node"];
         let editable = node["op"] == "processor" && offset == 0;
         let id = node["identity"].as_str().map(str::to_owned);
-        if let Some(ref hash) = id {
-            ui.monospace(hash);
+        if editable || id.is_some() {
+            let hash = id.as_deref().unwrap_or("New build");
+            ui.add(Label::new(RichText::new(hash).monospace()).truncate())
+                .on_hover_text(hash);
             ui.collapsing("Compiler recipe and artifact digest", |ui| {
+                if id.is_none() {
+                    ui.label("Build to inspect the compiler recipe and artifact digest.");
+                    return;
+                }
                 ui.monospace(self.item["artifact_digest"].as_str().unwrap_or_default());
                 ui.monospace(self.item["recipe"].to_string());
             });
-            if !grants.identities().contains(hash)
+            if id.is_some()
+                && !grants.identities().iter().any(|v| v == hash)
                 && ui
                     .add_enabled(
                         current && self.original == self.source && build_same(node),
@@ -409,7 +474,9 @@ impl Bench {
             if self.insert_template.is_some() {
                 ui.label("Unsaved insert. No saved controls yet.");
             } else if !stored["params"].is_null() {
-                ui.monospace(format!("Saved controls   {}", stored["params"]));
+                let summary = format!("Saved controls   {}", stored["params"]);
+                ui.add(Label::new(RichText::new(&summary).monospace()).truncate())
+                    .on_hover_text(summary);
             } else {
                 ui.label("This instrument has no saved controls.");
             }
@@ -501,7 +568,7 @@ impl Bench {
             ui.label(
                 "Built-in Rust instrument. Review its source below or start a new draft above.",
             );
-            ui.add_enabled_ui(current && offset == 0, |ui| {
+            ui.add_enabled_ui((current || waiting) && offset == 0, |ui| {
                 ui.horizontal(|ui| {
                     for voice in ["Keys", "Pad", "Bass", "Pluck"] {
                         let _choice =
@@ -543,13 +610,18 @@ impl Bench {
             .id_salt("source_text")
             .max_height(175.)
             .show(ui, |ui| {
-                ui.add(
+                let _text = ui.add(
                     TextEdit::multiline(&mut self.source)
+                        .id_salt("processor-text")
                         .code_editor()
                         .desired_width(625.)
                         .desired_rows(11)
                         .interactive(editable),
                 );
+                #[cfg(test)]
+                {
+                    self.text = Some(_text.rect);
+                }
             });
         if editable {
             let node = &mut self.item["node"];
@@ -597,7 +669,10 @@ impl Bench {
                 current && id.is_some() && self.source == self.original && build_same(node);
             let dirty = node["params"] != stored["params"];
             ui.label("Build only trusted source. The compiler runs locally. A successful check saves the change. Close and press Space to listen.");
-            let build = ui.add_enabled(current, Button::new("Trust source, build, check and save"));
+            let build = ui.add_enabled(
+                current && !waiting,
+                Button::new("Trust source, build, check and save"),
+            );
             #[cfg(test)]
             {
                 self.save = Some(build.rect);
@@ -609,7 +684,10 @@ impl Bench {
                 }
             }
             if can_save_controls {
-                let controls = ui.add_enabled(dirty, Button::new("Check and save controls only"));
+                let controls = ui.add_enabled(
+                    dirty && !waiting,
+                    Button::new("Check and save controls only"),
+                );
                 #[cfg(test)]
                 {
                     self.save_controls = Some((controls.rect, controls.enabled()));
@@ -637,7 +715,7 @@ impl Studio {
         let command = self
             .bench
             .panel(ui, s, &s.tracks[self.track], &self.bridge.grants);
-        if let Some(cmd) = command {
+        if let Some(cmd) = command.filter(|_| !self.bench.busy && self.bench.retired.is_none()) {
             self.send(cmd)
         }
         true

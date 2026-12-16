@@ -216,3 +216,71 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
     assert_eq!(restored["score"], original["score"]);
     assert_eq!(keys, hear(&mut d));
 }
+
+#[test]
+#[ignore = "reviewed typed template and matching trusted compiler"]
+fn typed_python_build_keeps_new_input_on_success_and_failure() {
+    use super::super::pages::{click, open, saved, token};
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Source");
+    d.app.send(json!({"op":"source"}));
+    saved(&mut d);
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    d.click(d.app.bench.python_instrument.unwrap().center());
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    for invalid in [true, false] {
+        let old = token(&d);
+        d.app.bench.source = if invalid {
+            "import numpy".into()
+        } else {
+            include_str!("../../../examples/flare.py").into()
+        };
+        let original = d.app.bench.source.clone();
+        for _ in 0..4 {
+            d.frame(vec![]);
+        }
+        let top = d.app.bench.text.unwrap().min;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let original_events = std::mem::replace(&mut d.app.bridge.events, rx);
+        d.click(d.app.bench.save.unwrap().center());
+        assert!(d.app.bench.busy);
+        d.frame(vec![]);
+        assert_eq!(top, d.app.bench.text.unwrap().min);
+        d.click(top + vec2(6., 10.));
+        d.frame(vec![Input::Text("123".into())]);
+        let draft = d.app.bench.source.clone();
+        assert_ne!(draft, original);
+        tx.send(
+            original_events
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap(),
+        )
+        .unwrap();
+        d.frame(vec![]);
+        d.app.bridge.events = original_events;
+        saved(&mut d);
+        assert!(d.app.dialog == Dialog::Sources);
+        assert_eq!(draft, d.app.bench.source);
+        assert_eq!(top, d.app.bench.text.unwrap().min);
+        d.frame(vec![Input::Text("4".into())]);
+        assert!(d.app.bench.source.contains("1234"));
+        if invalid {
+            assert_eq!(token(&d), old);
+            assert!(d.app.bench.error.contains("Draft retained"));
+        } else {
+            assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
+            assert_ne!(token(&d), old);
+            let view = philoop::snapshot(&d.dir.path().join("test.sqlite"), None).unwrap();
+            assert_eq!(
+                view["score"]["instruments"]["01"]["spec"]["source"],
+                original
+            );
+        }
+    }
+}

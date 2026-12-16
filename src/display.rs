@@ -200,33 +200,9 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         // A tempo change can fall inside one grid cell. Use Endpin's
         // precise clock for every selected, played and exported boundary.
         let list = ep::playlist::Playlist::read(score)?;
-        let mut boundaries = HashMap::new();
-        let mut at = |tick: u64| -> Result<u64> {
-            if let std::collections::hash_map::Entry::Vacant(row) = boundaries.entry(tick) {
-                row.insert(clock.position(&json!({"beat":ep::playlist::beat(tick)}))?);
-            }
-            Ok(boundaries[&tick])
-        };
-        for (id, p) in &list.placements {
-            let pattern = list.patterns.get(&p.pattern).context("Unknown pattern")?;
-            let end = p
-                .tick
-                .checked_add(pattern.length)
-                .context("Pattern position overflow")?;
-            data["bounds"][id] = json!([at(p.tick)?, at(end)?]);
-            // The Playlist is linear in frames. Convert musical event times
-            // once per projection, including changes inside a placement.
-            let mut miniatures = Vec::with_capacity(pattern.events.len());
-            for note in pattern.events.values() {
-                let start = p
-                    .tick
-                    .checked_add(note.tick)
-                    .context("Event position overflow")?;
-                let stop = start.saturating_add(note.duration).min(end);
-                miniatures.push((at(start)?, at(stop)?, note.pitch));
-            }
-            data["miniatures"][id] = json!(miniatures);
-        }
+        let geometry = PlaylistGeometry::new(&clock, &list)?;
+        data["bounds"] = json!(geometry.bounds);
+        data["miniatures"] = json!(geometry.miniatures);
         for kind in ["instruments", "effects"] {
             data[kind] = json!({});
             for (id, node) in score[kind].as_object().into_iter().flatten() {
@@ -243,6 +219,47 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         json!({"pages":pages,"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
         "undo":false,"redo":false,"frames":frames,"rate":rate,"bpm":bpm,"ticks":ticks,"tracks":tracks,"regions":regions}),
     )
+}
+
+#[derive(Default, serde::Deserialize)]
+pub struct PlaylistGeometry {
+    pub bounds: HashMap<String, [u64; 2]>,
+    pub miniatures: HashMap<String, Vec<(u64, u64, u8)>>,
+}
+
+impl PlaylistGeometry {
+    /// Use the same exact beat boundaries for drafts and saved projections.
+    pub fn new(clock: &ep::Clock, list: &ep::playlist::Playlist) -> Result<Self> {
+        let mut geometry = Self::default();
+        let mut boundaries = HashMap::new();
+        let mut at = |tick: u64| -> Result<u64> {
+            if let std::collections::hash_map::Entry::Vacant(row) = boundaries.entry(tick) {
+                row.insert(clock.position(&json!({"beat":ep::playlist::beat(tick)}))?);
+            }
+            Ok(boundaries[&tick])
+        };
+        for (id, p) in &list.placements {
+            let pattern = list.patterns.get(&p.pattern).context("Unknown pattern")?;
+            let end = p
+                .tick
+                .checked_add(pattern.length)
+                .context("Pattern position overflow")?;
+            geometry.bounds.insert(id.clone(), [at(p.tick)?, at(end)?]);
+            // The Playlist is linear in frames. Convert musical event times
+            // once per projection, including changes inside a placement.
+            let mut miniatures = Vec::with_capacity(pattern.events.len());
+            for note in pattern.events.values() {
+                let start = p
+                    .tick
+                    .checked_add(note.tick)
+                    .context("Event position overflow")?;
+                let stop = start.saturating_add(note.duration).min(end);
+                miniatures.push((at(start)?, at(stop)?, note.pitch));
+            }
+            geometry.miniatures.insert(id.clone(), miniatures);
+        }
+        Ok(geometry)
+    }
 }
 fn field_str(key: &Value) -> Result<String> {
     Ok(key.as_str().context("Invalid instrument id")?.to_owned())

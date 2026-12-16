@@ -10,7 +10,8 @@ impl Studio {
 
     pub fn editing_paused(&self) -> bool {
         self.closing
-            || self.bench.retired.is_some()
+            || (self.bench.retired.is_some()
+                && self.song.as_ref().is_none_or(|s| s.pages.is_none()))
             || self.opening()
             || self.dialog != Dialog::None
     }
@@ -24,12 +25,14 @@ impl Studio {
     }
 
     pub fn pending(&self) -> bool {
-        self.bench.busy
+        self.pages.saves.active()
+            || self.bench.busy
             || self.bench.retired.is_some()
             || self.control.as_ref().is_some_and(Control::busy)
     }
 
     fn stop_transport(&mut self) {
+        self.pages.saves.play = None;
         if let Some(control) = &self.control {
             control.stop()
         }
@@ -62,7 +65,7 @@ impl Studio {
             self.status = "Opening song…".into();
             return;
         }
-        if self.reloading && cmd["op"] != "cancel" {
+        if (self.reloading || self.pages.needs_refresh) && cmd["op"] != "cancel" {
             self.stop();
             self.dialog = Dialog::Error(
                 "The arrangement changed. Review the refreshed song before editing or playing."
@@ -130,6 +133,16 @@ impl Studio {
                     self.dialog = Dialog::Error("Finish the agent request before playing.".into());
                     return;
                 }
+                if op == "repeat" {
+                    if let Some(play) = &mut self.pages.saves.play {
+                        play["repeat"] = cmd["repeat"].clone();
+                        return;
+                    }
+                }
+                if self.pages.saves.active() && matches!(op, "play" | "seek") {
+                    self.pages.saves.play = Some(cmd);
+                    return;
+                }
                 return self.native(cmd);
             }
             "undo" | "redo" => {
@@ -138,8 +151,8 @@ impl Studio {
                     return;
                 }
                 if self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
-                    if let Some(target) = self.pages.history(op == "undo") {
-                        self.send(json!({"op":"reverse_edit","target":target}));
+                    if self.pages.can_reverse(op == "undo") {
+                        self.queue_page(cmd);
                     }
                     return;
                 }
@@ -220,7 +233,7 @@ impl Studio {
                 | "read_python"
                 | "workspace_redo"
         ) {
-            self.bench.busy = true;
+            self.bench.begin();
         }
         let export = op == "export";
         if let Some(song) = &self.song {
@@ -273,7 +286,8 @@ impl Studio {
             self.status = entry.clone();
             self.agent.change(entry);
         }
-        let aborted = control.generation != update.generation;
+        let following = self.pages.saves.active();
+        let generation_changed = control.generation != update.generation;
         control.blocked = state["blocked"] == true;
         control.generation = update.generation;
         control.received = update.serial;
@@ -285,13 +299,17 @@ impl Studio {
             && self.playing
             && control.last_start <= update.serial;
         control.invalidated_at = invalidated;
-        if aborted {
-            self.abort();
-            if !current && self.playing {
+        if generation_changed {
+            // An Endpin reset can retire the audio route independently of
+            // whether the displayed draft already includes this revision.
+            if !following || update.error.is_some() {
+                self.abort();
+            }
+            if !current && self.playing && self.pages.saves.play.is_none() {
                 self.stop()
             }
         }
-        if current && self.playing {
+        if current && self.playing && self.pages.saves.play.is_none() {
             if state["starting"] == true {
                 self.status = "Starting…".into();
             } else if state["playing"] == true {
@@ -309,7 +327,11 @@ impl Studio {
                 self.stop()
             }
         }
-        let mut refresh = update.reset;
+        // A peer can update just the mixer without a structural reset.
+        // Refresh both the classic track and its matching page declaration.
+        let mut refresh = !following
+            && (update.reset
+                || (update.external && self.song.as_ref().is_some_and(|s| s.pages.is_some())));
         let mut changes = vec![];
         let Some(song) = self.song.as_mut().and_then(Arc::get_mut) else {
             unreachable!("updates are applied between frames")
@@ -330,7 +352,7 @@ impl Studio {
                 song.redo = state["can_redo"] == true;
             }
         }
-        for change in update.changes {
+        for change in update.changes.into_iter().filter(|_| !following) {
             if change.object.is_null() {
                 if change.kind == "notes" {
                     self.canvas.ids.remove(&change.id);
@@ -446,6 +468,7 @@ impl Studio {
             };
             self.apply_reply(|app| app.event(event))
         }
+        self.settle_pages();
         if self.control.as_ref().is_none_or(|c| c.blocked)
             || (!self.reloading
                 && self
@@ -457,10 +480,6 @@ impl Studio {
         }
         if self.playing && self.control.as_ref().is_some_and(Control::preparing) {
             self.status = "Preparing selection… Space stops".into();
-        }
-        if self.pending() || self.playing {
-            self.ctx
-                .request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
 

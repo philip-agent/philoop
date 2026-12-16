@@ -39,7 +39,12 @@ impl Studio {
         #[cfg(test)]
         let (_, path) = (s, self.probes.wav_path.take());
         if let Some(path) = path {
-            self.send(json!({"op":"import","path":path,"start":self.position}));
+            let cmd = json!({"op":"import","path":path,"start":self.position});
+            if s.pages.is_some() {
+                self.page_write(cmd);
+            } else {
+                self.send(cmd);
+            }
         }
     }
 
@@ -167,11 +172,22 @@ impl Studio {
             })
             .vscroll(current == Dialog::Sources)
             .max_height((ctx.screen_rect().height() - 100.).max(260.))
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .anchor(
+                if current == Dialog::Sources {
+                    Align2::CENTER_TOP
+                } else {
+                    Align2::CENTER_CENTER
+                },
+                if current == Dialog::Sources {
+                    vec2(0., 32.)
+                } else {
+                    Vec2::ZERO
+                },
+            )
             .default_width(width);
         let mut stay = true;
         popup.show(ctx, |ui| {
-            if first {
+            if first && current != Dialog::Sources {
                 ui.disable();
                 ctx.request_repaint();
             }
