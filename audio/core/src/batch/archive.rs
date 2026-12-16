@@ -27,7 +27,7 @@ pub(super) fn layout(
     ensure!(
         ["frames", "rate", "output"].iter().all(|&k| p[k] == m[k])
             && fields(&m["nodes"]).len() == order.len(),
-        "run layout differs from snapshot"
+        "run differs from snapshot"
     );
     ensure!(
         identity::digest(&json!([p, m["files"]]))? == snapshot
@@ -41,7 +41,7 @@ pub(super) fn layout(
         let key = text(info, "key");
         ensure!(is_hash(key), "invalid object identifier");
         let keep = policy == "all" || (policy == "targets" && targets.contains(name));
-        ensure!(info["retained"] == keep, "invalid retention");
+        ensure!(info["retained"] == keep, "invalid run retention");
         if !keep {
             continue;
         }

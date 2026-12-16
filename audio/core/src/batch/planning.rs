@@ -38,6 +38,10 @@ impl Baseline {
         let keys = archive::layout(&project, &manifest, |key| {
             store::meta(&store.join("objects").join(key))
         })?;
+        for (name, hash) in fields(&manifest["files"]) {
+            let path = store.join("projects").join(key).join(name);
+            ensure!(sha(&path)? == *hash, "snapshot input changed: {name}");
+        }
         Ok(Some(Self {
             _guard: guard,
             store,
