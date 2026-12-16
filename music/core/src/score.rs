@@ -282,16 +282,88 @@ impl Score {
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.clock.span(&self.raw, v)
     }
-    pub fn levels(&self, id: &str) -> [f32; 2] {
+    /// One balance law for both playback and the exported patch. Keep the
+    /// number type for the batch graph because it participates in v1 seals.
+    pub fn balance(&self, id: &str) -> [(f64, bool); 2] {
         let t = &self.raw["tracks"][id];
-        if t["mute"] == true || (self.solos > 0 && solo(t) == 0) {
-            return [0.; 2];
+        let muted = t["mute"] == true || (self.solos > 0 && solo(t) == 0);
+        let gain = if muted {
+            0.
+        } else {
+            self.rides
+                .level(id, "gain", t["gain"].as_f64().unwrap_or(1.))
+        };
+        let integer = muted || t.get("gain").is_none_or(Value::is_i64);
+        let pan = self.rides.level(id, "pan", t["pan"].as_f64().unwrap_or(0.));
+        [pan, -pan].map(|toward| {
+            if toward > 0. {
+                (gain * (1. - toward), integer && t["pan"].is_i64())
+            } else {
+                (gain, integer)
+            }
+        })
+    }
+    pub fn levels(&self, id: &str) -> [f32; 2] {
+        self.balance(id).map(|(value, _)| value as f32)
+    }
+
+    /// Verified snapshots may contain expanded Playlist edits outside
+    /// the small leaf-edit vocabulary. Diff only when the complete routing,
+    /// clock, processors and media still describe the prepared graph.
+    pub(crate) fn event_changes(&self, next: &Self) -> Option<(Keys, Vec<Value>)> {
+        if self.rate != next.rate
+            || self.frames != next.frames
+            || self.files != next.files
+            || self.backing != next.backing
+            || self.output != next.output
+            || self.clip_inputs != next.clip_inputs
+            || self.layout.rules != next.layout.rules
+            || !self.raw["playlist"].is_object()
+            || !next.raw["playlist"].is_object()
+        {
+            return None;
         }
-        let g = self
-            .rides
-            .level(id, "gain", t["gain"].as_f64().unwrap_or(1.));
-        let p = self.rides.level(id, "pan", t["pan"].as_f64().unwrap_or(0.));
-        [(g * (1. - p.max(0.))) as f32, (g * (1. + p.min(0.))) as f32]
+        for key in self
+            .raw
+            .as_object()?
+            .keys()
+            .chain(next.raw.as_object()?.keys())
+        {
+            if !matches!(key.as_str(), "playlist" | "notes" | "clips")
+                && self.raw.get(key) != next.raw.get(key)
+            {
+                return None;
+            }
+        }
+        let mut keys = Keys::new();
+        let mut spans = vec![];
+        for kind in ["notes", "clips"] {
+            let ids = |v: &Value| {
+                v[kind]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.keys().cloned())
+                    .collect::<BTreeSet<_>>()
+            };
+            for id in ids(&self.raw).union(&ids(&next.raw)) {
+                let old = &self.raw[kind][id];
+                let new = &next.raw[kind][id];
+                if old == new {
+                    continue;
+                }
+                keys.insert((kind.to_owned(), id.clone()));
+                spans.push(json!({"path":[kind,id],"value":{"span":old["span"]}}));
+                for row in [old, new] {
+                    if let Some(inst) = row["instrument"]
+                        .as_str()
+                        .filter(|i| self.scheduled_notes.contains_key(*i))
+                    {
+                        keys.insert(("schedules".into(), inst.into()));
+                    }
+                }
+            }
+        }
+        Some((keys, spans))
     }
     pub(crate) fn validate(&self, kind: &str, id: &str) -> Result<()> {
         let Some(v) = self.raw[kind].get(id) else {

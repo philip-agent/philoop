@@ -706,8 +706,6 @@ impl Session {
                     if !self.blocked && !self.pending.is_empty() {
                         out.push(self.failed("conflict: external edit won".into()))
                     }
-                    self.stop.stop();
-                    self.audio = None;
                     let schema = data["schema"].as_u64().unwrap() as u32;
                     let seq = data["token"]
                         .as_str()
@@ -718,7 +716,31 @@ impl Session {
                         .parse()
                         .unwrap();
                     match Score::load(data) {
-                        Ok(score) => {
+                        Ok(mut score) => {
+                            let compatible = if self.audio.is_some()
+                                && !self.blocked
+                                && self.pending.is_empty()
+                                && self.preview.is_none()
+                            {
+                                self.score.event_changes(&score)
+                            } else {
+                                None
+                            };
+                            if let Some((keys, _)) = &compatible {
+                                score.rides = self.score.rides.clone();
+                                if let Some(audio) = &mut self.audio {
+                                    if let Err(err) =
+                                        audio.update(&score, keys, false, self.version + 1, false)
+                                    {
+                                        self.stop.stop();
+                                        self.audio = None;
+                                        out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
+                                    }
+                                }
+                            } else {
+                                self.stop.stop();
+                                self.audio = None;
+                            }
                             self.store.invalidate(schema);
                             self.store.seq = seq;
                             self.score = score;
@@ -729,6 +751,9 @@ impl Session {
                             self.blocked = false;
                             self.version += 1;
                             self.saved = self.version;
+                            if let Some((_, spans)) = compatible {
+                                self.invalidate_prefix(&spans, &[]);
+                            }
                             let mut v = self.reply(&[], None);
                             v["kind"] = json!("reset");
                             out.push(v)

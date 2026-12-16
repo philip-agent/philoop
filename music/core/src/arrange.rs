@@ -243,24 +243,15 @@ fn compile_tracks(
         let stem = format!("score/stem/{id}");
         nodes[&stem] = json!({"op":"mix","inputs":{"audio":signal,"silence":zero}});
         let mut patch = json!({});
-        let pan = t["pan"].as_f64().unwrap_or(0.);
-        let muted = t["mute"] == true || (score.solos > 0 && t["solo"] != true);
-        let g = if muted {
-            json!(0)
-        } else {
-            t.get("gain").cloned().unwrap_or(json!(1))
-        };
+        let levels = score.balance(id);
         for (i, side) in ["left", "right"].iter().enumerate() {
             let input = format!("in_{side}");
             let level = format!("gain_{side}");
-            let value = if (i == 0 && pan > 0.) || (i == 1 && pan < 0.) {
-                if t["pan"].is_i64() && g.is_i64() {
-                    json!(0)
-                } else {
-                    json!(g.as_f64().unwrap() * (1. - pan.abs()))
-                }
+            let (value, integer) = levels[i];
+            let value = if integer {
+                json!(value as i64)
             } else {
-                g.clone()
+                json!(value)
             };
             patch[&input] = json!({"op":"input","channel":i});
             patch[&level] = json!({"op":"control","value":value});

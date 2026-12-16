@@ -801,9 +801,12 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     let revised = d.reference();
     assert_ne!(original, revised);
     assert_eq!(d.app.playing, d.status()["playing"] == true);
-    if d.app.playing {
-        d.space();
-    }
+    assert!(
+        d.app.playing,
+        "A pattern edit must keep the running transport"
+    );
+    compare(&d.pull(96000 - 256), &revised[256..96000]);
+    d.space();
     d.space();
     compare(&d.pull(96000), &revised[..96000]);
     d.space();
