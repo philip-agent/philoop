@@ -822,3 +822,57 @@ fn paired_kick_scope_and_conflict_replay() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn checked_playlist_history_across_clients() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("main.sqlite");
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let main = cli.call(json!({"op":"new","path":path,"bars":1}))?;
+    assert!(main["score"]["playlist"].is_object());
+    let take = cli.call(json!({"op":"fork","token":main["token"],"paired":true}))?;
+    let branch = &take["workspace"];
+    let gain=cli.call(json!({"op":"arrange","token":take["token"],"edits":[{"path":["tracks","backing","gain"],"value":0.45}]}))?;
+    mcp.call(json!({"op":"open","path":branch}))?;
+    let pan=mcp.call(json!({"op":"arrange","token":gain["token"],"edits":[{"path":["tracks","backing","pan"],"value":0.75}]}))?;
+    let mut head = pan["token"].clone();
+    assert!(cli
+        .call(json!({"op":"undo","token":gain["token"],"checked":take["digest"]}))
+        .is_err());
+    for (i, (op, want, counts)) in [
+        ("undo", &gain, [1, 1]),
+        ("undo", &take, [0, 2]),
+        ("redo", &gain, [1, 1]),
+        ("redo", &pan, [2, 0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let client = if i % 2 == 0 { &mut cli } else { &mut mcp };
+        client.call(json!({"op":"open","path":branch}))?;
+        let v = client.call(json!({"op":op,"token":head,"checked":want["digest"]}))?;
+        assert_eq!(v["score"], want["score"]);
+        head = v["token"].clone();
+        let reopened = client.call(json!({"op":"open","path":branch}))?;
+        let file = std::path::Path::new(branch.as_str().unwrap());
+        let status =
+            philoop_music::Session::open_native(file, "agent", philoop_music::Stop::default())?
+                .status();
+        for response in [&v, &reopened, &status] {
+            assert_eq!(response["can_undo"], counts[0] > 0);
+            assert_eq!(response["can_redo"], counts[1] > 0);
+        }
+        assert_eq!(
+            philoop_music::project(file, json!({"op":"historical","expected":head}))?["score"],
+            v["score"]
+        );
+        let history = client.call(json!({"op":"edit_history","token":head}))?;
+        assert_eq!(
+            [0, 1].map(|k| history["history"][k].as_array().unwrap().len()),
+            counts
+        );
+    }
+    assert_eq!(philoop::snapshot(&path, None)?["digest"], main["digest"]);
+    Ok(())
+}

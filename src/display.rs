@@ -78,7 +78,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let score = &view["score"];
     let frames = view["frames"].as_u64().context("Missing frames")?;
     let rate = view["rate"].as_u64().context("Missing rate")? as u32;
-    let clock = ep::Clock::new(rate, frames, score)?;
+    let clock = music::Clock::new(rate, frames, score)?;
     let mut ticks = vec![];
     for i in 0..=65536 {
         let frame = clock.position(&json!({"beat":i as f64 / 4.}))?;
@@ -182,7 +182,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         let mut widths = HashMap::new();
         for track in &mut tracks {
             let id = field(track, "id")?;
-            let channels = ep::insert_channels(view, id, |file| {
+            let channels = music::insert_channels(view, id, |file| {
                 if let Some(Some(p)) = waves.get(file) {
                     return p.channels;
                 }
@@ -199,7 +199,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         }
         // A tempo change can fall inside one grid cell. Use Philoop’s
         // precise clock for every selected, played and exported boundary.
-        let list = ep::playlist::Playlist::read(score)?;
+        let list = music::playlist::Playlist::read(score)?;
         let geometry = PlaylistGeometry::new(&clock, &list)?;
         data["bounds"] = json!(geometry.bounds);
         data["miniatures"] = json!(geometry.miniatures);
@@ -238,12 +238,12 @@ pub struct PlaylistGeometry {
 
 impl PlaylistGeometry {
     /// Use the same exact beat boundaries for drafts and saved projections.
-    pub fn new(clock: &ep::Clock, list: &ep::playlist::Playlist) -> Result<Self> {
+    pub fn new(clock: &music::Clock, list: &music::playlist::Playlist) -> Result<Self> {
         let mut geometry = Self::default();
         let mut boundaries = HashMap::new();
         let mut at = |tick: u64| -> Result<u64> {
             if let std::collections::hash_map::Entry::Vacant(row) = boundaries.entry(tick) {
-                row.insert(clock.position(&json!({"beat":ep::playlist::beat(tick)}))?);
+                row.insert(clock.position(&json!({"beat":music::playlist::beat(tick)}))?);
             }
             Ok(boundaries[&tick])
         };

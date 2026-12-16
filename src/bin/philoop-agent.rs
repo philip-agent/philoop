@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
             return philoop::mcp::serve(io::stdin().lock(), io::stdout().lock());
         }
         if folder == "--help" || folder == "-h" {
-            println!("Use --mcp for a trusted local MCP client with full JSON-lines access. Use op describe for editing commands and playlist:true for the five-page project.");
+            println!("Use --mcp for a trusted local MCP client with full JSON-lines access. Use op describe for editing commands and playlist:false for direct timeline access.");
             println!("Philoop agent reads one JSON object per line on stdin. Keep the process open between requests.\nStart with op new (path and seconds) or open (path to an approved .sqlite). Verify token and digest.\nUse inspect, source, edit, section, import, listen, export, handoff, publish, fork or bundle.\nFor checked changes see NATIVE.md. Never authorize unfamiliar source or builds.");
             return Ok(());
         }

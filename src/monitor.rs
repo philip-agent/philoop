@@ -5,7 +5,7 @@ use super::*;
 use std::collections::VecDeque;
 
 pub(crate) struct Monitor {
-    session: ep::Session,
+    session: music::Session,
     gesture: Option<(String, Vec<Value>)>,
     pending: VecDeque<Value>,
     receipts: Vec<Value>,
@@ -92,10 +92,10 @@ impl Desk {
         let path = self.path()?.to_owned();
         if op == "start_monitor" {
             self.check_monitor_replacement()?;
-            let mut session = ep::Session::open_native(&path, "agent", ep::Stop::default())?;
+            let mut session = music::Session::open_native(&path, "agent", music::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
-            session.prepare(128, ep::Output::Manual, self.grants.registry())?;
+            session.prepare(128, music::Output::Manual, self.grants.registry())?;
             session.command(json!({"op":"play","context":true,"version":state["version"],"expected":token,"epoch":state["epoch"],"visits":cmd["visits"],"repeat":cmd["repeat"]==true}))?;
             session.monitor_head()?;
             let mut result = json!({});
@@ -174,7 +174,7 @@ impl Desk {
                     .filter(|_| heard["private"] == false)
                 {
                     let frame = state["frame"].as_u64().unwrap_or_default();
-                    match ep::show_workspace(&path, token, page, frame, None, None) {
+                    match music::show_workspace(&path, token, page, frame, None, None) {
                         Ok(()) => answer["shared_frame"] = json!(frame),
                         Err(e) => answer["view_error"] = json!(e.to_string()),
                     }

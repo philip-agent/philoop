@@ -16,7 +16,7 @@ mod template;
 pub mod typed;
 
 use anyhow::{bail, ensure, Context, Result};
-use philoop_music as ep;
+use philoop_music as music;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -87,7 +87,7 @@ fn song_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
 }
 
 fn publish_song(path: &Path, token: &str, out: &Path) -> Result<Value> {
-    ep::project(
+    music::project(
         path,
         json!({"op":"publish","expected":token,"out":out,"shared":true}),
     )
@@ -119,7 +119,7 @@ fn sqlite(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
 }
 fn span(view: &Value, interval: &Value) -> Result<[u64; 2]> {
-    ep::span(
+    music::span(
         &view["score"],
         view["rate"].as_u64().context("Missing rate")? as u32,
         view["frames"].as_u64().context("Missing duration")?,
@@ -144,7 +144,7 @@ pub fn export_bounds(view: &Value, cmd: &Value) -> Result<[u64; 2]> {
     span(view, regions.first().unwrap_or(&json!([0, view["frames"]])))
 }
 pub fn snapshot(path: &Path, expected: Option<&str>) -> Result<Value> {
-    let v = ep::project(path, json!({"op":"inspect"}))?;
+    let v = music::project(path, json!({"op":"inspect","actor":"agent"}))?;
     if let Some(t) = expected {
         ensure!(
             v["token"] == t,
@@ -170,7 +170,7 @@ impl Grants {
     pub fn identities(&self) -> Vec<String> {
         self.0.lock().unwrap().iter().cloned().collect()
     }
-    pub fn registry(&self) -> ep::Registry {
+    pub fn registry(&self) -> music::Registry {
         let mut r = starter::registry();
         for id in self.identities() {
             r.authorize(&id);
@@ -205,13 +205,13 @@ impl Desk {
             );
         }
         view["workspace"] = json!(path);
-        view["links"] = ep::take_links(&path)?;
+        view["links"] = music::take_links(&path)?;
         let mut response = if desktop {
             let mut song = display::song(&path, &view)?;
             song["links"] = view["links"].clone();
-            song["recipe_drafts"] = ep::graph_drafts(&path, field(&view, "token")?)?;
+            song["recipe_drafts"] = music::graph_drafts(&path, field(&view, "token")?)?;
             if view["score"].get("playlist").is_some() {
-                song["history"] = json!(ep::edit_history(
+                song["history"] = json!(music::edit_history(
                     &path,
                     field(&view, "token")?,
                     Some("musician")
@@ -233,7 +233,7 @@ impl Desk {
         let path = self.path()?;
         let view = snapshot(path, Some(token))?;
         let [left, right] = span(&view, section)?;
-        let frames = ep::render(path, token, left, right, self.grants.registry())?;
+        let frames = music::render(path, token, left, right, self.grants.registry())?;
         snapshot(path, Some(token))?;
         Ok(frames)
     }
@@ -252,7 +252,7 @@ impl Desk {
             "read_python" => return typed::read(&target()?),
             "inspect" if cmd.get("path").is_some() => {
                 let path = target()?;
-                let mut report = ep::project(&path, json!({"op":"inspect_json"}))?;
+                let mut report = music::project(&path, json!({"op":"inspect_json"}))?;
                 let mut executable =
                     json!({"processors":report["authorizations"],"native":[],"plugin":[]});
                 for (id, node) in report["project"]["nodes"].as_object().into_iter().flatten() {
@@ -265,8 +265,12 @@ impl Desk {
                 return Ok(json!({"report":report,"path":path}));
             }
             "demo" | "new" | "open" => {
+                ensure!(
+                    cmd.get("playlist").is_none_or(Value::is_boolean),
+                    "Expected a Playlist flag"
+                );
                 let mut path = if op == "demo" {
-                    let title = if cmd["playlist"] == true {
+                    let title = if cmd["playlist"] != false {
                         "After Hours"
                     } else {
                         "Night Bloom"
@@ -284,7 +288,7 @@ impl Desk {
                     );
                     template::create(&path, cmd)?;
                 } else if !sqlite(&path) {
-                    let report = ep::project(&path, json!({"op":"inspect_json"}))?;
+                    let report = music::project(&path, json!({"op":"inspect_json"}))?;
                     let out = path.with_extension(format!("{}.sqlite", Uuid::new_v4()));
                     ensure!(
                         field(cmd, "digest")? == field(&report, "project_sha256")?,
@@ -298,16 +302,16 @@ impl Desk {
                         display::song(&path, &report)?;
                     }
                     if report["id"].is_string() {
-                        ep::project(
+                        music::project(
                             &path,
                             json!({"op":"checkout","expected":report["id"],"out":out,"shared":true}),
                         )?;
                     } else {
-                        let verified = ep::project(
+                        let verified = music::project(
                             &path,
                             json!({"op":"verify_json","expected":report["digest"]}),
                         )?;
-                        ep::project(
+                        music::project(
                             &path,
                             json!({"op":"checkout","expected":report["digest"],"files":verified["files"],"out":out,"shared":true}),
                         )?;
@@ -317,7 +321,7 @@ impl Desk {
                 return self.open(path, cmd, desktop);
             }
             "inspect" if cmd.get("offset").is_some() => {
-                return ep::project(
+                return music::project(
                     self.path()?,
                     json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
                 )
@@ -382,7 +386,7 @@ impl Desk {
                 let v = snapshot(path, None)?;
                 let mut song = display::song(path, &v)?;
                 if v["score"].get("playlist").is_some() {
-                    song["history"] = json!(ep::edit_history(
+                    song["history"] = json!(music::edit_history(
                         path,
                         field(&v, "token")?,
                         Some("musician")
@@ -391,15 +395,15 @@ impl Desk {
                 return Ok(json!({"song":song,"status":"Shared edit received"}));
             }
             "graph_drafts" => {
-                return Ok(json!({"drafts":ep::graph_drafts(self.path()?,field(cmd,"token")?)?}))
+                return Ok(json!({"drafts":music::graph_drafts(self.path()?,field(cmd,"token")?)?}))
             }
             "save_graph_draft" => {
-                ep::save_graph_draft(self.path()?, cmd)?;
+                music::save_graph_draft(self.path()?, cmd)?;
                 return Ok(json!({"token":cmd["token"],"draft_saved":true}));
             }
             "graph_digest" => return Ok(json!({"digest":graph_digest(&cmd["project"])?})),
             "digest" => {
-                return ep::project(
+                return music::project(
                     self.path()?,
                     json!({"op":"digest","spec":cmd["spec"],"dependencies":cmd.get("dependencies").cloned().unwrap_or(json!({}))}),
                 )
@@ -433,12 +437,12 @@ impl Desk {
             );
         }
         let view = if matches!(op, "preview_revert" | "authorize") && cmd.get("target").is_some() {
-            ep::project(
+            music::project(
                 &path,
                 json!({"op":"preview_revert","expected":field(cmd,"token")?,"target":field(cmd,"target")?}),
             )?
         } else if matches!(op, "source" | "authorize") && cmd.get("offset").is_some() {
-            ep::project(
+            music::project(
                 &path,
                 json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
             )?
@@ -451,7 +455,7 @@ impl Desk {
         let run = |mut req: Value| {
             req["expected"] = json!(token);
             req["actor"] = json!(actor);
-            ep::project_with_registry(&path, req, self.grants.registry())
+            music::project_with_registry(&path, req, self.grants.registry())
         };
         match op {
             "route_effect" | "set_hit" | "set_pattern_hit" | "arrange" | "edit_patch"
@@ -466,9 +470,9 @@ impl Desk {
                 json!({"op":"revert","target":field(cmd,"target")?,"checked":field(cmd,"checked")?}),
             ),
             "edit_history" => {
-                Ok(json!({"history":ep::edit_history(&path,token,Some(actor))?,"token":token}))
+                Ok(json!({"history":music::edit_history(&path,token,Some(actor))?,"token":token}))
             }
-            "changes" => ep::project(&path, json!({"op":"changes","since":field(cmd,"since")?})),
+            "changes" => music::project(&path, json!({"op":"changes","since":field(cmd,"since")?})),
             "preview" | "render" | "play_graph" => {
                 let mut request = cmd.clone();
                 request.as_object_mut().unwrap().remove("token");
@@ -494,12 +498,12 @@ impl Desk {
             "undo" | "redo"
                 if desktop && cmd["direct"] == true && view["score"].get("playlist").is_some() =>
             {
-                let history = ep::edit_history(&path, token, Some(actor))?;
+                let history = music::edit_history(&path, token, Some(actor))?;
                 let target = history[usize::from(op == "redo")]
                     .last()
                     .context("No matching edit to reverse")?;
                 let preview = run(json!({"op":"preview_revert","target":target}))?;
-                ep::project_with_prints(
+                music::project_with_prints(
                     &path,
                     json!({"op":op,"expected":token,"actor":actor,"checked":preview["digest"],"approved_comp":true}),
                     self.grants.registry(),
@@ -524,7 +528,7 @@ impl Desk {
                         // Reverse our exact change only. Philoop verifies
                         // intervening edits and rejects overlapping writes.
                         let target = field(cmd, "target")?;
-                        let preview = ep::project(
+                        let preview = music::project(
                             &path,
                             json!({"op":"preview_revert","expected":token,"target":target}),
                         )?;
@@ -538,7 +542,7 @@ impl Desk {
                 )
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
-            "take_links" => ep::take_links(&path),
+            "take_links" => music::take_links(&path),
             "show_workspace" if !desktop => {
                 let page = cmd["page"].as_u64().context("Choose page 1 to 5")?;
                 let frame = cmd["frame"]
@@ -554,7 +558,7 @@ impl Desk {
                         ),
                     "Unknown view target"
                 );
-                ep::show_workspace(&path, token, page, frame, track, place)?;
+                music::show_workspace(&path, token, page, frame, track, place)?;
                 Ok(json!({"token":token,"frame":frame,"page":page}))
             }
             "compare_take" | "adopt_take" => self.compare_into(&view, cmd, actor, None),
@@ -579,11 +583,11 @@ impl Desk {
                 let id = Uuid::new_v4().simple().to_string();
                 let player = path.with_file_name(format!("Musician-{}.sqlite", &id[..12]));
                 let agent = path.with_file_name(format!("Agent-{}.sqlite", &id[..12]));
-                ep::vacant_workspace(&player)?;
-                ep::vacant_workspace(&agent)?;
+                music::vacant_workspace(&player)?;
+                music::vacant_workspace(&agent)?;
                 let a = self.branch(token, &player)?;
                 let b = self.branch(token, &agent)?;
-                ep::pair_takes(
+                music::pair_takes(
                     &path,
                     token,
                     [
@@ -639,7 +643,7 @@ impl Desk {
                     result["status"] = json!(format!("Exported {}", out.display()));
                     return Ok(result);
                 }
-                let audio = ep::render(&path, token, a, b, self.grants.registry())?;
+                let audio = music::render(&path, token, a, b, self.grants.registry())?;
                 let bytes = listen::wav(view["rate"].as_u64().unwrap() as u32, &audio, false)?;
                 snapshot(&path, Some(token))?;
                 fresh(&out, &bytes)?;
@@ -771,7 +775,7 @@ impl Desk {
                         json!({"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}),
                     ];
                     if view["score"].get("playlist").is_some() {
-                        let mut playlist = ep::playlist::Playlist::read(&view["score"])?;
+                        let mut playlist = music::playlist::Playlist::read(&view["score"])?;
                         let lane = cmd
                             .get("lane")
                             .map(|v| v.as_u64().context("Expected lane"))
@@ -790,7 +794,7 @@ impl Desk {
                     let request = json!({"op":"edit","actor":actor,"expected":token,"files":{name.clone():before},"edits":edits,
                         "prepare":view["score"].get("playlist").is_some()});
                     if let Some(result) = &printed {
-                        ep::project_with_prints(
+                        music::project_with_prints(
                             &path,
                             request,
                             self.grants.registry(),
@@ -835,7 +839,10 @@ fn rejected_import_removes_only_its_own_unchanged_copy() -> Result<()> {
     let root = dir.path();
     let path = root.join("song.sqlite");
     let mut peer = Desk::default();
-    let original = peer.request(&json!({"op":"new","path":path,"seconds":1}), false)?;
+    let original = peer.request(
+        &json!({"op":"new","playlist":false,"path":path,"seconds":1}),
+        false,
+    )?;
     let dst = root.join("test.wav");
     for replaced in [false, true] {
         let mut copy = tempfile::NamedTempFile::new_in(root)?;

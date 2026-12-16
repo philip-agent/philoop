@@ -71,7 +71,7 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         let track = field(cmd, "track")?;
         let pattern = field(selection, "pattern")?;
         let events = super::selected_events(selection)?;
-        let list = ep::playlist::Playlist::read(&v["score"])?;
+        let list = music::playlist::Playlist::read(&v["score"])?;
         let p = list.patterns.get(pattern).context("Missing pattern")?;
         ensure!(
             events.iter().all(|id| p.events.contains_key(*id))
@@ -178,7 +178,7 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
     let view = if workspace {
         snapshot(&path, Some(field(data, "expected_token")?))?
     } else {
-        ep::project(
+        music::project(
             &path,
             json!({"op":"verify","expected":field(data,"revision")?}),
         )?
@@ -775,7 +775,7 @@ impl Harness {
                     let v = desk.view(&input)?;
                     task(desk.path()?, &v, &input)?;
                     let (out, child) = if let Some(id) = peer {
-                        let links = ep::take_links(desk.path()?)?;
+                        let links = music::take_links(desk.path()?)?;
                         let link = links
                             .as_array()
                             .unwrap()
@@ -829,7 +829,7 @@ impl Harness {
                     review(desk, cmd, self.path_only)?
                 };
                 plan.epoch = self.fence.0.lock().unwrap().epoch;
-                let result = json!({"review":plan.info,"links":ep::take_links(desk.path()?)?});
+                let result = json!({"review":plan.info,"links":music::take_links(desk.path()?)?});
                 self.review = Some(plan);
                 Ok(result)
             }

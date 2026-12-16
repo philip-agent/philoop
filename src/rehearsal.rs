@@ -243,7 +243,10 @@ fn night_bloom_all_voices_and_taps_match_score() {
     let new = d.dir.path().join("new.sqlite");
     let mut desk = philoop::Desk::default();
     let native = desk
-        .request(&json!({"op":"new","path":new,"demo":true}), false)
+        .request(
+            &json!({"op":"new","playlist":false,"path":new,"demo":true}),
+            false,
+        )
         .unwrap();
     for kind in ["notes", "tracks", "regions", "clips", "tempo"] {
         assert_eq!(native["score"][kind], old["score"][kind], "{kind}");

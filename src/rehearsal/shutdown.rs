@@ -123,7 +123,7 @@ fn accepted_export_and_section_survive_process_exit() {
         let path = dir.path().join("song.sqlite");
         let app = Studio::start(
             &Context::default(),
-            json!({"op":"new","seconds":2,"path":path}),
+            json!({"op":"new","playlist":false,"seconds":2,"path":path}),
             Output::Manual,
         )
         .unwrap();

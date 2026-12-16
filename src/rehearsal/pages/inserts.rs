@@ -335,3 +335,57 @@ fn late_selection_refreshes_after_bypass() {
         film.snap(&mut d, "Next visit · new pre-roll matches fresh render");
     }
 }
+
+#[test]
+fn private_loop_bypass_cancel_and_commit() {
+    let (mut d, key, _) = signal(true);
+    rack(&mut d, &key);
+    let path = d.dir.path().join("test.sqlite");
+    let mut desk = philoop::Desk::default();
+    let opened = desk
+        .request(&json!({"op":"open","path":path}), false)
+        .unwrap();
+    let token = &opened["token"];
+    let wet = d.reference();
+    assert!(wet[4096..8192].iter().flatten().any(|x| x.abs() > 0.00001));
+    desk.request(
+        &json!({"op":"start_monitor","token":token,"visits":[[4096,8192]],"repeat":true}),
+        false,
+    )
+    .unwrap();
+    let pull = |desk: &mut philoop::Desk, t: &Value, n| -> Vec<[f32; 2]> {
+        let v = desk
+            .request(&json!({"op":"pull","token":t,"frames":n}), false)
+            .unwrap();
+        assert_eq!(v["state"]["epoch"], 0);
+        serde_json::from_value(v["audio"].clone()).unwrap()
+    };
+    compare(&pull(&mut desk, token, 4096), &wet[4096..8192]);
+    compare(&pull(&mut desk, token, 2791), &wet[4096..6887]);
+    for action in ["cancel", "commit"] {
+        desk.request(&json!({"op":"audition","gesture":action,"token":token,"edits":[{"path":["tracks",key,"effects"],"value":["amp"]}]}),false).unwrap();
+        assert_eq!(full(&d)["token"], *token);
+        let result = desk
+            .request(&json!({"op":action,"gesture":action,"token":token}), false)
+            .unwrap();
+        if action == "cancel" {
+            compare(&pull(&mut desk, token, 1305), &wet[6887..8192]);
+            compare(&pull(&mut desk, token, 4096), &wet[4096..8192]);
+            compare(&pull(&mut desk, token, 2791), &wet[4096..6887]);
+        } else {
+            let saved = &result["token"];
+            assert_ne!(saved, token);
+            let dry = philoop_music::render(
+                &path,
+                saved.as_str().unwrap(),
+                4096,
+                8192,
+                desk.grants.registry(),
+            )
+            .unwrap();
+            assert_ne!(dry, wet[4096..8192]);
+            compare(&pull(&mut desk, saved, 1305), &dry[2791..]);
+            compare(&pull(&mut desk, saved, 4096), &dry);
+        }
+    }
+}

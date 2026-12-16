@@ -5,14 +5,17 @@ use std::f64::consts::{PI, TAU};
 const RATE: u32 = 48000;
 
 pub fn create(path: &Path, cmd: &Value) -> Result<()> {
-    ep::vacant_workspace(path)?;
+    music::vacant_workspace(path)?;
     let demo = cmd["op"] == "demo" || cmd["demo"] == true;
-    let bpm = cmd["bpm"].as_u64().unwrap_or(108);
+    let playlist = cmd["playlist"] != false;
+    let bpm = cmd["bpm"]
+        .as_u64()
+        .unwrap_or(if playlist { 120 } else { 108 });
     ensure!((60..=200).contains(&bpm), "Choose 60 to 200 BPM");
     let tempo = json!({"tempo":[[0,bpm]]});
-    let beat = |v: f64| ep::beat_frame(&tempo, RATE, &json!(v));
+    let beat = |v: f64| music::beat_frame(&tempo, RATE, &json!(v));
     let frames = if demo {
-        beat(if cmd["playlist"] == true { 32. } else { 64. })?
+        beat(if playlist { 32. } else { 64. })?
     } else if let Some(seconds) = cmd.get("seconds") {
         let n = seconds
             .as_u64()
@@ -55,7 +58,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
             json!({"name":name,"instruments":[id],"gain":gain,"pan":pan});
         score["instruments"][id] = json!({"op":"native","source":format!("{media}/Starter.rs"),"params":{"voice":voice,"delay":beat(0.75)?}});
     }
-    if cmd["playlist"] == true {
+    if playlist {
         super::arrangement::starter(&dir, &mut score, demo, frames)?;
         for (id, name) in [
             ("Kick", "Kick.wav"),
@@ -80,7 +83,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
             }
         }
     }
-    let view = ep::project(
+    let view = music::project(
         path,
         json!({"op":"create","frames":frames,"rate":RATE,"score":score,"files":files,"shared":true}),
     )?;

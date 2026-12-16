@@ -47,7 +47,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
                 // A single-source request also returns Philoop’s complete
                 // review. Avoid re-reading the workspace for every menu row.
                 if cmd["id"] == *id && cmd["kind"] == kind {
-                    let review = ep::project(
+                    let review = music::project(
                         path,
                         json!({"op":"source","expected":cmd["token"],"kind":kind,"id":id,"offset":cmd.get("offset").cloned().unwrap_or(json!(0))}),
                     )?;
@@ -69,7 +69,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
     let mut differences = vec![];
     if cmd["offset"].as_i64().is_some_and(|n| n != 0) {
         let current = snapshot(path, Some(field(cmd, "token")?))?;
-        for edit in ep::difference(&current["score"], &view["score"]) {
+        for edit in music::difference(&current["score"], &view["score"]) {
             let p = &edit["path"];
             if p[0] != "playlist" {
                 continue;
@@ -145,7 +145,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
         }
     }
     Ok(
-        json!({"sources":items,"differences":differences,"offset":view["offset"],"digest":view["digest"],"can_undo":view["can_undo"],"can_redo":view["can_redo"],"token":view["token"],"tracks":view["score"]["tracks"],"authorizations":view["authorizations"]}),
+        json!({"sources":items,"differences":differences,"offset":view["offset"],"digest":view["digest"],"can_inspect_previous":view["can_inspect_previous"],"can_inspect_next":view["can_inspect_next"],"token":view["token"],"tracks":view["score"]["tracks"],"authorizations":view["authorizations"]}),
     )
 }
 impl Desk {
@@ -218,7 +218,7 @@ impl Desk {
                     request[k] = value.clone()
                 }
             }
-            let built = ep::project(path, request).map_err(|e| typed::diagnostic(item, e))?;
+            let built = music::project(path, request).map_err(|e| typed::diagnostic(item, e))?;
             let candidate = &built["candidate"];
             let id = field(&candidate["node"], "identity")?;
             registry.authorize(id);
@@ -230,7 +230,7 @@ impl Desk {
             "edits":cmd.get("edits").cloned().unwrap_or(json!([]))});
         // Philoop resolves the final score (including simultaneous edits), then
         // runs the same 128-frame Manual engine as desktop Play through the end.
-        let checked = ep::project_with_registry(path, request.clone(), registry)?;
+        let checked = music::project_with_registry(path, request.clone(), registry)?;
         request["checked"] = json!(field(&checked, "digest")?);
         Ok(Proposal {
             ticket: Uuid::new_v4().to_string(),
@@ -262,12 +262,12 @@ impl Desk {
         }
         // Save an immutable comparison before any redo branch can be replaced.
         let previous = proposal.draft.with_extension("revision.json");
-        ep::project(
+        music::project(
             self.path()?,
             json!({"op":"publish","expected":cmd["token"],"out":previous}),
         )?;
         proposal.request["op"] = json!("adopt");
-        let saved = ep::project_with_registry(self.path()?, proposal.request, registry)
+        let saved = music::project_with_registry(self.path()?, proposal.request, registry)
             .with_context(|| format!("Draft retained at {}", proposal.draft.display()))?;
         for id in &proposal.identities {
             self.grants.allow(id)?

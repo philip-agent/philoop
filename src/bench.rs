@@ -339,8 +339,8 @@ impl Bench {
             ui.horizontal(|ui| {
                 if offset == 0 {
                     for (key, delta, title) in [
-                        ("can_undo", -1, "Inspect previous revision"),
-                        ("can_redo", 1, "Inspect next revision"),
+                        ("can_inspect_previous", -1, "Inspect previous revision"),
+                        ("can_inspect_next", 1, "Inspect next revision"),
                     ] {
                         if ui
                             .add_enabled(!waiting && self.view[key] == true, Button::new(title))

@@ -9,7 +9,7 @@ fn start(long: bool) -> (Desktop, Desk, Value) {
     let mut agent = Desk::default();
     let first = request(
         &mut agent,
-        json!({"op":"new","seconds":if long {32}else{1},"path":path,"bpm":153}),
+        json!({"op":"new","playlist":false,"seconds":if long {32}else{1},"path":path,"bpm":153}),
     );
     let mut voice = processor(
         "01",
@@ -278,7 +278,8 @@ fn selection_late_and_superseded() {
     let resume = d.pause_control();
     d.space();
     let fresh = d.dir.path().join("next.sqlite");
-    d.app.send(json!({"op":"new","path":fresh,"seconds":1}));
+    d.app
+        .send(json!({"op":"new","playlist":false,"path":fresh,"seconds":1}));
     assert!(!d.app.playing);
     resume.send(()).unwrap();
     d.wait(|a| !a.opening());
@@ -354,7 +355,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let mut agent = Desk::default();
     let first = request(
         &mut agent,
-        json!({"op":"new","seconds":1,"bpm":120,"path":path}),
+        json!({"op":"new","playlist":false,"seconds":1,"bpm":120,"path":path}),
     );
     let wav = dir.path().join("pulse.wav");
     fs::write(

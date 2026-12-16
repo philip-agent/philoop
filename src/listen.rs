@@ -125,14 +125,14 @@ impl Listener {
         permission: Option<&Path>,
         expected: Option<&str>,
     ) -> Result<(Value, Value)> {
-        self.call_with(args, permission, expected, ep::render)
+        self.call_with(args, permission, expected, music::render)
     }
     fn call_with(
         &mut self,
         args: &Value,
         permission: Option<&Path>,
         expected: Option<&str>,
-        mut render: impl FnMut(&Path, &str, u64, u64, ep::Registry) -> Result<Vec<[f32; 2]>>,
+        mut render: impl FnMut(&Path, &str, u64, u64, music::Registry) -> Result<Vec<[f32; 2]>>,
     ) -> Result<(Value, Value)> {
         let permitted = || -> Result<()> {
             if let Some(p) = permission {
@@ -157,7 +157,7 @@ impl Listener {
         if !original {
             // Ask Philoop to verify continuity. A different song at the same
             // path must never inherit an earlier listening permission.
-            let history = ep::project(
+            let history = music::project(
                 &self.path,
                 json!({"op":"changes","since":self.scope["token"]}),
             )?;
@@ -201,7 +201,7 @@ impl Listener {
                 let before = number(w, "before", 0)?;
                 let after = number(w, "after", 0)?;
                 ensure!(after > 0, "Supply after in frames");
-                let list = ep::playlist::Playlist::read(&view["score"])?;
+                let list = music::playlist::Playlist::read(&view["score"])?;
                 info["placement"] = json!(placement);
                 info["event"] = json!(event);
                 let bounds = list
@@ -219,7 +219,7 @@ impl Listener {
                             .tick
                             .checked_add(n.tick)
                             .context("Event position overflow")?;
-                        let a = ep::playlist::frame(&view["score"], rate.try_into()?, tick)?;
+                        let a = music::playlist::frame(&view["score"], rate.try_into()?, tick)?;
                         Ok([
                             a.checked_sub(before).context("Before song")?,
                             a.checked_add(after).context("After song")?,
@@ -354,7 +354,10 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
     let mut desk = Desk::default();
-    let v = desk.request(&json!({"op":"new","seconds":1,"path":path}), false)?;
+    let v = desk.request(
+        &json!({"op":"new","playlist":false,"seconds":1,"path":path}),
+        false,
+    )?;
     let view = desk.request(&json!({"op":"edit","token":v["token"],"edits":[
         {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
     ]}),false)?;
@@ -378,12 +381,12 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     for revoke in [true, false] {
         let err = listener
             .call_with(&batch, Some(&file), None, |p, t, a, b, registry| {
-                let samples = ep::render(p, t, a, b, registry)?;
+                let samples = music::render(p, t, a, b, registry)?;
                 if a == 710 {
                     if revoke {
                         fs::remove_file(&file)?;
                     } else {
-                        ep::project(
+                        music::project(
                             p,
                             json!({"op":"edit","expected":t,"actor":"peer",
                         "edits":[{"path":["notes","n","pitch"],"value":64}]}),

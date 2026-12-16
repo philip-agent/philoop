@@ -11,7 +11,7 @@ use std::{fs, path::Path};
 fn song(root: &Path, seconds: u64) -> Result<(Desk, Value)> {
     let mut desk = Desk::default();
     let opened = desk.request(
-        &json!({"op":"new","seconds":seconds,"bpm":120,"path":root.join("song.sqlite")}),
+        &json!({"op":"new","playlist":false,"seconds":seconds,"bpm":120,"path":root.join("song.sqlite")}),
         false,
     )?;
     Ok((desk, opened))
@@ -510,6 +510,6 @@ fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
         }
         fs::remove_file(file)?;
     }
-    d.request(&json!({"op":"new","path":path}), false)?;
+    d.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     Ok(())
 }

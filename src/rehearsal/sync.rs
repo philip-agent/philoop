@@ -108,7 +108,7 @@ fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
             let cmd = if i == 1 {
                 json!({"op":"open","path":path})
             } else {
-                json!({"op":"new","path":path,"seconds":1})
+                json!({"op":"new","playlist":false,"path":path,"seconds":1})
             };
             d.app.send(cmd);
             d.wait(|app| !app.opening() && app.control.is_some());

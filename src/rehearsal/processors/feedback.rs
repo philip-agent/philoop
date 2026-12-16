@@ -6,7 +6,7 @@ fn new_song() -> Desktop {
     let dir = tempfile::tempdir().unwrap();
     request(
         &mut Desk::default(),
-        json!({"op":"new","seconds":1,"path":dir.path().join("test.sqlite")}),
+        json!({"op":"new","playlist":false,"seconds":1,"path":dir.path().join("test.sqlite")}),
     );
     desktop(dir)
 }

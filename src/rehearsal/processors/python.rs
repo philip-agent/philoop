@@ -30,7 +30,10 @@ fn typed_python_panel() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let new = request(&mut agent, json!({"op":"new","seconds":1,"path":path}));
+    let new = request(
+        &mut agent,
+        json!({"op":"new","playlist":false,"seconds":1,"path":path}),
+    );
     let mut d = desktop(dir);
     let old_source = field_text(&new["score"]["instruments"]["01"]["source"]);
     let starter_file = path.parent().unwrap().join(&old_source);
@@ -187,7 +190,10 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let first = request(&mut agent, json!({"op":"new","seconds":1,"path":path}));
+    let first = request(
+        &mut agent,
+        json!({"op":"new","playlist":false,"seconds":1,"path":path}),
+    );
     let original = request(
         &mut agent,
         json!({"op":"edit","token":first["token"],"edits":[

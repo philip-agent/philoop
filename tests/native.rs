@@ -150,7 +150,8 @@ fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let mut agent = Client::new(app(root, "philoop-agent"))?;
-    let new = agent.call(json!({"op":"new","path":root.join("song.sqlite"),"seconds":1}))?;
+    let new = agent
+        .call(json!({"op":"new","playlist":false,"path":root.join("song.sqlite"),"seconds":1}))?;
     let listen = |v: &Value| {
         json!({"op":"listen","token":v["token"],
         "arguments":{"windows":[{"note":"tomorrow","after":128}]}})
@@ -186,7 +187,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     );
     let path = root.join("test.sqlite");
     let mut cli = Client::new(app(root, "philoop-agent"))?;
-    let new = cli.call(json!({"op":"new","seconds":1,"path":path}))?;
+    let new = cli.call(json!({"op":"new","playlist":false,"seconds":1,"path":path}))?;
     let edited=cli.call(json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
     let request = json!({"op":"source","token":edited["token"],"kind":"instruments","id":"01"});
     let from_room = cli.call(request)?;
@@ -278,7 +279,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     drop(cli);
     let mut second = Client::new(app(root, "philoop-agent"))?;
     let replacement = root.join("second.sqlite");
-    second.call(json!({"op":"new","seconds":1,"path":replacement}))?;
+    second.call(json!({"op":"new","playlist":false,"seconds":1,"path":replacement}))?;
     drop(second);
     fs::rename(&path, root.join("previous.sqlite"))?;
     fs::rename(&replacement, &path)?;
@@ -389,7 +390,7 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
         ensure!(r["isError"] != true, "{text}");
         Ok(serde_json::from_str(text)?)
     };
-    let new = call(json!({"op":"new","seconds":1,"path":path}))?;
+    let new = call(json!({"op":"new","playlist":false,"seconds":1,"path":path}))?;
     let processors = if typed {
         let mut specs = vec![];
         for (id, kind, text, params) in [
@@ -568,7 +569,7 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
     let root = dir.path();
     let mut cli = Client::new(app(root, "philoop-agent"))?;
     let path = root.join("agent.sqlite");
-    let sound = cli.call(json!({"op":"new","path":path,"seconds":2,"bpm":120}))?;
+    let sound = cli.call(json!({"op":"new","playlist":false,"path":path,"seconds":2,"bpm":120}))?;
     let wav = root.join("tone.wav");
     cli.call(json!({"op":"export","token":sound["token"],"path":wav}))?;
     let imported = cli.call(json!({"op":"import","token":sound["token"],"path":wav,"start":0}))?;
@@ -646,7 +647,7 @@ fn six_language_project() -> Result<()> {
         }
     }
     let mut agent = Client::new(cmd)?;
-    let song = agent.call(json!({"op":"new","path":path,"seconds":1}))?;
+    let song = agent.call(json!({"op":"new","playlist":false,"path":path,"seconds":1}))?;
     let mut processors = Vec::new();
     for (id, source) in [
         ("rush", include_str!("../examples/rush.json")),
@@ -708,7 +709,7 @@ fn first_launch_ignores_unrelated_environment() -> Result<()> {
     let mut cmd = app(root, "philoop-agent");
     cmd.env_remove("PHILOOP_HOME").env("ROOMFUL_HOME", &old);
     let mut agent = Client::new(cmd)?;
-    let opened = agent.call(json!({"op":"demo"}))?;
+    let opened = agent.call(json!({"op":"demo","playlist":false}))?;
     let expected = root.join("Philoop").join(&demo).canonicalize()?;
     assert_eq!(Path::new(opened["workspace"].as_str().unwrap()), expected);
     assert_eq!(fs::read(old.join(&demo))?, b"existing song");
@@ -724,9 +725,9 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     let occupied = home.join("Demos");
     fs::write(&occupied, b"untouched")?;
     let mut agent = Client::new(app(root, "philoop-agent"))?;
-    assert!(agent.call(json!({"op":"demo"})).is_err());
+    assert!(agent.call(json!({"op":"demo","playlist":false})).is_err());
     let path = root.join("first.sqlite");
-    let new = agent.call(json!({"op":"new","seconds":1,"path":path}))?;
+    let new = agent.call(json!({"op":"new","playlist":false,"seconds":1,"path":path}))?;
     drop(agent.0.stdin.take());
     assert!(agent.0.wait()?.success());
     assert_eq!(new["token"], philoop::snapshot(&path, None)?["token"]);

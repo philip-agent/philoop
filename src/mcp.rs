@@ -7,7 +7,8 @@ use std::io::{BufRead, Write};
 
 pub fn describe() -> Value {
     json!({
-        "session":"Use new with playlist:true or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
+        "formats":{"workspace":"philoop.workspace/1","revision":"philoop.revision/1","graph":"philoop.graph/1"},
+        "session":"New starts a Playlist. Use playlist:false for the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "operations":[
             "show_workspace","route_effect","print_graph","graph_drafts","save_graph_draft","graph_digest","take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
             "import","load_pad","render_track","restore_track","reverse_edit","source","digest",

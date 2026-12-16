@@ -86,7 +86,10 @@ pub fn gain(root: &Path, track: &str, gain: &str) {
 pub fn create(root: &Path, mode: &str) -> Result<()> {
     let path = root.join("test.sqlite");
     if mode == "demo" {
-        philoop::Desk::default().request(&json!({"op":"new","path":path,"demo":true}), false)?;
+        philoop::Desk::default().request(
+            &json!({"op":"new","playlist":false,"path":path,"demo":true}),
+            false,
+        )?;
         return Ok(());
     }
     let count = mode.parse::<usize>().unwrap_or_default();

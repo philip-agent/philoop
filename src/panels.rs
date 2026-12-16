@@ -326,7 +326,7 @@ impl Studio {
                         }
                         if ui.button("Night Bloom demo").clicked() {
                             stay = false;
-                            self.send(json!({"op":"demo"}));
+                            self.send(json!({"op":"demo","playlist":false}));
                         }
                         if ui
                             .add_enabled(!self.playing, Button::new("Play WAV…"))

@@ -1,6 +1,6 @@
 //! File-only authoring operations shared by the desktop, CLI and MCP.
 use super::*;
-use ep::playlist::{Note, Pad, Pattern, Placement, Playlist, Render, Sampler, BAR, STEP};
+use music::playlist::{Note, Pad, Pattern, Placement, Playlist, Render, Sampler, BAR, STEP};
 use std::collections::BTreeMap;
 
 pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) -> Result<()> {
@@ -111,14 +111,16 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
             );
         }
         list.markers.insert("Opening".into(), 0);
-        list.markers
-            .insert("Turn".into(), ep::playlist::frame(score, 48000, 4 * BAR)?);
+        list.markers.insert(
+            "Turn".into(),
+            music::playlist::frame(score, 48000, 4 * BAR)?,
+        );
     }
     list.patterns.insert("beat".into(), kit);
     list.patterns.insert("chord".into(), keys);
     for n in 0..if demo { 8 } else { 1 } {
         let tick = n * BAR;
-        if ep::playlist::frame(score, 48_000, tick + BAR)? <= frames {
+        if music::playlist::frame(score, 48_000, tick + BAR)? <= frames {
             for (lane, id) in [(0, "beat"), (1, "chord")] {
                 list.placements.insert(
                     format!("{id}{n}"),
@@ -148,7 +150,7 @@ impl Desk {
             if request["op"] == "edit" {
                 request["prepare"] = json!(true);
             }
-            ep::project_with_registry(path, request, self.grants.registry())
+            music::project_with_registry(path, request, self.grants.registry())
         };
         let mut edits = vec![];
         match op {
@@ -156,7 +158,7 @@ impl Desk {
                 let target = field(cmd, "target")?;
                 let proposal = run(json!({"op":"preview_revert","target":target}))?;
                 if actor == "musician" {
-                    return ep::project_with_prints(
+                    return music::project_with_prints(
                         path,
                         json!({"op":"revert","target":target,"expected":token,"actor":actor,"checked":proposal["digest"],"approved_comp":true}),
                         self.grants.registry(),
@@ -216,9 +218,16 @@ impl Desk {
                         );
                         let id = p[1].as_str().context("Missing clip ID")?;
                         let clip = score["clips"].get(id).context("Unknown clip")?;
-                        let span = run(json!({"op":"retime","score":score,
-                            "rate":view["rate"],"frames":view["frames"],
-                            "interval":clip["span"],"new_span":frames}))?;
+                        let span = music::Clock::new(
+                            view["rate"].as_u64().context("rate")?.try_into()?,
+                            view["frames"].as_u64().context("frames")?,
+                            score,
+                        )?
+                        .retime(
+                            score,
+                            &clip["span"],
+                            serde_json::from_value(frames.clone())?,
+                        )?;
                         *edit = json!({"path":p,"value":span});
                     }
                 }
@@ -399,7 +408,7 @@ impl Desk {
                             "The backing contains audio. Render a separate instrument track."
                         );
                     }
-                    ep::write_stem(
+                    music::write_stem(
                         path,
                         token,
                         track,

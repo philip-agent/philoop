@@ -167,7 +167,7 @@ fn main() -> Result<()> {
     copy("custom")?;
     let mut d = Desk::default();
     let v = d.request(
-        &json!({"op":"new","path":song.join("song.sqlite"),"seconds":1}),
+        &json!({"op":"new","playlist":false,"path":song.join("song.sqlite"),"seconds":1}),
         false,
     )?;
     // System Node and provider installations must never enter this rehearsal.

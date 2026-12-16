@@ -2,7 +2,7 @@
 //! Only a trusted caller supplies the renderer. Nothing in a saved recipe
 //! can choose an executable, store or input directory.
 use super::*;
-use ep::playlist::Recipe;
+use music::playlist::Recipe;
 use philoop_engine::batch;
 
 pub(crate) struct Print {

@@ -15,11 +15,11 @@ impl Desk {
             sqlite(out) && out.parent() == path.parent() && out.symlink_metadata().is_err(),
             "Choose a new .sqlite beside the song"
         );
-        let v = ep::project(
+        let v = music::project(
             path,
             json!({"op":"fork","expected":token,"out":out,"shared":true}),
         )?;
-        ep::link_take(path, token, out, field(&v, "token")?)
+        music::link_take(path, token, out, field(&v, "token")?)
             .with_context(|| format!("Take saved at {} but registration failed", out.display()))?;
         Ok(v)
     }
@@ -33,7 +33,7 @@ impl Desk {
         let path = self.path()?;
         let token = field(view, "token")?;
         let name = field(cmd, "name")?;
-        let links = ep::take_links(path)?;
+        let links = music::take_links(path)?;
         let link = links
             .as_array()
             .unwrap()
@@ -51,7 +51,7 @@ impl Desk {
             revision.split_once('.').map(|p| p.0) == link["identity"].as_str(),
             "Take was replaced"
         );
-        let base = ep::take_base(&other, revision)?;
+        let base = music::take_base(&other, revision)?;
         let choices = decisions(&base["score"], &view["score"], &source["score"])?;
         let warnings = listen_for(&base["score"], &view["score"], &source["score"])?;
         let report = json!({"listen_for":warnings,"token":token,"name":name,"identity":link["identity"],"source":revision,"origin":source["origin"],"choices":choices});
@@ -116,7 +116,7 @@ impl Desk {
         if !candidates.is_empty() {
             req["op"] = json!("check");
             req["candidates"] = json!(candidates);
-            let checked = ep::project_with_prints(
+            let checked = music::project_with_prints(
                 path,
                 req.clone(),
                 self.grants.registry(),
@@ -126,7 +126,7 @@ impl Desk {
             req["checked"] = checked["digest"].clone();
         }
         snapshot(&other, Some(revision))?;
-        ep::project_with_prints(
+        music::project_with_prints(
             path,
             req,
             self.grants.registry(),
@@ -158,7 +158,7 @@ fn merge_copy(
                 .map(str::to_owned),
         );
     }
-    for edit in ep::difference(&original, &wrap(incoming)) {
+    for edit in music::difference(&original, &wrap(incoming)) {
         let p = &edit["path"];
         if p[3] == "events" {
             if let Some(id) = p[4].as_str() {
@@ -179,7 +179,7 @@ fn merge_copy(
         if p[3] == "name" && prior != now {
             continue;
         }
-        merged = ep::apply_edits(&merged, &[edit])
+        merged = music::apply_edits(&merged, &[edit])
             .context("An event was removed. Review the current placement before combining")?;
     }
     merged["playlist"]["patterns"]["part"]["local_events"] = json!(local);
@@ -211,7 +211,7 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         };
         compatible(now) && compatible(source)
     };
-    for mut edit in ep::difference(base, incoming) {
+    for mut edit in music::difference(base, incoming) {
         let path = edit["path"].clone();
         // An empty panel map is a storage detail, never a choice that
         // can erase the other take's independently pinned instruments.
@@ -420,7 +420,7 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
 // Listening prompts only. Compare changed pitched parts, excluding pads and
 // unchanged common accompaniment. Bound work even for dense unison stacks.
 fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> {
-    use ep::playlist::Playlist;
+    use music::playlist::Playlist;
     if !base["playlist"].is_object() {
         return Ok(vec![]);
     }
