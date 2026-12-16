@@ -15,7 +15,10 @@ fn sibling(name: &str) -> Result<()> {
 }
 
 pub fn take_links(path: &Path) -> Result<Value> {
-    let db = connect(path, false)?;
+    read_links(&connect(path, false)?)
+}
+
+pub(crate) fn read_links(db: &rusqlite::Connection) -> Result<Value> {
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_links')",
         [],

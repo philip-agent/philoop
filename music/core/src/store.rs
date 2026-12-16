@@ -161,6 +161,7 @@ enum Work {
 }
 
 pub enum Event {
+    Links(Value),
     Saved(String, u64),
     External(Vec<Vec<Value>>, u64, Option<History>, u32),
     Reset(Value, History),
@@ -169,6 +170,7 @@ pub enum Event {
 }
 
 struct Db {
+    links: Value,
     playlist: bool,
     routed_backing: bool,
     scheduled: BTreeSet<(String, String)>,
@@ -376,6 +378,13 @@ impl Db {
             "workspace replaced"
         );
         if seq == self.seq {
+            if self.playlist {
+                let links = crate::workspace::read_links(&tx)?;
+                if self.links != links {
+                    self.links = links.clone();
+                    return Ok(Some(Event::Links(links)));
+                }
+            }
             return Ok(None);
         }
         let mut edits = vec![];
@@ -457,7 +466,10 @@ impl Db {
                     let Some(event) = self.follow()? else {
                         continue;
                     };
-                    self.generation += 1;
+                    // A linked alternative changes the menu, never the score.
+                    if !matches!(event, Event::Links(_)) {
+                        self.generation += 1;
+                    }
                     event
                 }
             };
@@ -622,6 +634,7 @@ impl Store {
             bail!("empty actor")
         }
         let mut db = Db {
+            links: Value::Null,
             playlist: false,
             routed_backing: false,
             scheduled: BTreeSet::new(),

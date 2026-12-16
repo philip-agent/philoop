@@ -1175,3 +1175,39 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(8192), &after[12288..20480]);
 }
+
+#[test]
+fn proof_discovery_keeps_playback_and_draft() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    click(&mut d, "Source");
+    d.app.pages.source.push_str(" // unsaved");
+    let draft = d.app.pages.source.clone();
+    let epoch = d.status()["epoch"].clone();
+    let first = d.reference();
+    compare(&d.pull(256), &first[..256]);
+    let old = token(&d);
+    let mut peer = philoop::Desk::default();
+    peer.request(
+        &json!({"op":"open","path":d.dir.path().join("test.sqlite")}),
+        false,
+    )
+    .unwrap();
+    peer.request(
+        &json!({"op":"branch_take","path":d.dir.path().join("NewIdea.sqlite"),"token":old}),
+        false,
+    )
+    .unwrap();
+    d.wait(|s| {
+        s.song
+            .as_ref()
+            .is_some_and(|song| song.links[0]["name"] == "NewIdea.sqlite")
+    });
+    assert_eq!(token(&d), old);
+    assert_eq!(draft, d.app.pages.source);
+    assert_eq!(epoch, d.status()["epoch"]);
+    compare(&d.pull(2048), &first[256..2304]);
+}

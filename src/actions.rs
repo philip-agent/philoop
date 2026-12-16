@@ -343,6 +343,9 @@ impl Studio {
         let Some(song) = self.song.as_mut().and_then(Arc::get_mut) else {
             unreachable!("updates are applied between frames")
         };
+        if let Some(links) = update.links {
+            song.links = links;
+        }
         if !update.confirmed.is_empty() {
             self.journals[&song.workspace].confirm(update.confirmed);
         }

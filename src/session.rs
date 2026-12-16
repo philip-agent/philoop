@@ -90,6 +90,7 @@ pub struct Change {
 
 #[derive(Default)]
 pub struct Update {
+    pub links: Option<Value>,
     pub generation: u64,
     pub serial: u64,
     pub status: Value,
@@ -423,6 +424,10 @@ impl Worker {
                             }
                             _ => {}
                         }
+                    }
+                    if let Some(links) = self.session.changed_links() {
+                        update.links = Some(links);
+                        changed = true;
                     }
                 }
                 if changed || active {

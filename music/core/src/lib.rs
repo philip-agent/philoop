@@ -76,6 +76,7 @@ pub struct Session {
     root: PathBuf,
     actor: String,
     store: Store,
+    changed_links: Option<Value>,
     history: History,
     eligible: (bool, bool),
     pending: VecDeque<Pending>,
@@ -111,6 +112,7 @@ impl Session {
                 .into(),
             actor: actor.into(),
             store,
+            changed_links: None,
             eligible: history.availability(),
             history,
             pending: VecDeque::new(),
@@ -664,10 +666,15 @@ impl Session {
         );
         reply
     }
+    pub fn changed_links(&mut self) -> Option<Value> {
+        self.changed_links.take()
+    }
+
     pub fn poll(&mut self) -> Vec<Value> {
         let mut out = vec![];
         while let Ok(e) = self.store.rx.try_recv() {
             match e {
+                Event::Links(v) => self.changed_links = Some(v),
                 Event::Saved(id, seq) => {
                     let Some(p) = self.pending.pop_front() else {
                         out.push(self.failed("unexpected receipt".into()));
