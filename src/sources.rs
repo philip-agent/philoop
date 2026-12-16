@@ -69,6 +69,38 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
     let mut differences = vec![];
     if cmd["offset"].as_i64().is_some_and(|n| n != 0) {
         let current = snapshot(path, Some(field(cmd, "token")?))?;
+        for edit in ep::difference(&current["score"], &view["score"]) {
+            let p = &edit["path"];
+            if p[0] != "playlist" {
+                continue;
+            }
+            let parts = p
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap())
+                .collect::<Vec<_>>();
+            let old = parts.iter().fold(&current["score"], |v, k| &v[*k]);
+            let mut repeats = BTreeSet::new();
+            if p[1] == "patterns" {
+                for score in [&current["score"], &view["score"]] {
+                    for (id, row) in score["playlist"]["placements"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                    {
+                        if row["pattern"] == p[2] {
+                            repeats.insert(id);
+                        }
+                    }
+                }
+            }
+            differences.push(format!(
+                "{}   {old} → {}   {repeats:?}",
+                parts.join("/"),
+                edit["value"]
+            ));
+        }
         for kind in [
             "instruments",
             "effects",

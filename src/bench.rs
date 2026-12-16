@@ -2,8 +2,17 @@
 use super::*;
 use anyhow::{ensure, Result};
 
+struct Draft {
+    item: Value,
+    text: String,
+    original: String,
+    template: Option<Value>,
+    edits: Vec<Value>,
+    token: Value,
+}
 #[derive(Default)]
 pub struct Bench {
+    drafts: Vec<Draft>,
     view: Value,
     track_id: String,
     insert_template: Option<Value>,
@@ -99,6 +108,7 @@ impl Bench {
                     })
                 })
                 .unwrap_or(items.len());
+            self.park();
             self.track_id = track.id.clone();
             self.view = data;
             self.select(selected);
@@ -130,7 +140,7 @@ impl Bench {
             if let Some(index) = self.selected() {
                 let draft = self.item.clone();
                 let text = std::mem::take(&mut self.source);
-                self.select(index);
+                self.load(index);
                 // Only the submitted bytes and controls became the baseline.
                 // Continue editing the same buffer, including post-click input.
                 self.source = text;
@@ -156,10 +166,53 @@ impl Bench {
             self.item = template.clone();
             self.source = self.original.clone();
         } else if let Some(i) = self.selected() {
-            self.select(i);
+            self.load(i);
         }
     }
+    fn park(&mut self) {
+        if self.item.is_null() || self.view["offset"].as_i64().unwrap_or(0) != 0 {
+            return;
+        }
+        if self.source != self.original
+            || self
+                .selected()
+                .is_none_or(|i| self.view["sources"][i] != self.item)
+        {
+            self.drafts.push(Draft {
+                item: self.item.take(),
+                text: std::mem::take(&mut self.source),
+                original: std::mem::take(&mut self.original),
+                template: self.insert_template.take(),
+                edits: std::mem::take(&mut self.edits),
+                token: self.view["token"].clone(),
+            });
+        }
+    }
+    fn resume(&mut self, index: usize) {
+        let draft = self.drafts.remove(index);
+        self.park();
+        self.item = draft.item;
+        self.source = draft.text;
+        self.original = draft.original;
+        self.insert_template = draft.template;
+        self.edits = draft.edits;
+    }
     fn select(&mut self, i: usize) {
+        let row = &self.view["sources"][i];
+        if self.view["offset"].as_i64().unwrap_or(0) == 0 {
+            if let Some(index) = self.drafts.iter().rposition(|d| {
+                d.item["kind"] == row["kind"]
+                    && d.item["id"] == row["id"]
+                    && d.token == self.view["token"]
+            }) {
+                self.resume(index);
+                return;
+            }
+        }
+        self.park();
+        self.load(i);
+    }
+    fn load(&mut self, i: usize) {
         self.insert_template = None;
         self.item = self.view["sources"][i].clone();
         self.edits.clear();
@@ -172,6 +225,7 @@ impl Bench {
         self.original = self.source.clone();
     }
     fn instrument(&mut self, id: &str, typed: bool) {
+        self.park();
         let spec: Value = if typed {
             philoop::typed::template("instrument").unwrap()
         } else {
@@ -194,6 +248,7 @@ impl Bench {
         }
     }
     fn insert(&mut self, track: &str, name: &str, spec: Value) {
+        self.park();
         let mut params = json!({});
         for c in spec["controls"].as_array().unwrap() {
             params[c["name"].as_str().unwrap()] = c["default"].clone();
@@ -342,6 +397,22 @@ impl Bench {
                     });
                 if let Some(i) = selected.filter(|_| current != selected) {
                     self.select(i)
+                }
+                if !self.drafts.is_empty() {
+                    let mut restore=None;
+                    ui.menu_button("Drafts",|ui|{
+                        for (index,d) in self.drafts.iter().enumerate(){
+                            ui.horizontal(|ui|{
+                                ui.label(label(&d.item));
+                                if ui.button("Copy draft").clicked(){ui.ctx().copy_text(json!({"node":d.item,"source":d.text,"edits":d.edits,"base":d.token}).to_string());}
+                                if ui.add_enabled(self.view["token"]==song.token && offset==0 && d.token==self.view["token"],Button::new("Resume")).clicked(){
+                                    restore=Some(index);
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
+                    if let Some(index)=restore{self.resume(index);}
                 }
                 if ui.button("Reset draft").clicked() {
                     self.reset()
@@ -768,4 +839,22 @@ fn replacement_and_insert_have_independent_picker_controls_and_reset() {
         bench.reset();
         assert_eq!(bench.source, "instrument");
     }
+}
+
+#[test]
+fn switching_sources_retains_text_and_controls() {
+    let mut b = Bench {
+        view: json!({"sources":[{"kind":"instruments","id":"a","node":{"text":"first"}},{"kind":"effects","id":"b","node":{"text":"second"}}]}),
+        ..Default::default()
+    };
+    b.select(0);
+    b.source.push_str(" draft");
+    b.item["node"]["params"] = json!({"gain":0.33});
+    b.select(1);
+    assert_eq!(b.source, "second");
+    b.select(0);
+    assert_eq!(b.source, "first draft");
+    assert_eq!(b.item["node"]["params"]["gain"], 0.33);
+    b.reset();
+    assert_eq!(b.source, "first");
 }

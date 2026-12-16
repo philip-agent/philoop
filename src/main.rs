@@ -61,6 +61,7 @@ struct Studio {
     pages: pages::Editor,
     bridge: Bridge,
     bench: bench::Bench,
+    benches: std::collections::HashMap<PathBuf, bench::Bench>,
     last_fader: Option<Id>,
     song: Option<Arc<Song>>,
     playing: bool,
@@ -120,6 +121,7 @@ impl Studio {
             pages: Default::default(),
             bridge,
             bench: Default::default(),
+            benches: Default::default(),
             last_fader: None,
             song: None,
             playing: false,
@@ -217,7 +219,13 @@ impl Studio {
             self.reloading = false;
             self.pages.needs_refresh = false;
             if ev.opened {
-                self.bench = Default::default();
+                if let Some(old) = &self.song {
+                    self.bench.cancel_read();
+                    self.bench.retired = None;
+                    self.benches
+                        .insert(old.workspace.clone(), std::mem::take(&mut self.bench));
+                }
+                self.bench = self.benches.remove(&s.workspace).unwrap_or_default();
                 self.last_fader = None;
                 self.stop();
                 self.cancel_preview();

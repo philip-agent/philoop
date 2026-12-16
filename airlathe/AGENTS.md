@@ -6,7 +6,7 @@ Use the [Philoop workspace](../SESSION.md#integration-build) and its root lock. 
 
 Assume the primary operator can write programs, reason about audio and revise its own methods. Design for the next operator to be better at all three. A project should outlive the agent, prompt and software session that made it.
 
-Airlathe owns signal execution, device timing, capture, replay and storage. Endpin is a separate producer library for musical sessions, score compilation, timing estimation and take selection. Philoop provides the human interface and calls Endpin directly or through an agent harness. Keep dependencies one-way. Airlathe must run independently and replay generated graphs without either project installed.
+Philoop is one workstation. Share musical decisions across clients and renderers. Preserve independent file-only checks, playable archives and isolation for timing, trust or execution cost.
 
 Use `airlathe_core` for runtime imports. Keep the shared store lock and archived sources. Never invoke a host interpreter. The only optional Python input is typed instrument or effect source compiled by the separate Rust tool in `python-compiler`.
 

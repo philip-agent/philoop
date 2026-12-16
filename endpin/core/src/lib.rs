@@ -20,8 +20,8 @@ mod workspace;
 pub use arrange::{arrange, beat_frame, span};
 pub use time::Clock;
 pub use workspace::{
-    apply_edits, diff, export_session, insert_channels, mix_graph, open_session, project,
-    project_with_registry, render, write_stem, Playback,
+    apply_edits, diff, difference, export_session, insert_channels, mix_graph, open_session,
+    project, project_with_registry, render, write_stem, Playback,
 };
 mod audio;
 mod migration;

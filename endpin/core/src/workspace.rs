@@ -184,7 +184,7 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
 // changes as a unit, but keep ordinary control edits incremental. Existing
 // playlist rows are independently editable down to each hit's fields. New
 // or deleted rows retain their whole identity for conflict checks.
-fn difference(before: &Value, after: &Value) -> Vec<Value> {
+pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
     fn visit(old: &Value, new: &Value, path: &mut Vec<String>, edits: &mut Vec<Value>) {
         let keys = old
             .as_object()
@@ -1010,7 +1010,14 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
             Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
         }
         "bundle" => bundle(&path, &v, out()?, registry),
-        "export" => playback::export_range(&path, &v, out()?, registry, preview::interval(&v, &r)?),
+        "export" => playback::export_range(
+            &path,
+            &v,
+            out()?,
+            registry,
+            preview::interval(&v, &r)?,
+            None,
+        ),
         "publish" | "fork" => {
             ensure!(
                 root(out()?)? == root(&path)?,

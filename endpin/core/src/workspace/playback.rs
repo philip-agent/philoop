@@ -131,6 +131,7 @@ pub(super) fn export(path: &Path, v: &Value, out: &Path, registry: Registry) -> 
         out,
         registry,
         [0, v["frames"].as_u64().context("frames")?],
+        None,
     )
 }
 pub(super) fn export_range(
@@ -139,7 +140,10 @@ pub(super) fn export_range(
     out: &Path,
     registry: Registry,
     [start, end]: [u64; 2],
+    target: Option<&str>,
 ) -> Result<Value> {
+    let target = target.unwrap_or(v["project"]["output"].as_str().context("output")?);
+    let route = super::preview::route(v, target)?;
     let mut file = NamedTempFile::new_in(root(out)?)?;
     let frames = end
         .checked_sub(start)
@@ -158,7 +162,7 @@ pub(super) fn export_range(
             sample_format: hound::SampleFormat::Float,
         },
     )?;
-    listen(path, v, registry, end, |at, block| {
+    listen_route(path, v, registry, end, route, |at, block| {
         let skip = start.saturating_sub(at).min(block.len() as u64) as usize;
         for sample in block[skip..].iter().flatten() {
             wav.write_sample(*sample)?;
@@ -169,7 +173,7 @@ pub(super) fn export_range(
     let hash = airlathe_core::batch::sha(file.path())?;
     file.persist_noclobber(out)?;
     Ok(
-        json!({"token":v["token"],"start":start,"stop":end,"frames":frames,"rate":v["rate"],"sha256":hash,"digest":v["digest"]}),
+        json!({"target":target,"token":v["token"],"start":start,"stop":end,"frames":frames,"rate":v["rate"],"sha256":hash,"digest":v["digest"]}),
     )
 }
 

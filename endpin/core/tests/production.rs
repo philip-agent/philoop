@@ -40,6 +40,31 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     assert_eq!(p["targets"]["score/mix"], json!(full[1024..1536]));
     assert_eq!(p["targets"]["score/track/keys"], p["targets"]["score/mix"]);
     let stem: Vec<[f32; 2]> = serde_json::from_value(p["targets"]["score/stem/keys"].clone())?;
+    let out = d.path().join("stem.wav");
+    project(
+        &db,
+        json!({"op":"render","expected":v["token"],"region":"tail","targets":["score/stem/keys"],"out":out}),
+    )?;
+    let actual = hound::WavReader::open(out)?
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        actual.iter().eq(stem.iter().flatten()),
+        "requested stem got a different signal"
+    );
+    let bad = d.path().join("bad.wav");
+    for targets in [
+        json!([]),
+        json!(["score/mix", "score/stem/keys"]),
+        json!(["score/instrument/bell"]),
+    ] {
+        assert!(project(
+            &db,
+            json!({"op":"render","expected":v["token"],"targets":targets,"out":bad})
+        )
+        .is_err());
+        assert!(!bad.exists());
+    }
     for (y, x) in stem.iter().zip(&full[1024..]) {
         assert_eq!(*y, [x[1] * 2.; 2]);
     }

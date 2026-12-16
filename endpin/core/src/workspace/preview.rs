@@ -103,21 +103,7 @@ fn native(
     target: &str,
     registry: Registry,
 ) -> Result<Vec<[f32; 2]>> {
-    let stem = if target != v["project"]["output"].as_str().context("output")? {
-        let (track, pre) = if let Some(t) = target.strip_prefix("score/stem/") {
-            (t, true)
-        } else {
-            (
-                target
-                    .strip_prefix("score/track/")
-                    .context("expected mix, stem or track")?,
-                false,
-            )
-        };
-        Some((track, pre))
-    } else {
-        None
-    };
+    let stem = route(v, target)?;
     let mut result = vec![];
     listen_route(path, v, registry, stop, stem, |at, block| {
         result
@@ -125,6 +111,27 @@ fn native(
         Ok(())
     })?;
     Ok(result)
+}
+
+pub(super) fn route<'a>(v: &Value, target: &'a str) -> Result<Option<(&'a str, bool)>> {
+    Ok(
+        if target != v["project"]["output"].as_str().context("output")? {
+            let (track, pre) = if let Some(t) = target.strip_prefix("score/stem/") {
+                (t, true)
+            } else {
+                (
+                    target
+                        .strip_prefix("score/track/")
+                        .context("expected mix, stem or track")?,
+                    false,
+                )
+            };
+            ensure!(track=="backing" || v["score"]["tracks"].get(track).is_some(), "Unknown track");
+            Some((track, pre))
+        } else {
+            None
+        },
+    )
 }
 
 // Stage exact bytes to close the interval between revision verification and
@@ -145,7 +152,7 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
     }
     let binary = Path::new(string(r, "engine")?).canonicalize()?;
     let mut job = json!({"authorize":digest(&v["project"])?,"action":"host_render","project":v["project"],"root":dir.path(),
-        "standalone":true,"_host":{"binary":binary,"patch_binary":binary},
+        "standalone":false,"_host":{"binary":binary,"patch_binary":binary},
         "environment":{"worker_sha256":airlathe_core::batch::sha(&binary)?}});
     for k in ["store", "base", "fresh", "targets", "retain"] {
         if let Some(x) = r.get(k) {
@@ -213,12 +220,21 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
             );
             return offline(path, &v, r, None);
         }
+        let target = match r.get("targets") {
+            Some(ids) => ids
+                .as_array()
+                .filter(|ids| ids.len() == 1)
+                .and_then(|ids| ids[0].as_str())
+                .context("One WAV requires exactly one target")?,
+            None => string(&v["project"], "output")?,
+        };
         return super::playback::export_range(
             path,
             &v,
             Path::new(string(r, "out")?),
             registry,
             interval(&v, r)?,
+            Some(target),
         );
     }
     let [a, b] = interval(&v, r)?;
