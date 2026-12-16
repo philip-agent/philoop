@@ -628,16 +628,20 @@ fn reject_nested_stores_and_all_protected_waves_before_publication() -> Result<(
         let dest = protected.to_str().unwrap();
         let before = tree(root)?;
         fails(snap, &["render", "project.json"], "snapshot")?;
-        fails(
-            root,
-            &[
-                "render",
-                "score.json",
-                "--store",
-                snap.join("new").to_str().unwrap(),
-            ],
-            "snapshot",
-        )?;
+        for op in ["plan", "render"] {
+            fails(
+                root,
+                &[
+                    op,
+                    "score.json",
+                    "--store",
+                    snap.join("new").to_str().unwrap(),
+                ],
+                "snapshot",
+            )?;
+        }
+        cli(root, &["plan", "score.json", "--store", "future/store"])?;
+        assert_eq!(tree(root)?, before);
         for store in [name, "elsewhere"] {
             fails(
                 root,

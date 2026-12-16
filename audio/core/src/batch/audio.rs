@@ -444,6 +444,16 @@ pub(super) fn write_wave_as(
     if replace {
         fs::create_dir_all(parent)?;
     }
+    let tmp = stage_wave(parent, rate, signal, pcm)?;
+    publish_wave(tmp, path, replace)
+}
+
+pub(super) fn stage_wave(
+    parent: &Path,
+    rate: usize,
+    signal: &Signal,
+    pcm: bool,
+) -> Result<tempfile::NamedTempFile> {
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     let channels = u16::try_from(signal.channels)?;
     let sample_rate = u32::try_from(rate)?;
@@ -475,6 +485,10 @@ pub(super) fn write_wave_as(
         }
     }
     out.finalize()?;
+    Ok(tmp)
+}
+
+pub(super) fn publish_wave(tmp: tempfile::NamedTempFile, path: &Path, replace: bool) -> Result<()> {
     super::project::editable(path)?;
     if replace {
         tmp.persist(path)?;

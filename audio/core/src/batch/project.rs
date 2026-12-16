@@ -494,13 +494,29 @@ pub fn editable(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Walk past missing directories, but never past a file or dangling link.
+pub(super) fn output_parent(mut parent: &Path) -> Result<&Path> {
+    loop {
+        match parent.symlink_metadata() {
+            Ok(_) => {
+                ensure!(
+                    parent.metadata()?.is_dir(),
+                    "WAV parent must be a directory"
+                );
+                return Ok(parent);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                parent = parent.parent().context("missing WAV root")?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 fn output_key(dest: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(dest)?;
     let parent = path.parent().context("missing WAV parent")?;
-    let existing = parent
-        .ancestors()
-        .find(|p| p.exists())
-        .context("missing WAV root")?;
+    let existing = output_parent(parent)?;
     let mut key = existing.canonicalize()?;
     for part in parent.strip_prefix(existing)?.components() {
         if part == std::path::Component::ParentDir {
@@ -538,7 +554,13 @@ pub fn wav_destinations(
             "use a different --wav path for each window"
         );
         match dest.symlink_metadata() {
-            Ok(meta) => ensure!(replace && meta.is_file(), "WAV destination already exists"),
+            Ok(meta) => {
+                ensure!(replace && meta.is_file(), "WAV destination already exists");
+                ensure!(
+                    !meta.permissions().readonly(),
+                    "WAV destination is read-only"
+                );
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
         }
@@ -549,6 +571,12 @@ pub fn wav_destinations(
                 "missing WAV parent"
             );
         }
+    }
+    for path in &seen {
+        ensure!(
+            !path.ancestors().skip(1).any(|p| seen.contains(p)),
+            "a WAV file cannot also be an output directory"
+        );
     }
     Ok(())
 }

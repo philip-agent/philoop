@@ -49,15 +49,12 @@ pub use archive::{checkout, export, publish, read_bytes, verify};
 pub use plugin::insert::process as process_plugin;
 
 pub fn export_clip(info: &Value, dest: &Path, replace: bool) -> Result<()> {
-    export_range(info, [0, num(&info["frames"])], dest, replace)
-}
-
-fn export_range(info: &Value, range: Span, dest: &Path, replace: bool) -> Result<()> {
+    let frames = num(&info["frames"]);
     let signal = store::read_npy(
         Path::new(text(info, "path")),
         num(&info["channels"]),
-        num(&info["frames"]),
-        range,
+        frames,
+        [0, frames],
     )?;
     audio::write_wave_as(dest, num(&info["rate"]), &signal, false, replace)
 }
@@ -74,8 +71,34 @@ pub fn export_clips(info: &Value, dests: &[PathBuf], replace: bool) -> Result<()
         ranges.len() == dests.len(),
         "unexpected number of preview windows"
     );
+    // Finish every read and encode before changing any requested destination.
+    // Missing directories share the filesystem of their nearest existing parent.
+    let mut read = store::reader_npy(
+        Path::new(text(info, "path")),
+        num(&info["channels"]),
+        num(&info["frames"]),
+    )?;
+    let mut staged = Vec::with_capacity(dests.len());
     for (dest, range) in dests.iter().zip(ranges) {
-        export_range(info, range, dest, replace)?;
+        let absolute = std::path::absolute(dest)?;
+        let parent = absolute.parent().context("missing WAV parent")?;
+        let tmp = audio::stage_wave(
+            project::output_parent(parent)?,
+            num(&info["rate"]),
+            &read(range)?,
+            false,
+        )?;
+        staged.push((absolute, tmp));
+    }
+    if replace {
+        for (path, _) in &staged {
+            project::editable(path)?;
+            fs::create_dir_all(path.parent().context("missing WAV parent")?)?;
+        }
+    }
+    project::wav_destinations(None, dests, replace)?;
+    for (path, tmp) in staged {
+        audio::publish_wave(tmp, &path, replace)?;
     }
     Ok(())
 }
@@ -276,6 +299,11 @@ impl Job {
         );
         let root = PathBuf::from(text(&request, "root"));
         let store = PathBuf::from(text(&request, "store"));
+        // Estimation never creates a store. A requested destination must
+        // still be outside other archives, just as for publication.
+        if action == "plan" && !store.as_os_str().is_empty() {
+            project::editable(&store)?;
+        }
         let work = PathBuf::from(text(&request, "job"));
         let fresh = request["fresh"] == true;
         let uses_patch = order.iter().any(|id| p["nodes"][id]["op"] == "patch");

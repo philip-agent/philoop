@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn clip_sets_are_checked_and_encoded_before_overwriting_any_window() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let source = root.join("mix.npy");
+    let samples = [0.25, -0.75, 0.125, -0.5];
+    store::write_npy(
+        &source,
+        &Signal {
+            channels: 1,
+            frames: 4,
+            data: samples.to_vec(),
+        },
+    )?;
+    let info = json!({"path":source,"channels":1,"rate":48000,"frames":4,"ranges":[[2,4],[0,2]]});
+    let x = root.join("x.wav");
+    let y = root.join("y.wav");
+    let z = root.join("z.wav");
+    let child = y.join("child.wav");
+    let new = root.join("new/sub/window.wav");
+    fs::write(&x, b"original")?;
+    fs::write(&z, b"keep")?;
+    for paths in [
+        [x.clone(), z.join("child.wav")],
+        [y.clone(), child.clone()],
+        [child, y.clone()],
+        [x.clone(), x.clone()],
+        [x.clone(), root.to_owned()],
+    ] {
+        assert!(export_clips(&info, &paths, true).is_err());
+        assert_eq!(fs::read(&x)?, b"original");
+        assert_eq!(fs::read(&z)?, b"keep");
+        assert_eq!(fs::read_dir(root)?.count(), 3);
+    }
+    let paths = [x.clone(), new.clone()];
+    let mut bad = info.clone();
+    bad["ranges"][1] = json!([2, 5]);
+    assert!(export_clips(&bad, &paths, true).is_err());
+    assert!(export_clips(&info, &paths, false).is_err());
+    assert!(export_clips(&info, &[y, x.clone()], false).is_err());
+    assert_eq!(fs::read(&x)?, b"original");
+    assert_eq!(fs::read_dir(root)?.count(), 3);
+    export_clips(&info, &paths, true)?;
+    for (path, expected) in [(&x, &samples[2..]), (&new, &samples[..2])] {
+        let wave = hound::WavReader::open(path)?;
+        assert_eq!(wave.spec().sample_rate, 48000);
+        assert_eq!(
+            wave.into_samples::<f32>().collect::<Result<Vec<_>, _>>()?,
+            expected
+        );
+    }
+    Ok(())
+}
+
 fn assets() -> Result<Fixture> {
     let f = Fixture::new(
         json!({"format":"philoop.graph/1","rate":48000,"frames":11,"output":"voice",
