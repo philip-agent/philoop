@@ -18,9 +18,7 @@ The Level 4 project graph should show one **Bass Synth** node. The musician shou
 
 Each stage should expand as far as possible, with no arbitrary nesting limit. The musician should be able to collapse any group to keep large projects manageable. The source should remain accessible at Level 5.
 
-**Still open**
-
-- How can a musician trace a control to its implementation when several operations share one block of code?
+**Deferred.** Keep Level 4 simple for now. If the graph is redesigned, revisit how a musician traces a Level 3 control through the graph to shared Level 5 source code.
 
 The aim is to preserve the agent’s freedom to invent and the musician’s ability to take over. A generator that supplies only audio already has a place in the Playlist as an audio clip.
 
