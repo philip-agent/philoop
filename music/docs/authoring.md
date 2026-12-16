@@ -9,7 +9,7 @@ and drive together, then checks the original audio again after Undo.
 Review the [C reed](../examples/processors/reed.json), [Faust
 insert](../examples/processors/fold.json) and test code before running
 the explicit compiler trial. Select trusted compiler binaries with
-`AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST`, or use a
+`PHILOOP_CLANG`, `PHILOOP_WASM_LD` and `PHILOOP_FAUST`, or use a
 trusted toolchain PATH. Only the build step needs compilers.
 
 ~~~sh
@@ -40,7 +40,7 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 }
 ~~~
 
-* `create` writes a sibling origin JSON and a schema 2 SQLite workspace.
+* `create` writes a sibling origin JSON and a Philoop SQLite workspace.
   Supply optional `score`, editable base `project` and `files` mapping
   project-relative paths to approved SHA-256 hashes. The default is a
   stereo silent backing and empty track score. To add a WAV, write a
@@ -51,7 +51,7 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 * `inspect` returns the verified editable `project`, `score`, `files`,
   `frames`, `rate`, `origin`, `schema`, `token`, `digest` of project and
   active pins, `project_sha256`, required processor identities in
-  `authorizations`, and `legacy` node names. Treat identities as claims.
+  `authorizations` and `external_nodes`. Treat identities as claims.
   Keep approvals outside the project. For a previous or next view
   include `offset` of -1 or 1 and `expected` with the current token.
 * Supply `expected` for every workspace change, build, listen and export.
@@ -61,13 +61,18 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 * `edit` accepts an `actor` and an atomic list of `edits`. Each has an
   object-key `path` and a `value`. Omit value to remove a key.
   Consecutive cold writes from the same actor with the same nonempty
-  `gesture` form one global Undo step. Every changed sample has a distinct
+  `gesture` form one timeline cursor step. Every changed sample has a distinct
   token in `changes` and can be reconstructed with `historical`. Use a
   fresh gesture for each drag. An intervening peer write ends the group.
   Edits log net changes. A no-op checks the token and keeps both history
   branches intact. Reintroduce a previously unavailable recording by
   supplying its original pin explicitly so Philoop can archive its bytes.
-  `undo` and `redo` with actor move the global history cursor. Inspect
+  For a Playlist, inspect with your actor. `can_undo` and `can_redo` describe
+  the current take. Use `preview_revert` on the corresponding `undo_target`
+  or `redo_target`, then pass its digest as `checked` with your actor and
+  expected token. A reversal appends a receipt. Both editors share the
+  history on a linked take. Use offsets for inspection only.
+  On a score without a Playlist, `undo` and `redo` move the global cursor. Inspect
   offset -1 for Undo or +1 for Redo and pass its digest as `checked`.
   Immediate Undo of your own edit or immediate Redo after your own
   global Undo can omit this. Pass `global:true` only to deliberately move
@@ -75,7 +80,7 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
   operations reject `global:false` and any `target`. To reverse a sound
   by receipt use `preview_revert` then `revert` instead. Supply
   `playable:true` and execution approvals to test a full render before
-  any of these writes. Default edit permits nonplaying legacy drafts.
+  any of these writes. A draft without playback may remain editable.
   See [targeted session Undo](native.md) for musician gestures.
 * `arrange` accepts `project` and `score` and returns the compiled graph.
   `span` and `route` take `score`, `rate`, `frames` and either `interval`
@@ -84,7 +89,7 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 
 ### Preserve numbers when exchanging JSON
 
-The v1 identity keeps integers exact and distinct from floating-point
+The graph identity keeps integers exact and distinct from floating-point
 values. Equivalent floating-point spellings such as `0.500` and `0.5`
 describe one value. A neutral write creates no receipt or history entry.
 The project API restores integral floats in typed processor control
@@ -104,7 +109,7 @@ starting pitch with a new velocity saves only velocity, so a selective
 source reversal can still restore a previous pitch. Two separate saved
 pitch edits each count as changes even if the second restores the first.
 
-JavaScript Number cannot preserve arbitrary v1 graphs. A parse/stringify
+JavaScript Number cannot preserve arbitrary graphs. A parse/stringify
 cycle may turn `1.0` into `1`, lose a negative zero or round a large
 integer. For an exact copy use `fork` or `publish` and `checkout` with
 the verified ID. Keep a sealed JSON file byte-for-byte and use
@@ -159,8 +164,8 @@ number tokens. Philoop never rewrites a seal to fit converted data.
 
 Save the resulting `token` when an adoption or a cold `edit` of only
 processor parameters returns `reversible:true`. A receipt covers the
-whole accepted transaction, including accompanying edits. Earlier
-workspaces need no migration. Only new edits produce these receipts.
+whole accepted transaction, including accompanying edits.
+Playlist Undo and Redo follow checked take receipts across reopening.
 
 1. Send `{"op":"preview_revert","expected":"CURRENT","target":"RECEIPT"}`.
    Inspect the restored score and source. This runs no project code.
@@ -197,7 +202,7 @@ example files match that inline text. They are never loaded by filename.
 
 Only a trusted build needs Philoop’s separate Rust compiler. Build it
 from the same reviewed checkout as the host, outside song directories.
-Set `AIRLATHE_PYTHON_COMPILER` to the resulting absolute executable path
+Set `PHILOOP_PYTHON_COMPILER` to the resulting absolute executable path
 (`philoop-python.exe` on Windows). The following opt-in test compiles
 the reviewed synthetic sources and compares fresh CLI Play and export
 after edits, build failures, Undo, Redo and revision checkout.
@@ -236,7 +241,7 @@ and approve its identity explicitly.
 2. Send `draft` with `expected`, `id`, `spec`, optional settings and
    dependencies. Pass `previous:null` to require an unused ID or the
    exact prior identity to replace a compiled processor. Omit `previous`
-   for an explicitly reviewed legacy replacement. All languages support
+   for an explicitly reviewed replacement. All languages support
    this contract. Neither reading nor drafting executes a build.
 3. Review the returned `draft` and its `draft_digest`. To compile, send
    `build` with that unchanged pair, the same `expected` token and
@@ -277,7 +282,7 @@ and approve its identity explicitly.
   declaration, use `verify_json` with its digest in `expected`, then supply
   that digest and the verified files map to checkout.
 * `bundle` creates a new directory at `out` with `play.json` for independent
-  Philoop v1 playback, `mix.wav` and `edit/revision.json` with the
+  Philoop playback, `mix.wav` and `edit/revision.json` with the
   declared inputs. This freezes the mix for Philoop. Reopen the editable
   revision in Philoop for changes. Review all alternatives before sharing.
   External plugin binaries are excluded by rejecting such bundles.
@@ -285,7 +290,7 @@ and approve its identity explicitly.
 ## Independent playback
 
 Use `play_graph` with the approved identities to expand each compiled instrument
-lane and effect into an Philoop stage. Keep the original editable revision.
+lane and effect into a Philoop stage. Keep the original editable revision.
 See [offline tools](listening.md) for the engine version requirement. Stock
 voices and host kernels require the native session. A portable listening
 bundle also carries the full editable graph and its inputs.

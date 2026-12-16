@@ -32,7 +32,7 @@ report separately. The report supplies the applied playback map.
 | Field | Meaning |
 | --- | --- |
 | `take` | The score key. Use distinct keys for different recordings within a session and keep the recording hashes with them. |
-| `id` | SHA-256 of `[take, slice]` encoded as compact JSON with ASCII escapes. Changing the queried phrase, alignment or gap decisions preserves this ID. |
+| `id` | SHA-256 of `[take, slice]` encoded as sorted compact UTF-8 JSON. Changing the queried phrase, alignment or gap decisions preserves this ID. |
 | `slice` | Philoop’s `[output start, output stop, backing offset]` from `backing_slices(report)`. |
 | `requested`, `backing` | The requested phrase and its actual overlap with the slice, both in backing frames. |
 | `output` | The overlap on the elapsed output clock. |

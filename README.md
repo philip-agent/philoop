@@ -27,7 +27,7 @@ cargo test --workspace --release --locked
 
 Open `philoop` in `target/release` (`philoop.exe` on Windows). Use `philoop-agent` there for editable songs. The same folder contains `philoop-score` for score operations and `philoop-render` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
 
-The first launch creates a local song under the user's local app data directory in `Philoop/After Hours - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Philoop`. Set `PHILOOP_HOME` to change this location. Opening the editor leaves playback and agent harnesses stopped.
+The first launch creates a local song under the user's local app data directory in `Philoop/Demos/After Hours`. On systems without LOCALAPPDATA it uses `~/.local/share/Philoop`. Set `PHILOOP_HOME` to change this location. Opening the editor leaves playback and agent harnesses stopped.
 
 ## Try the five pages
 
@@ -57,15 +57,15 @@ Select a placed note in **Material**. Use **Chord** for simultaneous attacks or 
 
 Compare from either peer. Use **Try together in a new take**, listen to the same passage and adapt the notes or effects there. Pitch hints identify overlaps worth hearing. They cannot decide which part fits. Choose which version to keep for each conflict. If a choice depends on another repeat becoming unique, select that change too. Return to the parent to keep selected changes. On protected main, the musician reviews and adopts the final choices. Ctrl+Z and Ctrl+Y operate on the open take after reopening. Existing unpaired songs stay editable.
 
-### Opening a Roomful project
+### Opening a project
 
-Philoop uses a separate data folder. It leaves the old demo, tools and songs in place. To continue a song from the consolidated Roomful build, choose **Open…** and select its `.sqlite` file. Keep its media and source folders beside it, including any `roomful-*` folders. Edits save to the song you open. Use **New take** before experimenting if you want to keep the original arrangement unchanged.
+Start Philoop without arguments to reopen **After Hours**. Supply an explicit workspace path to open that song. An unreadable path leaves the file alone. Open a reviewed JSON song through **Open…** to make an independent editable checkout beside it.
 
-To find the original Night Bloom, look in `%LOCALAPPDATA%\Roomful\Night Bloom - Studio` on Windows or `~/.local/share/Roomful/Night Bloom - Studio` on Linux. If you set `ROOMFUL_HOME`, look under that folder instead. Update launch scripts to use `philoop`, `philoop-agent` and `PHILOOP_HOME`.
+Keep the whole song directory together. Each take points to a sealed origin and carries a history of changes, source and media pins. To work on a different version, use **New take**. Use the matching archived application for a project from a discontinued format.
 
 ## Classic timeline
 
-Click the song title to open **Night Bloom demo**, an existing workspace or an Philoop project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the five pages above.
+Click the song title to open **Night Bloom demo**, an existing workspace or a Philoop project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the five pages above.
 
 | Action | Gesture |
 | --- | --- |
@@ -91,9 +91,9 @@ Naming sections and importing WAV files use the authoring workspace and can inte
 
 **New take** is optional. Choose a new SQLite name in the same folder. Philoop saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. Playlist **Takes** remembers parent and child workspaces after closing. **Compare** on the parent shows each changed field. Mark both the new pattern and its placement for a unique repeat. Choose explicitly before replacing a conflicting setting. The original and the alternate keep separate histories. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Philoop alone and requires no Git repository.
 
-Philoop creates songs, takes and editable JSON checkouts in Philoop format 2. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
+Philoop creates songs, takes and editable JSON checkouts in the current Philoop workspace format. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
 
-This alpha works with current format 2 workspaces. Keep older projects intact. The first launch uses a separate demo folder so an older demo cannot block the new starter.
+Philoop verifies each checkpoint against its origin and committed edits. A valid interrupted save can roll back on open. Missing media can be recovered from the verified workspace using the [score tools](music/docs/workspace.md).
 
 If you close during a save, Philoop stays open until you can review the result. Close again after it finishes. On a failed write, use **Project → Review unconfirmed edits** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
 
@@ -193,4 +193,4 @@ Run `cargo test --release --locked`, `cargo clippy --release --locked --all-targ
 
 ## License
 
-You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the historical [Endpin](music/LICENSE-MIT) and [Airlathe](audio/LICENSE-MIT) notices and their Apache licenses with the distribution.
+You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [music](music/LICENSE-MIT) and [audio](audio/LICENSE-MIT) notices and their Apache licenses with the distribution.

@@ -6,10 +6,7 @@ Use the [accumulator](../core/tests/author.rs) for a small numerical reference. 
 
 Both `Block.events` and `Block.node["events"]` contain exactly the events in
 `[start,stop)` in frame order. Equal-frame events retain their authored order.
-The project and checkout retain the complete original list. Older local
-renders let kernels see future events through the node. The `block_events`
-environment stamp prevents reuse of those signals and checkpoints. Re-render
-them with the corrected producer before making further edits.
+The project and checkout retain the complete original list. The `block_events` stamp binds checkpoint reuse to this event window.
 
 ## What can be reused?
 

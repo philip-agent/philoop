@@ -22,7 +22,7 @@ Run `cargo build --manifest-path core/Cargo.toml --release --locked --target-dir
 The [workspace](../../Cargo.toml) resolves `philoop-music` and its `philoop-engine` dependency locally.
 Enable `philoop-music/devices` for a
 host that explicitly requests hardware. Put the matching `philoop-output`
-executable beside the host or set `AIRLATHE_AUDIO`. Default builds use
+executable beside the host or set `PHILOOP_OUTPUT`. Default builds use
 manual or paced output and need no physical audio device.
 
 ## Control ownership
@@ -70,7 +70,7 @@ receipt lookup, session destruction or polling inside an audio callback.
   a null operation, including a compound release that returns every object
   to its original state. A channel layout conflict cancels that gesture's
   previous audition. Other rejected commands leave the audition intact.
-  A legacy draft with an invalid layout can be repaired in one group.
+  A draft with an invalid layout can be repaired in one group.
   Preview and commit the entire repair. Cancel restores the original
   draft. If the restored score cannot play, the session stops and releases
   song playback. Prepare again after fixing the layout.
@@ -169,14 +169,12 @@ call can delay cancellation. A failed start never substitutes a cold jump.
   A fresh contextual start uses the latest submitted fader targets
   immediately, even if no samples were pulled after the last gesture.
   During playback the normal ramp continues across visits and loops.
-  A committed change to a processor control, note or clip affecting
-  the prefix of a future visit or repeat stops that context route.
-  Status reports `context_invalidated:true` and the local version in
-  `context_invalidated_at`. Wait for an explicit Play or Seek, which
-  clears the notice on success. A single pass can continue with live
-  history. Turning repeat on after its prefix changed requires a new
-  start. Edits beginning at or after a visit's start do not affect its
-  prefix. Cancel a transient audition explicitly.
+  When a compatible change affects a later visit’s history, the scheduling
+  thread prepares the replacement state before submitting the edit. The
+  running visit retains its live processor tail. A wrap restores the new
+  pre-roll. Bypass and reconnect use the original insert slot. Cancel a
+  transient audition explicitly. A graph that requires different hardware
+  or incompatible processor state still needs a new preparation.
 * New revision submissions invalidate Philoop’s prepared history cache.
   A new contextual start always uses the current score. It reconstructs
   the score's state, excluding a listener's past live gestures or ramps.
@@ -192,14 +190,14 @@ without a toolchain. After reviewing the C and Faust fixtures, run
 `contextual_release_and_edit_invalidation` with `--ignored --nocapture`
 for overlapping notes, releases, cache timing, peer edits and cancellation.
 
-## Recovery and compatibility
+## Recovery
 
-Use a new schema 2 database. Keep old databases intact. For supported earlier
-SQLite layouts inspect `preflight` including history-only inputs and retained
-evidence. Only authorize the returned plan after reviewing retention and closing
-earlier clients. The first durable save checks the plan again. Use `fork`
-to create a separate workspace instead. Unsupported old processors require
-a separate migration of the source.
+Open a current workspace with its sealed origin beside it. A supported
+interrupted journal is verified on a temporary copy before SQLite rolls
+back the original. A corrupt checkpoint or unsupported format fails
+without a write. For missing media, check the head with `token`, then
+use `recover` with the expected token, pinned name and vacant output.
+The recovered bytes must match the recorded SHA-256.
 
 ## Playback eligibility
 

@@ -15,10 +15,10 @@ docker build -f audio/sandbox/Dockerfile -t philoop-sandbox:local .
 docker image inspect --format '{{.Id}}' philoop-sandbox:local
 ~~~
 
-Return to `audio/` in the trusted Philoop checkout for the preview. The minimal build directory omits the example project. Set `AIRLATHE_SANDBOX_IMAGE` to the complete local image ID, including the `sha256:` prefix. On PowerShell you can capture it directly.
+Return to `audio/` in the trusted Philoop checkout for the preview. The minimal build directory omits the example project. Set `PHILOOP_SANDBOX_IMAGE` to the complete local image ID, including the `sha256:` prefix. On PowerShell you can capture it directly.
 
 ~~~powershell
-$env:AIRLATHE_SANDBOX_IMAGE = docker image inspect --format '{{.Id}}' philoop-sandbox:local
+$env:PHILOOP_SANDBOX_IMAGE = docker image inspect --format '{{.Id}}' philoop-sandbox:local
 ..\target\release\philoop-render.exe sandbox examples/native.json --start 0 --stop 24000 --wav clip.wav
 ~~~
 

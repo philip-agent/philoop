@@ -8,7 +8,7 @@ Philoop owns the musician's workflow. Start from the musician's action. A known 
 
 * Use one Philoop project, musical plan and editing service for desktop, CLI and MCP. Keep audio deadlines and trusted execution isolated. Preserve direct access to frames, graphs and source.
 * Preserve approved dry inputs, timing uncertainty, applied visits and useful alternatives. Archive supporting files as attachments and declare DSP dependencies on their nodes. Respect retention and deletion choices. Never put file access, locks, plugin calls or allocation in the device callback.
-* Separate temporary audition, applied frames and committed choices. Check monitor output against a fresh render. Keep `describe`, examples and tests current and exercise previous saved formats. Review the entire change against its base, including new files, and verify fixes.
+* Separate temporary audition, applied frames and committed choices. Check monitor output against a fresh render. Keep `describe`, examples and tests current and exercise current recovery and reject unsupported files without touching their directories. Review the entire change against its base, including new files, and verify fixes.
 * Preserve a file-only path to each action where possible. Preview runs trusted code. Playback produces sound. Never infer permission to access devices, launch a harness or send recordings.
 * Keep handoffs optional and readable. Treat fields as data. A consumer should verify the intended project independently before acting. Avoid prompts, agent identities and credentials in the saved song.
 * Keep recordings, handoffs, stores, renders, plugin state and machine paths out of Git. Edit a checkout of a snapshot and preserve the original.

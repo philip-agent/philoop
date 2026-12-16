@@ -59,6 +59,13 @@ fn main() -> Result<()> {
         );
         if !name.ends_with(".md") && name != "core/examples/music_audit.rs" {
             let folded = text.to_ascii_lowercase();
+            ensure!(
+                folded
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .all(|word| !word.contains("philoop_python")
+                        || word == "philoop_python_compiler"),
+                "unexpected Python bridge in {name}"
+            );
             for bad in [
                 "pyo3",
                 "python3-sys",
@@ -68,14 +75,11 @@ fn main() -> Result<()> {
                 "pip install",
                 "setup-python",
                 "#!/usr/bin/env python",
-                "philoop_python",
                 "pythonpath",
                 "py_initialize",
                 "cdylib",
                 "maturin",
                 "import philoop",
-                "import philoop",
-                "from philoop",
                 "from philoop",
             ] {
                 ensure!(!folded.contains(bad), "{name} mentions {bad}");

@@ -46,10 +46,10 @@ sparse and woven mixes.
 
 Use the platform executable suffix for the audio helper. `revisit` takes authorized material and creates alternating reversed grains from [MIDI](docs/midi.md) onsets. Send the resulting mix to [CLAP](docs/clap.md) or [VST3](docs/vst3.md) in a separate sample project. `studio` is a Rust producer for the example kernels. Edit its Rust sources and rebuild when changing algorithms. The generic CLI never compiles project files.
 
-## Trust and migration
+## Trust and verification
 
 Start with `inspect PROJECT` in a trusted checkout. Review all declared inputs. Use a [pinned Linux container](docs/sandbox.md) for isolated previews. Never retry a failed isolated request as trusted. Ordinary rendering, plugins, direct callbacks and explicit compilation retain user permissions. A disposable worker limits crashes and deadlines, without providing filesystem isolation. Only compile reviewed source. Only use independently approved executable identities.
 
-This alpha removes host scripting, language bindings and the arbitrary script node. See [coverage and migration](docs/validation.md) before moving an older project. Keep original projects, dry takes, references, plugins, manifests and sources intact. Fork a checkout and rewrite the DSP as Rust or an approved typed processor. Compare fresh output before adopting it. See [architecture](docs/design.md) and [operator guidance](AGENTS.md).
+See [validation](docs/validation.md), [architecture](docs/design.md) and [operator guidance](AGENTS.md). Keep original projects, dry takes, references, plugins, manifests and source intact. Edit a checkout and compare fresh output before adopting it.
 
 Dual licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

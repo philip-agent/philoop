@@ -23,7 +23,7 @@ $parts[0].events = @(
     @{frame=13;index=1;value=1},
     @{frame=47000;index=1;value=0}
 )
-$doc = @{version=1;rate=48000;frames=48000;chain=$parts}
+$doc = @{format="philoop.chain/1";rate=48000;frames=48000;chain=$parts}
 $file = Join-Path $env:TEMP ("reed-" + [guid]::NewGuid() + ".json")
 $doc | ConvertTo-Json -Depth 15 | Set-Content -Encoding utf8 $file
 $check = & $bin processor-inspect $file | ConvertFrom-Json
@@ -32,7 +32,7 @@ if ($LASTEXITCODE) { throw "Chain inspection failed" }
 & $bin analyze "$file.wav"
 ```
 
-`processor-inspect` only validates data and checksums. `processor-build` takes one Spec and emits one Stage with empty events. `processor-render` requires authorization of the entire inspected Chain. It uses Manual output and streams a new stereo float32 WAV, published only on success. CLI input is UTF-8 JSON up to 16 MiB. A Chain is an independent, portable audition document with one instrument and up to 15 effects in signal order, at most 16,777,216 frames and a million total events. It is separate from the Batch v1 project schema. No implicit playback, fallback renderer, package resolution or automatic compilation occurs.
+`processor-inspect` only validates data and checksums. `processor-build` takes one Spec and emits one Stage with empty events. `processor-render` requires authorization of the entire inspected Chain. It uses Manual output and streams a new stereo float32 WAV, published only on success. CLI input is UTF-8 JSON up to 16 MiB. A Chain is an independent, portable audition document with one instrument and up to 15 effects in signal order, at most 16,777,216 frames and a million total events. It is separate from the Batch project schema. No implicit playback, fallback renderer, package resolution or automatic compilation occurs.
 
 ## Rust authoring and playback
 
@@ -42,7 +42,7 @@ if ($LASTEXITCODE) { throw "Chain inspection failed" }
 * `program.scheduled(rate, events)?` creates a `session::Effect`. Submit it in `Edit::Insert { id, effect: Box::new(insert) }` on an instrument bus with no inputs, or on its parent bus for an effect. Add parents first. Include note release in the routing and score duration. Independent overlapping releases require distinct instances. The reed controls are frequency in Hz, gate and level. A gate change alone does not reset oscillator phase.
 * Replace the complete ordered lane set via `Edit::Schedule { id, events }`. The writer validates and prepares it. The next applied render boundary swaps lanes, preserves DSP history and chases the latest value through the current frame for each control. Absent values revert to defaults. Use a frame-zero event for a persistent parameter. Stop fences stale playback. Direct starts and discontinuous jumps reset DSP and chase controls. Use [play_context_from](session.md#selections-with-prior-dsp-history) for prior history, including release tails across repeated selections.
 * For a source edit, build a separate candidate, check its output with Manual, then publish an Insert or replace a stopped session. A new instance starts cold. Keep the previous Spec, archive and events until adoption succeeds. A failed compile or invalid submission leaves the old revision playable. A guest trap, fuel exhaustion or non-finite output silences the failing suffix. Inspect `status().fault`, `fault_at` (output clock) and `position` (project frame). Reopen a faulted session stopped. A direct Processor can reset or resume a good checkpoint.
-* `chain.prepare(authorized_digest, block, Output::Manual)?` returns a stopped Session. `play(epoch, visits, repeat)` then `pull` provides samples to an agent. `Output::Paced` runs an independent clock and exposes `capture` and `timing`. For speakers explicitly choose `Output::Device` with the devices feature and matching `philoop-output` beside the host or set `AIRLATHE_AUDIO`. The same renderer feeds an epoch-tagged shared ring from the host. The helper's device callback consumes PCM. No compiler, guest, file access or project parsing runs there. See [sessions](session.md) for Stop and scheduling details.
+* `chain.prepare(authorized_digest, block, Output::Manual)?` returns a stopped Session. `play(epoch, visits, repeat)` then `pull` provides samples to an agent. `Output::Paced` runs an independent clock and exposes `capture` and `timing`. For speakers explicitly choose `Output::Device` with the devices feature and matching `philoop-output` beside the host or set `PHILOOP_OUTPUT`. The same renderer feeds an epoch-tagged shared ring from the host. The helper's device callback consumes PCM. No compiler, guest, file access or project parsing runs there. See [sessions](session.md) for Stop and scheduling details.
 * `Wave::open(path)?` exposes `rate`, `channels` and `frames`. `read(first,end)?` returns interleaved f32 for a nonempty range. Use bounded windows. `batch::digest` exposes the canonical v1 JSON digest for independent consumers.
 
 ## Supported source profiles
@@ -60,7 +60,7 @@ The [examples](../core/examples/processors) are independent DSP sources inside e
 
 **Existing Cmajor archives.** Early builds assumed stream offsets and could produce silence for reordered declarations. Restoring such an archive preserves its original audio, including silence. Explicitly review and rebuild the source using the layout-aware adapter, audition the result, and independently approve the new artifact digest before adoption. Nothing replaces an approved build automatically.
 
-The first five languages use wasm-ld (tested 19.1.7). Select tools with `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ` and `AIRLATHE_RUSTC`. Prefer a direct rustc executable over a toolchain proxy. `AIRLATHE_RUST_SYSROOT` optionally points to a matching isolated target sysroot. Neither compilers nor third-party SDKs ship with the executable. Cmajor publishes [GPL/commercial terms](https://github.com/cmajor-lang/cmajor/blob/main/LICENSE.md). Review distribution terms separately before bundling engines or generated products.
+The first five languages use wasm-ld (tested 19.1.7). Select tools with `PHILOOP_CLANG`, `PHILOOP_WASM_LD`, `PHILOOP_FAUST`, `PHILOOP_CMAJ` and `PHILOOP_RUSTC`. Prefer a direct rustc executable over a toolchain proxy. `PHILOOP_RUST_SYSROOT` optionally points to a matching isolated target sysroot. Neither compilers nor third-party SDKs ship with the executable. Cmajor publishes [GPL/commercial terms](https://github.com/cmajor-lang/cmajor/blob/main/LICENSE.md). Review distribution terms separately before bundling engines or generated products.
 
 ## Typed Python
 
@@ -68,7 +68,7 @@ Build the optional compiler from the reviewed checkout. Keep it outside project 
 
 ```powershell
 cargo build --manifest-path python-compiler/Cargo.toml --locked --release
-$env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ../target/release/philoop-python.exe).Path
+$env:PHILOOP_PYTHON_COMPILER = (Resolve-Path ../target/release/philoop-python.exe).Path
 ..\target\release\philoop-render.exe describe --section processors
 ```
 

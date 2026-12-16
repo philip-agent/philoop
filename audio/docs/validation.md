@@ -1,6 +1,6 @@
-# Validation and migration
+# Validation
 
-Start in `audio/` in a clean Philoop checkout. Rust and Cargo are sufficient for the default build with a linker and system audio headers. Remove interpreter directories and optional compiler tools from PATH. Keep the system toolchain available. Use synthetic files with new destinations. No physical audio access is needed.
+Start in `audio/` in a clea Philoop checkout. Rust and Cargo are sufficient for the default build with a linker and system audio headers. Remove interpreter directories and optional compiler tools from PATH. Keep the system toolchain available. Use synthetic files with new destinations. No physical audio access is needed.
 
 ~~~sh
 cargo fmt --manifest-path core/Cargo.toml -- --check
@@ -15,7 +15,7 @@ Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). Run 
 
 ## Coverage map
 
-The pre-migration revision `84c2ddc` had 137 scripting test methods and 235 Rust test annotations. The runtime already held much of the implementation. Equivalent behavior is checked at Rust boundaries. Script import resolution, bindings, SDK wheels, interpreter selection, script exceptions and the alternate array mixer were intentionally retired.
+Exercise the public graph, source, transport and storage APIs with synthetic projects. Include refusal of malformed or foreign inputs, sidecar preservation and reconstruction from a current sealed revision.
 
 | Former workflow and tests | Current Rust implementation and checks |
 | --- | --- |

@@ -15,4 +15,4 @@ Run `philoop-score song.sqlite --session`. Send one object per line and read one
 
 Use actual versions and epochs from status. A commit supplies the complete final edit set. Audition may instead be cancelled with cancel and the current version. Poll until pending is zero and inspect errors. Use receipt with the returned operation id to reconcile a lost reply. Reopen with the same actor for selective undo and redo with version and the corresponding target from status. Overlap with peer edits can invalidate an earlier gesture.
 
-The protocol also exposes snapshot, object, timing, capture, prepare_audition, audition_wav, preflight and authorize_upgrade. See [native controls](native.md) for context, recovery and the distinction between requested and emitted sound.
+The protocol also exposes snapshot, object, timing, capture, prepare_audition, and audition_wav. See [native controls](native.md) for context, recovery and the distinction between requested and emitted sound.

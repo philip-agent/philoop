@@ -1,18 +1,12 @@
-# Native rehearsal and migration
+# Philoop rehearsal and verification
 
 ## Integration build
 
 Follow [Build and open](README.md#build-and-open) at the Philoop root. The workspace builds all four packages with one lock. Run `cargo tree --workspace --locked --depth 1` to inspect the graph. The desktop and `philoop-agent` use the same Rust authoring service. The [music library](music/README.md) derives the arrangement and performance, including Starter v1. The [audio runtime](audio/README.md) executes the graph. The Rust compiler in `audio/python-compiler` accepts optional typed DSP. It is a separate executable and embeds the root lock for build provenance. New builds can have different identities. Keep approved archives and source together.
 
-The command line tools ship together. Use `philoop-score` for lower-level score, capture and timing operations, `philoop-render` for raw graphs, analysis and Batch, `philoop-output` for isolated audio delivery and `philoop-python` for optional typed DSP. Older projects retain the exact Starter v1 bytes, metadata.endpin seals, .airlathe store, lock names, environment variables and processor ABI. No automatic project conversion is needed. New take links and inverse receipts are additional SQLite tables in format 2.
+The command line tools ship together. Use `philoop-score` for lower-level score, capture and timing operations, `philoop-render` for raw graphs, analysis and Batch, `philoop-output` for isolated audio delivery and `philoop-python` for optional typed DSP.
 
-These public main commits are historical inputs. The imports preserve both Git histories. Cargo only uses local paths for the components. No other checkout, Git dependency or Cargo patch is required.
-
-| Source | Commit | Location |
-| --- | --- | --- |
-| philip-roy-jones/roomful | `65f3de37df1f7dbf30d5a72a6686875b9b606bab` | root |
-| philip-roy-jones/endpin | `6e1106ca4ae9cf83af527f4aedea34a85aa5d646` | `music/` |
-| philip-roy-jones/airlathe | `d0cdb2f8c23dd9afa3e630722681b4b65234195f` | `audio/` |
+The workspace uses local dependencies and one Cargo lockfile. Release binaries and their supporting manuals travel together. Preserve both component licenses.
 
 For focused checks, run these commands from the Philoop root. Keep both file-only builds in a separate target directory to preserve the workspace CLI and desktop playback helper. A package-only build of `philoop` leaves the existing helper in place. To restore a replaced helper, rebuild the full workspace with the same target settings as the desktop.
 
@@ -26,11 +20,11 @@ With default Cargo settings, `target/release/philoop-render describe --section t
 
 The [root workflow](.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows and Linux. It points the independent Stage, Batch and rehearsal tests at the workspace CLI and audio helper. It builds the container from the Philoop root and stages the portable product on Windows. Component manuals use paths relative to their component directory.
 
-## What changed
+## Workflow checks
 
-The base at `98a1b5f` had 98 Rust tests and 51 interpreter-driven tests (32 desktop, 11 listening and 8 provider checks). Several already exercised equivalent workflows. By `c0b4112`, the desktop package had 107 Rust tests on Windows and a separate synthetic provider executable. Philoop adds a first-launch check that protects the original Roomful home. The table maps the earlier workflows to their current tests.
+Run the full locked suite from the workspace root. The tests below cover the desktop, authoring service and shared engine.
 
-| Former responsibility | Current owner | Repeatable evidence |
+| Workflow | Implementation | Repeatable evidence |
 | --- | --- | --- |
 | Package launcher, desktop pipe and shutdown | Native desktop, bridge and session threads | `rehearsal::shutdown`, `editing`, `processors::feedback`, `standalone_agent_and_mcp` |
 | New song, Night Bloom and voices | `template` and the shared `starter` | The music library covers A4 levels, release lengths and alternating echoes. Philoop checks frozen stereo samples, the full Windows x64 1,706,667-frame hash, pin tampering and deletion, default registry rendering, instrument and insert routing, starter panel and independent faders. |
@@ -43,7 +37,7 @@ The base at `98a1b5f` had 98 Rust tests and 51 interpreter-driven tests (32 desk
 | Authoring examples and processor replay | Desk proposals, source panel, archives and audio execution | Explicit tests in `rehearsal::processors` and `tests/native.rs`, including failed diagnostics, seven processors across six languages, repeats, seek, cancellation and reversible edits |
 | Test fixture scripts | `rehearsal::fixtures`, independent score writes and a test-only SQLite writer lock | Deterministic Rust WAVs, reference renders, numeric note loads and concurrent sessions |
 
-Obsolete format 1 migration, historical writer emulation, interpreter hosting, arbitrary script export and distribution wheels are retired. The current peer test verifies that an invalid channel change cannot commit half an edit. Earlier timing measurements used different binaries and fixtures. Rerun the opt-in timing tests on a quiet machine for device-free observations. They do not measure hardware latency.
+Keep every new rehearsal in an empty directory. Measure transport timing with the actual playback mode and record the revision and selected interval.
 
 ## Run the checks
 

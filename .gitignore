@@ -1,5 +1,8 @@
 build/
 dist/
+.philoop/
+.philoop.lock
+# Keep discontinued stores private if copied into this checkout.
 .endpin/
 .airlathe/
 artifacts/

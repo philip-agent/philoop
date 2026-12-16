@@ -13,7 +13,7 @@ cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../tar
 
 [The example](core/examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, reopens both revisions from the handoff, and checks raw previews against exports.
 
-For a device-free [capture and comp trial](core/examples/comp.rs), set `ENDPIN_AUDIO` to a trusted `philoop-output` executable. Run `cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
+For a device-free [capture and comp trial](core/examples/comp.rs), set `PHILOOP_OUTPUT` to a trusted `philoop-output` executable. Run `cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
 
 Put the executable on PATH or invoke it by its full path. No runtime installation, account, DSP compiler, interpreter or audio device is needed to use stock voices, edit scores, audition arrays or export approved builds. In a shell that supports single-quoted strings, run these in a new project directory.
 
@@ -40,7 +40,7 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 * [Alignment](docs/alignment.md) covers calibration, rehearsal, recorded timing and selecting a take.
 * [Revisions](docs/revisions.md) and [workspaces](docs/workspace.md) cover project inspection, branch, history and handoff.
 * [Native transport](docs/native.md), [continuous playback](docs/playback.md), [session](docs/session.md), [live mix](docs/live.md), [output](docs/output.md) and [listening](docs/listening.md) cover controls, signals, stems and offline graphs.
-* [Port inventory](docs/port.md) maps the earlier workflows and tests to their replacements. The earlier scripting API and host processors are retired. Keep earlier checkouts separate for old projects.
+* [Musical workflow checks](docs/port.md) link the score, playback and storage APIs to representative tests.
 
 ## Verify
 
@@ -53,4 +53,4 @@ cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../tar
 
 The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution includes the manual and DSP fixtures. Code links and Cargo commands refer to the source repository.
 
-For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `ENDPIN_AUDIO` and `ENDPIN_BATCH` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `ENDPIN_STAGE_ENGINE` to its CLI to compare independent execution of the typed instrument and insert.
+For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `PHILOOP_OUTPUT` and `PHILOOP_RENDER` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `PHILOOP_RENDER` to its CLI to compare independent execution of the typed instrument and insert.
