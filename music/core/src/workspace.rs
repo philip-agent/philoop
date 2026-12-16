@@ -92,7 +92,13 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 let map = path[1].as_str().unwrap();
                 if matches!(
                     map,
-                    "patterns" | "placements" | "samplers" | "lanes" | "markers" | "renders"
+                    "patterns"
+                        | "panels"
+                        | "placements"
+                        | "samplers"
+                        | "lanes"
+                        | "markers"
+                        | "renders"
                 ) && score[kind].get(map).is_none()
                 {
                     score[kind][map] = json!({});

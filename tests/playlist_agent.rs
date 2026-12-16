@@ -439,3 +439,86 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("bass.sqlite");
+    let mut cli = Caller::start(false)?;
+    let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
+    let mut nodes = json!({"Input/Gain":{"op":"control","value":9.0},"Output/Gain":{"op":"control","value":0.7}});
+    for i in 0..2 {
+        nodes[format!("Input/in{i}")] = json!({"op":"input","channel":i});
+        nodes[format!("Input/amp{i}")] =
+            json!({"op":"mul","a":format!("Input/in{i}"),"b":"Input/Gain"});
+        nodes[format!("Color/Shape/Drive/curve{i}")] =
+            json!({"op":"tanh","input":format!("Input/amp{i}")});
+        nodes[format!("Output/out{i}")] =
+            json!({"op":"mul","a":format!("Color/Shape/Drive/curve{i}"),"b":"Output/Gain"});
+    }
+    let beat=cli.call(json!({"op":"arrange","token":v["token"],"edits":[
+    {"path":["playlist","patterns","beat","events","kick"],"value":{"tick":240,"pitch":36,"duration":120,"velocity":100}}
+ ]}))?;
+    let kick = &beat["score"]["playlist"]["patterns"]["beat"]["events"]["kick"]["tick"];
+    let song=cli.call(json!({"op":"arrange","token":beat["token"],"edits":[
+    {"path":["instruments","low"],"value":{"op":"stock","params":{"attack":0.002,"wave":"triangle","gain":0.3}}},
+    {"path":["tracks","low"],"value":{"name":"Bass","instruments":["low"],"effects":["Distortion"]}},
+    {"path":["effects","Distortion"],"value":{"op":"patch","graph":{"nodes":nodes,"outputs":["Output/out0","Output/out1"]}}},
+    {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
+    {"path":["playlist","patterns","answer"],"value":{"instrument":"low","name":"Answer","length":3840,"events":{"low":{"tick":kick,"pitch":36,"velocity":95,"duration":960}}}},
+    {"path":["playlist","placements","bass1"],"value":{"lane":3,"pattern":"answer","tick":0}}
+ ]}))?;
+    let task = philoop::harness::task(
+        &path,
+        &song,
+        &json!({"track":"low","text":"Give me a knob for how quickly the bass fades out after I release a key."}),
+    )?;
+    let verified = philoop::harness::verify_request(&path, &task)?;
+    let mut mcp = Caller::start(true)?;
+    let open = mcp.call(json!({"op":"open","path":path}))?;
+    assert_eq!(open["token"], verified["token"]);
+    assert_eq!(open["digest"], verified["digest"]);
+    let listen = |client: &mut Caller, v: &Value| {
+        client.call(
+            json!({"op":"listen","token":v["token"],"arguments":{"start":42000,"stop":48000}}),
+        )
+    };
+    let old = listen(&mut mcp, &open)?;
+    // Local deterministic client handles this one reviewed request.
+    ensure!(
+        task["request"].as_str().unwrap().contains("fades out"),
+        "Unhandled request"
+    );
+    let release = mcp.call(json!({"op":"arrange","token":open["token"],"edits":[
+       {"path":["instruments","low","params","release"],"value":0.6},
+       {"path":["playlist","panels","low","pins"],"value":["attack","release"]}
+    ]}))?;
+    assert_ne!(old["content"], listen(&mut mcp, &release)?["content"]);
+    let wave = |v: &Value| -> Result<Vec<f32>> {
+        let out = root
+            .path()
+            .join(format!("{}.wav", v["token"].as_str().unwrap()));
+        let mut client = Caller::start(false)?;
+        client.call(json!({"op":"open","path":path}))?;
+        client.call(json!({"op":"export","token":v["token"],"path":out}))?;
+        Ok(hound::WavReader::open(out)?
+            .into_samples::<f32>()
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let wet = wave(&release)?;
+    assert!(wet[84000..96000].iter().any(|s| s.abs() > 0.001));
+    let dry=cli.call(json!({"op":"route_effect","token":release["token"],"track":"low","effect":"Distortion","connected":false}))?;
+    assert!(wet != wave(&dry)?);
+    let again=cli.call(json!({"op":"route_effect","token":dry["token"],"track":"low","effect":"Distortion","connected":true}))?;
+    assert!(wet == wave(&again)?);
+    let shaped = mcp.call(json!({"op":"arrange","token":again["token"],"edits":[
+    {"path":["effects","Distortion","graph","nodes","Color/Shape/Drive/curve0","op"],"value":"sin"},
+    {"path":["effects","Distortion","graph","nodes","Input/Gain","value"],"value":5.0}
+    ]}))?;
+    assert!(wet != wave(&shaped)?);
+    assert_eq!(
+        shaped["score"]["playlist"]["panels"]["low"]["pins"],
+        json!(["attack", "release"])
+    );
+    Ok(())
+}

@@ -513,6 +513,9 @@ fn copy_sound(list: &mut Playlist, score: &Value, id: &str, edits: &mut Vec<Valu
                     .is_some_and(|keys| keys.iter().any(|k| k == &voice))
             })
             .context("Restore the original sound before copying it")?;
+        if let Some(panel) = list.panels.get(&voice).cloned() {
+            list.panels.insert(new.clone(), panel);
+        }
         edits.push(json!({"path":["instruments",new],"value":score["instruments"][&voice]}));
         (track.clone(), json!([new]))
     };

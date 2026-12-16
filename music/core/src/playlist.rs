@@ -17,6 +17,8 @@ const PREFIX: &str = "@pattern/";
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Playlist {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub panels: BTreeMap<String, Panel>,
     pub patterns: BTreeMap<String, Pattern>,
     pub placements: BTreeMap<String, Placement>,
     pub samplers: BTreeMap<String, Sampler>,
@@ -29,6 +31,13 @@ pub struct Playlist {
     pub recipes: BTreeMap<String, Recipe>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bypassed: BTreeMap<String, (String, usize)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Panel {
+    pub name: String,
+    pub pins: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -315,6 +324,15 @@ impl Playlist {
 
     pub(crate) fn validate(&self, score: &Value, clock: &Clock, frames: u64) -> Result<()> {
         let tracks = score.get("tracks").map(object).transpose()?;
+        for (id, panel) in &self.panels {
+            let spec = &score["instruments"][id];
+            ensure!(
+                spec.is_object()
+                    && valid_id(&panel.name)
+                    && panel.pins.iter().all(|k| spec["params"].get(k).is_some()),
+                "Panel {id} needs an instrument and existing parameters"
+            );
+        }
         for (take, recipe) in &self.recipes {
             ensure!(
                 score["takes"][take].is_string() && recipe.project.is_object(),

@@ -290,6 +290,9 @@ impl Studio {
             ui.separator();
             let row = &s.tracks[self.track];
             ui.heading(&row.name);
+            for id in &row.instruments {
+                ui.push_id(id,|ui|self.instrument_panel(ui,d,id));
+            }
             let frozen = d.playlist.renders.contains_key(&row.id);
             if frozen {
                 ui.label("Hearing a rendered clip. Restore the live signal to change the original.");
@@ -362,6 +365,8 @@ impl Studio {
             }
         });
         ScrollArea::both().id_salt("signal_chain").show(ui, |ui| {
+            let panel=sources.iter().find_map(|id|d.playlist.panels.get(id));
+            CollapsingHeader::new(panel.map_or(track.name.as_str(),|p|&p.name)).id_salt(("rack",&track.id)).default_open(panel.is_none()).show(ui,|ui|{
             let count = 3 + effects.len();
             let height = sources.len().max(1) as f32 * 68. + 16.;
             let (r, _) = ui.allocate_exact_size(vec2((count as f32 * 168.).max(ui.available_width()), height), Sense::hover());
@@ -460,15 +465,58 @@ impl Studio {
                         if self.pages.saves.applying() == Some(id) {
                             ui.disable();
                         }
-                        for (key, node) in nodes {
-                            if !format!("{key} {node}").to_lowercase().contains(&self.pages.search.to_lowercase()) {
-                                continue;
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.selectable_label(false, format!("{key}   ·   {}", node["op"].as_str().unwrap_or(""))).clicked() {
-                                    self.pages.effect = id.clone();
-                                    self.pages.page = Page::Source;
-                                }
+                        self.patch_group(ui,d,id,nodes,"");
+                    });
+                }
+            }
+            });
+        });
+    }
+
+    fn patch_group(
+        &mut self,
+        ui: &mut Ui,
+        d: &Pages,
+        id: &str,
+        nodes: &serde_json::Map<String, Value>,
+        prefix: &str,
+    ) {
+        let mut groups = std::collections::BTreeSet::new();
+        for (key, node) in nodes {
+            let Some(rest) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some((part, _)) = rest.split_once('/') {
+                groups.insert(part);
+                continue;
+            }
+            if !format!("{key} {node}")
+                .to_lowercase()
+                .contains(&self.pages.search.to_lowercase())
+            {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui|{
+                if ui.selectable_label(false,format!("{rest} · {}",node["op"].as_str().unwrap_or(""))).clicked(){
+                    self.pages.effect=id.into();
+                    self.pages.page=Page::Source;
+                }
+                if node["op"]=="control" {
+                    let mut value=node["value"].as_f64().unwrap_or_default();
+                    let response=ui.add(DragValue::new(&mut value).speed(0.01));
+                    if let Some(value)=released(&response,value,self.pages.gesture_epoch){
+                        self.arrange(vec![json!({"path":["effects",id,"graph","nodes",key,"value"],"value":value})]);
+                    }
+                }
+                if matches!(node["op"].as_str(),Some("tanh"|"sin"|"abs")){
+                    for op in ["tanh","sin","abs"]{
+                        if ui.selectable_label(node["op"]==op,op).clicked() && node["op"]!=op{
+                            let mut graph=d.effects[id]["graph"].clone();
+                            graph["nodes"][key]["op"]=json!(op);
+                            self.page_write(json!({"op":"edit_patch","id":id,"graph":graph}));
+                        }
+                    }
+                }
                                 for (pin, value) in node.as_object().into_iter().flatten() {
                                     let Some(input) = value.as_str().filter(|v| pin != "op" && nodes.contains_key(*v)) else {
                                         continue;
@@ -485,8 +533,80 @@ impl Studio {
                                     });
                                 }
                             });
+        }
+        for part in groups {
+            let path = format!("{prefix}{part}/");
+            CollapsingHeader::new(part)
+                .id_salt((id, &path))
+                .show(ui, |ui| self.patch_group(ui, d, id, nodes, &path));
+        }
+    }
+
+    fn instrument_panel(&mut self, ui: &mut Ui, d: &Pages, id: &str) {
+        let spec = &d.instruments[id];
+        let panel = d.playlist.panels.get(id);
+        let Some(params) = spec["params"].as_object() else {
+            return;
+        };
+        let mut settings = panel
+            .cloned()
+            .unwrap_or_else(|| philoop_music::playlist::Panel {
+                name: id.into(),
+                pins: Default::default(),
+            });
+        ui.strong(&settings.name);
+        let mut row = |ui: &mut Ui, key: &str, value: &Value| {
+            ui.horizontal_wrapped(|ui| {
+                let mut pinned = settings.pins.contains(key);
+                let pin = ui.checkbox(&mut pinned, "Pin");
+                self.pages.probe(&format!("pin-{key}"), pin.rect.center());
+                if pin.changed() {
+                    if pinned {
+                        settings.pins.insert(key.into());
+                    } else {
+                        settings.pins.remove(key);
+                    }
+                    self.arrange(vec![
+                        json!({"path":["playlist","panels",id],"value":settings}),
+                    ]);
+                }
+                ui.label(key);
+                let next = if let Some(mut number) = value.as_u64() {
+                    let response = ui.add(DragValue::new(&mut number));
+                    released(&response, number, self.pages.gesture_epoch).map(Value::from)
+                } else if let Some(mut number) = value.as_f64() {
+                    let response = ui.add(DragValue::new(&mut number).speed(0.005));
+                    self.pages
+                        .probe(&format!("param-{key}"), response.rect.center());
+                    released(&response, number, self.pages.gesture_epoch).map(Value::from)
+                } else if key == "wave" && spec["op"] == "stock" {
+                    let mut next = None;
+                    for wave in ["sine", "triangle", "saw", "square", "noise"] {
+                        if ui.selectable_label(value == wave, wave).clicked() {
+                            next = Some(json!(wave))
                         }
-                    });
+                    }
+                    next
+                } else {
+                    ui.monospace(value.to_string());
+                    None
+                };
+                if let Some(new) = next.filter(|n| n != value) {
+                    self.arrange(vec![
+                        json!({"path":["instruments",id,"params",key],"value":new}),
+                    ]);
+                }
+            });
+        };
+        for (key, v) in params {
+            if panel.is_some_and(|p| p.pins.contains(key)) {
+                row(ui, key, v);
+            }
+        }
+        ui.collapsing("More parameters", |ui| {
+            for (key, v) in params {
+                if panel.is_none_or(|p| !p.pins.contains(key)) {
+                    row(ui, key, v);
                 }
             }
         });
@@ -496,6 +616,15 @@ impl Studio {
         selected_track(self, ui, s);
         let track = &s.tracks[self.track];
         let row = &d.tracks[&track.id];
+        for id in &track.instruments {
+            if d.instruments[id]["op"] == "stock" {
+                ui.collapsing(format!("Stock oscillator source · {id}"), |ui| {
+                    ScrollArea::both().max_height(210.).show(ui, |ui| {
+                        ui.monospace(include_str!("../../music/core/src/stock.rs"));
+                    });
+                });
+            }
+        }
         if let Some(recipe) = d.playlist.recipes.get(&track.id) {
             let header=ui.collapsing("Rendered graph and inputs", |ui| {
                 ui.label(format!("Renderer SHA-256  {}",recipe.renderer));

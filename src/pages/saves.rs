@@ -356,8 +356,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
         }
         _ => cmd["edits"].as_array().context("Missing edits")?.clone(),
     };
-    let mut base =
-        json!({"playlist":data.playlist, "tracks":data.tracks, "effects":{}, "clips":{}});
+    let mut base = json!({"playlist":data.playlist, "tracks":data.tracks,"instruments":data.instruments, "effects":{}, "clips":{}});
     // Only graph declarations are editable in these views. Compiled
     // processor source and executable data never enter this proposal.
     for change in &mut changes {
@@ -392,6 +391,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     for (key, node) in next["effects"].as_object().into_iter().flatten() {
         data.effects[key] = node.clone();
     }
+    data.instruments = next["instruments"].take();
     data.tracks = next["tracks"].take();
     for track in &mut song.tracks {
         let row = &data.tracks[&track.id];
