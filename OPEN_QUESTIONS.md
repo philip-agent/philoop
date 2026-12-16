@@ -4,15 +4,18 @@ The examples describe the proposed editor. Use the [five principles](PHILOSOPHY.
 
 ## How much of a program should appear in the editor?
 
-An agent writes one program that generates a bass line, synthesizes the sound and processes it. The musician likes the sound and wants to move one note, adjust the attack and bypass just the distortion.
+An agent composes a bass line and designs a synth to play it. The musician likes the sound and wants to move one note, adjust the attack and bypass just the distortion.
 
-**Design decision.** The Level 4 project graph should show one **Bass Synth** node. The musician should be able to expand it in place to inspect and edit its stages, for example to bypass just the distortion. Collapsing the synth keeps large projects manageable.
+**Design decisions**
+
+The agent should write ordinary editable bass notes in a Level 2 pattern, timing them to the kick. It should place the pattern on the Level 1 Playlist so it lines up with the drums. The musician’s edits stay in the pattern. Even if the agent used an algorithm to compose the line, the pattern needs no automatic regeneration, persistent link or Level 5 program.
+
+The Level 4 project graph should show one **Bass Synth** node. The musician should be able to expand it in place to inspect and edit its stages, for example to bypass just the distortion. Collapsing the synth keeps large projects manageable.
 
 **Still open**
 
-- What should the program expose as editable notes, controls and graph nodes? What can reasonably stay inside the Level 5 source?
+- Which synth details should appear as controls and graph nodes? What can reasonably stay inside the Level 5 source?
 - How can a musician trace a control to its implementation when several operations share one block of code?
-- If the musician edits a generated note and later changes the generation rule, how should Philoop reconcile the two edits?
 
 The aim is to preserve the agent’s freedom to invent and the musician’s ability to take over. A generator that supplies only audio already has a place in the Playlist as an audio clip.
 
