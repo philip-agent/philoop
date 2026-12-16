@@ -21,10 +21,16 @@ impl Studio {
         ui.menu_button("Takes",|ui|{
             ui.strong(&s.title);
             if ui.button("New take…").clicked(){ui.close_menu();self.new_take(s);}
+            let links=s.links.as_array().into_iter().flatten();
+            if !links.clone().any(|l|l["role"]=="main") && ui.button("Protect main + start paired takes").on_hover_text("Keep this version for comparison. Open your take and reserve a second one for the agent.").clicked(){
+                ui.close_menu();
+                if self.playing{self.stop();}
+                self.send(json!({"op":"fork","paired":true}));
+            }
             for link in s.links.as_array().into_iter().flatten(){
                 let Some(name)=link["name"].as_str() else{continue};
                 ui.horizontal(|ui|{
-                    let label=if link["child"]==true{"Listen / edit"}else{"Return to parent"};
+                    let label=if link["role"]=="main"{"Review main"}else if link["child"]==true{"Listen / edit"}else{"Return to parent"};
                     if ui.button(format!("{label} · {name}")).clicked(){
                         ui.close_menu();
                         if self.playing{self.stop();}
@@ -51,6 +57,9 @@ impl Studio {
                 ui.label("Song changed. Compare again before adopting.");
                 return;
             }
+            for hint in r["listen_for"].as_array().into_iter().flatten().take(4){
+                ui.colored_label(ACCENT,hint.as_str().unwrap_or_default());
+            }
             let mut conflict=false;
             ScrollArea::both().max_height(320.).show(ui,|ui|{
                 for (i,row) in r["choices"].as_array().into_iter().flatten().enumerate(){
@@ -76,6 +85,9 @@ impl Studio {
             if c.selected.is_empty(){ui.label("No remaining changes.");}
             if conflict{ui.checkbox(&mut c.resolve,"Use the take for selected conflicts");}
             let indices=c.selected.iter().enumerate().filter_map(|(i,b)|b.then_some(i)).collect::<Vec<_>>();
+            if ui.add_enabled(!indices.is_empty() && (!conflict || c.resolve),Button::new("Try together in a new take")).on_hover_text("Open an editable comp. Press Space to listen, then return to compare.").clicked(){
+                accept=Some(json!({"op":"fork","comp":true,"name":r["name"],"identity":r["identity"],"source":r["source"],"choices":indices,"resolve":if conflict{"take"}else{""}}));
+            }
             if ui.add_enabled(!indices.is_empty() && (!conflict || c.resolve),Button::new("Keep selected changes")).clicked(){
                 accept=Some(json!({"op":"adopt_take","name":r["name"],"identity":r["identity"],"source":r["source"],"choices":indices,"resolve":if conflict{"take"}else{""}}));
             }
@@ -84,7 +96,14 @@ impl Studio {
             self.pages.comp = None;
         }
         if let Some(cmd) = accept {
-            self.page_write(cmd);
+            if cmd["op"] == "fork" {
+                if self.playing {
+                    self.stop();
+                }
+                self.send(cmd);
+            } else {
+                self.page_write(cmd);
+            }
         }
     }
 }

@@ -236,7 +236,15 @@ impl Studio {
             self.send(cmd);
         } else if let Some(mut cmd) = self.agent.review_request(scope) {
             if s.pages.is_some() {
-                cmd["private_take"] = json!(true);
+                let links = s.links.as_array().into_iter().flatten();
+                if links.clone().any(|l| l["role"] == "main") {
+                    if let Some(peer) = links.clone().find(|l| l["role"] == "agent") {
+                        cmd["paired_agent"] = peer["identity"].clone();
+                    }
+                    // In the agent workspace review the current take to resume it.
+                } else {
+                    cmd["private_take"] = json!(true);
+                }
             }
             self.send(cmd);
         } else {

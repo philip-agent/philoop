@@ -155,6 +155,14 @@ impl Desk {
             "reverse_edit" => {
                 let target = field(cmd, "target")?;
                 let proposal = run(json!({"op":"preview_revert","target":target}))?;
+                if actor == "musician" {
+                    return ep::project_with_prints(
+                        path,
+                        json!({"op":"revert","target":target,"expected":token,"actor":actor,"checked":proposal["digest"],"approved_comp":true}),
+                        self.grants.registry(),
+                        &Value::Null,
+                    );
+                }
                 return run(json!({"op":"revert","target":target,"checked":proposal["digest"]}));
             }
             "edit_patch" => {

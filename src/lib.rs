@@ -541,8 +541,40 @@ impl Desk {
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "take_links" => ep::take_links(&path),
-            "compare_take" | "adopt_take" => self.compare_take(&view, cmd, actor),
+            "compare_take" | "adopt_take" => self.compare_into(&view, cmd, actor, None),
             "branch_take" => self.branch(token, &target()?),
+            "fork" if cmd["comp"] == true => {
+                let out = path.with_file_name(format!("Comp-{}.sqlite", Uuid::new_v4().simple()));
+                let draft = self.compare_into(&view, cmd, actor, Some(&out))?;
+                let mut open = cmd.clone();
+                open["identity"] = json!(
+                    field(&draft, "token")?
+                        .split_once('.')
+                        .context("Comp identity")?
+                        .0
+                );
+                self.open(out, &open, desktop)
+            }
+            "fork" if cmd["paired"] == true => {
+                ensure!(
+                    view["score"]["playlist"].is_object(),
+                    "Select a Playlist project"
+                );
+                let id = Uuid::new_v4().simple().to_string();
+                let player = path.with_file_name(format!("Musician-{}.sqlite", &id[..12]));
+                let agent = path.with_file_name(format!("Agent-{}.sqlite", &id[..12]));
+                let a = self.branch(token, &player)?;
+                let b = self.branch(token, &agent)?;
+                ep::pair_takes(
+                    &path,
+                    token,
+                    [
+                        (&player, field(&a, "token")?),
+                        (&agent, field(&b, "token")?),
+                    ],
+                )?;
+                self.open(player, cmd, desktop)
+            }
             "fork" => {
                 let out = target()?;
                 ensure!(

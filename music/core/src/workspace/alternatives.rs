@@ -34,6 +34,16 @@ pub(crate) fn read_links(db: &rusqlite::Connection) -> Result<Value> {
             links.push(json!({"name":name,"identity":row.get::<_,String>(1)?,"base":row.get::<_,String>(2)?,"child":row.get::<_,bool>(3)?}));
         }
     }
+    if has_pairs(db)? {
+        let mut q = db.prepare("SELECT identity,role FROM take_roles")?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if let Some(link) = links.iter_mut().find(|v| v["identity"] == id) {
+                link["role"] = json!(row.get::<_, String>(1)?);
+            }
+        }
+    }
     Ok(json!(links))
 }
 
@@ -86,4 +96,74 @@ pub fn take_base(path: &Path, expected: &str) -> Result<Value> {
     let (v, _, base) = read_base(path, 0)?;
     ensure!(v["token"] == expected, "Take changed during comparison");
     Ok(base)
+}
+
+fn has_pairs(db: &rusqlite::Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_roles')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn protected(db: &rusqlite::Connection) -> Result<bool> {
+    Ok(has_pairs(db)?
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM take_roles WHERE role='main')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
+
+/// Cross-link two already registered takes. Do not activate protection
+/// unless both still start at this exact established revision.
+pub fn pair_takes(parent: &Path, expected: &str, parts: [(&Path, &str); 2]) -> Result<()> {
+    let mut db = connect(parent, true)?;
+    for (schema, (file, _)) in ["player", "idea"].into_iter().zip(parts) {
+        ensure!(
+            root(parent)? == root(file)? && file.is_file(),
+            "Expected sibling"
+        );
+        db.execute(
+            &format!("ATTACH DATABASE ? AS {schema}"),
+            [file.to_str().context("Take path")?],
+        )?;
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(token(&tx)? == expected, "Main changed");
+    ensure!(!has_pairs(&tx)? || protected(&tx)?, "Start a pair on main");
+    let parent_id = store::head(&tx)?.0;
+    let labels = ["musician", "agent"];
+    let schemas = ["player", "idea"];
+    for table in ["main", "player", "idea"] {
+        tx.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {table}.take_roles(identity TEXT PRIMARY KEY, role TEXT NOT NULL)"))?;
+    }
+    for (i, (file, created)) in parts.iter().enumerate() {
+        let schema = schemas[i];
+        let id:String=tx.query_row(&format!("SELECT identity FROM {schema}.workspace WHERE (SELECT count(*) FROM {schema}.changes)=0"),[],|r|r.get(0))?;
+        let name = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Missing take name")?;
+        sibling(name)?;
+        ensure!(*created==format!("{id}.0") && tx.query_row("SELECT EXISTS(SELECT 1 FROM main.take_links WHERE identity=? AND name=? AND base=? AND child=1)",params![id,name,expected],|r|r.get::<_,bool>(0))?,"Take changed");
+
+        tx.execute(
+            &format!("INSERT INTO {schema}.take_roles VALUES(?,'main')"),
+            [&parent_id],
+        )?;
+        let peer = schemas[1 - i];
+        tx.execute(
+            &format!("INSERT INTO {peer}.take_links VALUES(?,?,?,1)"),
+            params![name, id, expected],
+        )?;
+        for table in ["main", peer] {
+            tx.execute(
+                &format!("INSERT INTO {table}.take_roles VALUES(?,?)"),
+                params![id, labels[i]],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }

@@ -1,8 +1,8 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
 mod alternatives;
-pub(crate) use alternatives::read_links;
-pub use alternatives::{link_take, take_base, take_links};
+pub use alternatives::{link_take, pair_takes, take_base, take_links};
+pub(crate) use alternatives::{protected, read_links};
 mod follow;
 mod help;
 pub use follow::Playback;
@@ -441,6 +441,10 @@ fn save(
     let mut db = connect(path, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(token(&tx)? == r["expected"], "stale workspace token");
+    ensure!(
+        !protected(&tx)? || (actor == "musician" && r["approved_comp"] == true),
+        "Main is protected. Edit a take and compare it on main."
+    );
     if shift == 0 && edits.is_empty() {
         let mut unchanged = v.clone();
         unchanged["changed"] = json!(false);
@@ -607,6 +611,7 @@ fn change(
                         | "authorized"
                         | "playable"
                         | "gesture"
+                        | "approved_comp"
                 )),
                 "revert accepts only a receipt, not extra edits"
             );
@@ -811,6 +816,10 @@ pub fn project(path: &Path, request: Value) -> Result<Value> {
     project_with_registry(path, request, Registry::default())
 }
 pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Result<Value> {
+    ensure!(
+        r.get("approved_comp").is_none(),
+        "Approval belongs to the workstation"
+    );
     project_inner(path, r, registry, None)
 }
 

@@ -768,15 +768,38 @@ impl Harness {
             }
             "review" => {
                 self.review = None;
-                let mut plan = if cmd["private_take"] == true {
+                let mut plan = if cmd["private_take"] == true || cmd["paired_agent"].is_string() {
                     let mut input = cmd.clone();
                     input.as_object_mut().unwrap().remove("private_take");
+                    let peer = input.as_object_mut().unwrap().remove("paired_agent");
                     let v = desk.view(&input)?;
                     task(desk.path()?, &v, &input)?;
-                    let out = desk
-                        .path()?
-                        .with_file_name(format!("Alternative-{}.sqlite", &nonce()[..12]));
-                    let child = desk.branch(field(&v, "token")?, &out)?;
+                    let (out, child) = if let Some(id) = peer {
+                        let links = ep::take_links(desk.path()?)?;
+                        let link = links
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|l| l["identity"] == id && l["role"] == "agent")
+                            .context("Select the paired take again")?;
+                        let out = desk.path()?.with_file_name(field(link, "name")?);
+                        ensure!(
+                            out.canonicalize()? == out && !out.is_symlink(),
+                            "Expected a real sibling"
+                        );
+                        let child = snapshot(&out, None)?;
+                        ensure!(
+                            field(&child, "token")?.split_once('.').map(|p| p.0) == id.as_str(),
+                            "Agent take changed"
+                        );
+                        (out, child)
+                    } else {
+                        let out = desk
+                            .path()?
+                            .with_file_name(format!("Alternative-{}.sqlite", &nonce()[..12]));
+                        let child = desk.branch(field(&v, "token")?, &out)?;
+                        (out, child)
+                    };
                     let mut alternate = Desk {
                         grants: desk.grants.clone(),
                         ..Default::default()

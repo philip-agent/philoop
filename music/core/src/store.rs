@@ -361,6 +361,10 @@ impl Db {
             "stale workspace token"
         );
         let cursor: i64 = tx.query_row("SELECT cursor FROM workspace", [], |r| r.get(0))?;
+        ensure!(
+            !crate::workspace::protected(&tx)?,
+            "Main is protected. Edit a take."
+        );
         let g = &req.group;
         let (edits, inverse) = if req.action == "undo" {
             (&g.inverse, &g.edits)

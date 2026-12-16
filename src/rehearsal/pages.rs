@@ -1326,3 +1326,59 @@ fn printed_graph_draft_recovers_for_manual_reprint() {
     settle(&mut d, &old);
     assert_eq!(philoop::snapshot(&path, None).unwrap()["score"], v["score"]);
 }
+
+#[test]
+fn paired_eq_undo_after_reopening() {
+    let mut d = open();
+    let parent = d.dir.path().join("test.sqlite");
+    let mut client = philoop::Desk::default();
+    let mut call = |cmd: Value| client.request(&cmd, false).unwrap();
+    let base = call(json!({"op":"open","path":parent}));
+    let pair = call(json!({"op":"fork","paired":true,"token":base["token"]}));
+    let player = std::path::PathBuf::from(pair["workspace"].as_str().unwrap());
+    let peer = pair["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["role"] == "agent")
+        .unwrap();
+    let agent = parent.with_file_name(peer["name"].as_str().unwrap());
+    let own = call(
+        json!({"op":"arrange","token":pair["token"],"edits":[{"path":["tracks","kit","gain"],"value":0.33}]}),
+    );
+    let idea = call(json!({"op":"open","path":agent}));
+    let eq = |hz: u64| json!({"op":"arrange","edits":[{"path":["effects","colour","graph","nodes","Brightness","value"],"value":hz}]});
+    let done = call(
+        json!({"op":"sequence","token":idea["token"],"operations":[eq(2000),eq(800),eq(400)]}),
+    );
+    assert_eq!(done["receipts"].as_array().unwrap().len(), 3);
+    let mut film = motion::Film("eq", 0);
+    for (key, hz) in [(Key::Z, 800), (Key::Z, 2000), (Key::Y, 800), (Key::Y, 400)] {
+        d.app.send(json!({"op":"open","take":true,"path":agent}));
+        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
+        d.frame(vec![]);
+        click(&mut d, "Controls");
+        click(&mut d, "Glass Keys");
+        let prior = token(&d);
+        d.key(key, Modifiers::COMMAND);
+        settle(&mut d, &prior);
+        let saved = philoop::snapshot(&agent, None).unwrap();
+        assert_eq!(
+            saved["score"]["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
+            hz
+        );
+        assert_eq!(
+            philoop::snapshot(&parent, None).unwrap()["score"],
+            base["score"]
+        );
+        assert_eq!(
+            philoop::snapshot(&player, None).unwrap()["score"],
+            own["score"]
+        );
+        eprintln!("eq frame {} Ctrl+{key:?} {hz} Hz", film.1);
+        film.snap(
+            &mut d,
+            &format!("Reopened agent take · Ctrl+{key:?} · {hz} Hz · player and main unchanged"),
+        );
+    }
+}

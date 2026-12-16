@@ -17,6 +17,7 @@ pub fn describe() -> Value {
         "monitor":"start_monitor with token, visits and optional repeat. audition with gesture and edits, pull with frames, commit or cancel with gesture. For repeated gestures use release with a unique gesture to enqueue a write and monitor_status for receipts. All monitor requests require token. Manual output only.",
         "playlist":{
             "route_effect":"track, effect, connected. Reconnecting on the same track restores its previous position.",
+            "paired_takes":"fork with paired:true protects the open Playlist main and enters a musician take. Use take_links to locate its agent sibling. Compare or adopt between peers. Final adoption on protected main requires desktop review.",
             "set_hit":"selection {pattern,placement,event,events?} with velocity and/or pan (-100 left to 100 right), or a single replacement note. events lists all selected IDs including event. Copies only this placement when linked. set_pattern_hit omits placement and changes every linked occurrence.",
             "sequence":"token and operations, outcomes per operation and receipts only for new edits. Use edit_token for reversal. Check stopped and failed_index for partial failure.",
             "time":"960 ticks per beat, 240 per sixteenth. Markers and audio use frames.",

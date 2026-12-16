@@ -23,7 +23,13 @@ impl Desk {
             .with_context(|| format!("Take saved at {} but registration failed", out.display()))?;
         Ok(v)
     }
-    pub(crate) fn compare_take(&self, view: &Value, cmd: &Value, actor: &str) -> Result<Value> {
+    pub(crate) fn compare_into(
+        &self,
+        view: &Value,
+        cmd: &Value,
+        actor: &str,
+        destination: Option<&Path>,
+    ) -> Result<Value> {
         let path = self.path()?;
         let token = field(view, "token")?;
         let name = field(cmd, "name")?;
@@ -47,7 +53,8 @@ impl Desk {
         );
         let base = ep::take_base(&other, revision)?;
         let choices = decisions(&base["score"], &view["score"], &source["score"])?;
-        let report = json!({"token":token,"name":name,"identity":link["identity"],"source":revision,"origin":source["origin"],"choices":choices});
+        let warnings = listen_for(&base["score"], &view["score"], &source["score"])?;
+        let report = json!({"listen_for":warnings,"token":token,"name":name,"identity":link["identity"],"source":revision,"origin":source["origin"],"choices":choices});
         if cmd["op"] == "compare_take" {
             return Ok(json!({"comparison":report}));
         }
@@ -87,7 +94,16 @@ impl Desk {
                 );
             }
         }
-        let mut req = json!({"op":"edit","actor":actor,"expected":token,"edits":edits,"playable":true,"files":{}});
+        let draft;
+        let (path, token, view) = if let Some(out) = destination {
+            let created = self.branch(token, out)?;
+            draft = snapshot(out, Some(field(&created, "token")?))?;
+            ensure!(draft["score"] == view["score"], "Comp base changed");
+            (out, field(&draft, "token")?, &draft)
+        } else {
+            (path, token, view)
+        };
+        let mut req = json!({"op":"edit","approved_comp":actor=="musician","actor":actor,"expected":token,"edits":edits,"playable":true,"files":{}});
         for (file, hash) in source["files"].as_object().into_iter().flatten() {
             if view["files"].get(file).is_none()
                 && edits
@@ -314,4 +330,73 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         }
     }
     Ok(choices)
+}
+
+// Listening prompts only. Compare changed pitched parts, excluding pads and
+// unchanged common accompaniment. Bound work even for dense unison stacks.
+fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> {
+    use ep::playlist::Playlist;
+    if !base["playlist"].is_object() {
+        return Ok(vec![]);
+    }
+    let original = Playlist::read(base)?;
+    let changed = |score: &Value| -> Result<Vec<(u64, u64, u8, String, String)>> {
+        let list = Playlist::read(score)?;
+        let mut notes = vec![];
+        for (id, place) in &list.placements {
+            let pattern = &list.patterns[&place.pattern];
+            if list.samplers.contains_key(&pattern.instrument) {
+                continue;
+            }
+            let prior = original.placements.get(id);
+            for (key, n) in &pattern.events {
+                if prior == Some(place)
+                    && original
+                        .patterns
+                        .get(&place.pattern)
+                        .and_then(|p| p.events.get(key))
+                        == Some(n)
+                {
+                    continue;
+                }
+                let at = place.tick.saturating_add(n.tick);
+                notes.push((
+                    at,
+                    at.saturating_add(n.duration),
+                    n.pitch,
+                    pattern.instrument.clone(),
+                    format!("{id}/{key}"),
+                ));
+            }
+        }
+        notes.sort_unstable();
+        Ok(notes)
+    };
+    let left = changed(here)?;
+    let right = changed(there)?;
+    let mut hints = vec![];
+    let mut budget = 100_000;
+    let mut first = 0;
+    for (a, b, p, inst, key) in left {
+        while first < right.len() && right[first].1 <= a {
+            first += 1
+        }
+        for (c, d, q, other, name) in &right[first..] {
+            if *c >= b {
+                break;
+            }
+            if budget == 0 || hints.len() >= 32 {
+                hints.push("Partial scan. Listen to the remaining overlaps by ear.".into());
+                return Ok(hints);
+            }
+            budget -= 1;
+            if *d > a && inst != *other && matches!(p.abs_diff(*q) % 12, 1 | 6 | 11) {
+                hints.push(format!(
+                    "Tick {} · {key} ({p}) against {name} ({q}) · listen for tension",
+                    a.max(*c)
+                ));
+            }
+        }
+    }
+    Ok(hints)
 }

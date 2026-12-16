@@ -1026,3 +1026,105 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn paired_main_requires_musician_and_keeps_both_mixes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut main, base) = song(dir.path())?;
+    let mut musician = Desk::default();
+    musician.request(&json!({"op":"open","path":main.path()?}), false)?;
+    let player = musician.request(
+        &json!({"op":"fork","paired":true,"token":base["token"]}),
+        false,
+    )?;
+    let peer = player["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "agent")
+        .unwrap();
+    let mut agent = Desk::default();
+    let alt=agent.request(&json!({"op":"open","path":main.path()?.with_file_name(peer["name"].as_str().unwrap()),"identity":peer["identity"]}),false)?;
+    let ride = |v: &Value, g: f64| json!({"op":"arrange","token":v["token"],"edits":[{"path":["tracks","kit","gain"],"value":g}]});
+    assert!(main.request(&ride(&base, 0.9), false).is_err());
+    assert!(main.request(&ride(&base, 0.9), true).is_err());
+    let a = musician.request(&ride(&player, 0.1), true)?;
+    let b = agent.request(&ride(&alt, 0.8), false)?;
+    let mut cmd = json!({"op":"compare_take","name":peer["name"],"identity":peer["identity"],"token":a["token"]});
+    let c = musician.request(&cmd, false)?;
+    assert_eq!(c["comparison"]["choices"][0]["conflict"], true);
+    cmd["choices"] = json!([0]);
+    cmd["op"] = json!("adopt_take");
+    cmd["source"] = b["token"].clone();
+    assert!(musician.request(&cmd, true).is_err());
+    cmd["token"] = base["token"].clone();
+    assert!(main.request(&cmd, false).is_err());
+    assert_eq!(
+        main.request(&json!({"op":"inspect"}), false)?["score"],
+        base["score"]
+    );
+    let approved = main.request(&cmd, true)?;
+    assert_eq!(approved["score"], b["score"]);
+    let undone = main.request(
+        &json!({"op":"reverse_edit","target":approved["edit_token"],"token":approved["token"]}),
+        true,
+    )?;
+    assert_eq!(undone["score"], base["score"]);
+    assert_eq!(
+        musician.request(&json!({"op":"inspect"}), false)?["score"],
+        a["score"]
+    );
+    assert_eq!(
+        agent.request(&json!({"op":"inspect"}), false)?["score"],
+        b["score"]
+    );
+    Ok(())
+}
+
+#[test]
+fn compare_new_bass_against_revoiced_chord_in_a_third_take() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut player, v) = song(dir.path())?;
+    let pair = player.request(
+        &json!({"op":"fork","token":v["token"],"paired":true}),
+        false,
+    )?;
+    let link = pair["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "agent")
+        .unwrap();
+    let path = player.path()?.to_owned();
+    let mut agent = Desk::default();
+    let alt = agent.request(
+        &json!({"op":"open","path":path.with_file_name(link["name"].as_str().unwrap())}),
+        false,
+    )?;
+    let a=player.request(&json!({"op":"arrange","token":pair["token"],"edits":[{"path":["playlist","patterns","chord","events","key0","pitch"],"value":49}]}),true)?;
+    let b=agent.request(&json!({"op":"arrange","token":alt["token"],"edits":[
+ {"path":["playlist","patterns","bass"],"value":{"instrument":"03","name":"Bass","length":3840,"events":{"n":{"pitch":36,"duration":960,"tick":0,"velocity":90}}}},
+ {"path":["playlist","placements","answer"],"value":{"pattern":"bass","lane":5,"tick":0}}]}),false)?;
+    let mut cmd = json!({"op":"compare_take","token":a["token"],"name":link["name"],"identity":link["identity"]});
+    let report = player.request(&cmd, false)?;
+    let comparison = &report["comparison"];
+    assert!(comparison["listen_for"][0]
+        .as_str()
+        .unwrap()
+        .contains("answer/n"));
+    let before = hear(&player, &a)?;
+    let bass = hear(&agent, &b)?;
+    cmd["op"] = json!("fork");
+    cmd["comp"] = json!(true);
+    cmd["choices"] = json!([0, 1]);
+    cmd["source"] = b["token"].clone();
+    let together = player.request(&cmd, false)?;
+    let mix = hear(&player, &together)?;
+    assert!(mix[..24000] != before[..24000] && mix[..24000] != bass[..24000]);
+    assert_eq!(philoop::snapshot(&path, None)?["score"], a["score"]);
+    assert_eq!(
+        agent.request(&json!({"op":"inspect"}), false)?["score"],
+        b["score"]
+    );
+    Ok(())
+}
