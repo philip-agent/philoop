@@ -27,6 +27,8 @@ pub struct Playlist {
     /// its origin. A recipe is inert until an explicit render request.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub recipes: BTreeMap<String, Recipe>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bypassed: BTreeMap<String, (String, usize)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -185,6 +187,41 @@ impl Playlist {
             edit["value"] = json!(n);
         }
         Ok(vec![edit])
+    }
+
+    /// Return a bypassed insert to its old slot on the same track.
+    /// Connecting elsewhere is an explicit move to the end of the chain.
+    pub fn route_effect(
+        &self,
+        track: &str,
+        effects: &[String],
+        id: &str,
+        connected: bool,
+    ) -> Result<Vec<Value>> {
+        let mut order = effects.to_vec();
+        let mut slots = self.bypassed.clone();
+        let pos = order.iter().position(|e| e == id);
+        if connected {
+            ensure!(pos.is_none(), "Insert already connected");
+            let i = slots
+                .remove(id)
+                .filter(|(t, _)| t == track)
+                .map_or(order.len(), |(_, i)| i.min(order.len()));
+            order.insert(i, id.into());
+        } else {
+            let i = pos.context("Insert is not on this track")?;
+            order.remove(i);
+            slots.insert(id.into(), (track.into(), i));
+        }
+        let mut edits = vec![json!({"path":["tracks",track,"effects"],"value":order})];
+        if slots != self.bypassed {
+            let mut edit = json!({"path":["playlist","bypassed"]});
+            if !slots.is_empty() {
+                edit["value"] = json!(slots);
+            }
+            edits.push(edit);
+        }
+        Ok(edits)
     }
 
     pub fn clone_at(&mut self, placement: &str, id: &str) -> Result<()> {

@@ -408,6 +408,42 @@ impl Graph {
                 .sum::<usize>()
     }
 
+    /// Transfer mutable DSP state for named nodes that kept their kind.
+    /// Swap delay storage in constant time. No samples are replayed and
+    /// the outgoing graph is reclaimed by the writer.
+    pub(crate) fn carry(&mut self, old: &mut Self) {
+        if self.names != old.names {
+            return;
+        }
+        for (new, prior) in self.ops.iter_mut().zip(&mut old.ops) {
+            match (new, prior) {
+                (Op::Sine { phase, .. }, Op::Sine { phase: before, .. })
+                | (Op::Lowpass { state: phase, .. }, Op::Lowpass { state: before, .. }) => {
+                    *phase = *before
+                }
+                (
+                    Op::Delay {
+                        ring,
+                        cursor,
+                        filled,
+                        ..
+                    },
+                    Op::Delay {
+                        ring: previous,
+                        cursor: at,
+                        filled: count,
+                        ..
+                    },
+                ) if ring.len() == previous.len() => {
+                    std::mem::swap(ring, previous);
+                    *cursor = *at;
+                    *filled = *count;
+                }
+                _ => {}
+            }
+        }
+    }
+
     // Source and destination are instances of the same insert generation.
     // Leave immutable wiring, event arrays and pending live controls alone.
     pub(crate) fn resume(&mut self, snapshot: &Self) {

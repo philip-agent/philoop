@@ -463,8 +463,8 @@ impl Desk {
             ep::project_with_registry(&path, req, self.grants.registry())
         };
         match op {
-            "set_hit" | "set_pattern_hit" | "arrange" | "edit_patch" | "clone_pattern"
-            | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
+            "route_effect" | "set_hit" | "set_pattern_hit" | "arrange" | "edit_patch"
+            | "clone_pattern" | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
                 self.arrangement(&view, cmd, actor)
             }
             "preview_revert" => {

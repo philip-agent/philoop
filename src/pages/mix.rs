@@ -415,9 +415,10 @@ impl Studio {
                         let bypass = ui.button("Bypass");
                         #[cfg(test)] self.pages.probe(&format!("bypass-{id}"),bypass.rect.center());
                         if bypass.clicked() {
-                            order.remove(i);
-                        }
-                        if order != effects {
+                            match d.playlist.route_effect(&track.id,&effects,id,false){
+                                Ok(edits)=>self.arrange(edits),Err(e)=>self.status=e.to_string()
+                            }
+                        } else if order != effects {
                             self.arrange(vec![json!({"path":["tracks",track.id,"effects"],"value":order})]);
                         }
                     });
@@ -428,9 +429,9 @@ impl Studio {
                     let connect = ui.button(format!("Connect {id}"));
                     #[cfg(test)] self.pages.probe(&format!("connect-{id}"),connect.rect.center());
                     if connect.clicked() {
-                        let mut order = effects.clone();
-                        order.push(id.clone());
-                        self.arrange(vec![json!({"path":["tracks",track.id,"effects"],"value":order})]);
+                        match d.playlist.route_effect(&track.id,&effects,id,true){
+                            Ok(edits)=>self.arrange(edits),Err(e)=>self.status=e.to_string()
+                        }
                     }
                 }
                 let add = ui.button("+ Gain stage");

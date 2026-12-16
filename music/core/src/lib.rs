@@ -727,16 +727,24 @@ impl Session {
                                 && self.pending.is_empty()
                                 && self.preview.is_none()
                             {
-                                self.score.event_changes(&score)
+                                self.score.event_changes(&score).filter(|(keys, _)| {
+                                    self.audio
+                                        .as_ref()
+                                        .is_some_and(|audio| audio.fits(&score, keys))
+                                })
                             } else {
                                 None
                             };
                             if let Some((keys, _)) = &compatible {
                                 score.rides = self.score.rides.clone();
                                 if let Some(audio) = &mut self.audio {
-                                    if let Err(err) =
-                                        audio.update(&score, keys, false, self.version + 1, false)
-                                    {
+                                    if let Err(err) = audio.update(
+                                        &score,
+                                        keys,
+                                        (self.score.solos > 0) != (score.solos > 0),
+                                        self.version + 1,
+                                        false,
+                                    ) {
                                         self.stop.stop();
                                         self.audio = None;
                                         out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));

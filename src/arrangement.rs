@@ -163,6 +163,26 @@ impl Desk {
                     json!({"op":"edit","edits":[{"path":["effects",id,"graph"],"value":cmd["graph"]}],"playable":true}),
                 );
             }
+            "route_effect" => {
+                let track = field(cmd, "track")?;
+                let id = field(cmd, "effect")?;
+                ensure!(
+                    score["tracks"].get(track).is_some() && score["effects"].get(id).is_some(),
+                    "Select a valid track and insert"
+                );
+                let chain = score["tracks"][track]
+                    .get("effects")
+                    .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
+                    .transpose()?
+                    .unwrap_or_default();
+                let edits = list.route_effect(
+                    track,
+                    &chain,
+                    id,
+                    cmd["connected"].as_bool().context("Specify connected")?,
+                )?;
+                return run(json!({"op":"edit","edits":edits,"playable":true}));
+            }
             "arrange" => {
                 let mut changes = cmd["edits"]
                     .as_array()

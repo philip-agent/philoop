@@ -303,6 +303,13 @@ impl Score {
             }
         })
     }
+    pub fn track_ids(&self) -> BTreeSet<&str> {
+        let mut ids = BTreeSet::from(["backing"]);
+        if let Some(map) = self.raw["tracks"].as_object() {
+            ids.extend(map.keys().map(String::as_str));
+        }
+        ids
+    }
     pub fn levels(&self, id: &str) -> [f32; 2] {
         self.balance(id).map(|(value, _)| value as f32)
     }
@@ -317,7 +324,7 @@ impl Score {
             || self.backing != next.backing
             || self.output != next.output
             || self.clip_inputs != next.clip_inputs
-            || self.layout.rules != next.layout.rules
+            || self.layout.rules["takes"] != next.layout.rules["takes"]
             || !self.raw["playlist"].is_object()
             || !next.raw["playlist"].is_object()
         {
@@ -329,14 +336,39 @@ impl Score {
             .keys()
             .chain(next.raw.as_object()?.keys())
         {
-            if !matches!(key.as_str(), "playlist" | "notes" | "clips")
-                && self.raw.get(key) != next.raw.get(key)
+            if !matches!(
+                key.as_str(),
+                "playlist" | "notes" | "clips" | "effects" | "tracks"
+            ) && self.raw.get(key) != next.raw.get(key)
             {
                 return None;
             }
         }
         let mut keys = Keys::new();
         let mut spans = vec![];
+        if self.track_ids() != next.track_ids() {
+            return None;
+        }
+        for track in self.track_ids() {
+            let old = &self.raw["tracks"][track];
+            let new = &next.raw["tracks"][track];
+            if old["instruments"] != new["instruments"] {
+                return None;
+            }
+            if old != new {
+                keys.insert(("tracks".into(), track.into()));
+            }
+            let rack_changed = old["effects"] != new["effects"]
+                || new["effects"].as_array().into_iter().flatten().any(|key| {
+                    let id = key.as_str().unwrap();
+                    self.raw["effects"][id] != next.raw["effects"][id]
+                });
+            if rack_changed {
+                keys.insert(("rack".into(), track.into()));
+                // Previous checkpoints cannot restore replacement inserts.
+                spans.push(json!({"path":["effects",track]}));
+            }
+        }
         for kind in ["notes", "clips"] {
             let ids = |v: &Value| {
                 v[kind]

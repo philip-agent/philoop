@@ -9,13 +9,14 @@ pub fn describe() -> Value {
     json!({
         "session":"Use new with playlist:true or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "operations":[
-            "print_graph","graph_digest","take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
+            "route_effect","print_graph","graph_digest","take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
             "import","load_pad","render_track","restore_track","reverse_edit","source","digest",
             "typed_template","read_python","propose","adopt","authorize","edit","listen","handoff",
             "publish","fork","export","bundle","undo","redo","preview_revert","revert","section"
         ],
         "monitor":"start_monitor with token, visits and optional repeat. audition with gesture and edits, pull with frames, commit or cancel with gesture. For repeated gestures use release with a unique gesture to enqueue a write and monitor_status for receipts. All monitor requests require token. Manual output only.",
         "playlist":{
+            "route_effect":"track, effect, connected. Reconnecting on the same track restores its previous position.",
             "set_hit":"selection {pattern,placement,event} with velocity or a replacement note. Copies only this placement when linked. set_pattern_hit omits placement and changes every linked occurrence.",
             "sequence":"token and operations, one receipt per musical edit. Stops at the first failure and retains completed edits.",
             "time":"960 ticks per beat, 240 per sixteenth. Markers and audio use frames.",

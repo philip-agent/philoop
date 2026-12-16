@@ -100,6 +100,7 @@ pub struct Audio {
     levels: BTreeMap<String, [f32; 2]>,
     instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
     scheduled: BTreeMap<(String, String), Vec<u64>>,
+    racks: BTreeMap<String, Rack>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
     media: BTreeMap<String, u64>,
@@ -107,11 +108,16 @@ pub struct Audio {
     leases: tempfile::TempDir,
 }
 
+struct Rack {
+    slots: Vec<u64>,
+    patches: Vec<String>,
+}
+
 fn names(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
-pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<dyn Effect>> {
+pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<Patch>> {
     ensure!(
         spec.get("inputs")
             .is_none_or(|p| p.as_object().is_some_and(|m| m.is_empty()))
@@ -236,6 +242,7 @@ impl Audio {
             levels: BTreeMap::new(),
             instruments: BTreeMap::new(),
             scheduled: BTreeMap::new(),
+            racks: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
             media: BTreeMap::new(),
@@ -293,16 +300,29 @@ impl Audio {
         }
         let mut a = Self::reference(score.rate, root, block, output, stop)?;
         let mut edits = vec![];
-        let mut tracks = BTreeSet::from(["backing"]);
-        if let Some(m) = raw["tracks"].as_object() {
-            tracks.extend(m.keys().map(String::as_str))
-        }
+        let mut tracks = score.track_ids();
         if let Some((id, _)) = stem {
             ensure!(tracks.contains(id), "unknown track {id}");
             tracks = BTreeSet::from([id]);
         }
         // Match compile_tracks' pairwise reduction with an explicit bus per sum.
         let ids: Vec<_> = tracks.into_iter().collect();
+        // A small reserve for Playlist insertions cannot crowd out any
+        // existing route. Include the sum tree and isolated voice buses.
+        let used = ids.len() * 2
+            + instances as usize
+            + ids
+                .iter()
+                .map(|id| {
+                    let row = &raw["tracks"][*id];
+                    names(&row["effects"]).count() + names(&row["instruments"]).count()
+                })
+                .sum::<usize>();
+        let reserve = if stem.is_none() && raw["playlist"].is_object() {
+            (philoop_engine::session::MAX_BUSES.saturating_sub(used) / ids.len()).min(2)
+        } else {
+            0
+        };
         let mut tree = vec![(0, ids.len(), None)];
         while let Some((start, len, parent)) = tree.pop() {
             if len > 1 {
@@ -322,6 +342,16 @@ impl Audio {
             a.levels.insert(id.to_string(), levels);
             let fader = a.bus(parent, levels, &mut edits);
             let mut bus = fader;
+            let patches = names(&t["effects"]).map(str::to_owned).collect::<Vec<_>>();
+            let movable = raw["playlist"].is_object()
+                && patches.iter().all(|id| raw["effects"][id]["op"] == "patch");
+            let mut slots = vec![fader];
+            if movable {
+                for _ in 0..reserve {
+                    bus = a.bus(Some(bus), [1.; 2], &mut edits);
+                    slots.push(bus);
+                }
+            }
             for key in names(&t["effects"]).collect::<Vec<_>>().into_iter().rev() {
                 let spec = &raw["effects"][key];
                 if spec["op"] == "mix" {
@@ -334,6 +364,7 @@ impl Audio {
                     continue;
                 }
                 bus = a.bus(Some(bus), [1.; 2], &mut edits);
+                slots.push(bus);
                 if spec["op"] == "processor" {
                     a.install(score, &registry, ("effects", key), bus, &mut edits)?;
                     continue;
@@ -348,6 +379,10 @@ impl Audio {
                     _ => bail!("effect {key}: unsupported {}", spec["op"]),
                 };
                 edits.push(Edit::Insert { id: bus, effect });
+            }
+            if movable {
+                slots.reverse();
+                a.racks.insert(id.into(), Rack { slots, patches });
             }
             a.tracks.insert(id.into(), (fader, bus));
             for key in names(&t["instruments"]) {
@@ -530,6 +565,18 @@ impl Audio {
             })
         }
     }
+    pub fn fits(&self, score: &Score, keys: &Keys) -> bool {
+        keys.iter()
+            .filter(|(kind, _)| kind == "rack")
+            .all(|(_, id)| {
+                self.racks.get(id).is_some_and(|rack| {
+                    let effects = &score.raw["tracks"][id]["effects"];
+                    names(effects).count() <= rack.slots.len()
+                        && names(effects).all(|key| score.raw["effects"][key]["op"] == "patch")
+                })
+            })
+    }
+
     pub fn update(
         &mut self,
         score: &Score,
@@ -567,6 +614,49 @@ impl Audio {
                 }
             }
         }
+        let mut routed = vec![];
+        for (_, id) in keys.iter().filter(|(kind, _)| kind == "rack") {
+            let rack = &self.racks[id];
+            let mut order = names(&score.raw["tracks"][id]["effects"])
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let active = order.len();
+            for key in &rack.patches {
+                if order.len() < rack.slots.len()
+                    && !order.contains(key)
+                    && score.raw["playlist"]["bypassed"][key][0] == *id
+                    && score.raw["effects"][key]["op"] == "patch"
+                    && !score.raw["tracks"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .any(|(_, t)| names(&t["effects"]).any(|name| name == key))
+                {
+                    order.push(key.clone());
+                }
+            }
+            for (index, &bus) in rack.slots.iter().enumerate() {
+                if let Some(key) = order.get(index) {
+                    let previous = self
+                        .racks
+                        .values()
+                        .find_map(|r| r.patches.iter().position(|k| k == key).map(|i| r.slots[i]));
+                    let spec = &score.raw["effects"][key];
+                    let mut patch = patch(spec, score)?;
+                    if index >= active {
+                        patch.bypass();
+                    }
+                    edits.push(Edit::Patch {
+                        id: bus,
+                        previous,
+                        patch,
+                    });
+                } else if index < rack.patches.len() {
+                    edits.push(Edit::Bypass { id: bus });
+                }
+            }
+            routed.push((id, order));
+        }
         for ((kind, id), buses) in &self.scheduled {
             if keys.contains(&(kind.clone(), id.clone()))
                 || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
@@ -582,7 +672,7 @@ impl Audio {
         for (kind, key) in keys {
             if matches!(
                 kind.as_str(),
-                "tracks" | "instruments" | "effects" | "schedules"
+                "tracks" | "instruments" | "effects" | "schedules" | "rack"
             ) {
                 continue;
             } else if score.raw[kind].get(key).is_some()
@@ -605,6 +695,9 @@ impl Audio {
         }
         self.engine.submit(self.revision, version, edits)?;
         self.levels.extend(changed);
+        for (id, order) in routed {
+            self.racks.get_mut(id).unwrap().patches = order;
+        }
         for (id, present) in active {
             if present {
                 self.active.insert(id);

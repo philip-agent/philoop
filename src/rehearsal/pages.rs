@@ -1129,3 +1129,49 @@ fn musician_shortcuts_follow_agent_take_and_leave_parent_intact() {
         );
     }
 }
+
+#[test]
+fn patch_moves_and_automation_keep_the_running_mix() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Graph");
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    let epoch = d.status()["epoch"].clone();
+    let first = d.reference();
+    compare(&d.pull(256), &first[..256]);
+    let previous = token(&d);
+    click(&mut d, "add-gain");
+    settle(&mut d, &previous);
+    assert_eq!(epoch, d.status()["epoch"]);
+    compare(&d.pull(1024), &first[256..1280]);
+    let chain = data(&d).tracks["backing"]["effects"].clone();
+    assert_eq!(chain[0], "colour");
+    let prior = token(&d);
+    let db = lock_writer(&d);
+    for _ in 0..2 {
+        click(&mut d, "bypass-colour");
+        click(&mut d, "connect-colour");
+        assert_eq!(data(&d).tracks["backing"]["effects"], chain);
+    }
+    drop(db);
+    settle(&mut d, &prior);
+    assert_eq!(data(&d).tracks["backing"]["effects"], chain);
+    eprintln!("Rapid reroute state {}", d.status());
+    assert_eq!(epoch, d.status()["epoch"]);
+    compare(&d.pull(1024), &first[1280..2304]);
+    let t = token(&d);
+    d.app.page_write(json!({"op":"arrange","edits":[{"path":["effects","colour","graph","nodes","Brightness","events"],"value":[{"frame":4096,"value":240,"ramp":256}]}]}));
+    settle(&mut d, &t);
+    let after = d.reference();
+    assert!(first[4096..12288] != after[4096..12288]);
+    compare(&d.pull(12288 - 2304), &after[2304..12288]);
+    let old = token(&d);
+    d.app
+        .page_write(json!({"op":"edit_patch","id":"colour","graph":{}}));
+    saved(&mut d);
+    assert_eq!(old, token(&d));
+    assert_eq!(epoch, d.status()["epoch"]);
+    compare(&d.pull(8192), &after[12288..20480]);
+}

@@ -145,7 +145,7 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
         nodes[format!("score/take/{id}")] = json!({"op":"sample","files":{"audio":path}});
     }
     let mut sources = BTreeMap::from([("backing", json!({"backing":backing}))]);
-    for (id, _) in rows(raw, "tracks")? {
+    for id in score.track_ids() {
         sources.entry(id).or_insert(json!({}));
     }
     for (id, v) in rows(raw, "clips")? {

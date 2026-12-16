@@ -206,7 +206,7 @@ impl Plan {
             .filter_map(|change| match change {
                 Change::Bus(Some(bus)) => Some(Update::Bus(bus.parent, bus.current)),
                 Change::Level(i, level, _) => Some(Update::Level(*i, *level)),
-                Change::Insert(i, insert) => Some(Update::Insert(
+                Change::Insert(i, insert, _) => Some(Update::Insert(
                     *i,
                     insert
                         .as_deref()

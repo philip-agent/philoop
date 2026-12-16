@@ -27,7 +27,7 @@ pub use dsp::{Delay, Patch};
 use media::{Bank, Sound};
 use timeline::Timeline;
 
-const MAX_BUSES: usize = 256;
+pub const MAX_BUSES: usize = 256;
 const MAX_EVENTS: usize = 1_000_000;
 const QUEUE: usize = 128;
 type Stereo = [f32; 2];
@@ -115,6 +115,13 @@ pub enum Edit {
         id: u64,
         level: Stereo,
         ramp: u32,
+    },
+    /// Rewire a prepared patch on a bus while retaining compatible DSP
+    /// history from its former slot, including when two inserts swap.
+    Patch {
+        id: u64,
+        previous: Option<u64>,
+        patch: Box<Patch>,
     },
     Insert {
         id: u64,
@@ -322,6 +329,10 @@ impl Engine {
                         .is_some_and(|p| p.canceled.load(SeqCst))
                     {
                         std::mem::swap(&mut self.timeline, timeline);
+                        // Read every old slot before installing any new one.
+                        for change in changes.iter_mut() {
+                            change.carry(&mut self.buses);
+                        }
                         for change in changes {
                             change.apply(&mut self.buses);
                         }
@@ -717,6 +728,23 @@ impl Session {
                     schedule.admit(&self.processor_budget)?;
                     changes.push(Change::Schedule(index(&id)?, schedule));
                 }
+                Edit::Patch {
+                    id,
+                    previous,
+                    mut patch,
+                } => {
+                    let prior = previous
+                        .map(|i| {
+                            self.buses
+                                .get(&i)
+                                .copied()
+                                .context("Unknown previous patch bus")
+                        })
+                        .transpose()?;
+                    schedules.insert(id, None);
+                    controls.insert(id, patch.controls().unwrap().names());
+                    changes.push(Change::Insert(index(&id)?, Some(patch), prior));
+                }
                 Edit::Insert { id, mut effect } => {
                     let scheduled = effect.scheduled();
                     let spec = if let Some(s) = scheduled {
@@ -727,12 +755,12 @@ impl Session {
                     };
                     schedules.insert(id, spec);
                     controls.insert(id, effect.controls().map(|c| c.names()).unwrap_or_default());
-                    changes.push(Change::Insert(index(&id)?, Some(effect)))
+                    changes.push(Change::Insert(index(&id)?, Some(effect), None))
                 }
                 Edit::Bypass { id } => {
                     schedules.insert(id, None);
                     controls.insert(id, BTreeMap::new());
-                    changes.push(Change::Insert(index(&id)?, None));
+                    changes.push(Change::Insert(index(&id)?, None, None));
                 }
                 Edit::Control {
                     id,

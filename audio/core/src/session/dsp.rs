@@ -5,11 +5,26 @@ pub(super) enum Change {
     Schedule(usize, crate::processor::Schedule),
     Bus(Option<Bus>),
     Level(usize, Stereo, u32),
-    Insert(usize, Option<Box<dyn Effect>>),
+    Insert(usize, Option<Box<dyn Effect>>, Option<usize>),
     Control(usize, usize, f32, u32),
 }
 
 impl Change {
+    pub fn carry(&mut self, buses: &mut [Bus]) {
+        let Self::Insert(_, Some(next), Some(from)) = self else {
+            return;
+        };
+        let Some(previous) = buses[*from].effect.as_deref_mut() else {
+            return;
+        };
+        fn patch(e: &mut dyn Effect) -> Option<&mut Patch> {
+            (e as &mut dyn std::any::Any).downcast_mut::<Patch>()
+        }
+        if let (Some(a), Some(b)) = (patch(next.as_mut()), patch(previous)) {
+            a.graph.carry(&mut b.graph);
+            a.cold = b.cold;
+        }
+    }
     pub fn apply(&mut self, buses: &mut Vec<Bus>) {
         match self {
             Self::Bus(bus) => buses.push(bus.take().unwrap()),
@@ -30,7 +45,7 @@ impl Change {
                 .scheduled()
                 .unwrap()
                 .replace(schedule),
-            Self::Insert(i, effect) => {
+            Self::Insert(i, effect, _) => {
                 buses[*i].contextual = false;
                 std::mem::swap(&mut buses[*i].effect, effect);
             }
@@ -180,12 +195,19 @@ impl Effect for Delay {
 /// project position. DSP history starts cold on transport discontinuities.
 #[derive(Clone)]
 pub struct Patch {
+    bypassed: bool,
     pub(super) graph: Graph,
     pub(super) cold: bool,
 }
 impl Patch {
+    /// Park a detached patch in a spare slot. Its history stays with its
+    /// identity through a rapid disconnect/reconnect at the same frontier.
+    pub fn bypass(&mut self) {
+        self.bypassed = true;
+    }
     pub fn new(graph: serde_json::Value, rate: u32, frames: u64) -> Result<Self> {
         Ok(Self {
+            bypassed: false,
             graph: Graph::compile(graph, rate, 2, 0, 2, frames)?,
             cold: true,
         })
@@ -199,6 +221,9 @@ impl Effect for Patch {
         self.cold = true;
     }
     fn tick(&mut self, position: u64, input: Stereo) -> Stereo {
+        if self.bypassed {
+            return input;
+        }
         if self.cold {
             self.graph.reset(position);
             self.cold = false;
