@@ -707,3 +707,52 @@ fn one_scoped_snare_and_shared_choice_survive_reopen() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn take_comparison_keeps_conflicts_and_unrelated_choices() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut main, v) = song(dir.path())?;
+    let other = dir.path().join("alternate.sqlite");
+    let alt = main.request(
+        &json!({"op":"branch_take","token":v["token"],"path":other}),
+        false,
+    )?;
+    let mut agent = Desk::default();
+    let opened = agent.request(&json!({"op":"open","path":other}), false)?;
+    assert_eq!(opened["token"], alt["token"]);
+    assert_eq!(opened["links"][0]["child"], false);
+    let ride =
+        |x: f64| json!({"op":"arrange","edits":[{"path":["tracks","kit","gain"],"value":x}]});
+    let done=agent.request(&json!({"op":"sequence","token":alt["token"],"operations":[ride(0.25),{"op":"set_hit","selection":{"pattern":"beat","placement":"beat7","event":"38-4"},"velocity":45}]}),false)?;
+    assert_eq!(done["receipts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        main.request(&json!({"op":"inspect"}), false)?["score"],
+        v["score"]
+    );
+    let mut human = ride(0.9);
+    human["token"] = v["token"].clone();
+    let current = main.request(&human, false)?;
+    let path = main.path()?.to_owned();
+    main = Desk::default();
+    let reopened = main.request(&json!({"op":"open","path":path}), false)?;
+    let link = &reopened["links"][0];
+    let mut request = json!({"op":"compare_take","token":current["token"],"name":link["name"],"identity":link["identity"]});
+    let diff = main.request(&request, false)?;
+    let choices = diff["comparison"]["choices"].as_array().unwrap();
+    assert_eq!(choices.len(), 3);
+    let conflict = choices.iter().position(|v| v["conflict"] == true).unwrap();
+    request["op"] = json!("adopt_take");
+    request["choices"] = json!([conflict]);
+    request["source"] = done["token"].clone();
+    assert!(main.request(&request, false).is_err());
+    request["choices"] = json!((0..choices.len())
+        .filter(|&i| i != conflict)
+        .collect::<Vec<_>>());
+    let result = main.request(&request, false)?;
+    assert_eq!(result["score"]["tracks"]["kit"]["gain"], 0.9);
+    let original = agent.request(&json!({"op":"inspect"}), false)?;
+    assert_eq!(result["score"]["playlist"], original["score"]["playlist"]);
+    assert_eq!(original["score"]["tracks"]["kit"]["gain"], 0.25);
+    assert!(main.request(&request, false).is_err());
+    Ok(())
+}

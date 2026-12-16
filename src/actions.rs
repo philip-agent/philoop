@@ -135,11 +135,6 @@ impl Studio {
         match op {
             "stop" => return self.stop(),
             "play" | "play_file" | "pitch" | "seek" | "repeat" => {
-                if self.agent.running {
-                    self.stop();
-                    self.dialog = Dialog::Error("Finish the agent request before playing.".into());
-                    return;
-                }
                 if op == "repeat" {
                     if let Some(play) = &mut self.pages.saves.play {
                         play["repeat"] = cmd["repeat"].clone();
@@ -203,11 +198,7 @@ impl Studio {
                         && !self.bridge.opening()
                         && matches!(op, "new" | "open" | "fork" | "demo"))
                     || self.gesture.is_some()
-                    || (self.playing
-                        && matches!(
-                            op,
-                            "new" | "open" | "demo" | "fork" | "review" | "run_harness"
-                        ))
+                    || (self.playing && matches!(op, "new" | "open" | "demo" | "fork"))
                 {
                     if op == "export" {
                         self.exporting = false;
@@ -217,7 +208,7 @@ impl Studio {
                         self.agent.running = false
                     }
                     self.dialog = Dialog::Error(
-                        "Finish the edit and wait for it to save. Stop playback before switching songs or running an agent.".into(),
+                        "Finish the edit and wait for it to save. Stop playback before switching songs.".into(),
                     );
                     return;
                 }

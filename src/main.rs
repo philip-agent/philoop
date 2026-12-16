@@ -170,6 +170,20 @@ impl Studio {
         let Some(mut ev) = self.bridge.settle(ev) else {
             return;
         };
+        if let Some(report) = ev.comparison.take() {
+            if self
+                .song
+                .as_ref()
+                .is_some_and(|s| s.token == report["token"])
+            {
+                self.pages.compare(report);
+            }
+        }
+        if let Some(links) = ev.links.take() {
+            if let Some(s) = self.song.as_mut().and_then(Arc::get_mut) {
+                s.links = links;
+            }
+        }
         if ev.inspection_id.is_some() {
             self.inspection_reply(ev);
             return;
@@ -247,6 +261,12 @@ impl Studio {
                 s.redo = false;
                 self.visit = 0;
             } else if let Some(old) = &self.song {
+                s.links = old.links.clone();
+                if ev.refresh {
+                    if let Some([undo, redo]) = s.history.take() {
+                        self.pages.restore_history(undo, redo);
+                    }
+                }
                 s.undo = old.undo;
                 s.redo = old.redo;
             }

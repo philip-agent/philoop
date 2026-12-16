@@ -9,7 +9,7 @@ pub fn describe() -> Value {
     json!({
         "session":"Use new with playlist:true or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "operations":[
-            "set_hit","set_pattern_hit","sequence","edit_history","start_monitor","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
+            "take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
             "import","load_pad","render_track","restore_track","reverse_edit","source","digest",
             "typed_template","read_python","propose","adopt","authorize","edit","listen","handoff",
             "publish","fork","export","bundle","undo","redo","preview_revert","revert","section"

@@ -9,6 +9,7 @@ pub mod listen;
 pub mod mcp;
 mod sources;
 pub use endpin_session::starter;
+mod takes;
 mod template;
 pub mod typed;
 
@@ -214,14 +215,30 @@ impl Desk {
             view["schema"] == 2,
             "Open a current Endpin workspace or check out a new copy from a reviewed project."
         );
+        if let Some(identity) = cmd.get("identity") {
+            ensure!(
+                identity.as_str().is_some()
+                    && identity.as_str() == field(&view, "token")?.split_once('.').map(|p| p.0),
+                "The selected take was replaced"
+            );
+        }
         view["workspace"] = json!(path);
+        view["links"] = ep::take_links(&path)?;
         let response = if desktop {
             let mut song = display::song(&path, &view)?;
+            song["links"] = view["links"].clone();
             if view["score"].get("playlist").is_some() {
                 song["history"] = json!(ep::edit_history(
                     &path,
                     field(&view, "token")?,
-                    Some("musician")
+                    if view["links"]
+                        .as_array()
+                        .is_some_and(|links| links.iter().any(|l| l["child"] == false))
+                    {
+                        None
+                    } else {
+                        Some("musician")
+                    }
                 )?);
             }
             json!({"song":song,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
@@ -366,9 +383,17 @@ impl Desk {
             }
             "inspect" => return snapshot(self.path()?, None),
             "refresh" => {
-                return Ok(
-                    json!({"song":display::song(self.path()?,&snapshot(self.path()?,None)?)?,"status":"Shared edit received"}),
-                )
+                let path = self.path()?;
+                let v = snapshot(path, None)?;
+                let mut song = display::song(path, &v)?;
+                if v["score"].get("playlist").is_some()
+                    && ep::take_links(path)?
+                        .as_array()
+                        .is_some_and(|links| links.iter().any(|l| l["child"] == false))
+                {
+                    song["history"] = json!(ep::edit_history(path, field(&v, "token")?, None)?);
+                }
+                return Ok(json!({"song":song,"status":"Shared edit received"}));
             }
             "digest" => {
                 return ep::project(
@@ -492,13 +517,16 @@ impl Desk {
                 )
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
+            "take_links" => ep::take_links(&path),
+            "compare_take" | "adopt_take" => self.compare_take(&view, cmd, actor),
+            "branch_take" => self.branch(token, &target()?),
             "fork" => {
                 let out = target()?;
                 ensure!(
                     sqlite(&out) && out.parent() == Some(root) && out.symlink_metadata().is_err(),
                     "Choose a new .sqlite beside the song"
                 );
-                run(json!({"op":"fork","out":out,"shared":true}))?;
+                self.branch(token, &out)?;
                 self.open(out, cmd, desktop)
             }
             "publish" => {

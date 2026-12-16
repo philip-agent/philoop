@@ -224,7 +224,10 @@ impl Studio {
             cmd["op"] = json!("handoff");
             cmd["path"] = json!(path);
             self.send(cmd);
-        } else if let Some(cmd) = self.agent.review_request(scope) {
+        } else if let Some(mut cmd) = self.agent.review_request(scope) {
+            if s.pages.is_some() {
+                cmd["private_take"] = json!(true);
+            }
             self.send(cmd);
         } else {
             self.scan_harnesses();
@@ -553,9 +556,9 @@ impl Studio {
             ui.strong("Standard input");
             ui.monospace(review["stdin"].as_str().unwrap_or_default());
         });
-        let ready = !self.playing && !self.exporting && !self.agent.running;
+        let ready = !self.exporting && !self.agent.running;
         if !ready {
-            ui.label("Stop playback and let exports finish first.");
+            ui.label("Let the current request or export finish first.");
         }
         if ui
             .add_enabled(ready, Button::new("Run once and share mix audio"))

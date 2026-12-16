@@ -398,6 +398,7 @@ fn defaults() -> Result<()> {
 }
 
 struct Review {
+    parent_token: Value,
     info: Value,
     scope: Value,
     folder: PathBuf,
@@ -490,6 +491,7 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
     }
     let info = json!({"id":run,"argv":argv,"cwd":root,"harness":p["name"],"model":p["model_name"],"listening":listening,"stdin":format!("{}\n",serde_json::to_string_pretty(&data)?)});
     Ok(Review {
+        parent_token: v["token"].clone(),
         info,
         scope,
         folder,
@@ -505,6 +507,7 @@ pub struct Harness {
     catalog: Value,
     tools: Vec<(PathBuf, String)>,
     active: Option<Job>,
+    listening_path: Option<PathBuf>,
     installer: Option<Job>,
     fence: Fence,
 }
@@ -681,10 +684,7 @@ impl Harness {
         }
         ensure!(
             self.active.is_none()
-                || !matches!(
-                    op,
-                    "new" | "open" | "demo" | "fork" | "export" | "review" | "run_harness"
-                ),
+                || !matches!(op, "new" | "demo" | "fork" | "review" | "run_harness"),
             "Stop the active harness first"
         );
         match op {
@@ -768,21 +768,44 @@ impl Harness {
             }
             "review" => {
                 self.review = None;
-                let mut plan = review(desk, cmd, self.path_only)?;
+                let mut plan = if cmd["private_take"] == true {
+                    let mut input = cmd.clone();
+                    input.as_object_mut().unwrap().remove("private_take");
+                    let v = desk.view(&input)?;
+                    task(desk.path()?, &v, &input)?;
+                    let out = desk
+                        .path()?
+                        .with_file_name(format!("Alternative-{}.sqlite", &nonce()[..12]));
+                    let child = desk.branch(field(&v, "token")?, &out)?;
+                    let mut alternate = Desk {
+                        grants: desk.grants.clone(),
+                        ..Default::default()
+                    };
+                    alternate.open(out, &json!({}), false)?;
+                    input["token"] = child["token"].clone();
+                    let mut plan = review(&alternate, &input, self.path_only)?;
+                    plan.parent_token = v["token"].clone();
+                    plan
+                } else {
+                    review(desk, cmd, self.path_only)?
+                };
                 plan.epoch = self.fence.0.lock().unwrap().epoch;
-                let result = json!({"review":plan.info});
+                let result = json!({"review":plan.info,"links":ep::take_links(desk.path()?)?});
                 self.review = Some(plan);
                 Ok(result)
             }
             "run_harness" => {
                 let plan = self.review.take().context("Review again")?;
-                let v = desk.view(cmd)?;
+                let parent = desk.view(cmd)?;
+                let listening = PathBuf::from(field(&plan.scope, "workspace")?);
+                let v = snapshot(&listening, Some(field(&plan.scope, "token")?))?;
                 ensure!(
-                    cmd["id"] == plan.info["id"]
+                    parent["token"] == plan.parent_token
+                        && cmd["id"] == plan.info["id"]
                         && cmd["listen"] == true
                         && plan.scope["token"] == v["token"]
                         && plan.scope["digest"] == v["digest"]
-                        && plan.scope["workspace"] == json!(desk.path()?),
+                        && listening.parent() == desk.path()?.parent(),
                     "Review the changed request"
                 );
                 verify(&plan.pins)?;
@@ -828,6 +851,7 @@ impl Harness {
                     job.stop();
                     return Err(e);
                 }
+                self.listening_path = Some(listening);
                 self.active = Some(job);
                 Ok(json!({}))
             }
@@ -839,7 +863,8 @@ impl Harness {
                 }
                 if matches!(
                     op,
-                    "set_hit"
+                    "adopt_take"
+                        | "set_hit"
                         | "set_pattern_hit"
                         | "arrange"
                         | "edit_patch"
@@ -935,7 +960,13 @@ impl Harness {
             }
             let progress = preview_report(&j.stage).unwrap_or(j.progress);
             drop(j.cleanup);
-            let summary = final_preview(desk.path()?, &progress);
+            let summary = final_preview(
+                self.listening_path
+                    .take()
+                    .as_deref()
+                    .context("Missing listening workspace")?,
+                &progress,
+            );
             return Ok(Some(
                 json!({"finished":true,"reply":output,"status":format!("Harness exited with {status}"),"listening":summary}),
             ));

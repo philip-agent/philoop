@@ -16,6 +16,8 @@ pub struct Song {
     pub rate: u64,
     pub frames: u64,
     pub bpm: String,
+    #[serde(default)]
+    pub links: Value,
     pub history: Option<[Vec<String>; 2]>,
     pub undo: bool,
     pub redo: bool,
@@ -162,6 +164,8 @@ pub struct Event {
     pub inspection_id: Option<String>,
     pub studio_error: Option<String>,
     pub review: Option<Value>,
+    pub comparison: Option<Value>,
+    pub links: Option<Value>,
     pub reply: Option<String>,
     pub listening: Option<String>,
     pub finished: bool,

@@ -4,6 +4,7 @@ use super::*;
 use bridge::Pages;
 use endpin_session::playlist::{Note as Hit, Pattern, Placement, BAR, LANES, STEP};
 use uuid::Uuid;
+mod alternatives;
 mod inspection;
 mod material;
 mod mix;
@@ -30,6 +31,7 @@ const PAGES: [(Page, &str, &str); 5] = [
 #[derive(Default)]
 pub struct Editor {
     page: Page,
+    comp: Option<alternatives::Comparison>,
     pub(crate) saves: saves::Saves,
     pub(crate) error: String,
     pub(crate) failed: String,
@@ -327,6 +329,7 @@ impl Studio {
                 self.pages.place.clear();
             }
         }
+        self.take_comparison(ui, s);
         self.page_rail(ui, s, d, rail);
         let r = body.shrink2(vec2(18., 12.));
         let mut section = sub(ui, r, "editor_page");
@@ -345,6 +348,7 @@ impl Studio {
             ui.label(RichText::new(*title).size(23.).strong());
             ui.label(muted(*desc));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.take_picker(ui, s);
                 if let Some([a, b]) = self.range {
                     if ui
                         .small_button(format!("{:.2} s  ×", (b - a) as f64 / s.rate as f64))
