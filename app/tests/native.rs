@@ -8,7 +8,18 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
+    sync::RwLock,
 };
+
+// A fork can briefly inherit another test's writable copy of an executable.
+// Linux then rejects that test's exec with ETXTBSY. Keep copies and launches
+// apart, releasing the lock before waiting for either child.
+static EXECUTABLES: RwLock<()> = RwLock::new(());
+
+fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    let _launch = EXECUTABLES.read().unwrap();
+    cmd.spawn()
+}
 
 fn app(root: &Path, name: &str) -> Command {
     let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -29,6 +40,7 @@ fn app(root: &Path, name: &str) -> Command {
 }
 fn package() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
+    let _copy = EXECUTABLES.write().unwrap();
     for program in [
         env!("CARGO_BIN_EXE_philoop"),
         env!("CARGO_BIN_EXE_philoop-agent"),
@@ -43,7 +55,7 @@ fn package() -> Result<tempfile::TempDir> {
 struct Client(Child, BufReader<ChildStdout>);
 impl Client {
     fn new(mut cmd: Command) -> Result<Self> {
-        let mut p = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut p = spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
         let stdout = BufReader::new(p.stdout.take().unwrap());
         Ok(Self(p, stdout))
     }
@@ -83,7 +95,10 @@ fn run_desktop(
     if play {
         cmd.arg("--play");
     }
-    let output = cmd.output()?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = spawn(&mut cmd)?.wait_with_output()?;
     ensure!(
         output.status.success(),
         "{}",
