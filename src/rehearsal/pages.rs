@@ -1,5 +1,7 @@
 use super::*;
 
+mod apply;
+
 pub(super) fn open() -> Desktop {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Context::default();
@@ -766,6 +768,11 @@ fn continued_control_input_during_a_checked_save_is_retained() {
         })
         .unwrap();
     d.click(next);
+    d.frame(vec![]);
+    let (save, enabled) = d.app.bench.save_controls.unwrap();
+    assert!(!enabled);
+    d.click(save.center());
+    assert!(d.app.bench.busy);
     drop(lock);
     saved(&mut d);
     assert!(d.app.dialog == Dialog::Sources);

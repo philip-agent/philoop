@@ -589,9 +589,13 @@ impl Bench {
                     }
                 }
                 let save = ui.add_enabled(
-                    node["params"] != stored["params"],
+                    current && !waiting && node["params"] != stored["params"],
                     Button::new("Check and save controls only"),
-                );
+                ).on_disabled_hover_text(if waiting {
+                    "Checking the previous submission. You can keep editing and submit again when it finishes."
+                } else {
+                    "Change the controls to save a new setting."
+                });
                 #[cfg(test)]
                 {
                     self.save_controls = Some((save.rect, save.enabled()));

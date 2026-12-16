@@ -27,8 +27,11 @@ impl Saves {
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(750))
     }
 
-    pub(super) fn applying(&self) -> bool {
-        self.commands.iter().any(|c| c["submitted"].is_string())
+    pub(super) fn applying(&self) -> Option<&str> {
+        self.commands
+            .front()
+            .filter(|c| c["submitted"].is_string())?["id"]
+            .as_str()
     }
 
     pub(crate) fn progress(&self) -> Option<&'static str> {
@@ -53,6 +56,12 @@ fn immediate(cmd: &Value) -> bool {
         Some("clone_pattern") => cmd["own_sound"] != true,
         _ => false,
     }
+}
+
+// A submitted graph is checked before it can supply any controls, but
+// unlike a history reversal it cannot replace a note, clip or mixer row.
+fn replaces_score(cmd: &Value) -> bool {
+    !immediate(cmd) && !cmd["submitted"].is_string()
 }
 
 impl Editor {
@@ -92,7 +101,7 @@ impl Studio {
             || self.bench.retired.is_some()
             || self.control.as_ref().is_none_or(|c| c.blocked || !c.ready)
             || (!saves.active() && self.control.as_ref().is_some_and(session::Control::busy))
-            || (!history && saves.commands.iter().any(|c| !immediate(c)))
+            || (!history && saves.commands.iter().any(replaces_score))
             || (cmd["submitted"].is_string() && saves.active())
         {
             self.status =
@@ -100,9 +109,13 @@ impl Studio {
             return;
         }
         if !saves.active() {
-            saves
-                .lineage
-                .push_back(self.song.as_ref().unwrap().token.clone());
+            let token = &self.song.as_ref().unwrap().token;
+            saves.lineage.push_back(token.clone());
+            // A dirty draft can follow unrelated local edits. Never advance
+            // a stale base or a draft whose graph changed under it.
+            if !cmd["submitted"].is_string() && self.pages.source_base == *token {
+                self.pages.source_pending = true;
+            }
         }
         let first = saves.commands.is_empty();
         self.pages.failed.clear();
@@ -149,6 +162,7 @@ impl Studio {
 
     fn reject_pages(&mut self, error: String) {
         let saves = std::mem::take(&mut self.pages.saves);
+        self.pages.inspect_after_save = None;
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
         self.pages.new_pattern = None;
@@ -164,17 +178,19 @@ impl Studio {
             .commands
             .front()
             .is_some_and(|c| c["submitted"].is_string());
-        for edit in saves
-            .commands
-            .into_iter()
-            .filter(|c| !c["submitted"].is_string())
-        {
+        for edit in saves.commands {
+            // The active editor holds this draft. If the musician has
+            // typed ahead, preserve the rejected submission separately.
+            if edit["submitted"].as_str() == Some(&self.pages.source) {
+                continue;
+            }
             self.unconfirmed
                 .push(json!({"workspace":song.workspace,"base":saves.lineage.back(),"edit":edit}));
         }
         if patch {
             self.pages.error = format!("Patch not applied. {error}");
-        } else {
+        }
+        if !patch || !self.unconfirmed.is_empty() {
             self.pages.failed = format!("Check edits in Project. {error}");
         }
         self.refresh_projection();
@@ -197,7 +213,11 @@ impl Studio {
         };
         self.pages.record(&receipt);
         let saves = &mut self.pages.saves;
-        if saves.commands.pop_front().is_some_and(|c| !immediate(&c)) {
+        if saves
+            .commands
+            .pop_front()
+            .is_some_and(|c| replaces_score(&c))
+        {
             self.pages.cancel_drag();
         }
         let saves = &mut self.pages.saves;
@@ -214,6 +234,17 @@ impl Studio {
             if self.control.as_ref().is_none_or(|c| c.blocked) {
                 self.reject_pages("Session unavailable. Reopen the song before editing.".into());
                 return false;
+            }
+            if receipt["submitted"].is_string() {
+                // The pending gestures already have a newer visible
+                // projection. Merge just the checked patch into that view.
+                let Some(pages) = ev.song.as_ref().and_then(|s| s.pages.as_ref()) else {
+                    self.reject_pages("Saved, but the checked patch is missing.".into());
+                    return false;
+                };
+                let song = Arc::get_mut(self.song.as_mut().unwrap()).unwrap();
+                let id = &self.pages.source_id;
+                song.pages.as_mut().unwrap().effects[id] = pages.effects[id].clone();
             }
             self.dispatch_page();
             return false;
@@ -268,6 +299,7 @@ impl Studio {
         } else if saves.commands.is_empty() {
             // A peer followed our last commit before the next poll.
             *saves = Saves::default();
+            self.pages.inspect_after_save = None;
             if self.pages.source_pending {
                 self.pages.source_pending = false;
                 self.pages.source_base.clear();

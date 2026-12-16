@@ -125,6 +125,10 @@ impl Studio {
 
     pub fn send(&mut self, mut cmd: Value) {
         let op = cmd["op"].as_str().unwrap_or_default();
+        if matches!(op, "new" | "open" | "demo" | "fork") && self.pages.patch_draft() {
+            self.review_patch(true);
+            return;
+        }
         match op {
             "stop" => return self.stop(),
             "play" | "play_file" | "pitch" | "seek" | "repeat" => {

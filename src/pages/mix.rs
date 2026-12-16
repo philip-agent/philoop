@@ -83,6 +83,48 @@ fn node_block(p: &Painter, r: Rect, name: &str, description: &str, tint: Color32
 }
 
 impl Studio {
+    pub(crate) fn review_patch(&mut self, leaving: bool) {
+        self.pages.review_before_leaving = leaving;
+        self.pages.inspect_after_save = None;
+        self.pages.page = Page::Source;
+        self.pages.effect.clone_from(&self.pages.source_id);
+        if let Some(index) = self.song.as_ref().and_then(|s| {
+            let d = s.pages.as_ref()?;
+            s.tracks
+                .iter()
+                .position(|t| names(&d.tracks[&t.id], "effects").contains(&self.pages.source_id))
+        }) {
+            self.choose_track(index);
+        }
+    }
+
+    fn inspect_button(&mut self, ui: &mut Ui, track: &str, title: &str) {
+        let queued = self.pages.inspect_after_save.is_some();
+        let can_read = !self.pending() && !self.reloading && !self.pages.needs_refresh;
+        let inspect = ui
+            .add_enabled(
+                self.pages.saves.active() || can_read,
+                Button::new(title).selected(queued),
+            )
+            .on_hover_text(if queued {
+                "Open after saving. Click again to cancel."
+            } else if self.pages.saves.active() {
+                "Open this sound after the pending edits are saved."
+            } else {
+                "Inspect the saved instrument and effects."
+            });
+        self.pages.probe("inspect-sound", inspect.rect.center());
+        if inspect.clicked() {
+            if queued {
+                self.pages.inspect_after_save = None;
+            } else if can_read {
+                self.send(json!({"op":"source"}));
+            } else {
+                self.pages.inspect_after_save = Some((self.pages.page, track.into()));
+            }
+        }
+    }
+
     pub(super) fn curve_lane(&mut self, ui: &mut Ui, s: &Song, c: &Curve<'_>, r: Rect) {
         let p = ui.painter();
         let (lo, hi) = c.limits();
@@ -101,10 +143,15 @@ impl Studio {
             11.,
             QUIET,
         );
+        let checking = self.pages.saves.applying() == Some(c.effect);
         let response = ui.interact(
             r,
             self.pages.drag_id(ui, s, ("curve", c.effect, c.name)),
-            Sense::click(),
+            if checking {
+                Sense::hover()
+            } else {
+                Sense::click()
+            },
         );
         self.pages.probe(c.name, r.center());
         let mut points = c.node["events"].as_array().cloned().unwrap_or_default();
@@ -131,6 +178,16 @@ impl Studio {
             prior = next;
         }
         p.rule(prior, pos2(r.right(), prior.y), tint);
+        if checking {
+            p.label(
+                r.right_top() + vec2(-8., 11.),
+                Align2::RIGHT_CENTER,
+                "Checking patch…",
+                12.,
+                WHITE,
+            );
+            return;
+        }
         if !continuous {
             p.label(
                 r.right_top() + vec2(-8., 11.),
@@ -231,9 +288,7 @@ impl Studio {
                 if ui.button("Signal flow").clicked() {
                     self.pages.page = Page::Graph;
                 }
-                if ui.button("Instrument and effect controls…").clicked() {
-                    self.send(json!({"op":"source"}));
-                }
+                self.inspect_button(ui, &row.id, "Instrument and effect controls…");
             });
             for c in curves(d) {
                 if !names(&d.tracks[&row.id], "effects").iter().any(|k| k == c.effect) {
@@ -243,7 +298,8 @@ impl Studio {
                     let (lo, hi) = c.limits();
                     let mut value = c.node["value"].as_f64().unwrap_or_default();
                     ui.spacing_mut().interact_size.x = 76.;
-                    let edit = ui.add(Slider::new(&mut value, lo..=hi).clamping(SliderClamping::Edits).text(c.name));
+                    let edit = ui.add_enabled(self.pages.saves.applying() != Some(c.effect), Slider::new(&mut value, lo..=hi).clamping(SliderClamping::Edits).text(c.name))
+                        .on_disabled_hover_text("Checking this patch. Its controls will update when the check finishes.");
                     self.pages.probe("control", edit.rect.left_center() + vec2(12., 0.));
                     if let Some(value) = released(&edit, value, self.pages.gesture_epoch) {
                         self.arrange(vec![json!({"path":c.path("value"),"value":value})]);
@@ -387,6 +443,9 @@ impl Studio {
             for id in &effects {
                 if let Some(nodes) = d.effects[id]["graph"]["nodes"].as_object() {
                     CollapsingHeader::new(format!("{}  /  {id}", track.name)).default_open(true).show(ui, |ui| {
+                        if self.pages.saves.applying() == Some(id) {
+                            ui.disable();
+                        }
                         for (key, node) in nodes {
                             if !format!("{key} {node}").to_lowercase().contains(&self.pages.search.to_lowercase()) {
                                 continue;
@@ -425,9 +484,7 @@ impl Studio {
         let row = &d.tracks[&track.id];
         let ids = names(row, "effects");
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Instrument and effect source…").clicked() {
-                self.send(json!({"op":"source"}));
-            }
+            self.inspect_button(ui, &track.id, "Instrument and effect source…");
             for id in &ids {
                 if d.effects[id]["graph"].is_object()
                     && ui.selectable_label(self.pages.effect == *id, id).clicked()
@@ -441,7 +498,8 @@ impl Studio {
             .find(|id| **id == self.pages.effect && d.effects[*id]["graph"].is_object())
             .or_else(|| ids.iter().find(|id| d.effects[*id]["graph"].is_object()));
         let dirty = self.pages.source != self.pages.source_saved;
-        if !dirty && !self.pages.saves.applying() {
+        if !self.pages.patch_draft() && self.pages.saves.applying().is_none() {
+            self.pages.review_before_leaving = false;
             let Some(key) = current else {
                 ui.label(muted("Use the source editor above for compiled instruments and effects. Add a gain stage in Graph to edit its signal code here."));
                 return;
@@ -477,6 +535,7 @@ impl Studio {
                 );
             self.pages.probe("apply", apply.rect.center());
             if apply.clicked() {
+                self.pages.review_before_leaving = false;
                 self.pages.error.clear();
                 match serde_json::from_str::<Value>(&self.pages.source) {
                     Ok(graph) => {
@@ -485,20 +544,32 @@ impl Studio {
                     Err(error) => self.pages.error = format!("Invalid patch. {error}"),
                 }
             }
-            if ui.add_enabled(!self.pages.saves.active(),Button::new("Reload saved")).clicked() {
+            let reload = ui.add_enabled(!self.pages.saves.active(),Button::new("Reload saved"))
+                .on_hover_text("Discard this draft and reload the saved patch.");
+            self.pages.probe("reload-patch", reload.rect.center());
+            if reload.clicked() {
+                self.pages.review_before_leaving = false;
                 self.pages.error.clear();
                 self.pages.source = self.pages.source_saved.clone();
                 self.pages.source_base.clear();
             }
         });
         let message = if dirty && !self.pages.saves.active() && self.pages.source_base != s.token {
-            "The song changed. Copy your draft before reloading the saved patch."
-        } else if self.pages.saves.applying() && self.pages.saves.slow() {
-            "Checking patch… You can keep editing."
+            format!(
+                "Song changed. Copy your draft before reloading. {}",
+                self.pages.error
+            )
+        } else if self.pages.review_before_leaving {
+            format!(
+                "Apply the patch or choose Reload saved to discard it before leaving. {}",
+                self.pages.error
+            )
+        } else if self.pages.saves.applying().is_some() && self.pages.saves.slow() {
+            "Checking patch… You can keep editing.".into()
         } else {
-            &self.pages.error
+            self.pages.error.clone()
         };
-        ui.add(Label::new(RichText::new(message).color(ACCENT)).truncate())
+        ui.add(Label::new(RichText::new(&message).color(ACCENT)).truncate())
             .on_hover_text(message);
         ScrollArea::both().id_salt("signal_source").show(ui, |ui| {
             let _text = ui.add(

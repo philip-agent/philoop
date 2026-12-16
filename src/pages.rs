@@ -33,6 +33,8 @@ pub struct Editor {
     pub(crate) error: String,
     pub(crate) failed: String,
     pub(crate) needs_refresh: bool,
+    pub(crate) review_before_leaving: bool,
+    inspect_after_save: Option<(Page, String)>,
     pattern: String,
     place: String,
     audio: String,
@@ -60,6 +62,10 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub(crate) fn patch_draft(&self) -> bool {
+        !self.error.is_empty() || self.source != self.source_saved
+    }
+
     #[cfg(test)]
     pub fn drag_epoch(&self) -> u64 {
         self.gesture_epoch
@@ -91,6 +97,7 @@ impl Editor {
                 self.error.clear();
                 self.source_saved = text.into();
                 self.source_base = v["token"].as_str().unwrap_or_default().into();
+                self.source_pending = true;
             }
         }
         if v["reversible"] != true || v["base"] == v["token"] {
@@ -327,6 +334,21 @@ impl Studio {
             Page::Controls => self.control_page(ui, s, d),
             Page::Graph => self.graph_page(ui, s, d),
             Page::Source => self.source_page(ui, s, d),
+        }
+        // Source inspection is a token-checked read. Wait for a settled
+        // score without interrupting a drag or opening on another track.
+        if let Some((page, track)) = &self.pages.inspect_after_save {
+            if self.pages.page != *page
+                || s.tracks[self.track].id != *track
+                || self.editing_paused()
+                || self.pages.needs_refresh
+                || ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape))
+            {
+                self.pages.inspect_after_save = None;
+            } else if !self.pending() && !self.reloading && !ui.input(|i| i.pointer.any_down()) {
+                self.pages.inspect_after_save = None;
+                self.send(json!({"op":"source"}));
+            }
         }
     }
     fn page_rail(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {

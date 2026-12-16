@@ -41,7 +41,9 @@ The depth selector on the left changes what you see. Your selection and playback
 
 A slow save shows progress in the footer. If another writer gets there first or a save fails, review the current score and choose **Project → Review unconfirmed edits** to copy any outstanding changes before closing. They are kept in this window and never replayed automatically. Wait for the revised score after Undo, Redo, a file import or a render. Closing during a save waits for confirmation and asks you to close again.
 
-**Apply patch** and processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them. Copy a draft you want to keep before reloading or leaving the song.
+**Apply patch** and processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them. While a patch is checked you can keep editing beats and mixer levels. Only that patch’s controls and wiring wait for validation. A rejected patch stays in **Source**. Click the footer warning to review it. Before closing or switching songs, apply your draft or copy it and choose **Reload saved** to discard it.
+
+Opening instrument and effect source during a save waits for the confirmed score. Click again or leave the track or page to cancel. While checking a sound you can change the controls and submit the new settings when the previous check finishes.
 
 The first version covers serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Custom jumps and holds remain editable in Source. Rendering is an explicit choice. The project length is fixed. See [native authoring](NATIVE.md#playlist-operations) for the same editing model over CLI and MCP.
 

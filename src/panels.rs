@@ -226,8 +226,11 @@ impl Studio {
                 }
                 if ui
                     .add_enabled(
-                        !self.pending() && !self.opening(),
+                        !self.pending() && !self.opening() && !self.pages.patch_draft(),
                         Button::new("Discard this list and exit"),
+                    )
+                    .on_disabled_hover_text(
+                        "Finish pending edits and review your Source draft first.",
                     )
                     .clicked()
                 {
