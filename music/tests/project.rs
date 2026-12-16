@@ -1284,7 +1284,10 @@ fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     let db = rusqlite::Connection::open(&path)?;
     db.execute_batch("INSERT INTO evidence VALUES('synthetic',0,zeroblob(360000))")?;
     let expected = std::fs::read(&path)?;
-    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE workspace SET cursor=888; UPDATE evidence SET data=randomblob(length(data))")?;
+    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; UPDATE workspace SET cursor=888; UPDATE evidence SET data=randomblob(length(data))")?;
+    // A small page cache only encourages a spill. Flush dirty pages while
+    // the transaction is still open so the copied pair needs real rollback.
+    db.cache_flush()?;
     let hot = dir.path().join("hot.sqlite");
     let log = dir.path().join("hot.sqlite-journal");
     std::fs::copy(&path, &hot)?;
