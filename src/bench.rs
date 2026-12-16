@@ -108,7 +108,10 @@ impl Bench {
                     })
                 })
                 .unwrap_or(items.len());
+            // Compare the outgoing item only with its own revision. Once
+            // parked, a clean former selection must not become a new draft.
             self.park();
+            self.item = Value::Null;
             self.track_id = track.id.clone();
             self.view = data;
             self.select(selected);
@@ -857,4 +860,29 @@ fn switching_sources_retains_text_and_controls() {
     assert_eq!(b.item["node"]["params"]["gain"], 0.33);
     b.reset();
     assert_eq!(b.source, "first");
+}
+
+#[test]
+fn reload_uses_new_controls_and_preserves_only_real_drafts_at_their_base() {
+    let t:bridge::Track=serde_json::from_value(json!({"id":"backing","instrument":"a","name":"Test","gain":1.0,"pan":0.0,"mute":false,"solo":false,"notes":[],"clips":[]})).unwrap();
+    let mut b = Bench::default();
+    let view = |token: &str, level: f64| json!({"token":token,"offset":0,"sources":[{"kind":"instruments","id":"a","node":{"text":"a","params":{"gain":level}}},{"kind":"effects","id":"b","node":{"text":"b"}}]});
+    b.receive(view("s.0", 0.4), &t);
+    b.begin();
+    b.receive(view("s.1", 0.9), &t);
+    b.select(1);
+    b.select(0);
+    assert_eq!(b.item["node"]["params"]["gain"], 0.9);
+    assert!(b.drafts.is_empty());
+    b.item["node"]["params"]["gain"] = json!(0.74);
+    b.source.push_str(" unsaved");
+    b.begin();
+    b.receive(view("s.2", 0.25), &t);
+    b.select(1);
+    b.select(0);
+    assert_eq!(b.item["node"]["params"]["gain"], 0.25);
+    assert_eq!(b.drafts.len(), 1);
+    assert_eq!(b.drafts[0].item["node"]["params"]["gain"], 0.74);
+    assert_eq!(b.drafts[0].text, "a unsaved");
+    assert_eq!(b.drafts[0].token, "s.1");
 }

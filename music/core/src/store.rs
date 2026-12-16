@@ -584,6 +584,36 @@ impl Store {
         }
         Ok(Value::Null)
     }
+    // Called only at a file-only client command boundary. A successful
+    // commit may precede its channel notification. Admit precisely the
+    // current writer's matching prefix, never intervening peer changes.
+    pub fn monitor_head(
+        &self,
+        pending: &std::collections::VecDeque<crate::Pending>,
+    ) -> Result<String> {
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::ZERO)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF")?;
+        let tx = db.unchecked_transaction()?;
+        let (identity, seq) = head(&tx)?;
+        ensure!(
+            identity == self.identity
+                && (self.seq..=self.seq + pending.len() as u64).contains(&seq),
+            "Monitor revision changed"
+        );
+        for (index, p) in pending.iter().take((seq - self.seq) as usize).enumerate() {
+            let (id, text): (String, String) = tx.query_row(
+                "SELECT id,edits FROM operations WHERE sequence=?",
+                [self.seq + index as u64 + 1],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            ensure!(
+                id == p.id && serde_json::from_str::<Vec<Value>>(&text)? == p.edits,
+                "Another writer changed the monitor revision"
+            );
+        }
+        Ok(format!("{identity}.{seq}"))
+    }
     pub fn token(&self) -> String {
         format!("{}.{}", self.identity, self.seq)
     }

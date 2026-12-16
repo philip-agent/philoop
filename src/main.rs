@@ -604,8 +604,14 @@ impl Studio {
                     }
                 } else if s.pages.is_some() {
                     if key == Key::Escape {
-                        self.abort();
-                        self.set_range(None);
+                        // input has already consumed Escape for a live
+                        // gesture. Do not clear or reseek its listening range.
+                        if !self.suppressed {
+                            self.abort();
+                            if !input.pointer.any_down() {
+                                self.set_range(None);
+                            }
+                        }
                     }
                 } else {
                     if self.pitches && modifiers.is_none() {

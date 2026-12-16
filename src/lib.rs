@@ -226,7 +226,7 @@ impl Desk {
         }
         view["workspace"] = json!(path);
         view["links"] = ep::take_links(&path)?;
-        let response = if desktop {
+        let mut response = if desktop {
             let mut song = display::song(&path, &view)?;
             song["links"] = view["links"].clone();
             if view["score"].get("playlist").is_some() {
@@ -247,7 +247,7 @@ impl Desk {
         } else {
             view
         };
-        self.monitor = None;
+        self.retire_monitor(&mut response);
         self.path = Some(path);
         self.listener = None;
         self.pending = None;
@@ -268,6 +268,9 @@ impl Desk {
     /// interface pass false. The desktop requests display projections with true.
     pub fn request(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
         let op = field(cmd, "op")?;
+        if matches!(op, "open" | "demo" | "new" | "fork") {
+            self.check_monitor_replacement()?;
+        }
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
             "describe" => return Ok(mcp::describe()),

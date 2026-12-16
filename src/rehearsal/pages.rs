@@ -1029,3 +1029,102 @@ fn pending_rides_rejected_while_held() {
     assert!(token(&d).ends_with(".0"));
     compare(&d.pull(4096)[128..], &reference[128..]);
 }
+
+#[test]
+fn escape_cancels_ride_in_actual_selected_loop() {
+    for pending in [false, true] {
+        let mut d = open();
+        let path = d.dir.path().join("test.sqlite");
+        let v=philoop_music::project_with_registry(&path,json!({"op":"preview","expected":token(&d),"start":672000,"stop":676096,"targets":["score/stem/kit","score/stem/backing"]}),philoop::starter::registry()).unwrap();
+        let stem =
+            |id: &str| serde_json::from_value::<Vec<[f32; 2]>>(v["targets"][id].clone()).unwrap();
+        let kit = stem("score/stem/kit");
+        let glass = stem("score/stem/backing");
+        click(&mut d, "Controls");
+        let range = Some([672000, 676096]);
+        d.app.set_range(range);
+        d.app.repeat = true;
+        d.space();
+        d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
+        d.pull(4096);
+        let lock = lock_writer(&d);
+        if pending {
+            drag(&mut d, "gain-kit", vec2(-30., 0.));
+        }
+        d.pull(128);
+        let to = data(&d).tracks["kit"]["gain"].as_f64().unwrap() as f32;
+        let a = d.app.pages.probes["gain-kit"];
+        d.motion(a);
+        d.button(a, true);
+        d.motion(a + vec2(25., 0.));
+        let from = d.app.gesture.as_ref().unwrap().1["edits"][0]["value"]
+            .as_f64()
+            .unwrap() as f32;
+        assert!(from > to + 0.25);
+        d.pull(256);
+        let epoch = d.status()["epoch"].clone();
+        d.key(Key::Escape, Modifiers::NONE);
+        d.button(a + vec2(25., 0.), false);
+        let actual = d.pull(4096);
+        let expected: Vec<[f32; 2]> = (0..4096)
+            .map(|i| {
+                let j = (384 + i) % 4096;
+                let level = from + (to - from) * (i + 1).min(64) as f32 / 64.;
+                std::array::from_fn(|c| kit[j][c] * level + glass[j][c] * 0.9)
+            })
+            .collect();
+        eprintln!(
+            "Escape pending={pending} kit {from} -> {to} range {:?} epoch {epoch} clock {}",
+            d.app.range,
+            d.status()["frame"]
+        );
+        compare(&actual, &expected);
+        assert_eq!(d.app.range, range);
+        assert!(d.app.playing && d.app.repeat);
+        assert_eq!(d.status()["epoch"], epoch);
+        assert_eq!(d.status()["frame"], 672384);
+        drop(lock);
+        saved(&mut d);
+        assert!(token(&d).ends_with(if pending { ".1" } else { ".0" }));
+    }
+}
+
+#[test]
+fn musician_shortcuts_follow_agent_take_and_leave_parent_intact() {
+    let mut d = open();
+    let parent = d.dir.path().join("test.sqlite");
+    let child = d.dir.path().join("idea.sqlite");
+    let prior = philoop::snapshot(&parent, None).unwrap();
+    let mut agent = philoop::Desk::default();
+    let mut call = |cmd: Value| agent.request(&cmd, false).unwrap();
+    let original = call(json!({"op":"open","path":parent}));
+    call(json!({"op":"branch_take","token":original["token"],"path":child}));
+    let idea = call(json!({"op":"open","path":child}));
+    let head = &idea["token"];
+    call(json!({"op":"start_monitor","token":head,"visits":[[672000,676096]],"repeat":true}));
+    call(
+        json!({"op":"audition","token":head,"gesture":"one","edits":[{"path":["tracks","kit","gain"],"value":0.29}]}),
+    );
+    call(json!({"op":"pull","frames":4096,"token":head}));
+    let done = call(json!({"op":"commit","token":head,"gesture":"one"}));
+    for (key, expected) in [(Key::Z, &idea["score"]), (Key::Y, &done["score"])] {
+        d.app.send(json!({"op":"open","take":true,"path":child}));
+        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
+        d.frame(vec![]);
+        let current = token(&d);
+        assert_eq!(d.app.pages.history(key == Key::Z), Some(current.clone()));
+        d.key(key, Modifiers::COMMAND);
+        settle(&mut d, &current);
+        let changed = philoop::snapshot(&child, None).unwrap();
+        assert_eq!(&changed["score"], expected);
+        let stable = philoop::snapshot(&parent, None).unwrap();
+        assert_eq!(stable["token"], prior["token"]);
+        assert_eq!(stable["score"], prior["score"]);
+        eprintln!(
+            "Agent take {key:?} {} kit {}, unchanged parent {}",
+            token(&d),
+            expected["tracks"]["kit"]["gain"],
+            prior["token"]
+        );
+    }
+}

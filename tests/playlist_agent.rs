@@ -199,3 +199,136 @@ fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
     assert!(reopened.call(job).is_err());
     Ok(())
 }
+
+impl Caller {
+    fn monitor_status(&mut self, token: &Value) -> Result<Value> {
+        let q = json!({"op":"monitor_status","token":token});
+        if !self.mcp {
+            return self.post(q);
+        }
+        let r=self.post(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"philoop","arguments":q}}))?;
+        Ok(serde_json::from_str(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .context("status")?,
+        )?)
+    }
+}
+
+#[test]
+fn monitor_lifecycle_preserves_every_outcome_and_pins_the_audition() -> Result<()> {
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("monitor.sqlite");
+        let mut client = Caller::start(mcp)?;
+        let mut peer = Caller::start(!mcp)?;
+        let v = client.call(json!({"op":"new","playlist":true,"path":path,"bars":1,"bpm":120}))?;
+        let mut head = v["token"].clone();
+        peer.call(json!({"op":"open","path":path}))?;
+        let db = rusqlite::Connection::open(&path)?;
+        let start = |token: &Value| json!({"op":"start_monitor","token":token,"visits":[[0,4096]],"repeat":true});
+        let ride = |token: &Value, id: &str, x: f64| json!({"op":"audition","token":token,"gesture":id,"edits":[{"path":["tracks","kit","gain"],"value":x}]});
+        for scenario in ["pull", "invalid", "stop", "reject"] {
+            client.call(start(&head))?;
+            if scenario == "reject" {
+                db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'reject test'); END;")?;
+            }
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let mut ids = vec![];
+            for (i, x) in [0.21, 0.93].into_iter().enumerate() {
+                let id = format!("{scenario}-{i}");
+                client.call(ride(&head, &id, x))?;
+                let v = client.call(json!({"op":"release","token":head,"gesture":id}))?;
+                ids.push(v["operation"].clone());
+            }
+            let private = client.call(json!({"op":"pull","token":head,"frames":128}))?;
+            assert_eq!(private["heard"]["private"], true);
+            assert_eq!(private["heard"]["verified_before_pull"], head);
+            assert_eq!(private["heard"]["operations"], json!(ids));
+            assert!(client.call(start(&head)).is_err());
+            assert!(client.call(json!({"op":"open","path":path})).is_err());
+            if matches!(scenario, "stop" | "reject") {
+                client.call(ride(&head, "held", 0.78))?;
+                let t = std::time::Instant::now();
+                let r = client.call(json!({"op":"stop_monitor","token":head}))?;
+                eprintln!(
+                    "MCP={mcp} {scenario} Stop response while locked {:?}",
+                    t.elapsed()
+                );
+                assert!(t.elapsed().as_secs_f64() < 1.);
+                assert_eq!(r["stopped"], true);
+                assert_eq!(r["pending"], 2);
+                assert_eq!(r["receipts"][0]["gesture"], "held");
+                assert_eq!(r["pending_operations"][1]["operation"], ids[1]);
+            }
+            db.execute_batch("ROLLBACK")?;
+            let begin = std::time::Instant::now();
+            if scenario != "reject" {
+                let n = head
+                    .as_str()
+                    .unwrap()
+                    .rsplit_once('.')
+                    .unwrap()
+                    .1
+                    .parse::<u64>()?
+                    + 2;
+                while db.query_row("SELECT COUNT(*) FROM changes", [], |r| r.get::<_, u64>(0))? < n
+                {
+                    ensure!(begin.elapsed().as_secs() < 12, "Save timeout");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            let mut seen = vec![];
+            if scenario == "invalid" {
+                assert!(client
+                    .call(json!({"op":"pull","token":head,"frames":0}))
+                    .is_err());
+            }
+            if scenario == "pull" {
+                let v = client.call(json!({"op":"pull","token":head,"frames":128}))?;
+                head = v["state"]["token"].clone();
+                seen.extend(v["state"]["receipts"].as_array().unwrap().clone());
+            }
+            loop {
+                let state = client.monitor_status(&head)?;
+                head = state["token"].clone();
+                seen.extend(state["receipts"].as_array().context("No receipts")?.clone());
+                if state["pending"] == 0 {
+                    break;
+                }
+                ensure!(begin.elapsed().as_secs() < 12, "No outcome");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            eprintln!("MCP={mcp} {scenario} {seen:?}");
+            assert_eq!(seen.len(), 2);
+            for (i, e) in seen.iter().enumerate() {
+                assert_eq!(e["operation"], ids[i]);
+                assert_eq!(e["gesture"], format!("{scenario}-{i}"));
+                if scenario == "reject" {
+                    assert_eq!(e["kind"], "rejected");
+                    assert!(e["edits"].is_array());
+                } else {
+                    assert_eq!(e["kind"], "saved");
+                    assert!(e["token"].is_string());
+                }
+            }
+        }
+        db.execute_batch("DROP TRIGGER fail_write")?;
+        client.call(start(&head))?;
+        client.call(ride(&head, "stale", 0.15))?;
+        let current=peer.call(json!({"op":"arrange","token":head,"edits":[{"path":["tracks","kit","gain"],"value":0.48}]}))?;
+        for q in [
+            json!({"op":"pull","token":head,"frames":128}),
+            ride(&head, "stale", 0.25),
+            json!({"op":"release","gesture":"stale","token":head}),
+            json!({"op":"commit","gesture":"stale","token":current["token"]}),
+        ] {
+            assert!(client.call(q).is_err());
+        }
+        assert_eq!(
+            peer.call(json!({"op":"inspect"}))?["token"],
+            current["token"]
+        );
+    }
+    Ok(())
+}

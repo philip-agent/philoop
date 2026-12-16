@@ -221,3 +221,21 @@ and inputs** to edit the graph. **Render a new track** leaves the
 previous result in place. Solo each version or mute one before comparing
 the full mix. Save a graph draft by printing it before closing the song.
 For an audio-only result, use `import`.
+
+### Private audition and write outcomes
+
+A monitor lives on the current take. `pull` reports the local base,
+gesture, pending operations and the durable head verified immediately
+before this manual pull in `heard`. Private samples include a draft or
+unconfirmed release. A head check does not promise that the take will
+stay current. On a peer change inspect again and restart the monitor.
+
+`release` queues one operation and returns its ID. Read `receipts` on
+each response (inside `state` for a pull and `monitor` for a synchronous
+commit). Match each ID to its saved token or rejected draft. Malformed
+requests leave the previous response token valid. `stop_monitor` returns
+immediately with held edits cancelled and writes still visible. Keep
+reading `monitor_status` until pending reaches zero. An interrupted
+monitor reports its error and the individual outcomes including edits to
+recover. Inspect before retrying on a changed take. A replacement cannot
+discard pending edits and returns the retired state in `previous_monitor`.

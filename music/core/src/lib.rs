@@ -344,6 +344,11 @@ impl Session {
         self.context_invalidated_at = None;
         Ok(())
     }
+    /// File-only check for a manual client before it submits a gesture
+    /// or asks for samples. Never called by playback or a render callback.
+    pub fn monitor_head(&self) -> Result<String> {
+        self.store.monitor_head(&self.pending)
+    }
     pub fn operation_id(&self, gesture: &str) -> String {
         format!(
             "{:x}",
