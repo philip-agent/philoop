@@ -7,8 +7,14 @@ fn note_label(n: u8) -> String {
 fn label(name: &str) -> &str {
     name.split(" · ").next().unwrap_or(name)
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    Insert,
+    Selection,
+    EraseOne,
+}
 impl Studio {
-    fn change_hit(&mut self, d: &Pages, event: &str, note: Option<Hit>, insert: bool) {
+    fn change_hit(&mut self, d: &Pages, event: &str, note: Option<Hit>, intent: Intent) {
         if self.pages.occurrence.as_ref().is_some_and(|id| {
             d.playlist
                 .placements
@@ -27,7 +33,10 @@ impl Studio {
         } else {
             None
         };
-        let result = if !insert && event == self.pages.note && !self.pages.chord.is_empty() {
+        let result = if intent == Intent::Selection
+            && event == self.pages.note
+            && !self.pages.chord.is_empty()
+        {
             let pattern = &d.playlist.patterns[&self.pages.pattern];
             let Some(old) = pattern.events.get(event) else {
                 return;
@@ -69,7 +78,7 @@ impl Studio {
                 event,
                 placement,
                 note,
-                insert,
+                intent == Intent::Insert,
                 &fresh_id(),
             )
         };
@@ -204,10 +213,17 @@ impl Studio {
                     .find_map(|r| released(r, n, self.pages.gesture_epoch))
                     .filter(|n| row != n)
                 {
-                    self.change_hit(d, &self.pages.note.clone(), Some(n), false);
+                    self.change_hit(d, &self.pages.note.clone(), Some(n), Intent::Selection);
                 }
-                if ui.button("Delete hit").clicked() {
-                    self.change_hit(d, &self.pages.note.clone(), None, false);
+                if ui
+                    .button(if self.pages.chord.is_empty() {
+                        "Delete hit"
+                    } else {
+                        "Delete selected notes"
+                    })
+                    .clicked()
+                {
+                    self.change_hit(d, &self.pages.note.clone(), None, Intent::Selection);
                 }
             } else {
                 ui.label(muted(if steps {
@@ -342,7 +358,7 @@ impl Studio {
                             },
                         );
                         if let Some((key, n)) = lit {
-                            if self.pages.note == **key {
+                            if self.pages.note == **key || self.pages.chord.contains(*key) {
                                 p.outline(r, 5, WHITE);
                             }
                             let at = r.left()
@@ -354,7 +370,7 @@ impl Studio {
                                 self.pages.note = (*key).clone();
                             }
                             if hit.clicked() {
-                                self.change_hit(d, key, None, false);
+                                self.change_hit(d, key, None, Intent::EraseOne);
                             }
                         } else if hit.clicked() {
                             self.draw_hit(d, pitch, step);
@@ -430,7 +446,7 @@ impl Studio {
                         }
                     }
                     if hit.secondary_clicked() {
-                        self.change_hit(d, key, None, false);
+                        self.change_hit(d, key, None, Intent::EraseOne);
                     }
                     if hit.dragged() {
                         p.outline(r.translate(displacement(&hit)), 3, WHITE);
@@ -452,7 +468,7 @@ impl Studio {
                             }
                         }
                         self.pages.note = key.clone();
-                        self.change_hit(d, key, Some(Hit { tick, pitch, ..*n }), false);
+                        self.change_hit(d, key, Some(Hit { tick, pitch, ..*n }), Intent::Selection);
                     }
                 }
             }
@@ -487,7 +503,7 @@ impl Studio {
         };
         self.pages.chord.clear();
         self.pages.note = key.clone();
-        self.change_hit(d, &key, Some(event), true);
+        self.change_hit(d, &key, Some(event), Intent::Insert);
     }
     fn audio_material(&mut self, ui: &mut Ui, s: &Song, c: &bridge::Clip) {
         ui.heading(&c.name);

@@ -184,6 +184,22 @@ impl Editor {
         after: &philoop_music::playlist::Playlist,
         explicit_clone: bool,
     ) {
+        let retain = |editor: &mut Self, p: &Pattern| {
+            editor.chord.retain(|key| p.events.contains_key(key));
+            if !p.events.contains_key(&editor.note) {
+                editor.note = editor.chord.pop_first().unwrap_or_default();
+            }
+        };
+        if after
+            .placements
+            .get(&self.place)
+            .is_none_or(|p| p.pattern == self.pattern)
+        {
+            if let Some(pattern) = after.patterns.get(&self.pattern) {
+                retain(self, pattern);
+            }
+            return;
+        }
         let Some(old) = before.placements.get(&self.place) else {
             return;
         };
@@ -202,12 +218,7 @@ impl Editor {
             && a.variation_of.as_ref() == Some(&next.pattern);
         if copied || restored {
             self.pattern = next.pattern.clone();
-            if !b.events.contains_key(&self.note)
-                || !self.chord.iter().all(|k| b.events.contains_key(k))
-            {
-                self.note.clear();
-                self.chord.clear();
-            }
+            retain(self, b);
         }
     }
 

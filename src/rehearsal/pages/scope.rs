@@ -275,3 +275,82 @@ fn scope_local_copy_and_reversal_keep_chord() {
         assert_eq!(scope["pattern"] == "beat", key == Key::Z);
     }
 }
+
+#[test]
+fn erase_one_member_keeps_the_other_audible() {
+    for local in [true, false] {
+        for (step, erased, survivor) in [
+            (true, "38-4", "42-4"),
+            (false, "38-4", "42-4"),
+            (false, "42-4", "38-4"),
+        ] {
+            let mut d = focus();
+            click(&mut d, "select-chord");
+            if local {
+                click(&mut d, "only-here");
+            }
+            let start = token(&d);
+            if step {
+                click(&mut d, "sequencer");
+                click(&mut d, "pad-38-4");
+            } else {
+                let pos = d.app.pages.probes[&format!("hit-{erased}")];
+                d.motion(pos);
+                for pressed in [true, false] {
+                    d.frame(vec![
+                        Input::PointerMoved(pos),
+                        Input::PointerButton {
+                            pos,
+                            button: PointerButton::Secondary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
+            }
+            settle(&mut d, &start);
+            for key in [None, Some(Key::Z), Some(Key::Y)] {
+                if let Some(key) = key {
+                    let t = token(&d);
+                    d.key(key, Modifiers::COMMAND);
+                    settle(&mut d, &t);
+                }
+                let list = &data(&d).playlist;
+                let p = &list.placements["beat7"].pattern;
+                assert_eq!(p != "beat", local && key != Some(Key::Z));
+                assert_eq!(
+                    list.patterns[p].events.contains_key(erased),
+                    key == Some(Key::Z)
+                );
+                assert!(list.patterns[p].events.contains_key(survivor));
+                let scope = d
+                    .app
+                    .pages
+                    .selection(d.app.song.as_ref().unwrap(), "kit")
+                    .unwrap();
+                assert_eq!(scope["event"], survivor);
+                assert_eq!(scope["placement"], "beat7");
+                assert!(scope.get("events").is_none());
+            }
+            click(&mut d, "Controls");
+            click(&mut d, "Material");
+            let path = d.dir.path().join("test.sqlite");
+            let mut reopened = philoop::Desk::default();
+            let current = reopened
+                .request(&json!({"op":"open","path":path}), false)
+                .unwrap();
+            let scope = d
+                .app
+                .pages
+                .selection(d.app.song.as_ref().unwrap(), "kit")
+                .unwrap();
+            let hear = |d: &philoop::Desk, v: &Value| {
+                d.preview(v["token"].as_str().unwrap(), &json!([696000, 708000]))
+                    .unwrap()
+            };
+            let with = hear(&reopened, &current);
+            let without=reopened.request(&json!({"op":"set_hit","token":current["token"],"selection":scope,"action":"delete"}),false).unwrap();
+            assert!(with != hear(&reopened, &without));
+        }
+    }
+}
