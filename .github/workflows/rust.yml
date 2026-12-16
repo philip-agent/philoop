@@ -7,10 +7,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - if: runner.os == 'macOS'
+        name: Target macOS 15 and later
+        run: echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
       - if: runner.os == 'Windows'
@@ -54,7 +57,15 @@ jobs:
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cp "$PHILOOP_RENDER" "target/release/deps/philoop-render$suffix"
+          # Reprint uses a sibling of the desktop executable. Ask Cargo for
+          # the test path so the check also works with hashed build folders.
+          desktop=$(cargo test -p philoop --locked --release --test playlist_agent --bin philoop --no-run --message-format=json |
+            jq -ers '.[] | select(.reason=="compiler-artifact" and .profile.test and .target.name=="philoop" and .target.kind==["bin"] and .executable) | .executable' |
+            tr -d '\r' | tr '\\' '/')
+          test -f "$desktop"
+          sibling="$(dirname "$desktop")/philoop-render$suffix"
+          if ! [ "$PHILOOP_RENDER" -ef "$sibling" ]; then cp "$PHILOOP_RENDER" "$sibling"; fi
+          cmp "$PHILOOP_RENDER" "$sibling"
           cargo test -p philoop --locked --release --test playlist_agent --bin philoop printed_graph -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash

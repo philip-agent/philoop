@@ -725,7 +725,11 @@ fn first_launch_ignores_unrelated_environment() -> Result<()> {
     cmd.env_remove("PHILOOP_HOME").env("ROOMFUL_HOME", &old);
     let mut agent = Client::new(cmd)?;
     let opened = agent.call(json!({"op":"demo","playlist":false}))?;
-    let expected = root.join("Philoop").join(&demo).canonicalize()?;
+    #[cfg(target_os = "macos")]
+    let base = root.join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
+    let base = root;
+    let expected = base.join("Philoop").join(&demo).canonicalize()?;
     assert_eq!(Path::new(opened["workspace"].as_str().unwrap()), expected);
     assert_eq!(fs::read(old.join(&demo))?, b"existing song");
     Ok(())

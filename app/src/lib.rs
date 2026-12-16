@@ -48,6 +48,11 @@ pub fn home() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("PHILOOP_HOME") {
         return Ok(dir.into());
     }
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|p| Path::new(&p).join("Library/Application Support"))
+        .context("Set PHILOOP_HOME to a writable location")?;
+    #[cfg(not(target_os = "macos"))]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| Path::new(&p).join(".local/share")))
