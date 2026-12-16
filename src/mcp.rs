@@ -9,7 +9,7 @@ pub fn describe() -> Value {
     json!({
         "session":"Use new with playlist:true or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "operations":[
-            "take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
+            "print_graph","graph_digest","take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
             "import","load_pad","render_track","restore_track","reverse_edit","source","digest",
             "typed_template","read_python","propose","adopt","authorize","edit","listen","handoff",
             "publish","fork","export","bundle","undo","redo","preview_revert","revert","section"
@@ -25,6 +25,7 @@ pub fn describe() -> Value {
             "clone_pattern":"placement, id (new pattern ID). Only the specified placement changes. Set own_sound:true to duplicate its instrument, mixer and inserts.",
             "edit_patch":"id (patch effect), graph (nodes and outputs). Validate playback before committing.",
             "load_pad":"sampler, pitch, path (WAV). Import uses path, start frame and optional lane.",
+            "print_graph":"Use graph_digest with project, review it, then supply checked (that digest), project, token, engine (absolute trusted renderer), start and optional lane. Use score.takes paths as sample files. Inspect playlist.recipes for the editable original.",
             "render_track":"track, optional lane. Places a pre-fader render and suspends the original. restore_track takes track.",
             "reverse_edit":"target (the token returned by the edit), token (current). Reverses only that operation if no later edit overlaps it."
         }

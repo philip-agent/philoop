@@ -495,6 +495,29 @@ impl Studio {
         selected_track(self, ui, s);
         let track = &s.tracks[self.track];
         let row = &d.tracks[&track.id];
+        if let Some(recipe) = d.playlist.recipes.get(&track.id) {
+            ui.collapsing("Rendered graph and inputs", |ui| {
+                ui.label(format!("Renderer SHA-256  {}",recipe.renderer));
+                ui.label(format!("Graph SHA-256  {}",recipe.digest));
+                for (name, hash) in &recipe.inputs {
+                    ui.label(format!("{name}  {hash}"));
+                }
+                let key=(s.workspace.clone(),track.id.clone(),recipe.digest.clone());
+                let text=self.pages.recipes.entry(key).or_insert_with(||serde_json::to_string_pretty(&recipe.project).unwrap());
+                eframe::egui::ScrollArea::vertical().max_height(240.).show(ui,|ui|{
+                    ui.add(eframe::egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY));
+                });
+                if ui.button("Restore saved graph").clicked(){
+                    *text=serde_json::to_string_pretty(&recipe.project).unwrap();
+                }
+                if ui.add_enabled(!self.pages.saves.active() && !self.reloading && !self.pages.needs_refresh, Button::new("Render a new track")).on_hover_text("Keep the original and print this graph with the bundled renderer. Solo each track to compare.").clicked(){
+                    match serde_json::from_str::<Value>(text).map_err(anyhow::Error::from).and_then(|project|Ok((philoop::graph_digest(&project)?,project))) {
+                        Ok((checked,project))=>self.page_write(json!({"op":"print_graph","project":project,"start":track.clips.first().map_or(0,|c|c.start),"lane":self.track+1,"checked":checked})),
+                        Err(error)=>self.pages.error=error.to_string(),
+                    }
+                }
+            });
+        }
         let ids = names(row, "effects");
         ui.horizontal_wrapped(|ui| {
             self.inspect_button(ui, s, "Instrument and effect source…");

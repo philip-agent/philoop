@@ -23,6 +23,19 @@ pub struct Playlist {
     pub markers: BTreeMap<String, u64>,
     pub lanes: BTreeMap<String, u16>,
     pub renders: BTreeMap<String, Render>,
+    /// Printed media keyed by take, so moving or trimming a clip keeps
+    /// its origin. A recipe is inert until an explicit render request.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, Recipe>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub project: Value,
+    pub inputs: BTreeMap<String, String>,
+    pub renderer: String,
+    pub digest: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -190,6 +203,20 @@ impl Playlist {
 
     pub(crate) fn validate(&self, score: &Value, clock: &Clock, frames: u64) -> Result<()> {
         let tracks = score.get("tracks").map(object).transpose()?;
+        for (take, recipe) in &self.recipes {
+            ensure!(
+                score["takes"][take].is_string() && recipe.project.is_object(),
+                "Missing printed take or graph"
+            );
+            for name in recipe.inputs.keys() {
+                ensure!(
+                    score["takes"]
+                        .as_object()
+                        .is_some_and(|m| m.values().any(|v| v == name)),
+                    "Keep the original recipe input {name}"
+                );
+            }
+        }
         for (id, s) in &self.samplers {
             ensure!(
                 valid_id(id)

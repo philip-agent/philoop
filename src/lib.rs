@@ -3,7 +3,9 @@
 mod arrangement;
 mod display;
 mod monitor;
+mod print;
 pub use display::PlaylistGeometry;
+pub use print::digest as graph_digest;
 pub mod harness;
 pub mod listen;
 pub mod mcp;
@@ -396,6 +398,7 @@ impl Desk {
                 }
                 return Ok(json!({"song":song,"status":"Shared edit received"}));
             }
+            "graph_digest" => return Ok(json!({"digest":graph_digest(&cmd["project"])?})),
             "digest" => {
                 return ep::project(
                     self.path()?,
@@ -641,12 +644,25 @@ impl Desk {
                 edits.push(json!({"path":["regions"],"value":regions}));
                 run(json!({"op":"edit","edits":edits}))
             }
-            "import" => {
+            "import" | "print_graph" => {
                 ensure!(
                     view["schema"] == 2,
                     "Open a current workspace before importing audio"
                 );
-                let src = Path::new(field(cmd, "path")?);
+                let printed = if op == "print_graph" {
+                    ensure!(
+                        view["score"].get("playlist").is_some(),
+                        "Print to a Playlist song"
+                    );
+                    Some(print::render(root, &view, cmd, desktop)?)
+                } else {
+                    None
+                };
+                let src = if let Some(print) = &printed {
+                    print.file.as_path()
+                } else {
+                    Path::new(field(cmd, "path")?)
+                };
                 let start = cmd["start"].as_u64().context("Missing start")?;
                 let frames = view["frames"].as_u64().unwrap();
                 ensure!(start < frames, "Place the playhead inside the song");
@@ -675,7 +691,8 @@ impl Desk {
                         "Non-finite sample"
                     );
                 }
-                let end = frames.min(start + wave.frames as u64);
+                let wave_frames = wave.frames as u64;
+                let end = frames.min(start + wave_frames);
                 drop(wave);
 
                 let title = src
@@ -696,6 +713,13 @@ impl Desk {
                             .transpose()?
                             .unwrap_or_default();
                         playlist.lanes.insert(key.clone(), lane.try_into()?);
+                        if let Some(result) = &printed {
+                            ensure!(
+                                start + wave_frames <= frames,
+                                "The print would exceed the song duration"
+                            );
+                            playlist.recipes.insert(key.clone(), result.recipe.clone());
+                        }
                         edits.push(playlist.edit());
                     }
                     run(

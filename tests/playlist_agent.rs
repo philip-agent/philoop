@@ -125,3 +125,77 @@ fn two_processes_one_playlist() -> Result<()> {
     assert_eq!(seen["digest"], beat["digest"]);
     Ok(())
 }
+
+#[test]
+#[ignore = "explicit trusted ENDPIN_BATCH renderer"]
+fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("print.sqlite");
+    let engine = std::env::var("ENDPIN_BATCH")?;
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
+    mcp.call(json!({"op":"open","path":path}))?;
+    let project: Value = serde_json::from_str(include_str!("../audio/examples/native.json"))?;
+    let checked = mcp.call(json!({"op":"graph_digest","project":project}))?;
+    let mut job = json!({"op":"print_graph","token":v["token"],"engine":engine,"start":0,"project":project,"checked":"wrong"});
+    assert!(cli.call(job.clone()).is_err());
+    job["checked"] = checked["digest"].clone();
+    job["timeout"] = json!(0.000001);
+    assert!(mcp.call(job.clone()).is_err());
+    assert_eq!(cli.call(json!({"op":"inspect"}))?["token"], v["token"]);
+    assert!(!std::fs::read_dir(dir.path())?.any(|e| e
+        .unwrap()
+        .path()
+        .extension()
+        .is_some_and(|e| e == "wav")));
+    job.as_object_mut().unwrap().remove("timeout");
+    let first = mcp.call(job.clone())?;
+    let recipes = &first["score"]["playlist"]["recipes"];
+    let (id, recipe) = recipes.as_object().unwrap().iter().next().unwrap();
+    assert_eq!(recipe["project"], project);
+    assert_eq!(
+        recipe["renderer"],
+        philoop::hash(std::path::Path::new(&engine))?
+    );
+    let original = first["score"]["takes"][id].as_str().unwrap();
+    let data = |file: &str| -> Result<Vec<f32>> {
+        Ok(hound::WavReader::open(dir.path().join(file))?
+            .into_samples::<f32>()
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let samples = data(original)?;
+    assert!(samples.iter().any(|x| x.abs() > 0.09));
+    drop(cli);
+    let mut reopened = Caller::start(false)?;
+    let loaded = reopened.call(json!({"op":"open","path":path}))?;
+    assert_eq!(&loaded["score"]["playlist"]["recipes"], recipes);
+    job["token"] = loaded["token"].clone();
+    job["project"] = json!({"version":1,"rate":48000,"frames":4096,"output":"chop","nodes":{"chop":{"op":"sample","files":{"audio":original},"params":{"gain":0.5,"slices":[[0,2048,6000],[2048,4096,2000]]}}}});
+    job["checked"] = json!(philoop::graph_digest(&job["project"])?);
+    let second = reopened.call(job.clone())?;
+    let (take, derived) = second["score"]["playlist"]["recipes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| key.as_str() != id)
+        .unwrap();
+    assert_eq!(
+        derived["inputs"][original],
+        philoop::hash(&dir.path().join(original))?
+    );
+    let printed = data(second["score"]["takes"][take].as_str().unwrap())?;
+    assert_eq!(printed.len(), 4096);
+    for (i, x) in printed.iter().enumerate() {
+        let j = if i < 2048 { i + 6000 } else { i - 2048 + 2000 };
+        assert!((x - samples[j] * 0.5).abs() < 1e-6);
+    }
+    let undo =
+        mcp.call(json!({"op":"reverse_edit","token":second["token"],"target":second["token"]}))?;
+    assert_eq!(undo["score"], first["score"]);
+    assert_eq!(samples, data(original)?);
+    std::fs::rename(dir.path().join(original), dir.path().join("missing.wav"))?;
+    job["token"] = undo["token"].clone();
+    assert!(reopened.call(job).is_err());
+    Ok(())
+}

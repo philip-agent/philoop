@@ -202,3 +202,22 @@ Set a range or section order and press **Space**. For a nonzero start or a seek 
 For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p philoop --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
 
 For all six languages set absolute trusted tool paths in `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD`, `AIRLATHE_FAUST`, `AIRLATHE_CMAJ`, `AIRLATHE_RUSTC` and `AIRLATHE_PYTHON_COMPILER`. The Rust compiler needs wasm32-unknown-unknown, optionally through `AIRLATHE_RUST_SYSROOT`. Run `cargo test -p philoop --release --locked --test native six_language_project -- --ignored --nocapture`. The project layers Rush and Flare through Bloom, Lift, Dusk, Cross and Veil. It checks source after reopening, approves the seven saved identities in a fresh process without compilers and compares desktop, listening and WAV audio.
+
+### Working beyond the live graph
+
+On a private Playlist take use `graph_digest` with an inline renderer
+`project`. Review the node graph, its controls, timeline and output. Send
+`print_graph` with that project, the digest as `checked`, the current
+`token`, a trusted absolute `engine` path, a `start` frame and optional
+`lane` and timeout in seconds. Choose the song rate and a duration that
+fits. Use project-relative `score.takes` paths as sample inputs. The
+renderer runs separately on staged copies. A failed print adds no clip.
+Executable nodes require the separate trusted build or render workflow.
+
+The new audio track and clip share a take ID. Read
+`score.playlist.recipes[id]` for the original graph, input hashes and
+renderer identity. Select its track in Source and open **Rendered graph
+and inputs** to edit the graph. **Render a new track** leaves the
+previous result in place. Solo each version or mute one before comparing
+the full mix. Save a graph draft by printing it before closing the song.
+For an audio-only result, use `import`.

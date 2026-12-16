@@ -863,7 +863,8 @@ impl Harness {
                 }
                 if matches!(
                     op,
-                    "adopt_take"
+                    "print_graph"
+                        | "adopt_take"
                         | "set_hit"
                         | "set_pattern_hit"
                         | "arrange"
