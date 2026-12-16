@@ -492,6 +492,11 @@ impl Session {
                 vec![]
             };
             self.history.seen.insert(id.clone());
+            let mut group = group;
+            if self.score.raw.get("playlist").is_some() {
+                group.sequence = self.store.seq + self.pending.len() as u64 + 1;
+                group.id = self.store.receipt_id(group.sequence);
+            }
             self.history.advance(action, group);
             self.eligible = self.history.availability();
             self.pending.push_back(Pending {

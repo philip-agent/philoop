@@ -51,30 +51,14 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
         );
     }
     let target = graph["output"].as_str().context("output")?.to_string();
-    // Validate topology with Philoop v1 port equivalents. This projection is
-    // never executed. Processor bodies are checked during score compilation.
-    if object(&graph["nodes"])?
-        .values()
-        .any(|n| matches!(n["op"].as_str(), Some("processor" | "native" | "stock")))
-    {
-        let mut topology = graph.clone();
-        for (id, n) in topology["nodes"].as_object_mut().unwrap() {
-            if matches!(n["op"].as_str(), Some("processor" | "native" | "stock")) {
-                ensure!(
-                    id.starts_with("score/instrument/") || id.starts_with("score/effect/"),
-                    "processor outside arrangement"
-                );
-                *n = if n.get("inputs").is_some() {
-                    json!({"op":"mix","inputs":n["inputs"]})
-                } else {
-                    silence()
-                };
-            }
-        }
-        project::validate(&topology, &[target])?;
-    } else {
-        project::validate(graph, &[target])?;
-    }
+    project::validate_nodes(graph, &[target], |id, n| {
+        let owned = matches!(n["op"].as_str(), Some("processor" | "native" | "stock"));
+        ensure!(
+            !owned || id.starts_with("score/instrument/") || id.starts_with("score/effect/"),
+            "processor outside arrangement"
+        );
+        Ok(owned)
+    })?;
     Ok(())
 }
 pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {

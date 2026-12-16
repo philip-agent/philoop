@@ -1,5 +1,6 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
+pub(crate) mod admission;
 mod alternatives;
 pub use alternatives::{link_take, pair_takes, show_workspace, take_base, take_links};
 pub(crate) use alternatives::{protected, read_links};
@@ -162,6 +163,51 @@ fn preserve_numbers(before: &Value, after: &mut Value) {
 // Compute the same net fields as a cold transaction on just the touched
 // rows. A control gesture needs only its parameter map, never module bytes.
 pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
+    if edits.iter().any(crate::score::routing) {
+        // A monitor can bypass or reconnect one existing patch. Derive the
+        // same parking slot as the graph editor. Never trust caller-supplied
+        // bypass metadata, even on a private audition.
+        let e = &edits[0];
+        let track = e["path"][1].as_str().context("Expected track")?;
+        ensure!(
+            e["path"] == json!(["tracks", track, "effects"]) && object(e)?.len() == 2,
+            "Expected one insert route"
+        );
+        let list = crate::playlist::Playlist::read(&score.raw)?;
+        ensure!(
+            !list.renders.contains_key(track),
+            "Restore live playback first"
+        );
+        let before = names(&score.raw["tracks"][track], "effects")?
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let after: Vec<String> = serde_json::from_value(e["value"].clone())?;
+        let connect = after.len() > before.len();
+        let (long, short) = if connect {
+            (&after, &before)
+        } else {
+            (&before, &after)
+        };
+        let id = long
+            .iter()
+            .find(|name| !short.contains(name))
+            .context("Expected a bypass or reconnection")?;
+        ensure!(
+            score.raw["effects"][id]["op"] == "patch"
+                && (!connect
+                    || list
+                        .bypassed
+                        .get(id)
+                        .is_some_and(|(owner, _)| owner == track)),
+            "Use a patch on this track"
+        );
+        let route = list.route_effect(track, &before, id, connect)?;
+        ensure!(
+            edits == route || edits == &route[..1],
+            "Use the original insert slot"
+        );
+        return Ok(route);
+    }
     let mut before = json!({});
     for e in edits {
         ensure!(
@@ -254,29 +300,9 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
     visit(before, after, &mut vec![], &mut edits);
     edits
 }
-fn checkpoint(tx: &Transaction, mut cursor: i64) -> Result<Value> {
-    let mut groups: Vec<Vec<Value>> = vec![];
-    let mut query =
-        tx.prepare("SELECT position,score FROM history WHERE position<=? ORDER BY position DESC")?;
-    let mut rows = query.query([cursor])?;
-    while let Some(row) = rows.next()? {
-        ensure!(row.get::<_, i64>(0)? == cursor, "missing history");
-        let mut v: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-        if v.is_object() {
-            for group in groups.into_iter().rev() {
-                apply(&mut v, &group)?;
-            }
-            return Ok(v);
-        }
-        groups.push(v.as_array().context("invalid history")?.clone());
-        cursor -= 1;
-    }
-    bail!("nothing to undo or redo")
-}
 pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection> {
-    store::check_header(path)?;
-    let db = open_database(path, write)?;
-    store::check_schema(&db, "main")?;
+    let mut db = admission::open(path, write)?;
+    admission::verify(path, &db.transaction()?, 0, None)?;
     Ok(db)
 }
 fn open_database(path: &Path, write: bool) -> Result<Connection> {
@@ -310,40 +336,25 @@ fn project_score(base: &Value, score: &Value) -> Result<Value> {
     }
 }
 fn read_base(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
-    store::retry_journal(|| read_checkpoint(path, shift))
+    store::retry_journal(|| read_checkpoint(path, shift, None))
 }
 
-fn read_checkpoint(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
-    let mut db = connect(path, false)?;
+fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Value, Value, Value)> {
+    let mut db = admission::open(path, false)?;
     let tx = db.transaction()?;
     let token = token(&tx)?;
-    let (name, id, end): (String, String, i64) = tx.query_row(
-        "SELECT origin,revision,(SELECT max(position) FROM history) FROM workspace",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let position = cursor(&tx)? + shift;
-    ensure!(position >= 0 && position <= end, "nothing to undo or redo");
-    let score = checkpoint(&tx, position)?;
-    let pins = evidence::pins(&tx)?;
+    let admission::Verified {
+        origin: base,
+        score,
+        pins,
+        position,
+        end,
+    } = admission::verify(path, &tx, shift, None)?;
+    let actions = reversal::describe(&tx, &score, actor, shift)?;
     drop(tx);
     let root = root(path)?;
-    ensure!(
-        Path::new(&name)
-            .file_name()
-            .is_some_and(|s| s == name.as_str())
-            && !name.contains(['/', '\\', ':']),
-        "expected sibling revision"
-    );
-    let base = root.join(&name).canonicalize()?;
-    ensure!(
-        base.parent() == Some(root.as_path()) && base.file_name() == Some(name.as_ref()),
-        "expected sibling revision"
-    );
-    let base = revision(&base, Some(&json!(id)), false)?;
-    for (name, hash) in object(&base["files"])? {
-        ensure!(&pins[name] == hash, "workspace origin pin changed: {name}");
-    }
+    check_files(&base["project"], &root, &pins)?;
+    let id = &base["id"];
     let p = project_score(&base, &score)?;
     let files = if score == base["score"] {
         base["files"].clone()
@@ -356,6 +367,9 @@ fn read_checkpoint(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     v["schema"] = json!(store::SCHEMA);
     v["can_undo"] = json!(position > 0);
     v["can_redo"] = json!(position < end);
+    v["can_inspect_previous"] = json!(position > 0);
+    v["can_inspect_next"] = json!(position < end);
+    reversal::availability(&mut v, actions);
     Ok((v, pins, base))
 }
 pub(crate) fn load(path: &Path) -> Result<Value> {
@@ -425,18 +439,7 @@ fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> 
     let staged = staged_file(&dir, shared)?;
     let mut db = open_database(staged.path(), true)?;
     let tx = db.transaction()?;
-    tx.execute_batch("CREATE TABLE workspace(identity TEXT,origin TEXT,revision TEXT,cursor INTEGER);
-    CREATE TABLE history(position INTEGER PRIMARY KEY,score TEXT NOT NULL);
-    CREATE TABLE files(name TEXT PRIMARY KEY,digest TEXT NOT NULL);
-    CREATE TABLE changes(sequence INTEGER PRIMARY KEY,action TEXT,actor TEXT,gesture TEXT,edits TEXT);
-    CREATE TABLE evidence(digest TEXT,part INTEGER,data BLOB,PRIMARY KEY(digest,part));
-    CREATE TABLE operations(id TEXT PRIMARY KEY,sequence INTEGER UNIQUE NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,edits TEXT NOT NULL,inverse TEXT NOT NULL);
-    CREATE TABLE sound_inverses(sequence INTEGER PRIMARY KEY, inverse TEXT NOT NULL);
-    CREATE TABLE playlist_reversals(sequence INTEGER PRIMARY KEY, target INTEGER NOT NULL);
-    CREATE TABLE take_links(name TEXT NOT NULL, identity TEXT PRIMARY KEY, base TEXT NOT NULL, child INTEGER NOT NULL);
-    CREATE TABLE take_roles(identity TEXT PRIMARY KEY, role TEXT NOT NULL);
-    CREATE TABLE take_view(slot INTEGER PRIMARY KEY, token TEXT, page INTEGER, frame INTEGER, track TEXT, placement TEXT);
-    CREATE TABLE graph_drafts(take TEXT,digest TEXT,draft TEXT NOT NULL,PRIMARY KEY(take,digest));")?;
+    tx.execute_batch(admission::TABLES)?;
     tx.pragma_update(None, "application_id", store::APP_ID)?;
     tx.pragma_update(None, "user_version", store::VERSION)?;
     tx.execute(
@@ -450,7 +453,10 @@ fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> 
             string(v, "id")?
         ],
     )?;
-    tx.execute("INSERT INTO history VALUES(0,?)", [v["score"].to_string()])?;
+    tx.execute(
+        "INSERT INTO history VALUES(0,0,?)",
+        [v["score"].to_string()],
+    )?;
     archive(&tx, &dir, &v["files"])?;
     tx.commit()?;
     drop(db);
@@ -530,16 +536,16 @@ fn save(
         if extend {
             ensure!(
                 tx.execute(
-                    "UPDATE history SET score=? WHERE position=?",
-                    params![v["score"].to_string(), pos]
+                    "UPDATE history SET sequence=?, score=? WHERE position=?",
+                    params![seq + 1, v["score"].to_string(), pos]
                 )? == 1,
                 "missing gesture checkpoint"
             );
         } else {
             pos += 1;
             tx.execute(
-                "INSERT INTO history VALUES(?,?)",
-                params![pos, v["score"].to_string()],
+                "INSERT INTO history VALUES(?,?,?)",
+                params![pos, seq + 1, v["score"].to_string()],
             )?;
         }
         "edit"
@@ -588,6 +594,10 @@ fn save(
         [pos],
         |row| row.get::<_, bool>(0)
     )?);
+    result["can_inspect_previous"] = result["can_undo"].clone();
+    result["can_inspect_next"] = result["can_redo"].clone();
+    let actions = reversal::describe(&tx, &result["score"], Some(actor), 0)?;
+    reversal::availability(&mut result, actions);
     tx.commit()?;
     Ok(result)
 }
@@ -627,7 +637,7 @@ fn change(
             "unexpected target; use preview_revert and revert for a receipt"
         );
     }
-    let (mut v, mut pins, base) = read_base(path, shift)?;
+    let (mut v, mut pins, base) = read_checkpoint(path, shift, r["actor"].as_str())?;
     exact(&v, r)?;
     let mut admissions = vec![];
     let mut detached = Vec::new();
@@ -1112,7 +1122,7 @@ fn project_inner(
             .as_i64()
             .filter(|v| (-1..=1).contains(v))
             .context("expected offset -1, 0 or 1")?;
-        let (mut v, _) = read(&path, offset)?;
+        let (mut v, _, _) = read_checkpoint(&path, offset, r["actor"].as_str())?;
         exact(&v, &r)?;
         v["offset"] = json!(offset);
         if op == "source" {
@@ -1120,7 +1130,7 @@ fn project_inner(
         }
         return Ok(v);
     }
-    let (v, _) = read(&path, 0)?;
+    let (v, _, _) = read_checkpoint(&path, 0, r["actor"].as_str())?;
     if op == "inspect" && r.get("expected").is_none() {
         return Ok(v);
     }
@@ -1184,31 +1194,13 @@ fn history_request(path: &Path, r: &Value) -> Result<Value> {
             .context("different workspace")?
             .parse::<u64>()?;
         ensure!(wanted <= last, "future token");
-        let (origin, hash): (String, String) =
-            tx.query_row("SELECT origin,revision FROM workspace", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        ensure!(
-            Path::new(&origin).file_name() == Some(origin.as_ref())
-                && !origin.contains(['/', '\\', ':']),
-            "invalid origin"
-        );
+        let admission::Verified {
+            origin: base,
+            score,
+            ..
+        } = admission::verify(path, &tx, 0, Some(wanted))?;
         let dir = root(path)?;
-        let origin = dir.join(origin).canonicalize()?;
-        ensure!(origin.parent() == Some(&dir), "origin outside workspace");
-        let base = revision(&origin, Some(&json!(hash)), false)?;
-        let mut score = base["score"].clone();
-        let mut query =
-            tx.prepare("SELECT sequence,edits FROM changes WHERE sequence<=? ORDER BY sequence")?;
-        let mut rows = query.query([wanted])?;
-        let mut pos = 0;
-        while let Some(row) = rows.next()? {
-            pos += 1;
-            ensure!(row.get::<_, u64>(0)? == pos, "history gap");
-            let edits: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            apply(&mut score, &edits)?;
-        }
-        ensure!(pos == wanted, "incomplete history");
+        check_files(&base["project"], &dir, &base["files"])?;
         let p = project_score(&base, &score)?;
         let files = check_files(&p, &dir, &evidence::pins(&tx)?)?;
         let mut historical = view(p, files)?;

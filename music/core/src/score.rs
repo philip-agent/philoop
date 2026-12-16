@@ -174,6 +174,15 @@ pub(crate) fn live_parameters(kind: &str, node: &Value) -> bool {
         && node["params"].is_object()
 }
 
+pub(crate) fn routing(e: &Value) -> bool {
+    let p = &e["path"];
+    (p[0] == "tracks"
+        && p[2] == "effects"
+        && p[1].is_string()
+        && p.as_array().is_some_and(|a| a.len() == 3))
+        || (p[0] == "playlist" && p[1] == "bypassed" && p.as_array().is_some_and(|a| a.len() == 2))
+}
+
 pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
@@ -511,7 +520,7 @@ impl Score {
 
     fn swap(&mut self, edit: &Value, keys: &mut Keys) -> Result<Value> {
         ensure!(
-            (supported(edit) || visual(edit))
+            (supported(edit) || visual(edit) || routing(edit))
                 && edit
                     .as_object()
                     .unwrap()
@@ -598,7 +607,11 @@ impl Score {
                 }
             }
         }
-        if !visual(edit) {
+        if routing(edit) {
+            if kind == "tracks" {
+                keys.insert(("rack".into(), id.into()));
+            }
+        } else if !visual(edit) {
             keys.insert((kind.into(), id.into()));
         }
         let mut inverse = json!({"path":p});
@@ -630,7 +643,8 @@ impl Score {
             for edit in edits {
                 inverse.push(self.swap(edit, keys)?);
                 let path = &edit["path"];
-                check_playlist |= visual(edit)
+                check_playlist |= routing(edit)
+                    || visual(edit)
                     || (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
                     || (path[0] == "tracks" && path[2].is_null());
             }
@@ -644,6 +658,9 @@ impl Score {
                 )?;
             }
             for (kind, id) in keys.iter() {
+                if kind == "rack" {
+                    continue;
+                }
                 self.validate(
                     if kind == "schedules" {
                         "instruments"

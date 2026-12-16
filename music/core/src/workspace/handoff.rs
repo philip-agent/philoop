@@ -114,13 +114,20 @@ fn filename(s: &str) -> Result<&str> {
 pub fn open_session(dir: &Path) -> Result<Vec<Value>> {
     let dir = dir.canonicalize()?;
     let index: Value = serde_json::from_slice(&fs::read(dir.join("session.json"))?)?;
-    ensure!(index["version"] == 1, "unsupported index");
+    ensure!(
+        index["format"] == "philoop.session/1" && index.get("version").is_none(),
+        "unsupported index"
+    );
     let mut names = BTreeSet::new();
     let mut views = vec![];
     for entry in index["revisions"]
         .as_array()
         .context("expected revisions")?
     {
+        ensure!(
+            entry.get("format").is_none() && entry.get("version").is_none(),
+            "unexpected session entry format"
+        );
         let name = filename(string(entry, "project")?)?;
         ensure!(names.insert(name), "duplicate revision");
         let path = dir.join(name).canonicalize()?;
@@ -165,7 +172,7 @@ pub(super) fn export_access(entries: &[Value], out: &Path, shared: bool) -> Resu
         ensure!(saved["id"] == v["id"], "revision changed");
         index.push(json!({"project":name,"id":v["id"]}));
     }
-    let manifest = json!({"version":1,"revisions":index});
+    let manifest = json!({"format":"philoop.session/1","revisions":index});
     let mut file = staged_file(dir, shared)?;
     serde_json::to_writer(&mut file, &manifest)?;
     file.persist_noclobber(dir.join("session.json"))?;

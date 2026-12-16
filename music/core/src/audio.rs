@@ -595,6 +595,10 @@ impl Audio {
         // A committed peer change or a cancelled repair may restore a bus
         // that is valid to inspect but cannot be sent to the running engine.
         score.validate_layout()?;
+        ensure!(
+            self.fits(score, keys),
+            "This routing requires a new playback graph"
+        );
         let mut edits = vec![];
         let mut active = vec![];
         let mut changed = vec![];

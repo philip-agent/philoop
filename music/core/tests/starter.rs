@@ -150,7 +150,16 @@ fn voice_and_delay_revert_around_a_peer_note() -> Result<()> {
     let d = tempfile::tempdir()?;
     let path = d.path().join("song.sqlite");
     let text = starter::SOURCE.replace("\r\n", "\n").replace('\n', "\r\n");
-    let v = song(&path, "Starter.rs", &text)?;
+    let draft = song(&path, "Starter.rs", &text)?;
+    let source = project(
+        &path,
+        json!({"op":"source","expected":draft["token"],"kind":"instruments","id":"01"}),
+    )?;
+    assert!(source["builtin"].is_null());
+    assert_eq!(source["text"], text);
+    let path = d.path().join("reviewed.sqlite");
+    let text = starter::SOURCE;
+    let v = song(&path, "Reviewed.rs", text)?;
     let edit = project(
         &path,
         json!({"op":"edit","expected":v["token"],"actor":"designer","edits":[

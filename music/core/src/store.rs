@@ -183,16 +183,15 @@ struct Db {
 // SQLite's read-only connection can observe a rollback journal during
 // the short interval in which a peer releases its lock. Retry just that
 // read on this background worker. Never retry a write or a stale token.
+pub(crate) fn needs_rollback(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<rusqlite::Error>()
+        .and_then(|err| err.sqlite_error())
+        .is_some_and(|err| err.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+}
 pub(crate) fn retry_journal<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
     for _ in 0..5 {
         match read() {
-            Err(ref e)
-                if e.downcast_ref::<rusqlite::Error>()
-                    .and_then(|err| err.sqlite_error())
-                    .is_some_and(|err| {
-                        err.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
-                    }) =>
-            {
+            Err(ref e) if needs_rollback(e) => {
                 thread::sleep(Duration::from_millis(10));
             }
             result => return result,
@@ -258,7 +257,7 @@ pub(crate) fn check_schema(db: &Connection, name: &str) -> Result<()> {
         pragma("application_id")? == APP_ID && pragma("user_version")? == VERSION,
         "Expected {SCHEMA}"
     );
-    Ok(())
+    crate::workspace::admission::schema(db, name)
 }
 
 pub(crate) fn head(db: &Connection) -> Result<(String, u64)> {
@@ -324,7 +323,7 @@ fn history(db: &Connection, actor: &str, last: u64) -> Result<History> {
 
 impl Db {
     fn connect(&self, write: bool) -> Result<Connection> {
-        let db = crate::workspace::connect(&self.path, write)?;
+        let db = crate::workspace::admission::open(&self.path, write)?;
         db.busy_timeout(Duration::from_secs(6))?;
         Ok(db)
     }
@@ -362,7 +361,15 @@ impl Db {
         let backing = &data["score"]["tracks"]["backing"];
         self.routed_backing =
             backing.get("instruments").is_some() || backing.get("effects").is_some();
-        let h = if imported == 0 {
+        let h = if self.playlist {
+            crate::workspace::reversal::groups(
+                &tx,
+                &self.identity,
+                imported,
+                &self.actor,
+                &data["score"],
+            )?
+        } else if imported == 0 {
             History {
                 soloed: soloed(&data["score"]["tracks"]),
                 ..History::default()
@@ -381,6 +388,7 @@ impl Db {
             identity == self.identity && seq == req.expected && seq == self.seq,
             "stale workspace token"
         );
+        let verified = crate::workspace::admission::verify(&self.path, &tx, 0, None)?;
         let cursor: i64 = tx.query_row("SELECT cursor FROM workspace", [], |r| r.get(0))?;
         ensure!(
             !crate::workspace::protected(&tx)?,
@@ -392,6 +400,17 @@ impl Db {
         } else {
             (&g.edits, &g.inverse)
         };
+        if self.playlist && req.action != "edit" {
+            let stacks =
+                crate::workspace::reversal::stacks(&tx, &identity, seq, Some(&self.actor))?;
+            ensure!(
+                stacks[usize::from(req.action == "redo")].last() == Some(&g.id),
+                "take history changed"
+            );
+            let checked =
+                crate::workspace::reversal::resolve(&tx, &identity, seq, &g.id, &verified.score)?;
+            ensure!(checked == *edits, "take inverse changed");
+        }
         let encoded = serde_json::to_string(edits)?;
         // Targeted Undo/Redo are conditional inverse edits. Never move the
         // global cursor backwards over another editor's disjoint operation.
@@ -399,8 +418,8 @@ impl Db {
         let position = cursor + 1;
         ensure!(
             tx.execute(
-                "INSERT INTO history VALUES (?,?)",
-                params![position, encoded]
+                "INSERT INTO history VALUES (?,?,?)",
+                params![position, seq + 1, encoded]
             )? == 1,
             "history rejected"
         );
@@ -439,12 +458,7 @@ impl Db {
         );
         if self.playlist {
             if req.action != "edit" {
-                let prior: u64 = tx.query_row(
-                    "SELECT MAX(sequence) FROM operations WHERE target=? AND sequence<?",
-                    params![g.id, next],
-                    |r| r.get(0),
-                )?;
-                crate::workspace::reversal::link(&tx, next, &format!("{identity}.{prior}"))?;
+                crate::workspace::reversal::link(&tx, next, &g.id)?;
             }
             crate::workspace::reversal::record(&tx, next, inverse)?;
         }
@@ -504,9 +518,20 @@ impl Db {
             edits.push(batch);
         }
         ensure!(expected == seq, "incomplete history");
-        let h = same_actor
-            .then(|| history(&tx, &self.actor, seq))
-            .transpose()?;
+        let h = if self.playlist {
+            let v = crate::workspace::admission::verify(&self.path, &tx, 0, None)?;
+            Some(crate::workspace::reversal::groups(
+                &tx,
+                &identity,
+                seq,
+                &self.actor,
+                &v.score,
+            )?)
+        } else {
+            same_actor
+                .then(|| history(&tx, &self.actor, seq))
+                .transpose()?
+        };
         self.seq = seq;
         Ok(Some(Event::External(edits, seq, h)))
     }
@@ -678,6 +703,9 @@ impl Store {
             );
         }
         Ok(format!("{identity}.{seq}"))
+    }
+    pub fn receipt_id(&self, seq: u64) -> String {
+        format!("{}.{seq}", self.identity)
     }
     pub fn token(&self) -> String {
         format!("{}.{}", self.identity, self.seq)

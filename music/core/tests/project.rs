@@ -302,7 +302,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
 }
 
 #[test]
-fn plain_legacy_projection_agrees_with_preflight() -> Result<()> {
+fn plain_score_projection_agrees_with_preflight() -> Result<()> {
     let d = tempfile::tempdir()?;
     let draft = d.path().join("plain.json");
     let db = d.path().join("plain.db");
@@ -378,7 +378,7 @@ fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
         &db,
         json!({"op":"undo","actor":"a","expected":next["token"]}),
     )?;
-    // Reproduce schema-1 migration with an unavailable historical file.
+    // Simulate missing archived media after an Undo.
     // Only a fresh explicit reactivation may retain the returned bytes.
     rusqlite::Connection::open(&db)?.execute("DELETE FROM evidence", [])?;
     let prior = project(
@@ -1202,5 +1202,99 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
     assert!(waiting
         .command(request(waiting.stop_handle().epoch()))
         .is_err());
+    Ok(())
+}
+
+#[test]
+fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.sqlite");
+    let first = project(&path, json!({"op":"create","frames":8192}))?;
+    let later = project(
+        &path,
+        json!({"op":"edit","actor":"player","expected":first["token"],"edits":[{"path":["tracks","new"],"value":{"gain":0.9}}]}),
+    )?;
+    let out = dir.path().join("branch.sqlite");
+    for sql in [
+        "DROP TABLE graph_drafts",
+        "DROP TABLE take_roles",
+        "UPDATE workspace SET revision=lower(hex(randomblob(32)))",
+        "UPDATE history SET score='{}' WHERE position=0",
+        "UPDATE history SET score=json_set(score,'$.tracks.backing.gain',0.1) WHERE position=0",
+        "UPDATE history SET score=json_set(score,'$.tracks.new.gain',0.1) WHERE position=1",
+        "PRAGMA user_version=777",
+        "PRAGMA application_id=0",
+        "PRAGMA journal_mode=WAL",
+    ] {
+        let copy = dir.path().join("broken.sqlite");
+        std::fs::copy(&path, &copy)?;
+        rusqlite::Connection::open(&copy)?.execute_batch(sql)?;
+        let snapshot = || -> Result<std::collections::BTreeMap<_, _>> {
+            let mut files = std::collections::BTreeMap::new();
+            for item in std::fs::read_dir(dir.path())? {
+                let p = item?.path();
+                files.insert(p.clone(), std::fs::read(&p)?);
+            }
+            Ok(files)
+        };
+        let before = snapshot()?;
+        for op in [
+            "inspect",
+            "token",
+            "changes",
+            "historical",
+            "fork",
+            "edit",
+            "recover",
+        ] {
+            assert!(project(&copy,json!({"op":op,"out":out,"actor":"player","expected":later["token"],"since":first["token"],"name":"missing","edits":[{"path":["tracks","new","pan"],"value":0.8}]})).is_err(),"{sql} {op}");
+            assert_eq!(snapshot()?, before);
+        }
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let file = dir.path().join(format!("branch.sqlite{suffix}"));
+        std::fs::write(&file, b"occupied")?;
+        let count = std::fs::read_dir(dir.path())?.count();
+        assert!(project(
+            &path,
+            json!({"op":"fork","expected":later["token"],"out":out})
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&file)?, b"occupied");
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), count);
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.sqlite");
+    let v = project(&path, json!({"op":"create","frames":8192}))?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("INSERT INTO evidence VALUES('synthetic',0,zeroblob(360000))")?;
+    let expected = std::fs::read(&path)?;
+    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE workspace SET cursor=888; UPDATE evidence SET data=randomblob(length(data))")?;
+    let hot = dir.path().join("hot.sqlite");
+    let log = dir.path().join("hot.sqlite-journal");
+    std::fs::copy(&path, &hot)?;
+    std::fs::copy(dir.path().join("song.sqlite-journal"), &log)?;
+    db.execute_batch("ROLLBACK")?;
+    assert_eq!(std::fs::read(&path)?, expected);
+    let journal = std::fs::read(&log)?;
+    assert_eq!(&journal[..8], &[0xd9, 0xd5, 5, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+    let dirty = std::fs::read(&hot)?;
+    assert_ne!(dirty, expected);
+    let mut foreign = dirty.clone();
+    foreign[60..64].copy_from_slice(&777u32.to_be_bytes());
+    std::fs::write(&hot, &foreign)?;
+    assert!(project(&hot, json!({"op":"token"})).is_err());
+    assert_eq!(std::fs::read(&hot)?, foreign);
+    assert_eq!(std::fs::read(&log)?, journal);
+    std::fs::write(&hot, &dirty)?;
+    assert_eq!(project(&hot, json!({"op":"inspect"}))?["token"], v["token"]);
+    assert!(!log.exists());
+    assert_eq!(std::fs::read(&hot)?, expected);
     Ok(())
 }

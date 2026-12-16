@@ -101,10 +101,13 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
 }
 pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> Result<Value> {
     let mut p: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-    validate(&p)?;
     let original = digest(&p)?;
     let r = p["metadata"]["philoop"].clone();
-    let sealed = p["metadata"].get("philoop").is_some();
+    let sealed = p["format"] == "philoop.revision/1";
+    ensure!(
+        sealed == p["metadata"].get("philoop").is_some(),
+        "missing or misplaced revision seal"
+    );
     if sealed {
         let exact = timing(&p)?;
         ensure!(
@@ -137,9 +140,11 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
             "unexpected revision id or revision contents changed"
         );
         p["metadata"].as_object_mut().unwrap().remove("philoop");
+        p["format"] = json!("philoop.graph/1");
     } else {
         ensure!(inspect, "expected a sealed Philoop revision");
     }
+    validate(&p)?;
     if let Some(a) = p["metadata"].get("arrangement") {
         ensure!(
             digest(&arrange(&p, &a["score"])?)? == digest(&p)?,
@@ -181,6 +186,7 @@ pub(super) fn publish_access(
         p.get("metadata").is_none_or(Value::is_object) && p["metadata"].get("philoop").is_none(),
         "expected editable project"
     );
+    p["format"] = json!("philoop.revision/1");
     p["metadata"]["philoop"] = json!({"format":"philoop.revision/1","parent":parent,"decision":decision,"files":v["files"],"timing":timing(&p)?});
     p["metadata"]["philoop"]["id"] = json!(digest(&p)?);
     let mut file = super::staged_file(&root(path)?, shared)?;

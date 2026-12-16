@@ -103,32 +103,15 @@ fn separate_cleanup(edits: &mut Vec<Value>) -> bool {
     edits.len() != len
 }
 
-// Older receipts created the entire collection on the first pin. Split
-// only paired creation/removal records, keeping their stored bytes intact.
-fn expand_first_pin(added: &mut Vec<Value>, removed: &mut Vec<Value>) {
-    let Some(i) = added.iter().position(panels) else {
-        return;
-    };
-    let Some(j) = removed
-        .iter()
-        .position(|e| panels(e) && e.get("value").is_none())
-    else {
-        return;
-    };
-    let Some(map) = added[i]["value"].as_object().filter(|m| !m.is_empty()) else {
-        return;
-    };
-    let full = json!({"playlist":{"panels":map}});
-    let empty = json!({"playlist":{}});
-    added.splice(i..=i, difference(&empty, &full));
-    removed.splice(j..=j, difference(&full, &empty));
-}
-
 // A later pin may be the last one left after selectively undoing the
 // first. Recover how this group of pins started, including an explicitly
 // saved empty map. Only needed when a different row has since gone away.
 fn started_without_panels(tx: &Transaction, seq: u64) -> Result<bool> {
-    let mut prior = super::checkpoint(tx, 0)?;
+    let mut prior: Value = serde_json::from_str(&tx.query_row(
+        "SELECT score FROM history WHERE position=0",
+        [],
+        |r| r.get::<_, String>(0),
+    )?)?;
     let mut omitted = false;
     let mut query = tx.prepare("SELECT edits FROM changes WHERE sequence < ? ORDER BY sequence")?;
     let mut rows = query.query([seq])?;
@@ -236,7 +219,15 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         r["expected"] == format!("{id}.{last}"),
         "stale workspace token"
     );
-    let target = string(r, "target")?;
+    resolve(&tx, &id, last, string(r, "target")?, current)
+}
+pub(crate) fn resolve(
+    tx: &Transaction,
+    id: &str,
+    last: u64,
+    target: &str,
+    current: &Value,
+) -> Result<Vec<Value>> {
     let seq = target
         .strip_prefix(&format!("{id}."))
         .context("different workspace")?
@@ -251,8 +242,6 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     let mut inverse: Vec<Value> = serde_json::from_str(&inverse)?;
     let mut inherited = Vec::new();
     let mut original: Vec<Value> = serde_json::from_str(&edits)?;
-    expand_first_pin(&mut original, &mut inverse);
-    expand_first_pin(&mut inverse, &mut original);
     separate_cleanup(&mut original);
     let omitted = separate_cleanup(&mut inverse);
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
@@ -273,7 +262,7 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         })
         .collect::<BTreeSet<_>>();
     let cancelled = if current.get("playlist").is_some() {
-        paired(&tx, seq, last)?
+        paired(tx, seq, last)?
     } else {
         BTreeSet::new()
     };
@@ -326,7 +315,7 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         && prior["playlist"]["panels"]
             .as_object()
             .is_some_and(|m| m.is_empty())
-        && (omitted || (other_removed && started_without_panels(&tx, seq)?))
+        && (omitted || (other_removed && started_without_panels(tx, seq)?))
     {
         inverse.push(json!({"path":["playlist","panels"]}));
     }
@@ -341,6 +330,14 @@ pub fn edit_history(path: &Path, expected: &str, actor: Option<&str>) -> Result<
     let tx = db.transaction()?;
     let (id, last) = store::head(&tx)?;
     ensure!(expected == format!("{id}.{last}"), "stale workspace token");
+    stacks(&tx, &id, last, actor)
+}
+pub(crate) fn stacks(
+    tx: &Transaction,
+    id: &str,
+    last: u64,
+    actor: Option<&str>,
+) -> Result<[Vec<String>; 2]> {
     // A linked take has one history even when its editor changes hands.
     let child = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM take_links WHERE child=0)",
@@ -351,8 +348,8 @@ pub fn edit_history(path: &Path, expected: &str, actor: Option<&str>) -> Result<
     let mut undo = Vec::new();
     let mut redo = Vec::new();
     {
-        let mut q=tx.prepare("SELECT c.sequence,c.action,c.actor,i.sequence,r.target FROM changes c LEFT JOIN sound_inverses i USING(sequence) LEFT JOIN playlist_reversals r USING(sequence) ORDER BY c.sequence")?;
-        let mut rows = q.query([])?;
+        let mut q=tx.prepare("SELECT c.sequence,c.action,c.actor,i.sequence,r.target FROM changes c LEFT JOIN sound_inverses i USING(sequence) LEFT JOIN playlist_reversals r USING(sequence) WHERE c.sequence<=? ORDER BY c.sequence")?;
+        let mut rows = q.query([last])?;
         while let Some(row) = rows.next()? {
             if row.get::<_, String>(1)? != "edit" {
                 undo.clear();
@@ -385,4 +382,99 @@ pub fn edit_history(path: &Path, expected: &str, actor: Option<&str>) -> Result<
         }
     }
     Ok([undo, redo])
+}
+
+pub(super) fn describe(
+    tx: &Transaction,
+    score: &Value,
+    actor: Option<&str>,
+    offset: i64,
+) -> Result<Option<[Option<String>; 2]>> {
+    if offset != 0 || score.get("playlist").is_none() {
+        return Ok(None);
+    }
+    let (id, last) = store::head(tx)?;
+    let locked = super::protected(tx)?;
+    let actions = stacks(tx, &id, last, actor)?.map(|mut stack| {
+        stack
+            .pop()
+            .filter(|target| !locked && resolve(tx, &id, last, target, score).is_ok())
+    });
+    Ok(Some(actions))
+}
+
+pub(super) fn availability(view: &mut Value, actions: Option<[Option<String>; 2]>) {
+    if let Some(targets) = actions {
+        for (target, op) in targets.into_iter().zip(["undo", "redo"]) {
+            view[format!("can_{op}")] = json!(target.is_some());
+            view[format!("{op}_target")] = json!(target);
+        }
+    }
+}
+
+/// Native gestures append exactly the same receipts as the cold editor.
+/// Only the top of each stack can be applied. Validate it against intervening
+/// edits, including takeover by another actor on a shared take.
+pub(crate) fn groups(
+    tx: &Transaction,
+    id: &str,
+    last: u64,
+    actor: &str,
+    score: &Value,
+) -> Result<store::History> {
+    let mut h = store::History::default();
+    let mut q = tx.prepare("SELECT id FROM operations WHERE actor=? AND sequence<=?")?;
+    h.seen = q
+        .query_map(params![actor, last], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if super::protected(tx)? {
+        return Ok(h);
+    }
+    let mut query = tx.prepare(
+        "SELECT edits,inverse FROM changes JOIN sound_inverses USING(sequence) WHERE sequence=?",
+    )?;
+    for (redo, stack) in stacks(tx, id, last, Some(actor))?.into_iter().enumerate() {
+        let len = stack.len();
+        for (index, token) in stack.into_iter().enumerate() {
+            let sequence = token
+                .rsplit_once('.')
+                .context("missing sequence")?
+                .1
+                .parse()?;
+            let (edits, inverse): (String, String) =
+                query.query_row([sequence], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let edits = serde_json::from_str(&edits)?;
+            let inverse = if index + 1 == len {
+                let Ok(inverse) = resolve(tx, id, last, &token, score) else {
+                    if redo == 0 {
+                        h.undo.clear();
+                    } else {
+                        h.redo.clear();
+                    }
+                    break;
+                };
+                inverse
+            } else {
+                serde_json::from_str(&inverse)?
+            };
+            let (edits, inverse) = if redo == 0 {
+                (edits, inverse)
+            } else {
+                (inverse, edits)
+            };
+            let group = store::Group {
+                id: token,
+                edits,
+                inverse,
+                sequence,
+                changes_solo: false,
+            };
+            if redo == 0 {
+                h.undo.push(group);
+            } else {
+                h.redo.push(group);
+            }
+        }
+    }
+    Ok(h)
 }
