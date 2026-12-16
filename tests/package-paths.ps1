@@ -1,14 +1,14 @@
 # Run from the workspace root after the isolated file-only tests. Never
 # replace installed files or change the workspace's regular build outputs.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string] $Scratch)
+param([Parameter(Mandatory)][string] $Scratch, [string] $FileOnlyDirectory = 'target/file-only/release')
 $ErrorActionPreference = 'Stop'
 $Root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Scratch)
 if (Test-Path -LiteralPath $Root) { throw 'Choose a new regression directory.' }
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
 $OldTarget = $env:CARGO_BUILD_TARGET
 $OldDir = $env:CARGO_TARGET_DIR
-$FileOnly = (Resolve-Path -LiteralPath 'target/file-only/release').Path
+$FileOnly = (Resolve-Path -LiteralPath $FileOnlyDirectory).Path
 function Assert-AuditRejection([string]$Folder, [string]$Expected) {
     try { .\audit.ps1 -Package $Folder } catch {
         if (!$_.Exception.Message.StartsWith($Expected)) { throw }

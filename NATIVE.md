@@ -56,9 +56,11 @@ Use the latest monitor token from the response or its state. Release queues a wr
 {"op":"edit_history","token":"T"}
 ```
 
-Use set_pattern_hit without placement to edit a shared event. Sequence accepts an operations array of musical commands with one outer token. Each success has its own receipt. Check stopped before continuing. The two edit_history arrays contain Undo and Redo targets in stack order.
+Use `set_pattern_hit` without placement to edit every linked occurrence. Either command accepts a complete replacement `note`, `action` set to `insert` with a note or `delete` with an existing event. A detached hit keeps its parent and the local decisions at the time of the copy for comparison and selective Undo. An independent `clone_pattern` makes a separate pattern.
 
-Use branch_take with path and token to retain the current workspace or fork to enter the new one. Read take_links, then use compare_take with the child name, identity and current parent token. Supply those fields, source from the comparison and a zero-based choices array to adopt_take. The selected changes are one reversible edit. Resolve conflicts explicitly with resolve set to take. A changed revision requires another comparison.
+Use `sequence` with an operations array and one outer token. Check `outcomes` for each result and `failed_index` and `stopped` for a partial failure. Only new edits appear in `receipts`. The current `token` also identifies an unchanged score. Use `edit_token` for a new edit and check `changed` before claiming it. Read the two `edit_history` arrays for Undo and Redo targets in stack order. On the parent the desktop shortcuts follow the musician's history. Enter a child take to undo edits there, including an agent's changes, without moving the parent.
+
+Use branch_take with path and token to retain the current workspace or fork to enter the new one. Read take_links, then use compare_take with the child name, identity and current parent token. Supply those fields, source from the comparison and a zero-based choices array to adopt_take. The selected changes are one reversible edit. Resolve conflicts explicitly with resolve set to take. A changed revision requires another comparison. Include all indices listed in each decision's `requires`. New take links appear in the parent's Takes menu while it plays. Use `route_effect` with `track`, `effect` and `connected` to park and restore an insert at its place in the chain.
 
 For a warmed stereo WAV use render with out, token, start, stop and one target such as `targets:["score/stem/kit"]`. Preview accepts multiple targets. Use play_graph to inspect the lowered graph. Only pass engine and store for explicit Batch work with a trusted worker. The render command does not silently change execution mode.
 
@@ -159,7 +161,7 @@ The optional `checked` on `adopt` must match the staged digest exactly. The tick
 
 ### Undo a sound while keeping someone else's note
 
-Save the token returned by a reversible adoption, control edit or reversal as R. Inspect the workspace again to get the current token T. Request the resulting whole score before committing. Replace D below with the reviewed preview's digest.
+Save the `edit_token` returned by a reversible adoption, control edit or reversal as R. Inspect the workspace again to get the current token T. Request the resulting whole score before committing. Replace D below with the reviewed preview's digest.
 
 ```json
 {"op":"preview_revert","token":"T","target":"R"}
@@ -219,8 +221,13 @@ The new audio track and clip share a take ID. Read
 renderer identity. Select its track in Source and open **Rendered graph
 and inputs** to edit the graph. **Render a new track** leaves the
 previous result in place. Solo each version or mute one before comparing
-the full mix. Save a graph draft by printing it before closing the song.
-For an audio-only result, use `import`.
+the full mix. Source text is saved as a draft in that workspace. Use
+`graph_drafts` with the current token to read `[take,digest,text]` rows.
+Use `save_graph_draft` with token, take, recipe digest, `prior` and `draft`
+for a conditional update. Null means no draft. A draft can contain
+incomplete text. It does not affect the pinned graph, inputs or audio.
+Adopt the print with its recipe and dependent media. For an audio-only
+result, use `import`.
 
 ### Private audition and write outcomes
 

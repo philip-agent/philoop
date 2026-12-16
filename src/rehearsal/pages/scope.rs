@@ -71,6 +71,16 @@ fn scope_bank() {
 }
 
 fn gesture(control: &str, shared: bool) {
+    let mut film = motion::Film(
+        if shared {
+            "shared"
+        } else if control == "velocity" {
+            "velocity"
+        } else {
+            "move"
+        },
+        0,
+    );
     let mut d = focus();
     click(&mut d, "only-here");
     if shared {
@@ -83,10 +93,19 @@ fn gesture(control: &str, shared: bool) {
     let a = d.app.pages.probes[control];
     d.motion(a);
     d.button(a, true);
+    film.snap(
+        &mut d,
+        if shared {
+            "Shared pattern. All linked repeats."
+        } else {
+            "This hit only. Repeat eight."
+        },
+    );
     for n in 1..=5 {
         let to = a + vec2(delta * n as f32 / 5., 0.);
         d.motion(to);
         eprintln!("{control} pointer {n} at {to:?}");
+        film.snap(&mut d, &format!("{control} movement {n} of 5"));
     }
     d.button(a + vec2(delta, 0.), false);
     settle(&mut d, before["token"].as_str().unwrap());
@@ -99,6 +118,10 @@ fn gesture(control: &str, shared: bool) {
         .map(|(x, y)| x.iter().zip(y).filter(|(a, b)| a != b).count())
         .collect();
     eprintln!("Shared {shared} {control} changed stereo frames {counts:?}");
+    film.snap(
+        &mut d,
+        &format!("Changed stereo frames by repeat {counts:?}"),
+    );
     assert_eq!(counts.len(), 8);
     let list = &data(&d).playlist;
     for (i, n) in counts.iter().enumerate() {

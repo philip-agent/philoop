@@ -18,7 +18,7 @@ pub fn describe() -> Value {
         "playlist":{
             "route_effect":"track, effect, connected. Reconnecting on the same track restores its previous position.",
             "set_hit":"selection {pattern,placement,event} with velocity or a replacement note. Copies only this placement when linked. set_pattern_hit omits placement and changes every linked occurrence.",
-            "sequence":"token and operations, one receipt per musical edit. Stops at the first failure and retains completed edits.",
+            "sequence":"token and operations, outcomes per operation and receipts only for new edits. Use edit_token for reversal. Check stopped and failed_index for partial failure.",
             "time":"960 ticks per beat, 240 per sixteenth. Markers and audio use frames.",
             "arrange":"One transaction of edits [{path:[...],value:...}]. Omit value to remove an existing entry. Edit playlist.patterns[id].events to change every placement.",
             "note":{"tick":0,"duration":240,"pitch":36,"velocity":95},

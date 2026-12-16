@@ -2,6 +2,7 @@ use super::*;
 
 mod apply;
 mod inspection;
+mod motion;
 mod scope;
 
 pub(super) fn open() -> Desktop {
@@ -851,6 +852,7 @@ fn patch_formatting_survives_receipt_before_follower() {
 
 #[test]
 fn late_ride_under_writer_lock() {
+    let mut film = motion::Film("ride", 0);
     let mut d = open();
     let original = d.reference();
     let before = token(&d);
@@ -864,6 +866,10 @@ fn late_ride_under_writer_lock() {
     compare(&d.pull(128), &original[start..start + 128]);
     d.motion(a);
     d.button(a, true);
+    film.snap(
+        &mut d,
+        "Kit gain held on repeat eight. SQLite writer delayed.",
+    );
     let mut at = start + 128;
     for x in [-36., 24., -14.] {
         let t = Instant::now();
@@ -880,6 +886,13 @@ fn late_ride_under_writer_lock() {
             audio.iter().flatten().map(|v| v.abs()).fold(0f32, f32::max)
         );
         assert!(first.is_some(), "silent gesture");
+        film.snap(
+            &mut d,
+            &format!(
+                "Pointer {x:+} px. First changed sample {} before release.",
+                first.unwrap()
+            ),
+        );
         at += 512;
     }
     d.key(Key::Escape, Modifiers::NONE);
@@ -887,6 +900,10 @@ fn late_ride_under_writer_lock() {
     d.pull(512);
     at += 512;
     compare(&d.pull(256), &original[at..at + 256]);
+    film.snap(
+        &mut d,
+        "Escape restores original gain and audio while the writer is still blocked.",
+    );
     assert_eq!(token(&d), before);
     let t = Instant::now();
     drag(&mut d, "gain-kit", vec2(-30., 0.));
@@ -894,6 +911,7 @@ fn late_ride_under_writer_lock() {
     drop(lock);
     settle(&mut d, &before);
     eprintln!("Release to saved {:?}", t.elapsed());
+    film.snap(&mut d, "Another ride released and saved once.");
     assert_eq!(token(&d).rsplit('.').next(), Some("1"));
     let after = d.reference();
     assert!(original != after);

@@ -75,3 +75,13 @@ cargo test --release --locked --test native standalone_agent_and_mcp -- --nocapt
 See [device-free checks](NATIVE.md#device-free-checks) for the optional processor tests.
 
 The audit checks tracked inputs, the locked workspace graph including build dependencies and the separate runtime tree, active host build scripts, and exact portable contents and hashes. It is a regression guard, not a proof about arbitrary third-party code. The portable folder contains two typed DSP inputs for Flare and Veil. Each engine has another pair of test inputs in the source tree. The optional philoop-python executable is Rust, with RustPython parser crates and waspy for compilation. The binding feature in malachite-nz 0.4.22 is disabled and the audit rejects its activation. The main application has neither parser nor interpreter dependencies. Remaining language references describe the compiler contract, editable drafts, negative compiler fixtures, checks or documentation.
+
+### Offscreen movement rehearsal
+
+Create an empty scratch directory and set `PHILOOP_TRACE_DIR` to its absolute path. Run `cargo test --release --locked --bin philoop -- late_ride_under_writer_lock scope_drag scope_velocity scope_shared --test-threads=1 --nocapture`. The fixtures use synthetic music, Manual output and egui triangles. They write 1536 by 960 RGB frames named `ride000.rgb`, `move000.rgb`, `velocity000.rgb` and `shared000.rgb` in order. The log reports the first changed sample and affected frames. Captions and a pointer overlay mark gesture steps. Playback of these images illustrates order only. Leave the variable unset for timing measurements.
+
+With FFmpeg available, run this in the scratch directory for each prefix.
+
+```sh
+ffmpeg -framerate 2 -f image2 -video_size 1536x960 -pixel_format rgb24 -vcodec rawvideo -i ride%03d.rgb -vf fps=24 -pix_fmt yuv420p ride.mp4
+```
