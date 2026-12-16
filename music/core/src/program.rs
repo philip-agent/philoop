@@ -367,9 +367,13 @@ fn initial(node: &Value, s: &Spec) -> Result<Vec<Event>> {
 pub fn restore(node: &Value) -> Result<Program> {
     Program::restore(&spec(node)?, &node["artifact"])
 }
+pub(crate) struct Voices {
+    pub events: Vec<Vec<Event>>,
+    pub balance: Vec<Vec<(u64, f32)>>,
+}
 /// Allocate bounded independent state in onset / literal ID order. Never steal
 /// a sounding note. Release reserves the voice after gate-off for its tail.
-pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>> {
+pub(crate) fn schedules(score: &Score, kind: &str, id: &str) -> Result<Voices> {
     let node = &score.raw[kind][id];
     // Source and artifact were verified on the cold path. Parameter or
     // note changes do not restore, compile or inspect the artifact.
@@ -379,8 +383,12 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
         .filter(|v| (1..=16).contains(v))
         .context("voices")? as usize;
     let mut lanes = vec![initial(node, &s)?; count];
+    let mut balance = vec![Vec::<(u64, f32)>::new(); count];
     if s.kind == Kind::Effect {
-        return Ok(lanes);
+        return Ok(Voices {
+            events: lanes,
+            balance,
+        });
     }
     // Every lane, including one whose last note was deleted, starts closed.
     // An explicit gate parameter on a free-running source remains in charge.
@@ -421,7 +429,12 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
             .with_context(|| format!("instrument {id}: polyphony exceeded at note {key}"))?;
         free[lane] = b.saturating_add(release);
         let events = &mut lanes[lane];
-        ensure!(n["pan"].as_f64().unwrap_or_default()==0.,"Per-note balance requires a native voice or sampler. Use a processor control or a separate mixer track for {id}.");
+        // Use the very same lane allocation as pitch and gate. Keep the
+        // last balance through release, until the next onset on that lane.
+        let pan = n["pan"].as_f64().unwrap_or_default() as f32;
+        if balance[lane].last().map_or(0., |p| p.1) != pan {
+            balance[lane].push((a, pan));
+        }
         let pitch = n["pitch"].as_f64().context("pitch")?;
         let velocity = n["velocity"].as_f64().context("velocity")?;
         let level = node["params"]["level"].as_f64().unwrap_or(1.);
@@ -463,7 +476,10 @@ pub fn schedules(score: &Score, kind: &str, id: &str) -> Result<Vec<Vec<Event>>>
     for events in &lanes {
         s.validate_events(events)?;
     }
-    Ok(lanes)
+    Ok(Voices {
+        events: lanes,
+        balance,
+    })
 }
 
 /// Expand polyphony into independent Philoop stages with the original
@@ -517,6 +533,26 @@ pub(crate) fn stages(
             let mut stage = json!({"op":"processor","stage":{"spec":source,"artifact":node["artifact"],"events":events}});
             if let Some(ports) = node.get("inputs") {
                 stage["inputs"] = ports.clone();
+            }
+            if let Some(points) = node["voice_balance"]
+                .get(i)
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                let points: Vec<(u64, f32)> = serde_json::from_value(points.clone())?;
+                let curve = |side: f32| {
+                    points
+                        .iter()
+                        .map(|(frame, p)| json!({"frame":frame,"value":1.-(side*p).max(0.)}))
+                        .collect::<Vec<_>>()
+                };
+                let dry = format!("score/dry/{i}/{name}");
+                ensure!(result["nodes"].get(&dry).is_none(), "duplicate dry voice");
+                result["nodes"][&dry] = stage;
+                stage = json!({"op":"patch","inputs":{"input":dry},"graph":{"nodes":{
+                    "L":{"op":"input","channel":0},"R":{"op":"input","channel":1},
+                    "l":{"op":"control","value":1,"events":curve(1.)},"r":{"op":"control","value":1,"events":curve(-1.)},
+                    "left":{"op":"mul","a":"L","b":"l"},"right":{"op":"mul","a":"R","b":"r"}
+                },"outputs":["left","right"]}});
             }
             if lanes.len() == 1 {
                 result["nodes"][name] = stage;

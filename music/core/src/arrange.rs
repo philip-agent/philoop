@@ -330,8 +330,11 @@ fn compile_tracks(
             }
             if op == "processor" {
                 crate::program::verify(node, kind)?;
-                spec["schedules"] =
-                    serde_json::to_value(crate::program::schedules(score, kind, id)?)?;
+                let voices = crate::program::schedules(score, kind, id)?;
+                spec["schedules"] = serde_json::to_value(voices.events)?;
+                if voices.balance.iter().any(|b| !b.is_empty()) {
+                    spec["voice_balance"] = json!(voices.balance);
+                }
             }
             if kind == "effects" {
                 ensure!(

@@ -522,3 +522,57 @@ fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "reviewed Flare source, trusted Philoop typed compiler and Batch"]
+fn typed_python_chord_balance() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("bass.sqlite");
+    let mut client = Caller::start(false)?;
+    let v = client.call(json!({"op":"new","path":path,"bars":1,"playlist":true,"bpm":120}))?;
+    let spec = philoop::typed::template("instrument")?;
+    let parsed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
+    let proposal=client.call(json!({"op":"propose","token":v["token"],"processors":[{"spec":spec,"authorized_digest":parsed.digest(),"id":"low","voices":2,"release":4096,"params":{"edge":0.35}}],"edits":[
+ {"path":["tracks","low"],"value":{"instruments":["low"],"name":"Bass Synth"}},
+ {"path":["playlist","patterns","bass"],"value":{"instrument":"low","name":"Answer","length":3840,"events":{
+ "left":{"tick":0,"pitch":43,"velocity":93,"duration":240},"right":{"tick":0,"pitch":50,"velocity":89,"duration":240}}}},
+ {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0,"lane":2}}]}))?;
+    let built=client.call(json!({"op":"adopt","token":v["token"],"ticket":proposal["ticket"],"checked":proposal["checked"]}))?;
+    let center = client.call(json!({"op":"inspect"}))?;
+    let stereo = client.call(json!({"op":"arrange","token":center["token"],"edits":[
+ {"path":["playlist","patterns","bass","events","left","pan"],"value":-100},
+ {"path":["playlist","patterns","bass","events","right","pan"],"value":100}]}))?;
+    drop(client);
+    let mut client = Caller::start(true)?;
+    let opened = client.call(json!({"op":"open","path":path}))?;
+    assert_eq!(opened["score"], stereo["score"]);
+    let t = &opened["token"];
+    client.call(json!({"op":"authorize","token":t,"identity":built["identities"][0]}))?;
+    let live = |client: &mut Caller, t: &Value| -> Result<Vec<[f32; 2]>> {
+        client.call(json!({"op":"start_monitor","token":t,"visits":[[0,8192]]}))?;
+        let samples = client.call(json!({"op":"pull","token":t,"frames":8192}))?;
+        client.call(json!({"op":"stop_monitor","token":t}))?;
+        Ok(serde_json::from_value(samples["audio"].clone())?)
+    };
+    let heard = live(&mut client, t)?;
+    let offline=client.call(json!({"op":"preview","engine":std::env::var("ENDPIN_BATCH")?,"token":t,"store":root.path().join("store"),"fresh":true,"start":0,"stop":8192,"targets":["score/instrument/low"]}))?;
+    let batch: Vec<[f32; 2]> =
+        serde_json::from_value(offline["targets"]["score/instrument/low"].clone())?;
+    assert_eq!(batch.len(), 8192);
+    assert!(batch == heard);
+    let restore =
+        client.call(json!({"op":"reverse_edit","token":t,"target":stereo["edit_token"]}))?;
+    assert_eq!(restore["score"], center["score"]);
+    let mut head = restore["token"].clone();
+    for (i, other) in ["right", "left"].into_iter().enumerate() {
+        let single=client.call(json!({"op":"set_pattern_hit","token":head,"selection":{"pattern":"bass","event":other},"action":"delete"}))?;
+        let mono = live(&mut client, &single["token"])?;
+        assert!(mono[6000..6200].iter().any(|f| f[i].abs() > 0.001));
+        assert!(heard.iter().zip(&mono).all(|(x, y)| x[i] == y[i]));
+        head = client.call(
+            json!({"op":"reverse_edit","target":single["edit_token"],"token":single["token"]}),
+        )?["token"]
+            .clone();
+    }
+    Ok(())
+}

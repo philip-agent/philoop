@@ -133,6 +133,11 @@ pub enum Edit {
         value: f32,
         ramp: u32,
     },
+    VoiceSchedule {
+        id: u64,
+        events: Vec<crate::processor::Event>,
+        balance: Vec<(u64, f32)>,
+    },
     Schedule {
         id: u64,
         events: Vec<crate::processor::Event>,
@@ -718,13 +723,23 @@ impl Session {
                     ensure!(finite(level), "non-finite level");
                     changes.push(Change::Level(index(&id)?, level, ramp));
                 }
-                Edit::Schedule { id, events } => {
+                change @ (Edit::Schedule { .. } | Edit::VoiceSchedule { .. }) => {
+                    let (id, events, balance) = match change {
+                        Edit::Schedule { id, events } => (id, events, vec![]),
+                        Edit::VoiceSchedule {
+                            id,
+                            events,
+                            balance,
+                        } => (id, events, balance),
+                        _ => unreachable!(),
+                    };
                     let spec = schedules
                         .get(&id)
                         .or_else(|| self.schedules.get(&id))
                         .and_then(Option::as_ref)
                         .context("no scheduled processor")?;
                     let mut schedule = crate::processor::Schedule::new(spec, events)?;
+                    schedule.set_balance(balance)?;
                     schedule.admit(&self.processor_budget)?;
                     changes.push(Change::Schedule(index(&id)?, schedule));
                 }

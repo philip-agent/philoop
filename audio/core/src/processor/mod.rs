@@ -479,6 +479,7 @@ impl Processor {
 // and replacing a long automation curve independent of elapsed time.
 pub(crate) struct Schedule {
     lanes: Arc<Vec<Vec<Event>>>,
+    balance: Arc<[(u64, f32)]>,
     lease: Option<Lease>,
 }
 
@@ -529,13 +530,23 @@ impl Schedule {
         }
         Ok(Self {
             lanes: Arc::new(lanes),
+            balance: Arc::default(),
             lease: None,
         })
+    }
+    pub(crate) fn set_balance(&mut self, points: Vec<(u64, f32)>) -> Result<()> {
+        ensure!(
+            points.windows(2).all(|w| w[0].0 < w[1].0)
+                && points.iter().all(|(_, p)| (-1.0..=1.0).contains(p)),
+            "Invalid voice balance"
+        );
+        self.balance = points.into();
+        Ok(())
     }
     pub(crate) fn admit(&mut self, budget: &Budget) -> Result<()> {
         self.lease = Some(Lease::reserve(
             &budget.events,
-            self.lanes.iter().map(Vec::len).sum(),
+            self.lanes.iter().map(Vec::len).sum::<usize>() + self.balance.len(),
             2_000_000,
         )?);
         Ok(())
@@ -545,6 +556,7 @@ impl Schedule {
     pub(crate) fn shared(&self) -> Self {
         Self {
             lanes: self.lanes.clone(),
+            balance: self.balance.clone(),
             lease: None,
         }
     }
@@ -556,6 +568,10 @@ pub struct Scheduled {
     lease: Option<Lease>,
 }
 impl Scheduled {
+    pub fn with_balance(mut self, points: Vec<(u64, f32)>) -> Result<Self> {
+        self.schedule.set_balance(points)?;
+        Ok(self)
+    }
     pub(crate) fn template(&self) -> (Program, Schedule) {
         (self.processor.program.clone(), self.schedule.shared())
     }
@@ -611,10 +627,20 @@ impl Effect for Scheduled {
             }
         }
         self.chase = false;
-        self.processor.sample(input).unwrap_or_else(|f| {
+        let mut out = self.processor.sample(input).unwrap_or_else(|f| {
             self.processor.fault = Some(f);
             [f32::NAN; 2]
-        })
+        });
+        let n = self
+            .schedule
+            .balance
+            .partition_point(|(at, _)| *at <= frame);
+        if n > 0 {
+            let pan = self.schedule.balance[n - 1].1;
+            out[0] *= 1. - pan.max(0.);
+            out[1] *= 1. + pan.min(0.);
+        }
+        out
     }
 }
 

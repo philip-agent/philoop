@@ -482,13 +482,18 @@ impl Audio {
             .with_context(|| format!("{kind}/{key}"))?;
         let program = crate::program::restore(node)?;
         let mut ids = vec![];
-        for events in crate::program::schedules(score, kind, key)? {
+        let voices = crate::program::schedules(score, kind, key)?;
+        for (events, balance) in voices.events.into_iter().zip(voices.balance) {
             let id = if kind == "effects" {
                 dest
             } else {
                 self.bus(Some(dest), [1.; 2], edits)
             };
-            let effect = Box::new(program.scheduled(score.rate, events)?);
+            let effect = Box::new(
+                program
+                    .scheduled(score.rate, events)?
+                    .with_balance(balance)?,
+            );
             edits.push(Edit::Insert { id, effect });
             ids.push(id);
         }
@@ -663,11 +668,14 @@ impl Audio {
             if keys.contains(&(kind.clone(), id.clone()))
                 || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
             {
-                for (&id, events) in buses
-                    .iter()
-                    .zip(crate::program::schedules(score, kind, id)?)
+                let voices = crate::program::schedules(score, kind, id)?;
+                for ((&id, events), balance) in buses.iter().zip(voices.events).zip(voices.balance)
                 {
-                    edits.push(Edit::Schedule { id, events });
+                    edits.push(Edit::VoiceSchedule {
+                        id,
+                        events,
+                        balance,
+                    });
                 }
             }
         }
