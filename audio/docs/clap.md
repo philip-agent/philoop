@@ -9,14 +9,14 @@ Use `--memory-mb` to set a memory limit.
 
 ## Reproducible local check
 
-Run `cargo test --manifest-path core/Cargo.toml --locked --test native_batch clap_recalls`
+Run `cargo test --locked --test native_batch clap_recalls`
 from the repository root. With GCC or Clang available, the test builds a gain
 fixture in a temporary directory and exercises probes, renders, monitoring and
 worker failures in child processes. To keep the fixture for graph experiments,
 build it separately.
 
 ```sh
-gcc -std=c11 -shared -fPIC -O2 -o gain.clap tests/fixture.clap.c
+gcc -std=c11 -shared -fPIC -O2 -o gain.clap ../tests/fixtures/gain.clap.c
 ```
 
 After adding a stereo source named `source`, use this node, substituting the absolute module path. The project must have at least 513 frames.

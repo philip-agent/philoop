@@ -74,7 +74,7 @@ jobs:
         shell: pwsh
         run: |
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
-          ./package.ps1 -Destination ./dist/Philoop
+          ./tools/package.ps1 -Destination ./dist/Philoop
           $env:PHILOOP_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/philoop-python.exe).Path
           cargo test --locked --release --bin philoop typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

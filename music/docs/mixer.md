@@ -10,7 +10,7 @@ Stock wave choices are sine (default), triangle, saw, square and deterministic n
 
 ## Starter v1
 
-The default registry and `philoop_music::starter::registry()` share the [Rust instrument](../core/src/starter/v1.rs) compiled into Philoop. Archive `starter::SOURCE` under a fresh relative path and include the file's SHA-256 in `files`. The following instrument declaration uses the same delay as the 108 BPM demo at 48 kHz.
+The default registry and `philoop_music::starter::registry()` share the [Rust instrument](../src/starter/v1.rs) compiled into Philoop. Archive `starter::SOURCE` under a fresh relative path and include the file's SHA-256 in `files`. The following instrument declaration uses the same delay as the 108 BPM demo at 48 kHz.
 
 ~~~json
 {"op":"native","source":"Starter.rs","params":{"voice":"Keys","delay":20000}}

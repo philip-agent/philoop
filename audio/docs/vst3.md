@@ -8,7 +8,7 @@ Supply an external [Steinberg VST3 SDK](https://github.com/steinbergmedia/vst3sd
 
 ```powershell
 $env:VST3_SDK = 'D:\SDKs\vst3sdk'
-cargo run --manifest-path core/Cargo.toml --locked --example build_vst3
+cargo run --locked --example build_vst3
 .\philoop-render.cmd scan
 $env:PHILOOP_MSED_VST3 = 'C:\Program Files\Common Files\VST3\MSED.vst3'
 .\philoop-render.cmd probe $env:PHILOOP_MSED_VST3
@@ -34,4 +34,4 @@ Use [plugin nodes](format.md#other-nodes). Pass absolute module paths, plain dec
 
 The processor needs one default input bus and one default output bus with equal width. Input and output use planar float32, up to 512 frames per block, with exact render length. The host supplies the sample rate, project sample position and playing flag. Latency and tail values are probe-time reports only. Align parallel paths explicitly and add silent input for tails. This adapter does not implement instruments, MIDI, auxiliary buses, dynamic routing changes, tempo sync, editor windows, inter-component messaging or a live callback. Plugins requiring those interfaces may fail.
 
-A historical isolated test on MSED 3.13 returned 12 parameters and two channels each way. At 48 kHz, a 96,035-frame stereo signal with both channels fixed at 0.25 remained unchanged up to a MidMute step at frame 48,007. The first observed difference was frame 48,008 and both channels settled to silence. A fresh worker loaded a 306-byte state blob and rendered silence with no automation. The adapter scheduling tests run without a module. For explicit integration against trusted software, set `PHILOOP_MSED_VST3` and `PHILOOP_VST3_ADAPTER` and run `cargo test --locked --manifest-path core/Cargo.toml --test native_batch vst3_steps -- --ignored`.
+A historical isolated test on MSED 3.13 returned 12 parameters and two channels each way. At 48 kHz, a 96,035-frame stereo signal with both channels fixed at 0.25 remained unchanged up to a MidMute step at frame 48,007. The first observed difference was frame 48,008 and both channels settled to silence. A fresh worker loaded a 306-byte state blob and rendered silence with no automation. The adapter scheduling tests run without a module. For explicit integration against trusted software, set `PHILOOP_MSED_VST3` and `PHILOOP_VST3_ADAPTER` and run `cargo test --locked --test native_batch vst3_steps -- --ignored`.

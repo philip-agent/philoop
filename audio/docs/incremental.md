@@ -5,8 +5,7 @@ philoop-render plan examples/native.json --start 0 --stop 12000
 philoop-render preview examples/native.json --window 0 400 --window 480 1000 --wav a.wav --wav b.wav
 ~~~
 
-
-Omit both endpoints to plan a complete render. The planner validates the graph, hashes declared inputs and reads relevant cache metadata. It does not run project code, load plugin binaries or write the store. A plan describes the store at inspection time. Workers check hashes on actual cache reads. Concurrent publication or damaged objects may change the outcome.
+Omit both endpoints to plan a complete render. The planner validates the graph, hashes declared inputs and reads relevant cache metadata. If you supply `--base`, it also [verifies the entire base](revisions.md#what-is-shared), including retained audio, state and checkpoints, even with `--fresh`. It does not run project code, load plugin binaries or write the store. A plan describes the store at inspection time. Workers check hashes on actual cache reads. Concurrent publication or damaged objects may change the outcome.
 
 | Node field | Interpretation |
 | --- | --- |
@@ -23,7 +22,9 @@ Omit both endpoints to plan a complete render. The planner validates the graph, 
 
 ## Compare distant moments
 
-Specify an ordered array of `windows` or repeat `--window`. Overlapping demands share work. Each result clip records its offset in the packed target. Use `batch::local::run` for in-process previews or `batch::iteration::dispatch` with `action: "host_preview"` for disposable jobs. Its callback can read an ephemeral NPY via `batch::read_npy` or export via `batch::export_clips` before returning. Use `host_audition` for repeated edits against verified inputs. See [iteration tests](../core/src/batch/tests/iteration.rs) for the baseline request and stamp updates.
+Specify an ordered array of `windows` or repeat `--window`. Overlapping demands share work. Each result clip records its offset in the packed target. Use `batch::local::run` for in-process previews or `batch::iteration::dispatch` with `action: "host_preview"` for disposable jobs. Its callback can read an ephemeral NPY via `batch::read_npy` or export via `batch::export_clips` before returning. Use `host_audition` for repeated edits against verified inputs. See [iteration tests](../src/batch/tests/iteration.rs) for the baseline request and stamp updates.
+
+For several WAVs, give each window its own destination outside the store. `batch::export_clips` checks all paths and finishes encoding every window before publishing the first file. Replacement is atomic per file. If another process locks a later destination, an earlier WAV may already have been replaced. Use fresh paths to preserve the originals.
 
 A `kernel` with `capabilities.range=true` promises equivalence to a crop from a fresh full render. Use `history` and `lookahead` to widen its work interval. Index notes in absolute frames, including notes already sounding at the window start. Use index-addressed random data, and declare `event_causal` only if later events cannot affect earlier output. See [Pulse](../examples/pulse/sound.rs). Stateful code can instead use [fixed blocks](checkpoints.md).
 

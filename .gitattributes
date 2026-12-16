@@ -1,3 +1,4 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
 Cargo.lock text eol=lf
-examples/*.py text eol=lf
-music/core/src/starter/v1.rs text eol=lf
+music/src/starter/v1.rs text eol=lf

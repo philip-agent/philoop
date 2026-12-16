@@ -1,6 +1,6 @@
 # Operating Philoop
 
-Use the [Philoop workspace](../SESSION.md#integration-build) and its root lock. Commands here assume `audio/`. Start with [README.md](README.md) and [the processor contract](docs/format.md). This checkout contains a library, CLI and editable projects. The instrument and effect code lives with each project.
+Use the [Philoop workspace](../docs/testing.md#integration-build) and its root lock. Commands here assume `audio/`. Start with [README.md](README.md) and [the processor contract](docs/format.md). This checkout contains a library, CLI and editable projects. The instrument and effect code lives with each project.
 
 Follow the [shared editing, verification and review guidance](../AGENTS.md).
 

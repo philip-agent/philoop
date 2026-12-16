@@ -2,7 +2,7 @@
 
 For `batch::local::run` declare `"capabilities":{"block":512,"checkpoint_every":8,"lookahead":2}` on a `kernel`. Process on a fixed grid from zero. Return a Signal with `stop-start` frames. The last block can be short. Inputs contain the current block. `future` supplies up to two following frames per input in this example, and is empty at the end. Events are local with stable ties. Read and replace `state` bytes for each block. Initial state is empty. Include all history needed to resume independently of prior calls, and keep a stable output width.
 
-Use the [accumulator](../core/tests/author.rs) for a small numerical reference. It tests a lookahead across a boundary, staggered edits, sparse reads, cache-independent comparison and saved bytes. [More regression cases](../core/src/batch/tests/checkpoints.rs) cover corrupted state and changed dependencies. The [stage API](processors.md) also supports explicit in-memory state capture for compiled DSP.
+Use the [accumulator](../tests/author.rs) for a small numerical reference. It tests a lookahead across a boundary, staggered edits, sparse reads, cache-independent comparison and saved bytes. [More regression cases](../src/batch/tests/checkpoints.rs) cover corrupted state and changed dependencies. The [stage API](processors.md) also supports explicit in-memory state capture for compiled DSP.
 
 Both `Block.events` and `Block.node["events"]` contain exactly the events in
 `[start,stop)` in frame order. Equal-frame events retain their authored order.

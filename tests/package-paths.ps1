@@ -10,7 +10,7 @@ $OldTarget = $env:CARGO_BUILD_TARGET
 $OldDir = $env:CARGO_TARGET_DIR
 $FileOnly = (Resolve-Path -LiteralPath $FileOnlyDirectory).Path
 function Assert-AuditRejection([string]$Folder, [string]$Expected) {
-    try { .\audit.ps1 -Package $Folder } catch {
+    try { .\tools\audit.ps1 -Package $Folder } catch {
         if (!$_.Exception.Message.StartsWith($Expected)) { throw }
         Write-Host "Rejected as expected: $($_.Exception.Message)"
         return
@@ -26,8 +26,8 @@ try {
         Copy-Item -LiteralPath (Join-Path $FileOnly $Name) -Destination $Stale
     }
     $Good = Join-Path $Root 'Target Variant'
-    .\package.ps1 -Destination $Good
-    .\audit.ps1 -Package $Good
+    .\tools\package.ps1 -Destination $Good
+    .\tools\audit.ps1 -Package $Good
     $Binaries = @(Get-ChildItem -LiteralPath $Good -Filter '*.exe' -File)
     if ($Binaries.Count -ne 6) { throw 'Expected six shipped executables.' }
     foreach ($Binary in $Binaries) {

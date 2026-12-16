@@ -29,7 +29,7 @@ node dependencies. Review private material before sharing a checkout.
 
 ## Registered kernels
 
-The [Pulse score](../examples/pulse/project.json) uses `op: "kernel"`. Supply `source` relative to the project, an optional `function`, arbitrary JSON `params`, `files`, named `inputs`, `automation`, and an `events` array of objects containing integer `frame`. The source is archived and hashed as data. A trusted caller supplies its compiled function to [batch::local::run](../core/src/batch/local.rs). Verify the source matches the binary as in [studio](../examples/studio.rs). Set `kernel_identity` to distinguish external settings or dependencies. Use `cache:false` when they cannot be captured.
+The [Pulse score](../examples/pulse/project.json) uses `op: "kernel"`. Supply `source` relative to the project, an optional `function`, arbitrary JSON `params`, `files`, named `inputs`, `automation`, and an `events` array of objects containing integer `frame`. The source is archived and hashed as data. A trusted caller supplies its compiled function to [batch::local::run](../src/batch/local.rs). Verify the source matches the binary as in [studio](../examples/studio.rs). Set `kernel_identity` to distinguish external settings or dependencies. Use `cache:false` when they cannot be captured.
 
 The callback receives `Block` and returns `Result<Signal>`. Read planar f32 rows by port, use `curve(key,default)` for f64 controls and `uniform(index)` for deterministic seeded noise. Allocate the exact channel count and `stop-start` frames. Events are stably ordered. Whole and range kernels receive all events. For range, history and state promises see [planning](incremental.md) and [checkpoints](checkpoints.md).
 

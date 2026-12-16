@@ -14,13 +14,13 @@ together so you can revise the selection.
 
 ## Inspect what was recorded
 
-Supply a trusted Philoop audio executable as PATH for capture. The default production trial uses no hardware. A file-only rehearsal requires fresh output names.
+For `capture`, pass the absolute path to the trusted `philoop-output` executable as the `PATH` argument of `philoop-score PATH`. The default production trial uses no hardware. A file-only rehearsal requires fresh output names.
 
 ~~~json
 {"op":"capture","plan":{"mode":"rehearse","source":"input.wav","backing":"bed.wav","take":"dry.wav","monitor_file":"heard.wav","route":[[10,90],[10,90]]}}
 ~~~
 
-Keep the observed report distinct from intended visits. Use `backing_slices`, `performance_project` or `monitor_project` with report and applicable relative source/backing filenames for replay. Only request record, play or perform for explicitly authorized devices. Monitor effects accept plugin chains and approved processor chains. For asynchronous control or live graph replacement use Philoop’s batch::session::run directly.
+Keep the observed report distinct from intended visits. Use `backing_slices`, `performance_project` or `monitor_project` with report and applicable relative source/backing filenames for replay. Only request record, play or perform for explicitly authorized devices. Monitor effects accept plugin chains and approved processor chains. For asynchronous control or live graph replacement, use the [Rust transport controller](../../audio/docs/transport.md#rust-controller).
 
 Send report, take (a score key), region (two backing frames) and optional alignment to `passes`. Pass the same fields plus a zero-based visit to `punch` for a score clip. Visit counts continuous complete occurrences, including those with damaged audio. A damaged occurrence fails without substituting another one.
 

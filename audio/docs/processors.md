@@ -1,19 +1,19 @@
 # Editable stereo processors
 
-Can a change to the voicing of a reed leave a sustained part and the history of a bus effect intact? Build one [C voice](../core/examples/processors/reed.json) per overlapping note, route them into a [Faust effect](../core/examples/processors/fold.json), and change just one event list. Compare the result with a fresh run of the revised score. Keep both source and compiled versions so the first sound remains available.
+Can a change to the voicing of a reed leave a sustained part and the history of a bus effect intact? Build one [C voice](../src/processor/reed.json) per overlapping note, route them into a [Faust effect](../../tests/fixtures/processors/fold.json), and change just one event list. Compare the result with a fresh run of the revised score. Keep both source and compiled versions so the first sound remains available.
 
 The public API is `philoop_engine::processor`. The Rust session renderer runs the same WebAssembly instruction stream at every output speed. A small freestanding ABI lets several established compilers share isolation, memory limits, event timing, fault handling and replay. An interpreter costs CPU, but permits instruction metering and avoids dynamic native module loading, JIT executable pages and per-platform binaries in the song. There is no application rebuild or Python dependency when changing DSP.
 
 ## First render
 
-Build `cargo build --manifest-path core/Cargo.toml --release --locked`. For headless systems add `--no-default-features --target-dir ../target/file-only` and use the CLI under `../target/file-only/release`. Ask the native executable for `describe --section processors --pretty`. Paths indicate discovery only. The tests below actually compile the sources. Use absolute paths to trusted executables, or an operator-controlled PATH. The two examples require Clang with wasm32, wasm-ld and Faust.
+Build `cargo build --release --locked`. For headless systems add `--no-default-features --target-dir ../target/file-only` and use the CLI under `../target/file-only/release`. Ask the native executable for `describe --section processors --pretty`. Paths indicate discovery only. The tests below actually compile the sources. Use absolute paths to trusted executables, or an operator-controlled PATH. The two examples require Clang with wasm32, wasm-ld and Faust.
 
 Only run the following from a trusted checkout after reviewing **these specific example files**. In a product, get authorization independently for the exact reviewed Spec digest and retain the resulting artifact identity. Never automatically approve a digest from a download, an agent-generated file or a project manifest.
 
 ```powershell
 $bin = "..\target\release\philoop-render.exe"
 $parts = foreach ($name in "reed","fold") {
-    $file = "core/examples/processors/$name.json"
+    $file = if ($name -eq "reed") { "src/processor/reed.json" } else { "../tests/fixtures/processors/$name.json" }
     $spec = & $bin processor-inspect $file | ConvertFrom-Json
     if ($LASTEXITCODE) { throw "Inspection failed" }
     & $bin processor-build $file --authorize $spec.digest | ConvertFrom-Json
@@ -47,7 +47,7 @@ if ($LASTEXITCODE) { throw "Chain inspection failed" }
 
 ## Supported source profiles
 
-The [examples](../core/examples/processors) are independent DSP sources inside editable JSON. This is a restricted freestanding target. No libc, system I/O, package manager, implicit dependencies, plugins, arbitrary compiler flags, dynamic initialization or runtime allocator is provided. A missing symbol, unsupported layout or missing tool is an error.
+The [processor fixtures](../../tests/fixtures/processors) are independent DSP sources inside editable JSON. This is a restricted freestanding target. No libc, system I/O, package manager, implicit dependencies, plugins, arbitrary compiler flags, dynamic initialization or runtime allocator is provided. A missing symbol, unsupported layout or missing tool is an error.
 
 | Spec language | Tested source and toolchain on Windows x64 |
 | --- | --- |
@@ -56,7 +56,7 @@ The [examples](../core/examples/processors) are independent DSP sources inside e
 | `rust` | `warm.json`, rustc 1.98.1 with matching wasm32-unknown-unknown core. Define `fn tick(rate:f32, knobs:&[f32;32], input:[f32;2])->[f32;2]`. A single no_std translation unit is emitted directly as an object without Cargo or build scripts. |
 | `faust` | `fold.json`, [Faust](https://faustdoc.grame.fr/manual/compiler/) 2.95.5 single-precision C export and a small UI architecture. Zero or two inputs, two outputs. Match every writable zone by label. Sliders, buttons and numeric entries are supported. Only elementary arithmetic and a small set of builtins such as fabsf, floorf and sqrtf are available. |
 | `cmajor` | `echo.json`, [Cmajor](https://github.com/cmajor-lang/cmajor) 1.0.3209. Experimental adapter tied to the one-frame llvm-wasm32 export and generated layout. One stereo stream input for effects, float value inputs in control order and one stereo stream output. A fixed manifest is generated locally. The JS exporter supplies endpoint and size metadata only. No JS executes. State limited to 32 KiB. Recheck the layout against each new compiler. |
-| `python` | [Arc](../core/examples/processors/arc.py) and [Glaze](../core/examples/processors/glaze.py), RustPython parser 0.4.0 and [Waspy](https://crates.io/crates/waspy/1.0.0) 1.0.0 in a separate locked compiler. No external linker. |
+| `python` | [Arc](../../tests/fixtures/processors/arc.py) and [Glaze](../../tests/fixtures/processors/glaze.py), RustPython parser 0.4.0 and [Waspy](https://crates.io/crates/waspy/1.0.0) 1.0.0 in a separate locked compiler. No external linker. |
 
 **Existing Cmajor archives.** Early builds assumed stream offsets and could produce silence for reordered declarations. Restoring such an archive preserves its original audio, including silence. Explicitly review and rebuild the source using the layout-aware adapter, audition the result, and independently approve the new artifact digest before adoption. Nothing replaces an approved build automatically.
 
@@ -91,8 +91,8 @@ Each instance also keeps a 128 KiB reset image. Session admission covers at most
 ## Verification
 
 ```sh
-cargo test --manifest-path core/Cargo.toml --locked
-cargo test --manifest-path core/Cargo.toml --release --locked --test processors -- --include-ignored --nocapture --test-threads 1
+cargo test --locked
+cargo test --release --locked --test processors -- --include-ignored --nocapture --test-threads 1
 ```
 
 The second command opts into compilation of reviewed synthetic sources, including intentionally faulting guests. Filter by `native_proof` for the C and Faust smoke test. `revise_replay_and_export` compares paced capture to an export in a fresh process with an empty PATH, edits both sources, rejects an invalid build and checks recovery. `chord_edits_jump_stop_and_cost` compares overlapping voices through a shared insert after changing a note and parameter mid-play. `more_languages` checks C++, Rust and Cmajor against expected impulse responses. No speaker or microphone is used.
@@ -101,7 +101,7 @@ For typed Python after selecting the compiler, run the following from the reposi
 
 ```sh
 cargo test --manifest-path python-compiler/Cargo.toml --release --locked
-cargo test --manifest-path core/Cargo.toml --release --locked --test python_dsp -- --include-ignored --nocapture --test-threads 1
+cargo test --release --locked --test python_dsp -- --include-ignored --nocapture --test-threads 1
 ```
 
 This checks both source examples, a different feedback algorithm, time-varying controls, checkpoint recovery, rejection paths, a cold process with an empty PATH and 128-frame costs with concurrent voices. The independent Rust reference reproduces all 48,000 stereo frames from the scalar equations, including control quantization at frame 18003. The archived Stage test checks equivalent Batch, session and monitor output.
@@ -116,4 +116,4 @@ This checks both source examples, a different feedback algorithm, time-varying c
 
 ## Batch and monitor playback
 
-A [processor node](format.md#archived-stages) carries a Stage. Put an instrument on its own bus and feed one or more effects from its output. The authorization for `processor-build` covers the Spec. A distinct approval covers the rendered project or session request, including the executable artifacts and events. Store that decision separately. For an end-to-end Rust example see `approved_batch_and_monitor_match_session` in [the DSP suite](../core/tests/python_dsp.rs).
+A [processor node](format.md#archived-stages) carries a Stage. Put an instrument on its own bus and feed one or more effects from its output. The authorization for `processor-build` covers the Spec. A distinct approval covers the rendered project or session request, including the executable artifacts and events. Store that decision separately. For an end-to-end Rust example see `approved_batch_and_monitor_match_session` in [the DSP suite](../tests/python_dsp.rs).

@@ -7,13 +7,13 @@ The music library resolves timing, arrangement, selection and history for the de
 Follow the [Philoop build](../README.md#build-and-open). Run commands in this reference and its guides from `music/`. The workspace CLI is `../target/release/philoop-score` with `.exe` on Windows. The focused commands below keep their own device-free CLI in `../target/file-only/release`.
 
 ~~~sh
-cargo build --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only
-cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example production -- trial
+cargo build --release --locked --target-dir ../target/file-only
+cargo run --release --locked --target-dir ../target/file-only --example production -- trial
 ~~~
 
-[The example](core/examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, reopens both revisions from the handoff, and checks raw previews against exports.
+[The example](examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, reopens both revisions from the handoff, and checks raw previews against exports.
 
-For a device-free [capture and comp trial](core/examples/comp.rs), set `PHILOOP_OUTPUT` to a trusted `philoop-output` executable. Run `cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
+For a device-free [capture and comp trial](examples/comp.rs), set `PHILOOP_OUTPUT` to a trusted `philoop-output` executable. Run `cargo run --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
 
 Put the executable on PATH or invoke it by its full path. No runtime installation, account, DSP compiler, interpreter or audio device is needed to use stock voices, edit scores, audition arrays or export approved builds. In a shell that supports single-quoted strings, run these in a new project directory.
 
@@ -45,12 +45,12 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 ## Verify
 
 ~~~sh
-cargo fmt --manifest-path core/Cargo.toml --check
-cargo clippy --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --all-targets -- -D warnings
-cargo test --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only
-cargo run --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --example music_audit -- ../dist-music
+cargo fmt --check
+cargo clippy --release --locked --target-dir ../target/file-only --all-targets -- -D warnings
+cargo test --release --locked --target-dir ../target/file-only
+cargo run --release --locked --target-dir ../target/file-only --example music_audit -- ../dist-music
 ~~~
 
-The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution includes the manual and DSP fixtures. Code links and Cargo commands refer to the source repository.
+The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution keeps the manual under `music/` and the DSP fixtures at the same paths as the checkout. Code links and Cargo commands refer to the source repository.
 
 For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `PHILOOP_OUTPUT` and `PHILOOP_RENDER` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `PHILOOP_RENDER` to its CLI to compare independent execution of the typed instrument and insert.

@@ -1,6 +1,5 @@
 [workspace]
-members = ["music/core", "audio/core", "audio/python-compiler"]
-default-members = [".", "music/core", "audio/core", "audio/python-compiler"]
+members = ["app", "music", "audio", "audio/python-compiler"]
 resolver = "2"
 
 [workspace.package]
@@ -10,48 +9,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-philoop-engine = { path = "audio/core", default-features = false }
+philoop-music = { path = "music" }
+philoop-engine = { path = "audio", default-features = false }
 
 [profile.release.package.philoop-python]
 opt-level = 1
-
-[package]
-name = "philoop"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
-default-run = "philoop"
-
-[features]
-default = ["devices"]
-devices = ["philoop-music/devices"]
-
-[dependencies]
-anyhow = "1"
-philoop-music = { path = "music/core" }
-uuid = { version = "1", features = ["v4"] }
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-egui-phosphor = "0.9"
-rfd = "0.15"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-philoop-engine.workspace = true
-base64 = "=0.22.1"
-hound = "3.5"
-tempfile = "3"
-sha2 = "0.10"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
-
-[target.'cfg(windows)'.build-dependencies]
-winresource = "0.1"
-
-[[test]]
-name = "providers"
-harness = false
-
-[dev-dependencies]
-rusqlite = { version = "0.37", features = ["bundled"] }

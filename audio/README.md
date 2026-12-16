@@ -9,7 +9,7 @@ Follow the [Philoop build](../README.md#build-and-open). Run commands in this re
 For files only, add `--no-default-features --target-dir ../target/file-only` to the build below and run the binaries from `../target/file-only/release`. This keeps desktop playback available. If you copy the `build` command from `describe --section transport`, run it from the Philoop workspace root, one level above `audio/`.
 
 ~~~sh
-cargo build --locked --release --manifest-path core/Cargo.toml --bins
+cargo build --locked --release --bins
 ../target/release/philoop-render describe --section api --pretty
 ../target/release/philoop-render inspect examples/native.json
 ../target/release/philoop-render plan examples/native.json --start 12000 --stop 24000 --pretty
@@ -24,10 +24,10 @@ On Windows `.\philoop-render.cmd` forwards to the release binary. Distribute `ph
 
 ## Try the experiments
 
-From `audio/` after the build above, use new directories. Each run saves scores, source, manifests, a revision, a timing report and WAVs. The producer checks fresh, cached and preview output. [Glass Orchard](examples/glass/project.json) combines dispersed tines, moving quad reeds, ducking, feedback and convolution. Compare the sparse and woven JSON scores. [Seven Steps Offshore](examples/trial/README.md) generates two arrangements from a synthetic brush at half rate. The Live example tests a clocked FM score, monitor replay and an overdub.
+From `audio/` after the build above, use new directories. Each run saves scores, source, manifests, a revision, a timing report and WAVs. The producer checks fresh, cached and preview output. [Glass Orchard](examples/glass/project.json) combines dispersed tines, moving quad reeds, ducking, feedback and convolution. Compare the sparse and woven JSON scores. **Seven Steps Offshore** generates a brush at 24 kHz and uses it in straight and swung arrangements at 48 kHz. Compare the two prints, then inspect the timing in `audio/examples/trial/` in the source checkout. The Live example tests a clocked FM score, monitor replay and an overdub.
 
 ~~~sh
-cargo build --locked --release --manifest-path core/Cargo.toml --example studio
+cargo build --locked --release --example studio
 ../target/release/examples/studio examples/pulse/project.json artifacts-pulse
 ../target/release/examples/studio examples/glass/project.json artifacts-glass
 ../target/release/examples/studio glass artifacts-variations

@@ -1,0 +1,28 @@
+[package]
+name = "philoop-music"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Keep development tools available via cargo run --example without shipping extra binaries.
+[[example]]
+name = "music_audit"
+path = "../tools/music_audit.rs"
+
+[features]
+devices = ["philoop-engine/devices"]
+
+[dependencies]
+philoop-engine.workspace = true
+hound = "3.5"
+anyhow = "1"
+num-rational = "0.4"
+num-bigint = "0.4"
+num-traits = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "arbitrary_precision"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = "3"

@@ -1,19 +1,19 @@
 # Author a song through Rust or JSON
 
 Can two overlapping notes keep their release when the effect drive changes?
-The [device-free trial](../core/tests/project.rs) plays the old song,
+The [device-free trial](../tests/project.rs) plays the old song,
 builds alternate source, rejects a trap and a stale proposal, edits pitch
 and drive together, then checks the original audio again after Undo.
 
 [Build with Cargo](native.md#build-with-cargo).
-Review the [C reed](../examples/processors/reed.json), [Faust
-insert](../examples/processors/fold.json) and test code before running
+Review the [C reed](../../audio/src/processor/reed.json), [Faust
+insert](../../tests/fixtures/processors/fold.json) and test code before running
 the explicit compiler trial. Select trusted compiler binaries with
 `PHILOOP_CLANG`, `PHILOOP_WASM_LD` and `PHILOOP_FAUST`, or use a
 trusted toolchain PATH. Only the build step needs compilers.
 
 ~~~sh
-cargo test --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --test project native_proof -- --ignored --nocapture
+cargo test --release --locked --target-dir ../target/file-only --test project native_proof -- --ignored --nocapture
 ~~~
 
 ## One contract for scripts and hosts
@@ -193,10 +193,10 @@ fuel, memory, schedule and bus budgets. Measure timing on the target host.
 
 ### Typed Python
 
-Try the [pulse instrument](../examples/processors/pulse.py) and
-[shimmer insert](../examples/processors/shimmer.py). Their complete
-[instrument](../examples/processors/pulse.json) and
-[effect](../examples/processors/shimmer.json) specs use `"language":"python"`
+Try the [pulse instrument](../../tests/fixtures/processors/pulse.py) and
+[shimmer insert](../../tests/fixtures/processors/shimmer.py). Their complete
+[instrument](../../tests/fixtures/processors/pulse.json) and
+[effect](../../tests/fixtures/processors/shimmer.json) specs use `"language":"python"`
 in a native `processor` node. Edit the UTF-8 text in `spec.source`. The
 example files match that inline text. They are never loaded by filename.
 
@@ -209,7 +209,7 @@ after edits, build failures, Undo, Redo and revision checkout.
 
 ~~~sh
 cargo build -p philoop-python --release --locked
-cargo test --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only --test typed_python -- --include-ignored --nocapture
+cargo test --release --locked --target-dir ../target/file-only --test typed_python -- --include-ignored --nocapture
 ~~~
 
 Use typed positional float arguments in control order. An instrument's
@@ -223,7 +223,7 @@ recursion fail. The compiler reports line and column in the combined
 `processor.py`, including any inline dependencies prepended to the source.
 No Python interpreter, package resolver or external linker is involved.
 
-The [reviewed compiler](native.md) resolves Python identifiers using
+The [typed DSP compiler](../../audio/docs/processors.md#typed-python) resolves Python identifiers using
 Unicode NFKC and supports `!=`. Diagnostics identify the authored spelling
 and position of a duplicate argument. The project retains every byte of
 the original source, including distinct spellings of the same name.
@@ -260,8 +260,9 @@ and approve its identity explicitly.
 * `listen` takes start and stop frames and returns raw stereo `audio`
   pairs for up to one million frames. Rust `render(path, expected, start,
   stop, registry)` returns a vector of stereo samples. Both warm effects
-  from frame zero. `export` writes the full float32 WAV at `out` and
-  returns the file hash. The same 128-frame manual path checks processor
+  from frame zero. `export` writes a float32 WAV at `out` and returns its hash.
+  Omit the range for the full song or select a `region` or a pair of
+  `start` and `stop` frames. See [listening](listening.md) for stem renders. The same 128-frame manual path checks processor
   faults, applied revision and output clock. No automatic offline fallback.
 * `philoop-score PATH --session` reads one JSON command per line. Start
   with `open` including `actor` and `expected`, then `prepare` with the
@@ -271,7 +272,9 @@ and approve its identity explicitly.
   external changes and faults. Use version from status for gestures and
   epoch for transport. Notes and `["effects","fold","params","drive"]`
   updates replace only affected schedules without rebuilding modules.
-  Structural changes require re-preparation. Use manual output for device-free work.
+  Compatible insert edits can keep playing across a loop. A structural
+  change that the current session cannot accept requires a new preparation.
+  See [in-context playback](native.md#in-context-playback).
 * `publish` creates a sealed sibling revision at `out`, optionally with a
   `decision` object. `fork` creates a separate sibling database.
   `recover` extracts retained input `name` to a new file at `out`.

@@ -15,7 +15,7 @@ Review the paths and device access. Inspect `philoop-render digest request.json`
 
 ## Rust controller
 
-`batch::session::run(&request)` takes the same fields and an absolute trusted `binary` path to the audio helper. It waits by default. For async use `wait:false` with a unique nonempty `token`. Send that token with `control` set to `running`, `command` (with a `message` object), `stop` or `wait` (optional `timeout` seconds). A wait can return false on timeout. Use `release` when finished. Keep the session in the same process. See [tests](../core/tests/session.rs) and [file-only overdub](../examples/takes.rs).
+`batch::session::run(&request)` takes the same fields and an absolute trusted `binary` path to the audio helper. It waits by default. For async use `wait:false` with a unique nonempty `token`. Send that token with `control` set to `running`, `command` (with a `message` object), `stop` or `wait` (optional `timeout` seconds). A wait can return false on timeout. Use `release` when finished. Keep the session in the same process. See [tests](../tests/session.rs) and [file-only overdub](../examples/takes.rs).
 
 ## Boundaries and recovery
 
@@ -37,4 +37,4 @@ Other harnesses can run `philoop-output devices` or `philoop-output run` from th
 {"mode":"rehearse","source":"source.wav","take":"dry.wav","monitor_file":"monitor.wav","output_channels":2,"monitor_gain":0.25,"backing_gain":1,"block":256,"slots":128}
 ~~~
 
-The common fields are `mode`, `output_channels`, `monitor_gain`, `backing_gain`, `block` and `slots`. `record` requires `take`, `frames`, `rate` and `channels`, with optional `input_device`, `backing` and `output_device`. `play` requires `backing` and accepts `output_device`. `rehearse` requires `source` and `take` and accepts `paced`, `monitor_file` and `backing`. See [the plan validator](../core/src/plan.rs) and [the controller](../core/src/batch/session.rs).
+The common fields are `mode`, `output_channels`, `monitor_gain`, `backing_gain`, `block` and `slots`. `record` requires `take`, `frames`, `rate` and `channels`, with optional `input_device`, `backing` and `output_device`. `play` requires `backing` and accepts `output_device`. `rehearse` requires `source` and `take` and accepts `paced`, `monitor_file` and `backing`. See [the plan validator](../src/plan.rs) and [the controller](../src/batch/session.rs).

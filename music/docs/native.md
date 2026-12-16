@@ -17,7 +17,7 @@ there is no durable receipt yet. Poll and inspect before retrying.
 
 ## Build with Cargo
 
-Run `cargo build --manifest-path core/Cargo.toml --release --locked --target-dir ../target/file-only`. Use [authoring](authoring.md) for cold project operations and [session](session.md) for the line protocol.
+Run `cargo build --release --locked --target-dir ../target/file-only`. Use [authoring](authoring.md) for cold project operations and [session](session.md) for the line protocol.
 
 The [workspace](../../Cargo.toml) resolves `philoop-music` and its `philoop-engine` dependency locally.
 Enable `philoop-music/devices` for a
@@ -157,7 +157,7 @@ follower cancels preparation when it observes a new revision from a peer.
 For superseding local intent call `Stop::stop()` directly before enqueueing
 the replacement. A fresh Play or Seek needs the new epoch.
 
-Philoop resolves the score spans and calls Philoop’s `play_context_from`.
+The music library resolves score spans and calls the audio engine’s `play_context_from`.
 The writer advances a private graph through the necessary prefix in
 128-frame chunks and saves state for requested starts. The live engine
 restores this state at discontinuities and loops. It retains no selection
@@ -181,9 +181,9 @@ call can delay cancellation. A failed start never substitutes a cold jump.
 * Scheduled processors, native Patch and Delay support history. Trusted
   stateless inserts may implement `Effect::clone_stateless`. Unsupported
   stateful inserts reject nonzero context starts. This engine version
-  bounds stateful routes to 30 minutes of prefix, 128 distinct nonzero
-  destinations, 12 MiB of estimated state per destination and 64 MiB of
-  total snapshots. Time and memory budgets still depend on the graph.
+  applies [history limits](../../audio/docs/session.md#selections-with-prior-dsp-history)
+  to prefix length, destination count and snapshot memory. Preparation
+  time also depends on the graph.
 
 The device-free `contextual_patch_repeats_and_direct_jumps` test runs
 without a toolchain. After reviewing the C and Faust fixtures, run

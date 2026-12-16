@@ -1,7 +1,13 @@
 # Concurrent editing
 
-Create a Philoop workspace in a trusted project folder. Its sibling origin, input pins and retained evidence are essential. The database can include full recordings and source code even after a score edit removes a reference. Protect the entire folder. For cross-account use set shared true at create, fork or checkout. On Unix this requests normal file creation permissions subject to umask for the database and any new origin. Windows inherits the directory ACL. Use a private folder for private work. Existing files and input permissions never change.
+Create a Philoop workspace in a trusted project folder. Its sibling origin, input pins and retained evidence are essential. The database can include full recordings and source code even after a score edit removes a reference. Protect the entire folder. For cross-account collaboration, review [shared folder permissions](revisions.md) before creating a workspace or take.
 
-Read inspect for a verified view, token for the current head, historical with an expected earlier token for a replayed score. Use changes with since for ordered transactions. Apply an event's edits to a score via apply_edits. A historical view is verified again and can fail if inputs have been lost. Recover retained bytes into a new file using recover. Verify hashes before restoring any original path.
+Use `inspect` for a verified view, `token` for the current head and `historical` with an earlier token in `expected` to replay a score. Fetch ordered transactions with `changes` and `since`. Apply each event’s edits via `apply_edits`. If a missing input prevents replay, [recover the retained bytes](native.md#recovery) to a new file and check the hash before restoring the original.
 
-Always edit with the expected token and a stable actor. Treat conflicts as a request to reconsider. `undo` and `redo` in the cold API move the global cursor with [explicit guards](authoring.md). For editing one actor's gesture after reconnecting use [session](session.md) undo and redo. For a committed sound receipt preview_revert and revert can preserve later independent peer notes. Overlapping changes reject the reversal.
+## Undo and Redo
+
+Use a stable actor and the expected token. After a conflict, inspect the latest score before deciding whether the edit still makes sense.
+
+* **Playlist** — Inspect with your actor. Preview the returned `undo_target` or `redo_target` with `preview_revert`, then send the preview digest as `checked` on `undo` or `redo`. Each reversal appends a receipt. Editors on a linked take share its history. Offsets are for inspection.
+* **Direct timeline** — For scores without a Playlist, the [project API](authoring.md#one-contract-for-scripts-and-hosts) moves the global history cursor. Review the intended offset first.
+* **Live gestures** — Reopen the [session](session.md) with the same actor to reconcile pending operations. For an earlier committed sound change, [reverse its receipt](authoring.md#revert-a-sound-while-keeping-a-peers-later-notes) to preserve unrelated edits.
