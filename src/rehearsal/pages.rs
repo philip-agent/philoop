@@ -2,6 +2,7 @@ use super::*;
 
 mod apply;
 mod inspection;
+mod scope;
 
 pub(super) fn open() -> Desktop {
     let dir = tempfile::tempdir().unwrap();

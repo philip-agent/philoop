@@ -40,6 +40,8 @@ pub struct Editor {
     inspection: Option<inspection::Inspection>,
     pattern: String,
     place: String,
+    // Only a deliberately selected placement can narrow an edit or request.
+    occurrence: Option<String>,
     audio: String,
     note: String,
     piano: bool,
@@ -77,13 +79,23 @@ impl Editor {
             return None;
         }
         let mut scope = json!({"pattern":self.pattern,"event":self.note});
-        if !self.place.is_empty() {
-            if d.playlist.placements.get(&self.place)?.pattern != self.pattern {
+        if let Some(place) = &self.occurrence {
+            if d.playlist.placements.get(place)?.pattern != self.pattern {
                 return None;
             }
-            scope["placement"] = json!(self.place);
+            scope["placement"] = json!(place);
         }
         Some(scope)
+    }
+    pub(super) fn stale_selection(&self, s: &Song, track: &str) -> bool {
+        if !self.audio.is_empty() || self.note.is_empty() {
+            return false;
+        }
+        let Some(d) = &s.pages else { return false };
+        let Some(pattern) = d.playlist.patterns.get(&self.pattern) else {
+            return true;
+        };
+        track_for(d, &pattern.instrument) == Some(track) && self.selection(s, track).is_none()
     }
     pub(crate) fn inspecting(&self) -> bool {
         self.inspection.is_some()
@@ -160,6 +172,8 @@ impl Editor {
         }
         self.pattern = id.into();
         self.place = place.into();
+        self.occurrence = (!place.is_empty()).then(|| place.into());
+        self.only_here = false;
         self.audio.clear();
     }
 }
@@ -311,19 +325,31 @@ impl Studio {
             if let Some(place) = list.placements.get(&self.pages.place) {
                 if place.pattern != self.pages.pattern {
                     let scope = self.canvas.pick;
+                    let note = self.pages.note.clone();
+                    let occurrence = self.pages.occurrence.clone();
+                    let local = self.pages.only_here;
                     self.select_pattern(s, d, &place.pattern, &self.pages.place.clone());
+                    self.pages.occurrence = occurrence;
+                    self.pages.only_here = local;
+                    if list.patterns[&place.pattern].events.contains_key(&note) {
+                        self.pages.note = note;
+                    }
                     // Following a changed assignment isn't a new gesture.
                     // In particular, a passage still takes priority here.
                     if scope == timeline::Pick::None {
                         self.canvas.pick = scope;
                     }
                 }
+            } else if self.pages.occurrence.is_some() {
+                // A vanished placement cannot implicitly turn into a shared selection.
+                self.pages.place.clear();
             } else if !list.patterns.contains_key(&self.pages.pattern) {
                 if let Some((id, p)) = list.placements.first_key_value() {
                     self.select_pattern(s, d, &p.pattern, id);
                 } else if let Some((id, _)) = list.patterns.first_key_value() {
                     self.select_pattern(s, d, id, "");
                 }
+                self.pages.occurrence = None;
                 // Default visual focus does not narrow an agent request.
                 self.canvas.pick = timeline::Pick::None;
             } else {
@@ -475,13 +501,7 @@ impl Studio {
                         .truncate(),
                     );
                     if response.clicked() {
-                        let place = d
-                            .playlist
-                            .placements
-                            .iter()
-                            .find(|(_, p)| p.pattern == *id)
-                            .map_or("", |(id, _)| id);
-                        self.select_pattern(s, d, id, place);
+                        self.select_pattern(s, d, id, "");
                     }
                     if response.double_clicked() {
                         self.pages.page = Page::Material;

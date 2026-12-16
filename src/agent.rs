@@ -1,5 +1,6 @@
 use super::*;
 use bridge::{Catalog, Provider};
+#[cfg(not(test))]
 use rfd::FileDialog;
 use timeline::time;
 
@@ -206,11 +207,20 @@ impl Agent {
 
 impl Studio {
     fn request(&mut self, s: &Song, scope: &Scope, offline: bool) {
+        if matches!(scope,Scope::Sound(track) if self.pages.stale_selection(s,track)) {
+            self.dialog = Dialog::Error(
+                "The selected hit changed. Select a hit or choose the whole song.".into(),
+            );
+            return;
+        }
         if self.agent.request.trim().is_empty() {
             self.dialog = Dialog::Error("Write a request first.".into());
             return;
         }
         if offline {
+            #[cfg(test)]
+            let path = s.workspace.with_file_name("request.json");
+            #[cfg(not(test))]
             let Some(path) = FileDialog::new()
                 .set_directory(s.workspace.parent().unwrap())
                 .set_file_name("Idea.philoop.json")

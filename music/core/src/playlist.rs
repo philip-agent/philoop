@@ -121,15 +121,26 @@ impl Playlist {
 
     /// An occurrence edit is a single reversible change, including any
     /// copy-on-write needed to keep the other placements linked.
-    pub fn edit_hit(
-        &mut self,
+    pub fn hit_edits(
+        &self,
         pattern: &str,
         event: &str,
         placement: Option<&str>,
-        replacement: Note,
+        note: Option<Note>,
+        insert: bool,
         new_id: &str,
-    ) -> Result<()> {
-        let mut target = pattern;
+    ) -> Result<Vec<Value>> {
+        let p = self.patterns.get(pattern).context("Missing pattern")?;
+        ensure!(valid_id(event), "Invalid event ID");
+        let existing = p.events.get(event);
+        ensure!(
+            if insert {
+                existing.is_none() && note.is_some()
+            } else {
+                existing.is_some()
+            },
+            "Missing or replaced selected event"
+        );
         if let Some(id) = placement {
             ensure!(
                 self.placements
@@ -137,25 +148,38 @@ impl Playlist {
                     .is_some_and(|p| p.pattern == pattern),
                 "Selection no longer refers to this placement"
             );
-            if self
-                .placements
+        }
+        if existing == note.as_ref() {
+            return Ok(Vec::new());
+        }
+        if let Some(id) = placement.filter(|_| {
+            self.placements
                 .values()
                 .filter(|p| p.pattern == pattern)
                 .nth(1)
                 .is_some()
-            {
-                self.clone_at(id, new_id)?;
-                target = new_id;
+        }) {
+            ensure!(
+                valid_id(new_id) && !self.patterns.contains_key(new_id),
+                "Choose a new pattern ID"
+            );
+            let mut copy = p.clone();
+            copy.name.push_str(" · copy");
+            if let Some(n) = note {
+                copy.events.insert(event.to_owned(), n);
+            } else {
+                copy.events.remove(event);
             }
+            return Ok(vec![
+                json!({"path":["playlist","patterns",new_id],"value":copy}),
+                json!({"path":["playlist","placements",id,"pattern"],"value":new_id}),
+            ]);
         }
-        *self
-            .patterns
-            .get_mut(target)
-            .context("Missing pattern")?
-            .events
-            .get_mut(event)
-            .context("Missing event")? = replacement;
-        Ok(())
+        let mut edit = json!({"path":["playlist","patterns",pattern,"events",event]});
+        if let Some(n) = note {
+            edit["value"] = json!(n);
+        }
+        Ok(vec![edit])
     }
 
     pub fn clone_at(&mut self, placement: &str, id: &str) -> Result<()> {

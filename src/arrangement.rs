@@ -221,25 +221,40 @@ impl Desk {
                     );
                     None
                 };
-                let mut n = *list
-                    .patterns
-                    .get(pattern)
-                    .and_then(|p| p.events.get(event))
-                    .context("Missing selected event")?;
-                let original = n;
-                if let Some(value) = cmd.get("note") {
-                    n = serde_json::from_value(value.clone())?;
-                } else {
-                    n.velocity = serde_json::from_value(cmd["velocity"].clone())?;
-                }
-                ensure!(original != n, "Nothing to change");
-                list.edit_hit(
+                let insert = cmd["action"] == "insert";
+                let note = match cmd["action"].as_str().unwrap_or("update") {
+                    "delete" => {
+                        ensure!(
+                            cmd.get("note").is_none() && cmd.get("velocity").is_none(),
+                            "Delete takes no note or velocity"
+                        );
+                        None
+                    }
+                    "insert" | "update" if cmd.get("note").is_some() => {
+                        ensure!(cmd.get("velocity").is_none(), "Use a note or velocity");
+                        Some(serde_json::from_value(cmd["note"].clone())?)
+                    }
+                    "update" => {
+                        let mut n = *list
+                            .patterns
+                            .get(pattern)
+                            .and_then(|p| p.events.get(event))
+                            .context("Missing selected event")?;
+                        n.velocity = serde_json::from_value(cmd["velocity"].clone())?;
+                        Some(n)
+                    }
+                    _ => bail!("Use update, insert with note, or delete"),
+                };
+                let edits = list.hit_edits(
                     pattern,
                     event,
                     placement,
-                    n,
+                    note,
+                    insert,
                     &Uuid::new_v4().simple().to_string(),
                 )?;
+                ensure!(!edits.is_empty(), "Nothing to change");
+                return run(json!({"op":"edit","edits":edits}));
             }
             "clone_pattern" => {
                 let id = field(cmd, "id")?;

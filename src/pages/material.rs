@@ -7,11 +7,39 @@ fn note_label(n: u8) -> String {
 fn label(name: &str) -> &str {
     name.split(" · ").next().unwrap_or(name)
 }
-fn event_path(pattern: &str, id: &str) -> Value {
-    json!(["playlist", "patterns", pattern, "events", id])
-}
-
 impl Studio {
+    fn change_hit(&mut self, d: &Pages, event: &str, note: Option<Hit>, insert: bool) {
+        if self.pages.occurrence.as_ref().is_some_and(|id| {
+            d.playlist
+                .placements
+                .get(id)
+                .is_none_or(|p| p.pattern != self.pages.pattern)
+        }) {
+            self.status = "That placement changed. Select a pattern or placement again.".into();
+            return;
+        }
+        let placement = if self.pages.only_here {
+            let Some(place) = self.pages.occurrence.as_deref() else {
+                self.status = "Select the placement again before editing this hit.".into();
+                return;
+            };
+            Some(place)
+        } else {
+            None
+        };
+        match d.playlist.hit_edits(
+            &self.pages.pattern,
+            event,
+            placement,
+            note,
+            insert,
+            &fresh_id(),
+        ) {
+            Ok(edits) if !edits.is_empty() => self.arrange(edits),
+            Ok(_) => {}
+            Err(err) => self.status = err.to_string(),
+        }
+    }
     pub(super) fn material_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
         let list = &d.playlist;
         if let Some(clip) = s
@@ -79,9 +107,9 @@ impl Studio {
             if let Some(row) = pattern.events.get(&self.pages.note) {
                 let mut n = *row;
                 ui.label(RichText::new(note_label(n.pitch)).strong());
-                if place.is_some() && count>1 {
-                    let local=ui.checkbox(&mut self.pages.only_here,"This hit only");
-                    self.pages.probe("only-here",local.rect.center());
+                if self.pages.occurrence.is_some() && count > 1 {
+                    let local = ui.checkbox(&mut self.pages.only_here, "This hit only");
+                    self.pages.probe("only-here", local.rect.center());
                 }
                 ui.label(muted("Tick"));
                 let t = ui.add(DragValue::new(&mut n.tick).range(0..=pattern.length - 1));
@@ -107,14 +135,10 @@ impl Studio {
                     .find_map(|r| released(r, n, self.pages.gesture_epoch))
                     .filter(|n| row != n)
                 {
-                    if self.pages.only_here && place.is_some() && count>1 {
-                        self.page_write(json!({"op":"set_hit","selection":{"pattern":id,"placement":self.pages.place,"event":self.pages.note},"note":n}));
-                    } else {
-                        self.arrange(vec![json!({"path":event_path(&id,&self.pages.note),"value":n})]);
-                    }
+                    self.change_hit(d, &self.pages.note.clone(), Some(n), false);
                 }
                 if ui.button("Delete hit").clicked() {
-                    self.arrange(vec![json!({"path":event_path(&id,&self.pages.note)})]);
+                    self.change_hit(d, &self.pages.note.clone(), None, false);
                 }
             } else {
                 ui.label(muted(if steps {
@@ -260,10 +284,10 @@ impl Studio {
                                 self.pages.note = (*key).clone();
                             }
                             if hit.clicked() {
-                                self.arrange(vec![json!({"path":event_path(&id,key)})]);
+                                self.change_hit(d, key, None, false);
                             }
                         } else if hit.clicked() {
-                            self.draw_hit(&id, pitch, step);
+                            self.draw_hit(d, pitch, step);
                         }
                     } else {
                         p.rule(
@@ -285,7 +309,7 @@ impl Studio {
                         if let Some(&pitch) = rows.get(((at.y - y) / row_h) as usize) {
                             let step = ((at.x - x) / cell) as u64;
                             if step < length {
-                                self.draw_hit(&id, pitch, step);
+                                self.draw_hit(d, pitch, step);
                             }
                         }
                     }
@@ -327,7 +351,7 @@ impl Studio {
                         self.pages.note = key.clone();
                     }
                     if hit.secondary_clicked() {
-                        self.arrange(vec![json!({"path":event_path(&id,key)})]);
+                        self.change_hit(d, key, None, false);
                     }
                     if hit.dragged() {
                         p.outline(r.translate(displacement(&hit)), 3, WHITE);
@@ -342,9 +366,7 @@ impl Studio {
                             .clamp(0, rows.len() as i32 - 1)
                             as usize];
                         self.pages.note = key.clone();
-                        self.arrange(vec![
-                            json!({"path":event_path(&id,key),"value":Hit{tick,pitch,..*n}}),
-                        ]);
+                        self.change_hit(d, key, Some(Hit { tick, pitch, ..*n }), false);
                     }
                 }
             }
@@ -368,7 +390,7 @@ impl Studio {
             }
         });
     }
-    fn draw_hit(&mut self, id: &str, pitch: u8, step: u64) {
+    fn draw_hit(&mut self, d: &Pages, pitch: u8, step: u64) {
         let key = fresh_id();
         let event = Hit {
             pitch,
@@ -377,7 +399,7 @@ impl Studio {
             velocity: 100,
         };
         self.pages.note = key.clone();
-        self.arrange(vec![json!({"path":event_path(id,&key),"value":event})]);
+        self.change_hit(d, &key, Some(event), true);
     }
     fn audio_material(&mut self, ui: &mut Ui, s: &Song, c: &bridge::Clip) {
         ui.heading(&c.name);
