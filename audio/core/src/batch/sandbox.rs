@@ -334,7 +334,7 @@ pub fn run(req: &Value) -> Result<Value> {
     input.rewind()?;
     let sandbox = || -> Result<Value> {
         let config = tempfile::tempdir()?;
-        let name = format!("airlathe-{}", uuid::Uuid::new_v4().simple());
+        let name = format!("philoop-{}", uuid::Uuid::new_v4().simple());
         let (cmd, cleanup) = commands(&docker()?, config.path(), &name, &limits);
         let data = launch(cmd, cleanup, input, limits.timeout, output_limit(&header))?;
         receive(data, &header, &limits, hashes, destination)

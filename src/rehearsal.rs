@@ -196,7 +196,7 @@ fn compare(actual: &[[f32; 2]], reference: &[[f32; 2]]) {
 }
 
 #[test]
-fn night_bloom_all_voices_and_taps_match_endpin() {
+fn night_bloom_all_voices_and_taps_match_score() {
     let mut d = Desktop::open("demo", Output::Manual);
     let root = d.dir.path();
     let path = root.join("test.sqlite");

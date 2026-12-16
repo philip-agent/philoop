@@ -337,7 +337,7 @@ fn start_with(
         thread::sleep(Duration::from_millis(1));
     }
     Ok(thread::Builder::new()
-        .name("airlathe-output".into())
+        .name("philoop-output".into())
         .spawn(move || {
             let _guard = scopeguard::guard((), |_| feedback.failed.store(true, SeqCst));
             let d = lease.data();

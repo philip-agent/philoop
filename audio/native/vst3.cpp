@@ -65,7 +65,7 @@ struct Borrowed : Interface {
 
 struct Host : Borrowed<IHostApplication, IHostApplication_iid> {
     tresult PLUGIN_API getName(String128 name) override {
-        memcpy(name, u"Airlathe", sizeof(u"Airlathe"));
+        memcpy(name, u"Philoop", sizeof(u"Philoop"));
         return kResultOk;
     }
     tresult PLUGIN_API createInstance(TUID, TUID, void** obj) override {

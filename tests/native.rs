@@ -190,18 +190,15 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let edited=cli.call(json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
     let request = json!({"op":"source","token":edited["token"],"kind":"instruments","id":"01"});
     let from_room = cli.call(request)?;
-    let from_endpin = philoop_music::project(
+    let from_score = philoop_music::project(
         &path,
         json!({"op":"source","expected":edited["token"],"kind":"instruments","id":"01"}),
     )?;
-    assert_eq!(
-        from_endpin["builtin"],
-        json!({"name":"starter","version":1})
-    );
-    assert_eq!(from_endpin["text"], philoop::starter::SOURCE);
-    assert_eq!(from_room["sources"][0]["node"]["text"], from_endpin["text"]);
-    let source = root.join(from_endpin["source"].as_str().unwrap());
-    assert_eq!(philoop::hash(&source)?, from_endpin["source_digest"]);
+    assert_eq!(from_score["builtin"], json!({"name":"starter","version":1}));
+    assert_eq!(from_score["text"], philoop::starter::SOURCE);
+    assert_eq!(from_room["sources"][0]["node"]["text"], from_score["text"]);
+    let source = root.join(from_score["source"].as_str().unwrap());
+    assert_eq!(philoop::hash(&source)?, from_score["source_digest"]);
     let wav = root.join("test.wav");
     cli.call(json!({"op":"export","token":edited["token"],"path":wav}))?;
     verify_mix(root, &path, &[], &wav)?;
@@ -334,7 +331,17 @@ fn typed_python_standalone() -> Result<()> {
     checked_build(true)
 }
 
+#[test]
+#[ignore = "reviewed DSP source and trusted typed compiler over MCP"]
+fn typed_python_mcp_build() -> Result<()> {
+    processor_build(true, true)
+}
+
 fn checked_build(typed: bool) -> Result<()> {
+    processor_build(typed, false)
+}
+
+fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let path = root.join("test.sqlite");
@@ -363,8 +370,26 @@ fn checked_build(typed: bool) -> Result<()> {
             );
         }
     }
-    let mut cli = Client::new(cmd)?;
-    let new = cli.call(json!({"op":"new","seconds":1,"path":path}))?;
+    if via_mcp {
+        cmd.arg("--mcp");
+    }
+    let mut client = Client::new(cmd)?;
+    if via_mcp {
+        client.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
+    }
+    let mut id = 1;
+    let mut call = |input: Value| -> Result<Value> {
+        if !via_mcp {
+            return client.call(input);
+        }
+        id += 1;
+        let reply=client.call(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"philoop","arguments":input}}))?;
+        let r = &reply["result"];
+        let text = r["content"][0]["text"].as_str().unwrap_or_default();
+        ensure!(r["isError"] != true, "{text}");
+        Ok(serde_json::from_str(text)?)
+    };
+    let new = call(json!({"op":"new","seconds":1,"path":path}))?;
     let processors = if typed {
         let mut specs = vec![];
         for (id, kind, text, params) in [
@@ -383,8 +408,8 @@ fn checked_build(typed: bool) -> Result<()> {
         ] {
             let file = root.join(format!("{kind}.py"));
             fs::write(&file, text)?;
-            let read = cli.call(json!({"op":"read_python","path":file}))?;
-            let spec = cli.call(json!({"op":"typed_template","kind":kind}))?;
+            let read = call(json!({"op":"read_python","path":file}))?;
+            let spec = call(json!({"op":"typed_template","kind":kind}))?;
             assert_eq!(read["source"], text);
             assert_eq!(spec, philoop::typed::template(kind)?);
             assert_eq!(spec["source"], text);
@@ -416,19 +441,22 @@ fn checked_build(typed: bool) -> Result<()> {
         bad["spec"]["source"] = json!("# rejected DSP draft\nimport numpy\n");
         let spec: philoop_engine::processor::Spec = serde_json::from_value(bad["spec"].clone())?;
         bad["authorized_digest"] = json!(spec.digest());
-        let error = cli
-            .call(json!({"op":"propose","token":new["token"],"processors":[bad]}))
-            .unwrap_err();
+        let error =
+            call(json!({"op":"propose","token":new["token"],"processors":[bad]})).unwrap_err();
         assert!(error.to_string().contains("processor.py:2:1"), "{error}");
-        assert_eq!(cli.call(json!({"op":"inspect"}))?["token"], new["token"]);
+        assert_eq!(call(json!({"op":"inspect"}))?["token"], new["token"]);
     }
-    let proposal=cli.call(json!({"op":"propose","token":new["token"],"processors":processors,"edits":[
-        {"path":["tracks","lead"],"value":{"instruments":["rush"],"effects":["bloom"]}},
-        {"path":["notes","hit"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
-    ]}))?;
+    let proposal = call(
+        json!({"op":"propose","token":new["token"],"processors":processors,"edits":[
+            {"path":["tracks","lead"],"value":{"instruments":["rush"],"effects":["bloom"]}},
+            {"path":["notes","hit"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
+        ]}),
+    )?;
     // JSON clients round-trip only an opaque ticket and an exact digest.
     // Candidate numbers and compiled bytes stay inside the authoring worker.
-    let built=cli.call(json!({"op":"adopt","ticket":proposal["ticket"],"token":new["token"],"checked":proposal["checked"]}))?;
+    let built = call(
+        json!({"op":"adopt","ticket":proposal["ticket"],"token":new["token"],"checked":proposal["checked"]}),
+    )?;
     assert_eq!(built["checked"], proposal["checked"]);
     if typed {
         for (i, kind) in ["instrument", "effect"].iter().enumerate() {
@@ -441,7 +469,7 @@ fn checked_build(typed: bool) -> Result<()> {
             );
         }
     }
-    drop(cli);
+    drop(client);
     #[cfg(windows)]
     if typed {
         fs::remove_file(root.join("philoop-python.exe"))?;

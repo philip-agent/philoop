@@ -524,7 +524,7 @@ impl Bank {
         ensure!(!shared.failed.load(SeqCst), "WAV page worker failed");
         if self.background && self.worker.is_none() {
             let service = shared.clone();
-            self.worker = Some(thread::Builder::new().name("airlathe-pages".into()).spawn(
+            self.worker = Some(thread::Builder::new().name("philoop-pages".into()).spawn(
                 move || {
                     while !service.quit.load(SeqCst) {
                         let work = service.cursors.lock().unwrap().clone();

@@ -1,6 +1,6 @@
 {
   "name": "listen",
-  "description": "Hear the current Endpin mix as WAV audio. Call before any edits, then repeat the same request for original and current audio. Use absolute start and exclusive stop frames (default first 15s, next_start continues) OR windows for several excerpts. Each excerpt has JSON metadata then WAVs in the listed order. Stay inside each approved visit. Missing IDs return no audio. Never opens a sound device.",
+  "description": "Hear the current Philoop mix as WAV audio. Call before any edits, then repeat the same request for original and current audio. Use absolute start and exclusive stop frames (default first 15s, next_start continues) OR windows for several excerpts. Each excerpt has JSON metadata then WAVs in the listed order. Stay inside each approved visit. Missing IDs return no audio. Never opens a sound device.",
   "inputSchema": {
     "type": "object",
     "additionalProperties": false,

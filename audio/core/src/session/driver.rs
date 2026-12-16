@@ -281,7 +281,7 @@ pub(super) fn paced(
     mut tx: Producer<Stereo>,
 ) -> Result<JoinHandle<()>> {
     Ok(thread::Builder::new()
-        .name("airlathe-paced".into())
+        .name("philoop-paced".into())
         .spawn(move || {
             let _guard = scopeguard::guard((), |_| feedback.failed.store(true, SeqCst));
             let mut out = vec![[0.; 2]; block];

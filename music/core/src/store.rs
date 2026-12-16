@@ -181,6 +181,55 @@ struct Db {
     generation: u64,
 }
 
+// SQLite's read-only connection can observe a rollback journal during
+// the short interval in which a peer releases its lock. Retry just that
+// read on this background worker. Never retry a write or a stale token.
+pub(crate) fn retry_journal<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..5 {
+        match read() {
+            Err(ref e)
+                if e.downcast_ref::<rusqlite::Error>()
+                    .and_then(|err| err.sqlite_error())
+                    .is_some_and(|err| {
+                        err.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+                    }) =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    read()
+}
+
+#[test]
+fn retry_only_a_transient_rollback_read() {
+    let failure = |code| {
+        anyhow::Error::from(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    };
+    let mut reads = 0;
+    retry_journal(|| {
+        reads += 1;
+        if reads == 1 {
+            Err(failure(rusqlite::ffi::SQLITE_READONLY_ROLLBACK))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(reads, 2);
+    let mut denied = 0;
+    let read: Result<()> = retry_journal(|| {
+        denied += 1;
+        Err(failure(rusqlite::ffi::SQLITE_READONLY))
+    });
+    assert!(read.is_err());
+    assert_eq!(denied, 1);
+}
+
 pub(crate) fn head(db: &Connection) -> Result<(String, u64)> {
     let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?;
     ensure!(
@@ -463,7 +512,7 @@ impl Db {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let Some(event) = self.follow()? else {
+                    let Some(event) = retry_journal(|| self.follow())? else {
                         continue;
                     };
                     // A linked alternative changes the menu, never the score.
@@ -664,7 +713,7 @@ impl Store {
         let watch = store.watch.clone();
         store.worker = Some(
             thread::Builder::new()
-                .name("endpin-workspace".into())
+                .name("philoop-workspace".into())
                 .spawn(move || {
                     if let Err(e) = db.run(requests, &events, &watch) {
                         watch.changed(u64::MAX);

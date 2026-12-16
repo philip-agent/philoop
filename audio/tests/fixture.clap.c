@@ -25,7 +25,7 @@ typedef struct {
     const Text *features;
 } Descriptor;
 static const Text features[] = {"audio-effect", "stereo", NULL};
-static const Descriptor desc = {{1,2,0}, "org.endpin.gain", "Test gain", "Airlathe",
+static const Descriptor desc = {{1,2,0}, "org.endpin.gain", "Test gain", "Philoop",
                                 "", "", "", "1.0", "Stateful gain fixture", features};
 typedef struct {
     U id, flags;

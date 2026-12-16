@@ -56,7 +56,7 @@ fn stereo_pairs_in_sorted_order_and_bounded_files() -> Result<()> {
 
 #[test]
 #[ignore = "trusted ENDPIN_AUDIO for a file-only backing graph rehearsal"]
-fn replay_last_pair_through_airlathe() -> Result<()> {
+fn replay_last_pair_through_renderer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let packed = bank(root, 128, 128)?;

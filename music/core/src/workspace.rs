@@ -285,6 +285,10 @@ fn project_score(base: &Value, score: &Value) -> Result<Value> {
     }
 }
 fn read_base(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
+    store::retry_journal(|| read_checkpoint(path, shift))
+}
+
+fn read_checkpoint(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     let mut db = connect(path, false)?;
     let tx = db.transaction()?;
     let token = token(&tx)?;

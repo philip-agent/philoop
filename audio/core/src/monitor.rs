@@ -127,7 +127,7 @@ impl Monitor {
         let (ready, started) = mpsc::sync_channel(1);
         monitor.thread = Some(
             thread::Builder::new()
-                .name("airlathe-monitor".into())
+                .name("philoop-monitor".into())
                 .spawn(move || {
                     writeln!(send, "{config}")?;
                     let mut header = [0; 6];

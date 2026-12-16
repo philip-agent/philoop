@@ -82,10 +82,10 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     d.wait(|s| s.bench.busy);
     let read = next(&rx);
     assert!(read.studio.is_some());
-    // A structural save stops this session. Resume before navigating
-    // and keep the second save pending while the stale read arrives.
-    assert!(!d.app.playing);
-    d.space();
+    // The first new hit occurs after the playhead. Its receipt must
+    // leave the clock running as the stale inspection arrives.
+    assert!(d.app.playing);
+    assert_eq!(d.status()["frame"], 4096);
     d.pull(4096);
     let lock = lock_writer(&d);
     click(&mut d, "Material");
@@ -98,11 +98,11 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     drop(lock);
     d.app.bridge.events = rx;
     saved(&mut d);
-    assert!(d.app.dialog == Dialog::None && !d.app.playing);
+    assert!(d.app.dialog == Dialog::None && d.app.playing);
     assert_eq!(hits(&d), 15);
     let reference = d.reference();
-    d.space();
-    compare(&d.pull(48000), &reference[..48000]);
+    assert_eq!(d.status()["frame"], 8704);
+    compare(&d.pull(48000), &reference[8704..56704]);
     assert_eq!(d.status()["gaps"], 0);
     assert_eq!(d.status()["missed"], 0);
     d.space();

@@ -3,7 +3,7 @@
 Use one session to audition changes against continuing signals. A producer resolves
 its own time units, events, stereo levels and routing before submission. The
 session accepts an executable schedule in memory. Keep the editable score,
-processor code, input identities and decisions separately. Airlathe [projects](format.md),
+processor code, input identities and decisions separately. Philoop [projects](format.md),
 [Batch](design.md) and the existing [Live transport](transport.md) work without
 creating a session. A Rust kernel that needs the entire song can still be
 edited, saved, inspected, rendered, verified and checked out. A failed
@@ -15,7 +15,7 @@ Use a stable Rust toolchain and build both executables and the library with
 `cargo build --manifest-path core/Cargo.toml --release --locked`. For a
 headless build add `--no-default-features --target-dir ../target/file-only`. Linux device builds require ALSA
 development headers. Use package `philoop-engine` from the Philoop workspace's `audio/core`
-directory. The desktop and Endpin inherit this path from the root manifest.
+directory. The desktop and music library inherit this path from the root manifest.
 
 ```rust
 use philoop_engine::session::{Edit, Hit, Output, Session, Source, Stop};

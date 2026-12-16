@@ -310,7 +310,7 @@ impl Session {
         state.0.lock().unwrap().input = Some(send.clone());
         let errors = replies.clone();
         let writer = thread::Builder::new()
-            .name("airlathe-live-input".into())
+            .name("philoop-live-input".into())
             .spawn(move || {
                 for bytes in outgoing {
                     if input.write_all(&bytes).and_then(|_| input.flush()).is_err() {
@@ -321,7 +321,7 @@ impl Session {
             })?;
         let shared = Arc::clone(&state);
         thread::Builder::new()
-            .name("airlathe-live-output".into())
+            .name("philoop-live-output".into())
             .spawn(move || {
                 let report = read_output(output, &replies);
                 let _ = replies.send(Response::Closed);

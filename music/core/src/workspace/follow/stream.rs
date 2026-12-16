@@ -57,7 +57,7 @@ impl Stream {
         let (request, rx) = mpsc::sync_channel::<usize>(1);
         let (tx, completed) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("endpin-stream".into())
+            .name("philoop-stream".into())
             .spawn(move || {
                 let epoch = handle.epoch();
                 let run = || -> Result<()> {

@@ -140,7 +140,7 @@ impl Playback {
         let identity = seen.split_once('.').context("token")?.0.to_owned();
         let rate = v["rate"].clone();
         std::thread::Builder::new()
-            .name("endpin-follow".into())
+            .name("philoop-follow".into())
             .spawn(move || {
                 let mut last_error = None;
                 loop {
