@@ -1277,3 +1277,135 @@ fn independent_panel_pins_merge_at_instrument_scope() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
+    for (local, incoming) in [("01", "03"), ("03", "01")] {
+        let dir = tempfile::tempdir()?;
+        let (mut player, base) = song(dir.path())?;
+        let own = player.request(
+            &json!({"op":"fork","paired":true,"token":base["token"]}),
+            false,
+        )?;
+        assert!(own["score"]["playlist"].get("panels").is_none());
+        let link = own["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["role"] == "agent")
+            .unwrap();
+        let mut agent = Desk::default();
+        let alt = agent.request(
+            &json!({"op":"open","path":dir.path().join(link["name"].as_str().unwrap())}),
+            false,
+        )?;
+        let pin = |v: &Value, id: &str, name: &str| json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","panels",id],"value":{"name":name,"pins":["delay"]}}]});
+        let first = player.request(&pin(&own, local, "Local"), true)?;
+        let other = agent.request(&pin(&alt, incoming, "Agent"), false)?;
+        let second = player.request(
+            &json!({"op":"adopt_take","token":first["token"],"name":link["name"],
+                "identity":link["identity"],"source":other["token"],"choices":[0]}),
+            true,
+        )?;
+        let changed = player.request(
+            &json!({"op":"arrange","token":second["token"],"edits":[
+                {"path":["playlist","patterns","beat","events","36-0","velocity"],"value":77}
+            ]}),
+            true,
+        )?;
+        let frames =
+            |d: &Desk, v: &Value| d.preview(v["token"].as_str().unwrap(), &json!([0, 2048]));
+        let audio = frames(&player, &changed)?;
+        let reverse = |receipt: &Value, expected: &Value| -> Result<Value> {
+            let mut d = Desk::default();
+            let opened = d.request(&json!({"op":"open","path":own["workspace"]}), false)?;
+            let result = d.request(
+                &json!({"op":"reverse_edit","token":opened["token"],"target":receipt["edit_token"]}),
+                true,
+            )?;
+            let mut fresh = Desk::default();
+            let read = fresh.request(&json!({"op":"open","path":own["workspace"]}), false)?;
+            assert_eq!(read["score"], *expected);
+            assert_eq!(frames(&fresh, &read)?, audio);
+            Ok(result)
+        };
+        let mut only_local = changed["score"].clone();
+        only_local["playlist"]["panels"] = first["score"]["playlist"]["panels"].clone();
+        let mut only_agent = changed["score"].clone();
+        only_agent["playlist"]["panels"] = other["score"]["playlist"]["panels"].clone();
+        let mut neither = base["score"].clone();
+        neither["playlist"]["patterns"]["beat"]["events"]["36-0"]["velocity"] = json!(77);
+        let undo_first = reverse(&first, &only_agent)?;
+        let undo_second = reverse(&second, &neither)?;
+        let redo_first = reverse(&undo_first, &only_local)?;
+        let redo_second = reverse(&undo_second, &changed["score"])?;
+        let undo_second = reverse(&redo_second, &only_local)?;
+        let undo_first = reverse(&redo_first, &neither)?;
+        reverse(&undo_second, &only_agent)?;
+        let restored = reverse(&undo_first, &changed["score"])?;
+        let amended = player.request(&pin(&restored, local, "New name"), true)?;
+        let err = player.request(
+            &json!({"op":"reverse_edit","token":amended["token"],"target":restored["edit_token"]}),
+            true,
+        ).unwrap_err();
+        assert!(format!("{err:#}").contains("reversal conflict"));
+        assert_eq!(
+            philoop::snapshot(player.path()?, None)?["score"],
+            amended["score"]
+        );
+        assert_eq!(
+            philoop::snapshot(agent.path()?, None)?["score"],
+            other["score"]
+        );
+        let main = philoop::snapshot(&dir.path().join("song.sqlite"), None)?;
+        assert_eq!(main["score"], base["score"]);
+        assert_eq!(main["token"], base["token"]);
+        eprintln!("{local} + {incoming} reversed and restored in both orders, 2048 frames unchanged per reopen");
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_panel_history_replays_exactly_and_keeps_explicit_empty_maps() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut d, initial) = song(dir.path())?;
+    let created = d.request(
+        &json!({"op":"arrange","token":initial["token"],"edits":[
+            {"path":["playlist","panels"],"value":{}}
+        ]}),
+        true,
+    )?;
+    let mut v = created.clone();
+    let mut receipts = vec![];
+    for id in ["01", "03"] {
+        v = d.request(
+            &json!({"op":"arrange","token":v["token"],"edits":[
+                {"path":["playlist","panels",id],"value":{"name":"Echo","pins":["delay"]}}
+            ]}),
+            true,
+        )?;
+        receipts.push(v["edit_token"].clone());
+    }
+    for (from, to) in [
+        (&initial, &v),
+        (&v, &initial),
+        (&v, &created),
+        (&created, &v),
+    ] {
+        let diff = philoop_music::difference(&from["score"], &to["score"]);
+        assert_eq!(diff[0]["path"], json!(["playlist", "panels", "01"]));
+        assert_eq!(diff[1]["path"], json!(["playlist", "panels", "03"]));
+        assert_eq!(
+            philoop_music::apply_edits(&from["score"], &diff)?,
+            to["score"]
+        );
+    }
+    for receipt in receipts {
+        v = d.request(
+            &json!({"op":"reverse_edit","token":v["token"],"target":receipt}),
+            true,
+        )?;
+    }
+    assert_eq!(v["score"], created["score"]);
+    Ok(())
+}

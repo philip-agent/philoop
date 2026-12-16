@@ -3,7 +3,7 @@
 use super::{apply, connect, difference, store, string};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Transaction};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn record(tx: &Transaction, seq: u64, inverse: &[Value]) -> Result<()> {
@@ -81,7 +81,83 @@ fn key(e: &Value) -> Result<Vec<&str>> {
     Ok(path)
 }
 
-fn matches_edits(actual: Vec<Value>, expected: &[Value]) -> bool {
+fn panels(edit: &Value) -> bool {
+    let p = &edit["path"];
+    p[0] == "playlist" && p[1] == "panels" && p[2].is_null()
+}
+
+fn removes_panel(edit: &Value) -> bool {
+    let p = &edit["path"];
+    p[0] == "playlist"
+        && p[1] == "panels"
+        && p[2].is_string()
+        && p[3].is_null()
+        && edit.get("value").is_none()
+}
+
+// A trailing removal of an empty collection is needed for exact replay,
+// but neither owns other instruments nor belongs in a selective inverse.
+fn separate_cleanup(edits: &mut Vec<Value>) -> bool {
+    if !edits.iter().any(removes_panel) {
+        return false;
+    }
+    let len = edits.len();
+    edits.retain(|e| !panels(e) || e.get("value").is_some());
+    edits.len() != len
+}
+
+// Older receipts created the entire collection on the first pin. Split
+// only paired creation/removal records, keeping their stored bytes intact.
+fn expand_first_pin(added: &mut Vec<Value>, removed: &mut Vec<Value>) {
+    let Some(i) = added.iter().position(panels) else {
+        return;
+    };
+    let Some(j) = removed
+        .iter()
+        .position(|e| panels(e) && e.get("value").is_none())
+    else {
+        return;
+    };
+    let Some(map) = added[i]["value"].as_object().filter(|m| !m.is_empty()) else {
+        return;
+    };
+    let full = json!({"playlist":{"panels":map}});
+    let empty = json!({"playlist":{}});
+    added.splice(i..=i, difference(&empty, &full));
+    removed.splice(j..=j, difference(&full, &empty));
+}
+
+// A later pin may be the last one left after selectively undoing the
+// first. Recover how this group of pins started, including an explicitly
+// saved empty map. Only needed when a different row has since gone away.
+fn started_without_panels(tx: &Transaction, seq: u64) -> Result<bool> {
+    let mut prior = super::checkpoint(tx, 0)?;
+    let mut omitted = false;
+    let mut query = tx.prepare("SELECT edits FROM changes WHERE sequence < ? ORDER BY sequence")?;
+    let mut rows = query.query([seq])?;
+    while let Some(row) = rows.next()? {
+        let raw = row.get_ref(0)?.as_str()?;
+        if !raw.contains("\"panels\"") {
+            continue;
+        }
+        if prior["playlist"]["panels"]
+            .as_object()
+            .is_none_or(|m| m.is_empty())
+        {
+            omitted = prior["playlist"].get("panels").is_none();
+        }
+        let mut edits = serde_json::from_str::<Vec<Value>>(raw)?;
+        edits.retain(|e| e["path"][0] == "playlist" && e["path"][1] == "panels");
+        apply(&mut prior, &edits)?;
+    }
+    Ok(omitted
+        && prior["playlist"]["panels"]
+            .as_object()
+            .is_some_and(|m| !m.is_empty()))
+}
+
+fn matches_edits(mut actual: Vec<Value>, expected: &[Value]) -> bool {
+    separate_cleanup(&mut actual);
     actual.len() == expected.len()
         && actual
             .iter()
@@ -177,7 +253,11 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         [seq], |row| Ok((row.get(0)?,row.get(1)?))).context("no reversible sound receipt for target")?;
     let mut inverse: Vec<Value> = serde_json::from_str(&inverse)?;
     let mut inherited = Vec::new();
-    let original: Vec<Value> = serde_json::from_str(&edits)?;
+    let mut original: Vec<Value> = serde_json::from_str(&edits)?;
+    expand_first_pin(&mut original, &mut inverse);
+    expand_first_pin(&mut inverse, &mut original);
+    separate_cleanup(&mut original);
+    let omitted = separate_cleanup(&mut inverse);
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
     // Undoing an earlier detachment must not silently expose the occurrence
     // to later edits made while it no longer used its former pattern.
@@ -204,13 +284,17 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         tx.prepare("SELECT sequence,edits FROM changes WHERE sequence>? ORDER BY sequence")?;
     let mut rows = query.query([seq])?;
     let mut pos = seq;
+    let mut other_removed = false;
     while let Some(row) = rows.next()? {
         pos += 1;
         ensure!(row.get::<_, u64>(0)? == pos, "gap in workspace history");
         if cancelled.contains(&pos) {
             continue;
         }
-        for edit in serde_json::from_str::<Vec<Value>>(&row.get::<_, String>(1)?)? {
+        let mut later: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        separate_cleanup(&mut later);
+        for edit in later {
+            other_removed |= removes_panel(&edit);
             let k = key(&edit)?;
             let p = &edit["path"];
             ensure!(
@@ -239,6 +323,16 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
             && matches_edits(difference(current, &prior), &inverse),
         "sound receipt no longer matches the current score"
     );
+    // If the first pin was undone out of order, the last remaining
+    // instrument now carries the job of restoring the original omission.
+    if inverse.iter().any(removes_panel)
+        && prior["playlist"]["panels"]
+            .as_object()
+            .is_some_and(|m| m.is_empty())
+        && (omitted || (other_removed && started_without_panels(&tx, seq)?))
+    {
+        inverse.push(json!({"path":["playlist","panels"]}));
+    }
     inverse.extend(inherited);
     Ok(inverse)
 }

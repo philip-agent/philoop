@@ -228,7 +228,17 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
                 3 => processor && key == "params",
                 _ => false,
             };
-            if expand && old[key].is_object() && new[key].is_object() {
+            // The optional panel collection carries no musical identity of
+            // its own. Record the first and last instruments as rows too.
+            // A final deletion follows the rows to replay an omitted map
+            // exactly, including in projects which distinguish it from {}.
+            let panels = path.len() == 2 && path[0] == "playlist" && key == "panels";
+            if panels && b.is_none() && old[key].is_object() {
+                visit(&old[key], &json!({}), path, edits);
+            }
+            if panels && a.is_none() && new[key].as_object().is_some_and(|m| !m.is_empty()) {
+                visit(&json!({}), &new[key], path, edits);
+            } else if expand && old[key].is_object() && new[key].is_object() {
                 visit(&old[key], &new[key], path, edits);
             } else {
                 let mut e = json!({"path":path});

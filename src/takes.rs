@@ -211,26 +211,13 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         };
         compatible(now) && compatible(source)
     };
-    // The first pin may create the optional panels map. Compare individual
-    // instruments even when the map was absent at the fork. Use the actual
-    // score for application and history so earlier projects keep their shape.
-    let changes = if start.is_object()
-        && source.is_object()
-        && start["panels"].is_object() != source["panels"].is_object()
-    {
-        let with_panels = |v: &Value| {
-            let mut copy = v.clone();
-            if copy["playlist"]["panels"].is_null() {
-                copy["playlist"]["panels"] = json!({});
-            }
-            copy
-        };
-        ep::difference(&with_panels(base), &with_panels(incoming))
-    } else {
-        ep::difference(base, incoming)
-    };
-    for mut edit in changes {
+    for mut edit in ep::difference(base, incoming) {
         let path = edit["path"].clone();
+        // An empty panel map is a storage detail, never a choice that
+        // can erase the other take's independently pinned instruments.
+        if path[0] == "playlist" && path[1] == "panels" && path[2].is_null() {
+            continue;
+        }
         let old = at(base, &path);
         let current = at(target, &path);
         let mut conflicts = Vec::new();
