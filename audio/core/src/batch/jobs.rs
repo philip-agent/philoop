@@ -73,8 +73,8 @@ fn prepare_render(req: &Value) -> Result<Value> {
 
 fn run_prepared(job: Value, start: Instant) -> Result<Value> {
     let store = PathBuf::from(text(&job, "store"));
-    let _locks = iteration::locks(&job, true)?;
-    let mut result = worker::host(job)?;
+    let (base, _guard) = iteration::locks(&job, true)?;
+    let mut result = worker::host(job, base)?;
     result["wall_seconds"] = json!(start.elapsed().as_secs_f64());
     let path = publish(&store, &result)?;
     result["project"] = json!(store
@@ -143,7 +143,7 @@ pub fn probe(mut request: Value) -> Result<Value> {
     );
     request["path"] = json!(path);
     request["action"] = json!("plugin_probe");
-    worker::host(request)
+    worker::host(request, None)
 }
 
 pub(super) fn dispatch(mut req: Value) -> Result<Value> {

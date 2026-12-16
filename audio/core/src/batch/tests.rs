@@ -263,6 +263,7 @@ fn refuse_invalid_bases_before_publishing_any_output() -> Result<()> {
         fs::write(root.path().join("context.md"), b"timing")?;
         let mut req = example(root.path(), scratch.path());
         req["retain"] = json!(retention);
+        req["project"]["frames"] = json!(7);
         let store = root.path().join("store");
         let mut run = native(req.clone())?;
         run.as_object_mut().unwrap().remove("storage");
@@ -271,6 +272,13 @@ fn refuse_invalid_bases_before_publishing_any_output() -> Result<()> {
         }
         let path = publish(&store, &run)?;
         verify(&path, None, None)?;
+        let alternate = tempfile::tempdir()?;
+        let mut other = req.clone();
+        other["job"] = json!(alternate.path());
+        other["fresh"] = json!(true);
+        other["project"]["nodes"]["voice"]["graph"]["nodes"]["v"]["value"] = json!(0.8);
+        let retired = publish(&store, &native(other)?)?;
+        let retire = json!({"action":"collect","apply":true,"store":store,"retire":[retired]});
         req["retain"] = json!("all");
         req["base"] = json!(path);
         req["project"]["nodes"]["out"]["params"]["a"] = json!(0.6);
@@ -296,6 +304,8 @@ fn refuse_invalid_bases_before_publishing_any_output() -> Result<()> {
             fs::write(&path, serde_json::to_vec(&bad)?)?;
             let before = tree(root.path())?;
             assert!(verify(&path, None, None).is_err());
+            assert!(collection::run(&retire).is_err(), "{field} collection");
+            assert_eq!(tree(root.path())?, before);
             for output in [&store, &root.path().join("new")] {
                 req["store"] = json!(output);
                 for op in ["plan", "render"] {
@@ -307,6 +317,38 @@ fn refuse_invalid_bases_before_publishing_any_output() -> Result<()> {
             }
         }
         fs::write(&path, serde_json::to_vec(&run)?)?;
+        collection::run(&retire)?;
+        assert!(!retired.exists());
+        verify(&path, None, None)?;
+        if retention != "metrics" {
+            // A byte flip preserves file length and all the manifest fields.
+            let file = store
+                .join("objects")
+                .join(text(&run["nodes"]["out"], "key"))
+                .join("audio.npy");
+            let clean = fs::read(&file)?;
+            let mut corrupt = clean.clone();
+            *corrupt.last_mut().unwrap() ^= 1;
+            let other = root.path().join("other");
+            drop(collection::lock(&other, true, false)?);
+            fs::write(&file, corrupt)?;
+            let before = tree(root.path())?;
+            assert!(verify(&path, None, None).is_err());
+            for output in [&store, &other, &root.path().join("new")] {
+                req["store"] = json!(output);
+                for fresh in [false, true] {
+                    req["fresh"] = json!(fresh);
+                    for op in ["plan", "render"] {
+                        req["action"] = json!(op);
+                        assert!(native(req.clone()).is_err());
+                        assert!(super::iteration::locks(&req, op == "render").is_err());
+                        assert_eq!(tree(root.path())?, before);
+                    }
+                }
+            }
+            req["fresh"] = json!(false);
+            fs::write(&file, clean)?;
+        }
         req["store"] = json!(store);
         let second = tempfile::tempdir()?;
         req["job"] = json!(second.path());

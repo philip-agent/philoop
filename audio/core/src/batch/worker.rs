@@ -258,7 +258,7 @@ pub(super) fn limits(config: &Value) -> Result<(Duration, Option<usize>)> {
 
 /// Resolve a worker based on the selected dependency closure. The host
 /// configuration is removed before writing the request to the private job.
-pub(super) fn host(mut request: Value) -> Result<Value> {
+pub(super) fn host(mut request: Value, base: Option<planning::Baseline>) -> Result<Value> {
     let (timeout, memory) = limits(&request["_host"])?;
     prepare(&mut request)?;
 
@@ -278,7 +278,7 @@ pub(super) fn host(mut request: Value) -> Result<Value> {
             .any(|n| request["project"]["nodes"][n]["op"] == "plugin")
     {
         request["job"] = json!(dir.path());
-        return super::run(request, &mut |_| bail!("processor host unavailable"));
+        return super::run_with_base(request, &mut |_| bail!("processor host unavailable"), base);
     }
     let mut cmd = {
         let binary = Path::new(text(&config, "binary"));

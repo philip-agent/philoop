@@ -97,25 +97,12 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     Ok(r)
 }
 
-pub fn locks(req: &Value, create: bool) -> Result<(Option<fs::File>, Option<fs::File>)> {
-    if create {
-        planning::Baseline::open(req)?;
-    }
-    let root = Path::new(text(req, "store"));
-    let base = req["base"]
-        .as_str()
-        .map(|path| {
-            Path::new(path)
-                .parent()
-                .and_then(Path::parent)
-                .context("invalid baseline path")
-        })
-        .transpose()?;
-    let prior = match base {
-        Some(path) if path != root => collection::lock(path, false, false)?,
-        _ => None,
-    };
-    Ok((prior, collection::lock(root, create, false)?))
+// Keep the publication guard through the final manifest rename. A base
+// must pass full verification before a new destination can be marked.
+pub fn locks(req: &Value, create: bool) -> Result<(Option<planning::Baseline>, Option<fs::File>)> {
+    let base = planning::Baseline::open(req)?;
+    let store = collection::lock(Path::new(text(req, "store")), create, false)?;
+    Ok((base, store))
 }
 
 fn baseline(req: &Value) -> Result<Value> {
@@ -202,7 +189,7 @@ pub fn dispatch(request: &Value, host: &mut Host) -> Result<Value> {
         _ => bail!("invalid iteration action"),
     };
     let mut r = project_request(request)?;
-    let _guards = locks(&r, false)?;
+    let _guard = collection::lock(Path::new(text(&r, "store")), false, false)?;
     if r["action"] == "host_plan" {
         r["action"] = json!("plan");
         worker::prepare(&mut r)?;
@@ -221,7 +208,7 @@ pub fn dispatch(request: &Value, host: &mut Host) -> Result<Value> {
         Some(result) => result,
         None => {
             r["action"] = json!("preview");
-            worker::host(r)?
+            worker::host(r, None)?
         }
     };
     ensure!(

@@ -335,7 +335,17 @@ impl Job {
 }
 
 /// Dispatch a single trusted host request. Plans and validation never call the host.
-pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
+pub fn run(request: Value, host: &mut Host) -> Result<Value> {
+    run_with_base(request, host, None)
+}
+
+// Admission is an in-process capability. A request, including one arriving
+// at a separately contained worker, cannot claim it has already been checked.
+fn run_with_base(
+    mut request: Value,
+    host: &mut Host,
+    admitted: Option<planning::Baseline>,
+) -> Result<Value> {
     normalize(&mut request)?;
     match text(&request, "action") {
         "network_plan" => return network::plan(&request),
@@ -373,7 +383,10 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
     }
     let start = Instant::now();
     let mut job = Job::new(request)?;
-    let base = planning::Baseline::open(&job.request)?;
+    let base = match admitted {
+        Some(base) => Some(base),
+        None => planning::Baseline::open(&job.request)?,
+    };
     let _guard = if job.store.as_os_str().is_empty() {
         ensure!(
             !matches!(text(&job.request, "action"), "snapshot" | "render"),

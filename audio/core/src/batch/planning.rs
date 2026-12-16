@@ -14,10 +14,14 @@ pub struct Baseline {
 
 impl Baseline {
     pub fn open(request: &Value) -> Result<Option<Self>> {
-        let Some(path) = request["base"].as_str() else {
+        if request["base"].is_null() {
             return Ok(None);
-        };
-        let path = Path::new(path);
+        }
+        let path = Path::new(
+            request["base"]
+                .as_str()
+                .context("expected a base manifest path")?,
+        );
         let store = path
             .parent()
             .and_then(Path::parent)
@@ -25,23 +29,7 @@ impl Baseline {
             .to_owned();
         let guard = collection::lock(&store, false, false)?.context("unrecognized base store")?;
         let manifest = read_json(path)?;
-        archive::check_run(&manifest)?;
-        let key = text(&manifest, "snapshot");
-        ensure!(
-            is_hash(key)
-                && fields(&manifest["nodes"])
-                    .values()
-                    .all(|i| is_hash(text(i, "key"))),
-            "invalid object identifier"
-        );
-        let project = read_json(&store.join("projects").join(key).join("project.json"))?;
-        let keys = archive::layout(&project, &manifest, |key| {
-            store::meta(&store.join("objects").join(key))
-        })?;
-        for (name, hash) in fields(&manifest["files"]) {
-            let path = store.join("projects").join(key).join(name);
-            ensure!(sha(&path)? == *hash, "snapshot input changed: {name}");
-        }
+        let (project, keys) = archive::verify_locked(&store, &manifest, None)?;
         Ok(Some(Self {
             _guard: guard,
             store,

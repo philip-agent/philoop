@@ -204,8 +204,8 @@ pub fn run(
             r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
         }
     }
-    let _guards = iteration::locks(&r, render)?;
-    let mut result = super::run(r, &mut |task| kernel(task, &mut process))?;
+    let (base, _guard) = iteration::locks(&r, render)?;
+    let mut result = super::run_with_base(r, &mut |task| kernel(task, &mut process), base)?;
     let mut clips = BTreeMap::new();
     if render {
         result["wall_seconds"] = json!(start.elapsed().as_secs_f64());

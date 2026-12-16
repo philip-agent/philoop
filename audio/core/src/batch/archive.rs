@@ -115,21 +115,26 @@ pub fn export(
     Ok(())
 }
 
-// The caller passes its in-memory manifest so alterations cannot be masked by reopening the file.
-fn verify_manifest(
+// The shared store lock must cover validation and subsequent use of the
+// admitted project. Verify each retained payload once, including any state
+// and checkpoints, even for a plan that would recompute that signal.
+pub(super) fn verify_locked(
     store: &Path,
     m: &Value,
-    export: Option<(&Path, bool, bool)>,
-    node: Option<&str>,
     mut stamps: Option<&mut Map>,
-) -> Result<Value> {
+) -> Result<(Value, Value)> {
     check_run(m)?;
-    let _guard = collection::lock(store, false, false)?.context("unrecognized store")?;
     let snapshot = text(m, "snapshot");
     ensure!(is_hash(snapshot), "invalid snapshot");
     let root = store.join("projects").join(snapshot);
     let p = read_json(&root.join("project.json"))?;
-    let keys = layout(&p, m, |key| store::meta(&store.join("objects").join(key)))?;
+    let mut retained = BTreeMap::new();
+    let keys = layout(&p, m, |key| {
+        let folder = store.join("objects").join(key);
+        let meta = store::meta(&folder)?;
+        retained.insert(folder, meta.clone());
+        Ok(meta)
+    })?;
     for (name, h) in fields(&m["files"]) {
         let path = root.join(name);
         if let Some(files) = stamps.as_mut() {
@@ -137,13 +142,22 @@ fn verify_manifest(
         }
         ensure!(sha(&path)? == *h, "snapshot input changed: {name}");
     }
-    for info in fields(&m["nodes"])
-        .values()
-        .filter(|i| i["retained"] == true)
-    {
-        let folder = store.join("objects").join(text(info, "key"));
-        store::verify(&folder, &store::meta(&folder)?, true)?;
+    for (folder, meta) in retained {
+        store::verify(&folder, &meta, true)?;
     }
+    Ok((p, keys))
+}
+
+// The caller passes its in-memory manifest so alterations cannot be masked by reopening the file.
+fn verify_manifest(
+    store: &Path,
+    m: &Value,
+    export: Option<(&Path, bool, bool)>,
+    node: Option<&str>,
+    stamps: Option<&mut Map>,
+) -> Result<Value> {
+    let _guard = collection::lock(store, false, false)?.context("unrecognized store")?;
+    let (p, keys) = verify_locked(store, m, stamps)?;
     if let Some((path, pcm, replace)) = export {
         let info = &m["nodes"][node.unwrap_or(m["targets"][0].as_str().context("missing target")?)];
         ensure!(
