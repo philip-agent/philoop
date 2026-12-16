@@ -275,7 +275,7 @@ impl Bench {
         let mut spec = node["spec"].clone();
         spec["source"] = json!(self.source);
         let dependencies = node.get("dependencies").cloned().unwrap_or(json!({}));
-        let approval = endpin_session::project(
+        let approval = philoop_music::project(
             &song.workspace,
             json!({"op":"digest","spec":spec,"dependencies":dependencies}),
         );
@@ -627,7 +627,7 @@ impl Bench {
                         node["voices"], node["release"]
                     ));
                 });
-                ui.label("Use float state, arithmetic and a typed tick function. No imports, NumPy or dynamic Python. Build uses the optional Airlathe compiler. Play uses the saved build.");
+                ui.label("Use float state, arithmetic and a typed tick function. No imports, NumPy or dynamic Python. Build uses the optional Philoop compiler. Play uses the saved build.");
             } else {
                 ui.label(format!(
                     "{language}   ·   {} voice(s)   ·   {} release frames",

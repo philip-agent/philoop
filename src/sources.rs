@@ -44,7 +44,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
             if node["op"] == "processor" {
                 item["recipe"] = node["artifact"]["recipe"].clone();
                 item["artifact_digest"] = node["artifact"]["digest"].clone();
-                // A single-source request also returns Endpin's complete
+                // A single-source request also returns Philoop’s complete
                 // review. Avoid re-reading the workspace for every menu row.
                 if cmd["id"] == *id && cmd["kind"] == kind {
                     let review = ep::project(
@@ -228,7 +228,7 @@ impl Desk {
         let actor = if desktop { "musician" } else { "agent" };
         let mut request = json!({"op":"check","expected":token,"actor":actor,"candidates":candidates,
             "edits":cmd.get("edits").cloned().unwrap_or(json!([]))});
-        // Endpin resolves the final score (including simultaneous edits), then
+        // Philoop resolves the final score (including simultaneous edits), then
         // runs the same 128-frame Manual engine as desktop Play through the end.
         let checked = ep::project_with_registry(path, request.clone(), registry)?;
         request["checked"] = json!(field(&checked, "digest")?);

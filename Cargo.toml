@@ -1,29 +1,35 @@
 [workspace]
-members = ["endpin/core", "airlathe/core", "airlathe/python-compiler"]
-default-members = [".", "endpin/core", "airlathe/core", "airlathe/python-compiler"]
+members = ["music/core", "audio/core", "audio/python-compiler"]
+default-members = [".", "music/core", "audio/core", "audio/python-compiler"]
 resolver = "2"
 
-[workspace.dependencies]
-airlathe-core = { path = "airlathe/core", default-features = false }
-
-[profile.release.package.airlathe-python]
-opt-level = 1
-
-[package]
-name = "philoop"
+[workspace.package]
 version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+
+[workspace.dependencies]
+philoop-engine = { path = "audio/core", default-features = false }
+
+[profile.release.package.philoop-python]
+opt-level = 1
+
+[package]
+name = "philoop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 default-run = "philoop"
 
 [features]
 default = ["devices"]
-devices = ["endpin-session/devices"]
+devices = ["philoop-music/devices"]
 
 [dependencies]
 anyhow = "1"
-endpin-session = { path = "endpin/core" }
+philoop-music = { path = "music/core" }
 uuid = { version = "1", features = ["v4"] }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui-phosphor = "0.9"
@@ -31,7 +37,7 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-airlathe-core.workspace = true
+philoop-engine.workspace = true
 base64 = "=0.22.1"
 hound = "3.5"
 tempfile = "3"

@@ -13,7 +13,7 @@ fn request(agent: &mut Desk, cmd: Value) -> Value {
 
 fn processor(id: &str, source: &str, params: Value) -> Value {
     // Only the two reviewed files compiled into this test are approved.
-    let spec: airlathe_core::processor::Spec = serde_json::from_str(source).unwrap();
+    let spec: philoop_engine::processor::Spec = serde_json::from_str(source).unwrap();
     json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":params})
 }
 fn desktop(dir: TempDir) -> Desktop {
@@ -299,7 +299,7 @@ fn simultaneous_build(typed: bool) {
     assert_ne!(revised, after);
     assert_eq!(
         revised,
-        endpin_session::render(
+        philoop_music::render(
             &path,
             peer["token"].as_str().unwrap(),
             0,
@@ -436,7 +436,7 @@ fn simultaneous_build(typed: bool) {
         text.replace("2 * drive", "1 * drive")
     });
     wet["params"]["drive"] = json!(0.8);
-    let reviewed: airlathe_core::processor::Spec =
+    let reviewed: philoop_engine::processor::Spec =
         serde_json::from_value(wet["spec"].clone()).unwrap();
     wet["authorized_digest"] = json!(reviewed.digest());
     let fx = request(
@@ -449,7 +449,7 @@ fn simultaneous_build(typed: bool) {
     d.saved();
     let altered = hear(&mut d);
     assert_ne!(altered, adjusted);
-    let expected = endpin_session::render(
+    let expected = philoop_music::render(
         &path,
         fx["token"].as_str().unwrap(),
         0,
@@ -482,7 +482,7 @@ fn simultaneous_build(typed: bool) {
     d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == undone["token"]);
     assert_eq!(
         hear(&mut d),
-        endpin_session::render(
+        philoop_music::render(
             &path,
             undone["token"].as_str().unwrap(),
             0,

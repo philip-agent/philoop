@@ -1,6 +1,6 @@
 //! Read-only projection. Never round-trip this display data into a score.
 use super::*;
-use airlathe_core::Wave;
+use philoop_engine::Wave;
 use std::collections::HashMap;
 
 struct Peaks {
@@ -197,7 +197,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             })?;
             track["mono_insert"] = json!(channels == 1);
         }
-        // A tempo change can fall inside one grid cell. Use Endpin's
+        // A tempo change can fall inside one grid cell. Use Philoop’s
         // precise clock for every selected, played and exported boundary.
         let list = ep::playlist::Playlist::read(score)?;
         let geometry = PlaylistGeometry::new(&clock, &list)?;

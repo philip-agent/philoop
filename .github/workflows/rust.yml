@@ -28,31 +28,31 @@ jobs:
       - run: cargo build --workspace --locked --release --bins
       - run: cargo test --workspace --locked --release
       # Also check each engine with its own features, without caller unification.
-      - run: cargo clippy -p endpin-session --target-dir target/file-only --release --locked --all-targets -- -D warnings
-      - run: cargo build -p endpin-session --target-dir target/file-only --release --locked
-      - run: cargo test -p endpin-session --target-dir target/file-only --release --locked
-      - run: cargo run -p endpin-session --target-dir target/file-only --release --locked --example production -- trial
-      - run: cargo run -p endpin-session --target-dir target/file-only --release --locked --example endpin_audit -- dist-endpin
-      - run: cargo clippy -p airlathe-core --locked --all-features --all-targets -- -D warnings
-      - run: cargo build -p airlathe-core --locked --release --bins
-      - run: cargo test -p airlathe-core --locked --release
-      - run: cargo build -p airlathe-python --locked --release
-      - run: cargo test -p airlathe-python --locked --release
+      - run: cargo clippy -p philoop-music --target-dir target/file-only --release --locked --all-targets -- -D warnings
+      - run: cargo build -p philoop-music --target-dir target/file-only --release --locked
+      - run: cargo test -p philoop-music --target-dir target/file-only --release --locked
+      - run: cargo run -p philoop-music --target-dir target/file-only --release --locked --example production -- trial
+      - run: cargo run -p philoop-music --target-dir target/file-only --release --locked --example music_audit -- dist-music
+      - run: cargo clippy -p philoop-engine --locked --all-features --all-targets -- -D warnings
+      - run: cargo build -p philoop-engine --locked --release --bins
+      - run: cargo test -p philoop-engine --locked --release
+      - run: cargo build -p philoop-python --locked --release
+      - run: cargo test -p philoop-python --locked --release
       - name: Check headless distribution and reviewed typed DSP
         shell: bash
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
-          export AIRLATHE_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/airlathe-python$suffix"
-          export ENDPIN_AUDIO="$GITHUB_WORKSPACE/target/release/airlathe-audio$suffix"
-          export ENDPIN_BATCH="$GITHUB_WORKSPACE/target/release/airlathe$suffix"
+          export AIRLATHE_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
+          export ENDPIN_AUDIO="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
+          export ENDPIN_BATCH="$GITHUB_WORKSPACE/target/release/philoop-render$suffix"
           export ENDPIN_STAGE_ENGINE="$ENDPIN_BATCH"
-          mkdir dist-airlathe
-          cp airlathe/LICENSE-APACHE airlathe/LICENSE-MIT "target/release/airlathe$suffix" "target/release/airlathe-audio$suffix" dist-airlathe/
-          cargo run -p airlathe-core --locked --release --example airlathe_audit -- "$GITHUB_WORKSPACE/dist-airlathe"
-          cargo test -p airlathe-core --locked --release --test python_dsp -- --include-ignored
-          cargo test -p endpin-session --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
-          cargo test -p endpin-session --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
+          mkdir dist-audio
+          cp audio/LICENSE-APACHE audio/LICENSE-MIT "target/release/philoop-render$suffix" "target/release/philoop-output$suffix" dist-audio/
+          cargo run -p philoop-engine --locked --release --example audio_audit -- "$GITHUB_WORKSPACE/dist-audio"
+          cargo test -p philoop-engine --locked --release --test python_dsp -- --include-ignored
+          cargo test -p philoop-music --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
+          cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback
@@ -60,13 +60,13 @@ jobs:
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
-          cargo test -p airlathe-core --locked --release --no-default-features --target-dir target/file-only
-          for tool in airlathe airlathe-audio; do
-            cmp "dist-airlathe/$tool$suffix" "target/release/$tool$suffix"
+          cargo test -p philoop-engine --locked --release --no-default-features --target-dir target/file-only
+          for tool in philoop-render philoop-output; do
+            cmp "dist-audio/$tool$suffix" "target/release/$tool$suffix"
           done
-          "target/file-only/release/airlathe$suffix" describe --section transport | grep -F '"device_support":false'
-          "target/release/airlathe$suffix" describe --section transport | grep -F '"device_support":true'
-          if message=$("target/release/airlathe-audio$suffix" output-v1 2>&1); then exit 1; fi
+          "target/file-only/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":false'
+          "target/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":true'
+          if message=$("target/release/philoop-output$suffix" output-v1 2>&1); then exit 1; fi
           test "$message" = "missing device mapping"
       - if: runner.os == 'Windows'
         name: Package and rehearse without an interpreter
@@ -74,9 +74,9 @@ jobs:
         run: |
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
           ./package.ps1 -Destination ./dist/Philoop
-          $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/airlathe-python.exe).Path
+          $env:AIRLATHE_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/philoop-python.exe).Path
           cargo test --locked --release --bin philoop typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/package-paths.ps1 -Scratch ./dist/package-regression
       - if: runner.os == 'Linux'
-        run: docker build -f airlathe/sandbox/Dockerfile .
+        run: docker build -f audio/sandbox/Dockerfile .

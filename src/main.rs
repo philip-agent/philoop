@@ -92,7 +92,7 @@ struct Studio {
     #[cfg(test)]
     probes: rehearsal::Probes,
     ctx: Context,
-    output: endpin_session::Output,
+    output: philoop_music::Output,
     actor: String,
     journals: std::collections::HashMap<PathBuf, session::Journal>,
     control: Option<session::Control>,
@@ -110,10 +110,10 @@ impl Studio {
         Self::start(
             ctx,
             json!({"op":"demo","playlist":true,"bpm":120}),
-            endpin_session::Output::Device,
+            philoop_music::Output::Device,
         )
     }
-    fn start(ctx: &Context, open: Value, output: endpin_session::Output) -> std::io::Result<Self> {
+    fn start(ctx: &Context, open: Value, output: philoop_music::Output) -> std::io::Result<Self> {
         style::install(ctx);
         let mut bridge = Bridge::start(ctx.clone())?;
         bridge.send(open)?;

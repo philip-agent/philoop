@@ -22,7 +22,7 @@ try {
     $env:CARGO_TARGET_DIR = Join-Path $Root 'Cargo outputs'
     $Stale = Join-Path $env:CARGO_TARGET_DIR 'release'
     New-Item -ItemType Directory -Path $Stale | Out-Null
-    foreach ($Name in 'airlathe.exe','airlathe-audio.exe') {
+    foreach ($Name in 'philoop-render.exe','philoop-output.exe') {
         Copy-Item -LiteralPath (Join-Path $FileOnly $Name) -Destination $Stale
     }
     $Good = Join-Path $Root 'Target Variant'
@@ -41,8 +41,8 @@ try {
     # staging source with identical bytes to exercise both capability checks.
     $Mixed = Join-Path $Root 'Mixed'
     Copy-Item -LiteralPath $Good -Destination $Mixed -Recurse
-    Copy-Item -LiteralPath (Join-Path $Stale 'airlathe-audio.exe') -Destination $Mixed
-    Assert-AuditRejection $Mixed 'Package byte mismatch airlathe-audio.exe'
+    Copy-Item -LiteralPath (Join-Path $Stale 'philoop-output.exe') -Destination $Mixed
+    Assert-AuditRejection $Mixed 'Package byte mismatch philoop-output.exe'
 
     $env:CARGO_TARGET_DIR = Join-Path $Root 'Simulated build'
     $Mirror = Join-Path $env:CARGO_TARGET_DIR "$Triple/release"
@@ -52,7 +52,7 @@ try {
     $Pair = Join-Path $Root 'File only'
     Copy-Item -LiteralPath $Mixed -Destination $Pair -Recurse
     foreach ($Folder in $Pair,$Mirror) {
-        Copy-Item -LiteralPath (Join-Path $Stale 'airlathe.exe') -Destination $Folder
+        Copy-Item -LiteralPath (Join-Path $Stale 'philoop-render.exe') -Destination $Folder
     }
     Assert-AuditRejection $Pair 'Packaged transport lacks playback support'
 } finally {

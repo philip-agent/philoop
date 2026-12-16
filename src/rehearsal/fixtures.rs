@@ -1,7 +1,7 @@
-//! Deterministic peers and synthetic media. All commits go through Endpin.
+//! Deterministic peers and synthetic media. All commits go through Philoop.
 use super::*;
 use anyhow::Result;
-use endpin_session::project;
+use philoop_music::project;
 use std::{fs, io::Write, path::Path};
 
 fn wave(
@@ -53,7 +53,7 @@ pub fn verify_double(root: &Path) -> Result<()> {
         fs::read(root.join(file))?,
         fs::read(root.join("double.wav"))?
     );
-    let mut w = airlathe_core::Wave::open(&root.join("bounce.wav"))?;
+    let mut w = philoop_engine::Wave::open(&root.join("bounce.wav"))?;
     assert_eq!((w.rate, w.frames, w.channels), (48000, 128, 2));
     for (i, frame) in w.read(0, 128)?.as_chunks::<2>().0.iter().enumerate() {
         assert!((frame[0] - (0.375 + i as f32 / 96000.)).abs() < 2e-6);

@@ -29,9 +29,9 @@ pub struct Song {
 
 #[derive(Deserialize)]
 pub struct Pages {
-    pub playlist: endpin_session::playlist::Playlist,
+    pub playlist: philoop_music::playlist::Playlist,
     #[serde(deserialize_with = "playlist_clock")]
-    pub clock: endpin_session::Clock,
+    pub clock: philoop_music::Clock,
     pub bounds: std::collections::HashMap<String, [u64; 2]>,
     pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
     pub tracks: Value,
@@ -41,13 +41,13 @@ pub struct Pages {
 
 fn playlist_clock<'de, D: serde::Deserializer<'de>>(
     input: D,
-) -> Result<endpin_session::Clock, D::Error> {
+) -> Result<philoop_music::Clock, D::Error> {
     let (rate, frames, tempo): (u32, u64, Value) = Deserialize::deserialize(input)?;
     let mut timing = serde_json::json!({});
     if !tempo.is_null() {
         timing["tempo"] = tempo;
     }
-    endpin_session::Clock::new(rate, frames, &timing).map_err(serde::de::Error::custom)
+    philoop_music::Clock::new(rate, frames, &timing).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize, Clone, PartialEq, Eq)]
@@ -178,7 +178,7 @@ pub struct Event {
 
 #[cfg(test)]
 pub fn background_command(path: PathBuf) -> Command {
-    airlathe_core::helper(path)
+    philoop_engine::helper(path)
 }
 
 pub struct Bridge {

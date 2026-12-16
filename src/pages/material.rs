@@ -352,12 +352,12 @@ impl Studio {
                 if !(start..end).contains(&self.position) {
                     return;
                 }
-                // Endpin rounds a placement boundary to its nearest frame.
+                // Philoop rounds a placement boundary to its nearest frame.
                 // Pin that first frame to zero even for fractional beats.
                 let step = if self.position == start {
                     0.
                 } else if let Some(beat) = d.clock.display_beat(self.position) {
-                    ((beat * endpin_session::playlist::PPQ as f64 - offset as f64) / STEP as f64)
+                    ((beat * philoop_music::playlist::PPQ as f64 - offset as f64) / STEP as f64)
                         .max(0.)
                 } else {
                     return;

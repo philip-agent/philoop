@@ -101,7 +101,7 @@ fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
     let first = d.dir.path().join("test.sqlite");
     let second = d.dir.path().join("other.sqlite");
     let moved = d.dir.path().join("unavailable.sqlite");
-    // Endpin blocks the disconnected writer. Recovery is an explicit
+    // Philoop blocks the disconnected writer. Recovery is an explicit
     // verified reopen, never a silent retry of an uncertain write.
     for (i, path) in [&first, &first, &second].into_iter().enumerate() {
         if i > 0 {

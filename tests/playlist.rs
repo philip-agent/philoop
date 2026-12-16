@@ -136,7 +136,7 @@ fn waveform_edits_keep_independent_beat_and_frame_endpoints() -> Result<()> {
         false,
     )?;
     let score = &faster["score"];
-    let bounds = |id: &str| endpin_session::span(score, 48000, 768000, &score["clips"][id]["span"]);
+    let bounds = |id: &str| philoop_music::span(score, 48000, 768000, &score["clips"][id]["span"]);
     assert_eq!(bounds("beats")?, [19200, 28800]);
     assert_eq!(bounds("mixed")?, [36000, 38400]);
     Ok(())
@@ -530,7 +530,7 @@ fn markers_and_lanes_leave_tails_intact() -> Result<()> {
 
 #[test]
 fn live_deletion_cannot_break_a_render_or_audio_lane() -> Result<()> {
-    use endpin_session::{Session, Stop};
+    use philoop_music::{Session, Stop};
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let source = dir
@@ -620,7 +620,7 @@ fn clone_compiled_chain_with_no_recompilation() -> Result<()> {
     let mut specs = vec![];
     for (id, kind) in [("lead", "instrument"), ("drive", "effect")] {
         let spec = philoop::typed::template(kind)?;
-        let reviewed: airlathe_core::processor::Spec = serde_json::from_value(spec.clone())?;
+        let reviewed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
         let mut input = json!({"id":id,"spec":spec,"authorized_digest":reviewed.digest(),"params":{},"previous":null});
         if kind == "instrument" {
             input["voices"] = json!(5);

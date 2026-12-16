@@ -1,5 +1,5 @@
 //! Display each release in the next frame. Persist one gesture per conditional
-//! Endpin transaction, always based on the preceding receipt, never a newly
+//! Philoop transaction, always based on the preceding receipt, never a newly
 //! observed peer token. The playback follower and receipts can arrive in
 //! either order, including one follower update for many transactions.
 use super::*;
@@ -339,7 +339,7 @@ impl Studio {
 }
 
 // In-memory display data only. Never send this partial projection back to
-// Endpin. The authoring worker checks the original command on the full score.
+// Philoop. The authoring worker checks the original command on the full score.
 fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let mut changes = match cmd["op"].as_str() {
@@ -375,9 +375,9 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     for clip in song.tracks.iter().flat_map(|t| &t.clips) {
         base["clips"][&clip.id] = json!({"span":[clip.start,clip.end],"offset":clip.offset});
     }
-    let mut next = endpin_session::apply_edits(&base, &changes)?;
+    let mut next = philoop_music::apply_edits(&base, &changes)?;
     if base["playlist"] != next["playlist"] {
-        let list = endpin_session::playlist::Playlist::read(&next)?;
+        let list = philoop_music::playlist::Playlist::read(&next)?;
         ensure!(
             list.patterns
                 .values()

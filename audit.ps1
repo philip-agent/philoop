@@ -4,13 +4,13 @@ param([string] $Package)
 $ErrorActionPreference = 'Stop'
 if ($Package) { $Package = (Resolve-Path -LiteralPath $Package).Path }
 $TypedFiles = @('examples/flare.py','examples/veil.py')
-$EngineInputs = @('airlathe/core/examples/processors/arc.py','airlathe/core/examples/processors/glaze.py',
-    'endpin/examples/processors/pulse.py','endpin/examples/processors/shimmer.py')
-$Audits = @('audit.ps1','airlathe/core/examples/airlathe_audit.rs','endpin/core/examples/endpin_audit.rs')
+$EngineInputs = @('audio/core/examples/processors/arc.py','audio/core/examples/processors/glaze.py',
+    'music/examples/processors/pulse.py','music/examples/processors/shimmer.py')
+$Audits = @('audit.ps1','audio/core/examples/audio_audit.rs','music/core/examples/music_audit.rs')
 $Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|ROOMFUL_PYTHON|PHILOOP_PYTHON|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
 function Assert-PhiloopPlayback([string]$Folder) {
-    $Transport = & (Join-Path $Folder 'airlathe.exe') describe --section transport | ConvertFrom-Json
+    $Transport = & (Join-Path $Folder 'philoop-render.exe') describe --section transport | ConvertFrom-Json
     if ($LASTEXITCODE -or $Transport.device_support -isnot [bool] -or !$Transport.device_support -or
         $Transport.binary_present -isnot [bool] -or !$Transport.binary_present -or
         $Transport.commands -cnotcontains 'play' -or $Transport.commands -cnotcontains 'rehearse') {
@@ -18,7 +18,7 @@ function Assert-PhiloopPlayback([string]$Folder) {
     }
     # CLI discovery only checks that a sibling exists. The real output handler
     # rejects a missing mapping before it can attach or access a device.
-    $Start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Folder 'airlathe-audio.exe'), 'output-v1')
+    $Start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Folder 'philoop-output.exe'), 'output-v1')
     $Start.UseShellExecute = $false
     $Start.CreateNoWindow = $true
     $Start.RedirectStandardError = $true
@@ -58,7 +58,7 @@ function Test-LockedGraph {
     }
     foreach ($Node in $Metadata.packages) {
         if ($Node.name -match 'python|waspy') {
-            if ($Node.name -notmatch '^(airlathe-python|rustpython-(ast|parser(-core|-vendored)?)|waspy)$') {
+            if ($Node.name -notmatch '^(philoop-python|rustpython-(ast|parser(-core|-vendored)?)|waspy)$') {
                 throw "Unexpected dependency $($Node.name)"
             }
             Write-Host "Typed DSP compiler dependency $($Node.name) $($Node.version)"
@@ -78,15 +78,15 @@ try {
         'SESSION.md','audit.ps1','package.ps1','src/actions.rs','src/bench.rs','src/bridge.rs',
         'src/lib.rs','src/mcp.rs','src/typed.rs','src/rehearsal/processors.rs','src/rehearsal/processors/feedback.rs',
         'src/rehearsal/processors/python.rs','tests/native.rs','Cargo.toml','Cargo.lock',
-        'airlathe/.gitignore','airlathe/AGENTS.md','airlathe/README.md','airlathe/core/examples/processors/arc.json',
-        'airlathe/core/examples/processors/glaze.json','airlathe/core/src/cli.rs','airlathe/core/src/processor/build.rs',
-        'airlathe/core/src/processor/mod.rs','airlathe/core/tests/python_dsp.rs','airlathe/docs/agents-research.md',
-        'airlathe/docs/engines.md','airlathe/docs/monitor.md','airlathe/docs/processors.md','airlathe/docs/validation.md',
-        'airlathe/python-compiler/Cargo.toml','airlathe/python-compiler/src/main.rs','airlathe/python-compiler/src/profile.rs',
-        'airlathe/sandbox/Dockerfile','airlathe/sandbox/Dockerfile.dockerignore','endpin/AGENTS.md','endpin/README.md',
-        'endpin/core/src/program.rs','endpin/core/src/workspace.rs','endpin/core/tests/project.rs','endpin/core/tests/typed_python.rs',
-        'endpin/docs/authoring.md','endpin/docs/port.md','endpin/examples/processors/pulse.json',
-        'endpin/examples/processors/shimmer.json') + $Audits + $EngineInputs
+        'audio/.gitignore','audio/AGENTS.md','audio/README.md','audio/core/examples/processors/arc.json',
+        'audio/core/examples/processors/glaze.json','audio/core/src/cli.rs','audio/core/src/processor/build.rs',
+        'audio/core/src/processor/mod.rs','audio/core/tests/python_dsp.rs','audio/docs/agents-research.md',
+        'audio/docs/engines.md','audio/docs/monitor.md','audio/docs/processors.md','audio/docs/validation.md',
+        'audio/python-compiler/Cargo.toml','audio/python-compiler/src/main.rs','audio/python-compiler/src/profile.rs',
+        'audio/sandbox/Dockerfile','audio/sandbox/Dockerfile.dockerignore','music/AGENTS.md','music/README.md',
+        'music/core/src/program.rs','music/core/src/workspace.rs','music/core/tests/project.rs','music/core/tests/typed_python.rs',
+        'music/docs/authoring.md','music/docs/port.md','music/examples/processors/pulse.json',
+        'music/examples/processors/shimmer.json') + $Audits + $EngineInputs
     foreach ($File in $Files) {
         if ($File -cnotin $LanguageFiles -and $File -cnotin $TypedFiles -and
             (Select-String -LiteralPath $File -Pattern 'python|\.py\b|\bpip\b|pybind|pyo3|^#!.*\bpy\b')) {
@@ -102,9 +102,9 @@ try {
     $Main = Test-LockedGraph
     $Local = @{
         'philoop' = 'Cargo.toml'
-        'endpin-session' = 'endpin/core/Cargo.toml'
-        'airlathe-core' = 'airlathe/core/Cargo.toml'
-        'airlathe-python' = 'airlathe/python-compiler/Cargo.toml'
+        'philoop-music' = 'music/core/Cargo.toml'
+        'philoop-engine' = 'audio/core/Cargo.toml'
+        'philoop-python' = 'audio/python-compiler/Cargo.toml'
     }
     foreach ($Name in $Local.Keys) {
         $Found = @($Main.packages | Where-Object { $_.name -eq $Name })
@@ -112,31 +112,31 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p philoop -p endpin-session -p airlathe-core --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-music -p philoop-engine --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy)\S* ')) {
         throw 'Check runtime tree for compiler-only dependencies.'
     }
     if ($Package) {
         if ($Triple -notmatch '-windows-') { throw 'The portable package requires a Windows host.' }
         $HostRelease = Join-Path $Main.target_directory "$Triple/release"
-        $Expected = $TypedFiles + @('philoop.exe','philoop-agent.exe','endpin-native.exe','airlathe.exe','airlathe-audio.exe','airlathe-python.exe',
+        $Expected = $TypedFiles + @('philoop.exe','philoop-agent.exe','philoop-score.exe','philoop-render.exe','philoop-output.exe','philoop-python.exe',
             'README.md','NATIVE.md','SESSION.md','AGENTS.md','PHILOSOPHY.md','TASKS.md','LICENSE-APACHE','LICENSE-MIT','examples/rush.json','examples/bloom.json',
             'examples/cross.json','examples/dusk.json','examples/lift.json',
-            'endpin/LICENSE-APACHE','endpin/LICENSE-MIT','airlathe/LICENSE-APACHE','airlathe/LICENSE-MIT')
+            'music/LICENSE-APACHE','music/LICENSE-MIT','audio/LICENSE-APACHE','audio/LICENSE-MIT')
         $Expected += @(
-            'airlathe/AGENTS.md','airlathe/README.md','airlathe/docs/agents-research.md',
-            'airlathe/docs/checkpoints.md','airlathe/docs/clap.md','airlathe/docs/design.md',
-            'airlathe/docs/engines.md','airlathe/docs/feedback.md','airlathe/docs/format.md',
-            'airlathe/docs/incremental.md','airlathe/docs/live.md','airlathe/docs/midi.md',
-            'airlathe/docs/monitor.md','airlathe/docs/processors.md','airlathe/docs/revisions.md',
-            'airlathe/docs/sandbox.md','airlathe/docs/session.md','airlathe/docs/storage.md',
-            'airlathe/docs/transport.md','airlathe/docs/validation.md','airlathe/docs/vst3.md',
-            'endpin/AGENTS.md','endpin/README.md','endpin/docs/alignment.md',
-            'endpin/docs/arrangement.md','endpin/docs/authoring.md','endpin/docs/listening.md',
-            'endpin/docs/live.md','endpin/docs/mixer.md','endpin/docs/native.md',
-            'endpin/docs/notes.md','endpin/docs/output.md','endpin/docs/playback.md',
-            'endpin/docs/port.md','endpin/docs/revisions.md','endpin/docs/session.md',
-            'endpin/docs/workspace.md'
+            'audio/AGENTS.md','audio/README.md','audio/docs/agents-research.md',
+            'audio/docs/checkpoints.md','audio/docs/clap.md','audio/docs/design.md',
+            'audio/docs/engines.md','audio/docs/feedback.md','audio/docs/format.md',
+            'audio/docs/incremental.md','audio/docs/live.md','audio/docs/midi.md',
+            'audio/docs/monitor.md','audio/docs/processors.md','audio/docs/revisions.md',
+            'audio/docs/sandbox.md','audio/docs/session.md','audio/docs/storage.md',
+            'audio/docs/transport.md','audio/docs/validation.md','audio/docs/vst3.md',
+            'music/AGENTS.md','music/README.md','music/docs/alignment.md',
+            'music/docs/arrangement.md','music/docs/authoring.md','music/docs/listening.md',
+            'music/docs/live.md','music/docs/mixer.md','music/docs/native.md',
+            'music/docs/notes.md','music/docs/output.md','music/docs/playback.md',
+            'music/docs/port.md','music/docs/revisions.md','music/docs/session.md',
+            'music/docs/workspace.md'
         )
         $Actual = @(Get-ChildItem -LiteralPath $Package -Force -Recurse | ForEach-Object {
             if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Link in package' }

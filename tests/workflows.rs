@@ -395,7 +395,7 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
         }
         db.execute_batch("ROLLBACK")?;
         drop(db);
-        let other = endpin_session::project(
+        let other = philoop_music::project(
             &path,
             json!({"op":"edit","actor":"other","expected":current["token"],
             "edits":[{"path":["tracks","backing","gain"],"value":0.37}]}),
@@ -421,7 +421,7 @@ fn check_windows_acl(root: &Path) -> Result<()> {
         foreach ($song in (Get-ChildItem -Recurse -File)) {
             if ((Get-Acl -LiteralPath $song.FullName).GetSecurityDescriptorSddlForm('Access') -ne $acl) { throw $song.Name }
         }"#;
-    let output = airlathe_core::helper(ps_home.join("powershell.exe"))
+    let output = philoop_engine::helper(ps_home.join("powershell.exe"))
         .current_dir(root)
         // A pwsh parent can put its incompatible modules ahead of Windows PowerShell's.
         .env("PSModulePath", ps_home.join("Modules"))

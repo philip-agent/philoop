@@ -23,7 +23,7 @@ pub fn desktop() -> Result<()> {
         json!({"op":"open","path":path})
     };
     let ctx = Context::default();
-    let mut app = Studio::start(&ctx, open, endpin_session::Output::Manual)?;
+    let mut app = Studio::start(&ctx, open, philoop_music::Output::Manual)?;
     let mut play = false;
     let mut repeat: Option<[u64; 2]> = None;
     while let Some(option) = args.next() {

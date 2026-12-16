@@ -12,13 +12,13 @@ impl Studio {
             return;
         }
         if let Some(p) = FileDialog::new()
-            .add_filter("Endpin workspace or project", &["sqlite", "json"])
+            .add_filter("Philoop workspace or project", &["sqlite", "json"])
             .pick_file()
         {
             if p.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite"))
             {
-                self.dialog=Dialog::Open(p,String::new(),"This opens a shared Endpin workspace. All writers can change its processors and files.".into());
+                self.dialog=Dialog::Open(p,String::new(),"This opens a shared Philoop workspace. All writers can change its processors and files.".into());
             } else {
                 self.send(json!({"op":"inspect","path":p}));
             }
@@ -52,7 +52,7 @@ impl Studio {
         if let Some(path) = dialog(s)
             .set_title("Save a new version beside this workspace")
             .set_file_name(format!("{} - version.json", s.title))
-            .add_filter("Endpin project", &["json"])
+            .add_filter("Philoop project", &["json"])
             .save_file()
         {
             self.send(json!({"op":"publish","path":path}));
@@ -102,7 +102,7 @@ impl Studio {
                 s.title,
                 self.takes.len() + 1
             ))
-            .add_filter("Endpin song", &["sqlite"])
+            .add_filter("Philoop song", &["sqlite"])
             .save_file()
         {
             self.send(json!({"op":"fork","path":path}));
@@ -357,7 +357,7 @@ impl Studio {
                 ui.add(Slider::new(&mut self.seconds, 1..=600).text("Seconds"));
                 if ui.button("Create song…").clicked() {
                     if let Some(path) = FileDialog::new()
-                        .add_filter("Endpin workspace", &["sqlite"])
+                        .add_filter("Philoop workspace", &["sqlite"])
                         .set_file_name("Untitled.sqlite")
                         .save_file()
                     {

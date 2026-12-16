@@ -1,6 +1,6 @@
 # Editing the same sound by hand and by agent
 
-The desktop and `philoop-agent` share the Rust authoring service. They use Endpin's public project, timing, revision and Session APIs. The timeline is a display projection. Every save goes to the Endpin workspace. Airlathe owns execution, including the isolated processor runtime. Opening a workspace does not authorize code, compile source, start a harness or open an audio device.
+The desktop and `philoop-agent` share the Rust authoring service. They use Philoop’s public project, timing, revision and Session APIs. The timeline is a display projection. Every save goes to the Philoop workspace. Philoop owns execution, including the isolated processor runtime. Opening a workspace does not authorize code, compile source, start a harness or open an audio device.
 
 For clients moving from Roomful, read the executable path from `listening.philoop_agent` in a live harness request. The temporary desktop MCP lease still exposes only `listen`. The full authoring server below is a separate, explicitly launched local process.
 
@@ -34,31 +34,57 @@ To clear a Playlist, remove individual placements or patterns. The editor reject
 | `render_track` | Supply the track ID and optional lane. The resulting audio plays through the same mixer once. |
 | `restore_track` | Supply the track ID to resume the saved instrument, clips and effects. Restore before changing the instrument or inserts. Edits to pads and patterns must fit the original signal path. Render again to refresh the audio. |
 
-New desktop projects enable the Playlist automatically. In the API set `playlist:true` on `new` or `demo`. Omit it for classic scores. See the [score contract](endpin/docs/arrangement.md#playlist).
+New desktop projects enable the Playlist automatically. In the API set `playlist:true` on `new` or `demo`. Omit it for classic scores. See the [score contract](music/docs/arrangement.md#playlist).
+
+## Audition, commit and compare
+
+For a private listen use the same Session as Play with Manual output. Each pull advances the private clock. Use one gesture ID per release and send every current path in each audition. The current audition can be cancelled even while a previous release waits for SQLite.
+
+```jsonl
+{"op":"start_monitor","token":"T","visits":[[672000,768000]],"repeat":true}
+{"op":"audition","token":"T","gesture":"ride-1","edits":[{"path":["tracks","kit","gain"],"value":0.4}]}
+{"op":"pull","token":"T","frames":512}
+{"op":"release","token":"T","gesture":"ride-1"}
+{"op":"monitor_status","token":"T"}
+```
+
+Use the latest monitor token from the response or its state. Release queues a write. Wait until pending is zero and inspect before using the saved score. Use commit instead of release for a synchronous save. Cancel uses gesture and token. Stop with stop_monitor. A conflicting peer requires a fresh inspection.
+
+```jsonl
+{"op":"set_hit","token":"T","selection":{"pattern":"beat","placement":"beat7","event":"38-4"},"velocity":46}
+{"op":"listen","token":"T","arguments":{"windows":[{"placement":"beat7","event":"38-4","before":480,"after":12000}]}}
+{"op":"edit_history","token":"T"}
+```
+
+Use set_pattern_hit without placement to edit a shared event. Sequence accepts an operations array of musical commands with one outer token. Each success has its own receipt. Check stopped before continuing. The two edit_history arrays contain Undo and Redo targets in stack order.
+
+Use branch_take with path and token to retain the current workspace or fork to enter the new one. Read take_links, then use compare_take with the child name, identity and current parent token. Supply those fields, source from the comparison and a zero-based choices array to adopt_take. The selected changes are one reversible edit. Resolve conflicts explicitly with resolve set to take. A changed revision requires another comparison.
+
+For a warmed stereo WAV use render with out, token, start, stop and one target such as `targets:["score/stem/kit"]`. Preview accepts multiple targets. Use play_graph to inspect the lowered graph. Only pass engine and store for explicit Batch work with a trusted worker. The render command does not silently change execution mode.
 
 ## Try a change
 
 1. Open a Glass pattern and draw notes in the Piano Roll. In the classic timeline use **2**. Press **Space** to hear them and stop.
 2. Select the track. Click the song title and choose **Sound source and controls**. The original starter source is readable here. **Draft C replacement** targets the selected instrument ID, preserving its notes. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool. **Reset draft** restores the saved processor at the displayed ID. For an unsaved insert, Reset restores its template and keeps its new ID and track assignment.
-3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Endpin constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `philoop-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
+3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Philoop constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current revision. Build attempts retain a unique `philoop-*.draft.json` beside the workspace. An accepted build also preserves a separate previous revision there.
 4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in Project. These buttons remember this window's latest sound change. Later note edits survive. If another writer changed that same sound, review the new version before continuing.
 5. After reopening, review each processor and approve its exact saved build for this session. The identity covers source and compiled archive. Only trust builds with known provenance. An offline hash is not evidence that a compiler produced a particular binary from the displayed text. Choose **Inspect previous revision** or **Inspect next revision** to review a history target, including its own identities. Those restore buttons undo or redo the **entire workspace edit**, potentially including another writer's work. They check the reviewed digest and current token. Timeline Ctrl+Z continues to target this editor's gestures.
 
-**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. Philoop and matching standalone Endpin share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Endpin. Arbitrary native source requires a host with its own explicit registration.
+**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. The desktop and score CLI share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Philoop. Arbitrary native source requires a host with its own explicit registration.
 
-Endpin's separate `stock` instruments show their **Score declaration**. The panel has no wave sliders for them. Use a checked score edit for stock parameters. After another writer changes a sound choose **Reload current source** to refresh the open panel before editing. For a new algorithm, draft a replacement. For effects try **More insert drafts**, with [Dusk](examples/dusk.json) in Rust, [Lift](examples/lift.json) in C++ and [Cross](examples/cross.json) in Cmajor.
+Philoop’s separate `stock` instruments show their **Score declaration**. The panel has no wave sliders for them. Use a checked score edit for stock parameters. After another writer changes a sound choose **Reload current source** to refresh the open panel before editing. For a new algorithm, draft a replacement. For effects try **More insert drafts**, with [Dusk](examples/dusk.json) in Rust, [Lift](examples/lift.json) in C++ and [Cross](examples/cross.json) in Cmajor.
 
 ## Write a sound in Python (typed)
 
 Choose a track with notes. In **Sound source and controls**, the **Python (typed)** row can start Flare as an instrument or insert Veil after the other effects. Both are ordinary UTF-8 Python source files in [examples](examples). Try changing the return multiplier in [Flare](examples/flare.py) from `0.54` to `0.35`. In [Veil](examples/veil.py), `memory` holds the previous filter state. Try increasing the coefficient `0.06` for a brighter response. **Load .py into draft** replaces the text in the editor without overwriting the original file or executing it. Keep the function signature consistent with the controls.
 
-On Windows the desktop and agent use the matching `airlathe-python.exe` beside them for explicit builds. To override it or use a separate build, set `AIRLATHE_PYTHON_COMPILER` to the absolute path of a trusted, matching `airlathe-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `philoop-*.draft.0.py`, `.1.py` and so on. The saved Endpin revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python.
+On Windows the desktop and agent use the matching `philoop-python.exe` beside them for explicit builds. To override it or use a separate build, set `AIRLATHE_PYTHON_COMPILER` to the absolute path of a trusted, matching `philoop-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `philoop-*.draft.0.py`, `.1.py` and so on. The saved Philoop revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python.
 
 ## Tools and trust
 
-For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Airlathe's processor ABI](airlathe/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
+For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `AIRLATHE_CLANG`, `AIRLATHE_WASM_LD` and `AIRLATHE_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Philoop’s processor ABI](audio/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
 
-The app's examples are templates, not an allowlist. Supply any supported Spec to the agent interface. Endpin schedules pitch, velocity and gate into the instrument controls named `freq`, `level` and `gate`. Choose sufficient voices and release frames for overlapping notes. Over-budget or unsupported work fails explicitly. Manual checks cannot promise real-time deadlines on a particular device.
+The app's examples are templates, not an allowlist. Supply any supported Spec to the agent interface. Philoop schedules pitch, velocity and gate into the instrument controls named `freq`, `level` and `gate`. Choose sufficient voices and release frames for overlapping notes. Over-budget or unsupported work fails explicitly. Manual checks cannot promise real-time deadlines on a particular device.
 
 ## Rust clients
 
@@ -91,7 +117,7 @@ Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line.
 {"op":"inspect"}
 ```
 
-Use `open` with a workspace path for an existing song. Inspect a project JSON file with `inspect` and `path`, review its declarations, then use `open` with its path and `digest` equal to the reviewed `report.project_sha256`. This creates a sibling checkout. Keep all originals. Ordinary `inspect` returns the current verified Endpin view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes.
+Use `open` with a workspace path for an existing song. Inspect a project JSON file with `inspect` and `path`, review its declarations, then use `open` with its path and `digest` equal to the reviewed `report.project_sha256`. This creates a sibling checkout. Keep all originals. Ordinary `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes.
 
 ```json
 {"op":"source","token":"T","kind":"instruments","id":"01"}
@@ -127,7 +153,7 @@ Inspect the returned `checked` digest, identities and retained draft. Send `{"op
 
 For typed Python use `{"op":"typed_template","kind":"instrument"}` or `{"op":"typed_template","kind":"effect"}` to get a complete editable Spec. `{"op":"read_python","path":"Flare.py"}` reads up to 262144 bytes of UTF-8 and returns `source` and `sha256` without running it. Put the reviewed text into `spec.source`, keep `spec.language` equal to `python`, and review the complete Spec and dependencies before authorizing a build. The file hash alone cannot authorize a build. Successful proposals and changes return `source_files` for the preserved drafts. Read the actual saved text from the source response in `sources[].node.spec.source`.
 
-Use `source` with both `kind` and `id`. For a built-in starter read `sources[0].node.text` and `params`. Its `source` is the project-relative filename. For a compiled processor inspect `sources[0].review` for the full Endpin review, including source digest and compiler provenance. On replacement, include `previous` with the exact reviewed processor identity. Use null to require a vacant ID. Omit for a built-in starter replacement.
+Use `source` with both `kind` and `id`. For a built-in starter read `sources[0].node.text` and `params`. Its `source` is the project-relative filename. For a compiled processor inspect `sources[0].review` for the full Philoop review, including source digest and compiler provenance. On replacement, include `previous` with the exact reviewed processor identity. Use null to require a vacant ID. Omit for a built-in starter replacement.
 
 The optional `checked` on `adopt` must match the staged digest exactly. The ticket always binds that digest, even if a JSON client changes how it writes numbers.
 
@@ -156,7 +182,7 @@ Supply the current `token` with each request. Use fresh output names.
 | publish | New sibling JSON `path` for a verified revision. |
 | handoff | New sibling request `path`, `text` and optional focus such as `frames` or `regions`. Writes a separate revision and request. |
 | export | WAV `path`, optional `regions` with one section name or one frame pair. Produces stereo float audio. |
-| bundle | Fresh directory `path` for explicit Endpin export, Airlathe playback JSON and editable revision with inputs. Never used by Play. |
+| bundle | Fresh directory `path` for explicit Philoop export, Philoop playback JSON and editable revision with inputs. Never used by Play. |
 
 ## Device-free checks
 
@@ -171,7 +197,7 @@ Run `cargo test -p philoop --release --locked typed_python -- --ignored --nocapt
 
 ## Compare a selection
 
-Set a range or section order and press **Space**. For a nonzero start or a seek the playback worker asks Endpin for in-song state with the current session version and Stop epoch. Airlathe prepares the earlier history off the UI and output callbacks, then plays through the native transport. Revisiting an unchanged start can reuse that state. This consumes bounded memory and time, and unsupported requests report an error. No PCM render is queued for Play. A pending start can be stopped independently, including by a superseding edit. After a committed change invalidates the history for a repeat, Philoop asks for a fresh Space press. The current pass of a single visit can continue with live changes.
+Set a range or section order and press **Space**. For a nonzero start or a seek the playback worker asks Philoop for in-song state with the current session version and Stop epoch. Philoop prepares the earlier history off the UI and output callbacks, then plays through the native transport. Revisiting an unchanged start can reuse that state. This consumes bounded memory and time, and unsupported requests report an error. No PCM render is queued for Play. A pending start can be stopped independently, including by a superseding edit. After a committed change invalidates the history for a repeat, Philoop asks for a fresh Space press. The current pass of a single visit can continue with live changes.
 
 For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p philoop --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
 

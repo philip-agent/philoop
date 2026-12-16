@@ -1,8 +1,8 @@
 //! Five views of one saved score. The editor keeps focus, drafts and undo
-//! receipts here. Endpin remains the only owner of the music.
+//! receipts here. Philoop remains the only owner of the music.
 use super::*;
 use bridge::Pages;
-use endpin_session::playlist::{Note as Hit, Pattern, Placement, BAR, LANES, STEP};
+use philoop_music::playlist::{Note as Hit, Pattern, Placement, BAR, LANES, STEP};
 use uuid::Uuid;
 mod alternatives;
 mod inspection;

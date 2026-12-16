@@ -1,5 +1,5 @@
 //! Shared, device-free authoring service. Only explicit requests can build or listen.
-//! Endpin owns validation, timeline, storage, history, and playback.
+//! Philoop owns validation, timeline, storage, history, and playback.
 mod arrangement;
 mod display;
 mod monitor;
@@ -8,13 +8,13 @@ pub mod harness;
 pub mod listen;
 pub mod mcp;
 mod sources;
-pub use endpin_session::starter;
+pub use philoop_music::starter;
 mod takes;
 mod template;
 pub mod typed;
 
 use anyhow::{bail, ensure, Context, Result};
-use endpin_session as ep;
+use philoop_music as ep;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,7 +33,7 @@ pub fn use_bundled_compiler() {
     const KEY: &str = "AIRLATHE_PYTHON_COMPILER";
     if std::env::var_os(KEY).is_none() {
         if let Ok(exe) = std::env::current_exe() {
-            let compiler = exe.with_file_name("airlathe-python.exe");
+            let compiler = exe.with_file_name("philoop-python.exe");
             if compiler.is_file() {
                 std::env::set_var(KEY, compiler);
             }
@@ -85,8 +85,8 @@ fn song_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
 }
 
 // A saved JSON becomes the required origin of any checkout made from it.
-// Endpin's publish operation currently stages private files even with shared
-// set. Keep the seal entirely in Endpin, and verify the sibling we install.
+// Philoop’s publish operation currently stages private files even with shared
+// set. Keep the seal entirely in Philoop, and verify the sibling we install.
 fn publish_song(path: &Path, token: &str, out: &Path) -> Result<Value> {
     let root = path.parent().context("Missing song folder")?;
     ensure!(out.parent() == Some(root), "Save beside the song");
@@ -213,7 +213,7 @@ impl Desk {
         let mut view = snapshot(&path, None)?;
         ensure!(
             view["schema"] == 2,
-            "Open a current Endpin workspace or check out a new copy from a reviewed project."
+            "Open a current Philoop workspace or check out a new copy from a reviewed project."
         );
         if let Some(identity) = cmd.get("identity") {
             ensure!(
@@ -501,7 +501,7 @@ impl Desk {
                         json!({"op":op.trim_start_matches("workspace_"), "playable":true,"checked":field(cmd,"checked")?}),
                     )?,
                     _ => {
-                        // Reverse our exact change only. Endpin verifies
+                        // Reverse our exact change only. Philoop verifies
                         // intervening edits and rejects overlapping writes.
                         let target = field(cmd, "target")?;
                         let preview = ep::project(
@@ -661,7 +661,7 @@ impl Desk {
                     before == hash(copy.path())? && before == hash(src)?,
                     "WAV changed during import"
                 );
-                let mut wave = airlathe_core::Wave::open(copy.path())?;
+                let mut wave = philoop_engine::Wave::open(copy.path())?;
                 ensure!(
                     wave.channels <= 2 && view["rate"] == wave.rate as u64,
                     "Choose a mono or stereo WAV at {} Hz",

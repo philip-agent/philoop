@@ -12,7 +12,7 @@ use std::{
 
 fn app(root: &Path, name: &str) -> Command {
     let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = airlathe_core::helper(path);
+    let mut cmd = philoop_engine::helper(path);
     cmd.current_dir(root)
         .env("PHILOOP_HOME", root.join("data"))
         .env("HOME", root)
@@ -190,7 +190,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let edited=cli.call(json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
     let request = json!({"op":"source","token":edited["token"],"kind":"instruments","id":"01"});
     let from_room = cli.call(request)?;
-    let from_endpin = endpin_session::project(
+    let from_endpin = philoop_music::project(
         &path,
         json!({"op":"source","expected":edited["token"],"kind":"instruments","id":"01"}),
     )?;
@@ -205,7 +205,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let wav = root.join("test.wav");
     cli.call(json!({"op":"export","token":edited["token"],"path":wav}))?;
     verify_mix(root, &path, &[], &wav)?;
-    let standalone = endpin_session::render(
+    let standalone = philoop_music::render(
         &path,
         edited["token"].as_str().unwrap(),
         0,
@@ -231,7 +231,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     assert!(philoop::harness::verify_request(&path, &task).is_err());
     assert_eq!(task["frames"], json!([0, 1200]));
     let revision =
-        endpin_session::project(&root.join("edit.philoop.song.json"), json!({"op":"verify"}))?;
+        philoop_music::project(&root.join("edit.philoop.song.json"), json!({"op":"verify"}))?;
     assert_eq!(task["project_sha256"], revision["project_sha256"]);
     let scope =
         philoop::listen::Listener::new(&path, &edited, json!([[0, 1200]]), Default::default());
@@ -329,7 +329,7 @@ fn native_proof_standalone() -> Result<()> {
 }
 
 #[test]
-#[ignore = "build the reviewed Flare and Veil files with the optional Airlathe Python compiler"]
+#[ignore = "build the reviewed Flare and Veil files with the optional Philoop Python compiler"]
 fn typed_python_standalone() -> Result<()> {
     checked_build(true)
 }
@@ -341,17 +341,17 @@ fn checked_build(typed: bool) -> Result<()> {
     let mut cmd = app(root, "philoop-agent");
     if typed {
         let compiler = std::env::var_os("AIRLATHE_PYTHON_COMPILER")
-            .expect("Supply a reviewed Airlathe compiler");
+            .expect("Supply a reviewed Philoop compiler");
         #[cfg(windows)]
         {
-            fs::copy(compiler, root.join("airlathe-python.exe"))?;
+            fs::copy(compiler, root.join("philoop-python.exe"))?;
             cmd.env("PATH", "").current_dir(root.join("data"));
             fs::create_dir_all(root.join("data"))?;
         }
         #[cfg(not(windows))]
         cmd.env("AIRLATHE_PYTHON_COMPILER", compiler);
     } else {
-        let tc = airlathe_core::processor::Toolchain::discover();
+        let tc = philoop_engine::processor::Toolchain::discover();
         for (key, value) in [
             ("AIRLATHE_CLANG", tc.clang),
             ("AIRLATHE_WASM_LD", tc.wasm_ld),
@@ -388,7 +388,7 @@ fn checked_build(typed: bool) -> Result<()> {
             assert_eq!(read["source"], text);
             assert_eq!(spec, philoop::typed::template(kind)?);
             assert_eq!(spec["source"], text);
-            let review: airlathe_core::processor::Spec = serde_json::from_value(spec.clone())?;
+            let review: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
             specs.push(json!({"id":id,"spec":spec,"authorized_digest":review.digest(),"params":params,"previous":null}));
         }
         specs
@@ -406,7 +406,7 @@ fn checked_build(typed: bool) -> Result<()> {
             ),
         ]
         .map(|(id, source, params)| {
-            let spec: airlathe_core::processor::Spec = serde_json::from_str(source).unwrap();
+            let spec: philoop_engine::processor::Spec = serde_json::from_str(source).unwrap();
             json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":params})
         })
         .to_vec()
@@ -414,7 +414,7 @@ fn checked_build(typed: bool) -> Result<()> {
     if typed {
         let mut bad = processors[0].clone();
         bad["spec"]["source"] = json!("# rejected DSP draft\nimport numpy\n");
-        let spec: airlathe_core::processor::Spec = serde_json::from_value(bad["spec"].clone())?;
+        let spec: philoop_engine::processor::Spec = serde_json::from_value(bad["spec"].clone())?;
         bad["authorized_digest"] = json!(spec.digest());
         let error = cli
             .call(json!({"op":"propose","token":new["token"],"processors":[bad]}))
@@ -444,7 +444,7 @@ fn checked_build(typed: bool) -> Result<()> {
     drop(cli);
     #[cfg(windows)]
     if typed {
-        fs::remove_file(root.join("airlathe-python.exe"))?;
+        fs::remove_file(root.join("philoop-python.exe"))?;
     }
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(desktop(root, &path, &[], false)?["token"], built["token"]);
@@ -627,11 +627,11 @@ fn six_language_project() -> Result<()> {
         ("dusk", include_str!("../examples/dusk.json")),
         ("cross", include_str!("../examples/cross.json")),
     ] {
-        let spec: airlathe_core::processor::Spec = serde_json::from_str(source)?;
+        let spec: philoop_engine::processor::Spec = serde_json::from_str(source)?;
         processors.push(json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":{}}));
     }
     for (id, kind) in [("flare", "instrument"), ("veil", "effect")] {
-        let spec: airlathe_core::processor::Spec =
+        let spec: philoop_engine::processor::Spec =
             serde_json::from_value(philoop::typed::template(kind)?)?;
         processors.push(json!({"id":id,"spec":spec,"authorized_digest":spec.digest(),"params":{}}));
     }
@@ -731,7 +731,7 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
         };
         let v = run(json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}))?;
         let token = &v["token"];
-        let reference = endpin_session::render(
+        let reference = philoop_music::render(
             &path,
             token.as_str().unwrap(),
             672000,

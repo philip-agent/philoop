@@ -1,8 +1,8 @@
 //! Drive the same egui input, private authoring bridge and native session as
-//! the desktop. No window or device. Use independent Endpin readers and writers.
+//! the desktop. No window or device. Use independent Philoop readers and writers.
 use super::*;
 use eframe::egui::Event as Input;
-use endpin_session::{Output, Session};
+use philoop_music::{Output, Session};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -174,7 +174,7 @@ impl Desktop {
     fn reference(&self) -> Vec<[f32; 2]> {
         let path = self.dir.path().join("test.sqlite");
         let v = philoop::snapshot(&path, None).unwrap();
-        endpin_session::render(
+        philoop_music::render(
             &path,
             v["token"].as_str().unwrap(),
             0,
@@ -203,7 +203,7 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
     let old = philoop::snapshot(&path, None).unwrap();
     let expected = d.reference();
     // Frozen Night Bloom from Roomful 8d12a74, before moving the voices
-    // into Endpin. Check the echo taps, later sections and final release
+    // into Philoop. Check the echo taps, later sections and final release
     // independently of today's template, registry and render path.
     assert_eq!(expected.len(), 1_706_667);
     assert_eq!(
@@ -248,7 +248,7 @@ fn night_bloom_all_voices_and_taps_match_endpin() {
     for kind in ["notes", "tracks", "regions", "clips", "tempo"] {
         assert_eq!(native["score"][kind], old["score"][kind], "{kind}");
     }
-    let rendered = endpin_session::render(
+    let rendered = philoop_music::render(
         &new,
         native["token"].as_str().unwrap(),
         0,

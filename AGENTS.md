@@ -1,6 +1,6 @@
 # Working on Philoop
 
-Read [PHILOSOPHY.md](PHILOSOPHY.md), [README.md](README.md) and [TASKS.md](TASKS.md). Follow [the workspace guide](SESSION.md#integration-build) and the component guidance under `endpin/` and `airlathe/` when working there. Use the shared root lockfile. Apply all five principles to each change. Check that the musician can inspect and adjust individual choices, hear what each contributes, return to the original and reuse what they learn.
+Read [PHILOSOPHY.md](PHILOSOPHY.md), [README.md](README.md) and [TASKS.md](TASKS.md). Follow [the workspace guide](SESSION.md#integration-build) and the component guidance under `music/` and `audio/` when working there. Use the shared root lockfile. Apply all five principles to each change. Check that the musician can inspect and adjust individual choices, hear what each contributes, return to the original and reuse what they learn.
 
 Philoop owns the musician's workflow. Start from the musician's action. A known operation should work directly through the shared editor. An open-ended request can go to a coding harness the musician chooses.
 

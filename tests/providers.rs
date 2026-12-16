@@ -103,7 +103,7 @@ fn main() -> Result<()> {
         let driver = app.join(format!("providers{}", env::consts::EXE_SUFFIX));
         fs::copy(&me, &driver)?;
         ensure!(
-            airlathe_core::helper(driver).status()?.success(),
+            philoop_engine::helper(driver).status()?.success(),
             "provider tests failed"
         );
         return Ok(());

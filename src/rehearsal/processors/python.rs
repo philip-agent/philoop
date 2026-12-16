@@ -25,7 +25,7 @@ fn follow(d: &mut Desktop, agent: &mut Desk) -> Value {
 }
 
 #[test]
-#[ignore = "explicit authoring with a trusted Airlathe Python compiler"]
+#[ignore = "explicit authoring with a trusted Philoop Python compiler"]
 fn typed_python_panel() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");

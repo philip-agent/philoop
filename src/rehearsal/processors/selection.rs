@@ -160,7 +160,7 @@ fn compare_visits(queued: bool) {
     assert!(d.app.status.contains("Press Space"), "{}", d.app.status);
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     let view = request(&mut agent, json!({"op":"inspect"}));
-    let changed = endpin_session::render(
+    let changed = philoop_music::render(
         &d.dir.path().join("test.sqlite"),
         &field_text(&view["token"]),
         15472,
@@ -210,7 +210,7 @@ fn selection_late_and_superseded() {
     // An independent editor commits during pre-roll. The explicit checked
     // agent batch performs its own full-song admission, so exercise the
     // ordinary native edit here to control the timing of the collision.
-    let peer = endpin_session::project(&d.dir.path().join("test.sqlite"),
+    let peer = philoop_music::project(&d.dir.path().join("test.sqlite"),
         json!({"op":"edit","expected":token,"actor":"peer","edits":[{"path":["notes","bright","pitch"],"value":66}]}),
     ).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -235,7 +235,7 @@ fn selection_late_and_superseded() {
     let view = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(view["score"]["notes"]["one"]["pitch"], 62);
     let path = d.dir.path().join("test.sqlite");
-    let expected = endpin_session::render(
+    let expected = philoop_music::render(
         &path,
         &field_text(&view["token"]),
         1440000,

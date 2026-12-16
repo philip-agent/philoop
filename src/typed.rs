@@ -1,4 +1,4 @@
-//! Editable Python text is data. Only Airlathe's explicitly authorized
+//! Editable Python text is data. Only Philoop’s explicitly authorized
 //! compiler understands the source. This module never invokes an interpreter.
 use super::*;
 
@@ -45,7 +45,7 @@ pub fn read(path: &Path) -> Result<Value> {
 }
 
 // Retain the exact UTF-8 source of each reviewed attempt. These copies are
-// never read implicitly. Endpin's immutable node remains authoritative.
+// never read implicitly. Philoop’s immutable node remains authoritative.
 pub(crate) fn retain(draft: &Path, items: &[Value]) -> Result<Vec<PathBuf>> {
     let mut files = vec![];
     for (i, item) in items.iter().enumerate() {

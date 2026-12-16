@@ -1,9 +1,9 @@
-//! One Endpin owner per workspace. Nothing here waits on the authoring pipe.
+//! One Philoop owner per workspace. Nothing here waits on the authoring pipe.
 //! Stop bypasses both queues, including during cold open and output admission.
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
-use endpin_session::{Output, Session, Stop};
 use philoop::starter;
+use philoop_music::{Output, Session, Stop};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,

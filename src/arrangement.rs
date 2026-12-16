@@ -271,7 +271,7 @@ impl Desk {
                         before == hash(file.path())? && before == hash(src)?,
                         "Sample changed during import"
                     );
-                    let mut wave = airlathe_core::Wave::open(file.path())?;
+                    let mut wave = philoop_engine::Wave::open(file.path())?;
                     ensure!(
                         wave.rate as u64 == rate && wave.channels <= 2 && wave.frames > 0,
                         "Choose a mono or stereo WAV at {rate} Hz"

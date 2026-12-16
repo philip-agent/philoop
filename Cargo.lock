@@ -48,43 +48,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "airlathe-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "bytemuck",
- "clap-sys",
- "cpal",
- "hound",
- "libc",
- "libloading",
- "rtrb",
- "scopeguard",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
- "wasmi",
- "wasmparser 0.228.0",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "airlathe-python"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "rustpython-parser",
- "unicode-ident",
- "unicode-normalization",
- "wasm-encoder",
- "wasmparser 0.243.0",
- "waspy",
-]
-
-[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1007,24 +970,6 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
-
-[[package]]
-name = "endpin-session"
-version = "0.1.0"
-dependencies = [
- "airlathe-core",
- "anyhow",
- "hound",
- "num-bigint",
- "num-rational",
- "num-traits",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
-]
 
 [[package]]
 name = "enumflags2"
@@ -2660,13 +2605,13 @@ dependencies = [
 name = "philoop"
 version = "0.3.0"
 dependencies = [
- "airlathe-core",
  "anyhow",
  "base64",
  "eframe",
  "egui-phosphor",
- "endpin-session",
  "hound",
+ "philoop-engine",
+ "philoop-music",
  "rfd",
  "rusqlite",
  "serde",
@@ -2676,6 +2621,61 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "philoop-engine"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "bytemuck",
+ "clap-sys",
+ "cpal",
+ "hound",
+ "libc",
+ "libloading",
+ "rtrb",
+ "scopeguard",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "wasmi",
+ "wasmparser 0.228.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "philoop-music"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "hound",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
+ "philoop-engine",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "philoop-python"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "rustpython-parser",
+ "unicode-ident",
+ "unicode-normalization",
+ "wasm-encoder",
+ "wasmparser 0.243.0",
+ "waspy",
 ]
 
 [[package]]

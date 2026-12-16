@@ -1,12 +1,12 @@
 # Philoop
 
-Philoop is a Rust desktop editor for musicians and agents working on the same Endpin score. **After Hours** opens with eight repeats of a drum pattern and a chord. Press **Space** to play or stop. You can edit the entire song by hand.
+Philoop is a Rust desktop editor for musicians and agents working on the same editable score. **After Hours** opens with eight repeats of a drum pattern and a chord. Press **Space** to play or stop. You can edit the entire song by hand.
 
 ## Build and open
 
-**Windows portable folder** — Open `philoop.exe` to start the editor. Keep `airlathe-audio.exe` beside it for speaker output. The matching `philoop-agent.exe` supplies the local authoring CLI and listening tool.
+**Windows portable folder** — Open `philoop.exe` to start the editor. Keep `philoop-output.exe` beside it for speaker output. The matching `philoop-agent.exe` supplies the local authoring CLI and listening tool.
 
-New songs, Night Bloom, editing, listening and replay of approved saved processors work without DSP compilers. Python is optional as a typed source language for instruments and effects. The bundled `airlathe-python.exe` is a Rust compiler for those sources. Building and running Philoop require no Python interpreter.
+New songs, Night Bloom, editing, listening and replay of approved saved processors work without DSP compilers. Python is optional as a typed source language for instruments and effects. The bundled `philoop-python.exe` is a Rust compiler for those sources. Building and running Philoop require no Python interpreter.
 
 **Build from source** — Use a trusted Git checkout and current stable Rust. The desktop, agent, music library, audio engine and optional DSP helper share one Cargo workspace and root `Cargo.lock`. The engines build from this checkout. Linux builds with device support require ALSA development headers.
 
@@ -25,13 +25,13 @@ cargo build --workspace --release --locked
 cargo test --workspace --release --locked
 ```
 
-Open `philoop` in `target/release` (`philoop.exe` on Windows). Use `philoop-agent` there for editable songs. The same folder contains `endpin-native` for score operations and `airlathe` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
+Open `philoop` in `target/release` (`philoop.exe` on Windows). Use `philoop-agent` there for editable songs. The same folder contains `philoop-score` for score operations and `philoop-render` for audio graphs. Run either with `describe` to inspect its commands. See [the component map and source history](SESSION.md#integration-build) and [native authoring](NATIVE.md) for the optional compilers used to build new processors. The portable folder includes both component manuals. Links to code, engine fixtures and build scripts refer to the source checkout.
 
 The first launch creates a local song under the user's local app data directory in `Philoop/After Hours - Studio`. On systems without LOCALAPPDATA it uses `~/.local/share/Philoop`. Set `PHILOOP_HOME` to change this location. Opening the editor leaves playback and agent harnesses stopped.
 
 ## Try the five pages
 
-The depth selector on the left changes what you see. Your selection and playback range carry across pages. Direct edits appear on release and save to the open song in order. You can keep editing while a save finishes. Use **Ctrl+Z** and **Ctrl+Y** for Undo and Redo, one gesture at a time. A structural edit can interrupt Play. Press **Space** to hear the revised score.
+The depth selector on the left changes what you see. Your selection and playback range carry across pages. Drag a mixer fader to hear its intermediate positions. Escape cancels the current drag, including while an earlier release saves. Other direct edits appear on release. You can keep editing while a save finishes. Use **Ctrl+Z** and **Ctrl+Y** for Undo and Redo, one gesture at a time. A structural edit can interrupt Play. Press **Space** to hear the revised score.
 
 1. **Playlist**. Double-click the last Pocket block. A pattern belongs to one instrument and can appear on any lane. Moving it vertically keeps its mixer channel. Select a pattern in the bank and click an empty spot to place it. Drop a WAV onto a lane for independent audio. Drag across the ruler to select a listening range. A named marker identifies one instant. Sounds ring across it.
 2. **Material**. In the Step Sequencer, click halfway along the Snare row. All eight repeats change. Return to Playlist and choose **Clone here** on the last repeat. In the Piano Roll, drag that hit a little late. Only the last repeat changes. **+ Sound** adds a WAV to the sampler. Open a Playlist audio clip here to trim it at the cursor.
@@ -47,6 +47,12 @@ Opening instrument and effect source waits for the confirmed score. Keep editing
 
 The first version covers serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Custom jumps and holds remain editable in Source. Rendering is an explicit choice. The project length is fixed. See [native authoring](NATIVE.md#playlist-operations) for the same editing model over CLI and MCP.
 
+### Work on two takes
+
+Start on the song you want to protect. In **Takes**, create a new take for your edits. Return to the parent before requesting an independent alternative from the same starting point. Reviewing a Playlist request creates a sibling workspace. Check the exact workspace in the review before running. The listening tool monitors that take. The harness still has access to the song folder. Stopping the harness leaves the alternate in place.
+
+Use **Takes → Listen / edit** to enter the alternate, then press Space. You can switch while a harness works. The switch stops the old transport. The editor follows confirmed changes in the open take. Return to the parent to compare or adopt individual changes. For the last snare, select the event in Material and check **This hit only** before adjusting velocity. The handoff from a placed hit retains that placement. Select the pattern in the bank for shared changes.
+
 ### Opening a Roomful project
 
 Philoop uses a separate data folder. It leaves the old demo, tools and songs in place. To continue a song from the consolidated Roomful build, choose **Open…** and select its `.sqlite` file. Keep its media and source folders beside it, including any `roomful-*` folders. Edits save to the song you open. Use **New take** before experimenting if you want to keep the original arrangement unchanged.
@@ -55,7 +61,7 @@ To find the original Night Bloom, look in `%LOCALAPPDATA%\Roomful\Night Bloom - 
 
 ## Classic timeline
 
-Click the song title to open **Night Bloom demo**, an existing workspace or an Endpin project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the five pages above.
+Click the song title to open **Night Bloom demo**, an existing workspace or an Philoop project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the five pages above.
 
 | Action | Gesture |
 | --- | --- |
@@ -75,13 +81,13 @@ Double-click a sound name to rename it. The eye isolates its drawing on the canv
 
 ## Keep an idea
 
-Philoop saves edits in a local Endpin SQLite workspace. During a drag you can hear the change, press **Esc** to discard it or release to save it as one edit. **Saving edits** means the write is still pending. **Ctrl+Z** and **Ctrl+Shift+Z** target this editor's own mixer, note and clip edits, including pending edits. Another writer's unrelated work stays in place. If someone changes the same object, review the conflict and the current score before making a new edit. Check the Agent pane's **Changes** list for unconfirmed edits. Reopening in the same window checks unresolved operation IDs. A different window has its own Undo history.
+Philoop saves edits in a local Philoop SQLite workspace. During a drag you can hear the change, press **Esc** to discard it or release to save it as one edit. **Saving edits** means the write is still pending. **Ctrl+Z** and **Ctrl+Shift+Z** target this editor's own mixer, note and clip edits, including pending edits. Another writer's unrelated work stays in place. If someone changes the same object, review the conflict and the current score before making a new edit. Check the Agent pane's **Changes** list for unconfirmed edits. Reopening in the same window checks unresolved operation IDs. The classic timeline keeps its own session history. Playlist edits have durable Undo and Redo receipts.
 
 Naming sections and importing WAV files use the authoring workspace and can interrupt playback or form an Undo boundary. Use **New take** first to preserve a separate starting point. **Save** (Ctrl+S) publishes a separate verified version beside the workspace. **Export** (Ctrl+E) writes the full song, one section or a time selection to a new WAV without opening a device. An occupied destination stays intact. Philoop shows failed writes in order. Close each message to see the next one and return to the requested panel.
 
-**New take** is optional. Choose a new SQLite name in the same folder. Philoop saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. The Takes list lasts for the current song session. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Endpin alone and requires no Git repository.
+**New take** is optional. Choose a new SQLite name in the same folder. Philoop saves a verified revision of the current score and starts a separate edit history from it. Switch between takes while stopped to compare the same passage. Playlist **Takes** remembers parent and child workspaces after closing. **Compare** on the parent shows each changed field. Mark both the new pattern and its placement for a unique repeat. Choose explicitly before replacing a conflicting setting. The original and the alternate keep separate histories. Open any saved SQLite file later to continue. Takes share media and processor files, so changes to those files can affect both. This feature uses Philoop alone and requires no Git repository.
 
-Philoop creates songs, takes and editable JSON checkouts in Endpin format 2. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
+Philoop creates songs, takes and editable JSON checkouts in Philoop format 2. New databases, their new origin files, saved versions, starter files and imported media copies use the folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate, check access to any existing JSON origin and inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
 
 This alpha works with current format 2 workspaces. Keep older projects intact. The first launch uses a separate demo folder so an older demo cannot block the new starter.
 
@@ -93,21 +99,21 @@ Keep media, stores, local workspaces, renders and requests out of source control
 
 **Use only trusted projects, processors and writers.** Review unfamiliar source before authorizing a build. Local compilers have your file access. Reopening a saved build requires approval of its exact identity in **Project → Sound source and controls**. Only authorize builds with independently trusted provenance. The native engine uses isolated, metered processor execution.
 
-**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change. The playhead follows the position reported by Endpin. You can stop while output is starting or while an edit is being saved. No microphone is used.
+**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. No microphone is used.
 
 **Pitch preview** plays an independent reference tone. Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Use **Play WAV** in the project menu to hear a separate WAV at the song rate without importing it.
 
 The four starters use built-in Rust instruments. Choose **Sound source and controls** to inspect the actual `Starter.rs`, switch voice or adjust the alternating echo on Keys, Pad and Pluck. The Bass voice is dry. Choose **Check and save controls only** and play the same phrase again. Starting mid-song, seeking and looping use the preceding audio state, including release tails. A late first start can take seconds. Philoop shows **Preparing selection** while the playback worker reconstructs that state. Press Space to stop at any time. A committed edit affecting audio before a future visit can stop the sequence. Press Space again to hear the changed passage. Mix faders and later notes stay live. Night Bloom has 236 editable notes, four regions, four instruments and two deterministic audio takes. A changed or missing asset causes an error.
 
-To write a sound, choose **Project → Sound source and controls**. Open the actual source of an existing native processor, or start a new draft. Try a C instrument, a Faust insert, or a **Python (typed)** instrument or insert. The optional Airlathe typed Python compiler builds restricted numerical Python directly into the saved processor. Playing it needs neither that compiler nor Python. Edit source and parameters, approve the build and listen using Space. The same source and controls are available to a local agent. See [the walk-through, checked undo and API](NATIVE.md).
+To write a sound, choose **Project → Sound source and controls**. Open the actual source of an existing native processor, or start a new draft. Try a C instrument, a Faust insert, or a **Python (typed)** instrument or insert. The optional Philoop typed Python compiler builds restricted numerical Python directly into the saved processor. Playing it needs neither that compiler nor Python. Edit source and parameters, approve the build and listen using Space. The same source and controls are available to a local agent. See [the walk-through, checked undo and API](NATIVE.md).
 
-If Endpin cannot play the arrangement, Philoop shows the reason. Play never renders in the background, substitutes an instrument or freezes the score.
+If Philoop cannot play the arrangement, Philoop shows the reason. Play never renders in the background, substitutes an instrument or freezes the score.
 
 ## Share the score locally
 
 Select **Copy song path** and give it to a trusted local client. Use [philoop-agent](NATIVE.md) with UTF-8 JSON lines to open, inspect, edit, listen, publish, bundle and export the same workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
-The included `endpin-native` plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. An Endpin `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
+The included `philoop-score` plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. An Philoop `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
 
 ## Ask for an edit
 
@@ -142,7 +148,7 @@ Sign-in, billing and tool permissions remain with each provider. Installation do
 
 Click **Review** to inspect the harness, model, listening range, working folder, argument list and exact request. Only the run button launches the executable. Every desktop agent run includes the listening tool. Philoop sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Philoop displays the end of their output as text. Stopping terminates the selected program, and any separate processes it launched may continue.
 
-For a workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Endpin with that same expected token.
+For a workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Philoop with that same expected token.
 
 Use `philoop::harness::verify_request` with the approved workspace path to check its revision and the requested selections. This function treats the listening instructions as data and does not authorize any tool.
 
@@ -152,11 +158,11 @@ Use `philoop::harness::verify_request` with the approved workspace path to check
 2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” Select **Review**.
 3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Philoop opens no audio device for this action.
 
-Philoop asks the agent to listen before editing, edit through Endpin, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Philoop returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
+Philoop asks the agent to listen before editing, edit through Philoop, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Philoop returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
 
 Each approved run gets one temporary [MCP tool](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) called `listen`, over standard pipes. Philoop passes the server configuration to [Codex](https://developers.openai.com/codex/mcp/) as a command override or to [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) through a temporary defaults file for that child. Philoop leaves installed settings intact. If Gemini CLI already has a system defaults file, use Codex for listening. A provider's tool policy may also prevent calls.
 
-The first call checks the approved workspace token and project digest. Each call checks a verified Endpin snapshot again after rendering and before returning PCM16 WAV audio. Pass an optional `expected_token` to reject intervening edits. A single request accepts a one-based `visit` in the reviewed play order, optional absolute `start` and exclusive `stop` frames. It covers 25 ms to 15 seconds, or the whole visit if shorter. Use `next_start` to continue through longer music.
+The first call checks the approved workspace token and project digest. Each call checks a verified Philoop snapshot again after rendering and before returning PCM16 WAV audio. Pass an optional `expected_token` to reject intervening edits. A single request accepts a one-based `visit` in the reviewed play order, optional absolute `start` and exclusive `stop` frames. It covers 25 ms to 15 seconds, or the whole visit if shorter. Use `next_start` to continue through longer music.
 
 ### Compare a moved hit
 
@@ -175,7 +181,7 @@ The first window stays put. The second follows the clip to frames `[92160, 10656
 
 One call previews up to 64 windows totaling at most 15 seconds per version, including repeats. Windows can be as short as a single frame. Results stay in request order. Each JSON block lists the absolute frames and labels the WAVs immediately following it. A matching original comes first, with `original_frames` identifying its position. The in-memory cache retains up to 32 MiB and 1,024 original excerpts for this run. Temporary files stay outside the song. Closing the run revokes the tool. The harness still has its own folder permissions.
 
-For a local comparison without a harness, [Endpin's worked example](endpin/docs/listening.md#follow-a-kick-across-edits) writes the individual parts and mix to WAV files and keeps the original score intact.
+For a local comparison without a harness, [Philoop’s worked example](music/docs/listening.md#follow-a-kick-across-edits) writes the individual parts and mix to WAV files and keeps the original score intact.
 
 ## Development
 
@@ -183,4 +189,4 @@ Run `cargo test --release --locked`, `cargo clippy --release --locked --all-targ
 
 ## License
 
-You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [Endpin](endpin/LICENSE-MIT) and [Airlathe](airlathe/LICENSE-MIT) notices and their Apache licenses with the distribution.
+You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the historical [Endpin](music/LICENSE-MIT) and [Airlathe](audio/LICENSE-MIT) notices and their Apache licenses with the distribution.

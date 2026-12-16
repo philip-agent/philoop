@@ -1,5 +1,5 @@
 //! Night Bloom. Keep the original score's note IDs, sections and editable
-//! media. All beat positions (including sample synthesis cues) use Endpin.
+//! media. All beat positions (including sample synthesis cues) use Philoop.
 use super::*;
 use std::f64::consts::{PI, TAU};
 const RATE: u32 = 48000;

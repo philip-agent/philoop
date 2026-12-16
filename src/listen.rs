@@ -1,4 +1,4 @@
-//! One approved, revocable MCP session. Renders use verified Endpin inputs.
+//! One approved, revocable MCP session. Renders use verified Philoop inputs.
 //! Original audio is cached by event identity, even when two notes coincide.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -155,7 +155,7 @@ impl Listener {
             "Review the changed song before listening"
         );
         if !original {
-            // Ask Endpin to verify continuity. A different song at the same
+            // Ask Philoop to verify continuity. A different song at the same
             // path must never inherit an earlier listening permission.
             let history = ep::project(
                 &self.path,

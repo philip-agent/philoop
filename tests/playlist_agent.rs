@@ -13,7 +13,7 @@ struct Caller {
 }
 impl Caller {
     fn start(mcp: bool) -> Result<Self> {
-        let mut cmd = airlathe_core::helper(env!("CARGO_BIN_EXE_philoop-agent"));
+        let mut cmd = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-agent"));
         if mcp {
             cmd.arg("--mcp");
         }

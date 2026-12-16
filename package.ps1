@@ -15,17 +15,17 @@ try {
     # The unqualified release folder can contain a previous file-only build.
     $Release = Join-Path $Metadata.target_directory "$HostTriple/release"
     cargo test --locked --release --target $HostTriple --test native standalone_agent_and_mcp
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot play a fresh workspace. Check the Endpin native kernel contract.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot play a fresh workspace. Check the Philoop native kernel contract.' }
     cargo build --workspace --release --locked --target $HostTriple --bins
     if ($LASTEXITCODE -ne 0) { throw 'Philoop workspace build failed.' }
     New-Item -ItemType Directory -Path $Out | Out-Null
-    foreach ($File in 'philoop.exe', 'philoop-agent.exe', 'endpin-native.exe', 'airlathe.exe', 'airlathe-audio.exe', 'airlathe-python.exe') {
+    foreach ($File in 'philoop.exe', 'philoop-agent.exe', 'philoop-score.exe', 'philoop-render.exe', 'philoop-output.exe', 'philoop-python.exe') {
         [System.IO.File]::Copy((Join-Path $Release $File), (Join-Path $Out $File), $false)
     }
     foreach ($File in 'README.md', 'NATIVE.md', 'SESSION.md', 'AGENTS.md', 'PHILOSOPHY.md', 'TASKS.md', 'LICENSE-APACHE', 'LICENSE-MIT') {
         [System.IO.File]::Copy((Join-Path $PSScriptRoot $File), (Join-Path $Out $File), $false)
     }
-    foreach ($Component in 'airlathe','endpin') {
+    foreach ($Component in 'audio','music') {
         New-Item -ItemType Directory -Path (Join-Path $Out $Component) | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $Out "$Component/docs") | Out-Null
         $Manuals = git ls-files -- "$Component/docs/*.md"
@@ -40,7 +40,7 @@ try {
         [System.IO.File]::Copy((Join-Path $PSScriptRoot "examples/$File"), (Join-Path $Examples $File), $false)
     }
     & (Join-Path $PSScriptRoot 'audit.ps1') -Package $Out
-    foreach ($Tool in 'endpin-native.exe','airlathe.exe') {
+    foreach ($Tool in 'philoop-score.exe','philoop-render.exe') {
         & (Join-Path $Out $Tool) describe | Out-Null
         if ($LASTEXITCODE) { throw "Packaged $Tool discovery failed." }
     }
@@ -48,7 +48,7 @@ try {
     $PreviousCompiler = $env:AIRLATHE_PYTHON_COMPILER
     try {
         $env:PHILOOP_PACKAGE = $Out
-        $env:AIRLATHE_PYTHON_COMPILER = Join-Path $Out 'airlathe-python.exe'
+        $env:AIRLATHE_PYTHON_COMPILER = Join-Path $Out 'philoop-python.exe'
         cargo test --locked --release --target $HostTriple --test native -- --include-ignored --skip native_proof_standalone --skip six_language_project
         if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop or agent checks failed.' }
     } finally {

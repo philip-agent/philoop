@@ -171,7 +171,7 @@ pub fn ask(
 }
 
 /// Authenticate a request against a path supplied independently by the musician.
-/// Reconstruct all focus fields through Endpin. Never follow a path in a request.
+/// Reconstruct all focus fields through Philoop. Never follow a path in a request.
 pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
     let path = editable(approved)?;
     let workspace = sqlite(&path);
@@ -219,7 +219,7 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
 }
 
 fn program(p: &Path) -> Command {
-    airlathe_core::helper(p)
+    philoop_engine::helper(p)
 }
 fn nonce() -> String {
     Uuid::new_v4().simple().to_string()
@@ -485,7 +485,7 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
         ]);
     }
     data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":host,
-        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Endpin edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
+        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Philoop edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
     }

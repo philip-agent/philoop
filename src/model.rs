@@ -1,4 +1,4 @@
-//! Display indexes only. Endpin supplies every resolved span and object.
+//! Display indexes only. Philoop supplies every resolved span and object.
 //! Use the same tie breaker for painting and picking. Keep waveforms on moves.
 use crate::{
     bridge::{Note, Song, Track},

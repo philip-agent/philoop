@@ -307,7 +307,7 @@ impl Studio {
             && control.last_start <= update.serial;
         control.invalidated_at = invalidated;
         if generation_changed {
-            // An Endpin reset can retire the audio route independently of
+            // An Philoop reset can retire the audio route independently of
             // whether the displayed draft already includes this revision.
             if !following || update.error.is_some() {
                 self.abort();
