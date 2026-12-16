@@ -519,17 +519,9 @@ impl<'a> Scan<'a> {
         archive::check_run(&m)?;
         let snap = text(&m, "snapshot");
         let p = projects.get(snap).context("missing project snapshot")?;
-        let targets: Vec<String> = serde_json::from_value(m["targets"].clone())?;
-        let order = project::validate(p, &targets)?;
-        ensure!(
-            m["files"].is_object()
-                && m["environment"].is_object()
-                && project::files(p) == fields(&m["files"]).keys().map(String::as_str).collect()
-                && identity::digest(&json!([p, m["files"]]))? == snap
-                && ["rate", "frames", "output"].iter().all(|&k| p[k] == m[k])
-                && order.len() == fields(&m["nodes"]).len(),
-            "run differs from snapshot"
-        );
+        archive::layout(p, &m, |key| {
+            objects.get(key).cloned().context("missing object")
+        })?;
         if live {
             self.keep.get_mut("runs").unwrap().insert(name.into());
             self.keep.get_mut("projects").unwrap().insert(snap.into());
@@ -547,48 +539,12 @@ impl<'a> Scan<'a> {
                 self.keep.get_mut("assets").unwrap().insert(id.into());
             }
         }
-        let policy = text(&m, "retain");
-        ensure!(
-            matches!(policy, "all" | "targets" | "metrics"),
-            "invalid run retention"
-        );
-        let recipes = identity::recipes(p, &order, &m["files"], &m["environment"], false, false)?;
-        for node in &order {
-            let info = &m["nodes"][node];
+        for info in fields(&m["nodes"])
+            .values()
+            .filter(|i| i["retained"] == true)
+        {
             let key = text(info, "key");
-            ensure!(is_hash(key), "invalid object identifier");
-            let retained = policy == "all" || (policy == "targets" && targets.contains(node));
-            ensure!(info["retained"] == retained, "invalid run retention");
-            if !retained {
-                continue;
-            }
-            let meta = objects.get(key).context("missing object")?;
-            if !recipes[node].is_null() {
-                ensure!(
-                    info.get("recipe").unwrap_or(&info["key"]) == &recipes[node],
-                    "object recipe differs from node: {node}"
-                );
-            }
-            for field in [
-                "sha256",
-                "state_sha256",
-                "stats",
-                "checkpoints",
-                "recipe",
-                "chunks",
-            ] {
-                ensure!(
-                    meta.get(field) == info.get(field),
-                    "run differs from object {key}"
-                );
-            }
-            store::contract(
-                meta,
-                &p["nodes"][node],
-                num(&p["frames"]),
-                num(&p["rate"]),
-                &recipes[node],
-            )?;
+            let meta = &objects[key];
             if live {
                 self.keep.get_mut("objects").unwrap().insert(key.into());
                 for hash in list(&meta["chunks"]["hashes"]) {

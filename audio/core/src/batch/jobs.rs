@@ -16,7 +16,13 @@ pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
             "mix":{"backend":"rust","sha256":hash},"core_sha256":hash,"worker_sha256":hash});
     if let Some(adapter) = std::env::var_os("PHILOOP_VST3_ADAPTER") {
         let path = std::path::absolute(adapter)?;
-        r["environment"]["vst3_sha256"] = json!(sha(&path)?);
+        if probe
+            && r["path"]
+                .as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".vst3"))
+        {
+            r["environment"]["vst3_sha256"] = json!(sha(&path)?);
+        }
         r["_host"]["vst3"] = json!(path);
     }
     if probe {

@@ -249,7 +249,7 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: &Signal) -> Result<Prod
             "op":"process","path":path,"binary_sha256":n["binary_sha256"],"index":index,
             "changes":changes,"channels":input.channels,"frames":input.frames,"rate":j.rate});
         let mut command = crate::helper(binary);
-        command.arg("--batch-worker");
+        command.arg("--philoop-render-worker-v1");
         let (timeout, memory) = worker::limits(&j.request)?;
         let result = worker::launch(command, work, req, timeout, memory)?;
         let signal = store::read_npy(

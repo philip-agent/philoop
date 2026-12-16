@@ -552,8 +552,8 @@ fn entry() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.len() == 2 {
         match args[0].as_str() {
-            "--batch-worker" => return worker(Path::new(&args[1])),
-            "--sandbox-worker" => return batch::sandbox::guest(args[1].parse()?),
+            "--philoop-render-worker-v1" => return worker(Path::new(&args[1])),
+            "--philoop-sandbox-v1" => return batch::sandbox::guest(args[1].parse()?),
             _ => (),
         }
     }

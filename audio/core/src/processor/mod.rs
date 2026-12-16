@@ -144,7 +144,7 @@ impl Program {
     }
     pub fn archive(&self) -> Result<Value> {
         Ok(
-            json!({"version":1,"spec":self.spec().digest(),"digest":self.digest(),"recipe":self.0.recipe,"wasm":STANDARD.encode(&self.0.bytes)}),
+            json!({"format":"philoop.processor/1","spec":self.spec().digest(),"digest":self.digest(),"recipe":self.0.recipe,"wasm":STANDARD.encode(&self.0.bytes)}),
         )
     }
     /// Integrity is not authority. Independently pin/review the expected
@@ -159,7 +159,7 @@ impl Program {
     fn decode(spec: &Spec, archive: &Value) -> Result<(Vec<u8>, Recipe)> {
         spec.validate()?;
         ensure!(
-            archive["version"] == 1 && archive["spec"] == spec.digest(),
+            archive["format"] == "philoop.processor/1" && archive["spec"] == spec.digest(),
             "processor archive/spec mismatch"
         );
         let data = archive["wasm"].as_str().context("missing wasm")?;
@@ -204,6 +204,7 @@ impl Program {
         format!(
             "{:x}",
             Sha256::new()
+                .chain_update(b"philoop.processor/1")
                 .chain_update(spec.digest())
                 .chain_update(serde_json::to_vec(recipe).unwrap())
                 .chain_update(bytes)
@@ -303,11 +304,11 @@ impl Program {
         let mut store = Store::new(module.engine(), ());
         store.set_fuel(500_000)?;
         let instance = Linker::new(module.engine()).instantiate_and_start(&mut store, module)?;
-        let tick = instance.get_typed_func::<(f32, f32, f32), u64>(&store, "air_tick")?;
+        let tick = instance.get_typed_func::<(f32, f32, f32), u64>(&store, "philoop_tick")?;
         let memory = instance
             .get_memory(&store, "memory")
             .context("missing memory")?;
-        let init = instance.get_typed_func::<u32, u32>(&store, "air_init")?;
+        let init = instance.get_typed_func::<u32, u32>(&store, "philoop_init")?;
         let offset = init
             .call(&mut store, rate)
             .context("processor initialization failed")? as usize;
@@ -663,7 +664,7 @@ mod tests {
         ] {
             let mut bytes = b"\0asm\x01\0\0\0".to_vec();
             bytes.extend_from_slice(suffix);
-            let archive = json!({"version":1,"spec":spec.digest(),"recipe":recipe,"wasm":STANDARD.encode(&bytes),"digest":Program::identity(&spec,&bytes,&recipe)});
+            let archive = json!({"format":"philoop.processor/1","spec":spec.digest(),"recipe":recipe,"wasm":STANDARD.encode(&bytes),"digest":Program::identity(&spec,&bytes,&recipe)});
             Program::verify_archive(&spec, &archive).unwrap();
             let err = Program::restore(&spec, &archive).err().unwrap();
             assert!(err.to_string().contains(reason), "{err}");

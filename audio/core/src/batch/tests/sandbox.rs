@@ -174,7 +174,7 @@ fn docker_receives_local_socket_private_settings_and_no_mounts() {
         "--log-driver=none",
         "--config",
         "--cgroupns=private",
-        "--sandbox-worker",
+        "--philoop-sandbox-v1",
         "--signal=KILL",
         &limits.image,
     ] {

@@ -67,7 +67,7 @@ jobs:
           done
           "target/file-only/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":false'
           "target/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":true'
-          if message=$("target/release/philoop-output$suffix" output-v1 2>&1); then exit 1; fi
+          if message=$("target/release/philoop-output$suffix" philoop-output-v1 2>&1); then exit 1; fi
           test "$message" = "missing device mapping"
       - if: runner.os == 'Windows'
         name: Package and rehearse without an interpreter

@@ -1,10 +1,11 @@
 //! Prove causal prefixes forward, propagate requested windows backward, then
 //! price the resulting work. Both preview and commit execute this same plan.
 use super::*;
-use identity::{digest, environment, recipes};
+use identity::{environment, recipes};
 use project::parents;
 
 pub struct Baseline {
+    _guard: fs::File,
     pub store: PathBuf,
     pub manifest: Value,
     project: Value,
@@ -12,8 +13,8 @@ pub struct Baseline {
 }
 
 impl Baseline {
-    pub fn open(job: &Job) -> Result<Option<Self>> {
-        let Some(path) = job.request["base"].as_str() else {
+    pub fn open(request: &Value) -> Result<Option<Self>> {
+        let Some(path) = request["base"].as_str() else {
             return Ok(None);
         };
         let path = Path::new(path);
@@ -22,6 +23,7 @@ impl Baseline {
             .and_then(Path::parent)
             .context("invalid manifest path")?
             .to_owned();
+        let guard = collection::lock(&store, false, false)?.context("unrecognized base store")?;
         let manifest = read_json(path)?;
         archive::check_run(&manifest)?;
         let key = text(&manifest, "snapshot");
@@ -33,34 +35,11 @@ impl Baseline {
             "invalid object identifier"
         );
         let project = read_json(&store.join("projects").join(key).join("project.json"))?;
-        let order = project::validate(
-            &project,
-            &fields(&project["nodes"])
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>(),
-        )?;
-        ensure!(
-            digest(&json!([project, manifest["files"]]))? == key,
-            "baseline snapshot project changed"
-        );
-        ensure!(
-            project::files(&project)
-                == fields(&manifest["files"])
-                    .keys()
-                    .map(String::as_str)
-                    .collect(),
-            "baseline files differ from snapshot"
-        );
-        let keys = recipes(
-            &project,
-            &order,
-            &manifest["files"],
-            &manifest["environment"],
-            false,
-            false,
-        )?;
+        let keys = archive::layout(&project, &manifest, |key| {
+            store::meta(&store.join("objects").join(key))
+        })?;
         Ok(Some(Self {
+            _guard: guard,
             store,
             manifest,
             project,

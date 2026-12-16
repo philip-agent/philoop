@@ -18,7 +18,8 @@ pub struct Toolchain {
 
 fn find(key: &str, name: &str) -> Option<PathBuf> {
     if let Some(file) = env::var_os(key) {
-        return Some(file.into());
+        let path = PathBuf::from(file);
+        return (path.is_absolute() && path.is_file()).then_some(path);
     }
     let path = env::var_os("PATH")?;
     env::split_paths(&path)
@@ -135,8 +136,8 @@ impl Toolchain {
         let mut link = vec![
             "--no-entry",
             "--export-memory",
-            "--export=air_tick",
-            "--export=air_init",
+            "--export=philoop_tick",
+            "--export=philoop_init",
             "--export=__stack_pointer",
             "--initial-memory=131072",
             "--max-memory=131072",
@@ -198,7 +199,7 @@ impl Toolchain {
         // compiler sees them. Neither a Python interpreter nor Cargo is run.
         fs::write(dir.join("processor.py"), &spec.source)?;
         let mut args = vec![
-            "--compile-reviewed",
+            "--philoop-compile-v1",
             if spec.kind == Kind::Effect {
                 "effect"
             } else {

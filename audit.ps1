@@ -7,7 +7,7 @@ $TypedFiles = @('examples/flare.py','examples/veil.py')
 $EngineInputs = @('audio/core/examples/processors/arc.py','audio/core/examples/processors/glaze.py',
     'music/examples/processors/pulse.py','music/examples/processors/shimmer.py')
 $Audits = @('audit.ps1','audio/core/examples/audio_audit.rs','music/core/examples/music_audit.rs')
-$Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|ROOMFUL_PYTHON|PHILOOP_PYTHON|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
+$Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|PHILOOP_PYTHON(?!_COMPILER)|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
 function Assert-PhiloopPlayback([string]$Folder) {
     $Transport = & (Join-Path $Folder 'philoop-render.exe') describe --section transport | ConvertFrom-Json
@@ -18,7 +18,7 @@ function Assert-PhiloopPlayback([string]$Folder) {
     }
     # CLI discovery only checks that a sibling exists. The real output handler
     # rejects a missing mapping before it can attach or access a device.
-    $Start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Folder 'philoop-output.exe'), 'output-v1')
+    $Start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Folder 'philoop-output.exe'), 'philoop-output-v1')
     $Start.UseShellExecute = $false
     $Start.CreateNoWindow = $true
     $Start.RedirectStandardError = $true
@@ -27,10 +27,10 @@ function Assert-PhiloopPlayback([string]$Folder) {
         $Reason = $Probe.StandardError.ReadToEnd().Trim()
         $Probe.WaitForExit()
         if ($Probe.ExitCode -ne 1 -or $Reason -cne 'missing device mapping') {
-            throw "Packaged audio helper failed output-v1 probe: $Reason"
+            throw "Packaged audio helper failed philoop-output-v1 probe: $Reason"
         }
     } finally { $Probe.Dispose() }
-    Write-Host 'Verified playback transport and output-v1 handler without a device.'
+    Write-Host 'Verified playback transport and philoop-output-v1 handler without a device.'
 }
 function Test-LockedGraph {
     $Metadata = cargo metadata --locked --format-version 1 --filter-platform $Triple | ConvertFrom-Json

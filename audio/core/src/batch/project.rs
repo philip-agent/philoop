@@ -364,6 +364,17 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
 }
 
 pub fn validate(p: &Value, targets: &[String]) -> Result<Vec<String>> {
+    validate_nodes(p, targets, |_, _| Ok(false))
+}
+
+/// Check the same ports, paths, targets and cycles for a score with
+/// host-owned nodes. The host validates those bodies during compilation.
+/// This does not make them executable through Batch.
+pub fn validate_nodes(
+    p: &Value,
+    targets: &[String],
+    host: impl Fn(&str, &Value) -> Result<bool>,
+) -> Result<Vec<String>> {
     only(
         p,
         &[
@@ -397,7 +408,18 @@ pub fn validate(p: &Value, targets: &[String]) -> Result<Vec<String>> {
         "output must name a node"
     );
     for (name, n) in nodes {
-        node(n, nodes, num(&p["frames"])).with_context(|| name.clone())?;
+        if host(name, n)? {
+            if let Some(ports) = n.get("inputs") {
+                for src in object(ports)?.values() {
+                    ensure!(
+                        src.as_str().is_some_and(|s| nodes.contains_key(s)),
+                        "missing input node {src}"
+                    );
+                }
+            }
+        } else {
+            node(n, nodes, num(&p["frames"])).with_context(|| name.clone())?;
+        }
     }
     ensure!(!targets.is_empty(), "targets must be a nonempty list");
     let mut done = BTreeSet::new();
@@ -461,7 +483,7 @@ pub(super) fn dispatch(r: &Value) -> Result<Value> {
             let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
             serde_json::to_writer_pretty(&mut tmp, p)?;
             writeln!(tmp)?;
-            tmp.persist(path)?;
+            tmp.persist_noclobber(path)?;
             Ok(json!(true))
         }
         _ => unreachable!(),

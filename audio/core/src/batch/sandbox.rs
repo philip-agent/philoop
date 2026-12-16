@@ -150,7 +150,7 @@ fn commands(cli: &Path, config: &Path, name: &str, limits: &Limits) -> (Command,
         "--signal=KILL",
         &limits.timeout.as_secs_f64().ceil().to_string(),
         "/opt/audio/core/target/release/philoop-render",
-        "--sandbox-worker",
+        "--philoop-sandbox-v1",
         &memory.to_string(),
     ]);
     let mut cleanup = command();

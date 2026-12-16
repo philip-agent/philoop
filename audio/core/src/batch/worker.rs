@@ -287,7 +287,7 @@ pub(super) fn host(mut request: Value) -> Result<Value> {
             "Batch worker binary changed"
         );
         let mut cmd = crate::helper(binary);
-        cmd.arg("--batch-worker");
+        cmd.arg("--philoop-render-worker-v1");
         cmd
     };
     request["job"] = json!(dir.path());

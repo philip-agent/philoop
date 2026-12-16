@@ -1,12 +1,12 @@
-// Single translation unit, no CRT. Host sets defaults after air_init.
+// Single translation unit, no CRT. Host sets defaults after philoop_init.
 #ifdef __cplusplus
 extern "C" {
 #endif
 static float params[32];
-float *air_init(int rate) {
+float *philoop_init(int rate) {
     return setup(rate) ? params : (float *)-1;
 }
-unsigned long long air_tick(float rate, float left, float right) {
+unsigned long long philoop_tick(float rate, float left, float right) {
     tick(rate, params, &left, &right);
     unsigned lo, hi;
     __builtin_memcpy(&lo, &left, 4);

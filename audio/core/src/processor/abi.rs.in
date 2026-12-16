@@ -4,12 +4,12 @@
 static mut PARAMS: [f32; 32] = [0.0; 32];
 
 #[no_mangle]
-pub extern "C" fn air_init(_rate: u32) -> *mut f32 {
+pub extern "C" fn philoop_init(_rate: u32) -> *mut f32 {
     core::ptr::addr_of_mut!(PARAMS).cast()
 }
 
 #[no_mangle]
-pub extern "C" fn air_tick(rate: f32, left: f32, right: f32) -> u64 {
+pub extern "C" fn philoop_tick(rate: f32, left: f32, right: f32) -> u64 {
     // The host writes controls only between calls and owns this instance.
     let [l, r] = unsafe { tick(rate, &*core::ptr::addr_of!(PARAMS), [left, right]) };
     l.to_bits() as u64 | ((r.to_bits() as u64) << 32)

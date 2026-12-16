@@ -309,7 +309,7 @@ fn run(req: Request) -> Result<String> {
 fn execute() -> Result<String> {
     match std::env::args().nth(1).as_deref() {
         #[cfg(feature = "devices")]
-        Some("output-v1") => {
+        Some("philoop-output-v1") => {
             use cpal::traits::StreamTrait;
             use philoop_engine::session::bridge::Receiver;
             let (receiver, rate) = Receiver::connect()?;

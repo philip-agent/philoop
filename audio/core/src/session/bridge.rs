@@ -9,7 +9,7 @@ use std::{
 };
 
 const CAP: usize = 16384;
-const MAGIC: u64 = 0x4149524f55540001;
+const MAGIC: u64 = u64::from_be_bytes(*b"PHLPOUT1");
 #[repr(C)]
 struct Shared {
     version: AtomicU64,
@@ -57,7 +57,7 @@ impl Link {
     }
     fn create() -> Result<Self> {
         Self::map(
-            format!("al{}", &uuid::Uuid::new_v4().simple().to_string()[..24]),
+            format!("pl{}", &uuid::Uuid::new_v4().simple().to_string()[..24]),
             true,
         )
     }
@@ -199,7 +199,7 @@ impl Receiver {
     fn attach(key: String) -> Result<Self> {
         ensure!(
             key.len() == 26
-                && key.starts_with("al")
+                && key.starts_with("pl")
                 && key[2..].bytes().all(|x| x.is_ascii_hexdigit()),
             "invalid device mapping"
         );
@@ -281,7 +281,10 @@ pub(super) fn start(
     };
     start_with(block, e, feedback, |name| {
         let mut child = crate::helper(path);
-        child.arg("output-v1").arg(name).arg(rate.to_string());
+        child
+            .arg("philoop-output-v1")
+            .arg(name)
+            .arg(rate.to_string());
         child
     })
 }

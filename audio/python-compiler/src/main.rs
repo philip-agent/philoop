@@ -10,7 +10,7 @@ fn compile() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     ensure!(
         (2..=34).contains(&args.len())
-            && args[0] == "--compile-reviewed"
+            && args[0] == "--philoop-compile-v1"
             && matches!(args[1].as_str(), "instrument" | "effect"),
         "use philoop-render processor-build with an authorized Spec"
     );

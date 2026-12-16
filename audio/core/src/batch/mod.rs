@@ -360,6 +360,7 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
     }
     let start = Instant::now();
     let mut job = Job::new(request)?;
+    let base = planning::Baseline::open(&job.request)?;
     let _guard = if job.store.as_os_str().is_empty() {
         ensure!(
             !matches!(text(&job.request, "action"), "snapshot" | "render"),
@@ -391,7 +392,6 @@ pub fn run(mut request: Value, host: &mut Host) -> Result<Value> {
         job.root = job.store.join("projects").join(&job.snapshot);
     }
     let snapshot_seconds = start.elapsed().as_secs_f64();
-    let base = planning::Baseline::open(&job)?;
     let mut plan = planning::build(&job, base.as_ref())?;
     match text(&job.request, "action") {
         "plan" => Ok(plan),

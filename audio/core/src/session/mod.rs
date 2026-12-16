@@ -850,8 +850,9 @@ impl Session {
         let queued = (|| -> Result<()> {
             // Faders are downstream of inserts in the score. Leave them on the
             // fast path. For moves and deletions check old AND new event starts.
-            let state=self.status();
-            let replacement = if (state.playing || state.starting) && self.requested == self.stop.epoch()
+            let state = self.status();
+            let replacement = if (state.playing || state.starting)
+                && self.requested == self.stop.epoch()
                 && !self.boundaries.is_empty()
                 && (changes
                     .iter()

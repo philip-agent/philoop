@@ -48,7 +48,7 @@ try {
     $Mirror = Join-Path $env:CARGO_TARGET_DIR "$Triple/release"
     New-Item -ItemType Directory -Path $Mirror | Out-Null
     Get-ChildItem -LiteralPath $Mixed -Filter '*.exe' -File | Copy-Item -Destination $Mirror
-    Assert-AuditRejection $Mixed 'Packaged audio helper failed output-v1 probe'
+    Assert-AuditRejection $Mixed 'Packaged audio helper failed philoop-output-v1 probe'
     $Pair = Join-Path $Root 'File only'
     Copy-Item -LiteralPath $Mixed -Destination $Pair -Recurse
     foreach ($Folder in $Pair,$Mirror) {

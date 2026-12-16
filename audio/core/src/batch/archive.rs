@@ -5,6 +5,8 @@ use super::*;
 pub(super) fn check_run(m: &Value) -> Result<()> {
     ensure!(
         m["format"] == "philoop.run/1"
+            && m["environment"]["mix_port_order"] == "sorted-v1"
+            && m["files"].is_object()
             && matches!(m["retain"].as_str(), Some("all" | "targets" | "metrics"))
             && m["nodes"]
                 .as_object()
@@ -12,6 +14,63 @@ pub(super) fn check_run(m: &Value) -> Result<()> {
         "expected a philoop.run/1 manifest"
     );
     Ok(())
+}
+pub(super) fn layout(
+    p: &Value,
+    m: &Value,
+    mut metadata: impl FnMut(&str) -> Result<Value>,
+) -> Result<Value> {
+    check_run(m)?;
+    let snapshot = text(m, "snapshot");
+    let targets: Vec<String> = serde_json::from_value(m["targets"].clone())?;
+    let order = project::validate(p, &targets)?;
+    ensure!(
+        ["frames", "rate", "output"].iter().all(|&k| p[k] == m[k])
+            && fields(&m["nodes"]).len() == order.len(),
+        "run layout differs from snapshot"
+    );
+    ensure!(
+        identity::digest(&json!([p, m["files"]]))? == snapshot
+            && project::files(p) == fields(&m["files"]).keys().map(String::as_str).collect(),
+        "snapshot project changed"
+    );
+    let keys = identity::recipes(p, &order, &m["files"], &m["environment"], false, false)?;
+    let policy = text(m, "retain");
+    for name in &order {
+        let info = &m["nodes"][name];
+        let key = text(info, "key");
+        ensure!(is_hash(key), "invalid object identifier");
+        let keep = policy == "all" || (policy == "targets" && targets.contains(name));
+        ensure!(info["retained"] == keep, "invalid retention");
+        if !keep {
+            continue;
+        }
+        let meta = metadata(key)?;
+        ensure!(
+            info.get("checkpoints") == meta.get("checkpoints"),
+            "checkpoint metadata changed: {name}"
+        );
+        for k in ["stats", "chunks", "sha256", "state_sha256", "recipe"] {
+            ensure!(
+                info.get(k) == meta.get(k),
+                "object metadata changed: {name}"
+            );
+        }
+        if !keys[name].is_null() {
+            ensure!(
+                info.get("recipe").unwrap_or(&info["key"]) == &keys[name],
+                "object recipe differs from node: {name}"
+            );
+        }
+        store::contract(
+            &meta,
+            &p["nodes"][name],
+            num(&p["frames"]),
+            num(&p["rate"]),
+            &keys[name],
+        )?;
+    }
+    Ok(keys)
 }
 pub fn verify(manifest: &Path, export: Option<&Path>, node: Option<&str>) -> Result<()> {
     let store = manifest
@@ -64,18 +123,7 @@ fn verify_manifest(
     ensure!(is_hash(snapshot), "invalid snapshot");
     let root = store.join("projects").join(snapshot);
     let p = read_json(&root.join("project.json"))?;
-    let targets: Vec<String> = serde_json::from_value(m["targets"].clone())?;
-    let order = project::validate(&p, &targets)?;
-    ensure!(
-        ["frames", "rate", "output"].iter().all(|&k| p[k] == m[k])
-            && fields(&m["nodes"]).len() == order.len(),
-        "run layout differs from snapshot"
-    );
-    ensure!(
-        identity::digest(&json!([p, m["files"]]))? == snapshot
-            && project::files(&p) == fields(&m["files"]).keys().map(String::as_str).collect(),
-        "snapshot project changed"
-    );
+    let keys = layout(&p, m, |key| store::meta(&store.join("objects").join(key)))?;
     for (name, h) in fields(&m["files"]) {
         let path = root.join(name);
         if let Some(files) = stamps.as_mut() {
@@ -83,51 +131,17 @@ fn verify_manifest(
         }
         ensure!(sha(&path)? == *h, "snapshot input changed: {name}");
     }
-    let keys = identity::recipes(&p, &order, &m["files"], &m["environment"], false, false)?;
-    let policy = text(m, "retain");
-    for name in &order {
-        let info = &m["nodes"][name];
-        let key = text(info, "key");
-        ensure!(is_hash(key), "invalid object identifier");
-        let keep = policy == "all" || (policy == "targets" && targets.contains(name));
-        ensure!(info["retained"] == keep, "invalid retention");
-        if !keep {
-            continue;
-        }
-        let folder = store.join("objects").join(key);
-        let meta = store::meta(&folder)?;
-        for k in [
-            "stats",
-            "chunks",
-            "sha256",
-            "state_sha256",
-            "checkpoints",
-            "recipe",
-        ] {
-            ensure!(
-                info.get(k) == meta.get(k),
-                "object metadata changed: {name}"
-            );
-        }
-        if !keys[name].is_null() {
-            ensure!(
-                info.get("recipe").unwrap_or(&info["key"]) == &keys[name],
-                "object recipe differs from node: {name}"
-            );
-        }
-        store::contract(
-            &meta,
-            &p["nodes"][name],
-            num(&p["frames"]),
-            num(&p["rate"]),
-            &keys[name],
-        )?;
-        store::verify(&folder, &meta, true)?;
+    for info in fields(&m["nodes"])
+        .values()
+        .filter(|i| i["retained"] == true)
+    {
+        let folder = store.join("objects").join(text(info, "key"));
+        store::verify(&folder, &store::meta(&folder)?, true)?;
     }
     if let Some((path, pcm, replace)) = export {
-        let info = &m["nodes"][node.unwrap_or(&targets[0])];
+        let info = &m["nodes"][node.unwrap_or(m["targets"][0].as_str().context("missing target")?)];
         ensure!(
-            info.is_object() && info["retained"] != false,
+            info.is_object() && info["retained"] == true,
             "unknown or unretained signal"
         );
         let folder = store.join("objects").join(text(info, "key"));

@@ -45,7 +45,18 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     } else {
         serde_json::from_value(req["targets"].clone()).context("targets must be a nonempty list")?
     };
-    project::validate(p, &targets)?;
+    let order = project::validate(p, &targets)?;
+    if let Some(adapter) = req["_host"]["vst3"].as_str().filter(|_| {
+        order.iter().any(|id| {
+            p["nodes"][id]["op"] == "plugin"
+                && text(&p["nodes"][id], "path")
+                    .to_ascii_lowercase()
+                    .ends_with(".vst3")
+        })
+    }) {
+        r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
+    }
+    let p = &r["project"];
     let plan = matches!(text(req, "action"), "plan" | "host_plan");
     let window = !windows(req, num(&p["frames"]))?.is_empty();
     let preview = matches!(
@@ -89,6 +100,9 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
 }
 
 pub fn locks(req: &Value, create: bool) -> Result<(Option<fs::File>, Option<fs::File>)> {
+    if create {
+        planning::Baseline::open(req)?;
+    }
     let root = Path::new(text(req, "store"));
     let base = req["base"]
         .as_str()

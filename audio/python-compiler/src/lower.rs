@@ -391,11 +391,11 @@ pub fn adapt(raw: &[u8], effect: bool, arity: usize) -> Result<Vec<u8>> {
 
     let mut exports = ExportSection::new();
     exports.export("memory", ExportKind::Memory, 0);
-    exports.export("air_init", ExportKind::Func, functions.len());
+    exports.export("philoop_init", ExportKind::Func, functions.len());
     functions.function(types.len());
     types.ty().function([V::I32], [V::I32]);
     code.function(&init);
-    exports.export("air_tick", ExportKind::Func, functions.len());
+    exports.export("philoop_tick", ExportKind::Func, functions.len());
     functions.function(types.len());
     types.ty().function([V::F32; 3], [V::I64]);
     code.function(&sample);
