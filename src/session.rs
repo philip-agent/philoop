@@ -61,8 +61,6 @@ pub struct Control {
     // This flag lives for the duration of one queued/active pre-roll only.
     // It never represents ordinary playback or playback after an edit.
     priming: Option<Arc<AtomicBool>>,
-    pub invalidated_at: Option<u64>,
-    pub last_start: u64,
 }
 
 type Inspect = Box<dyn FnOnce(&mut Session) + Send>;
@@ -155,16 +153,11 @@ impl Control {
             ready: false,
             save_serial: 0,
             priming: None,
-            invalidated_at: None,
-            last_start: 0,
         }
     }
 
     pub fn send(&mut self, input: Value) -> Result<()> {
         let serial = self.sent + 1;
-        if matches!(input["op"].as_str(), Some("play" | "seek" | "play_file")) {
-            self.last_start = serial;
-        }
         let selection = needs_history(&input);
         let priming = selection.then(|| Arc::new(AtomicBool::new(true)));
         if selection {

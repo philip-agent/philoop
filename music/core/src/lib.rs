@@ -27,7 +27,6 @@ mod audio;
 mod evidence;
 mod rides;
 mod score;
-mod selection;
 mod stock;
 mod store;
 mod time;
@@ -74,7 +73,6 @@ pub struct Session {
     saved: u64,
     audio: Option<Audio>,
     stop: Stop,
-    context_invalidated_at: Option<u64>,
     blocked: bool,
 }
 
@@ -109,7 +107,6 @@ impl Session {
             version: 1,
             saved: 1,
             audio: None,
-            context_invalidated_at: None,
             stop,
             blocked: false,
         })
@@ -227,8 +224,6 @@ impl Session {
             "started_at":s.started_at, "fault":s.fault, "fault_at":s.fault_at,
             "missed": s.misses, "gaps": s.gaps, "failed": s.failed,
             "capture_dropped": s.capture_dropped, "epoch": self.stop.epoch(),
-            "context_invalidated":self.context_invalidated_at.is_some(),
-            "context_invalidated_at":self.context_invalidated_at,
             "can_undo": self.eligible.0,
             "can_redo": self.eligible.1,
             "undo_target": undo.map(|g| &g.id), "redo_target": redo.map(|g| &g.id),
@@ -243,17 +238,6 @@ impl Session {
         ensure!(epoch == self.stop.epoch(), "stale transport request");
         if op == "repeat" {
             let repeat = cmd["repeat"].as_bool().context("repeat flag")?;
-            if repeat
-                && self
-                    .audio()?
-                    .selection
-                    .as_ref()
-                    .is_some_and(|s| s.epoch == epoch && s.dirty)
-            {
-                self.stop.stop();
-                self.context_invalidated_at = Some(self.version);
-                bail!("selection history changed, start playback again");
-            }
             let a = self.audio()?;
             a.engine.set_repeat(epoch, repeat)?;
             a.repeat = repeat;
@@ -284,7 +268,6 @@ impl Session {
         } else {
             vec![[0, self.score.frames]]
         };
-        let preview_start = if context { self.preview_start() } else { None };
         let a = self.audio()?;
         let visit = cmd
             .get("visit")
@@ -299,22 +282,16 @@ impl Session {
                 v.as_bool().context("repeat")
             })?;
         if context {
-            let queued_at = a.engine.status().clock;
             a.engine
                 .play_context_from(epoch, visits.clone(), repeat, visit, frame)?;
             drop(guard);
             ensure!(stop.epoch() == epoch, "selection cancelled");
-            let mut selection = selection::Selection::new(epoch, &visits, visit, queued_at);
-            selection.preview_start = preview_start;
-            a.selection = Some(selection);
         } else {
             a.engine
                 .play_from(epoch, visits.clone(), repeat, visit, frame)?;
-            a.selection = None;
         }
         a.visits = visits;
         a.repeat = repeat;
-        self.context_invalidated_at = None;
         Ok(())
     }
     /// File-only check for a manual client before it submits a gesture
@@ -485,10 +462,6 @@ impl Session {
         }
         self.version += 1;
         self.preview = None;
-        if op == "cancel" || noop {
-            // A route started during audition may contain draft history.
-            self.invalidate_prefix(&[], &[]);
-        }
         if op == "audition" {
             self.preview = Some(Preview { id, inverse, edits })
         } else if durable && !noop {
@@ -521,7 +494,6 @@ impl Session {
             self.history.seen.insert(id.clone());
             self.history.advance(action, group);
             self.eligible = self.history.availability();
-            self.invalidate_prefix(&edits, &inverse);
             self.pending.push_back(Pending {
                 action: action.into(),
                 redo,
@@ -558,8 +530,7 @@ impl Session {
             .iter()
             .flat_map(|p| &p.inverse)
             .chain(self.pending.iter().rev().flat_map(|p| &p.inverse));
-        let inverse = self
-            .score
+        self.score
             .replay(rollback.chain(batches.iter().flatten()), &mut keys)?;
         let mut all = self.preview.take().map(|p| p.inverse).unwrap_or_default();
         for p in self.pending.drain(..).rev() {
@@ -581,7 +552,6 @@ impl Session {
         self.store.seq = seq;
         self.version += 1;
         self.saved = self.version;
-        self.invalidate_prefix(&all, &inverse);
         let playback = self.audio.as_mut().map(|audio| {
             audio.update(
                 &self.score,
@@ -687,7 +657,7 @@ impl Session {
                                 && self.pending.is_empty()
                                 && self.preview.is_none()
                             {
-                                self.score.event_changes(&score).filter(|(keys, _)| {
+                                self.score.event_changes(&score).filter(|keys| {
                                     self.audio
                                         .as_ref()
                                         .is_some_and(|audio| audio.fits(&score, keys))
@@ -695,7 +665,7 @@ impl Session {
                             } else {
                                 None
                             };
-                            if let Some((keys, _)) = &compatible {
+                            if let Some(keys) = &compatible {
                                 score.rides = self.score.rides.clone();
                                 if let Some(audio) = &mut self.audio {
                                     if let Err(err) = audio.update(
@@ -723,9 +693,6 @@ impl Session {
                             self.blocked = false;
                             self.version += 1;
                             self.saved = self.version;
-                            if let Some((_, spans)) = compatible {
-                                self.invalidate_prefix(&spans, &[]);
-                            }
                             let mut v = self.reply(&[], None);
                             v["kind"] = json!("reset");
                             out.push(v)

@@ -141,7 +141,8 @@ fn compare_visits(queued: bool) {
     d.app.control(&track.tracks[0], "gain", json!(0.5));
     drop(track);
     d.saved();
-    assert!(d.app.playing && d.status()["context_invalidated"] == false);
+    assert!(d.app.playing);
+    let epoch = d.status()["epoch"].clone();
     if !queued {
         assert!(d.pull(128).iter().flatten().any(|v| v.abs() > 0.001));
     }
@@ -155,10 +156,8 @@ fn compare_visits(queued: bool) {
     d.app
         .send(json!({"op":"nudge","kind":"notes","ids":["bright"],"dx":0,"dy":1}));
     d.saved();
-    d.wait(|a| !a.playing);
-    assert_eq!(d.status()["context_invalidated"], true);
-    assert!(d.app.status.contains("Press Space"), "{}", d.app.status);
-    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+    assert!(d.app.playing);
+    assert_eq!(d.status()["epoch"], epoch);
     let view = request(&mut agent, json!({"op":"inspect"}));
     let changed = philoop_music::render(
         &d.dir.path().join("test.sqlite"),
@@ -168,10 +167,10 @@ fn compare_visits(queued: bool) {
         agent.grants.registry(),
     )
     .unwrap();
-    d.space();
+    d.pull(16128 - 6012 - 512 - if queued { 0 } else { 256 });
     let updated = d.pull(1248);
     eprintln!(
-        "First sample after invalidation with queued edits = {queued}: {} vs {}",
+        "First sample after wrap with queued edits = {queued}: {} vs {}",
         updated[0][0], changed[0][0]
     );
     compare(&updated, &changed);
@@ -180,8 +179,8 @@ fn compare_visits(queued: bool) {
         &mut agent,
         json!({"op":"edit","token":view["token"],"edits":[{"path":["notes","one","pitch"],"value":67}]}),
     );
-    d.wait(|a| !a.playing && a.song.as_ref().unwrap().token == peer["token"]);
-    assert_eq!(d.status()["context_invalidated"], true);
+    d.wait(|a| a.playing && a.song.as_ref().unwrap().token == peer["token"]);
+    assert_eq!(d.status()["epoch"], epoch);
     stop(&mut d);
 }
 

@@ -322,7 +322,7 @@ impl Score {
     /// Verified snapshots may contain expanded Playlist edits outside
     /// the small leaf-edit vocabulary. Diff only when the complete routing,
     /// clock, processors and media still describe the prepared graph.
-    pub(crate) fn event_changes(&self, next: &Self) -> Option<(Keys, Vec<Value>)> {
+    pub(crate) fn event_changes(&self, next: &Self) -> Option<Keys> {
         if self.rate != next.rate
             || self.frames != next.frames
             || self.files != next.files
@@ -350,7 +350,6 @@ impl Score {
             }
         }
         let mut keys = Keys::new();
-        let mut spans = vec![];
         if self.track_ids() != next.track_ids() {
             return None;
         }
@@ -370,8 +369,6 @@ impl Score {
                 });
             if rack_changed {
                 keys.insert(("rack".into(), track.into()));
-                // Previous checkpoints cannot restore replacement inserts.
-                spans.push(json!({"path":["effects",track]}));
             }
         }
         for kind in ["notes", "clips"] {
@@ -389,7 +386,6 @@ impl Score {
                     continue;
                 }
                 keys.insert((kind.to_owned(), id.clone()));
-                spans.push(json!({"path":[kind,id],"value":{"span":old["span"]}}));
                 for row in [old, new] {
                     if let Some(inst) = row["instrument"]
                         .as_str()
@@ -400,7 +396,7 @@ impl Score {
                 }
             }
         }
-        Some((keys, spans))
+        Some(keys)
     }
     pub(crate) fn validate(&self, kind: &str, id: &str) -> Result<()> {
         let Some(v) = self.raw[kind].get(id) else {

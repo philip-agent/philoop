@@ -298,27 +298,40 @@ fn rack_bypass_wrap_does_not_capture_the_dry_hit() {
 }
 
 #[test]
-fn late_selection_restart_after_bypass() {
-    let (mut d, key, _) = signal(false);
-    rack(&mut d, &key);
-    d.app.set_range(Some([4096, 8192]));
-    d.app.repeat = true;
-    let mut film = Film("late", 0);
-    let epoch = play_probe(&mut d);
-    let full = d.reference();
-    compare(&d.pull(4096), &full[4096..8192]);
-    compare(&d.pull(2791), &full[4096..6887]);
-    lab_clock(&d, &epoch, 6887);
-    film.snap(&mut d, "Second visit · frame 6887 · exact pre-roll");
-    clicks(&mut d, "bypass-echo");
-    d.wait(|s| !s.playing);
-    film.snap(
-        &mut d,
-        "Changed earlier signal · playback stopped for new pre-roll",
-    );
-    let new = d.reference();
-    assert!(full[4096..8192] != new[4096..8192]);
-    play_probe(&mut d);
-    compare(&d.pull(4096), &new[4096..8192]);
-    film.snap(&mut d, "Space · re-prepared selection matches fresh render");
+fn late_selection_refreshes_after_bypass() {
+    for reconnect in [false, true] {
+        let (mut d, key, _) = signal(false);
+        rack(&mut d, &key);
+        d.app.set_range(Some([4096, 8192]));
+        d.app.repeat = true;
+        let mut film = Film("late", 0);
+        let epoch = play_probe(&mut d);
+        let full = d.reference();
+        compare(&d.pull(4096), &full[4096..8192]);
+        compare(&d.pull(2791), &full[4096..6887]);
+        lab_clock(&d, &epoch, 6887);
+        film.snap(&mut d, "Second visit · frame 6887 · exact pre-roll");
+        clicks(&mut d, "bypass-echo");
+        let dry = d.reference();
+        assert_ne!(full[4096..8192], dry[4096..8192]);
+        lab_clock(&d, &epoch, 6887);
+        film.snap(&mut d, "Bypass echo · clock stays at frame 6887");
+        if reconnect {
+            clicks(&mut d, "connect-echo");
+        }
+        let new = d.reference();
+        let remaining = d.pull(1305);
+        compare(
+            &remaining,
+            if reconnect {
+                &full[6887..8192]
+            } else {
+                &dry[6887..8192]
+            },
+        );
+        lab_clock(&d, &epoch, 4096);
+        compare(&d.pull(4096), &new[4096..8192]);
+        lab_clock(&d, &epoch, 4096);
+        film.snap(&mut d, "Next visit · new pre-roll matches fresh render");
+    }
 }

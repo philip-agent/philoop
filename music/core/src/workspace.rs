@@ -900,7 +900,7 @@ fn project_inner(
                     "starter":{"op":"native","version":crate::starter::VERSION,
                         "voices":["Keys","Pad","Bass","Pluck"],"delay":"frames",
                         "sha256":&*crate::starter::DIGEST},
-                    "transport":{"context":["play","seek"],"requires":["epoch","version"],"status":["context_invalidated","context_invalidated_at"]},
+                    "transport":{"context":["play","seek"],"requires":["epoch","version"],"history":"refresh at discontinuity"},
                     "modes":["--session","--follow","--pcm"],
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},

@@ -91,7 +91,6 @@ impl Registry {
 
 pub struct Audio {
     pub engine: Engine,
-    pub selection: Option<crate::selection::Selection>,
     pub visits: Vec<[u64; 2]>,
     pub repeat: bool,
     revision: u64,
@@ -234,7 +233,6 @@ impl Audio {
         Ok(Self {
             engine: Engine::with_stop(rate, block, output, stop)?,
             visits: vec![],
-            selection: None,
             repeat: false,
             revision: 0,
             next: 0,
@@ -745,7 +743,6 @@ impl Audio {
                 source,
             },
         )?;
-        self.selection = None;
         Ok(())
     }
     pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {

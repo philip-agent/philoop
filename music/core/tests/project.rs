@@ -1062,17 +1062,15 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
     let mut change = json!({"op":"audition","version":s.status()["version"],"gesture":"earlier","edits":[{"path":["notes","b","pitch"],"value":75}]});
     s.command(change.clone())?;
     s.command(json!({"op":"cancel","version":s.status()["version"]}))?;
-    assert_eq!(s.status()["context_invalidated"], false);
+    assert_eq!(s.status()["epoch"], 0);
     change["version"] = s.status()["version"].clone();
     s.command(change.clone())?;
     change["op"] = json!("commit");
     change["version"] = s.status()["version"].clone();
     s.command(change)?;
-    assert_eq!(s.status()["context_invalidated_at"], s.status()["version"]);
-    assert!(s.pull(256)?.iter().flatten().all(|&x| x == 0.));
     drain(&mut s)?;
-    play(&mut s)?;
-    assert_eq!(s.status()["context_invalidated"], false);
+    s.pull(10608)?;
+    assert_eq!(s.status()["epoch"], 0);
     let revised = render(
         &db,
         s.status()["token"].as_str().unwrap(),
@@ -1098,10 +1096,9 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
             json!({"op":"commit","version":s.status()["version"],"gesture":id,"edits":[edit]}),
         )?;
         drain(&mut s)?;
-        assert_eq!(s.status()["context_invalidated"], id == "prefix");
+        assert_eq!(s.status()["epoch"], 0);
     }
-    assert!(s.pull(128)?.iter().flatten().all(|&x| x == 0.));
-    play(&mut s)?;
+    s.pull(16128 - 6012 - 512)?;
     let expected = render(
         &db,
         s.status()["token"].as_str().unwrap(),
@@ -1126,9 +1123,8 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         s.poll();
     }
-    assert_eq!(s.status()["context_invalidated"], true);
-    assert!(s.pull(256)?.iter().flatten().all(|&x| x == 0.));
-    play(&mut s)?;
+    assert_eq!(s.status()["epoch"], 0);
+    s.pull(10608)?;
     assert!(
         s.pull(1248)?
             == render(

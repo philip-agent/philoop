@@ -300,14 +300,8 @@ impl Studio {
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
         let current = update.transport == Some(control.epoch());
-        let invalidated = state["context_invalidated_at"].as_u64();
-        let notify = invalidated.is_some()
-            && invalidated != control.invalidated_at
-            && self.playing
-            && control.last_start <= update.serial;
-        control.invalidated_at = invalidated;
         if generation_changed {
-            // An Philoop reset can retire the audio route independently of
+            // A Philoop reset can retire the audio route independently of
             // whether the displayed draft already includes this revision.
             if !following || update.error.is_some() {
                 self.abort();
@@ -412,11 +406,6 @@ impl Studio {
             if self.control.as_ref().is_some_and(|c| c.epoch() == epoch) {
                 self.status = message;
             }
-        }
-        if notify {
-            self.stop();
-            self.status =
-                "Earlier audio changed. Press Space to hear the updated selection.".into();
         }
         if state["blocked"] == true {
             self.stop();

@@ -218,20 +218,28 @@ impl Plan {
             })
             .collect()
     }
-    pub fn commit(&mut self, updates: Vec<Update>) {
+    // Stage against the exact post-edit blueprint. Each swap leaves the
+    // inverse in the same slot, so failed priming or admission can roll back.
+    pub fn apply(&mut self, updates: &mut [Update], rollback: bool) {
         self.cache.clear();
+        if rollback {
+            updates.reverse();
+        }
         for change in updates {
             match change {
+                Update::Bus(_, _) if rollback => {
+                    self.tracks.pop();
+                }
                 Update::Bus(parent, level) => self.tracks.push(Track {
-                    parent,
-                    level,
+                    parent: *parent,
+                    level: *level,
                     insert: Blueprint::None,
                 }),
-                Update::Level(i, level) => self.tracks[i].level = level,
-                Update::Insert(i, insert) => self.tracks[i].insert = insert,
+                Update::Level(i, level) => std::mem::swap(&mut self.tracks[*i].level, level),
+                Update::Insert(i, insert) => std::mem::swap(&mut self.tracks[*i].insert, insert),
                 Update::Schedule(i, schedule) => {
-                    if let Blueprint::Program(_, current) = &mut self.tracks[i].insert {
-                        *current = schedule;
+                    if let Blueprint::Program(_, current) = &mut self.tracks[*i].insert {
+                        std::mem::swap(current, schedule);
                     }
                 }
             }

@@ -271,6 +271,7 @@ enum Command {
         timeline: Timeline,
         changes: Vec<Change>,
         preparation: Option<Preparation>,
+        replacement: Option<context::History>,
     },
     Start {
         epoch: u64,
@@ -328,6 +329,7 @@ impl Engine {
                     timeline,
                     changes,
                     preparation,
+                    replacement,
                 } => {
                     if !preparation
                         .as_ref()
@@ -340,6 +342,15 @@ impl Engine {
                         }
                         for change in changes {
                             change.apply(&mut self.buses);
+                        }
+                        // Keep live delay lines and the clock. Only a subsequent
+                        // discontinuity restores the replacement snapshots.
+                        // The displaced map travels back on the retirement ring.
+                        if let Some(history) = replacement.as_mut().filter(|_| s.playing) {
+                            std::mem::swap(&mut self.route.history, history);
+                            for bus in &mut self.buses {
+                                bus.contextual = true;
+                            }
                         }
                         s.revision = *revision;
                         s.applied_at = s.clock;
@@ -503,6 +514,14 @@ fn finite(x: Stereo) -> bool {
     x.into_iter().all(f32::is_finite)
 }
 
+fn boundaries(visits: &[[u64; 2]]) -> impl Iterator<Item = u64> + '_ {
+    visits
+        .iter()
+        .enumerate()
+        .filter(|(i, v)| *i == 0 || visits[*i - 1][1] != v[0])
+        .map(|(_, v)| v[0])
+}
+
 /// Single scheduling owner. Clone only the independent stop handle.
 pub struct Session {
     horizon: Arc<horizon::Horizon>,
@@ -512,6 +531,7 @@ pub struct Session {
     serial: u64,
     requested: u64,
     requested_frame: u64,
+    boundaries: Vec<u64>,
     timeline: Timeline,
     events: BTreeMap<u64, Arc<Event>>,
     buses: BTreeMap<u64, usize>,
@@ -580,6 +600,7 @@ impl Session {
             serial: 0,
             requested: 0,
             requested_frame: 0,
+            boundaries: Vec::new(),
             timeline: Timeline::default(),
             events: BTreeMap::new(),
             buses: BTreeMap::new(),
@@ -824,44 +845,78 @@ impl Session {
             canceled: Arc::default(),
         });
         let canceled = preparation.as_ref().map(|p| p.canceled.clone());
-        let updates = self.context.stage(&changes);
-        let command = Command::Revision {
-            revision,
-            timeline: tree.clone(),
-            changes,
-            preparation,
-        };
-        // The renderer sees only published commands. If a block starts
-        // during I/O, refresh just the changed heads at the new frontier.
-        if let (Some(streams), Some(canceled)) = (streams, canceled) {
-            let mut pending = Some(command);
-            let mut queued = false;
-            let horizon = self.horizon.clone();
-            let result = horizon.prepare(self.serial, self.requested_frame, |frame| {
-                let pins =
-                    self.media
-                        .prepare(&streams, &delta, &self.visits, frame, self.burst())?;
-                // A failed first preparation costs no submission slot.
-                if let Some(cmd) = pending.take() {
-                    self.enqueue(cmd)?;
-                    queued = true;
-                }
-                Ok(pins)
-            });
-            match result {
-                Ok(pins) => self.media.commit(Some(streams), Some(pins)),
-                Err(err) => {
-                    if queued {
-                        canceled.store(true, SeqCst);
-                        self.horizon.publish();
+        let mut updates = self.context.stage(&changes);
+        self.context.apply(&mut updates, false);
+        let queued = (|| -> Result<()> {
+            // Faders are downstream of inserts in the score. Leave them on the
+            // fast path. For moves and deletions check old AND new event starts.
+            let state=self.status();
+            let replacement = if (state.playing || state.starting) && self.requested == self.stop.epoch()
+                && !self.boundaries.is_empty()
+                && (changes
+                    .iter()
+                    .any(|c| matches!(c, Change::Insert(..) | Change::Schedule(..)))
+                    || (!delta.is_empty() && {
+                        let last = *self.boundaries.iter().max().unwrap();
+                        delta.iter().any(|(id, new)| {
+                            new.iter()
+                                .chain(self.events.get(id))
+                                .any(|e| e.start < last)
+                        })
+                    })) {
+                Some(self.context.prepare(
+                    self.rate,
+                    &tree,
+                    &self.media,
+                    self.boundaries.iter().copied(),
+                    || self.stop.epoch() != self.requested,
+                )?)
+            } else {
+                None
+            };
+            let command = Command::Revision {
+                revision,
+                timeline: tree.clone(),
+                changes,
+                preparation,
+                replacement,
+            };
+            // The renderer sees only published commands. If a block starts
+            // during I/O, refresh just the changed heads at the new frontier.
+            if let (Some(streams), Some(canceled)) = (streams, canceled) {
+                let mut pending = Some(command);
+                let mut queued = false;
+                let horizon = self.horizon.clone();
+                let result = horizon.prepare(self.serial, self.requested_frame, |frame| {
+                    let pins =
+                        self.media
+                            .prepare(&streams, &delta, &self.visits, frame, self.burst())?;
+                    // A failed first preparation costs no submission slot.
+                    if let Some(cmd) = pending.take() {
+                        self.enqueue(cmd)?;
+                        queued = true;
                     }
-                    return Err(err);
+                    Ok(pins)
+                });
+                match result {
+                    Ok(pins) => self.media.commit(Some(streams), Some(pins)),
+                    Err(err) => {
+                        if queued {
+                            canceled.store(true, SeqCst);
+                            self.horizon.publish();
+                        }
+                        return Err(err);
+                    }
                 }
+            } else {
+                self.queue(command)?;
             }
-        } else {
-            self.queue(command)?;
+            Ok(())
+        })();
+        if let Err(error) = queued {
+            self.context.apply(&mut updates, true);
+            return Err(error);
         }
-        self.context.commit(updates);
         self.timeline = tree;
         self.revision = revision;
         self.buses.extend(added);
@@ -927,12 +982,7 @@ impl Session {
                 self.rate,
                 &self.timeline,
                 &self.media,
-                visits
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, v)| *i == 0 || visits[*i - 1][1] != v[0])
-                    .map(|(_, v)| v[0])
-                    .chain([frame]),
+                boundaries(&visits).chain([frame]),
                 || self.stop.epoch() != epoch,
             )?
         } else {
@@ -988,6 +1038,11 @@ impl Session {
     ) -> Result<()> {
         let serial = self.serial + 1;
         let visits = route.visits.clone();
+        let boundaries = if route.context {
+            boundaries(&visits).filter(|&f| f > 0).collect()
+        } else {
+            Vec::new()
+        };
         let leases = route
             .solo
             .is_none()
@@ -1008,6 +1063,7 @@ impl Session {
         self.requested_frame = frame;
         self.media.commit(None, leases);
         self.visits = visits;
+        self.boundaries = boundaries;
         Ok(())
     }
     pub fn set_repeat(&mut self, epoch: u64, repeat: bool) -> Result<()> {
