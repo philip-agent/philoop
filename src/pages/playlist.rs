@@ -317,6 +317,10 @@ impl Studio {
             if let Some([a, b]) = selection {
                 p.block(rect(frame_x(a), y, frame_x(b) - frame_x(a), height - 52.), 0, Color32::from_white_alpha(19));
             }
+            if let Some(frame)=self.pages.agent_frame.filter(|_|self.pages.following){
+                let x=frame_x(frame);
+                p.rule(pos2(x,top+24.),pos2(x,sheet.bottom()),COLORS[2]);
+            }
             let cursor = frame_x(self.position);
             p.rule(pos2(cursor, top + 24.), pos2(cursor, sheet.bottom()), ACCENT);
             p.circle_filled(pos2(cursor, top + 25.), 4., ACCENT);

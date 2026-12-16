@@ -541,6 +541,24 @@ impl Desk {
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "take_links" => ep::take_links(&path),
+            "show_workspace" if !desktop => {
+                let page = cmd["page"].as_u64().context("Choose page 1 to 5")?;
+                let frame = cmd["frame"]
+                    .as_u64()
+                    .filter(|f| Some(*f) < view["frames"].as_u64())
+                    .context("Choose a frame inside the song")?;
+                let track = cmd["track"].as_str();
+                let place = cmd["placement"].as_str();
+                ensure!(
+                    track.is_none_or(|id| view["score"]["tracks"][id].is_object())
+                        && place.is_none_or(
+                            |id| view["score"]["playlist"]["placements"][id].is_object()
+                        ),
+                    "Unknown view target"
+                );
+                ep::show_workspace(&path, token, page, frame, track, place)?;
+                Ok(json!({"token":token,"frame":frame,"page":page}))
+            }
             "compare_take" | "adopt_take" => self.compare_into(&view, cmd, actor, None),
             "branch_take" => self.branch(token, &target()?),
             "fork" if cmd["comp"] == true => {

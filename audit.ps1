@@ -77,7 +77,7 @@ try {
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','AGENTS.md','NATIVE.md','README.md',
         'SESSION.md','audit.ps1','package.ps1','src/actions.rs','src/bench.rs','src/bridge.rs',
         'src/lib.rs','src/mcp.rs','src/typed.rs','src/rehearsal/processors.rs','src/rehearsal/processors/feedback.rs',
-        'src/rehearsal/processors/python.rs','tests/native.rs','Cargo.toml','Cargo.lock',
+        'src/rehearsal/processors/python.rs','tests/native.rs','tests/playlist_agent.rs','Cargo.toml','Cargo.lock',
         'audio/.gitignore','audio/AGENTS.md','audio/README.md','audio/core/examples/processors/arc.json',
         'audio/core/examples/processors/glaze.json','audio/core/src/cli.rs','audio/core/src/processor/build.rs',
         'audio/core/src/processor/mod.rs','audio/core/tests/python_dsp.rs','audio/docs/agents-research.md',

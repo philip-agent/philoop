@@ -13,6 +13,41 @@ use std::{
 };
 
 const TEXT: &str = "Keep \"this\" literal\n$HOME & 🎼";
+const RELEASE: &str = "Give me a knob for how quickly the bass fades out after I release a key.";
+const RESUME: &str = "Keep my attack and lengthen the release.";
+
+// A deterministic local client with two phrases, no network or model.
+// The test driver supplies its approved path independently of stdin.
+fn bass_client(request: &Value) -> Result<()> {
+    let path: PathBuf = serde_json::from_slice(&fs::read("approved.json")?)?;
+    let approved = harness::verify_request(&path, request)?;
+    let mut desk = Desk::default();
+    let opened = desk.request(&json!({"op":"open","path":path}), false)?;
+    ensure!(
+        opened["token"] == approved["token"] && opened["digest"] == approved["digest"],
+        "Changed take"
+    );
+    let old = desk.preview(opened["token"].as_str().unwrap(), &json!([0, 36000]))?;
+    let first = request["request"] == RELEASE;
+    let mut edits = vec![
+        json!({"path":["instruments","low","params","release"],"value":if first{0.3}else{0.55}}),
+    ];
+    if first {
+        edits.push(json!({"path":["playlist","panels","low","pins"],"value":["attack","release"]}));
+    }
+    let changed = desk.request(
+        &json!({"op":"arrange","token":opened["token"],"edits":edits}),
+        false,
+    )?;
+    let new = desk.preview(changed["token"].as_str().unwrap(), &json!([0, 36000]))?;
+    ensure!(old != new, "Expected an audible release change");
+    if first {
+        fs::write("heard", b"yes")?;
+        std::thread::sleep(Duration::from_secs(30));
+    }
+    println!("Release verified");
+    Ok(())
+}
 fn tool(name: &str) -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if name == "node" {
@@ -26,6 +61,9 @@ fn tool(name: &str) -> Result<()> {
         return Ok(());
     }
     let request: Value = serde_json::from_reader(std::io::stdin())?;
+    if request["request"] == RELEASE || request["request"] == RESUME {
+        return bass_client(&request);
+    }
     let approved = env::current_dir()?.join("song.sqlite");
     harness::verify_request(&approved, &request)?;
     assert_eq!(request["request"], TEXT);
@@ -196,6 +234,97 @@ fn main() -> Result<()> {
         false,
     )?;
     assert!(h.handle(&mut d, &run).is_err());
+    let original = d.request(
+        &json!({"op":"new","path":song.join("main.sqlite"),"playlist":true,"bars":1,"bpm":120}),
+        false,
+    )?;
+    let v=d.request(&json!({"op":"arrange","token":original["token"],"edits":[
+        {"path":["tracks","bass"],"value":{"instruments":["low"]}},
+        {"path":["instruments","low"],"value":{"op":"stock","params":{"attack":0.005}}},
+        {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
+        {"path":["playlist","patterns","riff"],"value":{"length":3840,"instrument":"low","name":"Bass","events":{"x":{"tick":0,"duration":240,"velocity":92,"pitch":38}}}},
+        {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"lane":2}}
+    ]}),false)?;
+    let player = d.request(
+        &json!({"op":"fork","paired":true,"token":v["token"]}),
+        false,
+    )?;
+    let peer = player["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "agent")
+        .unwrap();
+    let approved = song.join(peer["name"].as_str().unwrap());
+    fs::write(song.join("approved.json"), serde_json::to_vec(&approved)?)?;
+    request["paired_agent"] = peer["identity"].clone();
+    request["token"] = player["token"].clone();
+    request["text"] = json!(RELEASE);
+    request["track"] = json!("bass");
+    request.as_object_mut().unwrap().remove("frames");
+    let plan = h.handle(&mut d, &request)?;
+    h.handle(&mut d,&json!({"op":"run_harness","listen":true,"token":player["token"],"id":plan["review"]["id"]}))?;
+    let start = Instant::now();
+    while !song.join("heard").exists() {
+        if let Some(v) = h.poll(&mut d)? {
+            ensure!(v["finished"] != true, "Client exited early {v}");
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "Client did not save release"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.handle(&mut d, &json!({"op":"cancel_harness"}))?;
+    wait(&mut h, &mut d)?;
+    let shifted = d.request(
+        &json!({"op":"arrange","token":player["token"],"edits":[
+            {"path":["playlist","patterns","riff","events","x","tick"],"value":60}
+        ]}),
+        true,
+    )?;
+    let mut redirected = request.clone();
+    redirected["token"] = shifted["token"].clone();
+    redirected["selection"] = json!({"pattern":"riff","placement":"p","event":"x"});
+    assert!(h
+        .handle(&mut d, &redirected)
+        .unwrap_err()
+        .to_string()
+        .contains("Selected music differs"));
+    let kept = d.request(
+        &json!({"op":"open","path":approved,"identity":peer["identity"]}),
+        false,
+    )?;
+    assert_eq!(
+        kept["score"]["instruments"]["low"]["params"]["release"],
+        0.3
+    );
+    let hand=d.request(&json!({"op":"arrange","token":kept["token"],"edits":[{"path":["instruments","low","params","attack"],"value":0.01}]}),true)?;
+    request["token"] = hand["token"].clone();
+    request["text"] = json!(RESUME);
+    request.as_object_mut().unwrap().remove("paired_agent");
+    let plan = h.handle(&mut d, &request)?;
+    h.handle(
+        &mut d,
+        &json!({"op":"run_harness","listen":true,"token":hand["token"],"id":plan["review"]["id"]}),
+    )?;
+    let event = wait(&mut h, &mut d)?;
+    assert!(
+        event["reply"]
+            .as_str()
+            .unwrap()
+            .contains("Release verified"),
+        "{event}"
+    );
+    let done = d.request(&json!({"op":"inspect"}), false)?;
+    assert_eq!(
+        done["score"]["instruments"]["low"]["params"],
+        json!({"attack":0.01,"release":0.55})
+    );
+    assert_eq!(
+        philoop::snapshot(&song.join("main.sqlite"), None)?["score"],
+        v["score"]
+    );
     fs::remove_file(exe("gemini"))?;
     copy("node")?;
     let npm = bin.join("node_modules/npm/bin/npm-cli.js");

@@ -792,6 +792,22 @@ impl Harness {
                             field(&child, "token")?.split_once('.').map(|p| p.0) == id.as_str(),
                             "Agent take changed"
                         );
+                        if let Some(scope) = input.get("selection") {
+                            // Local event IDs can coincide in unrelated parts on the two takes.
+                            // Only hand off the requested notes if their musical context survived.
+                            let id = field(scope, "pattern")?;
+                            let a = &v["score"]["playlist"];
+                            let b = &child["score"]["playlist"];
+                            let left = &a["patterns"][id];
+                            let right = &b["patterns"][id];
+                            ensure!(
+                                left["instrument"] == right["instrument"]
+                                    && left["length"] == right["length"]
+                                    && super::selected_events(scope)?.iter().all(|&k| left["events"][k] == right["events"][k])
+                                    && scope["placement"].as_str().is_none_or(|k| a["placements"][k] == b["placements"][k]),
+                                "Selected music differs. Open the agent take and select the intended notes there."
+                            );
+                        }
                         (out, child)
                     } else {
                         let out = desk

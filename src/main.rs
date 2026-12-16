@@ -59,6 +59,7 @@ struct Failures {
 
 struct Studio {
     pages: pages::Editor,
+    navigation: std::collections::HashMap<PathBuf, pages::Navigation>,
     bridge: Bridge,
     bench: bench::Bench,
     benches: std::collections::HashMap<PathBuf, bench::Bench>,
@@ -147,6 +148,7 @@ impl Studio {
             name: String::new(),
             bpm: 108,
             seconds: 60,
+            navigation: Default::default(),
             takes: vec![],
             agent: agent::Agent::new(),
             #[cfg(test)]
@@ -280,7 +282,13 @@ impl Studio {
             if ev.opened {
                 // History, source drafts and in-flight drags belong to one
                 // workspace even when a take shares the original timeline.
+                if ev.take {
+                    self.remember_navigation();
+                } else {
+                    self.navigation.clear();
+                }
                 self.pages = Default::default();
+                self.pages.enter(&s);
                 for (id, digest, text) in s.recipe_drafts.drain(..) {
                     self.pages
                         .recipes
@@ -312,6 +320,9 @@ impl Studio {
                     self.position = 0;
                     self.range = None;
                     self.order.clear();
+                }
+                if same_song {
+                    self.restore_navigation(&s);
                 }
                 self.pitches = false;
                 self.agent.switch(self.song.as_deref(), &s, same_song);

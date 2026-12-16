@@ -28,9 +28,30 @@ const PAGES: [(Page, &str, &str); 5] = [
     (Page::Source, "Source", "Implementation"),
 ];
 
+pub(super) struct Navigation {
+    token: String,
+    page: Page,
+    track: String,
+    pattern: String,
+    place: String,
+    occurrence: Option<String>,
+    local: bool,
+    note: String,
+    chord: std::collections::BTreeSet<String>,
+    audio: String,
+    piano: bool,
+    pick: timeline::Pick,
+    range: Option<[u64; 2]>,
+    position: u64,
+    order: Vec<String>,
+    replaced: bool,
+}
+
 #[derive(Default)]
 pub struct Editor {
     page: Page,
+    pub(super) following: bool,
+    pub(super) agent_frame: Option<u64>,
     comp: Option<alternatives::Comparison>,
     pub(crate) saves: saves::Saves,
     pub(crate) error: String,
@@ -71,6 +92,9 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub(super) fn enter(&mut self, s: &Song) {
+        self.following = agent_workspace(s);
+    }
     pub(super) fn selection(&self, s: &Song, track: &str) -> Option<Value> {
         if self.replaced || !self.audio.is_empty() {
             return None;
@@ -236,6 +260,17 @@ impl Editor {
     }
 }
 
+fn agent_workspace(s: &Song) -> bool {
+    let has = |role: &str| {
+        s.links
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|l| l["role"] == role)
+    };
+    has("main") && has("musician")
+}
+
 fn fresh_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -355,6 +390,75 @@ impl Studio {
             self.canvas.pick = timeline::Pick::Sound;
         }
     }
+    pub(super) fn remember_navigation(&mut self) {
+        let Some(s) = self.song.as_ref().filter(|s| s.pages.is_some()) else {
+            return;
+        };
+        let p = &self.pages;
+        self.navigation.insert(
+            s.workspace.clone(),
+            Navigation {
+                token: s.token.clone(),
+                page: p.page,
+                track: s.tracks[self.track].id.clone(),
+                pattern: p.pattern.clone(),
+                place: p.place.clone(),
+                occurrence: p.occurrence.clone(),
+                local: p.only_here,
+                note: p.note.clone(),
+                chord: p.chord.clone(),
+                audio: p.audio.clone(),
+                piano: p.piano,
+                pick: self.canvas.pick,
+                range: self.range,
+                position: self.position,
+                order: self.order.clone(),
+                replaced: p.replaced,
+            },
+        );
+    }
+
+    pub(super) fn restore_navigation(&mut self, s: &Song) {
+        if s.pages.is_none() {
+            return;
+        }
+        self.canvas.clear();
+        let Some(nav) = self
+            .navigation
+            .remove(&s.workspace)
+            .filter(|n| n.token == s.token)
+        else {
+            if agent_workspace(s)
+                || s.links
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|l| l["role"] == "main")
+            {
+                self.range = None;
+                self.position = 0;
+                self.order.clear();
+            }
+            return;
+        };
+        self.position = nav.position;
+        self.range = nav.range;
+        self.order = nav.order;
+        self.track = s.tracks.iter().position(|t| t.id == nav.track).unwrap_or(0);
+        let p = &mut self.pages;
+        p.page = nav.page;
+        p.pattern = nav.pattern;
+        p.place = nav.place;
+        p.occurrence = nav.occurrence;
+        p.only_here = nav.local;
+        p.note = nav.note;
+        p.chord = nav.chord;
+        p.audio = nav.audio;
+        p.piano = nav.piano;
+        p.replaced = nav.replaced;
+        self.canvas.pick = nav.pick;
+    }
+
     pub fn pages_screen(&mut self, ui: &mut Ui, s: &Song, d: &Pages, rail: Rect, body: Rect) {
         ui.input(|i| {
             if i.pointer.any_pressed() {
@@ -412,6 +516,45 @@ impl Studio {
                 self.pages.place.clear();
             }
         }
+        if self.pages.following
+            && (self.pages.patch_draft()
+                || self.pages.replaced
+                || ui.input(|i| i.pointer.any_pressed() || i.raw_scroll_delta != Vec2::ZERO))
+        {
+            self.pages.following = false;
+        }
+        if self.pages.following && !self.pending() && !self.reloading {
+            self.pages.agent_frame = None;
+            if let Some(v) = s
+                .links
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| &l["view"])
+                .find(|v| v["token"] == s.token)
+            {
+                if let Some((page, _, _)) = v["page"]
+                    .as_u64()
+                    .and_then(|n| PAGES.get(n.saturating_sub(1) as usize))
+                {
+                    self.pages.page = *page;
+                }
+                if let Some(id) = v["placement"].as_str() {
+                    if let Some(p) = list.placements.get(id) {
+                        if self.pages.place != id {
+                            self.pages.note.clear();
+                            self.pages.chord.clear();
+                            self.select_pattern(s, d, &p.pattern, id);
+                            self.canvas.pick = timeline::Pick::None;
+                        }
+                    }
+                }
+                if let Some(i) = s.tracks.iter().position(|t| v["track"] == t.id) {
+                    self.choose_track(i);
+                }
+                self.pages.agent_frame = v["frame"].as_u64().filter(|f| *f < s.frames);
+            }
+        }
         self.take_comparison(ui, s);
         self.page_rail(ui, s, d, rail);
         let r = body.shrink2(vec2(18., 12.));
@@ -432,6 +575,19 @@ impl Studio {
             ui.label(muted(*desc));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.take_picker(ui, s);
+                if agent_workspace(s) {
+                    let follow = ui.selectable_label(self.pages.following, "Follow Agent")
+                        .on_hover_text("Follow the shared page and playhead. Navigate locally to pause. Space plays the confirmed take.");
+                    self.pages.probe("follow", follow.rect.center());
+                    if follow.clicked() && !self.pages.patch_draft() {
+                        self.pages.following = true;
+                    }
+                    if self.pages.following {
+                        if let Some(frame) = self.pages.agent_frame {
+                            ui.label(format!("Agent · {frame}"));
+                        }
+                    }
+                }
                 if let Some([a, b]) = self.range {
                     if ui
                         .small_button(format!("{:.2} s  ×", (b - a) as f64 / s.rate as f64))

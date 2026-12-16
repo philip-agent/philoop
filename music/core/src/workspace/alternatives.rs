@@ -44,6 +44,19 @@ pub(crate) fn read_links(db: &rusqlite::Connection) -> Result<Value> {
             }
         }
     }
+    if let Some(peer) = links.iter_mut().find(|l| l["role"] == "musician") {
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='take_view')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            let mut q =
+                db.prepare("SELECT token,page,frame,track,placement FROM take_view WHERE slot=1")?;
+            if let Some(r) = q.query([])?.next()? {
+                peer["view"] = json!({"token":r.get::<_,String>(0)?,"page":r.get::<_,u64>(1)?,"frame":r.get::<_,u64>(2)?,"track":r.get::<_,Option<String>>(3)?,"placement":r.get::<_,Option<String>>(4)?});
+            };
+        }
+    }
     Ok(json!(links))
 }
 
@@ -164,6 +177,34 @@ pub fn pair_takes(parent: &Path, expected: &str, parts: [(&Path, &str); 2]) -> R
             )?;
         }
     }
+    tx.commit()?;
+    Ok(())
+}
+
+/// A single explicitly shared cursor, separate from musical history and
+/// published projects. Never store audition edits or the request here.
+pub fn show_workspace(
+    path: &Path,
+    expected: &str,
+    page: u64,
+    frame: u64,
+    track: Option<&str>,
+    placement: Option<&str>,
+) -> Result<()> {
+    let mut db = connect(path, true)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(token(&tx)? == expected, "Stale view");
+    let links = read_links(&tx)?;
+    let has = |role: &str| links.as_array().unwrap().iter().any(|l| l["role"] == role);
+    ensure!(
+        has("main") && has("musician") && (1..=5).contains(&page),
+        "Use a paired agent take and page 1–5"
+    );
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS take_view(slot INTEGER PRIMARY KEY, token TEXT, page INTEGER, frame INTEGER, track TEXT, placement TEXT)")?;
+    tx.execute(
+        "INSERT OR REPLACE INTO take_view VALUES(1,?,?,?,?,?)",
+        params![expected, page, frame, track, placement],
+    )?;
     tx.commit()?;
     Ok(())
 }

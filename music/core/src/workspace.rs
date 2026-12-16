@@ -1,7 +1,7 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
 mod alternatives;
-pub use alternatives::{link_take, pair_takes, take_base, take_links};
+pub use alternatives::{link_take, pair_takes, show_workspace, take_base, take_links};
 pub(crate) use alternatives::{protected, read_links};
 mod follow;
 mod help;

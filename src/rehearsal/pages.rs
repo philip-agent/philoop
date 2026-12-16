@@ -1382,3 +1382,147 @@ fn paired_eq_undo_after_reopening() {
         );
     }
 }
+
+#[test]
+fn paired_follow_pause_and_resume() {
+    let mut d = open();
+    let main = d.dir.path().join("test.sqlite");
+    let base = philoop::snapshot(&main, None).unwrap();
+    d.app.send(json!({"op":"fork","paired":true}));
+    d.wait(|s| !s.opening() && !s.reloading && !s.bridge.unsettled());
+    let player = d.app.song.as_ref().unwrap().workspace.clone();
+    let links = philoop_music::take_links(&player).unwrap();
+    let peer = links
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "agent")
+        .unwrap();
+    let path = player.with_file_name(peer["name"].as_str().unwrap());
+    let mut client = philoop::Desk::default();
+    let mut agent = |cmd: Value| client.request(&cmd, false).unwrap();
+    let initial = agent(json!({"op":"open","path":path,"identity":peer["identity"]}));
+    let t = &initial["token"];
+    agent(json!({"op":"start_monitor","token":t,"visits":[[0,48000]],"repeat":true}));
+    agent(
+        json!({"op":"audition","gesture":"private","token":t,"edits":[{"path":["tracks","kit","gain"],"value":0.11}]}),
+    );
+    let private = agent(json!({"op":"pull","token":t,"frames":4096,"share_page":2}));
+    assert!(private.get("shared_frame").is_none());
+    assert!(philoop_music::take_links(&path)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|l| l.get("view").is_none()));
+    assert_eq!(private["heard"]["private"], true);
+    click(&mut d, "Controls");
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    let before = d.reference();
+    compare(&d.pull(4096), &before[..4096]);
+    let prior = token(&d);
+    drag(&mut d, "gain-kit", vec2(-18., 0.));
+    settle(&mut d, &prior);
+    let player_score = philoop::snapshot(&player, None).unwrap();
+    assert_ne!(player_score["score"], initial["score"]);
+    assert_eq!(
+        philoop::snapshot(&path, None).unwrap()["score"],
+        initial["score"]
+    );
+    agent(json!({"op":"cancel","token":t,"gesture":"private"}));
+    agent(json!({"op":"show_workspace","token":t,"frame":4096,"page":3,"track":"backing"}));
+    d.app.stop();
+    for key in [
+        "Playlist",
+        "beat7",
+        "Material",
+        "piano",
+        "hit-38-4",
+        "select-chord",
+    ] {
+        click(&mut d, key);
+    }
+    let personal = d
+        .app
+        .pages
+        .selection(d.app.song.as_ref().unwrap(), "kit")
+        .unwrap();
+    d.app.send(json!({"op":"open","take":true,"path":path}));
+    d.wait(|s| s.pages.following && s.pages.agent_frame == Some(4096) && !s.opening());
+    let mut film = motion::Film("follow", 0);
+    film.snap(
+        &mut d,
+        "Entered agent take · following Controls at frame 4096",
+    );
+    click(&mut d, "Graph");
+    assert!(!d.app.pages.following);
+    let p = agent(json!({"op":"pull","token":t,"frames":4096,"share_page":1}));
+    compare(
+        &serde_json::from_value::<Vec<[f32; 2]>>(p["audio"].clone()).unwrap()[64..],
+        &before[4160..8192],
+    );
+    assert_eq!(p["shared_frame"], 8192);
+    d.wait(|a| {
+        a.song
+            .as_ref()
+            .unwrap()
+            .links
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["view"]["frame"] == 8192)
+    });
+    assert_eq!(d.app.pages.agent_frame, Some(4096));
+    film.snap(
+        &mut d,
+        "Manual navigation pauses following · agent reaches frame 8192",
+    );
+    click(&mut d, "follow");
+    d.wait(|s| s.pages.following && s.pages.agent_frame == Some(8192));
+    film.snap(&mut d, "Follow Agent resumes · Playlist at frame 8192");
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    compare(&d.pull(256), &before[..256]);
+    agent(
+        json!({"op":"audition","token":t,"gesture":"public","edits":[{"path":["tracks","kit","gain"],"value":0.18}]}),
+    );
+    let committed = agent(json!({"op":"commit","token":t,"gesture":"public"}));
+    let t = &committed["token"];
+    d.wait(|s| s.song.as_ref().unwrap().token == *t && !s.reloading);
+    let fresh = philoop_music::render(
+        &path,
+        t.as_str().unwrap(),
+        0,
+        2048,
+        philoop::starter::registry(),
+    )
+    .unwrap();
+    assert!(before[320..2048] != fresh[320..2048]);
+    compare(&d.pull(1792)[64..], &fresh[320..2048]);
+    film.snap(
+        &mut d,
+        "Confirmed fader · following audio agrees with fresh render after ramp",
+    );
+    d.app.stop();
+    d.app.send(json!({"op":"open","take":true,"path":player}));
+    d.wait(|s| !s.opening() && !s.reloading && !s.bridge.unsettled());
+    assert_eq!(
+        d.app.pages.selection(d.app.song.as_ref().unwrap(), "kit"),
+        Some(personal)
+    );
+    agent(json!({"op":"pull","token":t,"frames":4096}));
+    agent(json!({"op":"stop_monitor","token":t}));
+    assert_eq!(
+        philoop::snapshot(&main, None).unwrap()["score"],
+        base["score"]
+    );
+    assert_eq!(
+        philoop::snapshot(&player, None).unwrap()["score"],
+        player_score["score"]
+    );
+    film.snap(
+        &mut d,
+        "Musician chord restored · independent monitor reached frame 12288",
+    );
+}

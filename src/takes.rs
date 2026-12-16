@@ -340,7 +340,8 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
         return Ok(vec![]);
     }
     let original = Playlist::read(base)?;
-    let changed = |score: &Value| -> Result<Vec<(u64, u64, u8, String, String)>> {
+    type Sounding = (u64, u64, u8, String, String);
+    let changed = |score: &Value| -> Result<Vec<Sounding>> {
         let list = Playlist::read(score)?;
         let mut notes = vec![];
         for (id, place) in &list.placements {

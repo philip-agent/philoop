@@ -9,7 +9,7 @@ pub fn describe() -> Value {
     json!({
         "session":"Use new with playlist:true or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "operations":[
-            "route_effect","print_graph","graph_drafts","save_graph_draft","graph_digest","take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
+            "show_workspace","route_effect","print_graph","graph_drafts","save_graph_draft","graph_digest","take_links","compare_take","adopt_take","branch_take","set_hit","set_pattern_hit","sequence","edit_history","start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","describe","new","open","demo","inspect","changes","arrange","edit_patch","clone_pattern",
             "import","load_pad","render_track","restore_track","reverse_edit","source","digest",
             "typed_template","read_python","propose","adopt","authorize","edit","listen","handoff",
             "publish","fork","export","bundle","undo","redo","preview_revert","revert","section"
@@ -17,6 +17,7 @@ pub fn describe() -> Value {
         "monitor":"start_monitor with token, visits and optional repeat. audition with gesture and edits, pull with frames, commit or cancel with gesture. For repeated gestures use release with a unique gesture to enqueue a write and monitor_status for receipts. All monitor requests require token. Manual output only.",
         "playlist":{
             "route_effect":"track, effect, connected. Reconnecting on the same track restores its previous position.",
+            "show_workspace":"Explicitly share the paired agent page (1-5), frame, optional track and placement with the desktop. Use a confirmed token after edits or pulls. Use share_page on pull to publish its returned playhead. Never sends audition data.",
             "instrument_panels":"arrange playlist/panels/<instrument> as {name,pins:[parameter names]}. Add actual params on instruments/<instrument>/params in the same edit. Slash-separated patch node IDs group stages recursively in Graph.",
             "paired_takes":"fork with paired:true protects the open Playlist main and enters a musician take. Use take_links to locate its agent sibling. Compare or adopt between peers. Final adoption on protected main requires desktop review.",
             "set_hit":"selection {pattern,placement,event,events?} with velocity and/or pan (-100 left to 100 right), or a single replacement note. events lists all selected IDs including event. Copies only this placement when linked. set_pattern_hit omits placement and changes every linked occurrence.",
