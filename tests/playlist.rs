@@ -756,3 +756,140 @@ fn take_comparison_keeps_conflicts_and_unrelated_choices() -> Result<()> {
     assert!(main.request(&request, false).is_err());
     Ok(())
 }
+
+#[test]
+fn sibling_occurrence_and_shared_choice_merge_both_ways() -> Result<()> {
+    for local_first in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let (mut parent, base) = song(dir.path())?;
+        let path = parent.path()?.to_owned();
+        let mut children = vec![];
+        for (name, op, selection, velocity) in [
+            (
+                "shared",
+                "set_pattern_hit",
+                json!({"pattern":"beat","event":"36-0"}),
+                18,
+            ),
+            (
+                "local",
+                "set_hit",
+                json!({"pattern":"beat","event":"38-4","placement":"beat7"}),
+                41,
+            ),
+            (
+                "overlap",
+                "set_pattern_hit",
+                json!({"pattern":"beat","event":"38-4"}),
+                22,
+            ),
+        ] {
+            let name = format!("{name}.sqlite");
+            let file = dir.path().join(&name);
+            parent.request(
+                &json!({"op":"branch_take","token":base["token"],"path":file}),
+                false,
+            )?;
+            let mut child = Desk::default();
+            let v = child.request(&json!({"op":"open","path":file}), false)?;
+            let after = child.request(
+                &json!({"op":op,"token":v["token"],"selection":selection,"velocity":velocity}),
+                false,
+            )?;
+            children.push((name, file, after));
+        }
+        let compare = |c: &mut Desk, head: &Value, i: usize| -> Result<Value> {
+            let (name, _, source) = &children[i];
+            let identity = source["token"].as_str().unwrap().split_once('.').unwrap().0;
+            let mut r = c.request(
+                &json!({"op":"compare_take","token":head["token"],"name":name,"identity":identity}),
+                false,
+            )?["comparison"]
+                .clone();
+            r["op"] = json!("adopt_take");
+            r["choices"] = json!((0..r["choices"].as_array().unwrap().len()).collect::<Vec<_>>());
+            Ok(r)
+        };
+        let first = usize::from(local_first);
+        let mut head = base.clone();
+        let mut prior = base.clone();
+        let mut before_audio = vec![];
+        for index in [first, 1 - first] {
+            let all = compare(&mut parent, &head, index)?;
+            if index == 1 {
+                for i in [0, 1] {
+                    let mut part = all.clone();
+                    part["choices"] = json!([i]);
+                    assert!(parent.request(&part, false).is_err());
+                    assert_eq!(philoop::snapshot(&path, None)?["score"], head["score"]);
+                }
+            }
+            prior = head;
+            if index != first {
+                before_audio = hear(&parent, &prior)?;
+            }
+            head = parent.request(&all, false)?;
+            assert!(parent.request(&all, false).is_err());
+        }
+        let after_audio = hear(&parent, &head)?;
+        let conflict = compare(&mut parent, &head, 2)?;
+        assert!(parent.request(&conflict, false).is_err());
+        assert_eq!(philoop::snapshot(&path, None)?["token"], head["token"]);
+        for (name, file, child) in &children {
+            let after = philoop::snapshot(file, None)?;
+            assert_eq!(child["token"], after["token"], "{name}");
+            assert_eq!(child["score"], after["score"]);
+        }
+        let verify = |v: &Value| {
+            let p = &v["score"]["playlist"];
+            for bar in 0..8 {
+                let id = p["placements"][format!("beat{bar}")]["pattern"]
+                    .as_str()
+                    .unwrap();
+                let events = &p["patterns"][id]["events"];
+                assert_eq!(events["36-0"]["velocity"], 18);
+                assert_eq!(events["38-4"]["velocity"], if bar == 7 { 41 } else { 105 });
+            }
+        };
+        verify(&head);
+        for (expected, audio) in [(&prior, &before_audio), (&head, &after_audio)] {
+            let mut fresh = Desk::default();
+            let loaded = fresh.request(&json!({"op":"open","path":path}), false)?;
+            let undo = fresh.request(
+                &json!({"op":"reverse_edit","token":loaded["token"],"target":loaded["token"]}),
+                false,
+            )?;
+            assert_eq!(undo["score"], expected["score"]);
+            assert_eq!(&hear(&fresh, &undo)?, audio);
+        }
+        let reopened = philoop::snapshot(&path, None)?;
+        verify(&reopened);
+        let shared = philoop_music::render(
+            &children[0].1,
+            children[0].2["token"].as_str().unwrap(),
+            0,
+            768000,
+            philoop::starter::registry(),
+        )?;
+        let local = philoop_music::render(
+            &children[1].1,
+            children[1].2["token"].as_str().unwrap(),
+            0,
+            768000,
+            philoop::starter::registry(),
+        )?;
+        for bar in 0..8 {
+            let offset = bar * 96000;
+            assert_eq!(
+                &after_audio[offset..offset + 19200],
+                &shared[offset..offset + 19200]
+            );
+            assert_eq!(
+                &after_audio[offset + 24000..offset + 36000],
+                &local[offset + 24000..offset + 36000]
+            );
+        }
+        eprintln!("Local first {local_first}, verified eight kick and snare windows, sibling identities, partial and conflict refusal, reopened Undo and Redo");
+    }
+    Ok(())
+}

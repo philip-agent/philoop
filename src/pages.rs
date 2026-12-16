@@ -464,6 +464,7 @@ impl Studio {
                         if ui.button(format!("{name} · {key}")).clicked() {
                             let id = fresh_id();
                             let p = Pattern {
+                                variation_of: None,
                                 name: format!("{name} {}", d.playlist.patterns.len() + 1),
                                 instrument: key.clone(),
                                 length: BAR,

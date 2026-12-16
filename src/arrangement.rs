@@ -56,12 +56,14 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
         "warm_r":{"op":"lowpass","input":"right","hz":"Brightness"}
     },"outputs":["warm_l","warm_r"]}});
     let mut kit = Pattern {
+        variation_of: None,
         name: "Pocket".into(),
         instrument: "kit".into(),
         length: BAR,
         events: BTreeMap::new(),
     };
     let mut keys = Pattern {
+        variation_of: None,
         name: "Glass".into(),
         instrument: "01".into(),
         length: BAR,

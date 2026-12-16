@@ -56,7 +56,16 @@ impl Studio {
                 for (i,row) in r["choices"].as_array().into_iter().flatten().enumerate(){
                     let e=&row["edit"];
                     let path=e["path"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ");
-                    ui.checkbox(&mut c.selected[i],path);
+                    if ui.checkbox(&mut c.selected[i],path).changed(){
+                        for required in row["requires"].as_array().into_iter().flatten(){
+                            c.selected[required.as_u64().unwrap() as usize]=c.selected[i];
+                        }
+                    }
+                    for edit in row["also"].as_array().into_iter().flatten(){
+                        ui.label(format!("Also changes {}",edit["path"]));
+                    }
+                    if let Some(reason)=row["blocked"].as_str(){ui.colored_label(ACCENT,reason);}
+                    for path in row["conflicts"].as_array().into_iter().flatten(){ui.colored_label(ACCENT,format!("Conflicting edit {path}"));}
                     if row["conflict"]==true{
                         ui.colored_label(ACCENT,"Both edited this setting");
                         conflict|=c.selected[i];

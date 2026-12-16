@@ -46,17 +46,7 @@ impl Desk {
             "Take was replaced"
         );
         let base = ep::take_base(&other, revision)?;
-        let mut choices = vec![];
-        for edit in ep::difference(&base["score"], &source["score"]) {
-            let p = &edit["path"];
-            let old = at(&base["score"], p);
-            let current = at(&view["score"], p);
-            if current == edit.get("value") {
-                continue;
-            }
-            let conflict = old != current;
-            choices.push(json!({"edit":edit,"base":old,"current":current,"conflict":conflict}));
-        }
+        let choices = decisions(&base["score"], &view["score"], &source["score"])?;
         let report = json!({"token":token,"name":name,"identity":link["identity"],"source":revision,"origin":source["origin"],"choices":choices});
         if cmd["op"] == "compare_take" {
             return Ok(json!({"comparison":report}));
@@ -73,6 +63,12 @@ impl Desk {
                 choice["conflict"] == false || cmd["resolve"] == "take",
                 "Conflict. Review both settings and choose which to keep."
             );
+            ensure!(
+                choice["blocked"].is_null(),
+                "Cannot combine this assignment: {}",
+                choice["blocked"]
+            );
+            edits.extend(choice["also"].as_array().into_iter().flatten().cloned());
             let edit = &choice["edit"];
             if edit["value"]["op"] == "processor"
                 && matches!(edit["path"][0].as_str(), Some("instruments" | "effects"))
@@ -83,6 +79,14 @@ impl Desk {
             }
         }
         ensure!(!seen.is_empty(), "Select at least one decision");
+        for index in &seen {
+            for required in choices[*index]["requires"].as_array().into_iter().flatten() {
+                ensure!(
+                    seen.contains(&(required.as_u64().unwrap() as usize)),
+                    "Select the entire pattern and its placement together"
+                );
+            }
+        }
         let mut req = json!({"op":"edit","actor":actor,"expected":token,"edits":edits,"playable":true,"files":{}});
         for (file, hash) in source["files"].as_object().into_iter().flatten() {
             if view["files"].get(file).is_none()
@@ -103,4 +107,154 @@ impl Desk {
         snapshot(&other, Some(revision))?;
         ep::project_with_registry(path, req, self.grants.registry())
     }
+}
+
+// A placement copy is not a replacement for its sibling's entire pattern.
+// Project just the fork-relative decisions onto the target's current hits.
+fn merge_copy(
+    base: &Value,
+    current: &Value,
+    incoming: &Value,
+    conflicts: &mut Vec<Value>,
+) -> Result<Value> {
+    let wrap = |pattern: &Value| json!({"playlist":{"patterns":{"part":pattern}}});
+    let mut merged = wrap(current);
+    let original = wrap(base);
+    for edit in ep::difference(&original, &wrap(incoming)) {
+        let p = &edit["path"];
+        let prior = at(&original, p);
+        let now = at(&merged, p);
+        if now == edit.get("value") {
+            continue;
+        }
+        if prior != now && p[3] != "variation_of" && p[3] != "name" {
+            conflicts.push(p.clone());
+        }
+        if p[3] == "name" && prior != now {
+            continue;
+        }
+        merged = ep::apply_edits(&merged, &[edit])
+            .context("An event was removed. Review the current placement before combining")?;
+    }
+    Ok(merged["playlist"]["patterns"]["part"].take())
+}
+
+fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value>> {
+    let mut choices = vec![];
+    let patterns = |id: &str| json!(["playlist", "patterns", id]);
+    let start = &base["playlist"];
+    let now = &target["playlist"];
+    let source = &incoming["playlist"];
+    for mut edit in ep::difference(base, incoming) {
+        let path = edit["path"].clone();
+        let old = at(base, &path);
+        let current = at(target, &path);
+        let mut conflicts = Vec::new();
+        let mut also = vec![];
+        let mut blocked = None;
+        let mut conflict = old != current && current != edit.get("value");
+        if path[0] == "playlist" && path[1] == "patterns" {
+            let id = path[2].as_str().context("Pattern ID")?;
+            if path.as_array().unwrap().len() == 3 && old.is_none() {
+                let placements = source["placements"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, p)| p["pattern"] == id);
+                for (key, _) in placements {
+                    let Some(parent) = start["placements"][key]["pattern"].as_str() else {
+                        continue;
+                    };
+                    let previously = &start["patterns"][parent];
+                    let assigned = now["placements"][key]["pattern"]
+                        .as_str()
+                        .unwrap_or_default();
+                    if assigned != parent && assigned != id {
+                        blocked =
+                            Some("Placement changed independently. Review its current pattern.");
+                        continue;
+                    }
+                    let live = &now["patterns"][assigned];
+                    if edit["value"]["variation_of"] == parent && live.is_object() {
+                        if current.is_some() && assigned != id {
+                            blocked = Some("Pattern ID already in use.");
+                            continue;
+                        }
+                        edit["value"] =
+                            merge_copy(previously, live, &source["patterns"][id], &mut conflicts)?;
+                        conflict = !conflicts.is_empty();
+                    } else if live != previously {
+                        blocked = Some(
+                            "The shared pattern was edited. Review this independent replacement.",
+                        );
+                    }
+                }
+            } else if path[3] == "events" {
+                let mut visited = BTreeSet::new();
+                for (key, p) in start["placements"].as_object().into_iter().flatten() {
+                    if p["pattern"] != id || source["placements"][key]["pattern"] != id {
+                        continue;
+                    }
+                    let Some(other) = now["placements"][key]["pattern"].as_str() else {
+                        continue;
+                    };
+                    if other == id || !visited.insert(other) {
+                        continue;
+                    }
+                    if now["patterns"][other]["variation_of"] != id
+                        || at(base, &patterns(other)).is_some()
+                    {
+                        conflicts.push(json!(["playlist", "placements", key, "pattern"]));
+                        continue;
+                    }
+                    let mut propagated = edit.clone();
+                    propagated["path"][2] = json!(other);
+                    let existing = at(target, &propagated["path"]);
+                    if existing == edit.get("value") {
+                        continue;
+                    }
+                    if existing != old {
+                        conflicts.push(propagated["path"].clone());
+                    }
+                    also.push(propagated);
+                }
+            }
+        }
+        if current == edit.get("value") && also.is_empty() && blocked.is_none() {
+            continue;
+        }
+        conflict |= !conflicts.is_empty() || blocked.is_some();
+        choices.push(json!({"edit":edit,"base":old,"current":current,"conflict":conflict,"conflicts":conflicts,"blocked":blocked,"also":also}));
+    }
+    // Never leave a newly copied row unattached by accepting only one
+    // half of a decision. All required indices refer to this exact pair
+    // of verified revisions and are recomputed again during adoption.
+    for i in 0..choices.len() {
+        let path = &choices[i]["edit"]["path"];
+        if path[0] != "playlist"
+            || path[1] != "patterns"
+            || path.as_array().unwrap().len() != 3
+            || !choices[i]["base"].is_null()
+        {
+            continue;
+        }
+        let id = path[2].clone();
+        let mut group = vec![i];
+        for (j, row) in choices.iter().enumerate() {
+            let p = &row["edit"]["path"];
+            let v = &row["edit"]["value"];
+            if p[0] == "playlist"
+                && p[1] == "placements"
+                && ((p[3] == "pattern" && *v == id) || v["pattern"] == id)
+            {
+                group.push(j);
+            }
+        }
+        if group.len() > 1 {
+            for &index in &group {
+                choices[index]["requires"] = json!(group);
+            }
+        }
+    }
+    Ok(choices)
 }
