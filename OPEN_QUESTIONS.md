@@ -24,19 +24,36 @@ The aim is to preserve the agent’s freedom to invent and the musician’s abil
 
 ## What does the current selection mean to the musician and the agent?
 
-A musician selects one chord in the last of eight placements of a shared pattern, opens the controls and asks the agent to soften “this.”
+A musician selects one chord in the last of eight placements of a shared four-bar bass pattern, opens the controls and asks the agent to soften “this.”
 
-- Which controls, graph and source should appear for a note, a clip, several instruments or the full mix?
-- What should the agent understand “this” to mean? How much surrounding music should it hear, and how should it show what its edit will affect?
-- If the musician changes selection while the agent works, which context should the agent retain or follow?
+**Design decisions**
 
-Editing the shared pattern changes every placement. A local variation requires a clone. The open question is how both editors recognize and communicate the intended scope.
+The musician should edit velocity, pan and other individual note properties in the Level 2 piano roll. Level 3 should show the controls for the instrument playing those notes, here the **Bass Synth**.
+
+The selection determines what the agent should change. In this example, the agent should make the eighth placement unique before softening just the selected chord. The other seven placements keep sharing the original pattern. If the musician selects all the chords in the shared pattern itself in Level 2, the agent should edit that pattern in place across all eight placements.
+
+The agent should decide how much surrounding music to inspect and hear. It can listen to the full mix to judge how the chord fits while keeping the edit within the selection.
+
+The agent should keep the selection that came with the request. If the musician switches to the drums, the agent keeps working on the selected bass chord.
+
+The musician and the agent should each work on an independent take of the same established version of the song (**main**). Both takes propose changes to main. Neither edits it directly.
+
+**Intelligent comping** means listening to the takes together and choosing what to keep or adapt. It should resolve both conflicting edits, such as moving the same kick to different beats, and musical clashes, such as a bass line that no longer fits the new chords. The musician can delegate comping to the agent and still has the final say over what becomes the next version of the song.
 
 ## How should simultaneous work feel?
 
 The musician is playing a loop and riding a fader. The agent is trying another bass sound in the same passage. Both can edit the project without per-action approval.
 
-- Can the agent audition alternatives independently while the musician keeps listening? When does an alternative become audible in the shared mix?
-- Can the musician follow the agent’s edits or keep a different page and playhead in view?
-- If both change the same control, how should Philoop preserve their work and resolve the conflict?
-- What happens to partial edits when the musician stops the agent? Should Undo reverse one change, a musical gesture or the entire request? How can it preserve intervening human edits?
+**Design decisions**
+
+The agent should be able to audition bass sounds in its own take without interrupting the musician’s loop. The musician can switch to the agent’s workspace at any time to see and hear each edit as it happens, then switch back while the agent keeps working. Listening to the take leaves the established song unchanged.
+
+**Follow Agent** should be on by default when the musician enters the agent’s workspace. The view follows the agent’s page, edits and playhead. Navigating elsewhere pauses following without interrupting the agent. The musician can click **Follow Agent** to resume.
+
+If both change the same control, each take should keep its own setting. Intelligent comping should flag the conflict. The musician can choose a setting by ear or delegate that choice to the agent.
+
+Stopping the agent should preserve its unfinished take. The musician can inspect it, continue editing it by hand or ask the agent to resume later.
+
+Each take should have its own Undo and Redo history. The agent can submit many edits in one tool call, and each musical edit should remain individually reversible. For example, **Ctrl+Z** in the agent’s take should undo just the last EQ adjustment, leaving earlier adjustments and the musician’s own take intact.
+
+How to group and display long edit histories is still open to experimentation.
