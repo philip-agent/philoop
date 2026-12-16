@@ -207,6 +207,13 @@ impl Agent {
 
 impl Studio {
     fn request(&mut self, s: &Song, scope: &Scope, offline: bool) {
+        if self.pages.replaced {
+            self.dialog = Dialog::Error(
+                "Placement changed. Select a pattern or placement again before requesting an edit."
+                    .into(),
+            );
+            return;
+        }
         if matches!(scope,Scope::Sound(track) if self.pages.stale_selection(s,track)) {
             self.dialog = Dialog::Error(
                 "The selected hit changed. Select a hit or choose the whole song.".into(),

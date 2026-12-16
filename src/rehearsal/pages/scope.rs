@@ -187,3 +187,91 @@ fn scope_queued_drag_then_delete_follows_copy_through_navigation() {
     settle(&mut d, &t);
     assert!(data(&d).playlist.patterns[&copy].events["38-4"].tick > 960);
 }
+
+fn chord_focus() -> Desktop {
+    let mut d = open();
+    for key in ["beat7", "Material", "piano", "hit-36-0", "select-chord"] {
+        click(&mut d, key);
+    }
+    let s = d.app.song.as_ref().unwrap();
+    assert_eq!(
+        d.app.pages.selection(s, "kit").unwrap()["events"],
+        json!(["36-0", "42-0"])
+    );
+    d
+}
+
+#[test]
+fn scope_peer_replacement_cancels_chord_and_drag() {
+    for interrupted in [false, true] {
+        let mut d = chord_focus();
+        let path = d.dir.path().join("test.sqlite");
+        let mut peer = philoop::Desk::default();
+        let old = peer
+            .request(&json!({"op":"open","path":path}), false)
+            .unwrap();
+        let point = d.app.pages.probes["velocity"];
+        if interrupted {
+            d.motion(point);
+            d.button(point, true);
+            d.motion(point + vec2(-14., 0.));
+        }
+        let now=peer.request(&json!({"op":"arrange","token":old["token"],"edits":[
+    {"path":["playlist","patterns","other"],"value":{"instrument":"03","name":"Other","length":3840,"events":{
+      "36-0":{"tick":450,"duration":360,"velocity":60,"pitch":63},
+      "42-0":{"tick":860,"duration":720,"velocity":81,"pitch":67}}}},
+    {"path":["playlist","placements","other0"],"value":{"pattern":"other","lane":2,"tick":0}},
+    {"path":["playlist","placements","beat7","pattern"],"value":"other"}
+ ]}),false).unwrap();
+        d.wait(|a| a.song.as_ref().unwrap().token == now["token"] && !a.reloading);
+        d.frame(vec![]);
+        if interrupted {
+            d.button(point + vec2(-20., 0.), false);
+        }
+        saved(&mut d);
+        assert!(d.app.pages.replaced && d.app.pages.selected_event().is_empty());
+        assert!(d
+            .app
+            .pages
+            .selection(d.app.song.as_ref().unwrap(), "03")
+            .is_none());
+        drag(&mut d, "velocity", vec2(-25., 0.));
+        saved(&mut d);
+        let mut reopened = philoop::Desk::default();
+        let opened = reopened
+            .request(&json!({"op":"open","path":path}), false)
+            .unwrap();
+        assert_eq!(opened["token"], now["token"]);
+        assert_eq!(opened["score"], now["score"]);
+        assert_eq!(
+            opened["score"]["playlist"]["patterns"]["other"]["events"]["42-0"]["velocity"],
+            81
+        );
+        assert_eq!(d.app.pages.history(true), None);
+        click(&mut d, "Playlist");
+        click(&mut d, "beat7");
+        click(&mut d, "Material");
+        assert!(!d.app.pages.replaced && d.app.pages.selected_event().is_empty());
+    }
+}
+
+#[test]
+fn scope_local_copy_and_reversal_keep_chord() {
+    let mut d = chord_focus();
+    click(&mut d, "only-here");
+    let before = token(&d);
+    drag(&mut d, "velocity", vec2(-24., 0.));
+    settle(&mut d, &before);
+    for key in [Key::Z, Key::Y] {
+        let prior = token(&d);
+        d.key(key, Modifiers::COMMAND);
+        settle(&mut d, &prior);
+        let scope = d
+            .app
+            .pages
+            .selection(d.app.song.as_ref().unwrap(), "kit")
+            .unwrap();
+        assert_eq!(scope["events"], json!(["36-0", "42-0"]));
+        assert_eq!(scope["pattern"] == "beat", key == Key::Z);
+    }
+}

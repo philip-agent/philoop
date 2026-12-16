@@ -47,6 +47,7 @@ pub struct Editor {
     chord: std::collections::BTreeSet<String>,
     piano: bool,
     only_here: bool,
+    pub(super) replaced: bool,
     marker: String,
     zoom: u32,
     curve_only: bool,
@@ -71,7 +72,7 @@ pub struct Editor {
 
 impl Editor {
     pub(super) fn selection(&self, s: &Song, track: &str) -> Option<Value> {
-        if !self.audio.is_empty() {
+        if self.replaced || !self.audio.is_empty() {
             return None;
         }
         let d = s.pages.as_ref()?;
@@ -175,11 +176,47 @@ impl Editor {
         #[cfg(test)]
         self.probes.insert(_key.into(), _pos);
     }
+    // Only called while projecting our own command or applying its checked
+    // reversal. Never infer this relationship from a peer's new score.
+    fn local_assignment(
+        &mut self,
+        before: &philoop_music::playlist::Playlist,
+        after: &philoop_music::playlist::Playlist,
+        explicit_clone: bool,
+    ) {
+        let Some(old) = before.placements.get(&self.place) else {
+            return;
+        };
+        let Some(next) = after.placements.get(&self.place) else {
+            return;
+        };
+        if old.pattern != self.pattern || next.pattern == self.pattern {
+            return;
+        }
+        let a = &before.patterns[&old.pattern];
+        let b = &after.patterns[&next.pattern];
+        let copied = !before.patterns.contains_key(&next.pattern)
+            && (b.variation_of.as_ref() == Some(&old.pattern)
+                || (explicit_clone && a.events == b.events));
+        let restored = !after.patterns.contains_key(&old.pattern)
+            && a.variation_of.as_ref() == Some(&next.pattern);
+        if copied || restored {
+            self.pattern = next.pattern.clone();
+            if !b.events.contains_key(&self.note)
+                || !self.chord.iter().all(|k| b.events.contains_key(k))
+            {
+                self.note.clear();
+                self.chord.clear();
+            }
+        }
+    }
+
     fn select(&mut self, id: &str, place: &str) {
         if self.pattern != id {
             self.note.clear();
             self.chord.clear();
         }
+        self.replaced = false;
         self.pattern = id.into();
         self.place = place.into();
         self.occurrence = (!place.is_empty()).then(|| place.into());
@@ -334,27 +371,23 @@ impl Studio {
         if self.pages.audio.is_empty() {
             if let Some(place) = list.placements.get(&self.pages.place) {
                 if place.pattern != self.pages.pattern {
-                    let scope = self.canvas.pick;
-                    let note = self.pages.note.clone();
-                    let chord = self.pages.chord.clone();
-                    let occurrence = self.pages.occurrence.clone();
-                    let local = self.pages.only_here;
+                    // Event IDs are local to a pattern. A peer assignment
+                    // cannot inherit our note or expand a request to a track.
+                    self.pages.cancel_drag();
+                    let stale = !self.pages.note.is_empty() || self.pages.replaced;
                     self.select_pattern(s, d, &place.pattern, &self.pages.place.clone());
-                    self.pages.occurrence = occurrence;
-                    self.pages.only_here = local;
-                    if list.patterns[&place.pattern].events.contains_key(&note) {
-                        self.pages.note = note;
-                        self.pages.chord = chord;
-                    }
-                    // Following a changed assignment isn't a new gesture.
-                    // In particular, a passage still takes priority here.
-                    if scope == timeline::Pick::None {
-                        self.canvas.pick = scope;
-                    }
+                    self.pages.replaced = stale;
+                    self.canvas.pick = timeline::Pick::None;
                 }
             } else if self.pages.occurrence.is_some() {
                 // A vanished placement cannot implicitly turn into a shared selection.
-                self.pages.place.clear();
+                if !self.pages.place.is_empty() {
+                    self.pages.cancel_drag();
+                    self.pages.place.clear();
+                    self.pages.note.clear();
+                    self.pages.chord.clear();
+                    self.pages.replaced = true;
+                }
             } else if !list.patterns.contains_key(&self.pages.pattern) {
                 if let Some((id, p)) = list.placements.first_key_value() {
                     self.select_pattern(s, d, &p.pattern, id);

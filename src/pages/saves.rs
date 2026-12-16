@@ -166,14 +166,17 @@ impl Studio {
     }
 
     pub(crate) fn show_release(&mut self) {
-        let saves = &mut self.pages.saves;
-        let Some(start) = saves.preview_from.take() else {
+        let Some(start) = self.pages.saves.preview_from.take() else {
             return;
         };
         self.ctx.request_repaint();
         let song = Arc::get_mut(self.song.as_mut().unwrap()).unwrap();
-        for cmd in saves.commands.iter().skip(start).filter(|c| immediate(c)) {
-            if let Err(error) = preview(song, cmd) {
+        for index in start..self.pages.saves.commands.len() {
+            let cmd = self.pages.saves.commands[index].clone();
+            if !immediate(&cmd) {
+                continue;
+            }
+            if let Err(error) = preview(song, &cmd, &mut self.pages) {
                 self.status = format!("Checking edit. {error:#}");
             }
         }
@@ -277,6 +280,18 @@ impl Studio {
             self.reject_pages("Saved, but the score was missing from the reply.".into());
             return false;
         };
+        if matches!(
+            receipt["op"].as_str(),
+            Some("reverse_edit" | "clone_pattern")
+        ) {
+            if let (Some(before), Some(after)) = (&song.pages, &next.pages) {
+                self.pages.local_assignment(
+                    &before.playlist,
+                    &after.playlist,
+                    receipt["op"] == "clone_pattern",
+                );
+            }
+        }
         next.token = displayed;
         true
     }
@@ -340,7 +355,7 @@ impl Studio {
 
 // In-memory display data only. Never send this partial projection back to
 // Philoop. The authoring worker checks the original command on the full score.
-fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
+fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let mut changes = match cmd["op"].as_str() {
         Some("clone_pattern") => {
@@ -386,6 +401,7 @@ fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
         let geometry = philoop::PlaylistGeometry::new(&data.clock, &list)?;
         data.bounds = geometry.bounds;
         data.miniatures = geometry.miniatures;
+        editor.local_assignment(&data.playlist, &list, cmd["op"] == "clone_pattern");
         data.playlist = list;
     }
     for (key, node) in next["effects"].as_object().into_iter().flatten() {

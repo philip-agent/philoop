@@ -80,6 +80,10 @@ impl Studio {
         }
     }
     pub(super) fn material_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
+        if self.pages.replaced {
+            ui.label("Placement changed. Select a placement or pattern again before editing.");
+            return;
+        }
         let list = &d.playlist;
         if let Some(clip) = s
             .tracks
