@@ -396,3 +396,51 @@ fn private_loop_bypass_cancel_and_commit() {
         }
     }
 }
+
+#[test]
+fn musician_can_reverse_a_private_route_after_takeover() {
+    let mut d = open();
+    let base = full(&d);
+    let path = d.dir.path().join("test.sqlite");
+    let mut client = philoop::Desk::default();
+    let mut call = |q: Value| client.request(&q, false).unwrap();
+    call(json!({"op":"open","path":path}));
+    let pair = call(json!({"op":"fork","paired":true,"token":base["token"]}));
+    let peer = pair["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["role"] == "agent")
+        .unwrap();
+    let agent = path.with_file_name(peer["name"].as_str().unwrap());
+    let before = call(json!({"op":"open","path":agent}));
+    let head = &before["token"];
+    call(json!({"op":"start_monitor","token":head,"visits":[[4096,8192]],"repeat":true}));
+    call(
+        json!({"op":"audition","token":head,"gesture":"dry","edits":[{"path":["tracks","backing","effects"],"value":[]}]}),
+    );
+    let dry = call(json!({"op":"commit","token":head,"gesture":"dry"}));
+    call(json!({"op":"stop_monitor","token":dry["token"]}));
+    assert_ne!(dry["digest"], before["digest"]);
+    for (key, want) in [(Key::Z, &before), (Key::Y, &dry)] {
+        d.app.send(json!({"op":"open","take":true,"path":agent}));
+        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
+        d.frame(vec![]);
+        let prior = token(&d);
+        d.key(key, Modifiers::COMMAND);
+        settle(&mut d, &prior);
+        assert_eq!(full(&d)["digest"], want["digest"]);
+        assert_eq!(
+            philoop::snapshot(&path, None).unwrap()["digest"],
+            base["digest"]
+        );
+        assert_eq!(
+            philoop::snapshot(
+                std::path::Path::new(pair["workspace"].as_str().unwrap()),
+                None
+            )
+            .unwrap()["digest"],
+            pair["digest"]
+        );
+    }
+}

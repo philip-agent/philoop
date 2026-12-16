@@ -876,3 +876,96 @@ fn checked_playlist_history_across_clients() -> Result<()> {
     assert_eq!(philoop::snapshot(&path, None)?["digest"], main["digest"]);
     Ok(())
 }
+
+#[test]
+fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<()> {
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("main.sqlite");
+        let mut writer = Caller::start(mcp)?;
+        let song = writer.call(json!({"op":"new","path":path,"bars":1}))?;
+        let main = writer.call(json!({"op":"arrange","token":song["token"],"edits":[
+            {"path":["playlist","patterns","chord","events","tone"],"value":{"pitch":60,"tick":0,"duration":1600,"velocity":100}}
+        ]}))?;
+        let take = writer.call(json!({"op":"fork","token":main["token"],"paired":true}))?;
+        let file = std::path::Path::new(take["workspace"].as_str().unwrap());
+        let open = json!({"op":"open","path":file});
+        let hear = |v: &Value| {
+            philoop_music::render(
+                file,
+                v["token"].as_str().unwrap(),
+                4096,
+                8192,
+                philoop::starter::registry(),
+            )
+        };
+        let wet = hear(&take)?;
+        let mut both = vec![
+            json!({"path":["tracks","backing","gain"],"value":0.6}),
+            json!({"path":["tracks","backing","pan"],"value":0.8}),
+        ];
+        if mcp {
+            both.reverse()
+        }
+        for (gesture, edits) in [
+            (
+                "dry",
+                json!([{"path":["tracks","backing","effects"],"value":[]}]),
+            ),
+            (
+                "wet",
+                json!([{"path":["tracks","backing","effects"],"value":["colour"]}]),
+            ),
+            ("mix", json!(both)),
+        ] {
+            let before = writer.call(open.clone())?;
+            let original = hear(&before)?;
+            let token = &before["token"];
+            writer.call(
+                json!({"op":"start_monitor","token":token,"visits":[[4096,8192]],"repeat":true}),
+            )?;
+            writer.call(json!({"op":"pull","token":token,"frames":6887}))?;
+            let preview = json!({"op":"audition","token":token,"gesture":gesture,"edits":edits});
+            writer.call(preview.clone())?;
+            writer.call(json!({"op":"cancel","token":token,"gesture":gesture}))?;
+            assert_eq!(philoop::snapshot(file, None)?["token"], *token);
+            writer.call(preview)?;
+            let after = writer.call(json!({"op":"commit","token":token,"gesture":gesture}))?;
+            let changed = hear(&after)?;
+            assert_ne!(original, changed);
+            if gesture == "wet" {
+                assert_eq!(changed, wet)
+            }
+            let end = &after["token"];
+            writer.call(json!({"op":"stop_monitor","token":end}))?;
+            let mut peer = Caller::start(!mcp)?;
+            let reopened = peer.call(open.clone())?;
+            assert_eq!(reopened["digest"], after["digest"]);
+            for status in [&after["monitor"], &after, &reopened] {
+                assert_eq!(status["can_undo"], true);
+                assert_eq!(status["can_redo"], false);
+                assert_eq!(status["undo_target"], *end);
+            }
+            let prior = peer.call(json!({"op":"preview_revert","token":end,"target":end}))?;
+            assert_eq!(prior["digest"], before["digest"]);
+            assert!(peer
+                .call(json!({"op":"undo","token":end,"checked":after["digest"]}))
+                .is_err());
+            assert_eq!(philoop::snapshot(file, None)?["token"], *end);
+            let undo = peer.call(json!({"op":"undo","token":end,"checked":before["digest"]}))?;
+            assert_eq!(undo["score"], before["score"]);
+            assert_eq!(hear(&undo)?, original);
+            let ready = writer.call(open.clone())?;
+            assert_eq!(ready["can_redo"], true);
+            assert_eq!(ready["redo_target"], undo["token"]);
+            let redo = writer
+                .call(json!({"op":"redo","token":ready["token"],"checked":after["digest"]}))?;
+            assert_eq!(redo["score"], after["score"]);
+            assert_eq!(hear(&redo)?, changed);
+        }
+        let protected = writer.call(json!({"op":"open","path":path}))?;
+        assert_eq!(protected["digest"], main["digest"]);
+        assert_eq!(protected["can_undo"], false);
+    }
+    Ok(())
+}

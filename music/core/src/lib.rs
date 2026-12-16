@@ -405,12 +405,13 @@ impl Session {
         self.score.restore_with_keys(&diff, &mut keys);
         // Compose before applying. Every discarded path must keep its exact
         // stored representation, including decimal beats near frame boundaries.
+        let mut receipt_inverse = Vec::new();
         let final_group = (|| {
             if op == "cancel" {
                 return Ok(Vec::new());
             }
             if matches!(op, "commit" | "audition") {
-                edits = workspace::gesture(&self.score, &edits)?;
+                (edits, receipt_inverse) = workspace::gesture(&self.score, &edits)?;
             }
             self.score.apply(&edits, &mut keys)
         })();
@@ -468,7 +469,7 @@ impl Session {
             let group = target.unwrap_or_else(|| Group {
                 id: id.clone(),
                 edits: edits.clone(),
-                inverse: inverse.clone(),
+                inverse: receipt_inverse,
                 sequence: self.store.seq + self.pending.len() as u64 + 1,
                 changes_solo: false,
             });

@@ -180,7 +180,10 @@ pub(crate) fn routing(e: &Value) -> bool {
         && p[2] == "effects"
         && p[1].is_string()
         && p.as_array().is_some_and(|a| a.len() == 3))
-        || (p[0] == "playlist" && p[1] == "bypassed" && p.as_array().is_some_and(|a| a.len() == 2))
+        || (p[0] == "playlist"
+            && p[1] == "bypassed"
+            && p.as_array()
+                .is_some_and(|a| a.len() == 2 || (a.len() == 3 && a[2].is_string())))
 }
 
 pub fn supported(e: &Value) -> bool {

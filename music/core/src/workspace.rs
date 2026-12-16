@@ -171,7 +171,7 @@ fn preserve_numbers(before: &Value, after: &mut Value) {
 
 // Compute the same net fields as a cold transaction on just the touched
 // rows. A control gesture needs only its parameter map, never module bytes.
-pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
+pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec<Value>)> {
     if edits.iter().any(crate::score::routing) {
         // A monitor can bypass or reconnect one existing patch. Derive the
         // same parking slot as the graph editor. Never trust caller-supplied
@@ -215,7 +215,11 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
             edits == route || edits == &route[..1],
             "Use the original insert slot"
         );
-        return Ok(route);
+        let mut rows = json!({"tracks":{track:{"effects":before}}, "playlist":{}});
+        if let Some(slots) = score.raw["playlist"].get("bypassed") {
+            rows["playlist"]["bypassed"] = slots.clone();
+        }
+        return gesture_receipt(rows, &route);
     }
     let mut before = json!({});
     for e in edits {
@@ -243,10 +247,16 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<Vec<Value>> {
             before[kind][id] = row.clone();
         }
     }
+    gesture_receipt(before, edits)
+}
+
+// A rollback log must run in reverse execution order. A receipt describes
+// the resulting score, independently of the order controls were touched.
+fn gesture_receipt(before: Value, edits: &[Value]) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut next = before.clone();
     apply(&mut next, edits)?;
     preserve_numbers(&before, &mut next);
-    Ok(difference(&before, &next))
+    Ok((difference(&before, &next), difference(&next, &before)))
 }
 
 // Log what actually changed, including implicit parents. Followers must be
