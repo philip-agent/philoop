@@ -365,13 +365,15 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     if typed {
         let compiler = std::env::var_os("PHILOOP_PYTHON_COMPILER")
             .expect("Supply a reviewed Philoop compiler");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            fs::copy(compiler, root.join("philoop-python.exe"))?;
+            let name = format!("philoop-python{}", std::env::consts::EXE_SUFFIX);
+            let _copy = EXECUTABLES.write().unwrap();
+            fs::copy(compiler, root.join(name))?;
             cmd.env("PATH", "").current_dir(root.join("data"));
             fs::create_dir_all(root.join("data"))?;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         cmd.env("PHILOOP_PYTHON_COMPILER", compiler);
     } else {
         let tc = philoop_engine::processor::Toolchain::discover();

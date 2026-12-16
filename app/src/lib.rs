@@ -29,14 +29,15 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Called at Windows startup, before creating workers. Prefer an explicit
+/// Called at startup on packaged platforms, before creating workers. Prefer an explicit
 /// compiler path and never look in the opened song or working directory.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn use_bundled_compiler() {
     const KEY: &str = "PHILOOP_PYTHON_COMPILER";
     if std::env::var_os(KEY).is_none() {
         if let Ok(exe) = std::env::current_exe() {
-            let compiler = exe.with_file_name("philoop-python.exe");
+            let compiler =
+                exe.with_file_name(format!("philoop-python{}", std::env::consts::EXE_SUFFIX));
             if compiler.is_file() {
                 std::env::set_var(KEY, compiler);
             }

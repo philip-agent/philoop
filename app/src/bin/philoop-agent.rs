@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn main() -> anyhow::Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     philoop::use_bundled_compiler();
     if let Some(folder) = std::env::args_os().nth(1) {
         if folder == "--mcp" {

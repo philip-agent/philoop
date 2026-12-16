@@ -836,7 +836,11 @@ impl Studio {
             ui,
             pos2(w - 276., y),
             ph::FOLDER_OPEN,
-            "Open song   Ctrl+O",
+            if cfg!(target_os = "macos") {
+                "Open song   Cmd+O"
+            } else {
+                "Open song   Ctrl+O"
+            },
             false,
         ) {
             self.open();
@@ -1147,7 +1151,7 @@ impl Studio {
 }
 
 fn main() -> eframe::Result {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     philoop::use_bundled_compiler();
     if std::env::args_os()
         .nth(1)
@@ -1163,7 +1167,7 @@ fn main() -> eframe::Result {
         viewport: ViewportBuilder::default()
             .with_title("Philoop")
             .with_icon(IconData {
-                rgba: icon::pixels(),
+                rgba: icon::pixels(icon::SIZE),
                 width: icon::SIZE,
                 height: icon::SIZE,
             })

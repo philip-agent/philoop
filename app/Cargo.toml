@@ -36,5 +36,9 @@ winresource = "0.1"
 name = "providers"
 harness = false
 
+[[example]]
+name = "macos_icon"
+path = "../tools/macos_icon.rs"
+
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

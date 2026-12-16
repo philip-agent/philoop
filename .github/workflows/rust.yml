@@ -29,6 +29,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --locked --release --all-targets -- -D warnings
       - run: cargo build --workspace --locked --release --bins
+      - if: runner.os == 'macOS'
+        id: mac
+        name: Bundle and rehearse the Mac app after moving it
+        shell: bash
+        run: |
+          bash tools/package-macos.sh dist/mac
+          echo "zip=dist/mac/Philoop-macOS-$(uname -m).zip" >> "$GITHUB_OUTPUT"
       - run: cargo test --workspace --locked --release
       # Also check each engine with its own features, without caller unification.
       - run: cargo clippy -p philoop-music --target-dir target/file-only --release --locked --all-targets -- -D warnings
@@ -92,3 +99,10 @@ jobs:
           ./tests/package-paths.ps1 -Scratch ./dist/package-regression
       - if: runner.os == 'Linux'
         run: docker build -f audio/sandbox/Dockerfile .
+      - if: runner.os == 'macOS'
+        name: Upload the verified Mac development build
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.mac.outputs.zip }}
+          archive: false
+          if-no-files-found: error
