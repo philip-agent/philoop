@@ -364,24 +364,37 @@ pub(crate) fn stacks(
                 continue;
             }
             let receipt = format!("{id}.{seq}");
-            if let Some(target) = row.get::<_, Option<u64>>(4)? {
-                let target = format!("{id}.{target}");
-                if undo.last() == Some(&target) {
-                    undo.pop();
-                    redo.push(receipt);
-                    continue;
-                }
-                if redo.last() == Some(&target) {
-                    redo.pop();
-                    undo.push(receipt);
-                    continue;
-                }
-            }
-            undo.push(receipt);
-            redo.clear();
+            let target = row
+                .get::<_, Option<u64>>(4)?
+                .map(|seq| format!("{id}.{seq}"));
+            advance_history(&mut undo, &mut redo, receipt, target.as_deref());
         }
     }
     Ok([undo, redo])
+}
+
+/// Apply a confirmed receipt. A selective reversal away from the top
+/// is itself a fresh undoable edit.
+pub fn advance_history(
+    undo: &mut Vec<String>,
+    redo: &mut Vec<String>,
+    receipt: String,
+    target: Option<&str>,
+) {
+    if let Some(target) = target {
+        if undo.last().is_some_and(|last| last == target) {
+            undo.pop();
+            redo.push(receipt);
+            return;
+        }
+        if redo.last().is_some_and(|last| last == target) {
+            redo.pop();
+            undo.push(receipt);
+            return;
+        }
+    }
+    undo.push(receipt);
+    redo.clear();
 }
 
 pub(super) fn describe(

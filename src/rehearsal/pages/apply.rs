@@ -18,7 +18,7 @@ fn submit(d: &mut Desktop) -> rusqlite::Connection {
 }
 
 fn brightness(d: &Desktop) -> Value {
-    data(d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"].clone()
+    data(d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"].clone()
 }
 
 fn count(d: &Desktop) -> usize {
@@ -72,7 +72,7 @@ fn unrelated_fader_crosses_the_apply_receipt_and_undo_restores_only_gain() {
     // The affected control cannot write a value from the old graph.
     drag(&mut d, "control", vec2(42., 0.));
     assert_eq!(brightness(&d), 3600.);
-    let gain = data(&d).tracks["backing"]["gain"].clone();
+    let gain = data(&d).score["tracks"]["backing"]["gain"].clone();
     let epoch = d.app.pages.drag_epoch();
     let at = d.app.pages.probes["gain-backing"];
     d.motion(at);
@@ -86,15 +86,15 @@ fn unrelated_fader_crosses_the_apply_receipt_and_undo_restores_only_gain() {
     d.motion(end);
     d.button(end, false);
     saved(&mut d);
-    let changed = data(&d).tracks["backing"]["gain"].clone();
+    let changed = data(&d).score["tracks"]["backing"]["gain"].clone();
     assert_ne!(changed, gain);
     d.key(Key::Z, Modifiers::COMMAND);
     saved(&mut d);
-    assert_eq!(data(&d).tracks["backing"]["gain"], gain);
+    assert_eq!(data(&d).score["tracks"]["backing"]["gain"], gain);
     assert_eq!(brightness(&d), 3100.);
     d.key(Key::Y, Modifiers::COMMAND);
     saved(&mut d);
-    assert_eq!(data(&d).tracks["backing"]["gain"], changed);
+    assert_eq!(data(&d).score["tracks"]["backing"]["gain"], changed);
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn peer_wins_against_apply_without_losing_the_draft_or_replaying_the_beats() {
     saved(&mut d);
     assert_eq!(count(&d), 13);
     assert_eq!(brightness(&d), 3600.);
-    assert_eq!(data(&d).tracks["backing"]["pan"], 0.25);
+    assert_eq!(data(&d).score["tracks"]["backing"]["pan"], 0.25);
     assert_eq!(d.app.unconfirmed.len(), 3);
     assert!(d.app.pages.error.contains("not applied"));
     assert!(d.app.display_status().contains("Check edits"));

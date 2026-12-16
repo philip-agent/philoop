@@ -128,11 +128,11 @@ fn gain_stage_matches_the_channels_at_the_insert() {
         settle(&mut d, &t);
         let s = d.app.song.as_ref().unwrap();
         let data = s.pages.as_ref().unwrap();
-        let effects = data.tracks[&s.tracks[d.app.track].id]["effects"]
+        let effects = data.score["tracks"][&s.tracks[d.app.track].id]["effects"]
             .as_array()
             .unwrap();
         let id = effects.last().unwrap().as_str().unwrap();
-        let graph = &data.effects[id]["graph"];
+        let graph = &data.score["effects"][id]["graph"];
         assert_eq!(graph["outputs"].as_array().unwrap().len(), width);
         assert_eq!(graph["nodes"]["Gain"]["value"], 1.);
         assert_eq!(d.reference(), original);
@@ -525,9 +525,9 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     let lock = lock_writer(&d);
     click(&mut d, "mute-backing");
     click(&mut d, "mute-backing");
-    assert_eq!(data(&d).tracks["backing"]["mute"], false);
+    assert_eq!(data(&d).score["tracks"]["backing"]["mute"], false);
     drag(&mut d, "gain-backing", vec2(-16., 0.));
-    let gain = data(&d).tracks["backing"]["gain"].clone();
+    let gain = data(&d).score["tracks"]["backing"]["gain"].clone();
     let at = d.app.pages.probes["control"];
     d.motion(at);
     d.button(at, true);
@@ -547,7 +547,7 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     }
     assert!(levels.len() >= 4, "Rendered Brightness values {levels:?}");
     assert_eq!(
-        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        data(&d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
         3600.
     );
     let epoch = d.app.pages.drag_epoch();
@@ -559,25 +559,26 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     d.motion(to);
     d.button(to, false);
     d.frame(vec![]);
-    let level = data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"].clone();
+    let level =
+        data(&d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"].clone();
     assert_ne!(level, 3600.);
     click(&mut d, "Graph");
     click(&mut d, "bypass-colour");
-    assert_eq!(data(&d).tracks["backing"]["effects"], json!([]));
+    assert_eq!(data(&d).score["tracks"]["backing"]["effects"], json!([]));
     click(&mut d, "connect-colour");
     click(&mut d, "add-gain");
     click(&mut d, "add-gain");
-    let effects = data(&d).tracks["backing"]["effects"].clone();
+    let effects = data(&d).score["tracks"]["backing"]["effects"].clone();
     assert_eq!(effects.as_array().unwrap().len(), 3);
     d.space();
     saved(&mut d);
     d.wait(|s| {
         s.playing && s.control.as_ref().unwrap().received == s.control.as_ref().unwrap().sent
     });
-    assert_eq!(data(&d).tracks["backing"]["effects"], effects);
-    assert_eq!(data(&d).tracks["backing"]["gain"], gain);
+    assert_eq!(data(&d).score["tracks"]["backing"]["effects"], effects);
+    assert_eq!(data(&d).score["tracks"]["backing"]["gain"], gain);
     assert_eq!(
-        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        data(&d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
         level
     );
     compare(&d.pull(12000), &d.reference()[..12000]);
@@ -586,7 +587,7 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
         d.key(Key::Z, Modifiers::COMMAND);
         saved(&mut d);
         assert_eq!(
-            data(&d).tracks["backing"]["effects"]
+            data(&d).score["tracks"]["backing"]["effects"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -596,10 +597,10 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     d.key(Key::Z, Modifiers::COMMAND);
     saved(&mut d);
     assert_eq!(
-        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        data(&d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
         3600.
     );
-    assert_eq!(data(&d).tracks["backing"]["gain"], gain);
+    assert_eq!(data(&d).score["tracks"]["backing"]["gain"], gain);
 }
 
 #[test]
@@ -694,7 +695,7 @@ fn patch_apply_preserves_later_typing_and_rejects_invalid_graphs() {
     d.frame(vec![Input::Text("x".into())]);
     assert!(d.app.pages.source.contains(" x"));
     assert_eq!(
-        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        data(&d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
         2400.
     );
 }
@@ -781,10 +782,16 @@ fn continued_control_input_during_a_checked_save_is_retained() {
     saved(&mut d);
     assert!(d.app.dialog == Dialog::Sources);
     assert!(d.app.bench.save_controls.unwrap().1);
-    assert_eq!(data(&d).instruments["01"]["params"]["voice"], "Bass");
+    assert_eq!(
+        data(&d).score["instruments"]["01"]["params"]["voice"],
+        "Bass"
+    );
     d.click(d.app.bench.save_controls.unwrap().0.center());
     saved(&mut d);
-    assert_eq!(data(&d).instruments["01"]["params"]["voice"], "Pad");
+    assert_eq!(
+        data(&d).score["instruments"]["01"]["params"]["voice"],
+        "Pad"
+    );
 }
 
 #[test]
@@ -946,7 +953,7 @@ fn lane_move_leaves_running_loop_unchanged() {
 fn reviewer_double() {
     let mut d = open();
     click(&mut d, "Controls");
-    eprintln!("tracks {}", data(&d).tracks);
+    eprintln!("tracks {}", data(&d).score["tracks"]);
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
     d.wait(|s| !s.control.as_ref().unwrap().preparing());
@@ -972,7 +979,7 @@ fn reviewer_double() {
     d.button(p, false);
     drop(lock);
     saved(&mut d);
-    assert_eq!(data(&d).tracks["kit"]["gain"], 1.25);
+    assert_eq!(data(&d).score["tracks"]["kit"]["gain"], 1.25);
     assert!(token(&d).ends_with(".2"));
     for expected in [0.15, 0.76] {
         let old = token(&d);
@@ -981,7 +988,7 @@ fn reviewer_double() {
         d.wait(|s| !s.opening() && !s.bridge.unsettled());
         d.app.send(json!({"op":"undo"}));
         settle(&mut d, &old);
-        let actual = data(&d).tracks["kit"]["gain"].as_f64().unwrap();
+        let actual = data(&d).score["tracks"]["kit"]["gain"].as_f64().unwrap();
         eprintln!("reopened undo gain {actual}");
         if expected == 0.76 {
             assert_eq!(actual, expected);
@@ -998,7 +1005,7 @@ fn pending_rides_hold_across_confirmations() {
         click(&mut d, "Controls");
         let lock = lock_writer(&d);
         drag(&mut d, first, vec2(-30., 0.));
-        let gain = data(&d).tracks["kit"]["gain"].clone();
+        let gain = data(&d).score["tracks"]["kit"]["gain"].clone();
         d.app
             .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
         d.wait(|s| !s.control.as_ref().unwrap().preparing());
@@ -1020,7 +1027,7 @@ fn pending_rides_hold_across_confirmations() {
         d.button(a, false);
         let cancelled = d.pull(4096);
         compare(&cancelled[128..], &prior[128..]);
-        assert_eq!(data(&d).tracks["kit"]["gain"], gain);
+        assert_eq!(data(&d).score["tracks"]["kit"]["gain"], gain);
         assert!(token(&d).ends_with(".1"));
     }
 }
@@ -1072,7 +1079,7 @@ fn escape_cancels_ride_in_actual_selected_loop() {
             drag(&mut d, "gain-kit", vec2(-30., 0.));
         }
         d.pull(128);
-        let to = data(&d).tracks["kit"]["gain"].as_f64().unwrap() as f32;
+        let to = data(&d).score["tracks"]["kit"]["gain"].as_f64().unwrap() as f32;
         let a = d.app.pages.probes["gain-kit"];
         d.motion(a);
         d.button(a, true);
@@ -1165,18 +1172,18 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     settle(&mut d, &previous);
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(1024), &first[256..1280]);
-    let chain = data(&d).tracks["backing"]["effects"].clone();
+    let chain = data(&d).score["tracks"]["backing"]["effects"].clone();
     assert_eq!(chain[0], "colour");
     let prior = token(&d);
     let db = lock_writer(&d);
     for _ in 0..2 {
         click(&mut d, "bypass-colour");
         click(&mut d, "connect-colour");
-        assert_eq!(data(&d).tracks["backing"]["effects"], chain);
+        assert_eq!(data(&d).score["tracks"]["backing"]["effects"], chain);
     }
     drop(db);
     settle(&mut d, &prior);
-    assert_eq!(data(&d).tracks["backing"]["effects"], chain);
+    assert_eq!(data(&d).score["tracks"]["backing"]["effects"], chain);
     eprintln!("Rapid reroute state {}", d.status());
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(1024), &first[1280..2304]);
@@ -1547,14 +1554,8 @@ fn paired_follow_pause_and_resume() {
     });
     assert!(d.app.playing);
     assert_eq!(
-        d.app
-            .song
-            .as_ref()
-            .unwrap()
-            .pages
-            .as_ref()
-            .unwrap()
-            .instruments["low"]["params"]["wave"],
+        d.app.song.as_ref().unwrap().pages.as_ref().unwrap().score["instruments"]["low"]["params"]
+            ["wave"],
         "triangle"
     );
     let fresh = philoop_music::render(
@@ -1710,7 +1711,7 @@ fn typed_flare_default_control_on_real_panel() {
         click(d, "Controls");
     };
     let view = |d: &Desktop, id: &str| {
-        let node = &data(d).instruments[id];
+        let node = &data(d).score["instruments"][id];
         let projection = node.to_string();
         for key in ["source", "artifact", "dependencies", "compiler", "identity"] {
             assert!(!projection.contains(key), "{projection}");

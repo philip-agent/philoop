@@ -23,7 +23,7 @@ impl Curve<'_> {
 
 pub(super) fn curves(d: &Pages) -> Vec<Curve<'_>> {
     let mut rows = vec![];
-    for (effect, spec) in d.effects.as_object().into_iter().flatten() {
+    for (effect, spec) in d.score["effects"].as_object().into_iter().flatten() {
         if d.playlist
             .renders
             .values()
@@ -90,9 +90,9 @@ impl Studio {
         self.pages.effect.clone_from(&self.pages.source_id);
         if let Some(index) = self.song.as_ref().and_then(|s| {
             let d = s.pages.as_ref()?;
-            s.tracks
-                .iter()
-                .position(|t| names(&d.tracks[&t.id], "effects").contains(&self.pages.source_id))
+            s.tracks.iter().position(|t| {
+                names(&d.score["tracks"][&t.id], "effects").contains(&self.pages.source_id)
+            })
         }) {
             self.choose_track(index);
         }
@@ -307,7 +307,7 @@ impl Studio {
                 self.inspect_button(ui, s, "Instrument and effect controls…");
             });
             for c in curves(d) {
-                if !names(&d.tracks[&row.id], "effects").iter().any(|k| k == c.effect) {
+                if !names(&d.score["tracks"][&row.id], "effects").iter().any(|k| k == c.effect) {
                     continue;
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -338,7 +338,7 @@ impl Studio {
     pub(super) fn graph_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
         selected_track(self, ui, s);
         let track = &s.tracks[self.track];
-        let row = &d.tracks[&track.id];
+        let row = &d.score["tracks"][&track.id];
         let effects = names(row, "effects");
         let mut sources = names(row, "instruments");
         sources.extend(
@@ -380,7 +380,7 @@ impl Studio {
             };
             for (i, name) in sources.iter().enumerate() {
                 let r = block(0, r.top() + 39. + 68. * i as f32);
-                let op = d.instruments[name]["op"].as_str().unwrap_or(if d.playlist.samplers.contains_key(name) { "Sampler" } else { "Audio clip" });
+                let op = d.score["instruments"][name]["op"].as_str().unwrap_or(if d.playlist.samplers.contains_key(name) { "Sampler" } else { "Audio clip" });
                 node_block(&p, r, name, op, COLORS[0]);
                 link(r, block(1, middle));
                 if target(ui, r, ("source", i)).clicked() {
@@ -389,7 +389,7 @@ impl Studio {
             }
             for (i, key) in effects.iter().enumerate() {
                 let r = block(i + 1, middle);
-                node_block(&p, r, key, d.effects[key]["op"].as_str().unwrap_or("Insert"), COLORS[1]);
+                node_block(&p, r, key, d.score["effects"][key]["op"].as_str().unwrap_or("Insert"), COLORS[1]);
                 if target(ui, r, ("effect", key)).clicked() {
                     self.pages.effect = key.clone();
                 }
@@ -428,8 +428,8 @@ impl Studio {
                         }
                     });
                 }
-                for id in d.effects.as_object().into_iter().flat_map(|m| m.keys()) {
-                    let assigned = d.tracks.as_object().into_iter().flat_map(|m| m.values()).any(|t| names(t, "effects").contains(id)) || d.playlist.renders.values().any(|r| r.effects.contains(id));
+                for id in d.score["effects"].as_object().into_iter().flat_map(|m| m.keys()) {
+                    let assigned = d.score["tracks"].as_object().into_iter().flat_map(|m| m.values()).any(|t| names(t, "effects").contains(id)) || d.playlist.renders.values().any(|r| r.effects.contains(id));
                     if assigned { continue; }
                     let connect = ui.button(format!("Connect {id}"));
                     #[cfg(test)] self.pages.probe(&format!("connect-{id}"),connect.rect.center());
@@ -460,7 +460,7 @@ impl Studio {
                 ui.label("Restore live playback in Controls to edit the original chain.");
             }
             for id in &effects {
-                if let Some(nodes) = d.effects[id]["graph"]["nodes"].as_object() {
+                if let Some(nodes) = d.score["effects"][id]["graph"]["nodes"].as_object() {
                     CollapsingHeader::new(format!("{}  /  {id}", track.name)).default_open(true).show(ui, |ui| {
                         if self.pages.saves.applying() == Some(id) {
                             ui.disable();
@@ -511,7 +511,7 @@ impl Studio {
                 if matches!(node["op"].as_str(),Some("tanh"|"sin"|"abs")){
                     for op in ["tanh","sin","abs"]{
                         if ui.selectable_label(node["op"]==op,op).clicked() && node["op"]!=op{
-                            let mut graph=d.effects[id]["graph"].clone();
+                            let mut graph=d.score["effects"][id]["graph"].clone();
                             graph["nodes"][key]["op"]=json!(op);
                             self.page_write(json!({"op":"edit_patch","id":id,"graph":graph}));
                         }
@@ -525,7 +525,7 @@ impl Studio {
                                     ComboBox::from_id_salt((id, key, pin)).selected_text(input).show_ui(ui, |ui| {
                                         for option in nodes.keys().filter(|n| *n != key) {
                                             if ui.selectable_label(option == input, option).clicked() && option != input {
-                                                let mut graph = d.effects[id]["graph"].clone();
+                                                let mut graph = d.score["effects"][id]["graph"].clone();
                                                 graph["nodes"][key][pin] = json!(option);
                                                 self.page_write(json!({"op":"edit_patch","id":id,"graph":graph}));
                                             }
@@ -543,7 +543,7 @@ impl Studio {
     }
 
     fn instrument_panel(&mut self, ui: &mut Ui, d: &Pages, id: &str) {
-        let spec = &d.instruments[id];
+        let spec = &d.score["instruments"][id];
         let panel = d.playlist.panels.get(id);
         let params = &philoop_music::playlist::instrument_controls(spec);
         if params.is_empty() {
@@ -642,9 +642,9 @@ impl Studio {
     pub(super) fn source_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
         selected_track(self, ui, s);
         let track = &s.tracks[self.track];
-        let row = &d.tracks[&track.id];
+        let row = &d.score["tracks"][&track.id];
         for id in &track.instruments {
-            if d.instruments[id]["op"] == "stock" {
+            if d.score["instruments"][id]["op"] == "stock" {
                 ui.collapsing(format!("Stock oscillator source · {id}"), |ui| {
                     ScrollArea::both().max_height(210.).show(ui, |ui| {
                         ui.monospace(include_str!("../../music/core/src/stock.rs"));
@@ -694,7 +694,7 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             self.inspect_button(ui, s, "Instrument and effect source…");
             for id in &ids {
-                if d.effects[id]["graph"].is_object()
+                if d.score["effects"][id]["graph"].is_object()
                     && ui.selectable_label(self.pages.effect == *id, id).clicked()
                 {
                     self.pages.effect = id.clone();
@@ -703,8 +703,11 @@ impl Studio {
         });
         let current = ids
             .iter()
-            .find(|id| **id == self.pages.effect && d.effects[*id]["graph"].is_object())
-            .or_else(|| ids.iter().find(|id| d.effects[*id]["graph"].is_object()));
+            .find(|id| **id == self.pages.effect && d.score["effects"][*id]["graph"].is_object())
+            .or_else(|| {
+                ids.iter()
+                    .find(|id| d.score["effects"][*id]["graph"].is_object())
+            });
         let dirty = self.pages.source != self.pages.source_saved;
         if !self.pages.patch_draft() && self.pages.saves.applying().is_none() {
             self.pages.review_before_leaving = false;
@@ -723,11 +726,11 @@ impl Studio {
                     || serde_json::from_str::<Value>(&self.pages.source_saved)
                         .ok()
                         .as_ref()
-                        != Some(&d.effects[key]["graph"])
+                        != Some(&d.score["effects"][key]["graph"])
                 {
                     self.pages.source_id = key.clone();
                     self.pages.source =
-                        serde_json::to_string_pretty(&d.effects[key]["graph"]).unwrap();
+                        serde_json::to_string_pretty(&d.score["effects"][key]["graph"]).unwrap();
                     self.pages.source_saved = self.pages.source.clone();
                     self.pages.error.clear();
                 }

@@ -105,9 +105,9 @@ fn compare_render(s: &mut Session, root: &Path) -> Result<()> {
 }
 
 #[test]
-fn identical_declarations_dispatch_by_role_and_legacy_inserts_still_work() -> Result<()> {
+fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     const DUAL: &str = "Rust kernel: dual";
-    const LEGACY: &str = "Rust kernel: quarter";
+    const QUARTER: &str = "Rust kernel: quarter";
     struct Scale(f32);
     impl Effect for Scale {
         fn tick(&mut self, _: u64, input: [f32; 2]) -> [f32; 2] {
@@ -132,9 +132,9 @@ fn identical_declarations_dispatch_by_role_and_legacy_inserts_still_work() -> Re
             Ok(Some(Box::new(Scale(0.5))))
         }
     }
-    struct Legacy;
-    impl Processor for Legacy {
-        fn effect(&self, _: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
+    struct Quarter;
+    impl Processor for Quarter {
+        fn insert(&self, _: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
             assert_eq!((rate, frames), (48000, 1024));
             Ok(Some(Box::new(Scale(0.25))))
         }
@@ -143,19 +143,19 @@ fn identical_declarations_dispatch_by_role_and_legacy_inserts_still_work() -> Re
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     std::fs::write(root.join("dual.txt"), DUAL)?;
-    std::fs::write(root.join("legacy.txt"), LEGACY)?;
+    std::fs::write(root.join("quarter.txt"), QUARTER)?;
     let spec = json!({"op":"native","source":"dual.txt"});
     philoop_music::project(
         &root.join("w.sqlite"),
         json!({"op":"create","frames":1024,
-        "files":{"dual.txt":format!("{:x}",Sha256::digest(DUAL)),"legacy.txt":format!("{:x}",Sha256::digest(LEGACY))},
+        "files":{"dual.txt":format!("{:x}",Sha256::digest(DUAL)),"quarter.txt":format!("{:x}",Sha256::digest(QUARTER))},
         "score":{"tracks":{"lead":{"instruments":["tone"],"effects":["half","quarter"]}},
-        "instruments":{"tone":spec},"effects":{"half":spec,"quarter":{"op":"native","source":"legacy.txt"}}}}),
+        "instruments":{"tone":spec},"effects":{"half":spec,"quarter":{"op":"native","source":"quarter.txt"}}}}),
     )?;
     std::fs::write(root.join("ref"), 0.03125f32.to_le_bytes().repeat(2048))?;
     let mut registry = Registry::default();
     registry.register(&format!("{:x}", Sha256::digest(DUAL)), Arc::new(Dual));
-    registry.register(&format!("{:x}", Sha256::digest(LEGACY)), Arc::new(Legacy));
+    registry.register(&format!("{:x}", Sha256::digest(QUARTER)), Arc::new(Quarter));
     let mut s = Session::open_native(&root.join("w.sqlite"), "test", Stop::default())?;
     s.prepare(128, Output::Manual, registry)?;
     compare_render(&mut s, root)

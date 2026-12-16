@@ -180,6 +180,7 @@ pub(super) fn publish_access(
     decision: &Value,
     shared: bool,
 ) -> Result<Value> {
+    graph::editable(path)?;
     ensure!(decision.is_object(), "decision must be an object");
     let mut p = v["project"].clone();
     ensure!(

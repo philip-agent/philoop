@@ -1283,7 +1283,10 @@ fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     db.execute_batch("ROLLBACK")?;
     assert_eq!(std::fs::read(&path)?, expected);
     let journal = std::fs::read(&log)?;
-    assert_eq!(&journal[..8], &[0xd9, 0xd5, 5, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+    assert_eq!(
+        &journal[..8],
+        &[0xd9, 0xd5, 5, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
+    );
     let dirty = std::fs::read(&hot)?;
     assert_ne!(dirty, expected);
     let mut foreign = dirty.clone();

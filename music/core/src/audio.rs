@@ -48,10 +48,9 @@ pub trait Processor: Send + Sync {
     fn effect(&self, _spec: &Value, _rate: u32, _frames: u64) -> Result<Option<Box<dyn Effect>>> {
         bail!("processor declaration unsupported")
     }
-    /// Process an assigned track insert. Existing kernels share `effect` by
-    /// default. Override this to handle or reject the track input explicitly.
-    fn insert(&self, spec: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
-        self.effect(spec, rate, frames)
+    /// Track inputs and an instrument's own sum are distinct roles.
+    fn insert(&self, _spec: &Value, _rate: u32, _frames: u64) -> Result<Option<Box<dyn Effect>>> {
+        bail!("no track insert registered")
     }
 }
 
@@ -513,9 +512,6 @@ impl Audio {
     }
     fn build_hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
         let v = &score.raw[kind][key];
-        let pan = v["pan"].as_f64().unwrap_or_default() as f32;
-        let balance = |gain: f32| [gain * (1. - pan.max(0.)), gain * (1. + pan.min(0.))];
-        let [start, stop] = score.span(&v["span"])?;
         let id = *self
             .hits
             .entry((kind.into(), key.into()))
@@ -524,26 +520,23 @@ impl Audio {
                 self.next
             });
         if kind == "clips" {
-            let bus = self
-                .tracks
-                .get(v["track"].as_str().unwrap_or("backing"))
-                .context("unknown track")?
-                .1;
-            let name = score.raw["takes"][v["take"].as_str().context("take")?]
-                .as_str()
-                .context("media")?;
+            let clip = score.clip(v)?;
+            let bus = self.tracks.get(clip.track).context("unknown track")?.1;
             Ok(Hit {
                 id,
                 bus,
-                start,
-                stop,
-                offset: v["offset"].as_u64().unwrap_or(0),
-                fade_in: v["fade_in"].as_u64().unwrap_or(0),
-                fade_out: v["fade_out"].as_u64().unwrap_or(0),
-                level: balance(v["gain"].as_f64().unwrap_or(1.) as f32),
-                source: self.sample_source(score, name, v)?,
+                start: clip.span[0],
+                stop: clip.span[1],
+                offset: clip.offset,
+                fade_in: clip.fades[0],
+                fade_out: clip.fades[1],
+                level: clip
+                    .balance
+                    .map(|level| level * clip.gain.as_f64().unwrap_or(1.) as f32),
+                source: self.sample_source(score, clip.file, v)?,
             })
         } else {
+            let [start, stop] = score.span(&v["span"])?;
             let name = v["instrument"].as_str().context("instrument")?;
             let (bus, p) = self
                 .instruments
@@ -565,7 +558,7 @@ impl Audio {
                 offset: 0,
                 fade_in: 0,
                 fade_out: 0,
-                level: balance(1.),
+                level: crate::score::pan(v),
                 source: Source::Voice(voice),
             })
         }

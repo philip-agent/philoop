@@ -89,7 +89,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     }
     let mut regions = vec![];
     for (name, interval) in score["regions"].as_object().into_iter().flatten() {
-        let [start, end] = span(view, interval)?;
+        let [start, end] = clock.span(score, interval)?;
         regions.push(json!({"name":name,"start":start,"end":end}));
     }
     regions.sort_by_key(|r| r["start"].as_u64());
@@ -141,14 +141,14 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         );
     }
     for (id, v) in score["notes"].as_object().into_iter().flatten() {
-        let [start, end] = span(view, &v["span"])?;
+        let [start, end] = clock.span(score, &v["span"])?;
         if let Some(&i) = voices.get(field(v, "instrument")?) {
             tracks[i]["notes"].as_array_mut().unwrap().push(json!({"id":id,"start":start,"end":end,"pitch":v["pitch"],"velocity":v["velocity"]}));
         }
     }
     let mut waves = HashMap::new();
     for (id, v) in score["clips"].as_object().into_iter().flatten() {
-        let [start, end] = span(view, &v["span"])?;
+        let [start, end] = clock.span(score, &v["span"])?;
         let name = field(v, "take")?;
         let file = field(&score["takes"], name)?;
         let peaks = waves
@@ -176,7 +176,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             }
         });
     let pages = if score.get("playlist").is_some() {
-        let mut data = json!({"playlist":score["playlist"], "tracks":score["tracks"],"bounds":{}, "miniatures":{},
+        let mut data = json!({"score":{"playlist":score["playlist"],"tracks":score["tracks"],"regions":score["regions"],"clips":score["clips"]},"bounds":{}, "miniatures":{},
             "clock":[rate, frames, score["tempo"]]});
         let root = path.parent().context("Missing song directory")?;
         let mut widths = HashMap::new();
@@ -204,10 +204,10 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         data["bounds"] = json!(geometry.bounds);
         data["miniatures"] = json!(geometry.miniatures);
         for kind in ["instruments", "effects"] {
-            data[kind] = json!({});
+            data["score"][kind] = json!({});
             for (id, node) in score[kind].as_object().into_iter().flatten() {
                 // Never copy compiler artifacts and executable bytes to the GUI.
-                data[kind][id] =
+                data["score"][kind][id] =
                     json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
                 if kind == "instruments" && node["op"] == "processor" {
                     // Pass through only the UI's numeric control declarations.
@@ -216,7 +216,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                         .filter(|c| !matches!(c["name"].as_str(), Some("freq"|"gate")))
                         .map(|c|json!({"name":c["name"],"default":c["default"],"min":c["min"],"max":c["max"]}))
                         .collect::<Vec<_>>();
-                    data[kind][id]["spec"] = json!({"controls":controls});
+                    data["score"][kind][id]["spec"] = json!({"controls":controls});
                 }
             }
         }

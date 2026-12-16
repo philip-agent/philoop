@@ -30,15 +30,34 @@ pub struct Song {
 }
 
 #[derive(Deserialize)]
+#[serde(try_from = "PageProjection")]
 pub struct Pages {
     pub playlist: philoop_music::playlist::Playlist,
+    pub clock: philoop_music::Clock,
+    pub score: Value,
+    pub bounds: std::collections::HashMap<String, [u64; 2]>,
+    pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
+}
+
+#[derive(Deserialize)]
+struct PageProjection {
     #[serde(deserialize_with = "playlist_clock")]
     pub clock: philoop_music::Clock,
     pub bounds: std::collections::HashMap<String, [u64; 2]>,
     pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
-    pub tracks: Value,
-    pub effects: Value,
-    pub instruments: Value,
+    score: Value,
+}
+impl TryFrom<PageProjection> for Pages {
+    type Error = anyhow::Error;
+    fn try_from(data: PageProjection) -> anyhow::Result<Self> {
+        Ok(Self {
+            playlist: philoop_music::playlist::Playlist::read(&data.score)?,
+            score: data.score,
+            clock: data.clock,
+            bounds: data.bounds,
+            miniatures: data.miniatures,
+        })
+    }
 }
 
 fn playlist_clock<'de, D: serde::Deserializer<'de>>(

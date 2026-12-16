@@ -16,7 +16,7 @@ pub use prints::{graph_drafts, save_graph_draft};
 mod layout;
 mod playback;
 pub(crate) mod reversal;
-pub use reversal::edit_history;
+pub use reversal::{advance_history, edit_history};
 mod revision;
 use layout::import;
 pub use layout::insert_channels;
@@ -56,10 +56,19 @@ fn root(path: &Path) -> Result<PathBuf> {
 }
 /// Construct an editable proposal for preview or commit. Replay of recorded
 /// deltas uses apply directly to retain exactly the original digits.
+pub fn project_edits(score: &Value, edits: &[Value]) -> Result<Value> {
+    edited(score, edits, false)
+}
+/// Apply a verified proposal to complete data, including typed processor fields.
 pub fn apply_edits(score: &Value, edits: &[Value]) -> Result<Value> {
+    edited(score, edits, true)
+}
+fn edited(score: &Value, edits: &[Value], complete: bool) -> Result<Value> {
     let mut next = score.clone();
     apply(&mut next, edits)?;
-    crate::program::normalize_score(&mut next)?;
+    if complete {
+        crate::program::normalize_score(&mut next)?;
+    }
     preserve_numbers(score, &mut next);
     Ok(next)
 }
@@ -418,6 +427,7 @@ fn staged_file(dir: &Path, shared: bool) -> Result<NamedTempFile> {
 /// Reserve the whole SQLite name, including orphaned recovery data.
 /// Use link metadata so a dangling link is also an occupied destination.
 pub fn vacant_workspace(path: &Path) -> Result<()> {
+    graph::editable(path)?;
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
@@ -891,6 +901,9 @@ fn project_inner(
     let op = string(&r, "op")?;
     for id in names(&r, "authorized")? {
         registry.authorize(id);
+    }
+    if let Some(out) = r["out"].as_str() {
+        graph::editable(Path::new(out))?;
     }
     let out = || string(&r, "out").map(Path::new);
     let shared = r

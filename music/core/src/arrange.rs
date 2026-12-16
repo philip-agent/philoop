@@ -134,10 +134,10 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     }
     for (id, v) in rows(raw, "clips")? {
         score.validate("clips", id)?;
-        let [a, b] = score.span(&v["span"])?;
-        let gain = v.get("gain").cloned().unwrap_or(json!(1));
-        let left = v["fade_in"].as_u64().unwrap_or(0);
-        let right = v["fade_out"].as_u64().unwrap_or(0);
+        let clip = score.clip(v)?;
+        let [a, b] = clip.span;
+        let [left, right] = clip.fades;
+        let gain = clip.gain;
         let mut points = if left > 0 {
             vec![json!([a, 0]), json!([a + left - 1, gain])]
         } else {
@@ -155,12 +155,12 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
             points.push(json!([b, 0]));
         }
         let key = format!("score/clip/{id}");
-        nodes[&key] = json!({"op":"sample","files":{"audio":raw["takes"][v["take"].as_str().unwrap()]},
-        "params":{"start":a,"offset":v.get("offset").unwrap_or(&json!(0)),"speed":v.get("speed").unwrap_or(&json!(1))},
+        nodes[&key] = json!({"op":"sample","files":{"audio":clip.file},
+        "params":{"start":a,"offset":clip.offset,"speed":v.get("speed").unwrap_or(&json!(1))},
         "automation":{"gain":{"mode":if left+right>0 {"linear"}else{"step"},"points":points}}});
         // The mix bank hashes the generated pre-fader graph. Keep the
         // public clip output stereo, including when a pad uses mono media.
-        if let Some(pan) = v["pan"].as_f64().filter(|p| *p != 0.) {
+        if clip.balance != [1.; 2] {
             let sample = format!("score/sample/{id}");
             let stereo = format!("score/stereo/{id}");
             let input = nodes[&key].take();
@@ -169,16 +169,14 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
                 json!({"op":"mix","inputs":{"sample":sample,"silence":"score/silence"}});
             nodes[&key] = json!({"op":"patch","inputs":{"input":stereo},"graph":{"nodes":{
                 "L":{"op":"input","channel":0},"R":{"op":"input","channel":1},
-                "l":{"op":"control","value":1.-pan.max(0.)},"r":{"op":"control","value":1.+pan.min(0.)},
+                "l":{"op":"control","value":clip.balance[0]},"r":{"op":"control","value":clip.balance[1]},
                 "left":{"op":"mul","a":"L","b":"l"},"right":{"op":"mul","a":"R","b":"r"}
             },"outputs":["left","right"]}});
             if !tracks {
                 nodes["score/silence"] = silence();
             }
         }
-        sources
-            .get_mut(v["track"].as_str().unwrap_or("backing"))
-            .context("unknown clip track")?[&key] = json!(key);
+        sources.get_mut(clip.track).context("unknown clip track")?[&key] = json!(key);
     }
     let gain = json!({"backing":raw.get("backing_gain").unwrap_or(&json!(1))});
     if tracks {

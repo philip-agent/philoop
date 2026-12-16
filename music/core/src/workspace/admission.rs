@@ -152,9 +152,17 @@ fn journal(path: &Path) -> PathBuf {
 // recovered copy first, resolving immutable inputs beside the original.
 // Leave the original rollback to SQLite under its own locking protocol.
 pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
+    graph::editable(path)?;
     let read = match store::retry_journal(|| probe(path)) {
         Ok(db) => db,
         Err(e) if store::needs_rollback(&e) => {
+            use std::io::Read;
+            let mut magic = [0; 8];
+            std::fs::File::open(journal(path))?.read_exact(&mut magic)?;
+            ensure!(
+                magic == [0xd9, 0xd5, 5, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+                "Unsupported journal. Preserve the original workspace."
+            );
             let temp = tempfile::tempdir()?;
             let copy = temp.path().join("recovery.sqlite");
             std::fs::copy(path, &copy)?;

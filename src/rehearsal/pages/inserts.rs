@@ -304,7 +304,14 @@ fn late_selection_refreshes_after_bypass() {
         rack(&mut d, &key);
         d.app.set_range(Some([4096, 8192]));
         d.app.repeat = true;
-        let mut film = Film("late", 0);
+        let mut film = Film(
+            if reconnect {
+                "reconnect"
+            } else {
+                "bypass-late"
+            },
+            0,
+        );
         let epoch = play_probe(&mut d);
         let full = d.reference();
         compare(&d.pull(4096), &full[4096..8192]);

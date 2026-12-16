@@ -17,7 +17,7 @@ fn signatures(rows: &[(&str, &str, &str)]) -> Value {
 pub(super) fn commands() -> Value {
     let cold = signatures(&[
         ("create","new workspace","frames? rate? project? score? files? playable? shared? authorized?"),
-        ("inspect","workspace","expected? offset?"),
+        ("inspect","workspace","expected? offset? actor?"),
         ("token","workspace",""),
         ("historical","workspace","expected"),
         ("changes","workspace","since"),

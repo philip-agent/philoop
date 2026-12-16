@@ -18,10 +18,10 @@ mod workspace;
 pub use arrange::{arrange, beat_frame, span};
 pub use time::Clock;
 pub use workspace::{
-    apply_edits, diff, difference, edit_history, export_session, graph_drafts, insert_channels,
-    link_take, mix_graph, open_session, pair_takes, project, project_with_prints,
-    project_with_registry, render, save_graph_draft, show_workspace, take_base, take_links,
-    vacant_workspace, write_stem, Playback,
+    advance_history, apply_edits, diff, difference, edit_history, export_session, graph_drafts,
+    insert_channels, link_take, mix_graph, open_session, pair_takes, project, project_edits,
+    project_with_prints, project_with_registry, render, save_graph_draft, show_workspace,
+    take_base, take_links, vacant_workspace, write_stem, Playback,
 };
 mod audio;
 mod evidence;

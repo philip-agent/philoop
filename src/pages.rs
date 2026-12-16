@@ -183,18 +183,12 @@ impl Editor {
         let Some(token) = v["token"].as_str() else {
             return;
         };
-        if v["op"] == "reverse_edit" {
-            if self.undo.last().is_some_and(|k| v["target"] == *k) {
-                self.undo.pop();
-                self.redo.push(token.into());
-            } else if self.redo.last().is_some_and(|k| v["target"] == *k) {
-                self.redo.pop();
-                self.undo.push(token.into());
-            }
-        } else {
-            self.undo.push(token.into());
-            self.redo.clear();
-        }
+        philoop_music::advance_history(
+            &mut self.undo,
+            &mut self.redo,
+            token.into(),
+            v["target"].as_str(),
+        );
     }
     fn probe(&mut self, _key: &str, _pos: Pos2) {
         #[cfg(test)]
@@ -331,17 +325,20 @@ fn track_for<'a>(data: &'a Pages, instrument: &str) -> Option<&'a str> {
     if let Some(sampler) = data.playlist.samplers.get(instrument) {
         return Some(&sampler.track);
     }
-    data.tracks.as_object()?.iter().find_map(|(id, t)| {
-        (t["instruments"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|v| v == instrument))
-            || data
-                .playlist
-                .renders
-                .get(id)
-                .is_some_and(|r| r.instruments.iter().any(|s| s == instrument)))
-        .then_some(id.as_str())
-    })
+    data.score["tracks"]
+        .as_object()?
+        .iter()
+        .find_map(|(id, t)| {
+            (t["instruments"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|v| v == instrument))
+                || data
+                    .playlist
+                    .renders
+                    .get(id)
+                    .is_some_and(|r| r.instruments.iter().any(|s| s == instrument)))
+            .then_some(id.as_str())
+        })
 }
 fn sub(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     let mut inner = ui.new_child(
@@ -665,14 +662,14 @@ impl Studio {
         ui.horizontal(|ui| {
             ui.label(muted("PATTERNS"));
             ui.menu_button("+ New", |ui| {
-                for key in d
-                    .playlist
-                    .samplers
-                    .keys()
-                    .chain(d.instruments.as_object().into_iter().flat_map(|m| m.keys()))
-                {
+                for key in d.playlist.samplers.keys().chain(
+                    d.score["instruments"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.keys()),
+                ) {
                     if let Some(track) = track_for(d, key) {
-                        let name = d.tracks[track]["name"].as_str().unwrap_or(track);
+                        let name = d.score["tracks"][track]["name"].as_str().unwrap_or(track);
                         if ui.button(format!("{name} · {key}")).clicked() {
                             let id = fresh_id();
                             let p = Pattern {

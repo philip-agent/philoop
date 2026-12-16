@@ -1,6 +1,7 @@
 //! Shared, device-free authoring service. Only explicit requests can build or listen.
 //! Philoop owns validation, timeline, storage, history, and playback.
 mod arrangement;
+pub use arrangement::ArrangementEdit;
 mod display;
 mod monitor;
 mod print;
@@ -102,16 +103,7 @@ fn editable(path: &Path) -> Result<PathBuf> {
             .canonicalize()?
             .join(abs.file_name().context("Missing filename")?)
     };
-    ensure!(
-        !p.components().any(|c| matches!(
-            c.as_os_str()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .as_str(),
-            ".philoop"
-        )),
-        "Check out the snapshot in a writable song folder first."
-    );
+    philoop_engine::batch::project::editable(&p)?;
     Ok(p)
 }
 fn sqlite(path: &Path) -> bool {
@@ -298,24 +290,20 @@ impl Desk {
                         report["project"]["metadata"]["arrangement"]["score"].is_object(),
                         "Open a Philoop song. Inspect raw graphs or print them to a Playlist."
                     );
-                    if desktop {
-                        display::song(&path, &report)?;
-                    }
-                    if report["id"].is_string() {
-                        music::project(
-                            &path,
-                            json!({"op":"checkout","expected":report["id"],"out":out,"shared":true}),
-                        )?;
+                    let expected = if report["id"].is_string() {
+                        &report["id"]
                     } else {
-                        let verified = music::project(
-                            &path,
-                            json!({"op":"verify_json","expected":report["digest"]}),
-                        )?;
-                        music::project(
-                            &path,
-                            json!({"op":"checkout","expected":report["digest"],"files":verified["files"],"out":out,"shared":true}),
-                        )?;
+                        &report["digest"]
+                    };
+                    let verified =
+                        music::project(&path, json!({"op":"verify_json","expected":expected}))?;
+                    if desktop {
+                        display::song(&path, &verified)?;
                     }
+                    music::project(
+                        &path,
+                        json!({"op":"checkout","expected":expected,"files":verified["files"],"out":out,"shared":true}),
+                    )?;
                     path = out;
                 }
                 return self.open(path, cmd, desktop);
@@ -346,6 +334,7 @@ impl Desk {
                             operation["op"].as_str(),
                             Some(
                                 "arrange"
+                                    | "route_effect"
                                     | "set_hit"
                                     | "set_pattern_hit"
                                     | "edit_patch"

@@ -37,7 +37,7 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
     }
     let request = field(cmd, "text")?;
     ensure!(!request.trim().is_empty(), "Enter a request");
-    let mut t = json!({"version":1,"workspace":path.file_name().unwrap().to_string_lossy(),"expected_token":v["token"],"project_sha256":v["project_sha256"],"digest":v["digest"],"request":request});
+    let mut t = json!({"format":"philoop.handoff/1","workspace":path.file_name().unwrap().to_string_lossy(),"expected_token":v["token"],"project_sha256":v["project_sha256"],"digest":v["digest"],"request":request});
     ensure!(
         cmd.get("regions").is_none() || cmd.get("frames").is_none(),
         "Choose frames or sections"

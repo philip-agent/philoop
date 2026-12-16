@@ -143,6 +143,7 @@ pub fn export_session(entries: &[Value], out: &Path) -> Result<Value> {
 }
 
 pub(super) fn export_access(entries: &[Value], out: &Path, shared: bool) -> Result<Value> {
+    super::graph::editable(out)?;
     ensure!(!entries.is_empty(), "expected revisions");
     let staging = tempfile::tempdir_in(root(out)?)?;
     let dir = staging.path();

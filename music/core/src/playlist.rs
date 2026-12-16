@@ -370,6 +370,10 @@ impl Playlist {
                 score["takes"][take].is_string() && recipe.project.is_object(),
                 "Missing printed take or graph"
             );
+            let output = recipe.project["output"]
+                .as_str()
+                .context("Expected printed output")?;
+            philoop_engine::batch::project::validate(&recipe.project, &[output.to_owned()])?;
             ensure!(
                 philoop_engine::batch::digest(&recipe.project)? == recipe.digest
                     && philoop_engine::batch::project::files(&recipe.project)

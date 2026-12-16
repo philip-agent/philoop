@@ -3,7 +3,7 @@
 //! observed peer token. The playback follower and receipts can arrive in
 //! either order, including one follower update for many transactions.
 use super::*;
-use anyhow::{ensure, Context as _, Result};
+use anyhow::{ensure, Result};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -262,7 +262,8 @@ impl Studio {
                 };
                 let song = Arc::get_mut(self.song.as_mut().unwrap()).unwrap();
                 let id = &self.pages.source_id;
-                song.pages.as_mut().unwrap().effects[id] = pages.effects[id].clone();
+                song.pages.as_mut().unwrap().score["effects"][id] =
+                    pages.score["effects"][id].clone();
             }
             self.dispatch_page();
             return false;
@@ -308,8 +309,8 @@ impl Studio {
                 if self.pages.source_pending {
                     // Only advance a draft read from this exact local chain.
                     self.pages.source_pending = false;
-                    let graph = &self.song.as_ref().unwrap().pages.as_ref().unwrap().effects
-                        [&self.pages.source_id]["graph"];
+                    let graph = &self.song.as_ref().unwrap().pages.as_ref().unwrap().score
+                        ["effects"][&self.pages.source_id]["graph"];
                     if serde_json::from_str::<Value>(&self.pages.source_saved)
                         .ok()
                         .as_ref()
@@ -350,46 +351,9 @@ impl Studio {
 // Philoop. The authoring worker checks the original command on the full score.
 fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
-    let mut changes = match cmd["op"].as_str() {
-        Some("clone_pattern") => {
-            let mut list = data.playlist.clone();
-            list.clone_at(
-                cmd["placement"].as_str().unwrap(),
-                cmd["id"].as_str().unwrap(),
-            )?;
-            vec![list.edit()]
-        }
-        Some("edit_patch") => {
-            vec![json!({"path":["effects",cmd["id"],"graph"],"value":cmd["graph"]})]
-        }
-        _ => cmd["edits"].as_array().context("Missing edits")?.clone(),
-    };
-    let mut base = json!({"playlist":data.playlist, "tracks":data.tracks,"instruments":{}, "effects":{}, "clips":{}});
-    // A display projection is deliberately not an executable processor.
-    // Project only mutable parameters through the edit service. Keep the
-    // declared defaults on each instrument, including untouched siblings.
-    for (id, node) in data.instruments.as_object().into_iter().flatten() {
-        base["instruments"][id] = json!({"params":node["params"]});
-    }
-    // Only graph declarations are editable in these views. Compiled
-    // processor source and executable data never enter this proposal.
-    for change in &mut changes {
-        let path = &change["path"];
-        if path[0] == "effects" {
-            let id = path[1].as_str().unwrap();
-            if let Some(node) = data.effects.get(id) {
-                base["effects"][id] = node.clone();
-            }
-        }
-        if let Some(frames) = change.get("frames") {
-            *change = json!({"path":path,"value":frames});
-        }
-    }
-    for clip in song.tracks.iter().flat_map(|t| &t.clips) {
-        base["clips"][&clip.id] = json!({"span":[clip.start,clip.end],"offset":clip.offset});
-    }
-    let mut next = philoop_music::apply_edits(&base, &changes)?;
-    if base["playlist"] != next["playlist"] {
+    let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
+    let next = philoop_music::project_edits(&data.score, &plan.edits)?;
+    if data.score["playlist"] != next["playlist"] {
         let list = philoop_music::playlist::Playlist::read(&next)?;
         ensure!(
             list.patterns
@@ -403,17 +367,8 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
         editor.local_assignment(&data.playlist, &list, cmd["op"] == "clone_pattern");
         data.playlist = list;
     }
-    for (key, node) in next["effects"].as_object().into_iter().flatten() {
-        data.effects[key] = node.clone();
-    }
-    for (id, row) in next["instruments"].as_object().into_iter().flatten() {
-        if data.instruments.get(id).is_some() {
-            data.instruments[id]["params"] = row["params"].clone();
-        }
-    }
-    data.tracks = next["tracks"].take();
     for track in &mut song.tracks {
-        let row = &data.tracks[&track.id];
+        let row = &next["tracks"][&track.id];
         track.gain = row["gain"].as_f64().unwrap_or(1.) as f32;
         track.pan = row["pan"].as_f64().unwrap_or_default() as f32;
         track.mute = row["mute"] == true;
@@ -422,11 +377,14 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
             let Some(v) = next["clips"].get(&clip.id) else {
                 return false;
             };
-            clip.start = v["span"][0].as_u64().unwrap();
-            clip.end = v["span"][1].as_u64().unwrap();
-            clip.offset = v["offset"].as_u64().unwrap();
+            if let Ok([start, end]) = data.clock.span(&next, &v["span"]) {
+                clip.start = start;
+                clip.end = end;
+            }
+            clip.offset = v["offset"].as_u64().unwrap_or(0);
             true
         });
     }
+    data.score = next;
     Ok(())
 }

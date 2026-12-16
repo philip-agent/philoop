@@ -137,35 +137,23 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
     Ok(())
 }
 
-impl Desk {
-    pub(super) fn arrangement(&self, view: &Value, cmd: &Value, actor: &str) -> Result<Value> {
-        let path = self.path()?;
-        let token = field(view, "token")?;
-        let score = &view["score"];
-        let mut list = Playlist::read(score)?;
-        let op = field(cmd, "op")?;
-        let run = |mut request: Value| {
-            request["actor"] = json!(actor);
-            request["expected"] = json!(token);
-            if request["op"] == "edit" {
-                request["prepare"] = json!(true);
-            }
-            music::project_with_registry(path, request, self.grants.registry())
-        };
-        let mut edits = vec![];
-        match op {
-            "reverse_edit" => {
-                let target = field(cmd, "target")?;
-                let proposal = run(json!({"op":"preview_revert","target":target}))?;
-                if actor == "musician" {
-                    return music::project_with_prints(
-                        path,
-                        json!({"op":"revert","target":target,"expected":token,"actor":actor,"checked":proposal["digest"],"approved_comp":true}),
-                        self.grants.registry(),
-                        &Value::Null,
-                    );
-                }
-                return run(json!({"op":"revert","target":target,"checked":proposal["digest"]}));
+/// Lower one editor action into score paths while the original time units,
+/// routing order and stable placement IDs are still available.
+pub struct ArrangementEdit {
+    pub edits: Vec<Value>,
+    pub playable: bool,
+}
+
+impl ArrangementEdit {
+    pub fn plan(score: &Value, clock: &music::Clock, cmd: &Value) -> Result<Self> {
+        match field(cmd, "op")? {
+            "clone_pattern" if cmd["own_sound"] != true => {
+                let mut list = Playlist::read(score)?;
+                list.clone_at(field(cmd, "placement")?, field(cmd, "id")?)?;
+                Ok(Self {
+                    edits: vec![list.edit()],
+                    playable: false,
+                })
             }
             "edit_patch" => {
                 let id = field(cmd, "id")?;
@@ -173,9 +161,10 @@ impl Desk {
                     score["effects"][id]["op"] == "patch",
                     "Select a patch effect first"
                 );
-                return run(
-                    json!({"op":"edit","edits":[{"path":["effects",id,"graph"],"value":cmd["graph"]}],"playable":true}),
-                );
+                Ok(Self {
+                    edits: vec![json!({"path":["effects",id,"graph"],"value":cmd["graph"]})],
+                    playable: true,
+                })
             }
             "route_effect" => {
                 let track = field(cmd, "track")?;
@@ -189,13 +178,16 @@ impl Desk {
                     .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
                     .transpose()?
                     .unwrap_or_default();
-                let edits = list.route_effect(
+                let edits = Playlist::read(score)?.route_effect(
                     track,
                     &chain,
                     id,
                     cmd["connected"].as_bool().context("Specify connected")?,
                 )?;
-                return run(json!({"op":"edit","edits":edits,"playable":true}));
+                Ok(Self {
+                    edits,
+                    playable: true,
+                })
             }
             "arrange" => {
                 let mut changes = cmd["edits"]
@@ -218,12 +210,7 @@ impl Desk {
                         );
                         let id = p[1].as_str().context("Missing clip ID")?;
                         let clip = score["clips"].get(id).context("Unknown clip")?;
-                        let span = music::Clock::new(
-                            view["rate"].as_u64().context("rate")?.try_into()?,
-                            view["frames"].as_u64().context("frames")?,
-                            score,
-                        )?
-                        .retime(
+                        let span = clock.retime(
                             score,
                             &clip["span"],
                             serde_json::from_value(frames.clone())?,
@@ -249,7 +236,58 @@ impl Desk {
                         || changes
                             .iter()
                             .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips"))));
-                return run(json!({"op":"edit","edits":changes,"playable":check}));
+                Ok(Self {
+                    edits: changes,
+                    playable: check,
+                })
+            }
+
+            _ => bail!("Expected a Playlist edit"),
+        }
+    }
+}
+
+impl Desk {
+    pub(super) fn arrangement(&self, view: &Value, cmd: &Value, actor: &str) -> Result<Value> {
+        let path = self.path()?;
+        let token = field(view, "token")?;
+        let score = &view["score"];
+        let op = field(cmd, "op")?;
+        let run = |mut request: Value| {
+            request["actor"] = json!(actor);
+            request["expected"] = json!(token);
+            if request["op"] == "edit" {
+                request["prepare"] = json!(true);
+            }
+            music::project_with_registry(path, request, self.grants.registry())
+        };
+        if matches!(op, "edit_patch" | "route_effect" | "arrange")
+            || (op == "clone_pattern" && cmd["own_sound"] != true)
+        {
+            ensure!(score.get("playlist").is_some(), "Expected a Playlist");
+            let clock = music::Clock::new(
+                view["rate"].as_u64().context("rate")?.try_into()?,
+                view["frames"].as_u64().context("frames")?,
+                score,
+            )?;
+            let plan = ArrangementEdit::plan(score, &clock, cmd)?;
+            return run(json!({"op":"edit","edits":plan.edits,"playable":plan.playable}));
+        }
+        let mut list = Playlist::read(score)?;
+        let mut edits = vec![];
+        match op {
+            "reverse_edit" => {
+                let target = field(cmd, "target")?;
+                let proposal = run(json!({"op":"preview_revert","target":target}))?;
+                if actor == "musician" {
+                    return music::project_with_prints(
+                        path,
+                        json!({"op":"revert","target":target,"expected":token,"actor":actor,"checked":proposal["digest"],"approved_comp":true}),
+                        self.grants.registry(),
+                        &Value::Null,
+                    );
+                }
+                return run(json!({"op":"revert","target":target,"checked":proposal["digest"]}));
             }
             "set_hit" | "set_pattern_hit" => {
                 let scope = &cmd["selection"];
@@ -339,9 +377,7 @@ impl Desk {
             "clone_pattern" => {
                 let id = field(cmd, "id")?;
                 list.clone_at(field(cmd, "placement")?, id)?;
-                if cmd["own_sound"] == true {
-                    copy_sound(&mut list, score, id, &mut edits)?;
-                }
+                copy_sound(&mut list, score, id, &mut edits)?;
             }
             "restore_track" => {
                 edits.extend(list.restore(field(cmd, "track")?)?);

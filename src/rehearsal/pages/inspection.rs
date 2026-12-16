@@ -219,7 +219,7 @@ fn a_held_fader_finishes_before_opening_the_updated_sound() {
     d.app.bridge.events = rx;
     d.button(end, false);
     saved(&mut d);
-    assert_ne!(data(&d).tracks["backing"]["gain"], 0.9);
+    assert_ne!(data(&d).score["tracks"]["backing"]["gain"], 0.9);
     assert_ne!(token(&d), before);
     assert!(d.app.dialog == Dialog::Sources && d.app.bench.bass.is_some());
     assert!(d.app.bench.save_controls.is_some());
@@ -248,7 +248,7 @@ fn a_peer_advance_invalidates_the_original_read() {
     d.app.bridge.events = rx;
     saved(&mut d);
     assert!(d.app.dialog == Dialog::None);
-    assert_eq!(data(&d).tracks["backing"]["pan"], 0.25);
+    assert_eq!(data(&d).score["tracks"]["backing"]["pan"], 0.25);
     assert_eq!(
         philoop::snapshot(&path, None).unwrap()["token"],
         changed["token"]

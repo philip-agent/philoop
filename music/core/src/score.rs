@@ -88,7 +88,7 @@ impl Layout {
             self.dirty.insert(key);
         }
     }
-    // Older workspaces can already contain invalid buses. Keep their errors
+    // A draft may contain unplayable buses. Keep their errors
     // resident so a repair can be applied without rescanning unaffected tracks.
     fn refresh(&mut self) {
         for key in std::mem::take(&mut self.dirty) {
@@ -293,6 +293,23 @@ impl Score {
         }
         Ok(())
     }
+    pub(crate) fn clip<'a>(&'a self, v: &'a Value) -> Result<Clip<'a>> {
+        Ok(Clip {
+            track: v["track"].as_str().unwrap_or("backing"),
+            file: self.raw["takes"][v["take"].as_str().context("take")?]
+                .as_str()
+                .context("media")?,
+            span: self.span(&v["span"])?,
+            fades: [
+                v["fade_in"].as_u64().unwrap_or(0),
+                v["fade_out"].as_u64().unwrap_or(0),
+            ],
+            offset: v["offset"].as_u64().unwrap_or(0),
+            gain: v.get("gain").cloned().unwrap_or(json!(1)),
+            balance: pan(v),
+        })
+    }
+
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.clock.span(&self.raw, v)
     }
@@ -683,7 +700,7 @@ impl Score {
     pub fn restore(&mut self, inverse: &[Value]) {
         self.restore_with_keys(inverse, &mut Keys::new());
     }
-    /// An exact inverse can restore a legacy draft that fails current
+    /// An exact inverse can restore an unfinished draft that fails current
     /// admission. Maintain the indexes without treating it as a new edit.
     pub fn restore_with_keys(&mut self, inverse: &[Value], keys: &mut Keys) {
         for edit in inverse {
@@ -691,6 +708,22 @@ impl Score {
         }
         self.layout.refresh();
     }
+}
+
+/// The same audible interval, source and envelope feed Manual and Batch.
+pub(crate) struct Clip<'a> {
+    pub track: &'a str,
+    pub file: &'a str,
+    pub span: [u64; 2],
+    pub fades: [u64; 2],
+    pub offset: u64,
+    pub gain: Value,
+    pub balance: [f32; 2],
+}
+
+pub(crate) fn pan(row: &Value) -> [f32; 2] {
+    let p = row["pan"].as_f64().unwrap_or_default() as f32;
+    [1. - p.max(0.), 1. + p.min(0.)]
 }
 
 #[cfg(test)]
