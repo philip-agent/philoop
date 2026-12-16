@@ -148,6 +148,16 @@ fn merge_copy(
     let original = wrap(base);
     let mut local: BTreeSet<String> =
         serde_json::from_value(incoming["local_events"].clone()).unwrap_or_default();
+    if current["variation_of"] == incoming["variation_of"] {
+        local.extend(
+            current["local_events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
     for edit in ep::difference(&original, &wrap(incoming)) {
         let p = &edit["path"];
         if p[3] == "events" {
@@ -182,6 +192,25 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
     let start = &base["playlist"];
     let now = &target["playlist"];
     let source = &incoming["playlist"];
+    // Independently generated IDs do not make two variations of the same
+    // placement different musical decisions. Merge each against the actual
+    // pattern at that placement. Never infer ancestry from event IDs alone.
+    let siblings = |key: &str| {
+        let Some(parent) = start["placements"][key]["pattern"].as_str() else {
+            return false;
+        };
+        let compatible = |score: &Value| {
+            let Some(id) = score["placements"][key]["pattern"].as_str() else {
+                return false;
+            };
+            let copy = &score["patterns"][id];
+            start["patterns"].get(id).is_none()
+                && copy["variation_of"] == parent
+                && copy["instrument"] == start["patterns"][parent]["instrument"]
+                && copy["length"] == start["patterns"][parent]["length"]
+        };
+        compatible(now) && compatible(source)
+    };
     for mut edit in ep::difference(base, incoming) {
         let path = edit["path"].clone();
         let old = at(base, &path);
@@ -190,9 +219,18 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         let mut also = vec![];
         let mut blocked = None;
         let mut conflict = old != current && current != edit.get("value");
+        if path[0] == "playlist"
+            && path[1] == "placements"
+            && path[3] == "pattern"
+            && path[2].as_str().is_some_and(siblings)
+        {
+            // The linked pattern choice carries the actual field conflicts.
+            conflict = false;
+        }
         if path[0] == "playlist" && path[1] == "patterns" {
             let id = path[2].as_str().context("Pattern ID")?;
             if path.as_array().unwrap().len() == 3 && old.is_none() {
+                let mut merged_from = None;
                 let placements = source["placements"]
                     .as_object()
                     .into_iter()
@@ -206,7 +244,7 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
                     let assigned = now["placements"][key]["pattern"]
                         .as_str()
                         .unwrap_or_default();
-                    if assigned != parent && assigned != id {
+                    if assigned != parent && assigned != id && !siblings(key) {
                         blocked =
                             Some("Placement changed independently. Review its current pattern.");
                         continue;
@@ -215,6 +253,13 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
                     if edit["value"]["variation_of"] == parent && live.is_object() {
                         if current.is_some() && assigned != id {
                             blocked = Some("Pattern ID already in use.");
+                            continue;
+                        }
+                        if merged_from
+                            .replace(assigned)
+                            .is_some_and(|prior| prior != assigned)
+                        {
+                            blocked=Some("The proposed pattern combines distinct local variations. Compare them separately.");
                             continue;
                         }
                         edit["value"] =
@@ -290,6 +335,41 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         if group.len() > 1 {
             for &index in &group {
                 choices[index]["requires"] = json!(group);
+            }
+        }
+    }
+    // An event may be edited on the last linked occurrence after its
+    // companions were detached. Applying that field to the original pattern
+    // alone would also edit the companions. Require the detachments in this
+    // direction only. Selecting a detached copy alone stays meaningful.
+    let mut detachments = std::collections::BTreeMap::<String, BTreeSet<usize>>::new();
+    for (i, row) in choices.iter().enumerate() {
+        let p = &row["edit"]["path"];
+        if p[0] != "playlist" || p[1] != "placements" || !(p[3].is_null() || p[3] == "pattern") {
+            continue;
+        }
+        let key = p[2].as_str().context("Placement ID")?;
+        if let Some(id) = now["placements"][key]["pattern"].as_str() {
+            if source["placements"][key]["pattern"] != id {
+                let group = detachments.entry(id.to_owned()).or_default();
+                group.insert(i);
+                group.extend(
+                    row["requires"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64)
+                        .map(|n| n as usize),
+                );
+            }
+        }
+    }
+    for row in &mut choices {
+        let p = &row["edit"]["path"];
+        if p[0] == "playlist" && p[1] == "patterns" && !p[3].is_null() {
+            if let Some(indices) = p[2].as_str().and_then(|id| detachments.get(id)) {
+                row["requires"] = json!(indices);
+                row["scope_warning"]=json!("Select the indicated placement changes too, to keep this edit off the other repeats.");
             }
         }
     }

@@ -179,6 +179,22 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     let mut inherited = Vec::new();
     let original: Vec<Value> = serde_json::from_str(&edits)?;
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
+    // Undoing an earlier detachment must not silently expose the occurrence
+    // to later edits made while it no longer used its former pattern.
+    let reattach = inverse
+        .iter()
+        .filter_map(|e| {
+            let p = &e["path"];
+            if p[0] != "playlist" || p[1] != "placements" {
+                return None;
+            }
+            if p[3] == "pattern" {
+                e["value"].as_str()
+            } else {
+                e["value"]["pattern"].as_str()
+            }
+        })
+        .collect::<BTreeSet<_>>();
     let cancelled = if current.get("playlist").is_some() {
         paired(&tx, seq, last)?
     } else {
@@ -196,6 +212,12 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         }
         for edit in serde_json::from_str::<Vec<Value>>(&row.get::<_, String>(1)?)? {
             let k = key(&edit)?;
+            let p = &edit["path"];
+            ensure!(
+                !(p[0]=="playlist" && p[1]=="patterns" && p[2].as_str().is_some_and(|id|reattach.contains(id))
+                && (p[3].is_null() || matches!(p[3].as_str(), Some("events"|"instrument"|"length")))),
+                "sound reversal conflict at sequence {pos}. Undo the later pattern edit before reattaching this placement"
+            );
             inherit(current, &inverse, &mut inherited, &edit, pos)?;
             let overlap = (1..=k.len()).any(|n| keys.contains(&k[..n]))
                 || keys

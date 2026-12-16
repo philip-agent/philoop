@@ -675,3 +675,150 @@ fn delegated_comp_keeps_kick_and_adapts_bass_without_touching_the_pair() -> Resu
     eprintln!("Two proposed kick times, revoicing and bass clash. Adapted pitch {pitch}, first 6000 frames identical, entire 12288-frame proposal verified on reopen.");
     Ok(())
 }
+
+fn beat_ticks(v: &Value) -> [u64; 2] {
+    let p = &v["score"]["playlist"];
+    ["beat0", "beat1"].map(|key| {
+        p["patterns"][p["placements"][key]["pattern"].as_str().unwrap()]["events"]["kick"]["tick"]
+            .as_u64()
+            .unwrap()
+    })
+}
+
+#[test]
+fn paired_kick_scope_and_conflict_replay() -> Result<()> {
+    for flip in [false, true] {
+        for mode in ["detach", "same", "different", "disjoint"] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("main.sqlite");
+            let mut player = Caller::start(flip)?;
+            let mut agent = Caller::start(!flip)?;
+            let draft =
+                player.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":2}))?;
+            let base=player.call(json!({"op":"arrange","token":draft["token"],"edits":[
+                {"path":["playlist","patterns","beat","events","kick"],"value":{"tick":0,"duration":240,"pitch":36,"velocity":100}},
+                {"path":["playlist","patterns","beat","events","hat"],"value":{"tick":2880,"duration":240,"pitch":42,"velocity":88}},
+                {"path":["playlist","placements","beat1"],"value":{"pattern":"beat","tick":3840,"lane":0}}
+            ]}))?;
+            let own = player.call(json!({"op":"fork","token":base["token"],"paired":true}))?;
+            let peer = own["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["role"] == "agent")
+                .unwrap();
+            let alt=agent.call(json!({"op":"open","path":path.with_file_name(peer["name"].as_str().unwrap()),"identity":peer["identity"]}))?;
+            let [first, last] = if flip {
+                ["beat1", "beat0"]
+            } else {
+                ["beat0", "beat1"]
+            };
+            let kick = |v: &Value, key: &str, tick: u64| json!({"op":"set_hit","token":v["token"],"selection":{"placement":key,"pattern":"beat","event":"kick"},"note":{"tick":tick,"pitch":36,"duration":240,"velocity":100}});
+            let mut here = own.clone();
+            let mut there = alt.clone();
+            if mode == "detach" {
+                there = agent.call(kick(&there, first, 480))?;
+            } else {
+                here=player.call(json!({"op":"set_hit","token":here["token"],"selection":{"placement":first,"pattern":"beat","event":"hat"},"velocity":23}))?;
+                if mode != "disjoint" {
+                    let id = &here["score"]["playlist"]["placements"][first]["pattern"];
+                    let mut move_kick = kick(&here, first, 480);
+                    move_kick["selection"]["pattern"] = id.clone();
+                    here = player.call(move_kick)?;
+                }
+            }
+            let to = if matches!(mode, "detach" | "different") {
+                last
+            } else {
+                first
+            };
+            let proposal = agent.call(kick(&there, to, 960))?;
+            let q = json!({"op":"compare_take","token":here["token"],"name":peer["name"],"identity":peer["identity"]});
+            let mut plan = player.call(q)?["comparison"].take();
+            let rows = plan["choices"].as_array().unwrap().clone();
+            assert_eq!(rows.iter().any(|r| r["conflict"] == true), mode == "same");
+            plan["choices"] = json!((0..rows.len()).rev().collect::<Vec<_>>());
+            plan["op"] = json!("fork");
+            plan["comp"] = json!(true);
+            if matches!(mode, "detach" | "same") {
+                let mut partial = plan.clone();
+                if mode == "detach" {
+                    let i = rows
+                        .iter()
+                        .position(|r| r["edit"]["path"][4] == "kick")
+                        .unwrap();
+                    assert_eq!(rows[i]["requires"].as_array().unwrap().len(), 2);
+                    partial["choices"] = json!([i]);
+                    assert!(agent.call(json!({"op":"reverse_edit","token":proposal["token"],"target":there["edit_token"]})).is_err());
+                }
+                let links = player.call(json!({"op":"take_links","token":here["token"]}))?;
+                assert!(player.call(partial.clone()).is_err());
+                partial["op"] = json!("adopt_take");
+                assert!(player.call(partial).is_err());
+                assert_eq!(
+                    player.call(json!({"op":"inspect"}))?["token"],
+                    here["token"]
+                );
+                assert_eq!(
+                    player.call(json!({"op":"take_links","token":here["token"]}))?,
+                    links
+                );
+                plan["resolve"] = json!("take");
+            }
+            let comp = player.call(plan.clone())?;
+            let mut expected = if matches!(mode, "detach" | "different") {
+                [480, 960]
+            } else {
+                [960, 0]
+            };
+            if flip {
+                expected.reverse();
+            }
+            assert_eq!(beat_ticks(&comp), expected);
+            let pl = &comp["score"]["playlist"];
+            let target = pl["placements"][first]["pattern"].as_str().unwrap();
+            assert_eq!(
+                pl["patterns"][target]["events"]["hat"]["velocity"],
+                if mode == "detach" { 88 } else { 23 }
+            );
+            let render = |v: &Value| {
+                philoop_music::render(
+                    std::path::Path::new(v["workspace"].as_str().unwrap()),
+                    v["token"].as_str().unwrap(),
+                    0,
+                    192000,
+                    philoop::starter::registry(),
+                )
+            };
+            let audio = render(&comp)?;
+            for (i, tick) in expected.iter().enumerate() {
+                let start = i * 96000;
+                let at = start + *tick as usize * 25;
+                assert!(audio[start..at].iter().all(|v| *v == [0.; 2]));
+                assert!(audio[at..at + 2048].iter().any(|v| v[0].abs() > 0.01));
+            }
+            player.call(json!({"op":"open","path":own["workspace"]}))?;
+            plan["op"] = json!("adopt_take");
+            let adopted = player.call(plan)?;
+            assert_eq!(adopted["score"], comp["score"]);
+            let mut t = adopted["token"].clone();
+            for expected in [&here, &comp] {
+                let mut reopened = Caller::start(!flip)?;
+                let v = reopened.call(json!({"op":"open","path":own["workspace"]}))?;
+                assert_eq!(v["token"], t);
+                let reverted = reopened.call(json!({"op":"reverse_edit","token":t,"target":t}))?;
+                assert_eq!(reverted["score"], expected["score"]);
+                t = reverted["token"].clone();
+            }
+            let redo = player.call(json!({"op":"open","path":own["workspace"]}))?;
+            assert!(render(&redo)? == audio);
+            assert_eq!(
+                agent.call(json!({"op":"inspect"}))?["score"],
+                proposal["score"]
+            );
+            assert_eq!(philoop::snapshot(&path, None)?["score"], base["score"]);
+            eprintln!("{mode} {first}: {expected:?}, 192000 stereo frames on reopen after adoption, Undo and Redo");
+        }
+    }
+    Ok(())
+}

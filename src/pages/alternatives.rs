@@ -65,10 +65,14 @@ impl Studio {
                 for (i,row) in r["choices"].as_array().into_iter().flatten().enumerate(){
                     let e=&row["edit"];
                     let path=e["path"].as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ");
-                    if ui.checkbox(&mut c.selected[i],path).changed(){
+                    if ui.checkbox(&mut c.selected[i], format!("{}  {path}",i+1)).changed() && row["scope_warning"].is_null(){
                         for required in row["requires"].as_array().into_iter().flatten(){
                             c.selected[required.as_u64().unwrap() as usize]=c.selected[i];
                         }
+                    }
+                    if let Some(hint)=row["scope_warning"].as_str() {
+                        let indices=row["requires"].as_array().unwrap().iter().map(|v|(v.as_u64().unwrap()+1).to_string()).collect::<Vec<_>>().join(", ");
+                        ui.colored_label(ACCENT,format!("Requires {indices}. {hint}"));
                     }
                     for edit in row["also"].as_array().into_iter().flatten(){
                         ui.label(format!("Also changes {}",edit["path"]));
@@ -85,10 +89,14 @@ impl Studio {
             if c.selected.is_empty(){ui.label("No remaining changes.");}
             if conflict{ui.checkbox(&mut c.resolve,"Use the take for selected conflicts");}
             let indices=c.selected.iter().enumerate().filter_map(|(i,b)|b.then_some(i)).collect::<Vec<_>>();
-            if ui.add_enabled(!indices.is_empty() && (!conflict || c.resolve),Button::new("Try together in a new take")).on_hover_text("Open an editable comp. Press Space to listen, then return to compare.").clicked(){
+            let ready=!indices.is_empty() && (!conflict || c.resolve) && indices.iter().all(|&i|{
+                let row=&r["choices"][i];
+                row["blocked"].is_null() && row["requires"].as_array().into_iter().flatten().all(|n|c.selected[n.as_u64().unwrap() as usize])
+            });
+            if ui.add_enabled(ready,Button::new("Try together in a new take")).on_hover_text("Open an editable comp. Press Space to listen, then return to compare.").clicked(){
                 accept=Some(json!({"op":"fork","comp":true,"name":r["name"],"identity":r["identity"],"source":r["source"],"choices":indices,"resolve":if conflict{"take"}else{""}}));
             }
-            if ui.add_enabled(!indices.is_empty() && (!conflict || c.resolve),Button::new("Keep selected changes")).clicked(){
+            if ui.add_enabled(ready,Button::new("Keep selected changes")).clicked(){
                 accept=Some(json!({"op":"adopt_take","name":r["name"],"identity":r["identity"],"source":r["source"],"choices":indices,"resolve":if conflict{"take"}else{""}}));
             }
         });
