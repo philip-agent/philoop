@@ -272,6 +272,7 @@ impl Studio {
                         let lane = list.lanes.get(&c.id).copied().unwrap_or(2);
                         let start = frame_x(c.start);
                         let r = rect(start + 1., y + lane as f32 * HEIGHT + 3., (frame_x(c.end) - start - 2.).max(3.), HEIGHT - 7.);
+                        #[cfg(test)] self.pages.probe(&format!("clip-{}",c.id),r.center());
                         let hit = ui.interact(r, self.pages.drag_id(ui,s,("audio",&c.id)), Sense::click_and_drag());
                         let ink = p.with_clip_rect(r.intersect(ui.clip_rect()));
                         let color = COLORS[2];

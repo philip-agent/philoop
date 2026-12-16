@@ -813,11 +813,25 @@ impl Harness {
                         | "import"
                 ) && result["score"].get("playlist").is_some()
                 {
-                    return Ok(json!({"status":"Song saved","receipt":{
+                    let mut reply = json!({"receipt":{
                         "op":op,"base":cmd["token"],"token":result["token"],"target":cmd["target"],
                         "effect":cmd["id"],"submitted":cmd["submitted"],
                         "reversible":result["reversible"],"path":desk.path()?
-                    }}));
+                    }});
+                    if cmd["direct"] == true {
+                        // The transaction has already committed. Keep the receipt
+                        // even if building its display projection fails.
+                        match crate::display::song(desk.path()?, &result) {
+                            Ok(song) => reply["song"] = song,
+                            Err(e) => {
+                                reply["error"] =
+                                    json!(format!("Saved, but could not display the song. {e:#}"))
+                            }
+                        }
+                    } else {
+                        reply["status"] = json!("Song saved");
+                    }
+                    return Ok(reply);
                 }
                 if matches!(op, "section" | "import") {
                     result = json!({"status":"Song saved"})

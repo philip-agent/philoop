@@ -153,6 +153,10 @@ pub struct Event {
     pub report: Option<Value>,
     pub studio: Option<Value>,
     pub receipt: Option<Value>,
+    #[serde(skip)]
+    pub direct: bool,
+    #[serde(skip)]
+    pub refresh: bool,
     pub studio_error: Option<String>,
     pub review: Option<Value>,
     pub reply: Option<String>,
@@ -294,7 +298,7 @@ fn author(
     tx: std::sync::mpsc::Sender<Event>,
     ctx: Context,
 ) {
-    let emit = |data: Value, completed| {
+    let emit = |data: Value, command: Option<&Value>| {
         let mut event = serde_json::from_value(data).unwrap_or_else(|e| Event {
             error: Some(format!("Invalid authoring response. {e}")),
             ..Default::default()
@@ -302,7 +306,9 @@ fn author(
         if let Some(s) = &mut event.song {
             s.reindex()
         }
-        event.completed = completed;
+        event.completed = command.is_some();
+        event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
+        event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
         let sent = tx.send(event).is_ok();
         ctx.request_repaint();
         sent
@@ -327,6 +333,21 @@ fn author(
                 let result = match response {
                     Ok(mut v) if source => {
                         v["base"] = cmd["token"].clone();
+                        if matches!(op, "change" | "controls") && v["token"].is_string() {
+                            // Refresh the exact saved baseline off the UI thread.
+                            // Do not turn a failed read into a failed build.
+                            match desk.request(
+                                &serde_json::json!({"op":"source","token":v["token"]}),
+                                true,
+                            ) {
+                                Ok(updated) => v["updated"] = updated,
+                                Err(e) => {
+                                    v["refresh_error"] = Value::String(format!(
+                                        "Saved. Copy your draft before reloading. {e:#}"
+                                    ))
+                                }
+                            }
+                        }
                         serde_json::json!({"studio":v,"status":v["status"]})
                     }
                     Ok(v) => v,
@@ -362,7 +383,7 @@ fn author(
                         })
                     }
                 };
-                if !emit(result, true) {
+                if !emit(result, Some(&cmd)) {
                     return;
                 }
             }
@@ -374,7 +395,7 @@ fn author(
             Err(e) => serde_json::json!({"error":format!("{e:#}"),"finished":true}),
             Ok(None) => continue,
         };
-        if !emit(progress, false) {
+        if !emit(progress, None) {
             return;
         }
     }

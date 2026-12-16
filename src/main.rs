@@ -165,9 +165,16 @@ impl Studio {
     }
 
     fn event(&mut self, ev: Event) {
-        let Some(ev) = self.bridge.settle(ev) else {
+        let Some(mut ev) = self.bridge.settle(ev) else {
             return;
         };
+        if ev.direct && !self.page_reply(&mut ev) {
+            return;
+        }
+        if ev.refresh && self.pages.needs_refresh {
+            // Re-reading after rejection isn't evidence of a peer edit.
+            ev.status = None;
+        }
         if let (Some(receipt), Some(song)) = (&ev.receipt, &self.song) {
             if receipt["path"] == json!(song.workspace) {
                 self.pages.record(receipt);
@@ -177,6 +184,10 @@ impl Studio {
             }
         }
         if let Some(mut s) = ev.song {
+            if !ev.opened && !ev.direct && self.pages.saves.active() {
+                // An earlier read can finish behind its replacement projection.
+                return;
+            }
             if !ev.opened {
                 if let Some(old) = &self.song {
                     if old.workspace != s.workspace {
@@ -200,6 +211,7 @@ impl Studio {
                 self.pages.cancel_drag();
             }
             self.reloading = false;
+            self.pages.needs_refresh = false;
             if ev.opened {
                 self.bench = Default::default();
                 self.last_fader = None;
@@ -310,8 +322,12 @@ impl Studio {
                 if saved && data["changed"] == true && data["base"] == song.token {
                     self.bench.retired = Some(song.token.clone());
                 }
-                self.bench.receive(data, &song.tracks[self.track]);
-                if loading {
+                let updated = data["updated"].is_object();
+                let edited = self.bench.receive(data, &song.tracks[self.track]);
+                if loading
+                    || edited
+                    || (updated && song.pages.is_some() && self.dialog == Dialog::Sources)
+                {
                     self.dialog = Dialog::Sources
                 } else if saved {
                     self.dialog = Dialog::None
@@ -347,7 +363,14 @@ impl Studio {
             self.exporting = false;
         }
         if let Some(e) = ev.error {
-            self.reloading = false;
+            if ev.refresh && self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
+                self.pages.needs_refresh = true;
+                self.pages.failed =
+                    "Could not refresh the score. Reopen the song before editing.".into();
+            }
+            if ev.refresh || ev.load_id.is_some() {
+                self.reloading = false;
+            }
             self.canvas.cancel_erase();
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
@@ -646,7 +669,7 @@ impl Studio {
                 (420., ph::ARROW_CLOCKWISE, s.redo, "redo"),
             ] {
                 if s.pages.is_some() {
-                    enabled = self.pages.history(op == "undo").is_some();
+                    enabled = self.pages.can_reverse(op == "undo");
                 }
                 if enabled {
                     if tool(ui, pos2(x, y), g, op, false) {
@@ -829,13 +852,46 @@ impl Studio {
             4.,
             if self.playing { ACCENT } else { rgb(0x6acdad) },
         );
-        p.with_clip_rect(rect(30., foot, w - 395., 32.)).label(
-            pos2(33., foot + 15.),
+        // Keep the draft link separate from transport, progress and
+        // subsequent errors. Each failure has its own recovery action.
+        let mut status = rect(30., foot, w - 395., 32.);
+        if !self.pages.error.is_empty() {
+            let link = rect(status.left(), foot, 244., 32.);
+            let review = target(ui, link, "review-patch").on_hover_text(&self.pages.error);
+            p.bold(
+                link.left_center(),
+                Align2::LEFT_CENTER,
+                "Patch not applied · Review in Source",
+                13.,
+                ACCENT,
+            );
+            #[cfg(test)]
+            self.pages
+                .probes
+                .insert("review-patch".into(), link.center());
+            if review.clicked() {
+                self.review_patch(false);
+            }
+            status.min.x = link.right();
+        }
+        p.with_clip_rect(status).label(
+            pos2(status.min.x + 3., foot + 15.),
             Align2::LEFT_CENTER,
             self.display_status(),
             13.,
-            rgb(0xb2b4be),
+            if self.pages.failed.is_empty() {
+                rgb(0xb2b4be)
+            } else {
+                ACCENT
+            },
         );
+        if !self.pages.failed.is_empty()
+            && target(ui, status, "edit-error")
+                .on_hover_text(&self.pages.failed)
+                .clicked()
+        {
+            self.dialog = Dialog::Recovery;
+        }
         let info = format!(
             "{} kHz     /     {} tracks",
             s.rate as f32 / 1000.,
@@ -891,6 +947,17 @@ impl Studio {
     // Waiting is temporary. Keep the actual outcome even when the final
     // reply in a batch is a read-only refresh with no status of its own.
     fn display_status(&self) -> &str {
+        if !self.closing && self.bench.slow() {
+            return "Checking the sound…";
+        }
+        if !self.closing {
+            if !self.pages.failed.is_empty() {
+                return &self.pages.failed;
+            }
+            if let Some(progress) = self.pages.saves.progress() {
+                return progress;
+            }
+        }
         if !self.closing || !self.close_pending() {
             return &self.status;
         }
@@ -969,6 +1036,11 @@ impl Studio {
                 }
             });
         self.dialogs(ctx, song.as_deref());
+        drop(song);
+        self.show_release();
+        if self.pending() || self.playing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         self.end_input(ctx);
         // A release can occur in the Close frame.
         // Let every widget finish before deciding whether it is safe to exit.
@@ -981,6 +1053,10 @@ impl Studio {
                 || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            } else if self.pages.patch_draft() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.review_patch(true);
                 ctx.request_repaint();
             } else if !self.unconfirmed.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);

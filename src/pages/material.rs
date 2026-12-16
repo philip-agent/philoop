@@ -71,12 +71,7 @@ impl Studio {
                     .range(1..=65536)
                     .prefix("Steps "),
             );
-            if let Some(n) = released(
-                &length,
-                steps_per_pattern,
-                &s.token,
-                self.pages.gesture_epoch,
-            ) {
+            if let Some(n) = released(&length, steps_per_pattern, self.pages.gesture_epoch) {
                 self.arrange(vec![
                     json!({"path":["playlist","patterns",id,"length"],"value":n*STEP}),
                 ]);
@@ -105,7 +100,7 @@ impl Studio {
                 if let Some(n) = responses
                     .into_iter()
                     .flatten()
-                    .find_map(|r| released(r, n, &s.token, self.pages.gesture_epoch))
+                    .find_map(|r| released(r, n, self.pages.gesture_epoch))
                     .filter(|n| row != n)
                 {
                     self.arrange(vec![

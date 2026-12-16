@@ -31,13 +31,19 @@ The first launch creates a local song under the user's local app data directory 
 
 ## Try the five pages
 
-The depth selector on the left changes what you see. Your selection and playback range carry across pages. All changes save to the open song. Use **Ctrl+Z** and **Ctrl+Y** for Undo and Redo. A structural edit can interrupt Play. Press **Space** to hear the revised score.
+The depth selector on the left changes what you see. Your selection and playback range carry across pages. Direct edits appear on release and save to the open song in order. You can keep editing while a save finishes. Use **Ctrl+Z** and **Ctrl+Y** for Undo and Redo, one gesture at a time. A structural edit can interrupt Play. Press **Space** to hear the revised score.
 
 1. **Playlist**. Double-click the last Pocket block. A pattern belongs to one instrument and can appear on any lane. Moving it vertically keeps its mixer channel. Select a pattern in the bank and click an empty spot to place it. Drop a WAV onto a lane for independent audio. Drag across the ruler to select a listening range. A named marker identifies one instant. Sounds ring across it.
 2. **Material**. In the Step Sequencer, click halfway along the Snare row. All eight repeats change. Return to Playlist and choose **Clone here** on the last repeat. In the Piano Roll, drag that hit a little late. Only the last repeat changes. **+ Sound** adds a WAV to the sampler. Open a Playlist audio clip here to trim it at the cursor.
 3. **Controls**. Select a Glass placement and choose **Clone with sound** for independent notes, instrument, mixer and effects. Change **Brightness** in Controls. **Automate** takes you to the Playlist. Click to draw ramp endpoints or right-click to remove the nearest point. **Curves only** hides the clips. **Render track** puts the pre-fader audio on the Playlist and suspends the live part. **Restore live** returns to the originals.
 4. **Graph**. Trace a sound through its inserts and fader. Bypass an insert, reconnect it, change its order or add a gain stage. Expand a patch to search its nodes and change signal inputs.
 5. **Source**. Edit a patch and choose **Apply patch**. A failed check keeps your draft and the last playable revision. Use **Instrument and effect source** to inspect the original processor or build a trusted replacement.
+
+A slow save shows progress in the footer. If another writer gets there first or a save fails, review the current score and choose **Project → Review unconfirmed edits** to copy any outstanding changes before closing. They are kept in this window and never replayed automatically. Wait for the revised score after Undo, Redo, a file import or a render. Closing during a save waits for confirmation and asks you to close again.
+
+**Apply patch** and processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them. While a patch is checked you can keep editing beats and mixer levels. Only that patch’s controls and wiring wait for validation. A rejected patch stays in **Source**. Click the footer warning to review it. Before closing or switching songs, apply your draft or copy it and choose **Reload saved** to discard it.
+
+Opening instrument and effect source during a save waits for the confirmed score. Click again or leave the track or page to cancel. While checking a sound you can change the controls and submit the new settings when the previous check finishes.
 
 The first version covers serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Custom jumps and holds remain editable in Source. Rendering is an explicit choice. The project length is fixed. See [native authoring](NATIVE.md#playlist-operations) for the same editing model over CLI and MCP.
 

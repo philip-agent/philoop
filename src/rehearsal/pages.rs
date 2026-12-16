@@ -1,6 +1,8 @@
 use super::*;
 
-fn open() -> Desktop {
+mod apply;
+
+pub(super) fn open() -> Desktop {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Context::default();
     let app=Studio::start(&ctx,json!({"op":"new","demo":true,"playlist":true,"bpm":120,"path":dir.path().join("test.sqlite")}),Output::Manual).unwrap();
@@ -9,7 +11,7 @@ fn open() -> Desktop {
     d.frame(vec![]);
     d
 }
-fn click(d: &mut Desktop, key: &str) {
+pub(super) fn click(d: &mut Desktop, key: &str) {
     d.frame(vec![]);
     let at = *d
         .app
@@ -23,7 +25,7 @@ fn click(d: &mut Desktop, key: &str) {
     d.frame(vec![]);
     d.check();
 }
-fn token(d: &Desktop) -> String {
+pub(super) fn token(d: &Desktop) -> String {
     d.app.song.as_ref().unwrap().token.clone()
 }
 fn settle(d: &mut Desktop, old: &str) {
@@ -383,4 +385,461 @@ fn cancelled_velocity_drag_or_return_to_origin_does_not_commit() {
         .unwrap()
         .playlist;
     assert_eq!(p.patterns["beat"].events["38-4"].velocity, 115);
+}
+
+#[test]
+fn rapid_taps_with_a_delayed_follower() {
+    let mut d = open();
+    click(&mut d, "Material");
+    let resume = d.pause_control();
+    let start = Instant::now();
+    click(&mut d, "pad-38-8");
+    eprintln!(
+        "First tap {:?} status {}",
+        start.elapsed(),
+        d.app.display_status()
+    );
+    d.wait(|s| !s.bridge.unsettled());
+    eprintln!(
+        "Receipt {:?} paused {} status {}",
+        start.elapsed(),
+        d.app.editing_paused(),
+        d.app.display_status()
+    );
+    assert!(!d.app.editing_paused());
+    assert_eq!(d.app.status, "Song opened");
+    for step in [9, 10, 11] {
+        click(&mut d, &format!("pad-38-{step}"));
+    }
+    let hits = d
+        .app
+        .song
+        .as_ref()
+        .unwrap()
+        .pages
+        .as_ref()
+        .unwrap()
+        .playlist
+        .patterns["beat"]
+        .events
+        .len();
+    eprintln!("Four taps show {hits} hits, originally 13");
+    resume.send(()).unwrap();
+    d.saved();
+    assert_eq!(hits, 17);
+    assert_eq!(data(&d).playlist.patterns["beat"].events.len(), 17);
+}
+
+fn data(d: &Desktop) -> &bridge::Pages {
+    d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
+}
+fn lock_writer(d: &Desktop) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db
+}
+fn drag(d: &mut Desktop, key: &str, delta: Vec2) {
+    let a = d.app.pages.probes[key];
+    d.motion(a);
+    d.button(a, true);
+    d.motion(a + delta);
+    d.button(a + delta, false);
+    d.frame(vec![]);
+    d.check();
+}
+pub(super) fn saved(d: &mut Desktop) {
+    d.wait(|s| !s.pending() && !s.reloading && !s.bridge.unsettled());
+    d.frame(vec![]);
+}
+
+#[test]
+fn delayed_writes_keep_each_gesture_and_undo_in_order() {
+    let mut d = open();
+    let old = token(&d);
+    let lock = lock_writer(&d);
+    let start = Instant::now();
+    click(&mut d, "Material");
+    for step in [8, 9, 8, 11] {
+        click(&mut d, &format!("pad-38-{step}"));
+    }
+    let mut snare = data(&d).playlist.patterns["beat"]
+        .events
+        .values()
+        .filter(|e| e.pitch == 38)
+        .map(|e| e.tick / 240)
+        .collect::<Vec<_>>();
+    snare.sort();
+    assert_eq!(snare, [4, 9, 11, 12]);
+    click(&mut d, "piano");
+    let original = data(&d).playlist.patterns["beat"].events["38-4"].tick;
+    drag(&mut d, "hit-38-4", vec2(17., 0.));
+    let moved = data(&d).playlist.patterns["beat"].events["38-4"].tick;
+    assert!(moved > original);
+    drag(&mut d, "hit-38-4", vec2(17., 0.));
+    let twice = data(&d).playlist.patterns["beat"].events["38-4"].tick;
+    assert!(twice > moved);
+    click(&mut d, "Playlist");
+    drag(&mut d, "beat7", vec2(0., 138.));
+    assert_eq!(data(&d).playlist.placements["beat7"].lane, 2);
+    drag(&mut d, "beat7", vec2(0., 69.));
+    assert_eq!(data(&d).playlist.placements["beat7"].lane, 3);
+    assert_eq!(old, token(&d));
+    assert!(d.app.pending() && !d.app.editing_paused());
+    eprintln!(
+        "Four taps, two note moves and two placement moves while locked {:?}",
+        start.elapsed()
+    );
+    d.key(Key::Z, Modifiers::COMMAND);
+    d.key(Key::Z, Modifiers::COMMAND);
+    d.key(Key::Y, Modifiers::COMMAND);
+    d.space();
+    assert!(d.app.playing);
+    d.space();
+    drop(lock);
+    saved(&mut d);
+    assert_eq!(data(&d).playlist.placements["beat7"].lane, 2);
+    assert_eq!(
+        data(&d).playlist.patterns["beat"].events["38-4"].tick,
+        twice
+    );
+    assert!(!d.app.playing);
+    assert!(!d.inspect(|s| s.prepared()));
+    assert_eq!(d.status()["token"], token(&d));
+    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM changes", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        11
+    );
+}
+
+#[test]
+fn mixer_and_graph_remain_interactive_across_receipts() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    let lock = lock_writer(&d);
+    click(&mut d, "mute-backing");
+    click(&mut d, "mute-backing");
+    assert_eq!(data(&d).tracks["backing"]["mute"], false);
+    drag(&mut d, "gain-backing", vec2(-16., 0.));
+    let gain = data(&d).tracks["backing"]["gain"].clone();
+    let at = d.app.pages.probes["control"];
+    d.motion(at);
+    d.button(at, true);
+    let mut levels = std::collections::BTreeSet::new();
+    let automate = d.app.pages.probes["automate"];
+    for dx in [8., 14., 22., 36., 49.] {
+        let pos = at + vec2(dx, 0.);
+        let out = d.frame_output(vec![Input::PointerMoved(pos)], false);
+        for shape in out.shapes {
+            if let Shape::Text(t) = shape.shape {
+                if (t.pos.y - at.y).abs() < 18. && t.galley.text().parse::<f64>().is_ok() {
+                    levels.insert(t.galley.text().to_owned());
+                }
+            }
+        }
+        assert_eq!(d.app.pages.probes["automate"], automate);
+    }
+    assert!(levels.len() >= 4, "Rendered Brightness values {levels:?}");
+    assert_eq!(
+        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        3600.
+    );
+    let epoch = d.app.pages.drag_epoch();
+    let old = token(&d);
+    drop(lock);
+    settle(&mut d, &old);
+    assert_eq!(epoch, d.app.pages.drag_epoch());
+    let to = at + vec2(65., 0.);
+    d.motion(to);
+    d.button(to, false);
+    d.frame(vec![]);
+    let level = data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"].clone();
+    assert_ne!(level, 3600.);
+    click(&mut d, "Graph");
+    click(&mut d, "bypass-colour");
+    assert_eq!(data(&d).tracks["backing"]["effects"], json!([]));
+    click(&mut d, "connect-colour");
+    click(&mut d, "add-gain");
+    click(&mut d, "add-gain");
+    let effects = data(&d).tracks["backing"]["effects"].clone();
+    assert_eq!(effects.as_array().unwrap().len(), 3);
+    d.space();
+    saved(&mut d);
+    d.wait(|s| {
+        s.playing && s.control.as_ref().unwrap().received == s.control.as_ref().unwrap().sent
+    });
+    assert_eq!(data(&d).tracks["backing"]["effects"], effects);
+    assert_eq!(data(&d).tracks["backing"]["gain"], gain);
+    assert_eq!(
+        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        level
+    );
+    compare(&d.pull(12000), &d.reference()[..12000]);
+    d.space();
+    for count in [2, 1, 0, 1] {
+        d.key(Key::Z, Modifiers::COMMAND);
+        saved(&mut d);
+        assert_eq!(
+            data(&d).tracks["backing"]["effects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            count
+        );
+    }
+    d.key(Key::Z, Modifiers::COMMAND);
+    saved(&mut d);
+    assert_eq!(
+        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        3600.
+    );
+    assert_eq!(data(&d).tracks["backing"]["gain"], gain);
+}
+
+#[test]
+fn audio_moves_close_and_reopen() {
+    let mut d = open();
+    let path = d.dir.path().join("test.sqlite");
+    let old = token(&d);
+    let file = path.parent().unwrap().join("sound.wav");
+    std::fs::write(
+        &file,
+        philoop::listen::wav(48000, &vec![[0.125; 2]; 48000], false).unwrap(),
+    )
+    .unwrap();
+    d.app
+        .send(json!({"op":"import","path":file,"start":0,"lane":3}));
+    settle(&mut d, &old);
+    let (id, _) = data(&d).playlist.lanes.first_key_value().unwrap();
+    let key = format!("clip-{id}");
+    let lock = lock_writer(&d);
+    drag(&mut d, &key, vec2(60., 69.));
+    let first = d.app.pages.probes[&key];
+    let end = first + vec2(60., 0.);
+    d.motion(first);
+    d.button(first, true);
+    d.motion(end);
+    assert!(d.close_and_release(end));
+    assert!(d.app.closing);
+    assert!(d.draw_frame(vec![], true));
+    let before = d.app.pages.probes[&key];
+    assert!(before.x > first.x);
+    drop(lock);
+    saved(&mut d);
+    assert!(!d.draw_frame(vec![], true));
+    let expected = d.reference();
+    let Desktop { app, dir } = d;
+    drop(app);
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"open","path":path}),
+        Output::Manual,
+    )
+    .unwrap();
+    let mut d = Desktop { app, dir };
+    d.wait(|s| !s.opening() && s.song.is_some());
+    d.frame(vec![]);
+    assert_eq!(d.app.pages.probes[&key], before);
+    d.space();
+    compare(&d.pull(180000), &expected[..180000]);
+}
+
+#[test]
+fn patch_apply_preserves_later_typing_and_rejects_invalid_graphs() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Source");
+    let old = token(&d);
+    let area = d.app.pages.patch_area.unwrap();
+    let at = area.min + vec2(5., 9.);
+    d.click(at);
+    d.key(Key::A, Modifiers::COMMAND);
+    d.frame(vec![Input::Text("{".into())]);
+    click(&mut d, "apply");
+    assert!(d.app.pages.error.contains("Invalid patch"));
+    assert_eq!(token(&d), old);
+    d.app.pages.source = "{}".into();
+    click(&mut d, "apply");
+    saved(&mut d);
+    assert!(
+        d.app.pages.error.contains("not applied"),
+        "{}",
+        d.app.pages.error
+    );
+    assert_eq!(d.app.pages.source, "{}");
+    assert_eq!(token(&d), old);
+    let lock = lock_writer(&d);
+    let submitted = d.app.pages.source_saved.replace("3600.0", "2400.0");
+    assert_ne!(submitted, d.app.pages.source_saved);
+    d.app.pages.source = submitted.clone();
+    click(&mut d, "apply");
+    d.click(at);
+    d.frame(vec![Input::Text(" ".into())]);
+    let draft = d.app.pages.source.clone();
+    assert_ne!(submitted, draft);
+    assert!(d.app.pending());
+    drop(lock);
+    settle(&mut d, &old);
+    assert_eq!(area.min, d.app.pages.patch_area.unwrap().min);
+    assert_eq!(draft, d.app.pages.source);
+    assert_eq!(submitted, d.app.pages.source_saved);
+    assert!(d.app.pages.error.is_empty());
+    d.frame(vec![Input::Text("x".into())]);
+    assert!(d.app.pages.source.contains(" x"));
+    assert_eq!(
+        data(&d).effects["colour"]["graph"]["nodes"]["Brightness"]["value"],
+        2400.
+    );
+}
+
+#[test]
+fn a_peer_between_receipts_cannot_receive_our_queued_tail() {
+    let mut d = open();
+    click(&mut d, "Material");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let original = std::mem::replace(&mut d.app.bridge.events, rx);
+    click(&mut d, "pad-38-8");
+    click(&mut d, "pad-38-9");
+    click(&mut d, "pad-38-10");
+    let first = original.recv_timeout(Duration::from_secs(10)).unwrap();
+    let token = first.receipt.as_ref().unwrap()["token"].clone();
+    let path = d.dir.path().join("test.sqlite");
+    let mut peer = philoop::Desk::default();
+    peer.request(&json!({"op":"open","path":path}), false)
+        .unwrap();
+    let peer=peer.request(&json!({"op":"arrange","token":token,"edits":[
+        {"path":["playlist","patterns","beat","events","peer"],"value":{"tick":2160,"duration":240,"pitch":38,"velocity":111}}
+    ]}),false).unwrap();
+    d.wait(|s| peer["token"] == s.song.as_ref().unwrap().token);
+    tx.send(first).unwrap();
+    d.frame(vec![]);
+    d.app.bridge.events = original;
+    saved(&mut d);
+    assert_eq!(
+        data(&d).playlist.patterns["beat"].events["peer"].velocity,
+        111
+    );
+    assert_eq!(data(&d).playlist.patterns["beat"].events.len(), 15);
+    assert_eq!(d.app.pages.history(true).as_deref(), token.as_str());
+    assert_eq!(d.app.unconfirmed.len(), 2);
+    assert!(d.app.display_status().contains("Check edits"));
+    assert_eq!(
+        philoop::snapshot(&path, None).unwrap()["token"],
+        peer["token"]
+    );
+    assert!(d.draw_frame(vec![], true));
+    assert!(d.app.dialog == Dialog::Recovery);
+    d.key(Key::Escape, Modifiers::NONE);
+    click(&mut d, "pad-38-11");
+    saved(&mut d);
+    assert_eq!(data(&d).playlist.patterns["beat"].events.len(), 16);
+}
+
+#[test]
+fn continued_control_input_during_a_checked_save_is_retained() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Source");
+    d.app.send(json!({"op":"source"}));
+    saved(&mut d);
+    for _ in 0..5 {
+        d.frame(vec![]);
+    }
+    let bass = d.app.bench.bass.unwrap().center();
+    d.click(bass);
+    d.frame(vec![]);
+    let lock = lock_writer(&d);
+    let top = d.app.bench.text.unwrap().min;
+    d.click(d.app.bench.save_controls.unwrap().0.center());
+    assert!(d.app.bench.busy);
+    d.frame(vec![]);
+    assert_eq!(top, d.app.bench.text.unwrap().min);
+    let next = d
+        .frame_output(vec![], false)
+        .shapes
+        .into_iter()
+        .find_map(|s| match s.shape {
+            Shape::Text(t) if t.galley.text() == "Pad" => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+        .unwrap();
+    d.click(next);
+    d.frame(vec![]);
+    let (save, enabled) = d.app.bench.save_controls.unwrap();
+    assert!(!enabled);
+    d.click(save.center());
+    assert!(d.app.bench.busy);
+    drop(lock);
+    saved(&mut d);
+    assert!(d.app.dialog == Dialog::Sources);
+    assert!(d.app.bench.save_controls.unwrap().1);
+    assert_eq!(data(&d).instruments["01"]["params"]["voice"], "Bass");
+    d.click(d.app.bench.save_controls.unwrap().0.center());
+    saved(&mut d);
+    assert_eq!(data(&d).instruments["01"]["params"]["voice"], "Pad");
+}
+
+#[test]
+fn playing_and_stopped_edits_follow_the_verified_score() {
+    let mut d = open();
+    let original = d.reference();
+    d.space();
+    compare(&d.pull(128), &original[..128]);
+    let lock = lock_writer(&d);
+    click(&mut d, "Material");
+    click(&mut d, "pad-38-8");
+    click(&mut d, "pad-38-9");
+    assert!(d.app.playing);
+    compare(&d.pull(128), &original[128..256]);
+    drop(lock);
+    saved(&mut d);
+    let revised = d.reference();
+    assert_ne!(original, revised);
+    assert_eq!(d.app.playing, d.status()["playing"] == true);
+    if d.app.playing {
+        d.space();
+    }
+    d.space();
+    compare(&d.pull(96000), &revised[..96000]);
+    d.space();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Graph");
+    let old = token(&d);
+    d.app
+        .page_write(json!({"op":"edit_patch","id":"colour","graph":{}}));
+    saved(&mut d);
+    assert_eq!(token(&d), old);
+    assert!(d.app.display_status().contains("Check edits"));
+    assert_eq!(d.reference(), revised);
+    click(&mut d, "add-gain");
+    saved(&mut d);
+    assert_ne!(token(&d), old);
+    assert_eq!(d.reference(), revised);
+}
+
+#[test]
+fn patch_formatting_survives_receipt_before_follower() {
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Source");
+    let resume = d.pause_control();
+    let source = format!(
+        "   {}",
+        d.app.pages.source_saved.replace("3600.0", "1800.0")
+    );
+    d.app.pages.source = source.clone();
+    click(&mut d, "apply");
+    d.wait(|s| !s.bridge.unsettled());
+    assert!(d.app.pending());
+    assert_eq!(d.app.pages.source, source);
+    resume.send(()).unwrap();
+    saved(&mut d);
+    assert_eq!(d.app.pages.source_saved, source);
+    assert_eq!(d.app.pages.source, source);
 }
