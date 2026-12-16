@@ -332,3 +332,59 @@ fn monitor_lifecycle_preserves_every_outcome_and_pins_the_audition() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("neutral.sqlite");
+        let mut c = Caller::start(mcp)?;
+        let v = c.call(json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}))?;
+        let mut desk = philoop::Desk::default();
+        desk.request(&json!({"op":"open","path":path}), true)?;
+        let scope = json!({"pattern":"beat","placement":"beat7","event":"38-4"});
+        let before = desk.request(
+            &json!({"op":"set_hit","token":v["token"],"selection":scope,"velocity":75}),
+            true,
+        )?;
+        let token = &before["token"];
+        let gain =
+            |x: f64| json!({"op":"arrange","edits":[{"path":["tracks","kit","gain"],"value":x}]});
+        let neutral = gain(0.76);
+        let clean = c.call(json!({"op":"sequence","token":token,"operations":[neutral]}))?;
+        assert_eq!(clean["token"], *token);
+        assert_eq!(clean["receipts"], json!([]));
+        assert!(clean["outcomes"][0]["edit_token"].is_null());
+        let mut direct = neutral.clone();
+        direct["token"] = token.clone();
+        let same = c.call(direct)?;
+        assert_eq!(same["changed"], false);
+        assert!(same["edit_token"].is_null());
+        assert_eq!(
+            c.call(json!({"op":"edit_history","token":token}))?["history"],
+            json!([[], []])
+        );
+        c.call(json!({"op":"start_monitor","token":token,"visits":[[0,128]]}))?;
+        c.call(
+            json!({"op":"audition","token":token,"gesture":"neutral","edits":neutral["edits"]}),
+        )?;
+        let same = c.call(json!({"op":"commit","token":token,"gesture":"neutral"}))?;
+        assert!(same["edit_token"].is_null());
+        assert_eq!(same["token"], *token);
+        let batch=c.call(json!({"op":"sequence","token":token,"operations":[neutral,gain(0.35),gain(0.35),neutral,{"op":"set_hit","selection":scope,"velocity":12},gain(1.0)]}))?;
+        assert_eq!(batch["failed_index"], 4);
+        assert_eq!(batch["receipts"].as_array().unwrap().len(), 2);
+        assert_eq!(batch["outcomes"][1]["edit_token"], batch["receipts"][0]);
+        assert_eq!(batch["outcomes"][3]["edit_token"], batch["receipts"][1]);
+        assert_eq!(batch["outcomes"][2]["changed"], false);
+        assert!(!batch["receipts"].as_array().unwrap().contains(token));
+        assert_eq!(c.call(json!({"op":"inspect"}))?["score"], before["score"]);
+        let mut head = batch["token"].clone();
+        for receipt in batch["receipts"].as_array().unwrap().iter().rev() {
+            let undo = c.call(json!({"op":"reverse_edit","target":receipt,"token":head}))?;
+            assert_eq!(undo["score"]["playlist"], before["score"]["playlist"]);
+            head = undo["token"].clone();
+        }
+    }
+    Ok(())
+}

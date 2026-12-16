@@ -198,6 +198,12 @@ impl Desk {
                     "Check monitor_status for pending edits and rejection details"
                 );
                 let mut saved = snapshot(&path, Some(field(&m.session.status(), "token")?))?;
+                saved["changed"] = json!(receipt["operation"].is_string());
+                saved["edit_token"] = if receipt["operation"].is_string() {
+                    saved["token"].clone()
+                } else {
+                    Value::Null
+                };
                 saved["monitor"] = m.response();
                 return Ok(saved);
             }

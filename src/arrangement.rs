@@ -253,7 +253,12 @@ impl Desk {
                     insert,
                     &Uuid::new_v4().simple().to_string(),
                 )?;
-                ensure!(!edits.is_empty(), "Nothing to change");
+                if edits.is_empty() {
+                    let mut unchanged = view.clone();
+                    unchanged["changed"] = json!(false);
+                    unchanged["edit_token"] = Value::Null;
+                    return Ok(unchanged);
+                }
                 return run(json!({"op":"edit","edits":edits}));
             }
             "clone_pattern" => {

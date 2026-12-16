@@ -354,6 +354,7 @@ impl Desk {
                     .filter(|v| !v.is_empty())
                     .context("Supply musical operations")?;
                 let mut receipts = vec![];
+                let mut outcomes = vec![];
                 for operation in operations {
                     ensure!(
                         matches!(
@@ -375,17 +376,24 @@ impl Desk {
                     operation["token"] = json!(token);
                     match self.request(&operation, false) {
                         Ok(result) => {
-                            token = field(&result, "token")?.to_owned();
-                            receipts.push(token.clone());
+                            let next = field(&result, "token")?;
+                            let edit = result["edit_token"]
+                                .as_str()
+                                .filter(|t| *t == next && *t != token);
+                            if let Some(t) = edit {
+                                receipts.push(t.to_owned());
+                            }
+                            outcomes.push(json!({"edit_token":edit,"changed":edit.is_some()}));
+                            token = next.to_owned();
                         }
                         Err(e) => {
                             return Ok(
-                                json!({"token":token,"receipts":receipts,"stopped":format!("{e:#}")}),
+                                json!({"token":token,"receipts":receipts,"outcomes":outcomes,"failed_index":outcomes.len(),"stopped":format!("{e:#}")}),
                             )
                         }
                     }
                 }
-                return Ok(json!({"token":token,"receipts":receipts}));
+                return Ok(json!({"token":token,"receipts":receipts,"outcomes":outcomes}));
             }
             "inspect" => return snapshot(self.path()?, None),
             "refresh" => {

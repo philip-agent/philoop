@@ -435,7 +435,10 @@ fn save(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(token(&tx)? == r["expected"], "stale workspace token");
     if shift == 0 && edits.is_empty() {
-        return Ok(v.clone());
+        let mut unchanged = v.clone();
+        unchanged["changed"] = json!(false);
+        unchanged["edit_token"] = Value::Null;
+        return Ok(unchanged);
     }
     let (_, seq) = store::head(&tx)?;
     if shift != 0 && r["global"] != true && r.get("checked").is_none() {
@@ -523,6 +526,8 @@ fn save(
         result["reversible"] = json!(true);
     }
     result["token"] = json!(format!("{id}.{}", seq + 1));
+    result["edit_token"] = result["token"].clone();
+    result["changed"] = json!(true);
     result["schema"] = json!(2);
     result["can_undo"] = json!(pos > 0);
     result["can_redo"] = json!(tx.query_row(
