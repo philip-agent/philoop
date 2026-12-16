@@ -36,7 +36,7 @@ jobs:
         run: |
           bash tools/package-macos.sh dist/mac
           echo "zip=dist/mac/Philoop-macOS-$(uname -m).zip" >> "$GITHUB_OUTPUT"
-      - run: cargo test --workspace --locked --release
+      - run: cargo test --workspace --locked --release --no-fail-fast
       # Also check each engine with its own features, without caller unification.
       - run: cargo clippy -p philoop-music --target-dir target/file-only --release --locked --all-targets -- -D warnings
       - run: cargo build -p philoop-music --target-dir target/file-only --release --locked

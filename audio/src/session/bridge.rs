@@ -128,12 +128,22 @@ impl Link {
                     libc::shm_unlink(key.as_ptr());
                 }
             });
-            if create && libc::ftruncate(fd, SIZE as _) != 0 {
+            // Darwin reports a POSIX shared memory object's length rounded
+            // up to the host page size. Keep the exact length check on both
+            // ends, without assuming the same page size on Intel and Arm.
+            let extent = SIZE;
+            #[cfg(target_os = "macos")]
+            let extent = {
+                let page = libc::sysconf(libc::_SC_PAGESIZE);
+                ensure!(page > 0, "cannot determine audio mapping page size");
+                extent.next_multiple_of(page as usize)
+            };
+            if create && libc::ftruncate(fd, extent as _) != 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
             let mut stat: libc::stat = std::mem::zeroed();
             ensure!(
-                libc::fstat(fd, &mut stat) == 0 && stat.st_size == SIZE as libc::off_t,
+                libc::fstat(fd, &mut stat) == 0 && stat.st_size == extent as libc::off_t,
                 "invalid device mapping"
             );
             let ptr = libc::mmap(
