@@ -8,7 +8,7 @@ fn focus() -> Desktop {
     }
     d
 }
-fn label(d: &mut Desktop, s: &str) -> Pos2 {
+pub(super) fn label(d: &mut Desktop, s: &str) -> Pos2 {
     d.frame_output(vec![], false)
         .shapes
         .into_iter()
@@ -18,7 +18,7 @@ fn label(d: &mut Desktop, s: &str) -> Pos2 {
         })
         .unwrap_or_else(|| panic!("Missing {s}"))
 }
-fn tap(d: &mut Desktop, p: Pos2) {
+pub(super) fn tap(d: &mut Desktop, p: Pos2) {
     d.motion(p);
     d.button(p, true);
     d.button(p, false);

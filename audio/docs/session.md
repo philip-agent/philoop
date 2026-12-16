@@ -9,6 +9,12 @@ creating a session. A Rust kernel that needs the entire song can still be
 edited, saved, inspected, rendered, verified and checked out. A failed
 playback admission never prints, replaces, bypasses or changes that node.
 
+## Bypassing an insert
+
+While a live patch is parked, its dry signal passes unchanged. Each frame the session advances that patch once with silent input. Feedback rings decay on time, filter history follows silence and oscillators and automation keep running. A dry hit during bypass never enters the delayed signal. The patch costs one normal graph evaluation per sample while parked. Reconnecting requires no catch-up or file access.
+
+A move at the same sample transfers compatible named state. A new delay length starts with an empty line. A seek or loop restart uses normal transport reset or prepared context. Live moves require an available slot in the prepared rack. Removing a processor, replacing incompatible routing or reloading the song can retire the old graph. A later render of the saved song uses its current routing for the entire song. Record automation to preserve a timed mix decision.
+
 ## Getting started
 
 Use a stable Rust toolchain and build both executables and the library with

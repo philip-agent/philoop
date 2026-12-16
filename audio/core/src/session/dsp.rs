@@ -221,14 +221,20 @@ impl Effect for Patch {
         self.cold = true;
     }
     fn tick(&mut self, position: u64, input: Stereo) -> Stereo {
-        if self.bypassed {
-            return input;
-        }
         if self.cold {
             self.graph.reset(position);
             self.cold = false;
         }
         let mut out = [0.; 2];
+        // A parked insert still owns one bounded graph tick per frame.
+        // Let existing tails decay and oscillators follow automation without
+        // recording the dry signal or replaying missed samples on return.
+        if self.bypassed {
+            if !self.graph.tick(position, &[0.; 2], &[], &mut out) {
+                self.cold = true;
+            }
+            return input;
+        }
         if !self.graph.tick(position, &input, &[], &mut out) {
             return [f32::NAN; 2];
         }
@@ -314,5 +320,44 @@ fn child_patch_failure_silences_the_first_invalid_frame_before_parent_can_mask_i
         (e.state.fault, e.state.fault_at, e.state.gaps),
         (Some(Fault::NonFinite), 3, 8)
     );
+    Ok(())
+}
+
+#[test]
+fn elapsed_bypass_ticks_filters_and_oscillators_at_song_time() -> Result<()> {
+    let graph = serde_json::json!({
+        "nodes":{
+            "hz":{"op":"control","value":123.0,"events":[{"frame":128,"value":440.0,"ramp":333},{"frame":1024,"value":300.0,"ramp":45}]},
+            "tone":{"op":"sine","hz":"hz"},
+            "dry":{"op":"input","channel":0},
+            "filter":{"op":"lowpass","hz":"hz","input":"dry"}
+        },"outputs":["filter","tone"]
+    });
+    let new = || Patch::new(graph.clone(), 48000, 32768);
+    for elapsed in [0, 1, 128, 4096, 24000] {
+        let mut actual = new()?;
+        let mut reference = new()?;
+        for frame in 0..128 {
+            assert_eq!(
+                actual.tick(frame, [0.25; 2]),
+                reference.tick(frame, [0.25; 2])
+            );
+        }
+        actual.bypass();
+        for frame in 128..128 + elapsed {
+            reference.tick(frame, [0.; 2]);
+            assert_eq!(actual.tick(frame, [0.7, -0.1]), [0.7, -0.1]);
+        }
+        let mut reconnected = new()?;
+        reconnected.graph.carry(&mut actual.graph);
+        reconnected.cold = actual.cold;
+        for frame in 128 + elapsed..1152 + elapsed {
+            assert_eq!(
+                reconnected.tick(frame, [-0.125; 2]),
+                reference.tick(frame, [-0.125; 2]),
+                "after {elapsed} parked samples at frame {frame}"
+            );
+        }
+    }
     Ok(())
 }

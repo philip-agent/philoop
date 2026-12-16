@@ -1,6 +1,7 @@
 use super::*;
 
 mod apply;
+mod inserts;
 mod inspection;
 mod motion;
 mod scope;
