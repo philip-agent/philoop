@@ -1593,3 +1593,79 @@ fn paired_follow_pause_and_resume() {
         "Musician chord restored · independent monitor reached frame 12288",
     );
 }
+
+#[test]
+fn stock_default_release_pin_and_drag() {
+    let mut d = open();
+    let prior = token(&d);
+    d.app.page_write(json!({"op":"arrange","edits":[
+        {"path":["tracks","bass"],"value":{"instruments":["low"],"name":"Bass Synth"}},
+        {"path":["instruments","low"],"value":{"op":"stock","params":{"attack":0.005}}},
+        {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
+        {"path":["playlist","patterns","riff"],"value":{"name":"Answer","instrument":"low","length":3840,"events":{"root":{"tick":0,"duration":240,"velocity":100,"pitch":36}}}},
+        {"path":["playlist","placements","line"],"value":{"pattern":"riff","lane":2,"tick":0}}
+    ]}));
+    settle(&mut d, &prior);
+    let path = d.dir.path().join("test.sqlite");
+    let base = philoop::snapshot(&path, None).unwrap();
+    let original = d.reference();
+    let mut film = motion::Film("panel", 0);
+    for key in ["line", "Controls"] {
+        click(&mut d, key);
+    }
+    assert_eq!(d.app.song.as_ref().unwrap().tracks[d.app.track].id, "bass");
+    film.snap(&mut d, "Bass Synth · tailored attack control");
+    click(&mut d, "more-parameters");
+    for _ in 0..15 {
+        d.frame(vec![]);
+    }
+    let t = token(&d);
+    assert_eq!(base["token"], t);
+    assert!(original == d.reference());
+    assert!(base["score"]["instruments"]["low"]["params"]
+        .get("release")
+        .is_none());
+    film.snap(&mut d, "More parameters · defaults shown without edits");
+    click(&mut d, "pin-release");
+    settle(&mut d, &t);
+    let pinned = philoop::snapshot(&path, None).unwrap();
+    assert_eq!(
+        pinned["score"]["playlist"]["panels"]["low"]["pins"],
+        json!(["attack", "release"])
+    );
+    assert_eq!(pinned["score"]["instruments"], base["score"]["instruments"]);
+    assert!(original == d.reference());
+    click(&mut d, "more-parameters");
+    film.snap(&mut d, "Pinned release · identical full mix");
+    let t = token(&d);
+    drag(&mut d, "param-release", vec2(54., 0.));
+    settle(&mut d, &t);
+    let changed = d.reference();
+    assert!(changed[..6000] == original[..6000]);
+    assert!(changed[10800..13000] != original[10800..13000]);
+    film.snap(
+        &mut d,
+        "Release lengthened · new tail audible after frame 10800",
+    );
+    for (key, want) in [(Key::Z, &original), (Key::Y, &changed), (Key::Z, &original)] {
+        d.app.send(json!({"op":"open","path":path}));
+        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
+        click(&mut d, "line");
+        click(&mut d, "Controls");
+        let before = token(&d);
+        eprintln!(
+            "Reopened for {key:?}, undo {:?} redo {:?}",
+            d.app.pages.history(true),
+            d.app.pages.history(false)
+        );
+        assert!(d.app.pages.can_reverse(key == Key::Z));
+        d.key(key, Modifiers::COMMAND);
+        settle(&mut d, &before);
+        assert!(d.reference() == *want);
+    }
+    assert_eq!(
+        philoop::snapshot(&path, None).unwrap()["score"],
+        pinned["score"]
+    );
+    eprintln!("Unwritten release exposed and pinned. Attack unchanged for 6000 frames. Undo and Redo matched all 768000 frames on reopen.");
+}

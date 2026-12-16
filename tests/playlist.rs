@@ -1101,11 +1101,18 @@ fn compare_new_bass_against_revoiced_chord_in_a_third_take() -> Result<()> {
         &json!({"op":"open","path":path.with_file_name(link["name"].as_str().unwrap())}),
         false,
     )?;
-    let a=player.request(&json!({"op":"arrange","token":pair["token"],"edits":[{"path":["playlist","patterns","chord","events","key0","pitch"],"value":49}]}),true)?;
+    let lane=player.request(&json!({"op":"arrange","token":pair["token"],"edits":[{"path":["playlist","placements","chord0","lane"],"value":7}]}),true)?;
+    assert!(hear(&player, &lane)? == hear(&agent, &alt)?);
     let b=agent.request(&json!({"op":"arrange","token":alt["token"],"edits":[
  {"path":["playlist","patterns","bass"],"value":{"instrument":"03","name":"Bass","length":3840,"events":{"n":{"pitch":36,"duration":960,"tick":0,"velocity":90}}}},
  {"path":["playlist","placements","answer"],"value":{"pattern":"bass","lane":5,"tick":0}}]}),false)?;
-    let mut cmd = json!({"op":"compare_take","token":a["token"],"name":link["name"],"identity":link["identity"]});
+    let mut cmd = json!({"op":"compare_take","token":lane["token"],"name":link["name"],"identity":link["identity"]});
+    assert_eq!(
+        player.request(&cmd, false)?["comparison"]["listen_for"],
+        json!([])
+    );
+    let a=player.request(&json!({"op":"arrange","token":lane["token"],"edits":[{"path":["playlist","patterns","chord","events","key0","pitch"],"value":49}]}),true)?;
+    cmd["token"] = a["token"].clone();
     let report = player.request(&cmd, false)?;
     let comparison = &report["comparison"];
     assert!(comparison["listen_for"][0]
@@ -1204,5 +1211,69 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
             eprintln!("{instrument} {pan}: rejected stale bank, checked 8192 frames, reused on gain and lane, restored after Undo");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn independent_panel_pins_merge_at_instrument_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut player, base) = song(dir.path())?;
+    let own = player.request(
+        &json!({"op":"fork","paired":true,"token":base["token"]}),
+        false,
+    )?;
+    let link = own["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["role"] == "agent")
+        .unwrap();
+    let mut agent = Desk::default();
+    let alt = agent.request(
+        &json!({"op":"open","path":dir.path().join(link["name"].as_str().unwrap())}),
+        false,
+    )?;
+    let pin = |v: &Value, id: &str, name: &str| json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","panels",id],"value":{"name":name,"pins":["delay"]}}]});
+    let a = player.request(&pin(&own, "01", "Keys"), true)?;
+    let b = agent.request(&pin(&alt, "03", "Bass"), false)?;
+    let mut plan = json!({"op":"compare_take","token":a["token"],"name":link["name"],"identity":link["identity"]});
+    let report = player.request(&plan, false)?;
+    let row = &report["comparison"]["choices"][0];
+    assert_eq!(row["edit"]["path"], json!(["playlist", "panels", "03"]));
+    assert_eq!(row["conflict"], false);
+    plan["op"] = json!("fork");
+    plan["comp"] = json!(true);
+    plan["choices"] = json!([0]);
+    plan["source"] = b["token"].clone();
+    let draft = player.request(&plan, false)?;
+    let panels = &draft["score"]["playlist"]["panels"];
+    assert_eq!(panels["01"], a["score"]["playlist"]["panels"]["01"]);
+    assert_eq!(panels["03"], b["score"]["playlist"]["panels"]["03"]);
+    player.request(&json!({"op":"open","path":own["workspace"]}), false)?;
+    plan["op"] = json!("adopt_take");
+    let keep = player.request(&plan, true)?;
+    assert_eq!(keep["score"], draft["score"]);
+    for want in [&a, &draft] {
+        let loaded = player.request(&json!({"op":"open","path":own["workspace"]}), false)?;
+        let next = player.request(
+            &json!({"op":"reverse_edit","token":loaded["token"],"target":loaded["token"]}),
+            true,
+        )?;
+        assert_eq!(next["score"], want["score"]);
+        plan["token"] = next["token"].clone();
+    }
+    let both = agent.request(&pin(&b, "01", "Bright echo"), false)?;
+    plan["op"] = json!("compare_take");
+    plan["source"] = both["token"].clone();
+    assert_eq!(
+        player.request(&plan, false)?["comparison"]["choices"][0]["conflict"],
+        true
+    );
+    plan["op"] = json!("adopt_take");
+    assert!(player.request(&plan, true).is_err());
+    assert_eq!(
+        philoop::snapshot(player.path()?, None)?["score"],
+        draft["score"]
+    );
     Ok(())
 }

@@ -545,9 +545,10 @@ impl Studio {
     fn instrument_panel(&mut self, ui: &mut Ui, d: &Pages, id: &str) {
         let spec = &d.instruments[id];
         let panel = d.playlist.panels.get(id);
-        let Some(params) = spec["params"].as_object() else {
+        let params = &philoop_music::playlist::instrument_controls(spec);
+        if params.is_empty() {
             return;
-        };
+        }
         let mut settings = panel
             .cloned()
             .unwrap_or_else(|| philoop_music::playlist::Panel {
@@ -571,7 +572,8 @@ impl Studio {
                     ]);
                 }
                 ui.label(key);
-                let next = if let Some(mut number) = value.as_u64() {
+                let integral = key == "seed" || spec["op"] == "native";
+                let next = if let Some(mut number) = value.as_u64().filter(|_| integral) {
                     let response = ui.add(DragValue::new(&mut number));
                     released(&response, number, self.pages.gesture_epoch).map(Value::from)
                 } else if let Some(mut number) = value.as_f64() {
@@ -592,9 +594,12 @@ impl Studio {
                     None
                 };
                 if let Some(new) = next.filter(|n| n != value) {
-                    self.arrange(vec![
-                        json!({"path":["instruments",id,"params",key],"value":new}),
-                    ]);
+                    let edit = if spec["params"].is_object() {
+                        json!({"path":["instruments",id,"params",key],"value":new})
+                    } else {
+                        json!({"path":["instruments",id,"params"],"value":{(key):new}})
+                    };
+                    self.arrange(vec![edit]);
                 }
             });
         };
@@ -603,13 +608,15 @@ impl Studio {
                 row(ui, key, v);
             }
         }
-        ui.collapsing("More parameters", |ui| {
+        let more = ui.collapsing("More parameters", |ui| {
             for (key, v) in params {
                 if panel.is_none_or(|p| !p.pins.contains(key)) {
                     row(ui, key, v);
                 }
             }
         });
+        self.pages
+            .probe("more-parameters", more.header_response.rect.center());
     }
 
     pub(super) fn source_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {

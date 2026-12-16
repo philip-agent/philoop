@@ -49,9 +49,13 @@ The first version covers serial inserts and patch connections. Playlist automati
 
 ### Work on two takes
 
-Start on the song you want to protect. In **Takes**, create a new take for your edits. Return to the parent before requesting an independent alternative from the same starting point. Reviewing a Playlist request creates a sibling workspace. Check the exact workspace in the review before running. The listening tool monitors that take. The harness still has access to the song folder. Stopping the harness leaves the alternate in place.
+Start on the established Playlist. **Takes → Protect main + start paired takes** permanently reserves this version for review and opens your own take. Philoop creates a second take for your agent from the same version. Review a request from your take to send it to the paired workspace. Check the destination in the review before running. The harness still has access to the song folder. Stopping the agent keeps the saved take available. Open it to edit by hand or review a new request there to resume.
 
-Use **Takes → Listen / edit** to enter the alternate, then press Space. You can switch while a harness works. The switch stops the old transport. The editor follows confirmed changes in the open take. Return to the parent to compare or adopt individual changes. For the last snare, select the event in Material and check **This hit only** before adjusting velocity. The handoff from a placed hit retains that placement. Select the pattern in the bank for shared changes.
+Use **Takes → Listen / edit** to enter the agent take. **Follow Agent** starts on and shows the page and playhead the agent shares. Press Space to hear confirmed changes on your own transport. Private auditions stay with the listener who requested them. Click or scroll to pause following, then click **Follow Agent** to resume. Switching back stops your local playback and leaves the other listener working.
+
+Select a placed note in **Material**. Use **Chord** for simultaneous attacks or Shift-click several hits. Choose **This hit only** to change the selection at just this placement, or start in the pattern bank to edit all linked repeats. Drag velocity, pan or a selected note. A right-click or pad toggle erases only the clicked sound. A handoff keeps its original selection across navigation. In **Controls**, open **More parameters** and pin the controls you want to keep visible. In **Graph**, expand the instrument and insert groups to try individual stages.
+
+Compare from either peer. Use **Try together in a new take**, listen to the same passage and adapt the notes or effects there. Pitch hints identify overlaps worth hearing. They cannot decide which part fits. Choose which version to keep for each conflict. If a choice depends on another repeat becoming unique, select that change too. Return to the parent to keep selected changes. On protected main, the musician reviews and adopts the final choices. Ctrl+Z and Ctrl+Y operate on the open take after reopening. Existing unpaired songs stay editable.
 
 ### Opening a Roomful project
 

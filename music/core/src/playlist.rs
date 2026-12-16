@@ -40,6 +40,38 @@ pub struct Panel {
     pub pins: BTreeSet<String>,
 }
 
+/// Expose declared controls even before a value has been written. Merely
+/// opening or pinning one must not materialize defaults in the signal path.
+pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
+    let mut params = BTreeMap::new();
+    match spec["op"].as_str() {
+        Some("stock") => params.extend(crate::stock::defaults().as_object().unwrap().clone()),
+        Some("processor") => {
+            for control in spec["spec"]["controls"].as_array().into_iter().flatten() {
+                if let Some(name) = control["name"]
+                    .as_str()
+                    .filter(|n| !matches!(*n, "gate" | "freq"))
+                {
+                    // Level scales the note's velocity, independently of the free-running default.
+                    params.insert(
+                        name.into(),
+                        if name == "level" {
+                            json!(1.0)
+                        } else {
+                            control["default"].clone()
+                        },
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(explicit) = spec["params"].as_object() {
+        params.extend(explicit.clone());
+    }
+    params
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
@@ -326,10 +358,11 @@ impl Playlist {
         let tracks = score.get("tracks").map(object).transpose()?;
         for (id, panel) in &self.panels {
             let spec = &score["instruments"][id];
+            let controls = instrument_controls(spec);
             ensure!(
                 spec.is_object()
                     && valid_id(&panel.name)
-                    && panel.pins.iter().all(|k| spec["params"].get(k).is_some()),
+                    && panel.pins.iter().all(|k| controls.contains_key(k)),
                 "Panel {id} needs an instrument and existing parameters"
             );
         }

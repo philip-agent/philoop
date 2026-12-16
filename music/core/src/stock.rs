@@ -5,6 +5,16 @@ use serde_json::Value;
 use std::sync::Arc;
 pub(crate) struct Stock;
 
+const WAVE: &str = "sine";
+const GAIN: f64 = 0.2;
+const ATTACK: f64 = 0.005;
+const RELEASE: f64 = 0.1;
+const SEED: u64 = 1;
+
+pub(crate) fn defaults() -> Value {
+    serde_json::json!({"wave":WAVE,"attack":ATTACK,"release":RELEASE,"gain":GAIN,"seed":SEED})
+}
+
 pub(crate) fn validate(n: &Value) -> Result<()> {
     ensure!(
         crate::arrange::object(n)?
@@ -82,17 +92,18 @@ impl Processor for Stock {
         _: u64,
     ) -> Result<(Arc<dyn Voice>, u64)> {
         let p = &spec["params"];
-        let release = (p["release"].as_f64().unwrap_or(0.1) * rate as f64).round() as u64;
+        let release = (p["release"].as_f64().unwrap_or(RELEASE) * rate as f64).round() as u64;
         let osc = Oscillator {
-            wave: p["wave"].as_str().unwrap_or("sine").into(),
+            wave: p["wave"].as_str().unwrap_or(WAVE).into(),
             frequency: 440. * 2f64.powf((n["pitch"].as_f64().context("pitch")? - 69.) / 12.)
                 / rate as f64,
-            gain: p["gain"].as_f64().unwrap_or(0.2) * n["velocity"].as_f64().context("velocity")?
+            gain: p["gain"].as_f64().unwrap_or(GAIN)
+                * n["velocity"].as_f64().context("velocity")?
                 / 127.,
-            attack: p["attack"].as_f64().unwrap_or(0.005) * rate as f64,
+            attack: p["attack"].as_f64().unwrap_or(ATTACK) * rate as f64,
             gate: stop - start,
             release,
-            seed: id.bytes().fold(p["seed"].as_u64().unwrap_or(1), |a, b| {
+            seed: id.bytes().fold(p["seed"].as_u64().unwrap_or(SEED), |a, b| {
                 a.wrapping_mul(31) ^ b as u64
             }),
         };

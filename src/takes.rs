@@ -211,7 +211,25 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         };
         compatible(now) && compatible(source)
     };
-    for mut edit in ep::difference(base, incoming) {
+    // The first pin may create the optional panels map. Compare individual
+    // instruments even when the map was absent at the fork. Use the actual
+    // score for application and history so earlier projects keep their shape.
+    let changes = if start.is_object()
+        && source.is_object()
+        && start["panels"].is_object() != source["panels"].is_object()
+    {
+        let with_panels = |v: &Value| {
+            let mut copy = v.clone();
+            if copy["playlist"]["panels"].is_null() {
+                copy["playlist"]["panels"] = json!({});
+            }
+            copy
+        };
+        ep::difference(&with_panels(base), &with_panels(incoming))
+    } else {
+        ep::difference(base, incoming)
+    };
+    for mut edit in changes {
         let path = edit["path"].clone();
         let old = at(base, &path);
         let current = at(target, &path);
@@ -431,12 +449,12 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
             }
             let prior = original.placements.get(id);
             for (key, n) in &pattern.events {
-                if prior == Some(place)
-                    && original
-                        .patterns
-                        .get(&place.pattern)
-                        .and_then(|p| p.events.get(key))
-                        == Some(n)
+                if prior.is_some_and(|p| p.tick == place.tick)
+                    && prior
+                        .and_then(|p| original.patterns.get(&p.pattern))
+                        .is_some_and(|p| {
+                            p.instrument == pattern.instrument && p.events.get(key) == Some(n)
+                        })
                 {
                     continue;
                 }
