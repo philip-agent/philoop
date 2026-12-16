@@ -371,7 +371,13 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
         }
         _ => cmd["edits"].as_array().context("Missing edits")?.clone(),
     };
-    let mut base = json!({"playlist":data.playlist, "tracks":data.tracks,"instruments":data.instruments, "effects":{}, "clips":{}});
+    let mut base = json!({"playlist":data.playlist, "tracks":data.tracks,"instruments":{}, "effects":{}, "clips":{}});
+    // A display projection is deliberately not an executable processor.
+    // Project only mutable parameters through the edit service. Keep the
+    // declared defaults on each instrument, including untouched siblings.
+    for (id, node) in data.instruments.as_object().into_iter().flatten() {
+        base["instruments"][id] = json!({"params":node["params"]});
+    }
     // Only graph declarations are editable in these views. Compiled
     // processor source and executable data never enter this proposal.
     for change in &mut changes {
@@ -407,7 +413,11 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
     for (key, node) in next["effects"].as_object().into_iter().flatten() {
         data.effects[key] = node.clone();
     }
-    data.instruments = next["instruments"].take();
+    for (id, row) in next["instruments"].as_object().into_iter().flatten() {
+        if data.instruments.get(id).is_some() {
+            data.instruments[id]["params"] = row["params"].clone();
+        }
+    }
     data.tracks = next["tracks"].take();
     for track in &mut song.tracks {
         let row = &data.tracks[&track.id];

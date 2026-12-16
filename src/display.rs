@@ -209,6 +209,15 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                 // Never copy compiler artifacts and executable bytes to the GUI.
                 data[kind][id] =
                     json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
+                if kind == "instruments" && node["op"] == "processor" {
+                    // Pass through only the UI's numeric control declarations.
+                    // Scheduled pitch and gate are written by the note lane.
+                    let controls = node["spec"]["controls"].as_array().into_iter().flatten()
+                        .filter(|c| !matches!(c["name"].as_str(), Some("freq"|"gate")))
+                        .map(|c|json!({"name":c["name"],"default":c["default"],"min":c["min"],"max":c["max"]}))
+                        .collect::<Vec<_>>();
+                    data[kind][id]["spec"] = json!({"controls":controls});
+                }
             }
         }
         data

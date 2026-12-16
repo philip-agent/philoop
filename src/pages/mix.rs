@@ -561,6 +561,9 @@ impl Studio {
                 let mut pinned = settings.pins.contains(key);
                 let pin = ui.checkbox(&mut pinned, "Pin");
                 self.pages.probe(&format!("pin-{key}"), pin.rect.center());
+                #[cfg(test)]
+                self.pages
+                    .probe(&format!("pin-{id}-{key}"), pin.rect.center());
                 if pin.changed() {
                     if pinned {
                         settings.pins.insert(key.into());
@@ -577,9 +580,23 @@ impl Studio {
                     let response = ui.add(DragValue::new(&mut number));
                     released(&response, number, self.pages.gesture_epoch).map(Value::from)
                 } else if let Some(mut number) = value.as_f64() {
-                    let response = ui.add(DragValue::new(&mut number).speed(0.005));
+                    let mut control = DragValue::new(&mut number).speed(0.005);
+                    if let Some(c) = spec["spec"]["controls"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|c| c["name"] == key)
+                    {
+                        if let (Some(min), Some(max)) = (c["min"].as_f64(), c["max"].as_f64()) {
+                            control = control.range(min..=max);
+                        }
+                    }
+                    let response = ui.add(control);
                     self.pages
                         .probe(&format!("param-{key}"), response.rect.center());
+                    #[cfg(test)]
+                    self.pages
+                        .probe(&format!("param-{id}-{key}"), response.rect.center());
                     released(&response, number, self.pages.gesture_epoch).map(Value::from)
                 } else if key == "wave" && spec["op"] == "stock" {
                     let mut next = None;
@@ -617,6 +634,9 @@ impl Studio {
         });
         self.pages
             .probe("more-parameters", more.header_response.rect.center());
+        #[cfg(test)]
+        self.pages
+            .probe(&format!("more-{id}"), more.header_response.rect.center());
     }
 
     pub(super) fn source_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {

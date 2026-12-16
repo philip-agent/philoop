@@ -1669,3 +1669,131 @@ fn stock_default_release_pin_and_drag() {
     );
     eprintln!("Unwritten release exposed and pinned. Attack unchanged for 6000 frames. Undo and Redo matched all 768000 frames on reopen.");
 }
+
+#[test]
+#[ignore = "Run explicitly with the reviewed typed compiler"]
+fn typed_flare_default_control_on_real_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let mut agent = philoop::Desk::default();
+    let mut call = |cmd: Value| agent.request(&cmd, false).unwrap();
+    let new = call(json!({"op":"new","path":path,"playlist":true,"bars":1,"bpm":120}));
+    let spec = philoop::typed::template("instrument").unwrap();
+    let typed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone()).unwrap();
+    let build =
+        |id: &str| json!({"id":id,"spec":spec,"authorized_digest":typed.digest(),"params":{}});
+    let built = call(
+        json!({"op":"change","token":new["token"],"processors":[build("low"),build("bright")],"edits":[
+            {"path":["tracks","duo"],"value":{"name":"Two voices","instruments":["low","bright"]}},
+            {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["edge"]}},
+            {"path":["playlist","panels","bright"],"value":{"name":"Answer","pins":[]}},
+            {"path":["playlist","patterns","phrase"],"value":{"name":"Phrase","instrument":"low","length":3840,"events":{"x":{"tick":0,"duration":960,"pitch":43,"velocity":80}}}},
+            {"path":["playlist","placements","first"],"value":{"pattern":"phrase","tick":0,"lane":2}}
+        ]}),
+    );
+    let opened = call(json!({"op":"inspect"}));
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"open","path":path}),
+        Output::Manual,
+    )
+    .unwrap();
+    let mut d = Desktop { app, dir };
+    let mut film = motion::Film("flare", 0);
+    let enter = |d: &mut Desktop| {
+        d.wait(|s| !s.opening() && !s.reloading && !s.bridge.unsettled());
+        for id in built["identities"].as_array().unwrap() {
+            d.app.send(json!({"op":"authorize","identity":id}));
+            saved(d);
+        }
+        click(d, "first");
+        click(d, "Controls");
+    };
+    let view = |d: &Desktop, id: &str| {
+        let node = &data(d).instruments[id];
+        let projection = node.to_string();
+        for key in ["source", "artifact", "dependencies", "compiler", "identity"] {
+            assert!(!projection.contains(key), "{projection}");
+        }
+        let controls = philoop_music::playlist::instrument_controls(node);
+        assert!(!controls.contains_key("freq") && !controls.contains_key("gate"));
+        controls["edge"].as_f64().unwrap()
+    };
+    let hear = |d: &mut Desktop| {
+        d.app.position = 0;
+        d.space();
+        d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+        let audio = d.pull(8192);
+        d.space();
+        saved(d);
+        audio
+    };
+    enter(&mut d);
+    assert!((view(&d, "low") - 0.3).abs() < 1e-6);
+    assert!((view(&d, "bright") - 0.3).abs() < 1e-6);
+    assert!(d.app.pages.probes.contains_key("param-low-edge"));
+    let original = hear(&mut d);
+    assert!(original.iter().flatten().any(|v| v.abs() > 0.01));
+    film.snap(&mut d, "Agent-created Flare · pinned edge defaults to 0.3");
+    click(&mut d, "more-bright");
+    for _ in 0..15 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.pages.probes.contains_key("param-bright-edge"));
+    assert_eq!(token(&d), opened["token"]);
+    let t = token(&d);
+    click(&mut d, "pin-bright-edge");
+    settle(&mut d, &t);
+    let pinned = call(json!({"op":"inspect"}));
+    assert_eq!(
+        pinned["score"]["instruments"],
+        opened["score"]["instruments"]
+    );
+    assert_eq!(
+        pinned["score"]["playlist"]["panels"]["bright"]["pins"],
+        json!(["edge"])
+    );
+    assert!(hear(&mut d) == original);
+    film.snap(
+        &mut d,
+        "Second sparse instrument pinned · both parameter maps still empty",
+    );
+    let t = token(&d);
+    let lock = lock_writer(&d);
+    drag(&mut d, "param-low-edge", vec2(43., 0.));
+    assert!(d.app.pages.saves.active());
+    let edge = view(&d, "low");
+    assert!(edge > 0.3);
+    assert!((view(&d, "bright") - 0.3).abs() < 1e-6);
+    assert_eq!(token(&d), t);
+    film.snap(
+        &mut d,
+        "Saving · edited edge shown while the second voice keeps its own default",
+    );
+    drop(lock);
+    settle(&mut d, &t);
+    let saved = call(json!({"op":"inspect"}));
+    assert_eq!(saved["score"]["instruments"]["low"]["params"]["edge"], edge);
+    assert_eq!(saved["score"]["instruments"]["bright"]["params"], json!({}));
+    let changed = hear(&mut d);
+    assert!(changed != original);
+    let render = call(json!({"op":"preview","token":saved["token"],"start":0,"stop":8192}));
+    let expected: Vec<[f32; 2]> =
+        serde_json::from_value(render["targets"][render["target"].as_str().unwrap()].clone())
+            .unwrap();
+    compare(&changed, &expected);
+    for (key, want) in [(Key::Z, &original), (Key::Y, &changed)] {
+        d.app.send(json!({"op":"open","path":path}));
+        enter(&mut d);
+        let prior = token(&d);
+        d.key(key, Modifiers::COMMAND);
+        settle(&mut d, &prior);
+        let shown = view(&d, "low");
+        assert!((shown - if key == Key::Z { 0.3 } else { edge }).abs() < 1e-6);
+        compare(&hear(&mut d), want);
+        film.snap(
+            &mut d,
+            &format!("Reopened · Ctrl+{key:?} · edge {shown:.3} · 8192 reference frames match"),
+        );
+    }
+}
