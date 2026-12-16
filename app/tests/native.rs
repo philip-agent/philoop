@@ -8,7 +8,18 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
+    sync::RwLock,
 };
+
+// A fork can briefly inherit another test's writable copy of an executable.
+// Linux then rejects that test's exec with ETXTBSY. Keep copies and launches
+// apart, releasing the lock before waiting for either child.
+static EXECUTABLES: RwLock<()> = RwLock::new(());
+
+fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    let _launch = EXECUTABLES.read().unwrap();
+    cmd.spawn()
+}
 
 fn app(root: &Path, name: &str) -> Command {
     let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -29,6 +40,7 @@ fn app(root: &Path, name: &str) -> Command {
 }
 fn package() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
+    let _copy = EXECUTABLES.write().unwrap();
     for program in [
         env!("CARGO_BIN_EXE_philoop"),
         env!("CARGO_BIN_EXE_philoop-agent"),
@@ -43,7 +55,7 @@ fn package() -> Result<tempfile::TempDir> {
 struct Client(Child, BufReader<ChildStdout>);
 impl Client {
     fn new(mut cmd: Command) -> Result<Self> {
-        let mut p = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut p = spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
         let stdout = BufReader::new(p.stdout.take().unwrap());
         Ok(Self(p, stdout))
     }
@@ -83,7 +95,10 @@ fn run_desktop(
     if play {
         cmd.arg("--play");
     }
-    let output = cmd.output()?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = spawn(&mut cmd)?.wait_with_output()?;
     ensure!(
         output.status.success(),
         "{}",
@@ -350,13 +365,15 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     if typed {
         let compiler = std::env::var_os("PHILOOP_PYTHON_COMPILER")
             .expect("Supply a reviewed Philoop compiler");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            fs::copy(compiler, root.join("philoop-python.exe"))?;
+            let name = format!("philoop-python{}", std::env::consts::EXE_SUFFIX);
+            let _copy = EXECUTABLES.write().unwrap();
+            fs::copy(compiler, root.join(name))?;
             cmd.env("PATH", "").current_dir(root.join("data"));
             fs::create_dir_all(root.join("data"))?;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         cmd.env("PHILOOP_PYTHON_COMPILER", compiler);
     } else {
         let tc = philoop_engine::processor::Toolchain::discover();
@@ -710,7 +727,11 @@ fn first_launch_ignores_unrelated_environment() -> Result<()> {
     cmd.env_remove("PHILOOP_HOME").env("ROOMFUL_HOME", &old);
     let mut agent = Client::new(cmd)?;
     let opened = agent.call(json!({"op":"demo","playlist":false}))?;
-    let expected = root.join("Philoop").join(&demo).canonicalize()?;
+    #[cfg(target_os = "macos")]
+    let base = root.join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
+    let base = root;
+    let expected = base.join("Philoop").join(&demo).canonicalize()?;
     assert_eq!(Path::new(opened["workspace"].as_str().unwrap()), expected);
     assert_eq!(fs::read(old.join(&demo))?, b"existing song");
     Ok(())

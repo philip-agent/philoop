@@ -13,7 +13,7 @@ fn main() {
     for value in [bytes + 40, 22, 40, n, n * 2, 0x200001, 0, bytes, 0, 0, 0, 0] {
         data.extend(value.to_le_bytes());
     }
-    for row in icon::pixels().chunks(n as usize * 4).rev() {
+    for row in icon::pixels(n).chunks(n as usize * 4).rev() {
         for px in row.chunks(4) {
             data.extend([px[2], px[1], px[0], px[3]]);
         }

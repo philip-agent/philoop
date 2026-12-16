@@ -55,6 +55,22 @@ pub(super) fn directory(path: &Path) -> Result<PathBuf> {
             }
             Component::Normal(_) => {
                 result.push(part);
+                // macOS hands out /var/folders/... for temporary work. Only
+                // translate the two system links, checking every real prefix
+                // and still refusing links inside the selected project.
+                #[cfg(target_os = "macos")]
+                if (result == Path::new("/var") || result == Path::new("/tmp"))
+                    && result.is_symlink()
+                {
+                    let base = Path::new("/private");
+                    let target = base.join(part);
+                    ensure!(
+                        Path::new("/").join(fs::read_link(&result)?) == target,
+                        "unexpected macOS temporary directory link"
+                    );
+                    plain(base, true)?.context("missing macOS system directory")?;
+                    result = target;
+                }
                 plain(&result, true)?;
             }
             _ => result.push(part),
@@ -707,6 +723,21 @@ pub fn run(request: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_scratch_directories_accept_only_the_system_aliases() -> Result<()> {
+        for alias in ["/var", "/tmp"] {
+            assert_eq!(directory(Path::new(alias))?, fs::canonicalize(alias)?);
+        }
+        let tmp = tempfile::tempdir_in("/tmp")?;
+        let nested = tmp.path().join("var");
+        std::os::unix::fs::symlink("/private/var", &nested)?;
+        assert_eq!(directory(tmp.path())?, tmp.path().canonicalize()?);
+        assert!(directory(&nested.join("store")).is_err());
+        assert!(directory(&nested.join("../store")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn changing_any_entry_invalidates_the_whole_plan_before_unlinking() -> Result<()> {

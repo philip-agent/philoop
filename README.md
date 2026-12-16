@@ -6,6 +6,8 @@ Philoop is a Rust desktop music editor. You and an agent can work on separate ta
 
 **Windows portable folder** — Open `philoop.exe`. Keep the folder together. The desktop uses `philoop-output.exe` for playback and `philoop-agent.exe` for local agent work.
 
+**macOS 15 or later** — In [GitHub Actions](https://github.com/philip-roy-jones/philoop/actions/workflows/rust.yml), open a successful run and download `Philoop-macOS-arm64.zip` for Apple Silicon or `Philoop-macOS-x86_64.zip` for Intel. Extract the ZIP and keep `Philoop.app` intact. These development builds use ad hoc signing. macOS may block downloaded copies because they lack Developer ID signing and Apple notarization. You can also [build the app locally](docs/testing.md#macos-application).
+
 **From source** — Use a trusted checkout and stable Rust. Linux device builds need ALSA development headers. Run these commands from the repository root.
 
 ```sh
@@ -21,13 +23,13 @@ Open `target/release/philoop` (`philoop.exe` on Windows). To build a Windows por
 
 The script builds and checks the folder with synthetic music. You can play and edit songs without installing a DSP compiler. The optional typed Python compiler is written in Rust. No Python interpreter is required.
 
-On first launch Philoop creates **After Hours** in `Philoop/Demos/After Hours` under `LOCALAPPDATA` or `~/.local/share`. Set `PHILOOP_HOME` to choose a different home. Playback and agent tools wait for you to start them.
+On first launch Philoop creates **After Hours** in `Philoop/Demos/After Hours` under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `~/.local/share` on Linux. Set `PHILOOP_HOME` to choose a different home. Playback and agent tools wait for you to start them.
 
 ## Try one change
 
 1. Press **Space** to hear the beat. In **Playlist**, double-click the last **Pocket** block.
 2. In **Material**, open the **Piano Roll**, select a snare hit and check **This hit only**. Drag the hit slightly later.
-3. Compare the last repeat with the previous one. The other seven repeats still share their original timing. Press **Ctrl+Z** to hear the original and **Ctrl+Y** to restore the edit.
+3. Compare the last repeat with the previous one. The other seven repeats still share their original timing. Press **Ctrl+Z** to hear the original and **Ctrl+Y** to restore the edit. On Mac, use **Command+Z** and **Shift+Command+Z**.
 
 Explore **Controls**, **Graph** and **Source** to change the instrument behind the notes. The [editor guide](docs/editor.md) covers all five pages, saving, recovery and the classic timeline.
 

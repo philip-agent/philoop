@@ -76,7 +76,8 @@ try {
         throw 'Expected only the root workspace lockfile.'
     }
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','AGENTS.md','README.md',
-        'docs/editor.md','docs/agent-api.md','docs/testing.md','tools/audit.ps1','tools/package.ps1','app/src/actions.rs','app/src/bench.rs','app/src/bridge.rs',
+        'docs/editor.md','docs/agent-api.md','docs/testing.md','tools/audit.ps1','tools/package.ps1','tools/package-macos.sh',
+        'app/src/actions.rs','app/src/bench.rs','app/src/bridge.rs',
         'app/src/lib.rs','app/src/mcp.rs','app/src/typed.rs','app/src/rehearsal/processors.rs','app/src/rehearsal/processors/feedback.rs',
         'app/src/rehearsal/processors/python.rs','app/tests/native.rs','app/tests/playlist_agent.rs','Cargo.toml','Cargo.lock',
         'audio/AGENTS.md','audio/README.md','tests/fixtures/processors/arc.json',

@@ -20,7 +20,19 @@ cargo test -p philoop-engine --release --locked --no-default-features --target-d
 
 With default Cargo settings, `target/release/philoop-render describe --section transport` should still report playback. The CLI in `target/file-only/release` should list only rehearsal. On Windows, run `.\tests\package-paths.ps1 -Scratch .\dist\package-regression` after these checks with a new scratch directory. It tests a configured host build, stale release files and mismatched helpers.
 
-The [root workflow](../.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows and Linux. It points the independent Stage, Batch and rehearsal tests at the workspace CLI and audio helper. It builds the container from the Philoop root and stages the portable product on Windows. Component manuals use paths relative to their component directory.
+The [root workflow](../.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows, Linux and both Mac architectures. It points the independent Stage, Batch and rehearsal tests at the workspace CLI and audio helper. It builds the container on Linux, stages the portable folder on Windows and uploads each Mac ZIP after the corresponding native job passes its tests. Component manuals use paths relative to their component directory.
+
+## macOS application
+
+Use a native Mac shell, stable Rust, Xcode Command Line Tools and `jq`. From a trusted checkout, choose a new destination directory.
+
+```sh
+bash tools/package-macos.sh dist/mac
+```
+
+The script builds `Philoop.app` and a ZIP for the host architecture with a macOS 15 deployment target. The six programs live together in `Philoop.app/Contents/MacOS`. For a local MCP client, select the absolute path to `philoop-agent` in that directory and pass `--mcp`. Guides, licenses and editable templates are in `Contents/Resources`. Keep your working copies of songs and processors outside the signed app.
+
+The script checks native architectures and ad hoc signatures, unpacks the ZIP into another directory and rehearses the desktop with synthetic stereo audio. The package tests compare playback and export, exercise CLI and MCP edits and build the reviewed typed instruments with an empty search path. The workflow also tests recovery and file-only operation. These checks run without opening an audio device. Before a public release, verify Finder launch, playback, latency and recording permissions on hardware. The optional Windows x64 VST3 adapter is unavailable on macOS.
 
 ## Workflow checks
 
