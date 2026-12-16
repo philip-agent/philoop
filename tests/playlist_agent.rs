@@ -969,3 +969,48 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let main = root.join("main.sqlite");
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let created = cli.call(json!({"op":"new","path":main,"bars":1}))?;
+    let first = cli.call(json!({"op":"fork","token":created["token"],"paired":true}))?;
+    let changed = cli.call(json!({"op":"arrange","token":first["token"],"edits":[
+        {"path":["tracks","backing","gain"],"value":0.6},
+        {"path":["tracks","backing","pan"],"value":0.8}
+    ]}))?;
+    let undo = cli.call(json!({"op":"undo","token":changed["token"],"checked":first["digest"]}))?;
+    let redo = cli.call(json!({"op":"redo","token":undo["token"],"checked":changed["digest"]}))?;
+    assert_eq!(changed["digest"], redo["digest"]);
+    let copy = root.join("broken.sqlite");
+    for seq in [1, 3] {
+        for alter in [
+            "UPDATE sound_inverses SET inverse=json_set(inverse,'$[0].value',0.12)",
+            "UPDATE sound_inverses SET inverse=json_remove(inverse,'$[1]')",
+            "UPDATE sound_inverses SET inverse=json_set(inverse,'$[0].path[2]','foo')",
+            "UPDATE sound_inverses SET inverse=json_array(json_extract(inverse,'$[1]'),json_extract(inverse,'$[0]'))",
+            "UPDATE changes SET edits=json_array(json_extract(edits,'$[1]'),json_extract(edits,'$[0]'))",
+            "DELETE FROM sound_inverses",
+        ] {
+            std::fs::copy(first["workspace"].as_str().unwrap(), &copy)?;
+            let db=rusqlite::Connection::open(&copy)?;
+            assert_eq!(db.execute(&format!("{alter} WHERE sequence=?"),[seq])?,1);
+            drop(db);
+            let before = std::fs::read(&copy)?;
+            let open = json!({"op":"open","path":copy});
+            assert!(cli.call(open.clone()).is_err());
+            assert!(mcp.call(open).is_err());
+            assert!(philoop_music::Session::open_native(&copy,"musician",philoop_music::Stop::default()).is_err());
+            for op in ["inspect","preview_revert","undo","edit"] {
+                let request=json!({"op":op,"expected":redo["token"],"target":redo["token"],"actor":"musician","checked":undo["digest"],"edits":[{"path":["tracks","backing","gain"],"value":0.3}]});
+                assert!(philoop_music::project(&copy,request).is_err(),"{alter} at {seq} accepted by {op}");
+            }
+            assert_eq!(std::fs::read(&copy)?,before);
+        }
+    }
+    Ok(())
+}

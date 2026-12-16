@@ -40,6 +40,33 @@ pub(crate) struct Verified {
     pub end: i64,
 }
 
+// Snapshot only rows named by the forward log. Never use an alleged inverse
+// to reconstruct its own preimage. Keep map omission, processor identity
+// and panel cleanup visible to the ordinary score differencer.
+fn touched(score: &Value, edits: &[Value]) -> Result<Value> {
+    let mut rows = json!({});
+    for edit in edits {
+        let path = &edit["path"];
+        let kind = path[0].as_str().context("missing receipt path")?;
+        let Some(collection) = score.get(kind) else {
+            continue;
+        };
+        if let Some(id) = path[1].as_str() {
+            if rows.get(kind).is_none() {
+                rows[kind] = json!({});
+            }
+            if let Some(row) = collection.get(id) {
+                if rows[kind].get(id).is_none() {
+                    rows[kind][id] = row.clone();
+                }
+            }
+        } else {
+            rows[kind] = collection.clone();
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) fn verify(
     path: &Path,
     tx: &Transaction,
@@ -86,16 +113,37 @@ pub(crate) fn verify(
     let mut selected = None;
     let mut current = None;
     let mut query = tx.prepare(
-        "SELECT c.seq,c.edits,h.position,h.score FROM
+        "SELECT c.seq,c.edits,h.position,h.score,i.inverse FROM
     (SELECT 0 AS seq,'[]' AS edits UNION ALL SELECT sequence,edits FROM changes) c
-    LEFT JOIN history h ON h.sequence=c.seq ORDER BY c.seq",
+    LEFT JOIN history h ON h.sequence=c.seq
+    LEFT JOIN sound_inverses i ON i.sequence=c.seq ORDER BY c.seq",
     )?;
     let mut rows = query.query([])?;
     for seq in 0..=last {
         let row = rows.next()?.context("missing history")?;
         ensure!(row.get::<_, u64>(0)? == seq, "history gap");
         let edits: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let inverse = row.get::<_, Option<String>>(4)?;
+        let before = inverse
+            .as_ref()
+            .map(|_| touched(&score, &edits))
+            .transpose()?;
         apply(&mut score, &edits)?;
+        if let (Some(before), Some(encoded)) = (before, inverse) {
+            let after = touched(&score, &edits)?;
+            let prior: Vec<Value> = serde_json::from_str(&encoded)?;
+            ensure!(
+                seq > 0
+                    && difference(&before, &after) == edits
+                    && difference(&after, &before) == prior,
+                "sound receipt differs from revision {seq}"
+            );
+        } else {
+            ensure!(
+                seq == 0 || score.get("playlist").is_none(),
+                "missing Playlist receipt for revision {seq}"
+            );
+        }
         if let Some(pos) = row.get::<_, Option<i64>>(2)? {
             ensure!(
                 pos == next && (pos == 0) == (seq == 0),
