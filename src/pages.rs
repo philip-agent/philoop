@@ -465,6 +465,7 @@ impl Studio {
                             let id = fresh_id();
                             let p = Pattern {
                                 variation_of: None,
+                                local_events: None,
                                 name: format!("{name} {}", d.playlist.patterns.len() + 1),
                                 instrument: key.clone(),
                                 length: BAR,

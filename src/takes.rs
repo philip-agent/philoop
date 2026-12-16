@@ -130,8 +130,18 @@ fn merge_copy(
     let wrap = |pattern: &Value| json!({"playlist":{"patterns":{"part":pattern}}});
     let mut merged = wrap(current);
     let original = wrap(base);
+    let mut local: BTreeSet<String> =
+        serde_json::from_value(incoming["local_events"].clone()).unwrap_or_default();
     for edit in ep::difference(&original, &wrap(incoming)) {
         let p = &edit["path"];
+        if p[3] == "events" {
+            if let Some(id) = p[4].as_str() {
+                local.insert(id.to_owned());
+            }
+        }
+        if p[3] == "local_events" {
+            continue;
+        }
         let prior = at(&original, p);
         let now = at(&merged, p);
         if now == edit.get("value") {
@@ -146,6 +156,7 @@ fn merge_copy(
         merged = ep::apply_edits(&merged, &[edit])
             .context("An event was removed. Review the current placement before combining")?;
     }
+    merged["playlist"]["patterns"]["part"]["local_events"] = json!(local);
     Ok(merged["playlist"]["patterns"]["part"].take())
 }
 

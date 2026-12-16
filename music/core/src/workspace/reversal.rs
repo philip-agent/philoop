@@ -89,6 +89,72 @@ fn matches_edits(actual: Vec<Value>, expected: &[Value]) -> bool {
             .all(|(a, b)| crate::score::same(Some(a), Some(b)))
 }
 
+// A new occurrence variation copies its parent's current notes at one
+// point in history. Carry the inverse only into hits known to have been
+// inherited at that point. Independent pattern copies are never followed.
+fn inherit(
+    current: &Value,
+    inverse: &[Value],
+    inherited: &mut Vec<Value>,
+    edit: &Value,
+    pos: u64,
+) -> Result<()> {
+    let p = &edit["path"];
+    if p[0] != "playlist" || p[1] != "patterns" {
+        return Ok(());
+    }
+    let Some(id) = p[2].as_str() else {
+        return Ok(());
+    };
+    for hit in inherited.iter() {
+        let h = &hit["path"];
+        if h[2] == id
+            && (p[3].is_null()
+                || p[3] == "variation_of"
+                || p[3] == "local_events"
+                || (p[3] == "events" && (p[4].is_null() || p[4] == h[4])))
+        {
+            anyhow::bail!(
+                "sound reversal conflict at sequence {pos} on variation {id}, event {}",
+                h[4]
+            );
+        }
+    }
+    if !p[3].is_null() {
+        return Ok(());
+    }
+    let copy = &edit["value"];
+    let Some(parent) = copy["variation_of"].as_str() else {
+        return Ok(());
+    };
+    let mut more = vec![];
+    for undo in inverse.iter().chain(inherited.iter()) {
+        let path = &undo["path"];
+        if path[0] != "playlist"
+            || path[1] != "patterns"
+            || path[2] != parent
+            || path[3] != "events"
+        {
+            continue;
+        }
+        let event = path[4].as_str().context("Ambiguous variation dependency")?;
+        ensure!(
+            copy["local_events"]
+                .as_array()
+                .is_some_and(|list| !list.iter().any(|v| v == event))
+                && copy["events"].get(event)
+                    == current["playlist"]["patterns"][parent]["events"].get(event)
+                && current["playlist"]["patterns"][id]["variation_of"] == parent,
+            "sound reversal conflict at sequence {pos} on variation {id}, event {event}"
+        );
+        let mut propagated = undo.clone();
+        propagated["path"][2] = Value::from(id);
+        more.push(propagated);
+    }
+    inherited.extend(more);
+    Ok(())
+}
+
 pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>> {
     let mut db = connect(path, false)?;
     let tx = db.transaction()?;
@@ -109,7 +175,8 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
     let (inverse,edits):(String,String)=tx.query_row(
         "SELECT i.inverse,c.edits FROM sound_inverses i JOIN changes c USING(sequence) WHERE i.sequence=?",
         [seq], |row| Ok((row.get(0)?,row.get(1)?))).context("no reversible sound receipt for target")?;
-    let inverse: Vec<Value> = serde_json::from_str(&inverse)?;
+    let mut inverse: Vec<Value> = serde_json::from_str(&inverse)?;
+    let mut inherited = Vec::new();
     let original: Vec<Value> = serde_json::from_str(&edits)?;
     let keys = original.iter().map(key).collect::<Result<BTreeSet<_>>>()?;
     let cancelled = if current.get("playlist").is_some() {
@@ -129,6 +196,7 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
         }
         for edit in serde_json::from_str::<Vec<Value>>(&row.get::<_, String>(1)?)? {
             let k = key(&edit)?;
+            inherit(current, &inverse, &mut inherited, &edit, pos)?;
             let overlap = (1..=k.len()).any(|n| keys.contains(&k[..n]))
                 || keys
                     .range(k.clone()..)
@@ -149,6 +217,7 @@ pub(super) fn load(path: &Path, r: &Value, current: &Value) -> Result<Vec<Value>
             && matches_edits(difference(current, &prior), &inverse),
         "sound receipt no longer matches the current score"
     );
+    inverse.extend(inherited);
     Ok(inverse)
 }
 

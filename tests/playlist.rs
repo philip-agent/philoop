@@ -889,7 +889,74 @@ fn sibling_occurrence_and_shared_choice_merge_both_ways() -> Result<()> {
                 &local[offset + 24000..offset + 36000]
             );
         }
-        eprintln!("Local first {local_first}, verified eight kick and snare windows, sibling identities, partial and conflict refusal, reopened Undo and Redo");
+        // The original shared receipt may predate a later detached snare.
+        let kick = if local_first { &reopened } else { &prior };
+        let mut fresh = Desk::default();
+        let loaded = fresh.request(&json!({"op":"open","path":path}), false)?;
+        let alone = fresh.request(
+            &json!({"op":"reverse_edit","token":loaded["token"],"target":kick["token"]}),
+            false,
+        )?;
+        let actual = hear(&fresh, &alone)?;
+        for bar in 0..8 {
+            let window = bar * 96000..(bar + 1) * 96000;
+            assert_eq!(
+                actual[window.clone()],
+                local[window],
+                "snare-only audio bar {bar}"
+            );
+        }
+        assert_eq!(alone["score"], children[1].2["score"]);
+        let reloaded = fresh.request(&json!({"op":"open","path":path}), false)?;
+        let redo = fresh.request(
+            &json!({"op":"reverse_edit","token":reloaded["token"],"target":alone["token"]}),
+            false,
+        )?;
+        assert_eq!(redo["score"], head["score"]);
+        assert_eq!(hear(&fresh, &redo)?, after_audio);
+        if !local_first {
+            let pattern = &head["score"]["playlist"]["placements"]["beat7"]["pattern"];
+            let mut edited = redo;
+            for velocity in [75, 18] {
+                edited=fresh.request(&json!({"op":"set_hit","token":edited["token"],"selection":{"pattern":pattern,"event":"36-0","placement":"beat7"},"velocity":velocity}),false)?;
+            }
+            assert!(fresh
+                .request(
+                    &json!({"op":"reverse_edit","token":edited["token"],"target":kick["token"]}),
+                    false
+                )
+                .is_err());
+            assert_eq!(philoop::snapshot(&path, None)?["token"], edited["token"]);
+        }
+        eprintln!("Local first {local_first}, all 768000 snare-only frames match after selective kick reversal and reopen. Redo restores both choices.");
+    }
+    Ok(())
+}
+
+#[test]
+fn selective_undo_respects_independent_clones_and_explicit_local_decisions() -> Result<()> {
+    for independent in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let (mut desk, base) = song(dir.path())?;
+        let kick=desk.request(&json!({"op":"set_pattern_hit","token":base["token"],"selection":{"pattern":"beat","event":"36-0"},"velocity":18}),false)?;
+        let next = if independent {
+            desk.request(&json!({"op":"clone_pattern","token":kick["token"],"id":"ending","placement":"beat7"}),false)?
+        } else {
+            desk.request(&json!({"op":"set_hit","token":kick["token"],"selection":{"pattern":"beat","placement":"beat7","event":"38-4"},"velocity":41}),false)?
+        };
+        let mix=desk.request(&json!({"op":"arrange","token":next["token"],"edits":[{"path":["tracks","kit","gain"],"value":0.39}]}),false)?;
+        let undo = desk.request(
+            &json!({"op":"reverse_edit","token":mix["token"],"target":kick["token"]}),
+            false,
+        )?;
+        let list = &undo["score"]["playlist"];
+        let last = list["placements"]["beat7"]["pattern"].as_str().unwrap();
+        assert_eq!(
+            list["patterns"][last]["events"]["36-0"]["velocity"],
+            if independent { 18 } else { 105 }
+        );
+        assert_eq!(list["patterns"]["beat"]["events"]["36-0"]["velocity"], 105);
+        assert_eq!(undo["score"]["tracks"]["kit"]["gain"], 0.39);
     }
     Ok(())
 }

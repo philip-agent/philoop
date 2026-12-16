@@ -59,6 +59,10 @@ pub struct Pattern {
     /// through a sibling's detached repeat without guessing from its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variation_of: Option<String>,
+    /// The local decisions at detachment, including deleted hits. Absent
+    /// provenance on an older copy cannot authorize a selective reversal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_events: Option<BTreeSet<String>>,
     pub name: String,
     pub instrument: String,
     pub length: u64,
@@ -173,6 +177,7 @@ impl Playlist {
             );
             let mut copy = p.clone();
             copy.variation_of = Some(pattern.to_owned());
+            copy.local_events = Some(BTreeSet::from([event.to_owned()]));
             copy.name.push_str(" · copy");
             if let Some(n) = note {
                 copy.events.insert(event.to_owned(), n);
@@ -241,6 +246,7 @@ impl Playlist {
             .context("Unknown pattern")?
             .clone();
         pattern.variation_of = None;
+        pattern.local_events = None;
         pattern.name.push_str(" · copy");
         self.patterns.insert(id.into(), pattern);
         place.pattern = id.into();

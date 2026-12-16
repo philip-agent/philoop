@@ -57,6 +57,7 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
     },"outputs":["warm_l","warm_r"]}});
     let mut kit = Pattern {
         variation_of: None,
+        local_events: None,
         name: "Pocket".into(),
         instrument: "kit".into(),
         length: BAR,
@@ -64,6 +65,7 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
     };
     let mut keys = Pattern {
         variation_of: None,
+        local_events: None,
         name: "Glass".into(),
         instrument: "01".into(),
         length: BAR,
