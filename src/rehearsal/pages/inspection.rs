@@ -74,7 +74,7 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     ] {
         click(&mut d, key);
     }
-    assert!(!d.app.bench.busy);
+    assert!(d.app.playing && !d.app.bench.busy);
     drop(lock);
     let saved_hit = next(&rx);
     assert!(saved_hit.direct);
@@ -82,20 +82,27 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     d.wait(|s| s.bench.busy);
     let read = next(&rx);
     assert!(read.studio.is_some());
+    // A structural save stops this session. Resume before navigating
+    // and keep the second save pending while the stale read arrives.
+    assert!(!d.app.playing);
+    d.space();
+    d.pull(4096);
+    let lock = lock_writer(&d);
     click(&mut d, "Material");
     click(&mut d, "pad-38-3");
     assert_eq!(hits(&d), 15);
     d.pull(512);
     tx.send(read).unwrap();
     d.frame(vec![]);
+    assert!(d.app.playing && d.app.dialog == Dialog::None);
+    drop(lock);
     d.app.bridge.events = rx;
     saved(&mut d);
-    assert!(d.app.dialog == Dialog::None && d.app.playing);
+    assert!(d.app.dialog == Dialog::None && !d.app.playing);
     assert_eq!(hits(&d), 15);
     let reference = d.reference();
-    let at = d.status()["frame"].as_u64().unwrap() as usize;
-    let audio = d.pull(48000);
-    compare(&audio[128..], &reference[at + 128..at + 48000]);
+    d.space();
+    compare(&d.pull(48000), &reference[..48000]);
     assert_eq!(d.status()["gaps"], 0);
     assert_eq!(d.status()["missed"], 0);
     d.space();
