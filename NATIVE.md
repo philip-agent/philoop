@@ -6,6 +6,8 @@ For clients moving from Roomful, read the executable path from `listening.philoo
 
 ## Playlist operations
 
+For a chord, pass the reviewed selection unchanged to `set_hit`, for example `{"pattern":"bass","placement":"bar7","event":"a","events":["a","b"]}` with `"velocity":42` and/or `"pan":-25` on the command. Pan runs from -100 (left) through 0 (center) to 100 (right). A single history entry includes the copy and every selected change. Use `set_pattern_hit` without placement for shared edits. In Material, select Chord for simultaneous attacks, Shift-click for staggered notes or choose All notes. Drag the focused note to move the group. Check This hit only for a local manual edit.
+
 Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MCP over stdio. After MCP initialization use `tools/list` and call `philoop` with the same command object as the tool arguments. This grants the caller the full authoring interface and local file access. Keep the restricted `--listen` entry point for desktop listening sessions.
 
 Start with a new file in a writable directory. Replace T after every write with the latest returned token. Both interfaces can open the same database, including while the desktop is open. The desktop follows committed changes. On conflict inspect again and reconsider the edit.

@@ -960,3 +960,69 @@ fn selective_undo_respects_independent_clones_and_explicit_local_decisions() -> 
     }
     Ok(())
 }
+
+#[test]
+fn four_bar_chord_on_eighth_repeat() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.sqlite");
+    let mut desk = Desk::default();
+    let v = desk.request(
+        &json!({"op":"new","path":path,"bars":32,"playlist":true,"bpm":120}),
+        false,
+    )?;
+    let mut edits = vec![
+        json!({"path":["playlist","patterns","bass"],"value":{"name":"Answer","instrument":"03","length":15360,"events":{
+        "a":{"tick":0,"duration":960,"velocity":88,"pitch":36},
+        "b":{"tick":0,"duration":960,"velocity":74,"pitch":43},
+        "c":{"tick":7680,"duration":960,"velocity":90,"pitch":40}
+        }}}),
+    ];
+    for i in 0..8 {
+        edits.push(json!({"path":["playlist","placements",format!("bar{i}")],"value":{"pattern":"bass","lane":2,"tick":i*15360}}));
+    }
+    let v = desk.request(
+        &json!({"op":"arrange","token":v["token"],"edits":edits}),
+        false,
+    )?;
+    let scope = json!({"pattern":"bass","placement":"bar7","event":"a","events":["a","b"]});
+    let task = philoop::harness::task(
+        &path,
+        &v,
+        &json!({"text":"Soften this chord","track":"03","selection":scope}),
+    )?;
+    philoop::harness::verify_request(&path, &task)?;
+    let listen =
+        |d: &Desk, s: &Value| d.preview(s["token"].as_str().unwrap(), &json!([0, 3072000]));
+    let old = listen(&desk, &v)?;
+    let changed=desk.request(&json!({"op":"set_hit","selection":task["selection"],"velocity":42,"pan":-100,"token":v["token"]}),false)?;
+    let after = listen(&desk, &changed)?;
+    let start = 7 * 384000;
+    assert!(old[..start] == after[..start]);
+    assert!(after[start..start + 24000].iter().any(|s| s[0] != 0.));
+    assert!(after[start..start + 24000].iter().all(|s| s[1] == 0.));
+    assert!(old[start + 192000..] == after[start + 192000..]);
+    let list = &changed["score"]["playlist"];
+    let last = list["placements"]["bar7"]["pattern"].as_str().unwrap();
+    assert_ne!(last, "bass");
+    for id in ["a", "b"] {
+        assert_eq!(list["patterns"][last]["events"][id]["velocity"], 42);
+    }
+    for i in 0..7 {
+        assert_eq!(list["placements"][format!("bar{i}")]["pattern"], "bass");
+    }
+    let mut fresh = Desk::default();
+    let opened = fresh.request(&json!({"op":"open","path":path}), false)?;
+    assert_eq!(opened["score"], changed["score"]);
+    let restored = fresh.request(
+        &json!({"op":"reverse_edit","target":changed["edit_token"],"token":opened["token"]}),
+        false,
+    )?;
+    assert_eq!(restored["score"], v["score"]);
+    let shared=fresh.request(&json!({"op":"set_pattern_hit","selection":{"pattern":"bass","event":"a","events":["a","b"]},"velocity":42,"token":restored["token"]}),false)?;
+    let all = listen(&fresh, &shared)?;
+    for i in 0..8 {
+        let a = i * 384000;
+        assert!(old[a..a + 24000] != all[a..a + 24000]);
+    }
+    Ok(())
+}

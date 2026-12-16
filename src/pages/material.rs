@@ -27,14 +27,53 @@ impl Studio {
         } else {
             None
         };
-        match d.playlist.hit_edits(
-            &self.pages.pattern,
-            event,
-            placement,
-            note,
-            insert,
-            &fresh_id(),
-        ) {
+        let result = if !insert && event == self.pages.note && !self.pages.chord.is_empty() {
+            let pattern = &d.playlist.patterns[&self.pages.pattern];
+            let Some(old) = pattern.events.get(event) else {
+                return;
+            };
+            let mut notes = BTreeMap::from([(event.to_owned(), note)]);
+            for key in &self.pages.chord {
+                let Some(mut n) = pattern.events.get(key).copied() else {
+                    self.status = "Selection changed. Select the notes again.".into();
+                    return;
+                };
+                if let Some(next) = note {
+                    let tick = i128::from(n.tick) + i128::from(next.tick) - i128::from(old.tick);
+                    let pitch = i16::from(n.pitch) + i16::from(next.pitch) - i16::from(old.pitch);
+                    if !(0..i128::from(pattern.length)).contains(&tick)
+                        || !(0..128).contains(&pitch)
+                    {
+                        self.status = "Move the whole selection inside the pattern.".into();
+                        return;
+                    }
+                    n.tick = tick as u64;
+                    n.pitch = pitch as u8;
+                    if next.velocity != old.velocity {
+                        n.velocity = next.velocity
+                    }
+                    if next.duration != old.duration {
+                        n.duration = next.duration
+                    }
+                    if next.pan != old.pan {
+                        n.pan = next.pan
+                    }
+                }
+                notes.insert(key.clone(), note.map(|_| n));
+            }
+            d.playlist
+                .selection_edits(&self.pages.pattern, placement, notes, &fresh_id())
+        } else {
+            d.playlist.hit_edits(
+                &self.pages.pattern,
+                event,
+                placement,
+                note,
+                insert,
+                &fresh_id(),
+            )
+        };
+        match result {
             Ok(edits) if !edits.is_empty() => self.arrange(edits),
             Ok(_) => {}
             Err(err) => self.status = err.to_string(),
@@ -106,6 +145,29 @@ impl Studio {
             }
             if let Some(row) = pattern.events.get(&self.pages.note) {
                 let mut n = *row;
+                let chord = ui.button("Chord").on_hover_text(
+                    "Select notes starting together. Shift-click to include staggered notes.",
+                );
+                self.pages.probe("select-chord", chord.rect.center());
+                if chord.clicked() {
+                    self.pages.chord = pattern
+                        .events
+                        .iter()
+                        .filter(|(k, v)| **k != self.pages.note && v.tick == row.tick)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                }
+                if ui.button("All notes").clicked() {
+                    self.pages.chord = pattern
+                        .events
+                        .keys()
+                        .filter(|k| **k != self.pages.note)
+                        .cloned()
+                        .collect();
+                }
+                if !self.pages.chord.is_empty() {
+                    ui.label(format!("{} selected", self.pages.chord.len() + 1));
+                }
                 ui.label(RichText::new(note_label(n.pitch)).strong());
                 if self.pages.occurrence.is_some() && count > 1 {
                     let local = ui.checkbox(&mut self.pages.only_here, "This hit only");
@@ -128,7 +190,10 @@ impl Studio {
                 } else {
                     None
                 };
-                let responses = [Some(&t), Some(&v), l.as_ref()];
+                ui.label(muted("Pan"));
+                let pan = ui.add(DragValue::new(&mut n.pan).range(-100..=100));
+                self.pages.probe("note-pan", pan.rect.center());
+                let responses = [Some(&t), Some(&v), l.as_ref(), Some(&pan)];
                 if let Some(n) = responses
                     .into_iter()
                     .flatten()
@@ -281,6 +346,7 @@ impl Studio {
                                 + (r.width() - 4.) * (n.tick % STEP) as f32 / STEP as f32;
                             p.rule(pos2(at, r.bottom() - 11.), pos2(at, r.bottom() - 4.), DARK);
                             if hit.secondary_clicked() {
+                                self.pages.chord.clear();
                                 self.pages.note = (*key).clone();
                             }
                             if hit.clicked() {
@@ -344,11 +410,20 @@ impl Studio {
                         3,
                         blend(PANEL, id_color(&id), 0.4 + n.velocity as f32 / 215.),
                     );
-                    if self.pages.note == *key || hit.hovered() {
+                    if self.pages.note == *key || self.pages.chord.contains(key) || hit.hovered() {
                         p.outline(r, 3, WHITE);
                     }
                     if hit.clicked() {
-                        self.pages.note = key.clone();
+                        if ui.input(|i| i.modifiers.shift)
+                            && pattern.events.contains_key(&self.pages.note)
+                        {
+                            if self.pages.note != *key && !self.pages.chord.remove(key) {
+                                self.pages.chord.insert(key.clone());
+                            }
+                        } else {
+                            self.pages.chord.clear();
+                            self.pages.note = key.clone();
+                        }
                     }
                     if hit.secondary_clicked() {
                         self.change_hit(d, key, None, false);
@@ -365,6 +440,13 @@ impl Studio {
                         let pitch = rows[(row as i32 + (delta.y / row_h).round() as i32)
                             .clamp(0, rows.len() as i32 - 1)
                             as usize];
+                        if self.pages.note != *key {
+                            if self.pages.chord.remove(key) {
+                                self.pages.chord.insert(self.pages.note.clone());
+                            } else {
+                                self.pages.chord.clear();
+                            }
+                        }
                         self.pages.note = key.clone();
                         self.change_hit(d, key, Some(Hit { tick, pitch, ..*n }), false);
                     }
@@ -397,7 +479,9 @@ impl Studio {
             tick: step * STEP,
             duration: STEP,
             velocity: 100,
+            pan: 0,
         };
+        self.pages.chord.clear();
         self.pages.note = key.clone();
         self.change_hit(d, &key, Some(event), true);
     }

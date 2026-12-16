@@ -76,6 +76,12 @@ pub struct Note {
     pub duration: u64,
     pub pitch: u8,
     pub velocity: u8,
+    /// Stereo balance in percent. Omit center for legacy scores and receipts.
+    #[serde(default, skip_serializing_if = "center")]
+    pub pan: i8,
+}
+fn center(pan: &i8) -> bool {
+    *pan == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -131,8 +137,17 @@ impl Playlist {
         .context("Invalid playlist")
     }
 
-    /// An occurrence edit is a single reversible change, including any
-    /// copy-on-write needed to keep the other placements linked.
+    /// Validate the whole selection before emitting a single copy-on-write.
+    pub fn selection_edits(
+        &self,
+        pattern: &str,
+        placement: Option<&str>,
+        notes: BTreeMap<String, Option<Note>>,
+        new_id: &str,
+    ) -> Result<Vec<Value>> {
+        self.event_edits(pattern, placement, notes, false, new_id)
+    }
+
     pub fn hit_edits(
         &self,
         pattern: &str,
@@ -142,17 +157,32 @@ impl Playlist {
         insert: bool,
         new_id: &str,
     ) -> Result<Vec<Value>> {
+        self.event_edits(
+            pattern,
+            placement,
+            BTreeMap::from([(event.to_owned(), note)]),
+            insert,
+            new_id,
+        )
+    }
+
+    fn event_edits(
+        &self,
+        pattern: &str,
+        placement: Option<&str>,
+        mut notes: BTreeMap<String, Option<Note>>,
+        insert: bool,
+        new_id: &str,
+    ) -> Result<Vec<Value>> {
         let p = self.patterns.get(pattern).context("Missing pattern")?;
-        ensure!(valid_id(event), "Invalid event ID");
-        let existing = p.events.get(event);
-        ensure!(
-            if insert {
-                existing.is_none() && note.is_some()
-            } else {
-                existing.is_some()
-            },
-            "Missing or replaced selected event"
-        );
+        for (event, note) in &notes {
+            ensure!(valid_id(event), "Invalid event ID");
+            ensure!(
+                p.events.contains_key(event) != insert && (!insert || note.is_some()),
+                "Missing or replaced selected event"
+            );
+        }
+        notes.retain(|event, note| p.events.get(event) != note.as_ref());
         if let Some(id) = placement {
             ensure!(
                 self.placements
@@ -161,7 +191,7 @@ impl Playlist {
                 "Selection no longer refers to this placement"
             );
         }
-        if existing == note.as_ref() {
+        if notes.is_empty() {
             return Ok(Vec::new());
         }
         if let Some(id) = placement.filter(|_| {
@@ -177,23 +207,30 @@ impl Playlist {
             );
             let mut copy = p.clone();
             copy.variation_of = Some(pattern.to_owned());
-            copy.local_events = Some(BTreeSet::from([event.to_owned()]));
+            copy.local_events = Some(notes.keys().cloned().collect());
             copy.name.push_str(" · copy");
-            if let Some(n) = note {
-                copy.events.insert(event.to_owned(), n);
-            } else {
-                copy.events.remove(event);
+            for (event, note) in notes {
+                if let Some(n) = note {
+                    copy.events.insert(event, n);
+                } else {
+                    copy.events.remove(&event);
+                }
             }
             return Ok(vec![
                 json!({"path":["playlist","patterns",new_id],"value":copy}),
                 json!({"path":["playlist","placements",id,"pattern"],"value":new_id}),
             ]);
         }
-        let mut edit = json!({"path":["playlist","patterns",pattern,"events",event]});
-        if let Some(n) = note {
-            edit["value"] = json!(n);
-        }
-        Ok(vec![edit])
+        Ok(notes
+            .into_iter()
+            .map(|(event, note)| {
+                let mut edit = json!({"path":["playlist","patterns",pattern,"events",event]});
+                if let Some(n) = note {
+                    edit["value"] = json!(n);
+                }
+                edit
+            })
+            .collect())
     }
 
     /// Return a bypassed insert to its old slot on the same track.
@@ -344,6 +381,7 @@ impl Playlist {
                 ensure!(
                     valid_id(key)
                         && note.pitch <= 127
+                        && (-100..=100).contains(&note.pan)
                         && (1..=127).contains(&note.velocity)
                         && note.duration > 0
                         && note.tick < p.length
@@ -474,11 +512,15 @@ pub(crate) fn expand(raw: &mut Value, clock: &Clock, frames: u64) -> Result<()> 
                 }
                 let pad = &s.pads[&n.pitch];
                 let b = a.saturating_add(pad.frames).min(frames);
-                raw["clips"][id] = json!({"track":s.track,"take":pad.take,"span":[a,b],"gain":n.velocity as f64 / 127.});
+                raw["clips"][&id] = json!({"track":s.track,"take":pad.take,"span":[a,b],"gain":n.velocity as f64 / 127.});
             } else {
                 let b = at(n.tick + n.duration)?.min(frames);
                 ensure!(a < b, "Event shorter than a frame in placement {key}");
-                raw["notes"][id] = json!({"instrument":p.instrument,"pitch":n.pitch,"velocity":n.velocity,"span":[a,b]});
+                raw["notes"][&id] = json!({"instrument":p.instrument,"pitch":n.pitch,"velocity":n.velocity,"span":[a,b]});
+            }
+            if n.pan != 0 {
+                raw[if sampler.is_some() { "clips" } else { "notes" }][id]["pan"] =
+                    json!(f64::from(n.pan) / 100.);
             }
         }
     }

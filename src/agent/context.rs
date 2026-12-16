@@ -95,7 +95,10 @@ impl Scope {
                 format!(
                     "{} / {}",
                     selection["placement"].as_str().unwrap_or("Shared"),
-                    selection["event"].as_str().unwrap_or_default()
+                    selection["events"]
+                        .as_array()
+                        .map(|a| format!("{} notes", a.len()))
+                        .unwrap_or_else(|| selection["event"].as_str().unwrap_or_default().into())
                 ),
                 times([0, song.frames]),
             ),

@@ -510,6 +510,8 @@ impl Audio {
     }
     fn build_hit(&mut self, score: &Score, kind: &str, key: &str) -> Result<Hit> {
         let v = &score.raw[kind][key];
+        let pan = v["pan"].as_f64().unwrap_or_default() as f32;
+        let balance = |gain: f32| [gain * (1. - pan.max(0.)), gain * (1. + pan.min(0.))];
         let [start, stop] = score.span(&v["span"])?;
         let id = *self
             .hits
@@ -535,7 +537,7 @@ impl Audio {
                 offset: v["offset"].as_u64().unwrap_or(0),
                 fade_in: v["fade_in"].as_u64().unwrap_or(0),
                 fade_out: v["fade_out"].as_u64().unwrap_or(0),
-                level: [v["gain"].as_f64().unwrap_or(1.) as f32; 2],
+                level: balance(v["gain"].as_f64().unwrap_or(1.) as f32),
                 source: self.sample_source(score, name, v)?,
             })
         } else {
@@ -560,7 +562,7 @@ impl Audio {
                 offset: 0,
                 fade_in: 0,
                 fade_out: 0,
-                level: [1.; 2],
+                level: balance(1.),
                 source: Source::Voice(voice),
             })
         }

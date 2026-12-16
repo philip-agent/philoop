@@ -44,6 +44,7 @@ pub struct Editor {
     occurrence: Option<String>,
     audio: String,
     note: String,
+    chord: std::collections::BTreeSet<String>,
     piano: bool,
     only_here: bool,
     marker: String,
@@ -79,6 +80,14 @@ impl Editor {
             return None;
         }
         let mut scope = json!({"pattern":self.pattern,"event":self.note});
+        if !self.chord.is_empty() {
+            if !self.chord.iter().all(|k| pattern.events.contains_key(k)) {
+                return None;
+            }
+            scope["events"] = json!(std::iter::once(&self.note)
+                .chain(self.chord.iter())
+                .collect::<Vec<_>>());
+        }
         if let Some(place) = &self.occurrence {
             if d.playlist.placements.get(place)?.pattern != self.pattern {
                 return None;
@@ -169,6 +178,7 @@ impl Editor {
     fn select(&mut self, id: &str, place: &str) {
         if self.pattern != id {
             self.note.clear();
+            self.chord.clear();
         }
         self.pattern = id.into();
         self.place = place.into();
@@ -326,6 +336,7 @@ impl Studio {
                 if place.pattern != self.pages.pattern {
                     let scope = self.canvas.pick;
                     let note = self.pages.note.clone();
+                    let chord = self.pages.chord.clone();
                     let occurrence = self.pages.occurrence.clone();
                     let local = self.pages.only_here;
                     self.select_pattern(s, d, &place.pattern, &self.pages.place.clone());
@@ -333,6 +344,7 @@ impl Studio {
                     self.pages.only_here = local;
                     if list.patterns[&place.pattern].events.contains_key(&note) {
                         self.pages.note = note;
+                        self.pages.chord = chord;
                     }
                     // Following a changed assignment isn't a new gesture.
                     // In particular, a passage still takes priority here.

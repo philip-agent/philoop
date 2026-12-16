@@ -437,6 +437,7 @@ impl Score {
                     "instrument"
                         | "span"
                         | "velocity"
+                        | "pan"
                         | "release"
                         | "pitch"
                         | "channel"
@@ -453,7 +454,8 @@ impl Score {
                 "unknown note instrument {inst}"
             );
             ensure!(
-                integer(v.get("pitch"), 128)? <= 127
+                number(v.get("pan"), 0.)?.abs() <= 1.
+                    && integer(v.get("pitch"), 128)? <= 127
                     && (1..=127).contains(&integer(v.get("velocity"), 0)?)
                     && integer(v.get("release"), 0)? <= 127
                     && integer(v.get("channel"), 0)? <= 15
@@ -472,7 +474,7 @@ impl Score {
         ensure!(
             row.keys().all(|k| matches!(
                 k.as_str(),
-                "take" | "span" | "gain" | "speed" | "offset" | "fade_in" | "fade_out"
+                "take" | "span" | "pan" | "gain" | "speed" | "offset" | "fade_in" | "fade_out"
             ) || (k == "track" && raw["tracks"].is_object())),
             "unknown clip field"
         );
@@ -484,6 +486,10 @@ impl Score {
                 "unknown track"
             );
         }
+        ensure!(
+            number(v.get("pan"), 0.)?.abs() <= 1.,
+            "invalid clip balance"
+        );
         let left = integer(v.get("fade_in"), 0)?;
         let right = integer(v.get("fade_out"), 0)?;
         ensure!(

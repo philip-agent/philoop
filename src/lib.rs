@@ -816,3 +816,19 @@ fn rejected_import_removes_only_its_own_unchanged_copy() -> Result<()> {
     );
     Ok(())
 }
+
+fn selected_events(scope: &Value) -> Result<BTreeSet<&str>> {
+    let event = field(scope, "event")?;
+    let Some(ids) = scope.get("events") else {
+        return Ok(BTreeSet::from([event]));
+    };
+    let mut selected = BTreeSet::new();
+    for id in ids.as_array().context("Expected event IDs")? {
+        ensure!(
+            selected.insert(id.as_str().context("Expected event ID")?),
+            "Duplicate event"
+        );
+    }
+    ensure!(selected.contains(event), "Selection excludes focused event");
+    Ok(selected)
+}

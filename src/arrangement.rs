@@ -84,6 +84,7 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
                         tick: step * STEP,
                         duration: STEP,
                         pitch,
+                        pan: 0,
                         velocity: if pitch == 42 {
                             if step % 4 == 0 {
                                 69
@@ -104,6 +105,7 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
                     tick: if i == 4 { 12 * STEP } else { i as u64 * 14 },
                     duration: if i == 4 { 2 * STEP } else { 9 * STEP },
                     pitch,
+                    pan: 0,
                     velocity: 75,
                 },
             );
@@ -246,37 +248,69 @@ impl Desk {
                     None
                 };
                 let insert = cmd["action"] == "insert";
-                let note = match cmd["action"].as_str().unwrap_or("update") {
-                    "delete" => {
-                        ensure!(
-                            cmd.get("note").is_none() && cmd.get("velocity").is_none(),
-                            "Delete takes no note or velocity"
-                        );
-                        None
+                let edits = if scope.get("events").is_some() || cmd.get("pan").is_some() {
+                    let ids = super::selected_events(scope)?;
+                    let delete = cmd["action"] == "delete";
+                    ensure!(
+                        cmd.get("note").is_none()
+                            && (delete || cmd.get("action").is_none() || cmd["action"] == "update"),
+                        "Use velocity, pan or delete on a selection"
+                    );
+                    ensure!(
+                        delete != (cmd.get("velocity").is_some() || cmd.get("pan").is_some()),
+                        "Supply velocity or pan for update only"
+                    );
+                    let p = list.patterns.get(pattern).context("Missing pattern")?;
+                    let mut notes = BTreeMap::new();
+                    for id in ids {
+                        let mut n = *p.events.get(id).context("Missing selected event")?;
+                        if let Some(v) = cmd.get("velocity") {
+                            n.velocity = serde_json::from_value(v.clone())?;
+                        }
+                        if let Some(v) = cmd.get("pan") {
+                            n.pan = serde_json::from_value(v.clone())?;
+                        }
+                        notes.insert(id.into(), (!delete).then_some(n));
                     }
-                    "insert" | "update" if cmd.get("note").is_some() => {
-                        ensure!(cmd.get("velocity").is_none(), "Use a note or velocity");
-                        Some(serde_json::from_value(cmd["note"].clone())?)
-                    }
-                    "update" => {
-                        let mut n = *list
-                            .patterns
-                            .get(pattern)
-                            .and_then(|p| p.events.get(event))
-                            .context("Missing selected event")?;
-                        n.velocity = serde_json::from_value(cmd["velocity"].clone())?;
-                        Some(n)
-                    }
-                    _ => bail!("Use update, insert with note, or delete"),
+                    list.selection_edits(
+                        pattern,
+                        placement,
+                        notes,
+                        &Uuid::new_v4().simple().to_string(),
+                    )?
+                } else {
+                    let note = match cmd["action"].as_str().unwrap_or("update") {
+                        "delete" => {
+                            ensure!(
+                                cmd.get("note").is_none() && cmd.get("velocity").is_none(),
+                                "Delete takes no note or velocity"
+                            );
+                            None
+                        }
+                        "insert" | "update" if cmd.get("note").is_some() => {
+                            ensure!(cmd.get("velocity").is_none(), "Use a note or velocity");
+                            Some(serde_json::from_value(cmd["note"].clone())?)
+                        }
+                        "update" => {
+                            let mut n = *list
+                                .patterns
+                                .get(pattern)
+                                .and_then(|p| p.events.get(event))
+                                .context("Missing selected event")?;
+                            n.velocity = serde_json::from_value(cmd["velocity"].clone())?;
+                            Some(n)
+                        }
+                        _ => bail!("Use update, insert with note, or delete"),
+                    };
+                    list.hit_edits(
+                        pattern,
+                        event,
+                        placement,
+                        note,
+                        insert,
+                        &Uuid::new_v4().simple().to_string(),
+                    )?
                 };
-                let edits = list.hit_edits(
-                    pattern,
-                    event,
-                    placement,
-                    note,
-                    insert,
-                    &Uuid::new_v4().simple().to_string(),
-                )?;
                 if edits.is_empty() {
                     let mut unchanged = view.clone();
                     unchanged["changed"] = json!(false);

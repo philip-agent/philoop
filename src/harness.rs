@@ -70,11 +70,11 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
     if let Some(selection) = cmd.get("selection") {
         let track = field(cmd, "track")?;
         let pattern = field(selection, "pattern")?;
-        let event = field(selection, "event")?;
+        let events = super::selected_events(selection)?;
         let list = ep::playlist::Playlist::read(&v["score"])?;
         let p = list.patterns.get(pattern).context("Missing pattern")?;
         ensure!(
-            p.events.contains_key(event)
+            events.iter().all(|id| p.events.contains_key(*id))
                 && (list
                     .samplers
                     .get(&p.instrument)
@@ -97,7 +97,7 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                 .as_object()
                 .unwrap()
                 .keys()
-                .all(|k| matches!(k.as_str(), "pattern" | "event" | "placement")),
+                .all(|k| matches!(k.as_str(), "pattern" | "event" | "events" | "placement")),
             "Unexpected selection fields"
         );
         t["selection"] = selection.clone();
