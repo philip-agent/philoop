@@ -37,6 +37,7 @@ fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::R
 enum Dialog {
     None,
     Project,
+    Settings,
     Sources,
     Open(PathBuf, String, String),
     New,
@@ -834,6 +835,12 @@ impl Studio {
                 11.,
                 QUIET,
             );
+        }
+        let gear = pos2(w - 312., y);
+        #[cfg(test)]
+        self.pages.probes.insert("project-settings".into(), gear);
+        if tool(ui, gear, ph::GEAR_SIX, "Project settings", false) {
+            self.dialog = Dialog::Settings;
         }
         if tool(
             ui,

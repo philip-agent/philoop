@@ -353,6 +353,7 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
     let next = philoop_music::project_edits(&data.score, &plan.edits)?;
+    let meter = philoop_music::Meter::read(&next)?;
     // Resolve every visible span before changing the displayed assignment.
     // A rejected timing edit must leave the whole projection intact.
     let mut spans = std::collections::BTreeMap::new();
@@ -392,6 +393,7 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
             true
         });
     }
+    song.meter = meter;
     data.score = next;
     Ok(())
 }

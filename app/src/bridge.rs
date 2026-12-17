@@ -17,6 +17,8 @@ pub struct Song {
     pub frames: u64,
     pub bpm: String,
     #[serde(default)]
+    pub meter: philoop_music::Meter,
+    #[serde(default)]
     pub links: Value,
     #[serde(default)]
     pub recipe_drafts: Vec<(String, String, String)>,

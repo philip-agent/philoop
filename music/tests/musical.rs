@@ -289,6 +289,48 @@ fn graph_ownership_downstream_and_fades() -> Result<()> {
 }
 
 #[test]
+fn meter_regroups_bars_without_changing_the_graph() -> Result<()> {
+    let p = json!({"format":"philoop.graph/1","rate":8000,"frames":8000,"output":"bed","nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}}});
+    let mut score = json!({"takes":{"t":"dry.wav"},"clips":{"hit":{"span":[200,210],"take":"t"}}});
+    let common = arrange(&p, &score)?;
+    assert_eq!(Meter::read(&score)?, Meter::default());
+    score["meter"] = json!([3, 4]);
+    let waltz = arrange(&p, &score)?;
+    assert_eq!(waltz["nodes"], common["nodes"]);
+    assert_eq!(
+        waltz["metadata"]["arrangement"]["score"]["meter"],
+        json!([3, 4])
+    );
+    for bad in [
+        json!([3, 3]),
+        json!([0, 4]),
+        json!([17, 4]),
+        json!([7, 32]),
+        json!([3]),
+        json!([3.5, 4]),
+        json!("3/4"),
+        json!(null),
+    ] {
+        score["meter"] = bad;
+        let error = format!("{:#}", arrange(&p, &score).unwrap_err());
+        assert!(error.contains("meter"), "{error}");
+    }
+    for (meter, bar, pulse) in [
+        ([4, 4], 3840, 960),
+        ([3, 4], 2880, 960),
+        ([6, 8], 2880, 1440),
+        ([7, 8], 3360, 480),
+        ([12, 8], 5760, 1440),
+        ([3, 8], 1440, 480),
+        ([2, 2], 3840, 1920),
+    ] {
+        let m = Meter::read(&json!({"meter":meter}))?;
+        assert_eq!((m.bar(), m.pulse()), (bar, pulse), "{m}");
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "trusted audio and Batch executables, file only"]
 fn monitor_replay_from_sealed_dry_take() -> Result<()> {
     let d = tempfile::tempdir()?;

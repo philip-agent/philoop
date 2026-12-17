@@ -529,6 +529,62 @@ fn markers_and_lanes_leave_tails_intact() -> Result<()> {
 }
 
 #[test]
+fn meter_regroups_bars_without_moving_sound() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    assert!(v["score"].get("meter").is_none());
+    let before = hear(&desk, &v)?;
+    for bad in [
+        json!([3, 3]),
+        json!([0, 4]),
+        json!([7, 32]),
+        json!("3/4"),
+        json!(null),
+    ] {
+        let rejected = desk.request(
+            &json!({"op":"arrange","token":v["token"],"edits":[{"path":["meter"],"value":bad}]}),
+            false,
+        );
+        let error = format!("{:#}", rejected.unwrap_err());
+        assert!(error.contains("meter"), "{error}");
+    }
+    let waltz = desk.request(
+        &json!({"op":"arrange","token":v["token"],"edits":[{"path":["meter"],"value":[3,4]}]}),
+        false,
+    )?;
+    assert_eq!(waltz["score"]["meter"], json!([3, 4]));
+    assert_eq!(waltz["score"]["playlist"], v["score"]["playlist"]);
+    assert_eq!(before, hear(&desk, &waltz)?);
+    let reopened = Desk::default().request(
+        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        false,
+    )?;
+    assert_eq!(reopened["score"]["meter"], json!([3, 4]));
+    let prior = desk.request(
+        &json!({"op":"source","token":waltz["token"],"offset":-1}),
+        false,
+    )?;
+    assert!(prior["differences"].to_string().contains("meter"));
+    let undo = desk.request(
+        &json!({"op":"reverse_edit","token":waltz["token"],"target":waltz["token"]}),
+        false,
+    )?;
+    assert!(undo["score"].get("meter").is_none());
+    assert_eq!(before, hear(&desk, &undo)?);
+    // A score without a Playlist accepts the same setting through edit.
+    let classic = desk.request(
+        &json!({"op":"new","playlist":false,"seconds":1,"bpm":90,"path":dir.path().join("classic.sqlite")}),
+        false,
+    )?;
+    let compound = desk.request(
+        &json!({"op":"edit","token":classic["token"],"edits":[{"path":["meter"],"value":[6,8]}]}),
+        false,
+    )?;
+    assert_eq!(compound["score"]["meter"], json!([6, 8]));
+    Ok(())
+}
+
+#[test]
 fn live_deletion_cannot_break_a_render_or_audio_lane() -> Result<()> {
     use philoop_music::{Session, Stop};
     let dir = tempfile::tempdir()?;

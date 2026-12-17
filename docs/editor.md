@@ -14,6 +14,8 @@ The depth selector on the left changes what you see. Your selection and playback
 4. **Graph**. Trace a sound through its inserts and fader. Bypass an insert, reconnect it, change its order or add a gain stage. Expand a patch to search its nodes and change signal inputs.
 5. **Source**. Edit a patch and choose **Apply patch**. A failed check keeps your draft and the last playable revision. Use **Instrument and effect source** to inspect the original processor or build a trusted replacement.
 
+The gear beside the folder, or **Project → Project settings…**, opens **Project settings**. Choose the beats per bar and the beat unit under **Time signature**, such as 3/4 or 6/8. Each choice applies immediately. Bar lines, bar numbers and new patterns follow it. The notes keep their timing, so the song sounds the same. **Ctrl+Z** restores the previous signature. The classic timeline shows time without bars.
+
 The footer shows progress during a slow save. Wait for the revised score after Undo, Redo, a file import or a render. If a save fails or another writer gets there first, [review unconfirmed edits](#keep-an-idea) before closing.
 
 **Apply patch** and processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them. While a patch is checked you can keep editing beats and mixer levels. Only that patch’s controls and wiring wait for validation. A rejected patch stays in **Source**. Click the footer warning to review it. Before closing or switching songs, apply your draft or copy it and choose **Reload saved** to discard it.

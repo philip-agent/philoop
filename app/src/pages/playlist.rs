@@ -55,7 +55,7 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             if let Some(at) = list.placements.get(&self.pages.place) {
                 let pat = &list.patterns[&at.pattern];
-                ui.label(RichText::new(format!("{}  ·  {}", pat.name, num(at.tick))).strong().color(id_color(&at.pattern)));
+                ui.label(RichText::new(format!("{}  ·  {}", pat.name, num(at.tick, s.meter))).strong().color(id_color(&at.pattern)));
                 if ui.button("Edit pattern").clicked() {
                     self.pages.page = Page::Material;
                 }
@@ -178,34 +178,41 @@ impl Studio {
                     }
                 }
             }
+            // Sixteenth steps per bar and per counted pulse.
+            let bar = (s.meter.bar() / STEP) as usize;
+            let pulse = (s.meter.pulse() / STEP) as usize;
             let stride = (s.ticks.len() as f32 * 4. / width).ceil().max(1.) as usize;
-            let label_every = (s.ticks.len() as f32 * 32. / (width * 16.)).ceil().max(1.) as usize;
+            let label_every = (s.ticks.len() as f32 * 32. / (width * bar as f32)).ceil().max(1.) as usize;
             for (i, &frame) in s.ticks.iter().enumerate() {
                 if frame >= s.frames {
                     break;
                 }
-                if i % stride != 0 && i % 16 != 0 {
+                if i % stride != 0 && i % bar != 0 {
                     continue;
                 }
                 let at = frame_x(frame);
                 #[cfg(test)]
                 self.pages.probe(&format!("grid-{i}"),pos2(at,top+32.));
+                #[cfg(test)]
+                if i % bar == 0 {
+                    self.pages.probe(&format!("bar-{}", 1 + i / bar), pos2(at, top + 32.));
+                }
                 if at < ui.clip_rect().left() - 32. || at > ui.clip_rect().right() {
                     continue;
                 }
                 p.rule(
                     pos2(at, y),
                     pos2(at, y + total),
-                    if i % 16 == 0 {
+                    if i % bar == 0 {
                         rgb(0x454650)
-                    } else if i % 4 == 0 {
+                    } else if i % pulse == 0 {
                         LINE
                     } else {
                         rgb(0x27282e)
                     },
                 );
-                if i % (16 * label_every) == 0 {
-                    p.bold(pos2(at + 5., top + 35.), Align2::LEFT_CENTER, &(1 + i / 16).to_string(), 12., WHITE);
+                if i % (bar * label_every) == 0 {
+                    p.bold(pos2(at + 5., top + 35.), Align2::LEFT_CENTER, &(1 + i / bar).to_string(), 12., WHITE);
                 }
             }
             for (name, &f) in &list.markers {

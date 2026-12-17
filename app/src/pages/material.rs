@@ -244,6 +244,7 @@ impl Studio {
         let row_h = if steps { 64. } else { 23. };
         let label_w = if steps { 118. } else { 80. };
         let length = pattern.length.div_ceil(STEP);
+        let (bar, pulse) = (s.meter.bar() / STEP, s.meter.pulse() / STEP);
         let cell = ((ui.available_width() - label_w - 18.) / length as f32).max(if steps {
             24.
         } else {
@@ -282,17 +283,17 @@ impl Studio {
             let end = length.min(((ui.clip_rect().right() - x) / cell).ceil().max(0.) as u64 + 1);
             for step in begin..end {
                 let at = x + step as f32 * cell;
-                if cell >= 30. || step % 4 == 0 {
+                if cell >= 30. || step % pulse == 0 {
                     p.label(
                         pos2(at + 4., y - 18.),
                         Align2::LEFT_CENTER,
-                        &if step % 4 == 0 {
-                            num(offset + step * STEP)
+                        &if step % pulse == 0 {
+                            num(offset + step * STEP, s.meter)
                         } else {
-                            (1 + step % 16).to_string()
+                            (1 + step % bar).to_string()
                         },
                         12.,
-                        if step % 4 == 0 { WHITE } else { QUIET },
+                        if step % pulse == 0 { WHITE } else { QUIET },
                     );
                 }
             }
@@ -340,7 +341,7 @@ impl Studio {
                         );
                         let lit = cells.get(&(pitch, step));
                         self.pages.probe(&format!("pad-{pitch}-{step}"), r.center());
-                        let base = if step / 4 % 2 == 0 {
+                        let base = if step / pulse % 2 == 0 {
                             rgb(0x3b3c44)
                         } else {
                             rgb(0x49424a)
@@ -379,7 +380,11 @@ impl Studio {
                         p.rule(
                             cell_rect.left_top(),
                             cell_rect.left_bottom(),
-                            if step % 4 == 0 { rgb(0x555866) } else { LINE },
+                            if step % pulse == 0 {
+                                rgb(0x555866)
+                            } else {
+                                LINE
+                            },
                         );
                     }
                 }

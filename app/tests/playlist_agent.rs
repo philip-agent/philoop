@@ -64,6 +64,35 @@ impl Drop for Caller {
 }
 
 #[test]
+fn cli_and_mcp_share_one_meter() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("meter.sqlite");
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let described = mcp.call(json!({"op":"describe"}))?;
+    assert!(described["playlist"]["time"]
+        .as_str()
+        .is_some_and(|text| text.contains("meter")));
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":90,"bars":2}))?;
+    mcp.call(json!({"op":"open","path":path}))?;
+    let waltz = mcp.call(
+        json!({"op":"arrange","token":new["token"],"edits":[{"path":["meter"],"value":[3,4]}]}),
+    )?;
+    let seen = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], waltz["token"]);
+    assert_eq!(seen["score"]["meter"], json!([3, 4]));
+    let compound = cli.call(
+        json!({"op":"arrange","token":waltz["token"],"edits":[{"path":["meter"],"value":[12,8]}]}),
+    )?;
+    assert_eq!(compound["score"]["playlist"], new["score"]["playlist"]);
+    assert_eq!(
+        mcp.call(json!({"op":"inspect"}))?["score"]["meter"],
+        json!([12, 8])
+    );
+    Ok(())
+}
+
+#[test]
 fn two_processes_one_playlist() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("beat.sqlite");

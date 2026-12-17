@@ -146,6 +146,7 @@ impl Studio {
             Dialog::Review(_) => "Review external request",
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Project => "Project",
+            Dialog::Settings => "Project settings",
             Dialog::Rename => "Rename track",
             Dialog::Error(_) => "Philoop",
             Dialog::None => return,
@@ -302,6 +303,10 @@ impl Studio {
                         return false;
                     }
                     ui.horizontal(|ui| {
+                        if ui.button("Project settings…").clicked() {
+                            stay = false;
+                            self.dialog = Dialog::Settings;
+                        }
                         if ui.button("New song").clicked() {
                             stay = false;
                             self.dialog = Dialog::New;
@@ -349,6 +354,56 @@ impl Studio {
                     if ui.button("Copy song path").clicked() {
                         self.copy_path(ui.ctx(), s);
                     }
+                }
+            }
+            Dialog::Settings => {
+                let Some(s) = song else { return false };
+                let playlist = s.pages.is_some();
+                // Show the saved or previewed meter. Each choice is one edit.
+                let mut meter: [u64; 2] = s.meter.into();
+                ui.label(RichText::new("Time signature").strong());
+                ui.add_enabled_ui(playlist, |ui| {
+                    ui.horizontal(|ui| {
+                        for (field, id, choices) in [
+                            (0, "meter-beats", (1..=16).collect()),
+                            (1, "meter-unit", vec![1, 2, 4, 8, 16]),
+                        ] {
+                            if field == 1 {
+                                ui.label("/");
+                            }
+                            let _combo = ComboBox::from_id_salt(id)
+                                .width(48.)
+                                .selected_text(meter[field].to_string())
+                                .show_ui(ui, |ui| {
+                                    for n in choices {
+                                        let _choice = ui.selectable_value(
+                                            &mut meter[field],
+                                            n,
+                                            n.to_string(),
+                                        );
+                                        #[cfg(test)]
+                                        self.pages
+                                            .probes
+                                            .insert(format!("{id}-{n}"), _choice.rect.center());
+                                    }
+                                });
+                            #[cfg(test)]
+                            self.pages
+                                .probes
+                                .insert(id.into(), _combo.response.rect.center());
+                        }
+                    });
+                });
+                if !playlist {
+                    ui.label(
+                        RichText::new("Time signatures apply to Playlist songs.").color(QUIET),
+                    );
+                }
+                if let Some(m) = philoop_music::Meter::try_from(meter)
+                    .ok()
+                    .filter(|m| *m != s.meter)
+                {
+                    self.page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
                 }
             }
             Dialog::New => {

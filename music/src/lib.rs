@@ -16,6 +16,7 @@ pub use takes::{capture, passes, punch};
 mod program;
 mod workspace;
 pub use arrange::{arrange, beat_frame, span};
+pub use meter::Meter;
 pub use time::Clock;
 pub use workspace::{
     advance_history, apply_edits, diff, difference, edit_history, export_session, graph_drafts,
@@ -25,6 +26,7 @@ pub use workspace::{
 };
 mod audio;
 mod evidence;
+mod meter;
 mod rides;
 mod score;
 mod stock;

@@ -169,6 +169,9 @@ impl Agent {
         {
             changes.push("Edited sections".into());
         }
+        if before.meter != after.meter {
+            changes.push(format!("Time signature {} → {}", before.meter, after.meter));
+        }
         if changes.is_empty() {
             changes.push("Song updated".into());
         }

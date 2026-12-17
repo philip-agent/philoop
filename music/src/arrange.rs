@@ -106,7 +106,7 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
         ensure!(
             matches!(
                 key.as_str(),
-                "tempo" | "regions" | "takes" | "clips" | "backing_gain"
+                "tempo" | "meter" | "regions" | "takes" | "clips" | "backing_gain"
             ) || tracks
                 && matches!(
                     key.as_str(),
@@ -115,6 +115,7 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
             "unknown score field {key}"
         );
     }
+    crate::Meter::read(raw)?;
     let score = Score::load(
         json!({"rate":graph["rate"],"frames":graph["frames"],"score":raw,"output":graph["output"],"layout":{"tracks":{}}}),
     )?;
