@@ -4,12 +4,16 @@ use super::*;
 use std::{
     env,
     process::Stdio,
+    sync::atomic::AtomicUsize,
     thread,
     time::{Duration, Instant},
 };
 
 const CAP: usize = 16384;
-const MAGIC: u64 = u64::from_be_bytes(*b"PHLPOUT1");
+const MAGIC: u64 = u64::from_be_bytes(*b"PHLPOUT2");
+/// Audio kept queued while a route plays, like a DAW's playback buffer.
+/// Stopped output keeps only the request margin, so Play stays prompt.
+const LEAD_MS: u64 = 40;
 #[repr(C)]
 struct Shared {
     version: AtomicU64,
@@ -18,7 +22,10 @@ struct Shared {
     read: AtomicU64,
     write: AtomicU64,
     size: AtomicU64,
+    // Total device frames replaced by silence after arming.
     underrun: AtomicU64,
+    // Nonzero once the OS refused real-time scheduling for the device thread.
+    denied: AtomicU64,
     samples: [[AtomicU64; 2]; CAP],
 }
 const SIZE: usize = std::mem::size_of::<Shared>();
@@ -26,6 +33,11 @@ pub(super) struct Link {
     name: String,
     ptr: *mut Shared,
     busy: AtomicBool,
+    // Frames queued while playing. Zero until a producer starts.
+    lead: AtomicUsize,
+    // The read and write heads where the producer last chose to wait.
+    #[cfg(test)]
+    settled: [AtomicU64; 2],
     #[cfg(unix)]
     owner: bool,
     #[cfg(windows)]
@@ -43,6 +55,12 @@ impl Link {
     pub(super) fn fence(&self, next: u64) {
         self.data().epoch.fetch_max(next, SeqCst);
     }
+    /// Queued frames the producer maintains: the largest request plus two
+    /// blocks, and at least the lead while a route plays.
+    fn target(&self, size: usize, block: usize, playing: bool) -> usize {
+        let lead = if playing { self.lead.load(SeqCst) } else { 0 };
+        (size + 2 * block).max(lead)
+    }
     pub(super) fn burst(&self, block: usize) -> usize {
         let size = self.data().size.load(SeqCst).min(CAP as u64) as usize;
         if self.data().read.load(SeqCst) == 0 {
@@ -50,10 +68,17 @@ impl Link {
             // Allow any initial fill that fits in this ring.
             CAP / block * block
         } else {
-            // The final block can straddle the ring boundary. Its tail
-            // stays in the producer's buffer but needs source pages now.
-            (size + 2 * block).min(CAP).next_multiple_of(block)
+            // Pin the playing lead. The final block can straddle the ring
+            // boundary. Its tail stays in the producer's buffer but needs
+            // source pages now.
+            self.target(size, block, true)
+                .min(CAP)
+                .next_multiple_of(block)
         }
+    }
+    #[cfg(test)]
+    fn settled(&self) -> (u64, u64) {
+        (self.settled[0].load(SeqCst), self.settled[1].load(SeqCst))
     }
     fn create() -> Result<Self> {
         Self::map(
@@ -100,6 +125,9 @@ impl Link {
                 name,
                 ptr,
                 busy: AtomicBool::new(false),
+                lead: AtomicUsize::new(0),
+                #[cfg(test)]
+                settled: Default::default(),
                 handle: scopeguard::ScopeGuard::into_inner(_close),
             })
         }
@@ -163,6 +191,9 @@ impl Link {
                 ptr: ptr.cast(),
                 owner: create,
                 busy: AtomicBool::new(false),
+                lead: AtomicUsize::new(0),
+                #[cfg(test)]
+                settled: Default::default(),
             })
         }
     }
@@ -227,6 +258,11 @@ impl Receiver {
     pub fn ready(&self) {
         self.link.data().ready.store(1, SeqCst);
     }
+    /// Report a device thread left at normal priority. Never called from
+    /// the device callback.
+    pub fn realtime_denied(&self) {
+        self.link.data().denied.store(1, SeqCst);
+    }
     pub fn consume(&mut self, out: &mut [f32], starts: bool) {
         let d = self.link.data();
         let epoch = d.epoch.load(SeqCst);
@@ -237,7 +273,7 @@ impl Receiver {
         if starts {
             // Learn one complete request before consuming the ring. Keep
             // every fragment of a startup callback silent, outside the
-            // stream clock. Once armed, a shortage is always an underrun.
+            // stream clock. Once armed, a shortage is always counted.
             if self.priming && self.request > 0 && d.write.load(SeqCst) >= self.request {
                 self.priming = false;
             }
@@ -252,7 +288,9 @@ impl Receiver {
             }
             return;
         }
-        if d.underrun.load(SeqCst) != 0 || d.write.load(SeqCst).saturating_sub(read) < frames {
+        if d.write.load(SeqCst).saturating_sub(read) < frames {
+            // Play silence and keep the queued audio for the next request,
+            // as a DAW does after an overload.
             d.underrun.fetch_add(frames, SeqCst);
             return;
         }
@@ -276,6 +314,17 @@ fn enqueue(d: &Shared, epoch: u64, pcm: &[Stereo]) {
     d.write.store(start + pcm.len() as u64, SeqCst);
 }
 
+/// Request real-time scheduling for the calling thread. Without D-Bus the
+/// Linux request is a successful no-op, so only Windows (MMCSS) and Apple
+/// platforms (time-constraint threads) count as promoted.
+fn promote(block: usize, rate: u32) -> Option<audio_thread_priority::RtPriorityHandle> {
+    if cfg!(any(windows, target_vendor = "apple")) {
+        audio_thread_priority::promote_current_thread_to_real_time(block as u32, rate).ok()
+    } else {
+        None
+    }
+}
+
 pub(super) fn start(
     rate: u32,
     block: usize,
@@ -289,7 +338,7 @@ pub(super) fn start(
     } else {
         crate::bundled("philoop-output")?
     };
-    start_with(block, e, feedback, |name| {
+    start_with(rate, block, e, feedback, |name| {
         let mut child = crate::helper(path);
         child
             .arg("philoop-output-v1")
@@ -300,6 +349,7 @@ pub(super) fn start(
 }
 
 fn start_with(
+    rate: u32,
     block: usize,
     mut e: Engine,
     feedback: Arc<driver::Feedback>,
@@ -316,9 +366,11 @@ fn start_with(
     );
     let lease = scopeguard::guard(link, |l| l.busy.store(false, SeqCst));
     lease.fence(e.stop.epoch());
+    let lead = (rate as u64 * LEAD_MS).div_ceil(1000) as usize;
+    lease.lead.store(lead.next_multiple_of(block), SeqCst);
     let d = lease.data();
     d.version.store(MAGIC, SeqCst);
-    for f in [&d.read, &d.write, &d.ready, &d.underrun, &d.size] {
+    for f in [&d.read, &d.write, &d.ready, &d.underrun, &d.size, &d.denied] {
         f.store(0, SeqCst);
     }
     let mut buf = vec![[0.; 2]; block];
@@ -353,13 +405,29 @@ fn start_with(
         .name("philoop-output".into())
         .spawn(move || {
             let _guard = scopeguard::guard((), |_| feedback.failed.store(true, SeqCst));
+            // Render with real-time priority, like a DAW's audio thread. A
+            // refusal keeps normal scheduling and shows in status.
+            let promoted = promote(block, rate);
             let d = lease.data();
             let mut last = 0;
             let mut progress = Instant::now();
             let mut applied = feedback.read();
             let mut tail = block;
+            // Device frames replaced by silence and the shortages behind them.
+            let (mut silent, mut dropouts) = (0, 0);
+            let mut realtime = None;
+            // Each consumed block replaces the applied snapshot. Overlay what
+            // only this thread observes.
+            let publish = |applied: &(Status, u64), silent: u64, dropouts: u64, realtime: bool| {
+                let mut s = applied.0;
+                s.gaps += silent;
+                s.misses += dropouts;
+                s.realtime = realtime;
+                feedback.write(s, applied.1);
+            };
             while !feedback.quit.load(SeqCst) {
                 let read = d.read.load(SeqCst);
+                let mut changed = false;
                 if read != last {
                     last = read;
                     progress = Instant::now();
@@ -383,32 +451,49 @@ fn start_with(
                         applied.0.epoch = current;
                         applied.0.playing = false;
                     }
-                    feedback.write(applied.0, applied.1);
+                    changed = true;
                 }
+                // Load the shortage total before the request size. The
+                // receiver stores them in the opposite order.
+                let underrun = d.underrun.load(SeqCst);
                 let size = d.size.load(SeqCst);
-                // The initial fill can contain only whole render blocks.
-                // An impossible request must not hang in silent startup.
-                let gaps = if read == 0 && size > (CAP / block * block) as u64 {
-                    size
-                } else {
-                    d.underrun.load(SeqCst)
-                };
-                if gaps > 0 {
-                    applied.0.gaps += gaps;
+                let now = promoted.is_some() && d.denied.load(SeqCst) == 0;
+                // The initial fill can contain only whole render blocks and
+                // no refill can exceed the ring. Fail such a request instead
+                // of leaving the device silent.
+                let limit = if read == 0 { CAP / block * block } else { CAP };
+                if size > limit as u64 {
+                    applied.0.gaps += size;
                     applied.0.failed = true;
                     applied.0.fault = Some(Fault::Underrun);
                     applied.0.fault_at = read;
                     applied.0.misses += 1;
-                    feedback.write(applied.0, applied.1);
+                    publish(&applied, silent, dropouts, now);
                     break;
+                }
+                // A shortage played silence and kept the queued audio. Count
+                // it and keep playing. The callbacks show the helper is alive.
+                if underrun != silent {
+                    silent = underrun;
+                    dropouts += 1;
+                    progress = Instant::now();
+                    changed = true;
+                }
+                if realtime != Some(now) {
+                    realtime = Some(now);
+                    changed = true;
+                }
+                if changed {
+                    publish(&applied, silent, dropouts, now);
                 }
                 if progress.elapsed() > Duration::from_secs(3)
                     || !matches!(child.try_wait(), Ok(None))
                 {
                     break;
                 }
-                let target = size + (block * 2) as u64;
-                let ahead = d.write.load(SeqCst) - read;
+                let target = lease.target(size as usize, block, e.state.playing) as u64;
+                let write = d.write.load(SeqCst);
+                let ahead = write - read;
                 let available = CAP - ahead as usize;
                 if tail < block && available > 0 {
                     // Retain the rest of a rendered block across a ring
@@ -434,8 +519,16 @@ fn start_with(
                         .max(begin.elapsed().as_nanos() as u64);
                     replies.push_back((e.state, e.started, e.played_epoch));
                 } else {
+                    #[cfg(test)]
+                    {
+                        lease.settled[0].store(read, SeqCst);
+                        lease.settled[1].store(write, SeqCst);
+                    }
                     thread::sleep(Duration::from_micros(250));
                 }
+            }
+            if let Some(handle) = promoted {
+                let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
             }
             drop(child);
             drop(lease);
@@ -462,6 +555,28 @@ fn isolation_ring_fences_pcm_already_queued() {
     assert_eq!(block, [0., 0., 0., 0., 0.25, 0.25]);
     child.consume(&mut block, true);
     assert_eq!(block, [0.; 6]);
+    assert_eq!(parent.data().underrun.load(SeqCst), 3);
+}
+
+#[test]
+fn shortage_inserts_silence_and_resumes_with_the_queued_audio() {
+    let parent = Link::create().unwrap();
+    let mut child = Receiver {
+        link: Arc::new(Link::map(parent.name.clone(), false).unwrap()),
+        request: 0,
+        priming: false,
+    };
+    enqueue(parent.data(), 0, &[[0.5; 2], [0.75; 2]]);
+    let mut block = [1.; 6];
+    child.consume(&mut block, true);
+    assert_eq!(block, [0.; 6]);
+    assert_eq!(parent.data().read.load(SeqCst), 0);
+    assert_eq!(parent.data().underrun.load(SeqCst), 3);
+    // A refill arrives late. Nothing queued before the gap is lost.
+    enqueue(parent.data(), 0, &[[0.25; 2]]);
+    child.consume(&mut block, true);
+    assert_eq!(block, [0.5, 0.5, 0.75, 0.75, 0.25, 0.25]);
+    assert_eq!(parent.data().read.load(SeqCst), 3);
     assert_eq!(parent.data().underrun.load(SeqCst), 3);
 }
 

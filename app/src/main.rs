@@ -66,6 +66,8 @@ struct Studio {
     last_fader: Option<Id>,
     song: Option<Arc<Song>>,
     playing: bool,
+    // The session's dropout count when this playback began.
+    dropouts_before: Option<u64>,
     play_rect: Rect,
     stop_pressed: bool,
     space_down: bool,
@@ -145,6 +147,7 @@ impl Studio {
             last_fader: None,
             song: None,
             playing: false,
+            dropouts_before: None,
             play_rect: Rect::NOTHING,
             stop_pressed: false,
             space_down: false,

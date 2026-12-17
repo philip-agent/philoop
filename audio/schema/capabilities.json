@@ -21,7 +21,7 @@
       "capture (paced)",
       "pull (manual)"
     ],
-    "on_failure": "Silence and reopen. Inspect status.fault and status.fault_at.",
+    "on_failure": "Silence and reopen. Inspect status.fault and status.fault_at. A device dropout is not a failure: playback continues and status.misses and status.gaps count it. status.realtime reports real-time scheduling of both device audio threads.",
     "edits": [
       "bus",
       "level",

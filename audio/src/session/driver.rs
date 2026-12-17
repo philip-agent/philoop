@@ -145,7 +145,7 @@ pub(super) struct Feedback {
     pub quit: AtomicBool,
     pub failed: AtomicBool,
     seq: AtomicU64,
-    fields: [AtomicU64; 17],
+    fields: [AtomicU64; 18],
 }
 impl Feedback {
     pub fn publish(&self, e: &Engine) {
@@ -178,6 +178,7 @@ impl Feedback {
             },
             s.fault_at,
             s.max_process_ns,
+            s.realtime as u64,
         ]) {
             field.store(value, SeqCst);
         }
@@ -192,7 +193,7 @@ impl Feedback {
     fn snapshot(&self, mut after_fields: impl FnMut()) -> (Status, u64) {
         loop {
             let before = self.seq.load(SeqCst);
-            let [revision, clock, position, visit, iteration, repeat, playing, epoch, applied_at, misses, gaps, capture_dropped, started_at, started, fault, fault_at, max_process_ns] =
+            let [revision, clock, position, visit, iteration, repeat, playing, epoch, applied_at, misses, gaps, capture_dropped, started_at, started, fault, fault_at, max_process_ns, realtime] =
                 std::array::from_fn(|i| self.fields[i].load(SeqCst));
             after_fields();
             let failed = self.failed.load(SeqCst);
@@ -229,6 +230,7 @@ impl Feedback {
                         },
                         max_process_ns,
                         starting: false,
+                        realtime: realtime != 0,
                     },
                     started,
                 );
@@ -251,6 +253,7 @@ fn fault_published_during_snapshot_retries_all_fields() {
                     fault: Some(Fault::NonFinite),
                     fault_at: 7,
                     gaps: 121,
+                    realtime: true,
                     ..Status::default()
                 },
                 1,
@@ -265,7 +268,7 @@ fn fault_published_during_snapshot_retries_all_fields() {
                 barrier.wait();
             }
         });
-        assert!(s.failed);
+        assert!(s.failed && s.realtime);
         assert_eq!(
             (s.clock, s.fault, s.fault_at, s.gaps, serial),
             (128, Some(Fault::NonFinite), 7, 121, 1)

@@ -223,6 +223,7 @@ impl Session {
             "output": s.clock, "applied": s.revision, "applied_at": s.applied_at,
             "started_at":s.started_at, "fault":s.fault, "fault_at":s.fault_at,
             "missed": s.misses, "gaps": s.gaps, "failed": s.failed,
+            "realtime": s.realtime,
             "capture_dropped": s.capture_dropped, "epoch": self.stop.epoch(),
             "can_undo": self.eligible.0,
             "can_redo": self.eligible.1,

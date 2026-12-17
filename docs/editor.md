@@ -78,7 +78,9 @@ Keep media, stores, local workspaces, renders and requests out of source control
 
 **Use only trusted projects, processors and writers.** Review unfamiliar source before authorizing a build. Local compilers have your file access. Reopening a saved build requires approval of its exact identity in **Project → Sound source and controls**. Only authorize builds with independently trusted provenance. The native engine uses isolated, metered processor execution.
 
-**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. No microphone is used.
+**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change about 40 ms later. Philoop keeps that much audio ready so a busy computer does not interrupt the music. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. No microphone is used.
+
+If the computer falls behind anyway, you hear a brief dropout and playback continues. The status bar counts dropouts for the current playback, for example **Playing · 2 dropouts**. Playback runs with real-time priority where the system allows it. When it cannot, the count adds **(no real-time priority)**.
 
 **Pitch preview** plays an independent reference tone. Enable the headphones in the canvas toolbar. While stopped, click a note, draw a phrase or use A W S E D F T G Y H U J K for C4 through C5. Use **Play WAV** in the project menu to hear a separate WAV at the song rate without importing it.
 

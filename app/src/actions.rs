@@ -33,6 +33,7 @@ impl Studio {
 
     fn stop_transport(&mut self) {
         self.pages.saves.play = None;
+        self.dropouts_before = None;
         if let Some(control) = &self.control {
             control.stop()
         }
@@ -311,15 +312,17 @@ impl Studio {
             }
         }
         if current && self.playing && self.pages.saves.play.is_none() {
+            // Dropouts keep playing. Count those heard since this play began.
+            let missed = state["missed"].as_u64().unwrap_or_default();
+            let before = *self.dropouts_before.get_or_insert(missed);
             if state["starting"] == true {
                 self.status = "Starting…".into();
             } else if state["playing"] == true {
-                self.status = if state["version"] != state["applied"] && !self.playing_file {
-                    "Playing · change queued"
-                } else {
-                    "Playing"
-                }
-                .into();
+                self.status = playing_status(
+                    state["version"] != state["applied"] && !self.playing_file,
+                    missed.saturating_sub(before),
+                    state["realtime"] == true,
+                );
                 if !self.playing_file && !self.canvas.seeking() {
                     self.position = state["frame"].as_u64().unwrap_or(self.position);
                     self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
@@ -590,4 +593,32 @@ impl Studio {
             self.suppressed = false
         }
     }
+}
+
+/// The playing status line. Dropouts are counted since this playback began.
+fn playing_status(queued: bool, dropouts: u64, realtime: bool) -> String {
+    let mut status = String::from(if queued {
+        "Playing · change queued"
+    } else {
+        "Playing"
+    });
+    if dropouts > 0 {
+        let plural = if dropouts == 1 { "" } else { "s" };
+        status += &format!(" · {dropouts} dropout{plural}");
+        if !realtime {
+            status += " (no real-time priority)";
+        }
+    }
+    status
+}
+
+#[test]
+fn playing_status_counts_dropouts_heard_in_this_playback() {
+    assert_eq!(playing_status(false, 0, true), "Playing");
+    assert_eq!(playing_status(true, 0, false), "Playing · change queued");
+    assert_eq!(playing_status(false, 1, true), "Playing · 1 dropout");
+    assert_eq!(
+        playing_status(true, 3, false),
+        "Playing · change queued · 3 dropouts (no real-time priority)"
+    );
 }

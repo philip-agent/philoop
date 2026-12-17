@@ -124,6 +124,9 @@ receipt lookup, session destruction or polling inside an audio callback.
   playback from a finished route. `frame` identifies the next project
   frame, `visit` its occurrence, `iteration` the wrap number and `output`
   the engine clock. Check `missed`, `gaps`, `capture_dropped` and `failed`.
+  With device output a dropout keeps playing. `missed` counts dropouts,
+  `gaps` their silent frames and `failed` stays false. `realtime` is true
+  when both device audio threads run with real-time priority.
   These report engine observations. They do not prove physical delivery.
 * Query `timing()` separately for a cumulative paced snapshot. Rust
   returns serializable `Timing` with unsigned 64-bit fields. `blocks` includes stopped output and `active_blocks` counts blocks

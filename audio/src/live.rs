@@ -21,8 +21,9 @@ pub fn stream(
     stop: &AtomicBool,
 ) -> Result<()> {
     let req = &plan.req;
-    let in_error = Arc::new(AtomicBool::new(false));
-    let out_error = Arc::new(AtomicBool::new(false));
+    // A refused real-time request is a warning. Only failures stop a take.
+    let in_error = Arc::new(device::Health::default());
+    let out_error = Arc::new(device::Health::default());
     let mic = input
         .map(|mut src| {
             device::input(
@@ -56,7 +57,7 @@ pub fn stream(
     let mut last = 0;
     loop {
         ensure!(
-            !in_error.load(Relaxed),
+            !in_error.failed.load(Relaxed),
             "input stream error, part of the take may be missing"
         );
         ensure!(
@@ -70,7 +71,7 @@ pub fn stream(
         let position = if mic.is_some() {
             clock.captured.load(Relaxed)
         } else {
-            ensure!(!out_error.load(Relaxed), "output stream error");
+            ensure!(!out_error.failed.load(Relaxed), "output stream error");
             clock.played.load(Relaxed)
         };
         if position == plan.frames {
@@ -86,13 +87,13 @@ pub fn stream(
     }
     drop(mic);
     ensure!(
-        !in_error.load(Relaxed),
+        !in_error.failed.load(Relaxed),
         "input stream error during shutdown"
     );
     // Allow queued output to reach the device after the final non-silent block.
     if speakers.is_some() && !stop.load(Relaxed) {
         let start = Instant::now();
-        while clock.silence.load(Relaxed) < 2 && !out_error.load(Relaxed) {
+        while clock.silence.load(Relaxed) < 2 && !out_error.failed.load(Relaxed) {
             ensure!(
                 start.elapsed() < Duration::from_secs(2),
                 "output did not drain"
@@ -101,6 +102,6 @@ pub fn stream(
         }
     }
     drop(speakers);
-    ensure!(!out_error.load(Relaxed), "output stream error");
+    ensure!(!out_error.failed.load(Relaxed), "output stream error");
     Ok(())
 }

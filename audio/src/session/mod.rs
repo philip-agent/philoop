@@ -205,6 +205,9 @@ pub struct Status {
     pub max_process_ns: u64,
     pub capture_dropped: u64,
     pub started_at: u64,
+    /// Device output only. The render thread runs with real-time priority
+    /// and the device thread reported no refusal.
+    pub realtime: bool,
 }
 
 struct Event {

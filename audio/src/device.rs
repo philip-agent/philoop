@@ -1,8 +1,10 @@
 //! CPAL device boundary. The caller starts each stream explicitly with play().
+//! CPAL requests real-time scheduling for the stream threads it runs before
+//! their callbacks. Core Audio callback threads are already real-time.
 use anyhow::{bail, Context, Result};
 use cpal::{
     traits::{DeviceTrait, HostTrait},
-    Device, FromSample, Host, Sample, SampleFormat, Stream, SupportedStreamConfig,
+    Device, ErrorKind, FromSample, Host, Sample, SampleFormat, Stream, SupportedStreamConfig,
     SupportedStreamConfigRange, I24,
 };
 use serde_json::{json, Value};
@@ -10,6 +12,26 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+
+/// What CPAL's error callback reported for one stream.
+#[derive(Default)]
+pub struct Health {
+    /// The stream stopped or must be rebuilt.
+    pub failed: AtomicBool,
+    /// The OS kept the device thread at normal priority. Audio still
+    /// plays, with more risk of dropouts under load.
+    pub realtime_denied: AtomicBool,
+}
+
+impl Health {
+    fn report(&self, err: &cpal::Error) {
+        if err.kind() == ErrorKind::RealtimeDenied {
+            self.realtime_denied.store(true, Ordering::Release);
+        } else {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -160,12 +182,12 @@ pub fn input(
     id: Option<&str>,
     rate: u32,
     channels: usize,
-    failed: Arc<AtomicBool>,
+    health: Arc<Health>,
     mut callback: impl FnMut(&[f32]) + Send + 'static,
 ) -> Result<Stream> {
     let (device, selected) = Direction::Input.select(id, rate, channels)?;
     let cfg = selected.config();
-    let fail = move |_| failed.store(true, Ordering::Release);
+    let fail = move |err: cpal::Error| health.report(&err);
     match selected.sample_format() {
         SampleFormat::F32 => device.build_input_stream(cfg, move |x, _| callback(x), fail, None),
         SampleFormat::I32 => {
@@ -189,12 +211,12 @@ pub fn output(
     id: Option<&str>,
     rate: u32,
     channels: usize,
-    failed: Arc<AtomicBool>,
+    health: Arc<Health>,
     mut callback: impl FnMut(&mut [f32], bool) + Send + 'static,
 ) -> Result<Stream> {
     let (device, selected) = Direction::Output.select(id, rate, channels)?;
     let cfg = selected.config();
-    let fail = move |_| failed.store(true, Ordering::Release);
+    let fail = move |err: cpal::Error| health.report(&err);
     match selected.sample_format() {
         SampleFormat::F32 => {
             device.build_output_stream(cfg, move |x, _| callback(x, true), fail, None)
@@ -250,6 +272,16 @@ mod tests {
         assert!(choose(ranges, 96_000, 2).is_none());
         assert!(choose(ranges, 48_000, 3).is_none());
         assert!(choose(ranges, 48_000, 4).is_none());
+    }
+
+    #[test]
+    fn refused_real_time_scheduling_is_a_warning_not_a_stream_failure() {
+        let health = Health::default();
+        health.report(&ErrorKind::RealtimeDenied.into());
+        assert!(health.realtime_denied.load(Ordering::Acquire));
+        assert!(!health.failed.load(Ordering::Acquire));
+        health.report(&ErrorKind::DeviceNotAvailable.into());
+        assert!(health.failed.load(Ordering::Acquire));
     }
 
     #[test]
