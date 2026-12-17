@@ -14,3 +14,7 @@ philoop-engine = { path = "audio", default-features = false }
 
 [profile.release.package.philoop-python]
 opt-level = 1
+
+# waspy is only used by philoop-python and is the slowest crate to optimize.
+[profile.release.package.waspy]
+opt-level = 1
