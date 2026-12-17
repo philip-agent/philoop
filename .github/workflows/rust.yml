@@ -64,16 +64,7 @@ jobs:
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          # Reprint uses a sibling of the desktop executable. Ask Cargo for
-          # the test path so the check also works with hashed build folders.
-          desktop=$(cargo test -p philoop --locked --release --test playlist_agent --bin philoop --no-run --message-format=json |
-            jq -ers '.[] | select(.reason=="compiler-artifact" and .profile.test and .target.name=="philoop" and .target.kind==["bin"] and .executable) | .executable' |
-            tr -d '\r' | tr '\\' '/')
-          test -f "$desktop"
-          sibling="$(dirname "$desktop")/philoop-render$suffix"
-          if ! [ "$PHILOOP_RENDER" -ef "$sibling" ]; then cp "$PHILOOP_RENDER" "$sibling"; fi
-          cmp "$PHILOOP_RENDER" "$sibling"
-          cargo test -p philoop --locked --release --test playlist_agent --bin philoop printed_graph -- --ignored
+          cargo test -p philoop --locked --release --test playlist_agent printed_graph -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |

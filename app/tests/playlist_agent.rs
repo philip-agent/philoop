@@ -609,6 +609,9 @@ fn delegated_comp_keeps_kick_and_adapts_bass_without_touching_the_pair() -> Resu
         {"path":["playlist","placements","line"],"value":{"pattern":"bass","lane":5,"tick":0}}
     ]}))?;
     let t = &line["token"];
+    // Pages 1–4 run from Playlist to Graph. There is no Source page.
+    let source = agent.call(json!({"op":"show_workspace","page":5,"frame":6000,"token":t}));
+    assert!(source.unwrap_err().to_string().contains("page 1–4"));
     agent.call(json!({"op":"show_workspace","page":2,"frame":6000,"placement":"line","track":"03","token":t}))?;
     let view = agent.call(json!({"op":"take_links","token":t}))?;
     assert!(view

@@ -1,5 +1,6 @@
-//! Five views of one saved score. The editor keeps focus, drafts and undo
-//! receipts here. Philoop remains the only owner of the music.
+//! Four views of one saved score. The editor keeps focus and undo receipts
+//! here. Philoop remains the only owner of the music. Code stays in the
+//! musician's own files and tools.
 use super::*;
 use bridge::Pages;
 use philoop_music::playlist::{Note as Hit, Pattern, Placement, BAR, LANES, STEP};
@@ -18,14 +19,12 @@ enum Page {
     Material,
     Controls,
     Graph,
-    Source,
 }
-const PAGES: [(Page, &str, &str); 5] = [
+const PAGES: [(Page, &str, &str); 4] = [
     (Page::Playlist, "Playlist", "Arrangement"),
     (Page::Material, "Material", "Events and audio"),
     (Page::Controls, "Controls", "Sound and mix"),
     (Page::Graph, "Graph", "Signal flow"),
-    (Page::Source, "Source", "Implementation"),
 ];
 
 pub(super) struct Navigation {
@@ -54,10 +53,8 @@ pub struct Editor {
     pub(super) agent_frame: Option<u64>,
     comp: Option<alternatives::Comparison>,
     pub(crate) saves: saves::Saves,
-    pub(crate) error: String,
     pub(crate) failed: String,
     pub(crate) needs_refresh: bool,
-    pub(crate) review_before_leaving: bool,
     inspection: Option<inspection::Inspection>,
     pattern: String,
     place: String,
@@ -74,14 +71,6 @@ pub struct Editor {
     curve_only: bool,
     undo: Vec<String>,
     redo: Vec<String>,
-    pub(super) recipes: std::collections::BTreeMap<(std::path::PathBuf, String, String), String>,
-    source_id: String,
-    source_pending: bool,
-    #[cfg(test)]
-    pub patch_area: Option<Rect>,
-    source_base: String,
-    pub(super) source: String,
-    pub(super) source_saved: String,
     gesture_epoch: u64,
     pressed: Option<u64>,
     new_pattern: Option<String>,
@@ -135,10 +124,6 @@ impl Editor {
         self.inspection.is_some()
     }
 
-    pub(crate) fn patch_draft(&self) -> bool {
-        !self.error.is_empty() || self.source != self.source_saved
-    }
-
     #[cfg(test)]
     pub fn drag_epoch(&self) -> u64 {
         self.gesture_epoch
@@ -168,15 +153,6 @@ impl Editor {
         .cloned()
     }
     pub fn record(&mut self, v: &Value) {
-        if v["op"] == "edit_patch" && v["base"] == self.source_base && v["effect"] == self.source_id
-        {
-            if let Some(text) = v["submitted"].as_str() {
-                self.error.clear();
-                self.source_saved = text.into();
-                self.source_base = v["token"].as_str().unwrap_or_default().into();
-                self.source_pending = true;
-            }
-        }
         if v["reversible"] != true || v["base"] == v["token"] {
             return;
         }
@@ -514,8 +490,7 @@ impl Studio {
             }
         }
         if self.pages.following
-            && (self.pages.patch_draft()
-                || self.pages.replaced
+            && (self.pages.replaced
                 || ui.input(|i| i.pointer.any_pressed() || i.raw_scroll_delta != Vec2::ZERO))
         {
             self.pages.following = false;
@@ -576,7 +551,7 @@ impl Studio {
                     let follow = ui.selectable_label(self.pages.following, "Follow Agent")
                         .on_hover_text("Follow the shared page and playhead. Navigate locally to pause. Space plays the confirmed take.");
                     self.pages.probe("follow", follow.rect.center());
-                    if follow.clicked() && !self.pages.patch_draft() {
+                    if follow.clicked() {
                         self.pages.following = true;
                     }
                     if self.pages.following {
@@ -601,7 +576,6 @@ impl Studio {
             Page::Material => self.material_page(ui, s, d),
             Page::Controls => self.control_page(ui, s, d),
             Page::Graph => self.graph_page(ui, s, d),
-            Page::Source => self.source_page(ui, s, d),
         }
     }
     fn page_rail(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
@@ -625,10 +599,11 @@ impl Studio {
             }
             let y = row.center().y;
             let color = if active { ACCENT } else { QUIET };
-            for j in 0..5 {
+            let stack = y - ((PAGES.len() - 1) as f32 * 4.5 + 3.) / 2.;
+            for j in 0..PAGES.len() {
                 let w = 6. + 3.4 * j as f32;
                 p.block(
-                    rect(x + 13. - w / 2., y - 10. + j as f32 * 4.5, w, 3.),
+                    rect(x + 13. - w / 2., stack + j as f32 * 4.5, w, 3.),
                     1,
                     if i == j { color } else { rgb(0x54555c) },
                 );
@@ -652,9 +627,15 @@ impl Studio {
                 self.pages.page = *page;
             }
         }
+        let rows = PAGES.len() as f32 * 40.;
         let mut tray = sub(
             ui,
-            rect(x, top + 210., r.width() - 32., r.height() - 260.),
+            rect(
+                x,
+                top + rows + 10.,
+                r.width() - 32.,
+                r.height() - rows - 60.,
+            ),
             "pattern_bank",
         );
         let ui = &mut tray;

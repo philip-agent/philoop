@@ -134,10 +134,6 @@ impl Studio {
         let op = cmd["op"].as_str().unwrap_or_default();
         if matches!(op, "new" | "open" | "demo" | "fork") {
             self.cancel_inspection();
-            if self.pages.patch_draft() {
-                self.review_patch(true);
-                return;
-            }
         }
         match op {
             "stop" => return self.stop(),

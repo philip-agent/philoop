@@ -14,7 +14,7 @@ Compare from either peer. Direct conflicts require an explicit choice. The bound
 
 ### Follow a paired agent
 
-Send `{"op":"show_workspace","token":"T","page":3,"frame":4096,"track":"bass","placement":"line"}` on the agent take. Pages 1–5 correspond to Playlist through Source. Track and placement are optional. Publish the new token after saving. A monitor `pull` can include `"share_page":1` to share its current frame. Check `shared_frame` or `view_error`. A private or unconfirmed pull skips sharing. The latest confirmed view is separate from song and Undo history. Following is visual. The desktop plays the confirmed take on its own transport when the musician presses Space.
+Send `{"op":"show_workspace","token":"T","page":3,"frame":4096,"track":"bass","placement":"line"}` on the agent take. Pages 1–4 correspond to Playlist through Graph. Track and placement are optional. Publish the new token after saving. A monitor `pull` can include `"share_page":1` to share its current frame. Check `shared_frame` or `view_error`. A private or unconfirmed pull skips sharing. The latest confirmed view is separate from song and Undo history. Following is visual. The desktop plays the confirmed take on its own transport when the musician presses Space.
 
 For temporary sound changes use live `audition` with mixer fields or existing stock and processor parameter maps. Try `{"op":"audition","token":"T","gesture":"try-wave","edits":[{"path":["instruments","low","params","wave"],"value":"square"}]}`, pull audio, then cancel or commit the gesture. For a Playlist event or a structural change use `preview` with proposed `edits`, `token`, `start` and `stop`. This computes a separate mix without changing the take or interrupting a monitor. Discard it or save with `arrange` and the checked token. Restart a monitor after external edits. For an existing patch, audition a single change to the track’s `effects` list. Reconnect it at the original slot. The running visit keeps its live tail and the next visit uses fresh history. A committed change still requires the agent to verify the latest head before another pull.
 
@@ -238,11 +238,12 @@ Executable nodes require the separate trusted build or render workflow.
 
 The new audio track and clip share a take ID. Read
 `score.playlist.recipes[id]` for the original graph, input hashes and
-renderer identity. Select its track in Source and open **Rendered graph
-and inputs** to edit the graph. **Render a new track** leaves the
-previous result in place. Solo each version or mute one before comparing
-the full mix. Source text is saved as a draft in that workspace. Use
-`graph_drafts` with the current token to read `[take,digest,text]` rows.
+renderer identity. To change the graph, edit a copy of that project,
+review it with `graph_digest` and send it to `print_graph`. A new print
+leaves the previous result in place. Solo each version or mute one before
+comparing the full mix. Unfinished graph text can wait as a draft in that
+workspace. Use `graph_drafts` with the current token to read
+`[take,digest,text]` rows.
 Use `save_graph_draft` with token, take, recipe digest, `prior` and `draft`
 for a conditional update. Null means no draft. A draft can contain
 incomplete text. It does not affect the pinned graph, inputs or audio.

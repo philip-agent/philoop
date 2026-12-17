@@ -37,7 +37,7 @@ fn a_real_slow_read_does_not_block_the_next_hit() {
     click(&mut d, "pad-38-2");
     saved(&mut d);
     assert_eq!(hits(&d), 14);
-    for key in ["Controls", "Glass Keys", "Source"] {
+    for key in ["Controls", "Glass Keys"] {
         click(&mut d, key);
     }
     let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
@@ -69,7 +69,6 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
         "pad-38-2",
         "Controls",
         "Glass Keys",
-        "Source",
         "inspect-sound",
     ] {
         click(&mut d, key);
@@ -109,6 +108,37 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
 }
 
 #[test]
+fn inspection_waits_without_a_modal_and_follows_only_the_requested_track() {
+    for switch in [true, false] {
+        let mut d = open();
+        let writer = lock_writer(&d);
+        for key in [
+            "Material",
+            "pad-38-2",
+            "Controls",
+            "Glass Keys",
+            "inspect-sound",
+        ] {
+            click(&mut d, key);
+        }
+        assert!(d.app.pending() && !d.app.editing_paused());
+        assert!(d.app.dialog == Dialog::None);
+        if switch {
+            click(&mut d, "Velvet Pad");
+        }
+        drop(writer);
+        saved(&mut d);
+        assert_eq!(hits(&d), 14);
+        if switch {
+            assert!(d.app.dialog == Dialog::None);
+        } else {
+            assert!(d.app.dialog == Dialog::Sources);
+            assert!(d.app.bench.bass.is_some());
+        }
+    }
+}
+
+#[test]
 fn track_switch_on_the_reply_frame_wins() {
     let mut d = controls();
     let (tx, rx) = hold(&mut d);
@@ -132,7 +162,7 @@ fn exiting_and_returning_or_clicking_again_cannot_revive_the_old_read() {
     let mut d = controls();
     let (tx, rx) = hold(&mut d);
     let old = inspect(&mut d, &rx);
-    click(&mut d, "Source");
+    click(&mut d, "Graph");
     click(&mut d, "Controls");
     let mut cancelled = inspect(&mut d, &rx);
     click(&mut d, "inspect-sound");
