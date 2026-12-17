@@ -28,7 +28,7 @@ try {
     $Good = Join-Path $Root 'Target Variant'
     .\tools\package.ps1 -Destination $Good
     .\tools\audit.ps1 -Package $Good
-    $Binaries = @(Get-ChildItem -LiteralPath $Good -Filter '*.exe' -File)
+    $Binaries = @(Get-ChildItem -LiteralPath $Good -Filter '*.exe' -File -Recurse)
     if ($Binaries.Count -ne 6) { throw 'Expected six shipped executables.' }
     foreach ($Binary in $Binaries) {
         $Built = Join-Path $env:CARGO_TARGET_DIR "$Triple/release/$($Binary.Name)"
@@ -41,20 +41,36 @@ try {
     # staging source with identical bytes to exercise both capability checks.
     $Mixed = Join-Path $Root 'Mixed'
     Copy-Item -LiteralPath $Good -Destination $Mixed -Recurse
-    Copy-Item -LiteralPath (Join-Path $Stale 'philoop-output.exe') -Destination $Mixed
-    Assert-AuditRejection $Mixed 'Package byte mismatch philoop-output.exe'
+    Copy-Item -LiteralPath (Join-Path $Stale 'philoop-output.exe') -Destination (Join-Path $Mixed 'bin')
+    Assert-AuditRejection $Mixed 'Package byte mismatch bin/philoop-output.exe'
+
+    # A helper left beside philoop.exe, as by copying an older flat folder over this one.
+    $Flat = Join-Path $Root 'Flat'
+    Copy-Item -LiteralPath $Good -Destination $Flat -Recurse
+    Copy-Item -LiteralPath (Join-Path $Good 'bin/philoop-output.exe') -Destination $Flat
+    Assert-AuditRejection $Flat 'Unexpected package contents philoop-output.exe'
 
     $env:CARGO_TARGET_DIR = Join-Path $Root 'Simulated build'
     $Mirror = Join-Path $env:CARGO_TARGET_DIR "$Triple/release"
     New-Item -ItemType Directory -Path $Mirror | Out-Null
-    Get-ChildItem -LiteralPath $Mixed -Filter '*.exe' -File | Copy-Item -Destination $Mirror
+    Get-ChildItem -LiteralPath $Mixed -Filter '*.exe' -File -Recurse | Copy-Item -Destination $Mirror
     Assert-AuditRejection $Mixed 'Packaged audio helper failed philoop-output-v1 probe'
     $Pair = Join-Path $Root 'File only'
     Copy-Item -LiteralPath $Mixed -Destination $Pair -Recurse
-    foreach ($Folder in $Pair,$Mirror) {
+    foreach ($Folder in (Join-Path $Pair 'bin'),$Mirror) {
         Copy-Item -LiteralPath (Join-Path $Stale 'philoop-render.exe') -Destination $Folder
     }
     Assert-AuditRejection $Pair 'Packaged transport lacks playback support'
+
+    # A regular Cargo build still needs the Visual C++ Redistributable.
+    $Runtime = Join-Path $Root 'Shared runtime'
+    Copy-Item -LiteralPath $Good -Destination $Runtime -Recurse
+    Copy-Item -LiteralPath (Join-Path $FileOnly 'philoop-score.exe') -Destination (Join-Path $Runtime 'bin')
+    $env:CARGO_TARGET_DIR = Join-Path $Root 'Runtime build'
+    $Mirror = Join-Path $env:CARGO_TARGET_DIR "$Triple/release"
+    New-Item -ItemType Directory -Path $Mirror | Out-Null
+    Get-ChildItem -LiteralPath $Runtime -Filter '*.exe' -File -Recurse | Copy-Item -Destination $Mirror
+    Assert-AuditRejection $Runtime 'Packaged bin/philoop-score.exe needs the Visual C++ runtime'
 } finally {
     $env:CARGO_BUILD_TARGET = $OldTarget
     $env:CARGO_TARGET_DIR = $OldDir

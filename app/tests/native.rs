@@ -21,9 +21,24 @@ fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
+// The shipped layout: the desktop alone, with its helpers in their own folder.
+fn program(package: &Path, name: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let folder = package.join(if name == "philoop" {
+        "Contents/MacOS"
+    } else {
+        "Contents/Helpers"
+    });
+    #[cfg(not(target_os = "macos"))]
+    let folder = if name == "philoop" {
+        package.to_owned()
+    } else {
+        package.join("bin")
+    };
+    folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
 fn app(root: &Path, name: &str) -> Command {
-    let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = philoop_engine::helper(path);
+    let mut cmd = philoop_engine::helper(program(root, name));
     cmd.current_dir(root)
         .env("PHILOOP_HOME", root.join("data"))
         .env("HOME", root)
@@ -41,14 +56,15 @@ fn app(root: &Path, name: &str) -> Command {
 fn package() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let _copy = EXECUTABLES.write().unwrap();
-    for program in [
-        env!("CARGO_BIN_EXE_philoop"),
-        env!("CARGO_BIN_EXE_philoop-agent"),
+    for (name, built) in [
+        ("philoop", env!("CARGO_BIN_EXE_philoop")),
+        ("philoop-agent", env!("CARGO_BIN_EXE_philoop-agent")),
     ] {
-        let name = Path::new(program).file_name().unwrap();
         let source = std::env::var_os("PHILOOP_PACKAGE")
-            .map_or_else(|| PathBuf::from(program), |p| PathBuf::from(p).join(name));
-        fs::copy(source, dir.path().join(name))?;
+            .map_or_else(|| PathBuf::from(built), |p| program(Path::new(&p), name));
+        let dest = program(dir.path(), name);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::copy(source, dest)?;
     }
     Ok(dir)
 }
@@ -184,6 +200,36 @@ fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
     let first = agent.call(listen(&verified))?;
     assert_eq!(first["content"][1]["type"], "audio");
     assert_eq!(agent.call(listen(&verified))?, first);
+    Ok(())
+}
+
+#[test]
+fn desktop_finds_helpers_in_their_own_folder() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    {
+        // Stand-ins mark the helpers this check never starts.
+        let _copy = EXECUTABLES.write().unwrap();
+        for name in [
+            "philoop-output",
+            "philoop-python",
+            "philoop-render",
+            "philoop-score",
+        ] {
+            fs::write(program(root, name), b"")?;
+        }
+    }
+    let helpers = || -> Result<Value> {
+        Ok(desktop(root, Path::new("--demo"), &[], false)?["helpers"].clone())
+    };
+    let mut expected = json!({"philoop-agent":true,"philoop-output":true,"philoop-python":true,"philoop-render":true,"philoop-score":true});
+    assert_eq!(helpers()?, expected);
+    // A copy beside the desktop never stands in for a missing helper.
+    let render = program(root, "philoop-render");
+    let beside = program(root, "philoop").with_file_name(render.file_name().unwrap());
+    fs::rename(&render, beside)?;
+    expected["philoop-render"] = json!(false);
+    assert_eq!(helpers()?, expected);
     Ok(())
 }
 
@@ -367,9 +413,8 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
             .expect("Supply a reviewed Philoop compiler");
         #[cfg(any(windows, target_os = "macos"))]
         {
-            let name = format!("philoop-python{}", std::env::consts::EXE_SUFFIX);
             let _copy = EXECUTABLES.write().unwrap();
-            fs::copy(compiler, root.join(name))?;
+            fs::copy(compiler, program(root, "philoop-python"))?;
             cmd.env("PATH", "").current_dir(root.join("data"));
             fs::create_dir_all(root.join("data"))?;
         }
@@ -490,7 +535,7 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     drop(client);
     #[cfg(windows)]
     if typed {
-        fs::remove_file(root.join("philoop-python.exe"))?;
+        fs::remove_file(program(root, "philoop-python"))?;
     }
     let ids: Vec<String> = serde_json::from_value(built["identities"].clone())?;
     assert_eq!(desktop(root, &path, &[], false)?["token"], built["token"]);

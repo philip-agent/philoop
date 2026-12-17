@@ -33,8 +33,7 @@ pub(crate) fn render(root: &Path, view: &Value, cmd: &Value, desktop: bool) -> R
     batch::project::validate(project, &[output.to_owned()])?;
     ensure!(project["nodes"].as_object().unwrap().values().all(|n|!matches!(n["op"].as_str(),Some("plugin"|"kernel"|"native"|"processor"))),"Use approved processor builds or a trusted external render and WAV import for executable nodes");
     let binary = if desktop {
-        std::env::current_exe()?
-            .with_file_name(format!("philoop-render{}", std::env::consts::EXE_SUFFIX))
+        philoop_engine::bundled("philoop-render")?
     } else {
         let p = PathBuf::from(field(cmd, "engine")?);
         ensure!(p.is_absolute(), "Select a trusted absolute renderer path");

@@ -435,8 +435,7 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
         argv.push(json!(node));
     }
     argv.push(json!(entry));
-    let host =
-        env::current_exe()?.with_file_name(format!("philoop-agent{}", env::consts::EXE_SUFFIX));
+    let host = philoop_engine::bundled("philoop-agent")?;
     ensure!(!host.starts_with(root), "Keep the app outside the song");
     pins.push(pin(&host)?);
     let run = nonce();

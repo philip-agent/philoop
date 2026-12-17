@@ -22,7 +22,8 @@ Run `cargo build --release --locked --target-dir ../target/file-only`. Use [auth
 The [workspace](../../Cargo.toml) resolves `philoop-music` and its `philoop-engine` dependency locally.
 Enable `philoop-music/devices` for a
 host that explicitly requests hardware. Put the matching `philoop-output`
-executable beside the host or set `PHILOOP_OUTPUT`. Default builds use
+executable beside the host, in its `bin` folder or Mac `Contents/Helpers`
+when that folder holds Philoop helpers, or set `PHILOOP_OUTPUT`. Default builds use
 manual or paced output and need no physical audio device.
 
 ## Control ownership
