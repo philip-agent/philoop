@@ -303,8 +303,8 @@ impl Studio {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
             if ev.opened {
-                // History, source drafts and in-flight drags belong to one
-                // workspace even when a take shares the original timeline.
+                // History and in-flight drags belong to one workspace even
+                // when a take shares the original timeline.
                 if ev.take {
                     self.remember_navigation();
                 } else {
@@ -312,11 +312,6 @@ impl Studio {
                 }
                 self.pages = Default::default();
                 self.pages.enter(&s);
-                for (id, digest, text) in s.recipe_drafts.drain(..) {
-                    self.pages
-                        .recipes
-                        .insert((s.workspace.clone(), id, digest), text);
-                }
                 if let Some([undo, redo]) = s.history.take() {
                     self.pages.restore_history(undo, redo);
                 }
@@ -942,28 +937,7 @@ impl Studio {
             4.,
             if self.playing { ACCENT } else { rgb(0x6acdad) },
         );
-        // Keep the draft link separate from transport, progress and
-        // subsequent errors. Each failure has its own recovery action.
-        let mut status = rect(30., foot, w - 395., 32.);
-        if !self.pages.error.is_empty() {
-            let link = rect(status.left(), foot, 244., 32.);
-            let review = target(ui, link, "review-patch").on_hover_text(&self.pages.error);
-            p.bold(
-                link.left_center(),
-                Align2::LEFT_CENTER,
-                "Patch not applied · Review in Source",
-                13.,
-                ACCENT,
-            );
-            #[cfg(test)]
-            self.pages
-                .probes
-                .insert("review-patch".into(), link.center());
-            if review.clicked() {
-                self.review_patch(false);
-            }
-            status.min.x = link.right();
-        }
+        let status = rect(30., foot, w - 395., 32.);
         p.with_clip_rect(status).label(
             pos2(status.min.x + 3., foot + 15.),
             Align2::LEFT_CENTER,
@@ -1147,10 +1121,6 @@ impl Studio {
                 || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.request_repaint();
-            } else if self.pages.patch_draft() {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.review_patch(true);
                 ctx.request_repaint();
             } else if !self.unconfirmed.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);

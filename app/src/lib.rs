@@ -205,7 +205,6 @@ impl Desk {
         let mut response = if desktop {
             let mut song = display::song(&path, &view)?;
             song["links"] = view["links"].clone();
-            song["recipe_drafts"] = music::graph_drafts(&path, field(&view, "token")?)?;
             if view["score"].get("playlist").is_some() {
                 song["history"] = json!(music::edit_history(
                     &path,
@@ -537,7 +536,7 @@ impl Desk {
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "take_links" => music::take_links(&path),
             "show_workspace" if !desktop => {
-                let page = cmd["page"].as_u64().context("Choose page 1 to 5")?;
+                let page = cmd["page"].as_u64().context("Choose page 1 to 4")?;
                 let frame = cmd["frame"]
                     .as_u64()
                     .filter(|f| Some(*f) < view["frames"].as_u64())

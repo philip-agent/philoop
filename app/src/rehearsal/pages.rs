@@ -1,6 +1,5 @@
 use super::*;
 
-mod apply;
 mod inserts;
 mod inspection;
 mod motion;
@@ -79,7 +78,7 @@ fn edit_shared_repeat_through_both_views() {
     let changed = d.reference();
     assert_eq!(shared[..720000], changed[..720000]);
     assert_ne!(shared[720000..], changed[720000..]);
-    for page in ["Controls", "Graph", "Glass Keys", "Source", "Playlist"] {
+    for page in ["Controls", "Graph", "Glass Keys", "Playlist"] {
         click(&mut d, page);
     }
     d.space();
@@ -95,6 +94,17 @@ fn edit_shared_repeat_through_both_views() {
     d.key(Key::Y, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(d.reference(), changed);
+}
+
+#[test]
+fn the_editor_has_four_depth_levels() {
+    let mut d = open();
+    for page in ["Playlist", "Material", "Controls", "Graph"] {
+        assert!(d.app.pages.probes.contains_key(page), "{page}");
+    }
+    assert!(!d.app.pages.probes.contains_key("Source"));
+    motion::Film("depth", 0).snap(&mut d, "Four depth levels");
+    click(&mut d, "Graph");
 }
 
 #[test]
@@ -739,55 +749,6 @@ fn audio_moves_close_and_reopen() {
 }
 
 #[test]
-fn patch_apply_preserves_later_typing_and_rejects_invalid_graphs() {
-    let mut d = open();
-    click(&mut d, "Controls");
-    click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
-    let old = token(&d);
-    let area = d.app.pages.patch_area.unwrap();
-    let at = area.min + vec2(5., 9.);
-    d.click(at);
-    d.key(Key::A, Modifiers::COMMAND);
-    d.frame(vec![Input::Text("{".into())]);
-    click(&mut d, "apply");
-    assert!(d.app.pages.error.contains("Invalid patch"));
-    assert_eq!(token(&d), old);
-    d.app.pages.source = "{}".into();
-    click(&mut d, "apply");
-    saved(&mut d);
-    assert!(
-        d.app.pages.error.contains("not applied"),
-        "{}",
-        d.app.pages.error
-    );
-    assert_eq!(d.app.pages.source, "{}");
-    assert_eq!(token(&d), old);
-    let lock = lock_writer(&d);
-    let submitted = d.app.pages.source_saved.replace("3600.0", "2400.0");
-    assert_ne!(submitted, d.app.pages.source_saved);
-    d.app.pages.source = submitted.clone();
-    click(&mut d, "apply");
-    d.click(at);
-    d.frame(vec![Input::Text(" ".into())]);
-    let draft = d.app.pages.source.clone();
-    assert_ne!(submitted, draft);
-    assert!(d.app.pending());
-    drop(lock);
-    settle(&mut d, &old);
-    assert_eq!(area.min, d.app.pages.patch_area.unwrap().min);
-    assert_eq!(draft, d.app.pages.source);
-    assert_eq!(submitted, d.app.pages.source_saved);
-    assert!(d.app.pages.error.is_empty());
-    d.frame(vec![Input::Text("x".into())]);
-    assert!(d.app.pages.source.contains(" x"));
-    assert_eq!(
-        data(&d).score["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
-        2400.
-    );
-}
-
-#[test]
 fn a_peer_between_receipts_cannot_receive_our_queued_tail() {
     let mut d = open();
     click(&mut d, "Material");
@@ -835,7 +796,6 @@ fn continued_control_input_during_a_checked_save_is_retained() {
     let mut d = open();
     click(&mut d, "Controls");
     click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
     d.app.send(json!({"op":"source"}));
     saved(&mut d);
     for _ in 0..5 {
@@ -921,28 +881,6 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     saved(&mut d);
     assert_ne!(token(&d), old);
     assert_eq!(d.reference(), revised);
-}
-
-#[test]
-fn patch_formatting_survives_receipt_before_follower() {
-    let mut d = open();
-    click(&mut d, "Controls");
-    click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
-    let resume = d.pause_control();
-    let source = format!(
-        "   {}",
-        d.app.pages.source_saved.replace("3600.0", "1800.0")
-    );
-    d.app.pages.source = source.clone();
-    click(&mut d, "apply");
-    d.wait(|s| !s.bridge.unsettled());
-    assert!(d.app.pending());
-    assert_eq!(d.app.pages.source, source);
-    resume.send(()).unwrap();
-    saved(&mut d);
-    assert_eq!(d.app.pages.source_saved, source);
-    assert_eq!(d.app.pages.source, source);
 }
 
 #[test]
@@ -1290,15 +1228,13 @@ fn patch_moves_and_automation_keep_the_running_mix() {
 }
 
 #[test]
-fn proof_discovery_keeps_playback_and_draft() {
+fn proof_discovery_keeps_playback() {
     let mut d = open();
     click(&mut d, "Controls");
     click(&mut d, "Glass Keys");
     d.space();
     d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    click(&mut d, "Source");
-    d.app.pages.source.push_str(" // unsaved");
-    let draft = d.app.pages.source.clone();
+    click(&mut d, "Graph");
     let epoch = d.status()["epoch"].clone();
     let first = d.reference();
     compare(&d.pull(256), &first[..256]);
@@ -1320,105 +1256,8 @@ fn proof_discovery_keeps_playback_and_draft() {
             .is_some_and(|song| song.links[0]["name"] == "NewIdea.sqlite")
     });
     assert_eq!(token(&d), old);
-    assert_eq!(draft, d.app.pages.source);
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(2048), &first[256..2304]);
-}
-
-#[test]
-#[ignore = "requires the trusted philoop-render next to this test executable"]
-fn printed_graph_draft_recovers_for_manual_reprint() {
-    let mut d = open();
-    let path = d.dir.path().join("test.sqlite");
-    let project: Value =
-        serde_json::from_str(include_str!("../../../audio/examples/native.json")).unwrap();
-    let mut peer = philoop::Desk::default();
-    peer.request(&json!({"op":"open","path":path}), false)
-        .unwrap();
-    let old = token(&d);
-    let v=peer.request(&json!({"op":"print_graph","engine":std::env::var("PHILOOP_RENDER").unwrap(),"token":old,"start":0,"project":project,"checked":philoop::graph_digest(&project).unwrap()}),false).unwrap();
-    let (id, recipe) = v["score"]["playlist"]["recipes"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .next()
-        .unwrap();
-    let source = &v["score"]["takes"][id];
-    let graph = json!({"format":"philoop.graph/1","rate":48000,"frames":4096,"output":"half","nodes":{"half":{"op":"sample","files":{"audio":source},"params":{"gain":0.5,"slices":[[0,4096,2000]]}}}});
-    let text = graph.to_string();
-    let enter = |d: &mut Desktop| {
-        d.app.track = d
-            .app
-            .song
-            .as_ref()
-            .unwrap()
-            .tracks
-            .iter()
-            .position(|t| t.id == *id)
-            .unwrap();
-        click(d, "Source");
-        click(d, "recipe-header");
-        for _ in 0..15 {
-            d.frame(vec![]);
-        }
-    };
-    settle(&mut d, &old);
-    enter(&mut d);
-    click(&mut d, "recipe-text");
-    d.key(Key::A, Modifiers::COMMAND);
-    d.frame(vec![Input::Text(text.clone())]);
-    d.wait(|s| !s.bridge.unsettled());
-    let key = (
-        d.app.song.as_ref().unwrap().workspace.clone(),
-        id.clone(),
-        recipe["digest"].as_str().unwrap().to_owned(),
-    );
-    assert_eq!(d.app.pages.recipes[&key], text);
-    let Desktop { dir, app } = d;
-    drop(app);
-    let app = Studio::start(
-        &Context::default(),
-        json!({"op":"open","path":path}),
-        Output::Manual,
-    )
-    .unwrap();
-    let mut d = Desktop { dir, app };
-    d.wait(|s| !s.opening() && s.song.is_some());
-    assert_eq!(d.app.pages.recipes[&key], text);
-    enter(&mut d);
-    let old = token(&d);
-    click(&mut d, "recipe-print");
-    settle(&mut d, &old);
-    let result = philoop::snapshot(&path, None).unwrap();
-    assert_eq!(result["score"]["playlist"]["recipes"][id], *recipe);
-    let (new_id, rendered) = result["score"]["playlist"]["recipes"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(k, _)| *k != id)
-        .unwrap();
-    assert_eq!(rendered["project"], graph);
-    let samples = |key: &str| {
-        hound::WavReader::open(
-            d.dir
-                .path()
-                .join(result["score"]["takes"][key].as_str().unwrap()),
-        )
-        .unwrap()
-        .into_samples::<f32>()
-        .map(Result::unwrap)
-        .collect::<Vec<_>>()
-    };
-    let original = samples(id);
-    let changed = samples(new_id);
-    assert_eq!(changed.len(), 4096);
-    for (i, x) in changed.iter().enumerate() {
-        assert_eq!(*x, original[i + 2000] * 0.5);
-    }
-    let old = token(&d);
-    d.key(Key::Z, Modifiers::COMMAND);
-    settle(&mut d, &old);
-    assert_eq!(philoop::snapshot(&path, None).unwrap()["score"], v["score"]);
 }
 
 #[test]

@@ -20,8 +20,6 @@ pub struct Song {
     pub meter: philoop_music::Meter,
     #[serde(default)]
     pub links: Value,
-    #[serde(default)]
-    pub recipe_drafts: Vec<(String, String, String)>,
     pub history: Option<[Vec<String>; 2]>,
     pub undo: bool,
     pub redo: bool,

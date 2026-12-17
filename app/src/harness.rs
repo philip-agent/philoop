@@ -925,7 +925,6 @@ impl Harness {
                     };
                     let mut reply = json!({"receipt":{
                         "op":op,"base":cmd["token"],"token":result["token"],"target":target,
-                        "effect":cmd["id"],"submitted":cmd["submitted"],
                         "reversible":result["reversible"],"path":desk.path()?
                     }});
                     if cmd["direct"] == true {

@@ -185,8 +185,8 @@ pub fn show_workspace(
     let links = read_links(&tx)?;
     let has = |role: &str| links.as_array().unwrap().iter().any(|l| l["role"] == role);
     ensure!(
-        has("main") && has("musician") && (1..=5).contains(&page),
-        "Use a paired agent take and page 1–5"
+        has("main") && has("musician") && (1..=4).contains(&page),
+        "Use a paired agent take and page 1–4"
     );
     tx.execute(
         "INSERT OR REPLACE INTO take_view VALUES(1,?,?,?,?,?)",

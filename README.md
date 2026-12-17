@@ -31,7 +31,7 @@ On first launch Philoop creates **After Hours** in `Philoop/Demos/After Hours` u
 2. In **Material**, open the **Piano Roll**, select a snare hit and check **This hit only**. Drag the hit slightly later.
 3. Compare the last repeat with the previous one. The other seven repeats still share their original timing. Press **Ctrl+Z** to hear the original and **Ctrl+Y** to restore the edit. On Mac, use **Command+Z** and **Shift+Command+Z**.
 
-Explore **Controls**, **Graph** and **Source** to change the instrument behind the notes. The [editor guide](docs/editor.md) covers all five pages, saving, recovery and the classic timeline.
+Explore **Controls** and **Graph** to change the instrument behind the notes. The [editor guide](docs/editor.md) covers all four pages, saving, recovery and the classic timeline.
 
 ## Work with an agent
 

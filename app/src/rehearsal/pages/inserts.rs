@@ -53,7 +53,7 @@ fn lab_edit(d: &mut Desktop, changes: Value) {
         token0,
         "failed {} / {}",
         d.app.status,
-        d.app.pages.error
+        d.app.pages.failed
     );
 }
 fn wavefile(d: &Desktop, name: &str, s: &[[f32; 2]]) {

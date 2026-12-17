@@ -229,7 +229,6 @@ fn long_diagnostics_never_move_the_source_text() {
     let mut d = open();
     click(&mut d, "Controls");
     click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
     panel(&mut d);
     d.click(d.app.bench.python_instrument.unwrap().center());
     for _ in 0..4 {
@@ -267,7 +266,6 @@ fn typed_python_build_keeps_new_input_on_success_and_failure() {
     let mut d = open();
     click(&mut d, "Controls");
     click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
     d.app.send(json!({"op":"source"}));
     saved(&mut d);
     for _ in 0..4 {

@@ -2,9 +2,9 @@
 
 Open **After Hours** and press **Space** to play or stop. The following tour starts with the eight repeats of **Pocket**. For setup and the location of your songs, see [Build and open](../README.md#build-and-open).
 
-[Five pages](#try-the-five-pages) · [Takes and Follow Agent](#work-on-two-takes) · [Opening projects](#opening-a-project) · [Classic timeline](#classic-timeline) · [Saving and recovery](#keep-an-idea) · [Listening](#listen) · [Asking for edits](#ask-for-an-edit)
+[Four pages](#try-the-four-pages) · [Takes and Follow Agent](#work-on-two-takes) · [Opening projects](#opening-a-project) · [Classic timeline](#classic-timeline) · [Saving and recovery](#keep-an-idea) · [Listening](#listen) · [Asking for edits](#ask-for-an-edit)
 
-## Try the five pages
+## Try the four pages
 
 The depth selector on the left changes what you see. Your selection and playback range carry across pages. Drag a mixer fader to hear its intermediate positions. Escape cancels the current drag, including while an earlier release saves. Other direct edits appear on release. You can keep editing while a save finishes. Use **Ctrl+Z** and **Ctrl+Y** for Undo and Redo, one gesture at a time. A structural edit can interrupt Play. Press **Space** to hear the revised score.
 
@@ -12,17 +12,20 @@ The depth selector on the left changes what you see. Your selection and playback
 2. **Material**. In the Step Sequencer, click halfway along the Snare row. All eight repeats change. Return to Playlist and choose **Clone here** on the last repeat. In the Piano Roll, drag that hit a little late. Only the last repeat changes. **+ Sound** adds a WAV to the sampler. Open a Playlist audio clip here to trim it at the cursor.
 3. **Controls**. Select a Glass placement and choose **Clone with sound** for independent notes, instrument, mixer and effects. Change **Brightness** in Controls. **Automate** takes you to the Playlist. Click to draw ramp endpoints or right-click to remove the nearest point. **Curves only** hides the clips. **Render track** puts the pre-fader audio on the Playlist and suspends the live part. **Restore live** returns to the originals.
 4. **Graph**. Trace a sound through its inserts and fader. Bypass an insert, reconnect it, change its order or add a gain stage. Expand a patch to search its nodes and change signal inputs.
-5. **Source**. Edit a patch and choose **Apply patch**. A failed check keeps your draft and the last playable revision. Use **Instrument and effect source** to inspect the original processor or build a trusted replacement.
+
+Keep your code in your own files and tools. To build it into the song, open **Instrument and effect controls…** in **Controls** and paste or load the text there. Patches live in the score. Change them in **Graph** or send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
+
+The song folder holds each take's workspace and a `philoop-…` folder with media and native sources such as `Starter.rs`, along with any saved versions and build drafts. Philoop checks these files by hash, so changing one in place stops the song from playing.
 
 The gear beside the folder, or **Project → Project settings…**, opens **Project settings**. Choose the beats per bar and the beat unit under **Time signature**, such as 3/4 or 6/8. Each choice applies immediately. Bar lines, bar numbers and new patterns follow it. The notes keep their timing, so the song sounds the same. **Ctrl+Z** restores the previous signature. The classic timeline shows time without bars.
 
 The footer shows progress during a slow save. Wait for the revised score after Undo, Redo, a file import or a render. If a save fails or another writer gets there first, [review unconfirmed edits](#keep-an-idea) before closing.
 
-**Apply patch** and processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them. While a patch is checked you can keep editing beats and mixer levels. Only that patch’s controls and wiring wait for validation. A rejected patch stays in **Source**. Click the footer warning to review it. Before closing or switching songs, apply your draft or copy it and choose **Reload saved** to discard it.
+Processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them.
 
 Opening instrument and effect source waits for the confirmed score. Keep editing while it loads. Click again, press **Esc** or leave the track, page or song to cancel. While checking a sound you can change the controls and submit the new settings when the previous check finishes.
 
-Graph supports serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Custom jumps and holds remain editable in Source. Rendering is an explicit choice. The project length is fixed. See [native authoring](agent-api.md#playlist-operations) for the same editing model over CLI and MCP.
+Graph supports serial inserts and patch connections. Playlist automation currently edits continuous ramps on patch controls. Change custom jumps and holds with `arrange` over the CLI or MCP. Rendering is an explicit choice. The project length is fixed. See [native authoring](agent-api.md#playlist-operations) for the same editing model over CLI and MCP.
 
 ### Work on two takes
 
@@ -42,7 +45,7 @@ Keep the whole song directory together. Each take points to a sealed origin and 
 
 ## Classic timeline
 
-Click the song title to open **Night Bloom demo**, an existing workspace or a Philoop project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the five pages above.
+Click the song title to open **Night Bloom demo**, an existing workspace or a Philoop project JSON. Keep the original project and media beside each workspace. Scores without a Playlist open in the classic timeline. The following gestures apply to that view. New desktop songs use the four pages above.
 
 | Action | Gesture |
 | --- | --- |

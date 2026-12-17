@@ -83,21 +83,6 @@ fn node_block(p: &Painter, r: Rect, name: &str, description: &str, tint: Color32
 }
 
 impl Studio {
-    pub(crate) fn review_patch(&mut self, leaving: bool) {
-        self.pages.review_before_leaving = leaving;
-        self.cancel_inspection();
-        self.pages.page = Page::Source;
-        self.pages.effect.clone_from(&self.pages.source_id);
-        if let Some(index) = self.song.as_ref().and_then(|s| {
-            let d = s.pages.as_ref()?;
-            s.tracks.iter().position(|t| {
-                names(&d.score["tracks"][&t.id], "effects").contains(&self.pages.source_id)
-            })
-        }) {
-            self.choose_track(index);
-        }
-    }
-
     fn inspect_button(&mut self, ui: &mut Ui, song: &Song, title: &str) {
         let queued = self.pages.inspecting();
         let can_read = !self.pending() && !self.reloading && !self.pages.needs_refresh;
@@ -141,15 +126,10 @@ impl Studio {
             11.,
             QUIET,
         );
-        let checking = self.pages.saves.applying() == Some(c.effect);
         let response = ui.interact(
             r,
             self.pages.drag_id(ui, s, ("curve", c.effect, c.name)),
-            if checking {
-                Sense::hover()
-            } else {
-                Sense::click()
-            },
+            Sense::click(),
         );
         self.pages.probe(c.name, r.center());
         let mut points = c.node["events"].as_array().cloned().unwrap_or_default();
@@ -176,21 +156,11 @@ impl Studio {
             prior = next;
         }
         p.rule(prior, pos2(r.right(), prior.y), tint);
-        if checking {
-            p.label(
-                r.right_top() + vec2(-8., 11.),
-                Align2::RIGHT_CENTER,
-                "Checking patch…",
-                12.,
-                WHITE,
-            );
-            return;
-        }
         if !continuous {
             p.label(
                 r.right_top() + vec2(-8., 11.),
                 Align2::RIGHT_CENTER,
-                "Custom event timing · edit in Source to preserve holds and jumps",
+                "Custom event timing · edit with philoop-agent to preserve holds and jumps",
                 12.,
                 WHITE,
             );
@@ -314,8 +284,7 @@ impl Studio {
                     let (lo, hi) = c.limits();
                     let mut value = c.node["value"].as_f64().unwrap_or_default();
                     ui.spacing_mut().interact_size.x = 76.;
-                    let edit = ui.add_enabled(self.pages.saves.applying() != Some(c.effect), Slider::new(&mut value, lo..=hi).clamping(SliderClamping::Edits).text(c.name))
-                        .on_disabled_hover_text("Checking this patch. Its controls will update when the check finishes.");
+                    let edit = ui.add(Slider::new(&mut value, lo..=hi).clamping(SliderClamping::Edits).text(c.name));
                     self.pages.probe("control", edit.rect.left_center() + vec2(12., 0.));
                     if let Some(value) = released(&edit, value, self.pages.gesture_epoch) {
                         self.arrange(vec![json!({"path":c.path("value"),"value":value})]);
@@ -357,9 +326,6 @@ impl Studio {
                     .hint_text("Find a node…")
                     .desired_width(144.),
             );
-            if ui.button("Open source").clicked() {
-                self.pages.page = Page::Source;
-            }
             if ui.button("Sound controls").clicked() {
                 self.pages.page = Page::Controls;
             }
@@ -383,9 +349,6 @@ impl Studio {
                 let op = d.score["instruments"][name]["op"].as_str().unwrap_or(if d.playlist.samplers.contains_key(name) { "Sampler" } else { "Audio clip" });
                 node_block(&p, r, name, op, COLORS[0]);
                 link(r, block(1, middle));
-                if target(ui, r, ("source", i)).clicked() {
-                    self.pages.page = Page::Source;
-                }
             }
             for (i, key) in effects.iter().enumerate() {
                 let r = block(i + 1, middle);
@@ -462,9 +425,6 @@ impl Studio {
             for id in &effects {
                 if let Some(nodes) = d.score["effects"][id]["graph"]["nodes"].as_object() {
                     CollapsingHeader::new(format!("{}  /  {id}", track.name)).default_open(true).show(ui, |ui| {
-                        if self.pages.saves.applying() == Some(id) {
-                            ui.disable();
-                        }
                         self.patch_group(ui,d,id,nodes,"");
                     });
                 }
@@ -497,10 +457,7 @@ impl Studio {
                 continue;
             }
             ui.horizontal_wrapped(|ui|{
-                if ui.selectable_label(false,format!("{rest} · {}",node["op"].as_str().unwrap_or(""))).clicked(){
-                    self.pages.effect=id.into();
-                    self.pages.page=Page::Source;
-                }
+                ui.label(format!("{rest} · {}",node["op"].as_str().unwrap_or("")));
                 if node["op"]=="control" {
                     let mut value=node["value"].as_f64().unwrap_or_default();
                     let response=ui.add(DragValue::new(&mut value).speed(0.01));
@@ -637,164 +594,5 @@ impl Studio {
         #[cfg(test)]
         self.pages
             .probe(&format!("more-{id}"), more.header_response.rect.center());
-    }
-
-    pub(super) fn source_page(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
-        selected_track(self, ui, s);
-        let track = &s.tracks[self.track];
-        let row = &d.score["tracks"][&track.id];
-        for id in &track.instruments {
-            if d.score["instruments"][id]["op"] == "stock" {
-                ui.collapsing(format!("Stock oscillator source · {id}"), |ui| {
-                    ScrollArea::both().max_height(210.).show(ui, |ui| {
-                        ui.monospace(include_str!("../../../music/src/stock.rs"));
-                    });
-                });
-            }
-        }
-        if let Some(recipe) = d.playlist.recipes.get(&track.id) {
-            let header=ui.collapsing("Rendered graph and inputs", |ui| {
-                ui.label(format!("Renderer SHA-256  {}",recipe.renderer));
-                ui.label(format!("Graph SHA-256  {}",recipe.digest));
-                for (name, hash) in &recipe.inputs {
-                    ui.label(format!("{name}  {hash}"));
-                }
-                let key=(s.workspace.clone(),track.id.clone(),recipe.digest.clone());
-                let original=serde_json::to_string_pretty(&recipe.project).unwrap();
-                let prior=self.pages.recipes.get(&key).cloned();
-                if prior.is_some(){ ui.label("Draft in this take. The original print is unchanged."); }
-                let mut text=prior.clone().unwrap_or_else(||original.clone());
-                let changed=eframe::egui::ScrollArea::vertical().max_height(240.).show(ui,|ui|{
-                    let area=ui.add(eframe::egui::TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY));
-                    self.pages.probe("recipe-text", area.rect.min + vec2(6.,8.));
-                    area.changed()
-                }).inner;
-                let restore=ui.button("Restore saved graph").clicked();
-                if restore{ text.clone_from(&original); }
-                if changed||restore{
-                    let draft=(text!=original).then(||text.clone());
-                    if let Some(v)=&draft{self.pages.recipes.insert(key,v.clone());}else{self.pages.recipes.remove(&key);}
-                    if let Err(e)=self.bridge.send(json!({"op":"save_graph_draft","token":s.token,"take":track.id,"digest":recipe.digest,"prior":prior,"draft":draft})){
-                        self.pages.error=e.to_string();
-                    }
-                }
-                let render=ui.add_enabled(!self.pages.saves.active() && !self.reloading && !self.pages.needs_refresh, Button::new("Render a new track")).on_hover_text("Keep the original and print this graph with the bundled renderer. Solo each track to compare.");
-                self.pages.probe("recipe-print",render.rect.center());
-                if render.clicked(){
-                    match serde_json::from_str::<Value>(&text).map_err(anyhow::Error::from).and_then(|project|Ok((philoop::graph_digest(&project)?,project))) {
-                        Ok((checked,project))=>self.page_write(json!({"op":"print_graph","project":project,"start":track.clips.first().map_or(0,|c|c.start),"lane":self.track+1,"checked":checked})),
-                        Err(error)=>self.pages.error=error.to_string(),
-                    }
-                }
-            });
-            self.pages
-                .probe("recipe-header", header.header_response.rect.center());
-        }
-        let ids = names(row, "effects");
-        ui.horizontal_wrapped(|ui| {
-            self.inspect_button(ui, s, "Instrument and effect source…");
-            for id in &ids {
-                if d.score["effects"][id]["graph"].is_object()
-                    && ui.selectable_label(self.pages.effect == *id, id).clicked()
-                {
-                    self.pages.effect = id.clone();
-                }
-            }
-        });
-        let current = ids
-            .iter()
-            .find(|id| **id == self.pages.effect && d.score["effects"][*id]["graph"].is_object())
-            .or_else(|| {
-                ids.iter()
-                    .find(|id| d.score["effects"][*id]["graph"].is_object())
-            });
-        let dirty = self.pages.source != self.pages.source_saved;
-        if !self.pages.patch_draft() && self.pages.saves.applying().is_none() {
-            self.pages.review_before_leaving = false;
-            let Some(key) = current else {
-                ui.label(muted("Use the source editor above for compiled instruments and effects. Add a gain stage in Graph to edit its signal code here."));
-                return;
-            };
-            if !self.reloading
-                && !self.pages.needs_refresh
-                && (self.pages.source_id != *key
-                    || self.pages.source_base != s.token
-                    || self.pages.saves.active())
-            {
-                self.pages.source_pending = self.pages.saves.active();
-                if self.pages.source_id != *key
-                    || serde_json::from_str::<Value>(&self.pages.source_saved)
-                        .ok()
-                        .as_ref()
-                        != Some(&d.score["effects"][key]["graph"])
-                {
-                    self.pages.source_id = key.clone();
-                    self.pages.source =
-                        serde_json::to_string_pretty(&d.score["effects"][key]["graph"]).unwrap();
-                    self.pages.source_saved = self.pages.source.clone();
-                    self.pages.error.clear();
-                }
-                self.pages.source_base = s.token.clone();
-            }
-        }
-        let id = self.pages.source_id.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Patch  /  {id}")).strong());
-            let apply = ui.add_enabled(
-                    dirty && !self.pages.saves.active() && !self.reloading && !self.pages.needs_refresh && self.pages.source_base == s.token,
-                    Button::new("Apply patch"),
-                );
-            self.pages.probe("apply", apply.rect.center());
-            if apply.clicked() {
-                self.pages.review_before_leaving = false;
-                self.pages.error.clear();
-                match serde_json::from_str::<Value>(&self.pages.source) {
-                    Ok(graph) => {
-                        self.page_write(json!({"op":"edit_patch","id":id,"graph":graph,"submitted":self.pages.source}));
-                    }
-                    Err(error) => self.pages.error = format!("Invalid patch. {error}"),
-                }
-            }
-            let reload = ui.add_enabled(!self.pages.saves.active(),Button::new("Reload saved"))
-                .on_hover_text("Discard this draft and reload the saved patch.");
-            self.pages.probe("reload-patch", reload.rect.center());
-            if reload.clicked() {
-                self.pages.review_before_leaving = false;
-                self.pages.error.clear();
-                self.pages.source = self.pages.source_saved.clone();
-                self.pages.source_base.clear();
-            }
-        });
-        let message = if dirty && !self.pages.saves.active() && self.pages.source_base != s.token {
-            format!(
-                "Song changed. Copy your draft before reloading. {}",
-                self.pages.error
-            )
-        } else if self.pages.review_before_leaving {
-            format!(
-                "Apply the patch or choose Reload saved to discard it before leaving. {}",
-                self.pages.error
-            )
-        } else if self.pages.saves.applying().is_some() && self.pages.saves.slow() {
-            "Checking patch… You can keep editing.".into()
-        } else {
-            self.pages.error.clone()
-        };
-        ui.add(Label::new(RichText::new(&message).color(ACCENT)).truncate())
-            .on_hover_text(message);
-        ScrollArea::both().id_salt("signal_source").show(ui, |ui| {
-            let _text = ui.add(
-                TextEdit::multiline(&mut self.pages.source)
-                    .id_salt("patch-text")
-                    .font(TextStyle::Monospace)
-                    .code_editor()
-                    .desired_width(ui.available_width())
-                    .desired_rows(19),
-            );
-            #[cfg(test)]
-            {
-                self.pages.patch_area = Some(_text.rect);
-            }
-        });
     }
 }
