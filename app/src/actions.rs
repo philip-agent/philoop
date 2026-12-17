@@ -210,12 +210,18 @@ impl Studio {
                         self.exporting = false;
                         self.status = "WAV export cancelled".into();
                     }
+                    let message = "Finish the edit and wait for it to save. Stop playback before switching songs.";
                     if op == "run_harness" {
-                        self.agent.running = false
+                        // Never sent. The message returns to the composer.
+                        self.agent.finished(agent::Finished {
+                            error: Some(message.into()),
+                            ..Default::default()
+                        });
                     }
-                    self.dialog = Dialog::Error(
-                        "Finish the edit and wait for it to save. Stop playback before switching songs.".into(),
-                    );
+                    if op == "review" {
+                        self.agent.sending = false;
+                    }
+                    self.dialog = Dialog::Error(message.into());
                     return;
                 }
             }
@@ -240,6 +246,8 @@ impl Studio {
             self.bench.begin();
         }
         let export = op == "export";
+        let run = op == "run_harness";
+        let check = op == "review";
         if let Some(song) = &self.song {
             if cmd.get("token").is_none() {
                 cmd["token"] = json!(song.token)
@@ -252,7 +260,15 @@ impl Studio {
             }
             self.bench.busy = false;
             self.reloading = false;
-            self.agent.running = false;
+            if run {
+                self.agent.finished(agent::Finished {
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                });
+            }
+            if check {
+                self.agent.sending = false;
+            }
             self.dialog = Dialog::Error(e.to_string());
         }
     }
@@ -382,9 +398,6 @@ impl Studio {
                 "Local edit"
             };
             self.agent.change(format!("{who}\n{}", changes.join("\n")));
-            if matches!(self.dialog, Dialog::Review(_)) {
-                self.dialog = Dialog::Error("The song changed. Review the request again.".into());
-            }
         }
         if refresh || (update.external && self.reloading && self.projection_token != song.token) {
             self.refresh_projection();

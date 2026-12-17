@@ -1,0 +1,412 @@
+//! What a running harness has said so far. Readers add its output line by
+//! line as it arrives, so the desktop can show a reply while it grows.
+use super::*;
+use std::collections::BTreeMap;
+
+/// Bytes kept from the end of the reply and of the log.
+const KEEP: usize = 32000;
+/// A longer line is skipped. A Codex tool result can carry listening audio.
+const LONGEST: usize = 64 << 20;
+
+/// How a harness reports on standard output.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Events {
+    /// Plain text, all of it the reply.
+    #[default]
+    Text,
+    /// `codex exec --json`: whole messages and tool calls, one JSON object a line.
+    Codex,
+    /// `gemini --output-format stream-json`: reply chunks and tool calls.
+    Gemini,
+}
+
+#[derive(Default)]
+pub(super) struct Transcript {
+    events: Events,
+    pub(super) reply: String,
+    // Activity from the event stream and standard error, oldest first.
+    pub(super) log: String,
+    // What the agent is doing now, when its harness says.
+    step: String,
+    // Gemini names a tool only when the call starts.
+    tools: BTreeMap<String, String>,
+    // The next reply text starts a paragraph.
+    apart: bool,
+    // Whether the desktop has yet to see the reply, log and step.
+    unseen: [bool; 3],
+}
+
+/// Read both pipes into a new transcript until they close.
+pub(super) fn follow(
+    events: Events,
+    stdout: impl Read + Send + 'static,
+    stderr: impl Read + Send + 'static,
+) -> (Arc<Mutex<Transcript>>, thread::JoinHandle<()>) {
+    let transcript = Arc::new(Mutex::new(Transcript {
+        events,
+        ..Default::default()
+    }));
+    let (out, err) = (transcript.clone(), transcript.clone());
+    let readers = thread::spawn(move || {
+        let log = thread::spawn(move || lines(stderr, |l| err.lock().unwrap().logged(l)));
+        lines(stdout, |l| out.lock().unwrap().line(l));
+        let _ = log.join();
+    });
+    (transcript, readers)
+}
+
+// Hand over each line, without its line break, as soon as it ends.
+fn lines(mut pipe: impl Read, mut each: impl FnMut(&str)) {
+    let mut line = vec![];
+    let mut skipping = false;
+    let mut chunk = [0; 8192];
+    while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+        for part in chunk[..n].split_inclusive(|&b| b == b'\n') {
+            if !skipping {
+                line.extend_from_slice(part);
+            }
+            if part.ends_with(b"\n") {
+                if !skipping {
+                    each(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']));
+                }
+                line.clear();
+                line.shrink_to(chunk.len());
+                skipping = false;
+            } else if line.len() > LONGEST {
+                line = vec![];
+                skipping = true;
+            }
+        }
+    }
+    if !skipping && !line.is_empty() {
+        each(&String::from_utf8_lossy(&line));
+    }
+}
+
+impl Transcript {
+    /// The parts that changed since the last update, each whole.
+    pub(super) fn update(&mut self) -> serde_json::Map<String, Value> {
+        let parts = [
+            ("reply", &self.reply),
+            ("log", &self.log),
+            ("step", &self.step),
+        ];
+        let mut changed = serde_json::Map::new();
+        for ((key, text), unseen) in parts.into_iter().zip(&mut self.unseen) {
+            if std::mem::take(unseen) {
+                changed.insert(key.into(), json!(text));
+            }
+        }
+        changed
+    }
+
+    fn line(&mut self, line: &str) {
+        let event = match self.events {
+            Events::Text => return self.said(&format!("{line}\n")),
+            _ => serde_json::from_str::<Value>(line)
+                .ok()
+                .filter(|e| e["type"].is_string()),
+        };
+        match event {
+            Some(e) if self.events == Events::Codex => self.codex(&e),
+            Some(e) => self.gemini(&e),
+            // Anything else on an event stream is a diagnostic.
+            None if !line.trim().is_empty() => self.logged(line),
+            None => {}
+        }
+    }
+
+    fn codex(&mut self, e: &Value) {
+        let item = &e["item"];
+        let kind = plain(&item["type"]);
+        match plain(&e["type"]) {
+            "item.started" => self.doing(match kind {
+                "mcp_tool_call" | "tool_call" => step(plain(&item["tool"]), &item["arguments"]),
+                "command_execution" => "Running a command".into(),
+                "web_search" => "Searching the web".into(),
+                _ => return,
+            }),
+            // Codex sends each message whole, never in pieces.
+            "item.completed" if kind == "agent_message" => {
+                self.apart = true;
+                self.said(plain(&item["text"]));
+            }
+            "item.completed" => {
+                self.doing(String::new());
+                if let Some(line) = activity(kind, item).filter(|l| !l.is_empty()) {
+                    self.logged(&line);
+                }
+            }
+            "turn.failed" => {
+                self.logged(&format!("Turn failed: {}", plain(&e["error"]["message"])))
+            }
+            "error" => self.logged(&format!("Error: {}", plain(&e["message"]))),
+            _ => {}
+        }
+    }
+
+    fn gemini(&mut self, e: &Value) {
+        match plain(&e["type"]) {
+            "message" if e["role"] == "assistant" => {
+                // Gemini streams chunks. A whole message starts a paragraph.
+                if e["delta"] != true {
+                    self.apart = true;
+                }
+                self.said(plain(&e["content"]));
+            }
+            "tool_use" => {
+                let name = plain(&e["tool_name"]).to_owned();
+                self.doing(step(&name, &e["parameters"]));
+                self.logged(&format!(
+                    "{name} {}",
+                    first(&e["parameters"].to_string(), 300)
+                ));
+                self.tools.insert(plain(&e["tool_id"]).to_owned(), name);
+                self.apart = true;
+            }
+            "tool_result" => {
+                self.doing(String::new());
+                let name = self.tools.get(plain(&e["tool_id"])).cloned();
+                let mut line = format!("{}: {}", name.unwrap_or_default(), plain(&e["status"]));
+                if let Some(message) = e["error"]["message"].as_str() {
+                    line += &format!(". {message}");
+                }
+                self.logged(&line);
+                self.apart = true;
+            }
+            "error" => self.logged(&format!(
+                "{}: {}",
+                plain(&e["severity"]),
+                plain(&e["message"])
+            )),
+            "result" if e["status"] == "error" => self.logged(&format!(
+                "Error: {}",
+                e["error"]["message"].as_str().unwrap_or("the run failed")
+            )),
+            _ => {}
+        }
+    }
+
+    fn said(&mut self, mut text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if std::mem::take(&mut self.apart) && !self.reply.is_empty() {
+            self.reply.truncate(self.reply.trim_end().len());
+            self.reply.push_str("\n\n");
+            text = text.trim_start();
+        }
+        self.reply.push_str(text);
+        keep(&mut self.reply);
+        self.unseen[0] = true;
+    }
+
+    fn logged(&mut self, line: &str) {
+        self.log.push_str(line);
+        self.log.push('\n');
+        keep(&mut self.log);
+        self.unseen[1] = true;
+    }
+
+    fn doing(&mut self, step: String) {
+        if self.step != step {
+            self.step = step;
+            self.unseen[2] = true;
+        }
+    }
+}
+
+// What the agent is doing, in the musician's words for Philoop's own tools.
+fn step(tool: &str, args: &Value) -> String {
+    let ours = |name: &str| tool == name || tool.ends_with(&format!("_{name}"));
+    if ours("audio_note") {
+        let number = args["number"].as_u64().unwrap_or(1);
+        format!("Listening to your audio note {number}")
+    } else if ours("listen") {
+        "Listening to the song".into()
+    } else if tool == "run_shell_command" {
+        "Running a command".into()
+    } else {
+        format!("Using {tool}")
+    }
+}
+
+// A log entry for a finished Codex item. Messages are the reply instead.
+fn activity(kind: &str, item: &Value) -> Option<String> {
+    let list = |key: &str, each: &dyn Fn(&Value) -> String| -> Option<String> {
+        let lines: Vec<String> = item[key].as_array()?.iter().map(each).collect();
+        Some(lines.join("\n"))
+    };
+    Some(match kind {
+        "reasoning" => plain(&item["text"]).to_owned(),
+        "command_execution" => {
+            let mut line = format!("$ {}", plain(&item["command"]));
+            let output = plain(&item["aggregated_output"]).trim_end();
+            if !output.is_empty() {
+                line += &format!("\n{}", last(output, 600));
+            }
+            match item["exit_code"].as_i64() {
+                Some(0) => {}
+                Some(code) => line += &format!("\nExit code {code}"),
+                None if item["status"] == "declined" => line += "\nDeclined",
+                None => {}
+            }
+            line
+        }
+        "file_change" => list("changes", &|c| {
+            format!("{} {}", plain(&c["kind"]), plain(&c["path"]))
+        })?,
+        "mcp_tool_call" => {
+            let (server, tool) = (plain(&item["server"]), plain(&item["tool"]));
+            let mut line = format!("{server} {tool}: {}", plain(&item["status"]));
+            if let Some(message) = item["error"]["message"].as_str() {
+                line += &format!(". {message}");
+            }
+            line
+        }
+        "web_search" => format!("Searched for {}", plain(&item["query"])),
+        "todo_list" => list("items", &|t| {
+            let done = if t["completed"] == true { "x" } else { " " };
+            format!("[{done}] {}", plain(&t["text"]))
+        })?,
+        "error" => plain(&item["message"]).to_owned(),
+        "tool_call" => format!("Used {}", plain(&item["tool"])),
+        _ => return None,
+    })
+}
+
+fn plain(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+// Drop the start of a long text at a character boundary.
+fn keep(text: &mut String) {
+    if text.len() > KEEP {
+        let mut cut = text.len() - KEEP;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        text.drain(..cut);
+    }
+}
+
+// At most `chars` characters from the start, marking a cut.
+fn first(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
+// At most `chars` characters from the end, marking a cut.
+fn last(text: &str, chars: usize) -> String {
+    let n = text.chars().count();
+    match text.char_indices().nth(n.saturating_sub(chars)) {
+        Some((i, _)) if i > 0 => format!("…{}", &text[i..]),
+        _ => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(events: Events, lines: &[Value]) -> Transcript {
+        let mut t = Transcript {
+            events,
+            ..Default::default()
+        };
+        for l in lines {
+            t.line(&l.to_string());
+        }
+        t
+    }
+
+    #[test]
+    fn codex_messages_arrive_whole_with_the_current_step_and_activity() {
+        let mut t = read(
+            Events::Codex,
+            &[
+                json!({"type":"thread.started","thread_id":"t"}),
+                json!({"type":"turn.started"}),
+                json!({"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I'll hear the chorus first.\n"}}),
+                json!({"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"philoop_1","tool":"audio_note","arguments":{"number":2},"result":null,"error":null,"status":"in_progress"}}),
+            ],
+        );
+        let seen = t.update();
+        assert_eq!(seen["reply"], "I'll hear the chorus first.\n");
+        assert_eq!(seen["step"], "Listening to your audio note 2");
+        assert!(seen.get("log").is_none());
+        assert!(t.update().is_empty());
+        for l in [
+            json!({"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"philoop_1","tool":"audio_note","arguments":{"number":2},"result":{"content":[{"type":"audio","data":"AAAA"}]},"error":null,"status":"completed"}}),
+            json!({"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"philoop-agent","aggregated_output":"","exit_code":null,"status":"in_progress"}}),
+            json!({"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"philoop-agent","aggregated_output":"{\"error\":\"Changed take\"}\n","exit_code":1,"status":"failed"}}),
+            json!({"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"The chorus is **wider**."}}),
+            json!({"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}),
+        ] {
+            t.line(&l.to_string());
+        }
+        t.line("Reading prompt from stdin...");
+        let seen = t.update();
+        assert_eq!(
+            seen["reply"],
+            "I'll hear the chorus first.\n\nThe chorus is **wider**."
+        );
+        // The tool finished, so no step remains. Audio never enters the log.
+        assert_eq!(seen["step"], "");
+        assert_eq!(
+            seen["log"],
+            "philoop_1 audio_note: completed\n$ philoop-agent\n{\"error\":\"Changed take\"}\nExit code 1\nReading prompt from stdin...\n"
+        );
+    }
+
+    #[test]
+    fn gemini_chunks_join_and_tool_calls_separate_paragraphs() {
+        let mut t = read(
+            Events::Gemini,
+            &[
+                json!({"type":"init","session_id":"s","model":"m"}),
+                json!({"type":"message","role":"user","content":"Follow the Philoop JSON request."}),
+                json!({"type":"message","role":"assistant","content":"I'll listen ","delta":true}),
+                json!({"type":"message","role":"assistant","content":"first.","delta":true}),
+                json!({"type":"tool_use","tool_name":"philoop_1__listen","tool_id":"a","parameters":{}}),
+            ],
+        );
+        assert_eq!(t.reply, "I'll listen first.");
+        assert_eq!(t.update()["step"], "Listening to the song");
+        for l in [
+            json!({"type":"tool_result","tool_id":"a","status":"error","error":{"type":"TOOL_EXECUTION_ERROR","message":"Lease ended"}}),
+            json!({"type":"message","role":"assistant","content":"\nThe lease ","delta":true}),
+            json!({"type":"message","role":"assistant","content":"ended.","delta":true}),
+            json!({"type":"error","severity":"warning","message":"Loop detected, stopping execution"}),
+            json!({"type":"result","status":"success","stats":{"tool_calls":1}}),
+        ] {
+            t.line(&l.to_string());
+        }
+        assert_eq!(t.reply, "I'll listen first.\n\nThe lease ended.");
+        assert_eq!(
+            t.log,
+            "philoop_1__listen {}\nphiloop_1__listen: error. Lease ended\nwarning: Loop detected, stopping execution\n"
+        );
+        assert!(t.step.is_empty());
+    }
+
+    #[test]
+    fn plain_output_is_the_reply_and_lines_arrive_before_the_pipe_closes() {
+        let mut t = read(Events::Text, &[]);
+        t.line("added 1 package");
+        t.line("{\"type\":\"message\"}");
+        assert_eq!(t.reply, "added 1 package\n{\"type\":\"message\"}\n");
+        let mut seen = vec![];
+        lines(&b"one\r\ntwo\n\nthree"[..], |l| seen.push(l.to_owned()));
+        assert_eq!(seen, ["one", "two", "", "three"]);
+        // The cut would split the first character it keeps.
+        let mut long = "é".repeat(KEEP) + "a";
+        keep(&mut long);
+        assert!(long.len() == KEEP - 1 && long.starts_with('é'));
+        assert_eq!(first("abcdef", 3), "abc…");
+        assert_eq!(last("abcdef", 3), "…def");
+        assert_eq!(last("abc", 3), "abc");
+    }
+}

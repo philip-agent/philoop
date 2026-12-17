@@ -17,6 +17,9 @@ pub struct Clock {
     pub underruns: AtomicU64,
     pub overruns: AtomicU64,
     pub silence: AtomicU64,
+    /// Glitches each device reported while its stream kept running.
+    pub input_xruns: AtomicU64,
+    pub output_xruns: AtomicU64,
     holes: OnceLock<Box<[[AtomicU64; 2]]>>,
     hole_count: AtomicU64,
 }

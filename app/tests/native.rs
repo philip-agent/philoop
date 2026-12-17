@@ -292,6 +292,61 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let revision =
         philoop_music::project(&root.join("edit.philoop.song.json"), json!({"op":"verify"}))?;
     assert_eq!(task["project_sha256"], revision["project_sha256"]);
+    // Notes recorded elsewhere can carry the whole request. Each is saved as
+    // a checked WAV beside the request, in order, never into the song.
+    let hum = root.join("hum.wav");
+    let tap = root.join("tap.wav");
+    for (path, frames) in [(&hum, 22050), (&tap, 4410)] {
+        let mut wav = hound::WavWriter::create(
+            path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for i in 0..frames {
+            wav.write_sample(((i % 100) * 300) as i16)?;
+        }
+        wav.finalize()?;
+    }
+    let empty = json!({"op":"handoff","path":root.join("empty.philoop.json"),"text":" ","token":edited["token"]});
+    assert!(cli.call(empty).is_err());
+    let none = json!({"op":"handoff","path":root.join("none.philoop.json"),"text":"","token":edited["token"],"audio_notes":[]});
+    assert!(cli.call(none).is_err());
+    let noted = root.join("hum.philoop.json");
+    cli.call(
+        json!({"op":"handoff","path":noted,"text":"","token":edited["token"],
+        "audio_notes":[hum,tap]}),
+    )?;
+    let task: Value = serde_json::from_slice(&fs::read(noted)?)?;
+    for (i, (source, seconds)) in [(&hum, 0.5), (&tap, 0.1)].into_iter().enumerate() {
+        let name = format!("hum.philoop.note-{}.wav", i + 1);
+        let saved = root.join(&name);
+        assert_eq!(fs::read(&saved)?, fs::read(source)?);
+        assert_eq!(
+            task["audio_notes"][i],
+            json!({"file":name,"sha256":philoop::hash(&saved)?,"seconds":seconds})
+        );
+    }
+    philoop::harness::verify_request(&root.join("hum.philoop.song.json"), &task)?;
+    for (key, value) in [
+        ("file", json!("../hum.wav")),
+        ("sha256", json!("A".repeat(64))),
+        ("seconds", json!(121)),
+    ] {
+        let mut forged = task.clone();
+        forged["audio_notes"][1][key] = value;
+        assert!(
+            philoop::harness::verify_request(&root.join("hum.philoop.song.json"), &forged).is_err()
+        );
+    }
+    let mut silent = task.clone();
+    silent.as_object_mut().unwrap().remove("audio_notes");
+    assert!(
+        philoop::harness::verify_request(&root.join("hum.philoop.song.json"), &silent).is_err()
+    );
     let scope =
         philoop::listen::Listener::new(&path, &edited, json!([[0, 1200]]), Default::default());
     let file = root.join("scope.json");

@@ -21,9 +21,15 @@ pub fn stream(
     stop: &AtomicBool,
 ) -> Result<()> {
     let req = &plan.req;
-    // A refused real-time request is a warning. Only failures stop a take.
+    // A refused real-time request or a glitch is a warning. Only failures stop a take.
     let in_error = Arc::new(device::Health::default());
     let out_error = Arc::new(device::Health::default());
+    // Publish glitch counts on every exit, after both streams have closed.
+    let _glitches = scopeguard::guard((), |()| {
+        let count = |h: &device::Health| h.xruns.load(Relaxed);
+        clock.input_xruns.store(count(&in_error), Relaxed);
+        clock.output_xruns.store(count(&out_error), Relaxed);
+    });
     let mic = input
         .map(|mut src| {
             device::input(
@@ -58,7 +64,8 @@ pub fn stream(
     loop {
         ensure!(
             !in_error.failed.load(Relaxed),
-            "input stream error, part of the take may be missing"
+            "input stream error{}, part of the take may be missing",
+            in_error.because()
         );
         ensure!(
             !writer.is_some_and(Writer::failed),
@@ -71,7 +78,11 @@ pub fn stream(
         let position = if mic.is_some() {
             clock.captured.load(Relaxed)
         } else {
-            ensure!(!out_error.failed.load(Relaxed), "output stream error");
+            ensure!(
+                !out_error.failed.load(Relaxed),
+                "output stream error{}",
+                out_error.because()
+            );
             clock.played.load(Relaxed)
         };
         if position == plan.frames {
@@ -88,7 +99,8 @@ pub fn stream(
     drop(mic);
     ensure!(
         !in_error.failed.load(Relaxed),
-        "input stream error during shutdown"
+        "input stream error during shutdown{}",
+        in_error.because()
     );
     // Allow queued output to reach the device after the final non-silent block.
     if speakers.is_some() && !stop.load(Relaxed) {
@@ -102,6 +114,10 @@ pub fn stream(
         }
     }
     drop(speakers);
-    ensure!(!out_error.failed.load(Relaxed), "output stream error");
+    ensure!(
+        !out_error.failed.load(Relaxed),
+        "output stream error{}",
+        out_error.because()
+    );
     Ok(())
 }

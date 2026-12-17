@@ -35,7 +35,7 @@ Explore **Controls** and **Graph** to change the instrument behind the notes. Th
 
 ## Work with an agent
 
-Start [paired takes](docs/editor.md#work-on-two-takes) to try ideas separately. Use **Follow Agent** to see the other take, listen to confirmed edits and choose what to bring back to the song. Review the [request and audio sharing settings](docs/editor.md#ask-for-an-edit) before running an external tool.
+Start [paired takes](docs/editor.md#work-on-two-takes) to try ideas separately. Use **Follow Agent** to see the other take, listen to confirmed edits and choose what to bring back to the song. Type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean. **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
 
 ## Reference
 

@@ -218,7 +218,7 @@ impl Studio {
                 }
             });
         ui.add_space(2.);
-        ui.label(RichText::new("Detection checks local files only. Model access depends on your account and CLI version. You’ll review each request before it runs.").color(QUIET).size(13.));
+        ui.label(RichText::new("Detection checks local files only. Model access depends on your account and CLI version. Each message you send runs the harness in the song folder, where it can read and edit files. It can listen to the mix and your audio notes and send that audio to its provider.").color(QUIET).size(13.));
         if self.agent.selected.is_some() && ui.button("Clear selection").clicked() {
             self.agent.selected = None;
         }
@@ -314,6 +314,69 @@ mod tests {
             assert_eq!(agent.review_request(&scope).unwrap()["listen"], true);
             assert!(scope.request(&agent.request).get("listen").is_none());
         }
+    }
+
+    fn recorded(samples: Vec<i16>) -> AudioNote {
+        let mut note = AudioNote::new().unwrap();
+        note.note = philoop::note::Note {
+            rate: 8000,
+            samples,
+        };
+        std::fs::write(&note.file, note.note.wav().unwrap()).unwrap();
+        note
+    }
+
+    #[test]
+    fn audio_notes_join_review_and_save_file_in_order_but_an_empty_draft_does_not() {
+        let mut agent = Agent::new();
+        agent.selected = Some(example(Some("/app/codex")));
+        agent.notes = vec![AudioNote::new().unwrap()];
+        assert!(agent.attachments().is_empty());
+        assert!(agent.compose(&Scope::Song).get("audio_notes").is_none());
+        agent.notes = vec![recorded(vec![1, 2, 3]), recorded(vec![4])];
+        let files = json!([agent.notes[0].file, agent.notes[1].file]);
+        for cmd in [
+            agent.review_request(&Scope::Passage([4, 8])).unwrap(),
+            agent.compose(&Scope::Song),
+        ] {
+            assert_eq!(cmd["audio_notes"], files);
+            assert_eq!(cmd["text"], "");
+        }
+    }
+
+    #[test]
+    fn each_take_keeps_its_own_audio_notes_like_its_draft_text() {
+        let song = |name: &str| -> Song {
+            serde_json::from_value(json!({"title":"Song","workspace":name,"token":"t","rate":8000,
+                "frames":8000,"bpm":"120","undo":false,"redo":false,"regions":[],"tracks":[],"ticks":[]}))
+            .unwrap()
+        };
+        let (a, b, other) = (song("a.sqlite"), song("b.sqlite"), song("other.sqlite"));
+        let mut agent = Agent::new();
+        agent.switch(None, &a, false);
+        agent.request = "Like this".into();
+        agent.notes = vec![recorded(vec![5; 80]), recorded(vec![6; 40])];
+        // A new take inherits the draft. The first take keeps its own copies.
+        assert!(agent.switch(Some(&a), &b, true).is_none());
+        assert_eq!(agent.request, "Like this");
+        let carried: Vec<_> = agent.notes.iter().map(|n| n.file.clone()).collect();
+        agent.notes.clear();
+        agent.switch(Some(&b), &a, true);
+        assert_eq!(agent.notes.len(), 2);
+        for (kept, (old, samples)) in agent
+            .notes
+            .iter()
+            .zip(carried.iter().zip([vec![5; 80], vec![6; 40]]))
+        {
+            assert_eq!(kept.note.samples, samples);
+            assert_ne!(&kept.file, old);
+            assert!(!old.exists());
+            assert_eq!(std::fs::read(&kept.file).unwrap(), kept.note.wav().unwrap());
+        }
+        agent.switch(Some(&a), &b, true);
+        assert!(agent.notes.is_empty());
+        agent.switch(Some(&b), &other, false);
+        assert!(agent.notes.is_empty() && agent.request.is_empty());
     }
 
     #[test]

@@ -27,6 +27,31 @@ use style::*;
 
 use timeline::{Canvas, Tool};
 
+/// Where files dragged from another program are dropped. Windows sends no
+/// pointer moves during such a drag, so fall back to the system cursor.
+fn drop_point(ctx: &Context) -> Option<Pos2> {
+    ctx.pointer_hover_pos().or_else(|| system_cursor(ctx))
+}
+
+#[cfg(all(windows, not(test)))]
+fn system_cursor(ctx: &Context) -> Option<Pos2> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: GetCursorPos only writes the point it is given.
+    if unsafe { GetCursorPos(&mut at) } == 0 {
+        return None;
+    }
+    // egui keeps the window's inner rectangle in screen points.
+    let inner = ctx.input(|i| i.viewport().inner_rect)?;
+    Some(pos2(at.x as f32, at.y as f32) / ctx.pixels_per_point() - inner.min.to_vec2())
+}
+
+// Tests place drops explicitly. Elsewhere a drop without a pointer has no position.
+#[cfg(not(all(windows, not(test))))]
+fn system_cursor(_: &Context) -> Option<Pos2> {
+    None
+}
+
 fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::Region]) -> bool {
     order.iter().any(|name| {
         before.iter().find(|r| &r.name == name) != after.iter().find(|r| &r.name == name)
@@ -46,7 +71,6 @@ enum Dialog {
     Section,
     Harness,
     Install(String),
-    Review(Value),
     Recovery,
     Error(String),
 }
@@ -343,7 +367,9 @@ impl Studio {
                     self.restore_navigation(&s);
                 }
                 self.pitches = false;
-                self.agent.switch(self.song.as_deref(), &s, same_song);
+                if let Some(e) = self.agent.switch(self.song.as_deref(), &s, same_song) {
+                    self.dialog = Dialog::Error(e);
+                }
                 if !self.takes.contains(&s.workspace) {
                     self.takes.push(s.workspace.clone());
                 }
@@ -358,10 +384,6 @@ impl Studio {
                     if self.dialog == Dialog::Rename {
                         self.dialog = Dialog::None;
                     }
-                }
-                if matches!(self.dialog, Dialog::Review(_)) {
-                    self.dialog =
-                        Dialog::Error("The song changed. Review the request again.".into());
                 }
             }
             if !ev.created.is_empty() {
@@ -410,18 +432,32 @@ impl Studio {
             self.agent
                 .install_result(ev.setup_finished, ev.setup_failed, ev.setup_message);
         }
+        if ev.started {
+            self.agent.started();
+        }
         if ev.finished {
-            self.agent.running = false;
-            self.agent.listening = None;
+            self.agent.finished(agent::Finished {
+                reply: ev.reply.take(),
+                log: ev.log.take(),
+                listening: ev.listening.take(),
+                status: ev.status.clone(),
+                success: ev.success,
+                error: ev.error.clone(),
+            });
+        } else {
+            if let Some(message) = ev.listening.take() {
+                self.agent.progress(message);
+            }
+            if ev.reply.is_some() || ev.log.is_some() || ev.step.is_some() {
+                self.agent
+                    .streamed(ev.reply.take(), ev.log.take(), ev.step.take());
+            }
         }
-        if let Some(message) = ev.listening {
-            self.agent.listening = Some(message);
-        }
-        if let Some(reply) = ev.reply {
-            self.agent.reply = reply;
-        }
-        if let Some(review) = ev.review {
-            self.dialog = Dialog::Review(review);
+        // The worker checked a message. Run it if its send is still pending.
+        if ev.reviewed && std::mem::take(&mut self.agent.sending) {
+            if let Some(review) = ev.review {
+                self.send_checked(&review);
+            }
         }
         if ev.opened {
             self.status = "Opening song…".into();
@@ -1046,6 +1082,7 @@ impl Studio {
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
+        self.note_tick(ctx);
         if !self.close_pending() {
             self.closing = false;
         }

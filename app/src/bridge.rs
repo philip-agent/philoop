@@ -184,12 +184,21 @@ pub struct Event {
     #[serde(skip)]
     pub inspection_id: Option<String>,
     pub studio_error: Option<String>,
+    // The answer to a message check, prepared or refused.
+    #[serde(skip)]
+    pub reviewed: bool,
     pub review: Option<Value>,
     pub comparison: Option<Value>,
     pub links: Option<Value>,
     pub reply: Option<String>,
+    // The harness's activity and standard error, kept apart from its reply.
+    pub log: Option<String>,
+    // What a running harness is doing now.
+    pub step: Option<String>,
     pub listening: Option<String>,
+    pub started: bool,
     pub finished: bool,
+    pub success: Option<bool>,
     pub catalog: Option<Catalog>,
     pub setup_message: Option<String>,
     pub setup_failed: bool,
@@ -358,12 +367,15 @@ fn author(
         event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
         event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
         event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
+        event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
         let sent = tx.send(event).is_ok();
         ctx.request_repaint();
         sent
     };
     loop {
-        match rx.recv_timeout(std::time::Duration::from_millis(160)) {
+        // Check a running harness often enough for its reply to read as live.
+        let wait = if harness.running() { 50 } else { 160 };
+        match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
             Ok(cmd) => {
                 let op = cmd["op"].as_str().unwrap_or_default();
                 let source = matches!(

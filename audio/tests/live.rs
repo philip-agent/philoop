@@ -53,6 +53,11 @@ fn rehearse(root: &Path, options: Value) -> Result<Value> {
     );
     assert_eq!(report["complete"], true);
     assert_eq!(report["gaps"], json!([]));
+    // Only a device can glitch.
+    assert_eq!(
+        (&report["input_xruns"], &report["output_xruns"]),
+        (&json!(0), &json!(0))
+    );
     Ok(report)
 }
 
@@ -226,6 +231,26 @@ fn controller_eof_does_not_cancel_a_bounded_take() -> Result<()> {
     write(&dir.path().join("source.wav"), 1, &input)?;
     rehearse(dir.path(), json!({"paced":true,"block":128}))?;
     check_audio(&dir.path().join(TAKE), 1, &input)
+}
+
+#[test]
+fn opted_in_eof_ends_a_take_like_stop() -> Result<()> {
+    let dir = tempdir()?;
+    let input = signal(96000);
+    write(&dir.path().join("source.wav"), 1, &input)?;
+    let paced = json!({"paced":true,"block":128,"stop_on_eof":true});
+    // The host closes its pipe at once, as a crashed desktop would.
+    let result = start(dir.path(), paced)?.wait_with_output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(report["stopped"], true);
+    let frames = report["frames"].as_u64().unwrap() as usize;
+    assert!(frames < input.len(), "{report}");
+    check_audio(&dir.path().join(TAKE), 1, &input[..frames])
 }
 
 #[test]

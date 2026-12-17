@@ -9,27 +9,76 @@ use cpal::{
 };
 use serde_json::{json, Value};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Arc,
 };
 
-/// What CPAL's error callback reported for one stream.
-#[derive(Default)]
+/// Failures named in messages. Any other kind reads as a device error.
+const CAUSES: [ErrorKind; 8] = [
+    ErrorKind::DeviceBusy,
+    ErrorKind::DeviceNotAvailable,
+    ErrorKind::PermissionDenied,
+    ErrorKind::StreamInvalidated,
+    ErrorKind::UnsupportedConfig,
+    ErrorKind::ResourceExhausted,
+    ErrorKind::HostUnavailable,
+    ErrorKind::BackendError,
+];
+const UNNAMED: u8 = u8::MAX;
+
+/// What CPAL's error callback reported for one stream. The callback can run
+/// on the device thread, so this only stores atomics.
 pub struct Health {
     /// The stream stopped or must be rebuilt.
     pub failed: AtomicBool,
     /// The OS kept the device thread at normal priority. Audio still
     /// plays, with more risk of dropouts under load.
     pub realtime_denied: AtomicBool,
+    /// Glitches such as captured packets the system dropped. CPAL keeps the
+    /// stream running after each one.
+    pub xruns: AtomicU64,
+    cause: AtomicU8,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self {
+            failed: AtomicBool::new(false),
+            realtime_denied: AtomicBool::new(false),
+            xruns: AtomicU64::new(0),
+            cause: AtomicU8::new(UNNAMED),
+        }
+    }
 }
 
 impl Health {
     fn report(&self, err: &cpal::Error) {
-        if err.kind() == ErrorKind::RealtimeDenied {
-            self.realtime_denied.store(true, Ordering::Release);
-        } else {
-            self.failed.store(true, Ordering::Release);
+        match err.kind() {
+            ErrorKind::RealtimeDenied => self.realtime_denied.store(true, Ordering::Release),
+            ErrorKind::Xrun => {
+                self.xruns.fetch_add(1, Ordering::Relaxed);
+            }
+            kind => {
+                // Keep the first failure. Later errors usually follow from it.
+                if let Some(i) = CAUSES.iter().position(|k| *k == kind) {
+                    let _ = self.cause.compare_exchange(
+                        UNNAMED,
+                        i as u8,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                self.failed.store(true, Ordering::Release);
+            }
         }
+    }
+
+    /// The first named failure, for a message after the stream stops.
+    pub fn because(&self) -> String {
+        CAUSES
+            .get(self.cause.load(Ordering::Acquire) as usize)
+            .map(|kind| format!(": {kind}"))
+            .unwrap_or_default()
     }
 }
 
@@ -282,6 +331,27 @@ mod tests {
         assert!(!health.failed.load(Ordering::Acquire));
         health.report(&ErrorKind::DeviceNotAvailable.into());
         assert!(health.failed.load(Ordering::Acquire));
+    }
+
+    // WASAPI reports a dropped capture packet as Xrun and keeps capturing.
+    #[test]
+    fn glitches_are_counted_and_the_first_failure_names_its_cause() {
+        let health = Health::default();
+        for _ in 0..3 {
+            health.report(&ErrorKind::Xrun.into());
+        }
+        assert_eq!(health.xruns.load(Ordering::Relaxed), 3);
+        assert!(!health.failed.load(Ordering::Acquire));
+        assert_eq!(health.because(), "");
+        health.report(&ErrorKind::Other.into());
+        assert!(health.failed.load(Ordering::Acquire));
+        assert_eq!(health.because(), "");
+        health.report(&ErrorKind::PermissionDenied.into());
+        health.report(&ErrorKind::DeviceNotAvailable.into());
+        assert_eq!(
+            health.because(),
+            format!(": {}", ErrorKind::PermissionDenied)
+        );
     }
 
     #[test]

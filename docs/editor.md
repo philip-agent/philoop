@@ -29,7 +29,7 @@ Graph supports serial inserts and patch connections. Playlist automation current
 
 ### Work on two takes
 
-Start on the established Playlist. **Takes → Protect main + start paired takes** permanently reserves this version for review and opens your own take. Philoop creates a second take for your agent from the same version. Review a request from your take to send it to the paired workspace. Check the destination in the review before running. The harness still has access to the song folder. Stopping the agent keeps the saved take available. Open it to edit by hand or review a new request there to resume.
+Start on the established Playlist. **Takes → Protect main + start paired takes** permanently reserves this version for review and opens your own take. Philoop creates a second take for your agent from the same version. Send a request from your take and it runs in the paired workspace. **Details** under the reply shows the destination in the request. The harness still has access to the song folder. Stopping the agent keeps the saved take available. Open it to edit by hand or send a new request there to resume.
 
 Use **Takes → Listen / edit** to enter the agent take. **Follow Agent** starts on and shows the page and playhead the agent shares. Press Space to hear confirmed changes on your own transport. Private auditions stay with the listener who requested them. Click or scroll to pause following, then click **Follow Agent** to resume. Switching back stops your local playback and leaves the other listener working.
 
@@ -77,13 +77,13 @@ Philoop verifies each checkpoint against its origin and committed edits. A valid
 
 If you close during a save, Philoop stays open until you can review the result. Close again after it finishes. On a failed write, use **Project → Review unconfirmed edits** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
 
-Keep media, stores, local workspaces, renders and requests out of source control.
+Keep media, stores, local workspaces, renders, requests and audio notes out of source control.
 
 ## Listen
 
 **Use only trusted projects, processors and writers.** Review unfamiliar source before authorizing a build. Local compilers have your file access. Reopening a saved build requires approval of its exact identity in **Project → Sound source and controls**. Only authorize builds with independently trusted provenance. The native engine uses isolated, metered processor execution.
 
-**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change about 40 ms later. Philoop keeps that much audio ready so a busy computer does not interrupt the music. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. No microphone is used.
+**Space** or the orange button starts and stops playback on the default output. Click Repeat to loop the current song, selection or section order. During playback, move a fader, a note or a recording to hear the change about 40 ms later. Philoop keeps that much audio ready so a busy computer does not interrupt the music. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. Playback uses no microphone. Only [recording an audio note](#record-audio-notes) opens one.
 
 If the computer falls behind anyway, you hear a brief dropout and playback continues. The status bar counts dropouts for the current playback, for example **Playing · 2 dropouts**. Playback runs with real-time priority where the system allows it. When it cannot, the count adds **(no real-time priority)**.
 
@@ -103,13 +103,25 @@ The included `philoop-score` plays all four starters, including in projects with
 
 ## Ask for an edit
 
-The optional **Agent** pane starts with the **Whole song**. The initial instrument highlight, the playhead and highlights added after drawing don't narrow the request. Click a sound in the sidebar, select notes or a clip, drag a time range, or apply an order of sections to focus the request. Time ranges and sections include every sound. The context card shows what **Review** and **Save file** will use.
+The optional **Agent** pane starts with the **Whole song**. The initial instrument highlight, the playhead and highlights added after drawing don't narrow the request. Click a sound in the sidebar, select notes or a clip, drag a time range, or apply an order of sections to focus the request. Time ranges and sections include every sound. The context card shows what **Send** and **Save file** will use.
 
 Press **Esc** on the timeline to clear the selection. To keep editing a selection while asking about the whole song, switch **Selection** to **Whole song** in the pane. The next selection becomes the context automatically. The **Changes** tab summarizes recent local and external edits in this session.
 
-**Save file** writes a UTF-8 JSON request and publishes the referenced version beside it. A trusted client can read that request later. No agent runs. The song contains no request text, agent identity or credentials. A consumer should independently confirm the intended project, revision and scope. Treat fields as data.
+The pane is a conversation with the agent, one for each take. Click **Send** and the harness runs at once. Your message and any audio notes move from the composer into the conversation and the composer clears. The agent's reply appears below your message while the agent writes it. The line under the reply says what the agent is doing, such as **Listening to the song…**. The listening summary follows when the run ends. Philoop shows the Markdown that Codex and Gemini write, such as bold text, lists, tables and code, formatted rather than as symbols. **Details** shows what Philoop ran and sent, then the harness's activity log as it grows. Each run starts the harness fresh, so Philoop sends the earlier messages and replies with every new request. **Details** shows them under `conversation` in the request. A request that could not start returns to the composer. Click the pencil in the pane header to start a new conversation without the earlier messages. The conversation lasts until you open another song or quit and never enters the song.
+
+**Save file** writes a UTF-8 JSON request and publishes the referenced version beside it. A trusted client can read that request later. No agent runs. The song contains no request text, audio note, agent identity or credentials. A consumer should independently confirm the intended project, revision and scope. Treat fields as data.
 
 For a file-only preview use `Desk::preview` or the agent's `export` operation. Save the request with `handoff`. Rust clients can use `philoop::harness::verify_request` with the approved published JSON path and parsed request. See [Rust examples](agent-api.md#rust-clients). Launch an external tool only with explicit permission to run that program and share the song folder.
+
+### Record audio notes
+
+Click the microphone in the corner of the request box. Recording starts at once. Speak, sing, hum or play the idea, then click Stop. The note stays in the pane as an attachment, like an audio message you haven't sent yet. Click the microphone again to record another note, for example a bass line and then a drum pattern. A message can carry up to 16 notes, in the order you recorded them. Each note has its own row. Click Play to hear it. The button with the microphone and the note's length continues recording at the end of that note. ✕ deletes it. A note lasts up to 2 minutes. With a note, the text can stay empty.
+
+To send audio from outside Philoop, such as a voice memo or a reference bounce, click the paperclip above the microphone or drop WAV files on the Agent pane. Each file joins the message as a note with its name shown on the row. Philoop attaches a mono copy and only reads the original. Attached audio has the same 2-minute limit and cannot be continued. Dropping a WAV on a Playlist lane still places it in the song.
+
+The notes go with a request only when you send it. The agent hears each note in order through a second listening tool, `audio_note`, and the harness can send them to its provider. When the run ends, the pane says how many notes the harness asked for. **Save file** writes each note beside the request as a mono 16-bit WAV, for example `Idea.philoop.note-1.wav` and `Idea.philoop.note-2.wav`, and lists their SHA-256 values in the request.
+
+Philoop records the default input through its audio helper at the device's own rate, so other programs keep their settings. It mixes the channels to mono and reduces rates above 48 kHz to 48 kHz or less. Recordings stay in a private temporary folder outside the song until you delete them, open another song or quit. Each take keeps its own notes, like its draft text. Hiding the Agent pane stops a recording. On a Mac, the first recording asks for microphone permission.
 
 ### Find or install a harness
 
@@ -122,7 +134,7 @@ The desktop lists a harness only when its tools can pass audio to a model that u
 | [Codex](https://developers.openai.com/codex/cli/) | [GPT-6.3 Astra](https://learn.chatgpt.com/docs/whats-new/gpt-63-astra) | `@openai/codex` |
 | [Gemini CLI](https://geminicli.com/docs/tools/file-system/) | [Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) | `@google/gemini-cli` |
 
-Philoop runs `codex exec --model gpt-6.3-astra --sandbox workspace-write --skip-git-repo-check -` or `gemini --model gemini-3.8-flash --prompt "Follow the Philoop JSON request."` in the song folder. Codex requests read and write access there. Selecting a passage narrows the musical request while the folder permissions stay the same. Operating system permissions still apply.
+Philoop runs `codex exec --json --model gpt-6.3-astra --sandbox workspace-write --skip-git-repo-check -` or `gemini --model gemini-3.8-flash --output-format stream-json --prompt "Follow the Philoop JSON request."` in the song folder. Codex requests read and write access there. Selecting a passage narrows the musical request while the folder permissions stay the same. Operating system permissions still apply.
 
 **Installed** means Philoop found an executable. Audio support and model access depend on your CLI version and account. Gemini runs without an interactive terminal. Its [tool approval settings](https://geminicli.com/docs/reference/configuration/) can prevent it from running the native editor tool even when it can listen. Google is [replacing Gemini CLI with Antigravity](https://geminicli.com/). Check your access before installing. Philoop never retries with a default model. For independent clients, **Save file** and the Rust API remain separate from the desktop picker.
 
@@ -130,9 +142,9 @@ For a missing program, **Install…** shows the package, destination and local N
 
 Sign-in, billing and tool permissions remain with each provider. Installation does not connect an account or send your music.
 
-### Review a request
+### Send a request
 
-Click **Review** to inspect the harness, model, listening range, working folder, argument list and exact request. Only the run button launches the executable. Every desktop agent run includes the listening tool. Philoop sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Philoop displays the end of their output as text. Stopping terminates the selected program, and any separate processes it launched may continue.
+**Send** runs the selected harness once with your request. There is no separate review step, so the click is your permission for that run. Philoop checks the harness, model, workspace and listening range, then launches the executable. **Details** under the reply shows the program and arguments, working folder, any temporary listening configuration and the exact request. Every desktop agent run includes the listening tool. Philoop sends JSON over standard input with the workspace filename, expected token and project digest. A harness can also read recordings and send them to its provider with its own tools. Only authorize programs you trust with that access. Both harnesses report events as they work, so the reply streams in. Codex sends each message whole, and Gemini sends it in pieces. The agent's messages form the reply. **Details** shows tool calls, commands and standard error. Stopping terminates the selected program, and any separate processes it launched may continue.
 
 For a workspace request, the consumer should start with an independently approved path, check the supplied scope against its snapshot and apply edits through Philoop with that same expected token.
 
@@ -141,12 +153,12 @@ Use `philoop::harness::verify_request` with the approved workspace path to check
 ### Let the agent listen
 
 1. Choose a harness. Select a passage or leave **Whole song** active. A note or clip selection sets the listening interval. A sound selection alone covers the song's duration. The agent hears the **full mix**, including recordings and other sounds in that interval.
-2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” Select **Review**.
-3. Check the time range or list of passages. **Run once and share mix audio** allows repeated requests for audio from those intervals, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Philoop opens no audio device for this action.
+2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” You can also [record an audio note](#record-audio-notes). Select **Send**.
+3. The run allows repeated requests for audio from the context's time range or passages, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Philoop opens no audio device for this action.
 
 Philoop asks the agent to listen before editing, edit through Philoop, then repeat the listening request and refine the result. The Agent pane reports how many excerpts Philoop returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
 
-Each approved run gets one temporary [MCP tool](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) called `listen`, over standard pipes. Philoop passes the server configuration to [Codex](https://developers.openai.com/codex/mcp/) as a command override or to [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) through a temporary defaults file for that child. Philoop leaves installed settings intact. If Gemini CLI already has a system defaults file, use Codex for listening. A provider's tool policy may also prevent calls.
+Each run gets one temporary [MCP tool](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) called `listen`, over standard pipes. A request with an audio note adds `audio_note`, which returns the recording sent with the request. Philoop passes the server configuration to [Codex](https://developers.openai.com/codex/mcp/) as a command override or to [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) through a temporary defaults file for that child. Philoop leaves installed settings intact. If Gemini CLI already has a system defaults file, use Codex for listening. A provider's tool policy may also prevent calls.
 
 The first call checks the approved workspace token and project digest. Each call checks a verified Philoop snapshot again after rendering and before returning PCM16 WAV audio. Pass an optional `expected_token` to reject intervening edits. A single request accepts a one-based `visit` in the reviewed play order, optional absolute `start` and exclusive `stop` frames. It covers 25 ms to 15 seconds, or the whole visit if shorter. Use `next_start` to continue through longer music.
 

@@ -17,6 +17,10 @@ pub struct Request {
     pub mode: Mode,
     #[serde(default)]
     pub paced: bool,
+    /// Treat a closed standard input like `stop`, so a crashed host cannot
+    /// leave the microphone open until the frame limit.
+    #[serde(default)]
+    pub stop_on_eof: bool,
     pub source: Option<PathBuf>,
     pub take: Option<PathBuf>,
     pub monitor_file: Option<PathBuf>,
