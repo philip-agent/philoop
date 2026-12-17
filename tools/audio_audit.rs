@@ -97,6 +97,7 @@ fn main() -> Result<()> {
                             | "src/processor/mod.rs"
                             | "src/processor/build.rs"
                             | "src/cli.rs"
+                            | "src/lib.rs"
                             | "tests/python_dsp.rs"
                             | "sandbox/Dockerfile"
                             | "sandbox/Dockerfile.dockerignore"

@@ -224,6 +224,43 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
 }
 
 #[test]
+fn long_diagnostics_never_move_the_source_text() {
+    use super::super::pages::{click, open};
+    let mut d = open();
+    click(&mut d, "Controls");
+    click(&mut d, "Glass Keys");
+    click(&mut d, "Source");
+    panel(&mut d);
+    d.click(d.app.bench.python_instrument.unwrap().center());
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    let top = d.app.bench.text.unwrap().min;
+    // Each failed build names a fresh temporary draft, so the message is cut
+    // at a different point. A cut that fills the strip can round past its
+    // edge, and the dialog keeps any width it gains.
+    let chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    for n in 0..256u64 {
+        let id = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let tmp: String = (0..6)
+            .map(|i| chars[(id >> (i * 6)) as usize % chars.len()] as char)
+            .collect();
+        d.app.bench.error = format!(
+            r#"Draft retained at \\?\C:\Users\runneradmin\AppData\Local\Temp\.tmp{tmp}\philoop-{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}.draft.json: instruments/01 "python" build failed"#,
+            id as u32,
+            (id >> 32) as u16,
+            (id >> 48) & 0xfff,
+            (id >> 20) & 0xfff,
+            id.rotate_left(17) & 0xffff_ffff_ffff,
+        );
+        for _ in 0..3 {
+            d.frame(vec![]);
+        }
+        assert_eq!(top, d.app.bench.text.unwrap().min, "{}", d.app.bench.error);
+    }
+}
+
+#[test]
 #[ignore = "reviewed typed template and matching trusted compiler"]
 fn typed_python_build_keeps_new_input_on_success_and_failure() {
     use super::super::pages::{click, open, saved, token};
