@@ -236,7 +236,7 @@ fn parse(
 }
 
 fn audio_binary() -> Result<PathBuf> {
-    Ok(env::current_exe()?.with_file_name(format!("philoop-output{}", env::consts::EXE_SUFFIX)))
+    Ok(philoop_engine::bundled("philoop-output")?)
 }
 
 fn describe(options: &Value) -> Result<Value> {

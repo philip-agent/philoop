@@ -35,9 +35,7 @@ use uuid::Uuid;
 pub fn use_bundled_compiler() {
     const KEY: &str = "PHILOOP_PYTHON_COMPILER";
     if std::env::var_os(KEY).is_none() {
-        if let Ok(exe) = std::env::current_exe() {
-            let compiler =
-                exe.with_file_name(format!("philoop-python{}", std::env::consts::EXE_SUFFIX));
+        if let Ok(compiler) = philoop_engine::bundled("philoop-python") {
             if compiler.is_file() {
                 std::env::set_var(KEY, compiler);
             }

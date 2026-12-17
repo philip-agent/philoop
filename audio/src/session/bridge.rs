@@ -287,7 +287,7 @@ pub(super) fn start(
     {
         path
     } else {
-        env::current_exe()?.with_file_name(format!("philoop-output{}", env::consts::EXE_SUFFIX))
+        crate::bundled("philoop-output")?
     };
     start_with(block, e, feedback, |name| {
         let mut child = crate::helper(path);

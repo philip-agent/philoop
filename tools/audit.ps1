@@ -81,7 +81,7 @@ try {
         'app/src/lib.rs','app/src/mcp.rs','app/src/typed.rs','app/src/rehearsal/processors.rs','app/src/rehearsal/processors/feedback.rs',
         'app/src/rehearsal/processors/python.rs','app/tests/native.rs','app/tests/playlist_agent.rs','Cargo.toml','Cargo.lock',
         'audio/AGENTS.md','audio/README.md','tests/fixtures/processors/arc.json',
-        'tests/fixtures/processors/glaze.json','audio/src/cli.rs','audio/src/processor/build.rs',
+        'tests/fixtures/processors/glaze.json','audio/src/cli.rs','audio/src/lib.rs','audio/src/processor/build.rs',
         'audio/src/processor/mod.rs','audio/tests/python_dsp.rs','audio/docs/agents-research.md',
         'audio/docs/engines.md','audio/docs/monitor.md','audio/docs/processors.md','audio/docs/validation.md',
         'audio/python-compiler/Cargo.toml','audio/python-compiler/src/main.rs','audio/python-compiler/src/profile.rs',
@@ -124,7 +124,7 @@ try {
     if ($Package) {
         if ($Triple -notmatch '-windows-') { throw 'The portable package requires a Windows host.' }
         $HostRelease = Join-Path $Main.target_directory "$Triple/release"
-        $Expected = $TypedFiles + @('philoop.exe','philoop-agent.exe','philoop-score.exe','philoop-render.exe','philoop-output.exe','philoop-python.exe',
+        $Expected = $TypedFiles + @('philoop.exe','bin/philoop-agent.exe','bin/philoop-score.exe','bin/philoop-render.exe','bin/philoop-output.exe','bin/philoop-python.exe',
             'README.md','AGENTS.md','PHILOSOPHY.md','docs/editor.md','docs/agent-api.md','docs/testing.md',
             'LICENSE-APACHE','LICENSE-MIT','app/src/templates/rush.json','app/src/templates/bloom.json',
             'app/src/templates/cross.json','app/src/templates/dusk.json','app/src/templates/lift.json',
@@ -151,13 +151,19 @@ try {
         $Delta = Compare-Object -ReferenceObject $Expected -DifferenceObject $Actual -CaseSensitive
         if ($Delta) { throw "Unexpected package contents $($Delta.InputObject)" }
         foreach ($File in $Expected) {
-            $From = if ($File.EndsWith('.exe')) { $HostRelease } else { $Repo }
-            if ((Get-FileHash -LiteralPath (Join-Path $From $File)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $Package $File)).Hash) {
+            $From = if ($File.EndsWith('.exe')) { Join-Path $HostRelease (Split-Path -Leaf $File) } else { Join-Path $Repo $File }
+            if ((Get-FileHash -LiteralPath $From).Hash -ne (Get-FileHash -LiteralPath (Join-Path $Package $File)).Hash) {
                 throw "Package byte mismatch $File"
             }
         }
         # Only run the staged tools after every name and byte has been checked.
-        Assert-PhiloopPlayback $Package
+        Assert-PhiloopPlayback (Join-Path $Package 'bin')
+        # A PC without the Visual C++ Redistributable must start every program.
+        # Importing a DLL requires its name in the file.
+        foreach ($File in $Expected -like '*.exe') {
+            $Text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $Package $File)))
+            if ($Text -match '(?i)vcruntime\d|msvcp\d') { throw "Packaged $File needs the Visual C++ runtime" }
+        }
         Write-Host "Verified all $($Expected.Count) portable files."
     }
 } finally { Pop-Location }

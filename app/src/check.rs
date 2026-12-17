@@ -77,6 +77,12 @@ pub fn desktop() -> Result<()> {
         "Unexpected playback on open"
     );
     let mut result = json!({"silent_open":true,"token":status["token"],"frames":status["frames"]});
+    // Report which bundled helpers the desktop can find, without starting any.
+    let helpers = philoop_engine::HELPERS.map(|name| {
+        let found = philoop_engine::bundled(name).is_ok_and(|p| p.is_file());
+        (name.to_owned(), json!(found))
+    });
+    result["helpers"] = Value::Object(helpers.into_iter().collect());
     let duration = status["frames"].as_u64().unwrap();
     let capture = if let Some([a, b]) = repeat {
         ensure!(

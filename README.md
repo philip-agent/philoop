@@ -4,7 +4,7 @@ Philoop is a Rust desktop music editor. You and an agent can work on separate ta
 
 ## Build and open
 
-**Windows portable folder** — Open `philoop.exe`. Keep the folder together. The desktop uses `philoop-output.exe` for playback and `philoop-agent.exe` for local agent work.
+**Windows** — There is no Windows download yet. Build the portable folder as shown under **From source**, then open `philoop.exe` in it. There is no installer. Helper programs for playback and agent work are in its `bin` folder, so move the whole folder if you move Philoop.
 
 **macOS 15 or later** — In [GitHub Actions](https://github.com/philip-roy-jones/philoop/actions/workflows/rust.yml), open a successful run and download `Philoop-macOS-arm64.zip` for Apple Silicon or `Philoop-macOS-x86_64.zip` for Intel. Extract the ZIP and keep `Philoop.app` intact. These development builds use ad hoc signing. macOS may block downloaded copies because they lack Developer ID signing and Apple notarization. You can also [build the app locally](docs/testing.md#macos-application).
 

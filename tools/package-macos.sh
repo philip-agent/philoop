@@ -17,19 +17,22 @@ scratch=$(mktemp -d "$out/.stage.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 bundle="$out/Philoop.app"
 bin="$bundle/Contents/MacOS"
+helpers="$bundle/Contents/Helpers"
 resources="$bundle/Contents/Resources"
-mkdir -p "$bin" "$resources"
+mkdir -p "$bin" "$helpers" "$resources"
 
 # Ask Cargo for its actual outputs, including when CARGO_TARGET_DIR is set.
 version=$(cargo metadata --no-deps --locked --format-version 1 |
     jq -er '.packages[] | select(.name=="philoop") | .version')
 cargo build --workspace --locked --release --bins --message-format=json-render-diagnostics > "$scratch/build.jsonl"
+# The desktop runs alone in MacOS. Every other program is a helper.
 for tool in philoop philoop-agent philoop-output philoop-python philoop-render philoop-score; do
     source=$(jq -ers --arg tool "$tool" '.[] | select(.reason=="compiler-artifact" and
         .target.name==$tool and .target.kind==["bin"] and .executable) | .executable' "$scratch/build.jsonl")
     [[ $(lipo -archs "$source") == "$arch" ]]
-    install -m 755 "$source" "$bin/$tool"
-    cmp "$source" "$bin/$tool"
+    if [[ $tool == philoop ]]; then dest="$bin/$tool"; else dest="$helpers/$tool"; fi
+    install -m 755 "$source" "$dest"
+    cmp "$source" "$dest"
 done
 
 # Ship the same editable instruments, project guides and licenses as on Windows.
@@ -69,7 +72,7 @@ cat > "$plist" <<PLIST
 PLIST
 plutil -lint "$plist"
 # Nested code must be signed before the enclosing bundle.
-for helper in "$bin"/philoop-*; do
+for helper in "$helpers"/philoop-*; do
     codesign --force --sign - "$helper"
 done
 codesign --force --sign - "$bundle"
@@ -83,19 +86,21 @@ ditto -x -k "$archive" "$unpacked"
 copy="$unpacked/Philoop.app"
 diff -qr "$bundle" "$copy"
 codesign --verify --deep --strict "$copy"
-export PHILOOP_PACKAGE="$copy/Contents/MacOS"
-export PHILOOP_PYTHON_COMPILER="$PHILOOP_PACKAGE/philoop-python"
+export PHILOOP_PACKAGE="$copy"
+helpers_copy="$copy/Contents/Helpers"
+export PHILOOP_PYTHON_COMPILER="$helpers_copy/philoop-python"
 (
     cd "$scratch"
     export PHILOOP_HOME="$scratch/Test Songs"
-    "$PHILOOP_PACKAGE/philoop-score" describe > /dev/null
-    "$PHILOOP_PACKAGE/philoop-render" describe --section transport |
+    "$helpers_copy/philoop-score" describe > /dev/null
+    "$helpers_copy/philoop-render" describe --section transport |
         jq -e '.device_support == true and .binary_present == true and
             (.commands | contains(["play", "rehearse"]))' > /dev/null
-    if message=$("$PHILOOP_PACKAGE/philoop-output" philoop-output-v1 2>&1); then exit 1; fi
+    if message=$("$helpers_copy/philoop-output" philoop-output-v1 2>&1); then exit 1; fi
     [[ $message == "missing device mapping" ]]
-    "$PHILOOP_PACKAGE/philoop" --check-desktop --demo --play |
-        jq -e '.silent_open and .silent_stop and .peak > 0.1 and .captured_frames == 1706667'
+    "$copy/Contents/MacOS/philoop" --check-desktop --demo --play |
+        jq -e '.silent_open and .silent_stop and .peak > 0.1 and .captured_frames == 1706667 and
+            all(.helpers[]; .)'
 )
 cargo test -p philoop --release --locked --test native -- --include-ignored \
     --skip native_proof_standalone --skip six_language_project
