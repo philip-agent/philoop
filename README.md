@@ -52,3 +52,5 @@ The portable folder includes the guides. Links to source code, test fixtures and
 ## License
 
 You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [music](music/LICENSE-MIT) and [audio](audio/LICENSE-MIT) notices and their Apache licenses with the distribution.
+
+Philoop programs built with audio device support include the unmodified [audio_thread_priority](https://github.com/padenot/audio_thread_priority) 0.35 crate, which raises the audio threads to real-time priority. It is licensed under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/) and its source code is available from [crates.io](https://crates.io/crates/audio_thread_priority/0.35.1).

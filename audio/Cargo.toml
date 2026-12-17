@@ -46,7 +46,7 @@ path = "../tools/session_latency.rs"
 default = ["devices"]
 # Exercise feature unification with an embedding application's JSON maps.
 preserve-order = ["serde_json/preserve_order"]
-devices = ["dep:cpal"]
+devices = ["dep:cpal", "dep:audio_thread_priority"]
 
 [dependencies]
 wasmi = { version = "=2.0.6", default-features = false, features = ["std", "stable", "validate", "deterministic", "portable-dispatch"] }
@@ -55,7 +55,9 @@ base64 = "0.22"
 anyhow = "1"
 bytemuck = "1"
 clap-sys = "0.5"
-cpal = { version = "0.18.2", optional = true }
+# Both audio threads request real-time scheduling. MPL-2.0, see README.md.
+audio_thread_priority = { version = "0.35", optional = true, default-features = false }
+cpal = { version = "0.18.2", optional = true, features = ["realtime"] }
 hound = "3.5"
 libc = "0.2"
 libloading = "0.8"

@@ -169,15 +169,30 @@ for eligible isolated effects on the recording transport.
   pipes or takes a lock. The first callback measures the complete request,
   including all fragments of an integer conversion. Startup callbacks are
   silent and outside the output clock until a measured request fits in the
-  queued audio. After arming, every shortage latches an underrun.
-  The producer targets the largest request observed plus about two blocks,
-  bounded by a 16,384-frame ring. The initial request must fit in the
+  queued audio. After arming, a shortage plays silence for that request and
+  keeps the queued audio for the next one, so nothing rendered is lost or
+  repeated. The producer counts each shortage in `misses` and its silent
+  frames in `gaps` and keeps playing, as a DAW does after an overload.
+  The producer targets the largest request observed plus about two blocks.
+  While a route plays it keeps at least 40 ms queued, like a DAW's playback
+  buffer, so edits, seeks and level changes are heard about 40 ms later.
+  Stopped output keeps only the request margin, so Play stays prompt. Stop
+  silences queued audio at once. All targets are bounded by a 16,384-frame
+  ring. The initial request must fit in the
   whole blocks that fit in this ring. On later refills a partial block
   can cross the ring boundary. Its remaining samples keep the original
   epoch and its status is published at block end. The ring starts with at
   least 2048 frames of clocked silence. Normal edits cannot replace queued PCM.
-  Status advances through completed consumed blocks. A device underrun
-  latches failure. Device buffering and speaker latency need hardware tests.
+  Status advances through completed consumed blocks. A request larger than
+  the ring can never be served and still latches an underrun failure.
+  Both audio threads request real-time scheduling: the producer through
+  `audio_thread_priority` (MMCSS on Windows, time-constraint threads on
+  macOS) and the helper's device thread through CPAL. `realtime` reports
+  whether the producer was promoted and the device thread reported no
+  refusal. A refusal keeps normal scheduling and playback continues. This
+  build has no D-Bus access to RTKit, so on Linux both threads keep normal
+  scheduling and `realtime` is `false`. Device buffering and speaker latency
+  need hardware tests.
 
 Use `play(epoch, visits, repeat)` or Rust
 `play_from(epoch, visits, repeat, visit, frame)` for Play, seek or complete
@@ -272,9 +287,11 @@ silence. `position` is the next project frame, `visit` is zero-based and
 `iteration` counts completed wraps since start. `starting` distinguishes a
 pending Play from `playing`. `applied_at` and `started_at` are output frames.
 A failure silences output and requires reopening. Inspect `failed`, `fault`,
-`fault_at` and `gaps`. Missing pages, non-finite signals, device underruns
-and lost workers are distinct. A failed block counts its unwritten tail
-as a gap. Worker loss reports the last known clock. No missing page is
+`fault_at` and `gaps`. Missing pages, non-finite signals, impossible device
+requests and lost workers are distinct. A device dropout is not a failure:
+`failed` and `fault` stay clear while `misses` and `gaps` grow. Compare
+monitor output with a fresh render only when both are zero. A failed block
+counts its unwritten tail as a gap. Worker loss reports the last known clock. No missing page is
 treated as valid silence. Events, bus inputs and bus outputs must all be
 finite even when a later processor discards its input.
 
@@ -347,7 +364,7 @@ The device producer checks the next block against the active page leases
 and completed rolling reads. It updates sequential demand when requests
 grow. If a refill reaches pages still in flight, it leaves that block
 writable, without advancing clocks or DSP. New edits, seeks and Stop can
-take effect at that same boundary. The receiver still reports an underrun
+take effect at that same boundary. The receiver still counts a dropout
 if it exhausts queued audio. A page service failure still surfaces on
 the first unavailable sample. No disk operation runs on either audio path.
 
@@ -356,7 +373,7 @@ within the same source reuses its cursor when the page mapping is
 unchanged. Changing the speed, or the offset of a resampled hit, can
 require a new cursor. Page service follows actual
 read positions on a separate thread. A disk stall beyond the lookahead
-can still fail playback. Registration, seek preparation and streamed
+plays silence until the pages arrive, counted as dropouts. Registration, seek preparation and streamed
 edits can wait on the scheduling caller. Neither Stop nor the sink waits.
 
 ### Legacy 24-in-32 WAV
@@ -468,7 +485,9 @@ consumed position 54096 first changes output frame 24576, which needs
 source frame 66384. Previously this latched a missing page with 4096 gaps.
 The test checks every sample across the move, seek and Stop. It also
 checks 128-frame rendering with 480-frame requests, a canceled start,
-large initial float and split requests, and a deliberate underrun.
+large initial float and split requests, deliberate shortages that resume
+without losing queued audio, the 40 ms playing lead, an impossible
+request and reporting of real-time scheduling.
 With source offset 4095, a 12,288-frame first request previously exceeded
 the startup pins at clock 6145. Tests hold the page service while checking
 both orderings of Play and measurement, a growing request, cancellation,

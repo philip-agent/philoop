@@ -316,8 +316,8 @@ fn execute() -> Result<String> {
             use philoop_engine::session::bridge::Receiver;
             let (receiver, rate) = Receiver::connect()?;
             let mut sink = receiver.clone();
-            let failed = Arc::new(AtomicBool::new(false));
-            let stream = device::output(None, rate, 2, failed.clone(), move |data, starts| {
+            let health = Arc::new(device::Health::default());
+            let stream = device::output(None, rate, 2, health.clone(), move |data, starts| {
                 sink.consume(data, starts);
             })?;
             stream.play()?;
@@ -330,7 +330,10 @@ fn execute() -> Result<String> {
                 eof.store(true, Relaxed);
             });
             while !closed.load(Relaxed) {
-                ensure!(!failed.load(Relaxed), "output stream error");
+                ensure!(!health.failed.load(Relaxed), "output stream error");
+                if health.realtime_denied.load(Relaxed) {
+                    receiver.realtime_denied();
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(String::new())

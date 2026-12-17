@@ -47,6 +47,9 @@ struct Device {
     dir: tempfile::TempDir,
     next: u64,
     read: u64,
+    // Expected shortages and silent device frames so far.
+    misses: u64,
+    gaps: u64,
 }
 impl Device {
     fn open(block: usize) -> Result<Self> {
@@ -70,6 +73,7 @@ impl Device {
         writer.wav(1, &path)?;
         let exe = env::current_exe()?;
         writer.worker = Some(start_with(
+            48000,
             block,
             writer.manual.take().unwrap(),
             writer.feedback.clone(),
@@ -87,12 +91,17 @@ impl Device {
             dir,
             next: 0,
             read: 0,
+            misses: 0,
+            gaps: 0,
         };
         d.refilled();
         Ok(d)
     }
+    fn lease(&self) -> &Link {
+        self.writer.stop.0.link.get().unwrap()
+    }
     fn link(&self) -> &Shared {
-        self.writer.stop.0.link.get().unwrap().data()
+        self.lease().data()
     }
     fn written(&self) -> u64 {
         self.link().write.load(SeqCst)
@@ -104,10 +113,32 @@ impl Device {
             assert!(!a.failed, "{a:?}");
             let size = self.link().size.load(SeqCst);
             let ahead = self.written() - self.read;
-            a.clock == self.read / block * block
+            // The producer saw this read head and chose to wait. A playing
+            // route can keep more than the request margin queued.
+            self.lease().settled() == (self.read, self.written())
+                && a.clock == self.read / block * block
                 && ahead >= size
                 && (ahead >= size + 2 * block || ahead + block > CAP as u64)
         });
+    }
+    /// A request that finds too little queued audio. The device hears
+    /// silence and the ring keeps its place for the next request.
+    fn dropout(&mut self, n: usize) -> Result<()> {
+        let path = self.request(n, n)?;
+        wait(|| path.exists());
+        let data = fs::read(path)?;
+        assert_eq!(data.len(), n * 8);
+        assert!(data.iter().all(|&b| b == 0), "silence expected");
+        assert_eq!(self.link().read.load(SeqCst), self.read);
+        self.misses += 1;
+        self.gaps += n as u64;
+        wait(|| {
+            let s = self.writer.status();
+            (s.misses, s.gaps) == (self.misses, self.gaps)
+        });
+        let s = self.writer.status();
+        assert!(!s.failed && s.fault.is_none(), "{s:?}");
+        Ok(())
     }
     fn request(&mut self, n: usize, fragment: usize) -> Result<std::path::PathBuf> {
         let i = self.next;
@@ -145,7 +176,7 @@ impl Device {
         let block = self.writer.block as u64;
         wait(|| self.writer.status().clock == self.read / block * block);
         let s = self.writer.status();
-        assert_eq!((s.fault, s.misses, s.gaps), (None, 0, 0));
+        assert_eq!((s.fault, s.misses, s.gaps), (None, self.misses, self.gaps));
         Ok(())
     }
     fn play(&mut self) -> Result<()> {
@@ -355,28 +386,32 @@ fn revision_replaces_unready_demand_at_the_same_output_boundary() -> Result<()> 
 }
 
 #[test]
-fn real_shortage_during_page_delay_is_an_underrun() -> Result<()> {
+fn real_shortage_during_page_delay_plays_silence_then_resumes() -> Result<()> {
     for speed in [1., 3.5] {
         let mut d = Device::open(128)?;
         d.play_speed(4095, speed)?;
         let head = d.head();
-        let _hold = head.delay_pages();
+        let hold = head.delay_pages();
         d.callback(12288, 12288, |_| 0.)?;
-        d.consume(12288, 12288, |x| {
+        let expected = |x: u64| {
             if x < 2048 {
                 0.
             } else {
                 4096. + (x - 2048) as f32 * speed as f32
             }
-        })?;
+        };
+        d.consume(12288, 12288, expected)?;
         wait(|| d.written() >= 18432);
-        let _ = d.request(12288, 12288)?;
-        wait(|| d.writer.status().failed);
+        d.dropout(12288)?;
+        drop(hold);
+        d.refilled();
+        // Nothing rendered before the gap is lost or repeated.
+        for _ in 0..2 {
+            d.callback(12288, 12288, expected)?;
+        }
         let s = d.writer.status();
-        assert_eq!(
-            (s.fault, s.fault_at, s.gaps, s.misses),
-            (Some(Fault::Underrun), 12288, 12288, 1)
-        );
+        assert!(s.playing && !s.failed);
+        assert_eq!((s.fault, s.misses, s.gaps), (None, 1, 12288));
     }
     Ok(())
 }
@@ -493,7 +528,9 @@ fn page_edge_move_and_seek_with_partial_device_blocks() -> Result<()> {
             (age + x - at + 1) as f32
         }
     };
-    for _ in 0..4 {
+    // Playing keeps the 1920-frame lead queued, so a change is heard
+    // after five 480-frame requests.
+    for _ in 0..6 {
         d.callback(480, 480, shifted)?;
     }
     assert_eq!(d.writer.status().applied_at, at);
@@ -501,7 +538,7 @@ fn page_edge_move_and_seek_with_partial_device_blocks() -> Result<()> {
     d.writer
         .play_from(0, vec![[50000, 200000]], true, 0, 130000)?;
     d.writer.submit(2, 3, vec![clip(1234)])?;
-    for _ in 0..4 {
+    for _ in 0..6 {
         d.callback(480, 480, |x| {
             if x < seek {
                 shifted(x)
@@ -526,7 +563,9 @@ fn stop_before_audible_start_freezes_consumed_position_until_new_play() -> Resul
     for _ in 0..3 {
         d.callback(480, 480, |_| 0.)?;
     }
-    assert_eq!(d.written(), 2176);
+    // The start claims the block at 2048. Playing then keeps the 1920-frame
+    // lead queued past the read head at 1440, in whole blocks.
+    assert_eq!(d.written(), 3456);
     let epoch = d.writer.stop_handle().stop();
     d.writer.submit(1, 2, vec![clip(0)])?;
     for _ in 0..6 {
@@ -556,7 +595,7 @@ fn stop_before_audible_start_freezes_consumed_position_until_new_play() -> Resul
 }
 
 #[test]
-fn large_float_and_split_startup_then_true_underrun() -> Result<()> {
+fn large_float_and_split_startup_then_dropout_and_recovery() -> Result<()> {
     for fragment in [4096, 1024] {
         let mut d = Device::open(128)?;
         d.callback(4096, fragment, |_| 0.)?;
@@ -565,14 +604,86 @@ fn large_float_and_split_startup_then_true_underrun() -> Result<()> {
             (4096, 0)
         );
         d.callback(4096, fragment, |_| 0.)?;
-        let _ = d.request(8192, 8192)?;
-        wait(|| d.writer.status().failed);
+        // The device suddenly asks for twice its measured request.
+        d.dropout(8192)?;
+        d.refilled();
+        assert_eq!(d.link().size.load(SeqCst), 8192);
+        for _ in 0..3 {
+            d.callback(8192, fragment, |_| 0.)?;
+        }
         let s = d.writer.status();
         assert_eq!(
-            (s.fault, s.fault_at, s.gaps, s.misses),
-            (Some(Fault::Underrun), 4096, 8192, 1)
+            (s.fault, s.misses, s.gaps, s.clock),
+            (None, 1, 8192, 4096 + 3 * 8192)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn request_larger_than_the_ring_fails_instead_of_playing_silence() -> Result<()> {
+    let mut d = Device::open(128)?;
+    d.callback(480, 480, |_| 0.)?;
+    d.callback(480, 480, |_| 0.)?;
+    let _ = d.request(CAP + 1, CAP + 1)?;
+    wait(|| d.writer.status().failed);
+    let s = d.writer.status();
+    assert_eq!(
+        (s.fault, s.fault_at, s.gaps, s.misses),
+        (Some(Fault::Underrun), 480, CAP as u64 + 1, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn playing_keeps_forty_milliseconds_queued_and_stopped_output_stays_prompt() -> Result<()> {
+    let mut d = Device::open(128)?;
+    for _ in 0..5 {
+        d.callback(480, 480, |_| 0.)?;
+    }
+    // Stopped: one request plus two blocks, in whole blocks.
+    let margin = 480 + 2 * 128..480 + 3 * 128;
+    assert!(margin.contains(&(d.written() - d.read)));
+    // Pages are pinned for the playing lead of 1920 frames at 48 kHz.
+    assert_eq!(d.lease().burst(128), 1920);
+    let start = d.written();
+    d.play()?;
+    for _ in 0..4 {
+        d.callback(480, 480, |x| {
+            if x < start {
+                0.
+            } else {
+                (x - start + 1) as f32
+            }
+        })?;
+    }
+    assert!((1920..1920 + 128).contains(&(d.written() - d.read)));
+    // Stop silences the queued lead at once. Then the margin shrinks.
+    let epoch = d.writer.stop_handle().stop();
+    for _ in 0..5 {
+        d.callback(480, 480, |_| 0.)?;
+    }
+    assert!(margin.contains(&(d.written() - d.read)));
+    assert_eq!(d.writer.status().epoch, epoch);
+    Ok(())
+}
+
+#[test]
+fn status_reports_real_time_scheduling_of_both_audio_threads() -> Result<()> {
+    // Compare with the same request from a scratch thread on this host.
+    let available = thread::spawn(|| {
+        promote(128, 48000)
+            .is_some_and(|h| audio_thread_priority::demote_current_thread_from_real_time(h).is_ok())
+    })
+    .join()
+    .unwrap();
+    let d = Device::open(128)?;
+    wait(|| d.writer.status().realtime == available);
+    // The helper reports a device thread the OS kept at normal priority.
+    Receiver::attach(d.lease().name.clone())?.realtime_denied();
+    wait(|| !d.writer.status().realtime);
+    let s = d.writer.status();
+    assert!(!s.failed && s.fault.is_none(), "{s:?}");
     Ok(())
 }
 
