@@ -328,7 +328,13 @@ impl Bench {
             if !self.error.is_empty() && ui.button("Copy error").clicked() {
                 ui.ctx().copy_text(self.error.clone());
             }
-            ui.add(Label::new(RichText::new(message).color(ACCENT)).truncate())
+            // A truncated message can round past the strip's edge. Claim the
+            // exact remaining width so it never widens the dialog.
+            let size = vec2(ui.available_width().max(0.), ui.spacing().interact_size.y);
+            let (strip, _) = ui.allocate_exact_size(size, Sense::hover());
+            let layout = Layout::left_to_right(Align::Center);
+            ui.new_child(UiBuilder::new().max_rect(strip).layout(layout))
+                .add(Label::new(RichText::new(message).color(ACCENT)).truncate())
                 .on_hover_text(message);
         });
         if reload {
