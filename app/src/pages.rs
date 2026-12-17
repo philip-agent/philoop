@@ -2,7 +2,8 @@
 //! receipts here. Philoop remains the only owner of the music.
 use super::*;
 use bridge::Pages;
-use philoop_music::playlist::{Note as Hit, Pattern, Placement, BAR, LANES, STEP};
+use philoop_music::playlist::{Note as Hit, Pattern, Placement, LANES, STEP};
+use philoop_music::Meter;
 use uuid::Uuid;
 mod alternatives;
 mod inspection;
@@ -353,8 +354,9 @@ fn sub(ui: &mut Ui, r: Rect, id: &str) -> Ui {
 fn muted(s: impl Into<String>) -> RichText {
     RichText::new(s).size(13.).color(QUIET)
 }
-fn num(t: u64) -> String {
-    format!("{}.{:02}", t / BAR + 1, (t % BAR) / STEP + 1)
+fn num(t: u64, meter: Meter) -> String {
+    let bar = meter.bar();
+    format!("{}.{:02}", t / bar + 1, (t % bar) / STEP + 1)
 }
 
 impl Studio {
@@ -661,7 +663,7 @@ impl Studio {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(muted("PATTERNS"));
-            ui.menu_button("+ New", |ui| {
+            let menu = ui.menu_button("+ New", |ui| {
                 for key in d.playlist.samplers.keys().chain(
                     d.score["instruments"]
                         .as_object()
@@ -670,14 +672,17 @@ impl Studio {
                 ) {
                     if let Some(track) = track_for(d, key) {
                         let name = d.score["tracks"][track]["name"].as_str().unwrap_or(track);
-                        if ui.button(format!("{name} · {key}")).clicked() {
+                        let choice = ui.button(format!("{name} · {key}"));
+                        self.pages
+                            .probe(&format!("new-{key}"), choice.rect.center());
+                        if choice.clicked() {
                             let id = fresh_id();
                             let p = Pattern {
                                 variation_of: None,
                                 local_events: None,
                                 name: format!("{name} {}", d.playlist.patterns.len() + 1),
                                 instrument: key.clone(),
-                                length: BAR,
+                                length: s.meter.bar(),
                                 events: Default::default(),
                             };
                             self.arrange(vec![
@@ -689,6 +694,7 @@ impl Studio {
                     }
                 }
             });
+            self.pages.probe("new-pattern", menu.response.rect.center());
         });
         ScrollArea::vertical()
             .id_salt("pattern_list")

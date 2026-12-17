@@ -231,7 +231,10 @@ impl ArrangementEdit {
                         )
                         && e["path"].as_array().is_some_and(|p| p.len() == 3)
                 });
+                // A meter only regroups bars. It cannot make the song unplayable.
+                let meter = changes.iter().all(|e| e["path"] == json!(["meter"]));
                 let check = !mixer
+                    && !meter
                     && (custom_voice
                         || changes
                             .iter()

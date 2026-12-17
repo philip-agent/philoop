@@ -25,7 +25,7 @@ pub fn describe() -> Value {
             "paired_takes":"fork with paired:true protects the open Playlist main and enters a musician take. Use take_links to locate its agent sibling. Compare or adopt between peers. Final adoption on protected main requires desktop review.",
             "set_hit":"selection {pattern,placement,event,events?} with velocity and/or pan (-100 left to 100 right), or a single replacement note. events lists all selected IDs including event. Copies only this placement when linked. set_pattern_hit omits placement and changes every linked occurrence.",
             "sequence":"token and operations including route_effect, outcomes per operation and receipts only for new edits. Use edit_token for reversal. Check stopped and failed_index for partial failure.",
-            "time":"960 ticks per beat, 240 per sixteenth. Markers and audio use frames.",
+            "time":"960 ticks per beat, 240 per sixteenth. Markers and audio use frames. Optional score meter [beats, unit], default [4,4], groups beats into bars for display and new patterns without moving events. Set it with arrange path [\"meter\"].",
             "arrange":"One transaction of edits [{path:[...],value:...}]. Omit value to remove an existing entry. Edit playlist.patterns[id].events to change every placement.",
             "note":{"tick":0,"duration":240,"pitch":36,"velocity":95},
             "placement":{"pattern":"beat","tick":0,"lane":0},

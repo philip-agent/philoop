@@ -370,9 +370,10 @@ impl Score {
             .keys()
             .chain(next.raw.as_object()?.keys())
         {
+            // The meter only groups beats on screen.
             if !matches!(
                 key.as_str(),
-                "playlist" | "notes" | "clips" | "effects" | "tracks"
+                "playlist" | "notes" | "clips" | "effects" | "tracks" | "meter"
             ) && self.raw.get(key) != next.raw.get(key)
             {
                 return None;

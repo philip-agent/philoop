@@ -79,6 +79,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let frames = view["frames"].as_u64().context("Missing frames")?;
     let rate = view["rate"].as_u64().context("Missing rate")? as u32;
     let clock = music::Clock::new(rate, frames, score)?;
+    let meter = music::Meter::read(score)?;
     let mut ticks = vec![];
     for i in 0..=65536 {
         let frame = clock.position(&json!({"beat":i as f64 / 4.}))?;
@@ -178,6 +179,10 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let pages = if score.get("playlist").is_some() {
         let mut data = json!({"score":{"playlist":score["playlist"],"tracks":score["tracks"],"regions":score["regions"],"clips":score["clips"]},"bounds":{}, "miniatures":{},
             "clock":[rate, frames, score["tempo"]]});
+        // Every local preview reads the meter back from this partial score.
+        if let Some(m) = score.get("meter") {
+            data["score"]["meter"] = m.clone();
+        }
         let root = path.parent().context("Missing song directory")?;
         let mut widths = HashMap::new();
         for track in &mut tracks {
@@ -226,7 +231,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     };
     Ok(
         json!({"pages":pages,"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
-        "undo":false,"redo":false,"frames":frames,"rate":rate,"bpm":bpm,"ticks":ticks,"tracks":tracks,"regions":regions}),
+        "undo":false,"redo":false,"frames":frames,"rate":rate,"bpm":bpm,"meter":meter,"ticks":ticks,"tracks":tracks,"regions":regions}),
     )
 }
 

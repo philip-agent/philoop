@@ -283,6 +283,93 @@ fn playlist_miniatures_follow_the_tempo_map_and_ruler() {
 }
 
 #[test]
+fn project_settings_regroup_bars_until_undo() {
+    let mut d = open();
+    let path = d.dir.path().join("test.sqlite");
+    let original = d.reference();
+    let bar = |d: &Desktop, n: usize, step: usize| {
+        let p = &d.app.pages.probes;
+        assert_eq!(p[&format!("bar-{n}")].x, p[&format!("grid-{step}")].x);
+    };
+    bar(&d, 2, 16);
+    let mut film = motion::Film("meter", 0);
+    click(&mut d, "project-settings");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.dialog == Dialog::Settings);
+    // Each choice applies at once and leaves the settings open.
+    click(&mut d, "meter-beats");
+    film.snap(&mut d, "Project settings · beats per bar");
+    let t = token(&d);
+    click(&mut d, "meter-beats-3");
+    settle(&mut d, &t);
+    assert!(d.app.dialog == Dialog::Settings);
+    let waltz = philoop_music::Meter::try_from([3, 4]).unwrap();
+    assert_eq!(d.app.song.as_ref().unwrap().meter, waltz);
+    let saved = philoop::snapshot(&path, None).unwrap();
+    assert_eq!(saved["score"]["meter"], json!([3, 4]));
+    bar(&d, 2, 12);
+    bar(&d, 3, 24);
+    assert!(original == d.reference());
+    film.snap(&mut d, "3/4 applied · bar 2 after three beats, same audio");
+    let t = token(&d);
+    click(&mut d, "meter-unit");
+    click(&mut d, "meter-unit-8");
+    settle(&mut d, &t);
+    let eighths = philoop_music::Meter::try_from([3, 8]).unwrap();
+    assert_eq!(d.app.song.as_ref().unwrap().meter, eighths);
+    bar(&d, 2, 6);
+    d.key(Key::Escape, Modifiers::NONE);
+    assert!(d.app.dialog == Dialog::None);
+    // A new pattern lasts one bar of the chosen meter.
+    let t = token(&d);
+    click(&mut d, "new-pattern");
+    click(&mut d, "new-kit");
+    settle(&mut d, &t);
+    let (_, made) = data(&d)
+        .playlist
+        .patterns
+        .iter()
+        .find(|(id, p)| p.instrument == "kit" && *id != "beat")
+        .expect("new kit pattern");
+    assert_eq!(made.length, eighths.bar());
+    film.snap(&mut d, "New pattern · six steps in 3/8");
+    for _ in 0..3 {
+        let t = token(&d);
+        d.key(Key::Z, Modifiers::COMMAND);
+        settle(&mut d, &t);
+    }
+    assert_eq!(
+        d.app.song.as_ref().unwrap().meter,
+        philoop_music::Meter::default()
+    );
+    assert!(philoop::snapshot(&path, None).unwrap()["score"]
+        .get("meter")
+        .is_none());
+    click(&mut d, "Playlist");
+    bar(&d, 2, 16);
+    assert!(original == d.reference());
+}
+
+#[test]
+fn a_new_meter_keeps_playback_running() {
+    let mut d = open();
+    let reference = d.reference();
+    d.space();
+    compare(&d.pull(4800), &reference[..4800]);
+    let t = token(&d);
+    d.app
+        .page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":[6,8]}]}));
+    settle(&mut d, &t);
+    assert!(d.app.playing);
+    assert_eq!(d.status()["playing"], true);
+    compare(&d.pull(4800), &reference[4800..9600]);
+    assert!(d.app.playing);
+    d.space();
+}
+
+#[test]
 fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     let mut d = open();
     let t = token(&d);
