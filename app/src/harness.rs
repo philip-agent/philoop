@@ -7,6 +7,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use transcript::{Events, Transcript};
+
+mod transcript;
 
 pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
     ensure!(
@@ -26,6 +29,7 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                     | "model"
                     | "entry"
                     | "listen"
+                    | "audio_notes"
             ))),
         "Use frames or regions to select a passage"
     );
@@ -35,8 +39,15 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
             "Supply the exact frame range of the selected items"
         );
     }
-    let request = field(cmd, "text")?;
-    ensure!(!request.trim().is_empty(), "Enter a request");
+    // An audio note can carry the whole request, like a spoken message.
+    let request = match cmd.get("text") {
+        Some(text) => text.as_str().context("Expected text")?,
+        None => "",
+    };
+    ensure!(
+        !request.trim().is_empty() || cmd.get("audio_notes").is_some(),
+        "Enter a request or record an audio note"
+    );
     let mut t = json!({"format":"philoop.handoff/1","workspace":path.file_name().unwrap().to_string_lossy(),"expected_token":v["token"],"project_sha256":v["project_sha256"],"digest":v["digest"],"request":request});
     ensure!(
         cmd.get("regions").is_none() || cmd.get("frames").is_none(),
@@ -153,6 +164,10 @@ pub fn ask(
         executable.is_absolute() && executable.is_file(),
         "Choose a trusted absolute executable path"
     );
+    ensure!(
+        request.get("audio_notes").is_none(),
+        "Audio notes need the desktop Agent pane or a saved request"
+    );
     let path = desk.path()?;
     let payload = task(path, &desk.view(request)?, request)?;
     let mut child = program(executable)
@@ -183,7 +198,12 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
             json!({"op":"verify","expected":field(data,"revision")?}),
         )?
     };
-    let mut cmd = json!({"text":field(data,"request")?});
+    let mut cmd = json!({"text":data["request"].as_str().context("Missing request")?});
+    let notes = data.get("audio_notes");
+    if let Some(entries) = notes {
+        audio_note_entries(entries, !workspace)?;
+        cmd["audio_notes"] = json!(true);
+    }
     for k in ["track", "notes", "clips", "selection"] {
         if let Some(v) = data.get(k) {
             cmd[k] = v.clone();
@@ -197,12 +217,17 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
         cmd["frames"] = frames.clone();
     }
     let mut expected = task(&path, &view, &cmd)?;
+    if let Some(entries) = notes {
+        expected["audio_notes"] = entries.clone();
+    }
     let mut received = data.clone();
     if workspace {
-        received
-            .as_object_mut()
-            .context("Expected a request")?
-            .remove("listening");
+        // A live run's tools and earlier messages are context, not scope.
+        let fields = received.as_object_mut().context("Expected a request")?;
+        fields.remove("listening");
+        if let Some(earlier) = fields.remove("conversation") {
+            conversation(earlier["earlier"].clone())?;
+        }
     } else {
         let fields = expected.as_object_mut().unwrap();
         fields.remove("expected_token");
@@ -216,6 +241,102 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
         "Check the requested project, revision and selection"
     );
     Ok(view)
+}
+
+fn fields(entry: &Value, keys: &[&str]) -> bool {
+    entry
+        .as_object()
+        .is_some_and(|m| m.len() == keys.len() && m.keys().all(|k| keys.contains(&k.as_str())))
+}
+fn length(seconds: &Value) -> bool {
+    seconds
+        .as_f64()
+        .is_some_and(|s| (0.0..=note::SECONDS as f64).contains(&s))
+}
+fn listed(notes: &Value) -> Result<&Vec<Value>> {
+    notes
+        .as_array()
+        .filter(|a| (1..=note::MOST).contains(&a.len()))
+        .with_context(|| format!("Expected 1 to {} audio notes", note::MOST))
+}
+
+/// Check a request's audio notes as data. A saved request names each WAV
+/// beside it with its SHA-256. A live request offers the listening tool.
+fn audio_note_entries(notes: &Value, saved: bool) -> Result<()> {
+    if !saved {
+        ensure!(
+            fields(notes, &["tool", "seconds", "workflow"]),
+            "Unexpected audio note fields"
+        );
+        ensure!(
+            listed(&notes["seconds"])?.iter().all(length),
+            "Invalid audio note length"
+        );
+        return Ok(());
+    }
+    for entry in listed(notes)? {
+        ensure!(
+            fields(entry, &["file", "sha256", "seconds"]) && length(&entry["seconds"]),
+            "Unexpected audio note fields"
+        );
+        let file = field(entry, "file")?;
+        ensure!(
+            Path::new(file).file_name() == Some(std::ffi::OsStr::new(file))
+                && file.ends_with(".wav"),
+            "Expected an audio note beside the request"
+        );
+        let digest = field(entry, "sha256")?;
+        ensure!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "Invalid audio note digest"
+        );
+    }
+    Ok(())
+}
+
+/// Earlier messages from the desktop's conversation, checked as data. Each
+/// run starts the harness fresh, so these carry the context forward.
+fn conversation(earlier: Value) -> Result<Value> {
+    let turns = earlier.as_array().context("Expected earlier messages")?;
+    ensure!(turns.len() <= 48, "Too many earlier messages");
+    for t in turns {
+        ensure!(
+            t.as_object().is_some_and(|m| m
+                .keys()
+                .all(|k| matches!(k.as_str(), "from" | "text" | "audio_notes" | "status")))
+                && matches!(t["from"].as_str(), Some("musician" | "agent"))
+                && t["text"].is_string()
+                && t.get("audio_notes")
+                    .is_none_or(|n| listed(n).is_ok_and(|n| n.iter().all(length)))
+                && t.get("status").is_none_or(Value::is_string),
+            "Unexpected earlier message"
+        );
+    }
+    ensure!(
+        serde_json::to_vec(&earlier)?.len() <= 256 * 1024,
+        "The conversation is too long. Start a new one."
+    );
+    Ok(earlier)
+}
+
+/// Read a request's audio notes, in order, in the form the agent hears.
+pub(super) fn audio_notes(cmd: &Value) -> Result<Vec<(note::Note, Vec<u8>)>> {
+    let Some(paths) = cmd.get("audio_notes") else {
+        return Ok(vec![]);
+    };
+    let mut notes = vec![];
+    for (i, path) in listed(paths)?.iter().enumerate() {
+        let path = Path::new(path.as_str().context("Expected an audio note WAV path")?);
+        let note = note::Note::read(path)
+            .with_context(|| format!("Could not read audio note {}", i + 1))?;
+        ensure!(!note.samples.is_empty(), "Audio note {} is empty", i + 1);
+        let bytes = note.wav()?;
+        notes.push((note, bytes));
+    }
+    Ok(notes)
 }
 
 fn program(p: &Path) -> Command {
@@ -374,7 +495,7 @@ fn provider<'a>(catalog: &'a Value, key: &str) -> Result<&'a Value> {
     catalog["items"]
         .as_array()
         .and_then(|a| a.iter().find(|row| row["id"] == key))
-        .context("Refresh the list and review the harness")
+        .context("Refresh the list and choose the harness again")
 }
 fn defaults() -> Result<()> {
     let folder = if cfg!(windows) {
@@ -403,6 +524,10 @@ struct Review {
     scope: Value,
     folder: PathBuf,
     pins: Vec<(PathBuf, String)>,
+    // The exact reviewed bytes, in order. A later recording never joins this run.
+    notes: Vec<Vec<u8>>,
+    // The reviewed arguments choose how the harness reports.
+    events: Events,
     epoch: u64,
 }
 fn pin(path: &Path) -> Result<(PathBuf, String)> {
@@ -410,21 +535,23 @@ fn pin(path: &Path) -> Result<(PathBuf, String)> {
 }
 fn verify(pins: &[(PathBuf, String)]) -> Result<()> {
     for (path, digest) in pins {
-        ensure!(hash(path)? == *digest, "Tools changed. Review again.")
+        ensure!(hash(path)? == *digest, "Tools changed. Try again.")
     }
     Ok(())
 }
-fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
+fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> Result<Review> {
     let path = desk.path()?;
     let root = path.parent().unwrap();
     let v = desk.view(cmd)?;
     let mut data = task(path, &v, cmd)?;
+    let notes = audio_notes(cmd)?;
+    let described: Vec<Value> = notes.iter().map(|(n, b)| note::describe(n, b)).collect();
     let cat = scan(root, path_only)?;
     let key = field(cmd, "provider")?;
     let p = provider(&cat, key)?;
     ensure!(
         cmd["listen"] == true && p["entry"] == cmd["entry"] && p["model"] == cmd["model"],
-        "Review the harness and listening scope"
+        "Choose the harness again"
     );
     let entry = Path::new(field(p, "entry")?);
     let mut pins = vec![pin(entry)?];
@@ -453,15 +580,26 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
             .cloned()
             .unwrap_or(json!([0, v["frames"]]))])
     });
-    let scope = listen::Listener::new(path, &v, spans.clone(), desk.grants.clone())
+    let mut scope = listen::Listener::new(path, &v, spans.clone(), desk.grants.clone())
         .scope()
         .clone();
+    let mut tools = vec!["listen"];
+    if !notes.is_empty() {
+        tools.push("audio_note");
+        scope["audio_notes"] = json!(described);
+    }
     let args = json!(["--listen", folder]);
     let mut listening = json!({"rate":v["rate"],"spans":spans,"seconds":15});
     if key == "codex" {
-        let config=format!("mcp_servers.{server}={{command={},args={args},required=true,tool_timeout_sec=150,tools={{listen={{approval_mode=\"approve\"}}}}}}",json!(host));
+        let tools = tools
+            .iter()
+            .map(|t| format!("{t}={{approval_mode=\"approve\"}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let config=format!("mcp_servers.{server}={{command={},args={args},required=true,tool_timeout_sec=150,tools={{{tools}}}}}",json!(host));
         argv.extend([
             json!("exec"),
+            json!("--json"),
             json!("--model"),
             p["model"].clone(),
             json!("--sandbox"),
@@ -475,10 +613,12 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
         defaults()?;
         listening["environment"] =
             json!({"GEMINI_CLI_SYSTEM_DEFAULTS_PATH":folder.join("settings.json")});
-        listening["settings"] = json!({"mcpServers":{server.clone():{"command":host,"args":args,"timeout":150000,"includeTools":["listen"],"trust":true}}});
+        listening["settings"] = json!({"mcpServers":{server.clone():{"command":host,"args":args,"timeout":150000,"includeTools":tools,"trust":true}}});
         argv.extend([
             json!("--model"),
             p["model"].clone(),
+            json!("--output-format"),
+            json!("stream-json"),
             json!("--prompt"),
             json!("Follow the Philoop JSON request."),
         ]);
@@ -488,6 +628,16 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
     }
+    if let Some(earlier) = earlier {
+        data["conversation"] = json!({"earlier":earlier,
+            "about":"Earlier messages between the musician and you in this take, oldest first. Each run starts you fresh, so read them before acting on the new request. Only the newest message's audio notes can be played."});
+    }
+    if !notes.is_empty() {
+        let seconds: Vec<Value> = described.iter().map(|d| d["seconds"].clone()).collect();
+        data["audio_notes"] = json!({"tool":"audio_note","seconds":seconds,
+            "workflow":"The musician recorded or attached these notes, in order, as part of the request. They can hold speech, singing, humming, playing or a reference recording. Before listen or any edit, call audio_note with each number from 1 and follow what you hear together with the request text."});
+        listening["audio_notes"] = json!(seconds);
+    }
     let info = json!({"id":run,"argv":argv,"cwd":root,"harness":p["name"],"model":p["model_name"],"listening":listening,"stdin":format!("{}\n",serde_json::to_string_pretty(&data)?)});
     Ok(Review {
         parent_token: v["token"].clone(),
@@ -495,6 +645,12 @@ fn review(desk: &Desk, cmd: &Value, path_only: bool) -> Result<Review> {
         scope,
         folder,
         pins,
+        notes: notes.into_iter().map(|(_, bytes)| bytes).collect(),
+        events: if key == "codex" {
+            Events::Codex
+        } else {
+            Events::Gemini
+        },
         epoch: 0,
     })
 }
@@ -507,6 +663,8 @@ pub struct Harness {
     tools: Vec<(PathBuf, String)>,
     active: Option<Job>,
     listening_path: Option<PathBuf>,
+    // How many audio notes the active run offered.
+    notes: usize,
     installer: Option<Job>,
     fence: Fence,
 }
@@ -571,10 +729,16 @@ impl Fence {
         Ok(())
     }
 }
-struct Staging(PathBuf);
+// The run's private folder and how many audio notes it staged.
+struct Staging(PathBuf, usize);
 impl Drop for Staging {
     fn drop(&mut self) {
-        for file in ["scope.json", "owner.lock", "settings.json", "progress.json"] {
+        let notes = (1..=self.1).map(listen::note_file);
+        for file in ["scope.json", "owner.lock", "settings.json", "progress.json"]
+            .map(String::from)
+            .into_iter()
+            .chain(notes)
+        {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
@@ -584,7 +748,9 @@ struct Job {
     child: Arc<Mutex<Child>>,
     stage: PathBuf,
     started: Instant,
-    output: thread::JoinHandle<Vec<u8>>,
+    // The reply and log so far, and the threads that read them.
+    transcript: Arc<Mutex<Transcript>>,
+    readers: thread::JoinHandle<()>,
     install: Option<Install>,
     progress: Value,
     cleanup: Option<Staging>,
@@ -612,6 +778,7 @@ fn spawn(
     mut c: Command,
     stage: PathBuf,
     input: Option<String>,
+    events: Events,
     install: Option<Install>,
 ) -> Result<Job> {
     let mut child = c
@@ -629,33 +796,15 @@ fn spawn(
             let _ = pipe.write_all(text.as_bytes());
         });
     }
-    fn tail(mut r: impl Read) -> Vec<u8> {
-        let mut b = [0; 8192];
-        let mut out = vec![];
-        while let Ok(n) = r.read(&mut b) {
-            if n == 0 {
-                break;
-            }
-            out.extend(&b[..n]);
-            if out.len() > 32000 {
-                out.drain(..out.len() - 32000);
-            }
-        }
-        out
-    }
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let output = thread::spawn(move || {
-        let t = thread::spawn(move || tail(stderr));
-        let mut out = tail(stdout);
-        out.extend(t.join().unwrap_or_default());
-        out
-    });
+    let (transcript, readers) = transcript::follow(events, stdout, stderr);
     Ok(Job {
         child: Arc::new(Mutex::new(child)),
         stage,
         started: Instant::now(),
-        output,
+        transcript,
+        readers,
         install,
         progress: Value::Null,
         cleanup: None,
@@ -671,6 +820,11 @@ impl Harness {
 
     pub fn fence(&self) -> Fence {
         self.fence.clone()
+    }
+
+    /// Whether a harness run is active, so its reply may be growing.
+    pub fn running(&self) -> bool {
+        self.active.is_some()
     }
     pub fn handle(&mut self, desk: &mut Desk, cmd: &Value) -> Result<Value> {
         let op = field(cmd, "op")?;
@@ -758,6 +912,7 @@ impl Harness {
                     c,
                     stage,
                     None,
+                    Events::Text,
                     Some(Install {
                         stage: setup,
                         destination: dir.join(key),
@@ -767,6 +922,15 @@ impl Harness {
             }
             "review" => {
                 self.review = None;
+                // Earlier messages are context for the harness, not part of the request.
+                let mut stripped = cmd.clone();
+                let earlier = stripped
+                    .as_object_mut()
+                    .context("Expected a request")?
+                    .remove("conversation")
+                    .map(conversation)
+                    .transpose()?;
+                let cmd = &stripped;
                 let mut plan = if cmd["private_take"] == true || cmd["paired_agent"].is_string() {
                     let mut input = cmd.clone();
                     input.as_object_mut().unwrap().remove("private_take");
@@ -821,11 +985,11 @@ impl Harness {
                     };
                     alternate.open(out, &json!({}), false)?;
                     input["token"] = child["token"].clone();
-                    let mut plan = review(&alternate, &input, self.path_only)?;
+                    let mut plan = review(&alternate, &input, earlier, self.path_only)?;
                     plan.parent_token = v["token"].clone();
                     plan
                 } else {
-                    review(desk, cmd, self.path_only)?
+                    review(desk, cmd, earlier, self.path_only)?
                 };
                 plan.epoch = self.fence.0.lock().unwrap().epoch;
                 let result = json!({"review":plan.info,"links":music::take_links(desk.path()?)?});
@@ -833,7 +997,7 @@ impl Harness {
                 Ok(result)
             }
             "run_harness" => {
-                let plan = self.review.take().context("Review again")?;
+                let plan = self.review.take().context("Send the message again")?;
                 let parent = desk.view(cmd)?;
                 let listening = PathBuf::from(field(&plan.scope, "workspace")?);
                 let v = snapshot(&listening, Some(field(&plan.scope, "token")?))?;
@@ -844,7 +1008,7 @@ impl Harness {
                         && plan.scope["token"] == v["token"]
                         && plan.scope["digest"] == v["digest"]
                         && listening.parent() == desk.path()?.parent(),
-                    "Review the changed request"
+                    "The song changed. Send the message again."
                 );
                 verify(&plan.pins)?;
                 let argv: Vec<String> = serde_json::from_value(plan.info["argv"].clone())?;
@@ -852,7 +1016,7 @@ impl Harness {
                 c.args(&argv[1..])
                     .current_dir(desk.path()?.parent().unwrap());
                 fs::create_dir(&plan.folder)?;
-                let stage = Staging(plan.folder.clone());
+                let stage = Staging(plan.folder.clone(), plan.notes.len());
                 let lease = fs::File::create_new(plan.folder.join("owner.lock"))?;
                 lease.try_lock()?;
                 let settings = &plan.info["listening"]["settings"];
@@ -862,6 +1026,10 @@ impl Harness {
                     fresh(&file, &serde_json::to_vec(settings)?)?;
                     c.env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", file);
                 }
+                // The listener checks these private copies against the reviewed digests.
+                for (i, bytes) in plan.notes.iter().enumerate() {
+                    fresh(&plan.folder.join(listen::note_file(i + 1)), bytes)?;
+                }
                 let scope = plan.folder.join("scope.json");
                 let mut run = self.fence.0.lock().unwrap();
                 ensure!(plan.epoch == run.epoch, "Listening request cancelled");
@@ -869,6 +1037,7 @@ impl Harness {
                     c,
                     plan.folder,
                     Some(field(&plan.info, "stdin")?.to_owned()),
+                    plan.events,
                     None,
                 )?;
                 job.cleanup = Some(stage);
@@ -890,8 +1059,9 @@ impl Harness {
                     return Err(e);
                 }
                 self.listening_path = Some(listening);
+                self.notes = plan.notes.len();
                 self.active = Some(job);
-                Ok(json!({}))
+                Ok(json!({"started":true}))
             }
             _ => {
                 let mut result = desk.request(cmd, true)?;
@@ -962,11 +1132,17 @@ impl Harness {
             }
             let status = j.child.lock().unwrap().try_wait()?;
             if !install && status.is_none() {
+                // The reply, log and step as they grow, with listening progress.
+                let mut update = j.transcript.lock().unwrap().update();
                 if let Some(p) = preview_report(&j.stage) {
                     if p != j.progress {
                         j.progress = p;
-                        return Ok(Some(json!({"listening":preview_summary(&j.progress)})));
+                        let summary = preview_summary(&j.progress, self.notes);
+                        update.insert("listening".into(), json!(summary));
                     }
+                }
+                if !update.is_empty() {
+                    return Ok(Some(Value::Object(update)));
                 }
             }
             let Some(status) = status else {
@@ -979,21 +1155,20 @@ impl Harness {
             // A descendant can keep the pipe open. Give the reader time to
             // drain without waiting indefinitely for unrelated processes.
             for _ in 0..20 {
-                if j.output.is_finished() {
+                if j.readers.is_finished() {
                     break;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            let output = if j.output.is_finished() {
-                String::from_utf8_lossy(&j.output.join().unwrap_or_default()).into_owned()
-            } else {
-                format!("Exited with {status}")
+            let (reply, log) = {
+                let t = j.transcript.lock().unwrap();
+                (t.reply.clone(), t.log.clone())
             };
             if let Some(setup) = j.install {
                 let installed = if status.success() {
                     setup.commit()
                 } else {
-                    Err(anyhow::anyhow!("npm exited with {status}. {output}"))
+                    Err(anyhow::anyhow!("npm exited with {status}. {reply}{log}"))
                 };
                 let mut result = self.handle(desk, &json!({"op":"discover_harnesses"}))?;
                 result["setup_finished"] = json!(true);
@@ -1012,39 +1187,72 @@ impl Harness {
                     .as_deref()
                     .context("Missing listening workspace")?,
                 &progress,
+                std::mem::take(&mut self.notes),
             );
             return Ok(Some(
-                json!({"finished":true,"reply":output,"status":format!("Harness exited with {status}"),"listening":summary}),
+                json!({"finished":true,"reply":reply,"log":log,"success":status.success(),
+                    "status":format!("Harness exited with {status}"),"listening":summary}),
             ));
         }
         Ok(None)
     }
 }
 
-pub(super) fn final_preview(path: &Path, progress: &Value) -> String {
-    if progress.is_null() {
+pub(super) fn final_preview(path: &Path, progress: &Value, notes: usize) -> String {
+    let mix = if progress["token"].is_null() {
         "The harness received no mix previews.".into()
     } else if snapshot(path, None).is_ok_and(|v| v["token"] == progress["token"]) {
-        preview_summary(progress)
+        excerpts(progress)
     } else {
         "The harness did not preview the final edit.".into()
+    };
+    match heard(progress, notes) {
+        Some(notes) => format!("{mix} {notes}"),
+        None if notes == 0 => mix,
+        None if notes == 1 => format!("{mix} The harness never requested your audio note."),
+        None => format!("{mix} The harness never requested your audio notes."),
     }
+}
+
+// Which of the run's audio notes Philoop returned, if any.
+fn heard(progress: &Value, notes: usize) -> Option<String> {
+    let returned = progress["notes"].as_array().map_or(0, Vec::len);
+    Some(match (notes, returned) {
+        (_, 0) => return None,
+        (1, _) => "Philoop returned your audio note.".into(),
+        (n, r) if r >= n => format!("Philoop returned all {n} of your audio notes."),
+        (n, r) => format!("Philoop returned {r} of your {n} audio notes."),
+    })
 }
 
 fn preview_report(folder: &Path) -> Option<Value> {
     let f = fs::File::open(folder.join("progress.json")).ok()?;
     let p: Value = serde_json::from_reader(f.take(4096)).ok()?;
-    (p["token"].is_string()
+    let listened = p["token"].is_string()
         && ["excerpts", "pairs", "missing"]
             .iter()
-            .all(|k| p[k].as_u64().is_some_and(|n| n <= 64)))
-    .then_some(p)
+            .all(|k| p[k].as_u64().is_some_and(|n| n <= 64));
+    let notes = p["notes"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty() && a.len() <= note::MOST);
+    (listened || p.get("token").is_none() && notes).then_some(p)
 }
-fn preview_summary(progress: &Value) -> String {
+fn excerpts(progress: &Value) -> String {
     format!(
         "Returned {} excerpts, {} paired with originals, {} missing.",
         progress["excerpts"], progress["pairs"], progress["missing"]
     )
+}
+fn preview_summary(progress: &Value, notes: usize) -> String {
+    let mix = if progress["token"].is_string() {
+        excerpts(progress)
+    } else {
+        "No mix previews yet.".into()
+    };
+    match heard(progress, notes) {
+        Some(notes) => format!("{mix} {notes}"),
+        None => mix,
+    }
 }
 
 #[test]
@@ -1097,9 +1305,9 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
         "--exact",
         "harness::revoke_stops_the_selected_child_without_waiting_for_authoring",
     ]);
-    let mut job = spawn(c, stage.clone(), None, None)?;
+    let mut job = spawn(c, stage.clone(), None, Events::Text, None)?;
     let child = job.child.clone();
-    job.cleanup = Some(Staging(stage.clone()));
+    job.cleanup = Some(Staging(stage.clone(), 0));
     let mut h = Harness::default();
     h.active = Some(job);
     let fence = h.fence();
@@ -1133,7 +1341,7 @@ fn natural_exit_ends_listening_without_an_authoring_poll() -> Result<()> {
     fs::write(&scope, b"{}")?;
     let mut c = program(&env::current_exe()?);
     c.arg("--list");
-    let job = spawn(c, dir.path().to_owned(), None, None)?;
+    let job = spawn(c, dir.path().to_owned(), None, Events::Text, None)?;
     let child = job.child.clone();
     let fence = Fence::default();
     fence.0.lock().unwrap().lease = Some((owner, scope.clone(), child.clone()));

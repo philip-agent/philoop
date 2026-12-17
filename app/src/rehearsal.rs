@@ -565,6 +565,7 @@ fn unknown_kernel_remains_editable_but_cannot_export_audio() {
     );
 }
 
+mod audio_note;
 mod editing;
 mod keys;
 mod pages;

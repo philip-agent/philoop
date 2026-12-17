@@ -172,8 +172,8 @@ impl Studio {
                         }
                     }
                 }
-                if let Some(at) = ui.ctx().pointer_hover_pos().filter(|at| area.contains(*at) && ui.clip_rect().contains(*at) && ui.is_enabled()) {
-                    if let Some(file) = ui.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
+                if let Some(file) = ui.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
+                    if let Some(at) = crate::drop_point(ui.ctx()).filter(|at| area.contains(*at) && ui.clip_rect().contains(*at) && ui.is_enabled()) {
                         self.page_write(json!({"op":"import","path":file,"start":at_frame(at.x),"lane":at_lane(at.y)}));
                     }
                 }

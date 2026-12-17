@@ -143,7 +143,6 @@ impl Studio {
             Dialog::Harness => "Choose a harness",
             Dialog::Install(_) => "Install a harness",
             Dialog::Section => "Name this passage",
-            Dialog::Review(_) => "Review external request",
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Project => "Project",
             Dialog::Settings => "Project settings",
@@ -151,10 +150,7 @@ impl Studio {
             Dialog::Error(_) => "Philoop",
             Dialog::None => return,
         };
-        let picker = matches!(
-            current,
-            Dialog::Harness | Dialog::Install(_) | Dialog::Review(_)
-        );
+        let picker = matches!(current, Dialog::Harness | Dialog::Install(_));
         let width = if current == Dialog::Sources {
             660.
         } else if picker {
@@ -245,7 +241,6 @@ impl Studio {
             }
             Dialog::Harness => return self.harness_dialog(ui),
             Dialog::Install(key) => return self.install_dialog(ui, key),
-            Dialog::Review(review) => return self.review_dialog(ui, review),
             Dialog::Section => {
                 if let Some([a, b]) = self.range {
                     ui.label(format!("{a} – {b} frames. Sections can overlap."));

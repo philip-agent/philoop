@@ -10,6 +10,7 @@ pub use print::digest as graph_digest;
 pub mod harness;
 pub mod listen;
 pub mod mcp;
+pub mod note;
 mod sources;
 pub use philoop_music::starter;
 mod takes;
@@ -614,6 +615,17 @@ impl Desk {
                 let mut task = harness::task(&path, &view, cmd)?;
                 let version = out.with_extension("song.json");
                 ensure!(version != out, "Choose a distinct request name");
+                // Check the note before publishing anything. It never enters the song.
+                let notes = harness::audio_notes(cmd)?;
+                let files: Vec<PathBuf> = (1..=notes.len())
+                    .map(|n| out.with_extension(format!("note-{n}.wav")))
+                    .collect();
+                ensure!(
+                    files
+                        .iter()
+                        .all(|f| *f != out && f.symlink_metadata().is_err()),
+                    "Choose a new request name"
+                );
                 let saved = run(json!({"op":"publish","out":version}))?;
                 let data = task.as_object_mut().unwrap();
                 data.remove("workspace");
@@ -622,6 +634,16 @@ impl Desk {
                 task["project"] = json!(version.file_name().unwrap().to_string_lossy());
                 task["revision"] = saved["id"].clone();
                 task["project_sha256"] = saved["project_sha256"].clone();
+                if !notes.is_empty() {
+                    let mut entries = vec![];
+                    for ((recorded, bytes), file) in notes.iter().zip(&files) {
+                        fresh(file, bytes)?;
+                        let mut entry = note::describe(recorded, bytes);
+                        entry["file"] = json!(file.file_name().unwrap().to_string_lossy());
+                        entries.push(entry);
+                    }
+                    task["audio_notes"] = json!(entries);
+                }
                 fresh(&out, &serde_json::to_vec_pretty(&task)?)?;
                 Ok(json!({"saved":out,"status":"Saved local request and version"}))
             }

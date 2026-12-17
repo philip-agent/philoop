@@ -1,0 +1,19 @@
+{
+  "name": "audio_note",
+  "description": "Hear one audio note the musician recorded for this request, as a mono WAV. The notes are part of the request and can hold speech, singing, humming or playing. Call it for each number, in order, before listen or any edit. Returns JSON metadata with the number and the count, then the WAV. Never opens a sound device.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "number": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "1-based note in the order the musician recorded them, default 1."
+      }
+    }
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  }
+}

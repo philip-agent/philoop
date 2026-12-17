@@ -170,9 +170,17 @@ fn commands(
     mut controller: Option<control::Controller>,
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
+    stop_on_eof: bool,
 ) {
     let mut input = std::io::stdin().lock();
-    while let Ok(Some(line)) = read_message(&mut input, LINE_LIMIT) {
+    loop {
+        let Ok(Some(line)) = read_message(&mut input, LINE_LIMIT) else {
+            // A bounded take normally outlives its host's pipe.
+            if stop_on_eof {
+                stop.store(true, Relaxed);
+            }
+            break;
+        };
         if finished.load(Relaxed) {
             break;
         }
@@ -242,7 +250,8 @@ fn run(req: Request) -> Result<String> {
     let stop = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
     let (flag, done) = (Arc::clone(&stop), Arc::clone(&finished));
-    std::thread::spawn(move || commands(controller, flag, done));
+    let stop_on_eof = plan.req.stop_on_eof;
+    std::thread::spawn(move || commands(controller, flag, done, stop_on_eof));
     let result = match plan.req.mode {
         Mode::Rehearse => rehearse(
             &plan,
@@ -264,13 +273,16 @@ fn run(req: Request) -> Result<String> {
     let played = clock.played.load(Relaxed);
     let frames = take.map_or(played, |t| t.frames);
     let gaps = take.map(|t| t.gaps.as_slice()).unwrap_or_default();
+    // A device glitch can lose input the dry take cannot place.
+    let input_xruns = clock.input_xruns.load(Relaxed);
     let mut report = json!({
         "version":1, "mode":plan.req.mode, "rate":plan.rate,
         "channels":if plan.channels == 0 {plan.req.output_channels} else {plan.channels},
         "output_channels":if plan.output {plan.req.output_channels} else {0},
         "requested_frames":plan.frames, "frames":saved.is_ok().then_some(frames), "played_frames":played,
         "stopped":stop.load(Relaxed) && frames<plan.frames,
-        "complete":saved.is_ok() && result.is_ok() && frames==plan.frames && gaps.is_empty(),
+        "complete":saved.is_ok() && result.is_ok() && frames==plan.frames && gaps.is_empty() && input_xruns==0,
+        "input_xruns":input_xruns, "output_xruns":clock.output_xruns.load(Relaxed),
         "gaps":saved.is_ok().then_some(gaps), "monitor_underflow_frames":clock.underruns.load(Relaxed),
         "monitor_overflow_frames":clock.overruns.load(Relaxed),
         "stream_error":result.is_err(), "writer_error":saved.is_err()
@@ -330,7 +342,11 @@ fn execute() -> Result<String> {
                 eof.store(true, Relaxed);
             });
             while !closed.load(Relaxed) {
-                ensure!(!health.failed.load(Relaxed), "output stream error");
+                ensure!(
+                    !health.failed.load(Relaxed),
+                    "output stream error{}",
+                    health.because()
+                );
                 if health.realtime_denied.load(Relaxed) {
                     receiver.realtime_denied();
                 }
