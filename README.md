@@ -27,11 +27,11 @@ On first launch Philoop creates **After Hours** in `Philoop/Demos/After Hours` u
 
 ## Try one change
 
-1. Press **Space** to hear the beat. In **Playlist**, double-click the last **Pocket** block.
-2. In **Material**, open the **Piano Roll**, select a snare hit and check **This hit only**. Drag the hit slightly later.
-3. Compare the last repeat with the previous one. The other seven repeats still share their original timing. Press **Ctrl+Z** to hear the original and **Ctrl+Y** to restore the edit. On Mac, use **Command+Z** and **Shift+Command+Z**.
+1. Press **Space** to hear the beat. In **Playlist**, click the last **Pocket** clip on the Pocket kit track.
+2. In the editor docked below the tracks, open the **Piano Roll**, select a snare hit and check **This hit only**. Drag the hit slightly later.
+3. Compare the last repeat with the previous one. The other seven copies still share their original timing. Press **Ctrl+Z** to hear the original and **Ctrl+Y** to restore the edit. On Mac, use **Command+Z** and **Shift+Command+Z**.
 
-Explore **Controls** and **Graph** to change the instrument behind the notes. The [editor guide](docs/editor.md) covers all four pages, saving, recovery and the classic timeline.
+Explore **Controls** and **Graph** to change the instrument behind the notes. Drag a MIDI clip onto another track to hear that track's instrument play it. The [editor guide](docs/editor.md) covers all three pages, arranging on tracks, saving, recovery and the classic timeline.
 
 ## Work with an agent
 

@@ -76,11 +76,11 @@ fn placements_hits_and_parked_clips_extend_a_playlist() -> Result<()> {
             "tracks":{"lead":{"instruments":["bell"]},"kit":{}},
             "playlist":{
                 "patterns":{
-                    "keys":{"name":"Keys","instrument":"bell","length":3840,
+                    "keys":{"name":"Keys","track":"lead","length":3840,
                         "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":90}}},
-                    "beat":{"name":"Beat","instrument":"kit","length":3840,
+                    "beat":{"name":"Beat","track":"kit","length":3840,
                         "events":{"k":{"tick":2880,"duration":240,"pitch":36,"velocity":90}}},
-                    "rest":{"name":"Rest","instrument":"bell","length":7680,"events":{}}
+                    "rest":{"name":"Rest","track":"lead","length":7680,"events":{}}
                 },
                 "placements":placements,
                 "samplers":{"kit":{"track":"kit","pads":{"36":{"take":"Kick","frames":30000}}}},
@@ -89,19 +89,13 @@ fn placements_hits_and_parked_clips_extend_a_playlist() -> Result<()> {
         }))
     };
     // A one-bar pattern placed at bar 3 ends the song after bar 3.
-    let keys = list(
-        json!({"p":{"pattern":"keys","tick":7680,"lane":0}}),
-        json!({}),
-    );
+    let keys = list(json!({"p":{"pattern":"keys","tick":7680}}), json!({}));
     assert_eq!(end(&keys)?, 3 * BAR);
     // An empty pattern still occupies its two bars.
-    let rest = list(
-        json!({"p":{"pattern":"rest","tick":3840,"lane":0}}),
-        json!({}),
-    );
+    let rest = list(json!({"p":{"pattern":"rest","tick":3840}}), json!({}));
     assert_eq!(end(&rest)?, 3 * BAR);
     // A one-shot on beat 4 plays its whole sample into bar 2.
-    let kick = list(json!({"p":{"pattern":"beat","tick":0,"lane":0}}), json!({}));
+    let kick = list(json!({"p":{"pattern":"beat","tick":0}}), json!({}));
     assert_eq!(end(&kick)?, 2 * BAR);
     let marked = list(json!({}), json!({"End": 5 * BAR + 1}));
     assert_eq!(end(&marked)?, 6 * BAR);
@@ -469,9 +463,9 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     let v = create(
         &db,
         song(json!({"playlist":{
-            "patterns":{"keys":{"name":"Keys","instrument":"bell","length":960,
+            "patterns":{"keys":{"name":"Keys","track":"lead","length":960,
                 "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":90}}}},
-            "placements":{"p":{"pattern":"keys","tick":0,"lane":0}}
+            "placements":{"p":{"pattern":"keys","tick":0}}
         }})),
     )?;
     assert_eq!(v["frames"], BAR);

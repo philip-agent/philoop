@@ -31,7 +31,7 @@ impl Studio {
             || self.control.as_ref().is_some_and(Control::busy)
     }
 
-    fn stop_transport(&mut self) {
+    pub(crate) fn stop_transport(&mut self) {
         self.pages.saves.play = None;
         self.dropouts_before = None;
         if let Some(control) = &self.control {
@@ -48,6 +48,9 @@ impl Studio {
         }
         self.playing = false;
         self.playing_file = false;
+        // A clip looping on its own never moved the song, so its playhead
+        // stays where playback started.
+        self.looping = None;
         self.visit = 0;
     }
 
@@ -86,7 +89,7 @@ impl Studio {
         }
         if let Some(control) = &mut self.control {
             let op = cmd["op"].as_str().unwrap_or_default();
-            if !matches!(op, "pitch" | "repeat" | "cancel" | "ride")
+            if !matches!(op, "pitch" | "play_note" | "repeat" | "cancel" | "ride")
                 && control.cancel_priming()
                 && !matches!(op, "play" | "play_file" | "seek")
             {
@@ -145,7 +148,7 @@ impl Studio {
         }
         match op {
             "stop" => return self.stop(),
-            "play" | "play_file" | "pitch" | "seek" | "repeat" => {
+            "play" | "play_file" | "pitch" | "play_note" | "seek" | "repeat" => {
                 if op == "repeat" {
                     if let Some(play) = &mut self.pages.saves.play {
                         play["repeat"] = cmd["repeat"].clone();
@@ -343,7 +346,20 @@ impl Studio {
                     missed.saturating_sub(before),
                     state["realtime"] == true,
                 );
-                if !self.playing_file && !self.canvas.seeking() {
+                if let Some(clip) = &self.looping {
+                    // A clip looping on its own keeps the song's playhead
+                    // where it was and counts its own time.
+                    self.loop_frame = state["frame"].as_u64().unwrap_or(self.loop_frame);
+                    let name = self
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.pages.as_ref())
+                        .and_then(|d| d.playlist.patterns.get(clip))
+                        .map_or("the clip", |p| p.name.as_str());
+                    self.status = self
+                        .status
+                        .replacen("Playing", &format!("Looping {name}"), 1);
+                } else if !self.playing_file && !self.canvas.seeking() {
                     self.position = state["frame"].as_u64().unwrap_or(self.position);
                     self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
                 }
@@ -516,21 +532,24 @@ impl Studio {
             .filter(|_| self.pitches && !self.playing && !self.agent.running)
     }
 
+    /// The Piano Roll plays a key or note you click, as in FL Studio, but
+    /// only while stopped, because hearing it replaces the song.
+    pub fn note_epoch(&self) -> Option<u64> {
+        self.reference_epoch
+            .filter(|_| !self.playing && !self.agent.running)
+    }
+
     /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
         // A Stop in this batch, or a reply processed before layout, must
         // never turn an edit made during playback into standalone listening.
-        self.reference_epoch = if input.focused
-            && self.pitches
-            && !self.playing
-            && !self.agent.running
-            && !self.opening()
-        {
-            self.control.as_ref().map(Control::epoch)
-        } else {
-            None
-        };
+        self.reference_epoch =
+            if input.focused && !self.playing && !self.agent.running && !self.opening() {
+                self.control.as_ref().map(Control::epoch)
+            } else {
+                None
+            };
         if input.viewport().close_requested() {
             self.stop_for_close();
         }

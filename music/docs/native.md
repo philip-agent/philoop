@@ -95,13 +95,29 @@ receipt lookup, session destruction or polling inside an audio callback.
   a replacement is supplied. `repeat` changes the loop flag in place.
   Always pass the captured `epoch`. For a selection that should match
   this part of a full-song export, use [in-context playback](#in-context-playback).
+  For FL Studio's pattern mode, Rust `prepare_pattern(pattern, 128, output,
+  registry)` prepares the song holding only that MIDI clip, once from its
+  start, with every other track muted and no audio clip or backing. Play
+  without visits then loops the clip, and edits to the song, from a peer or
+  a mixer ride, reach the loop. An edit that changes its sound's shape stops
+  it. `looping()` names the prepared clip. Call `release()` after Stop to
+  prepare the song or another clip. `philoop-score` takes the same `pattern`
+  in `prepare`.
   For a trusted standalone WAV or a dry
   voice, call `prepare_audition(128, output)` and then `audition_wav` or
   `audition_voice` in Rust. This reuses an open sink or creates
   one at the project rate without requiring song admission. The reference
   replaces the current playback route. Use ordinary `prepare` before song
   Play if Rust `prepared()` is false. A failed reference request does not
-  invalidate an edit version.
+  invalidate an edit version. After either preparation, Rust
+  `audition_note(epoch, track, note, registry)` plays one Playlist note the
+  way a Piano Roll plays a key or note you click. The track's first sampler
+  pad or instrument that sounds the pitch plays it at the track's level and
+  pan, without its effects, also in place of the route. Only that
+  instrument or pad loads, never the whole song. The note's tick in the song sets its
+  length, and an instrument adds its release. It returns false when nothing
+  on the track sounds that pitch, such as an empty drum pad. A compiled
+  instrument plays whole schedules, so it cannot preview a single note yet.
 * Call `poll()` on every control tick, even during continuous gestures.
   `saved` confirms a committed operation, `external` supplies ordered path
   changes, `reset` requires a fresh snapshot and explicit preparation, and

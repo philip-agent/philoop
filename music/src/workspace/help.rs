@@ -82,7 +82,7 @@ pub(super) fn commands() -> Value {
             "",
         ),
         ("object", "open session", "kind id"),
-        ("prepare", "open session", "authorized? output?"),
+        ("prepare", "open session", "authorized? output? pattern?"),
         (
             "play seek",
             "open session",
@@ -91,6 +91,7 @@ pub(super) fn commands() -> Value {
         ("repeat", "open session", "epoch repeat"),
         ("pull", "open session", "frames"),
         ("audition_wav", "open session", "epoch path"),
+        ("audition_note", "open session", "epoch track note"),
         ("commit audition", "open session", "version gesture edits"),
         ("cancel", "open session", "version"),
         ("undo redo", "open session", "version gesture? target?"),
@@ -111,7 +112,7 @@ pub(super) fn commands() -> Value {
     json!({"cold":cold,"--session":session,"--follow":follow,
         "--pcm":signatures(&[("plan","workspace","expected range quantum? fade? authorized? repeat? bounded?")]),
         "usage":[
-            "Optional score.playlist holds patterns and placements (960 ticks per beat), samplers, frame markers, clip lanes and rendered tracks. Edit the source events, never generated @pattern/ hits. See docs/arrangement.md.",
+            "Optional score.playlist holds MIDI clips as patterns (960 ticks per beat), each on one track whose instruments or sampler play it, their placements at ticks on that track, samplers, frame markers and rendered tracks. An audio clip plays through its own track. Edit the source events, never generated @pattern/ hits. See docs/arrangement.md.",
             "Optional score.meter [beats, unit] groups quarter-note beats into bars for display and new patterns. It defaults to [4,4] and never moves events.",
             "philoop-score PATH reads one JSON object with op. Use . for unused paths. New outputs must be absent.",
             "Session and follow modes read one object per line, beginning with open. PCM reads a single plan without op and emits stereo f32 little-endian.",

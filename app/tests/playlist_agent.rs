@@ -93,6 +93,61 @@ fn cli_and_mcp_share_one_meter() -> Result<()> {
 }
 
 #[test]
+fn cli_and_mcp_move_a_midi_clip_onto_another_track() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tracks.sqlite");
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let described = mcp.call(json!({"op":"describe"}))?;
+    let operations = described["operations"].as_array().unwrap();
+    for op in [
+        "move_placement",
+        "move_pattern",
+        "clone_to_track",
+        "delete_pattern",
+    ] {
+        assert!(operations.iter().any(|o| o == op), "{op}");
+    }
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"demo":true,"bpm":120}))?;
+    mcp.call(json!({"op":"open","path":path}))?;
+    // Clone the last Pocket copy onto Sub Bass, which plays its own copy
+    // of the notes there. The kit keeps the original.
+    let cloned = mcp.call(
+        json!({"op":"clone_to_track","token":new["token"],"placement":"beat7","track":"03","id":"low"}),
+    )?;
+    let seen = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], cloned["token"]);
+    let list = &seen["score"]["playlist"];
+    assert_eq!(
+        list["placements"]["low"],
+        json!({"pattern":"low","tick":26880})
+    );
+    assert_eq!(list["patterns"]["low"]["track"], "03");
+    assert_eq!(list["patterns"]["beat"]["track"], "kit");
+    // Then move Pocket, with all its copies, to Sub Bass as well.
+    let moved = cli
+        .call(json!({"op":"move_pattern","token":cloned["token"],"pattern":"beat","track":"03"}))?;
+    let seen = mcp.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], moved["token"]);
+    assert_eq!(seen["score"]["playlist"]["patterns"]["beat"]["track"], "03");
+    let stale =
+        cli.call(json!({"op":"move_pattern","token":new["token"],"pattern":"beat","track":"kit"}));
+    assert!(stale.is_err());
+    // Delete the clone. Pocket and its copies stay.
+    let deleted =
+        mcp.call(json!({"op":"delete_pattern","token":moved["token"],"pattern":"low"}))?;
+    let seen = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], deleted["token"]);
+    let list = &seen["score"]["playlist"];
+    assert!(list["patterns"].get("low").is_none() && list["placements"].get("low").is_none());
+    assert_eq!(
+        list["placements"]["beat7"],
+        json!({"pattern":"beat","tick":26880})
+    );
+    Ok(())
+}
+
+#[test]
 fn two_processes_one_playlist() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("beat.sqlite");
@@ -110,8 +165,8 @@ fn two_processes_one_playlist() -> Result<()> {
         json!({"op":"load_pad","sampler":"kit","pitch":55,"path":wav,"token":new["token"]}),
     )?;
     assert_eq!(sampler["score"]["clips"], json!({}));
-    let placed = cli
-        .call(json!({"op":"import","path":wav,"start":48000,"lane":0,"token":sampler["token"]}))?;
+    let placed =
+        cli.call(json!({"op":"import","path":wav,"start":48000,"token":sampler["token"]}))?;
     let beat=mcp.call(json!({"op":"arrange","token":placed["token"],"edits":[{"path":["playlist","patterns","beat","events","one"],"value":{"tick":0,"duration":240,"pitch":55,"velocity":127}}]}))?;
     let target = dir.path().join("final.wav");
     cli.call(json!({"op":"export","path":target,"token":beat["token"]}))?;
@@ -176,7 +231,7 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     assert_eq!(new["frames"], BAR);
     mcp.call(json!({"op":"open","path":path}))?;
     let placed = mcp.call(json!({"op":"arrange","token":new["token"],"edits":[
-        {"path":["playlist","placements","late"],"value":{"pattern":"beat","tick":30720,"lane":0}}]}))?;
+        {"path":["playlist","placements","late"],"value":{"pattern":"beat","tick":30720}}]}))?;
     assert_eq!(placed["frames"], 9 * BAR);
     // A kick on the last sixteenth plays its whole sample into bar ten.
     let kick = cli.call(json!({"op":"arrange","token":placed["token"],"edits":[
@@ -187,7 +242,7 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     let keys = mcp.call(json!({"op":"arrange","token":kick["token"],"edits":[
         {"path":["playlist","patterns","chord","events","last"],
          "value":{"tick":3600,"duration":240,"pitch":72,"velocity":110}},
-        {"path":["playlist","placements","echo"],"value":{"pattern":"chord","tick":34560,"lane":1}}]}))?;
+        {"path":["playlist","placements","echo"],"value":{"pattern":"chord","tick":34560}}]}))?;
     assert_eq!(keys["frames"], 10 * BAR);
     let ringing = dir.path().join("ringing.wav");
     let out = cli.call(json!({"op":"export","path":ringing,"token":keys["token"]}))?;
@@ -255,8 +310,8 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     assert!(kept.len() > 2 * BAR as usize);
     assert!(kept == heard[2 * 9 * BAR as usize..]);
     // The whole recording stays, past the previous end.
-    let long = mcp
-        .call(json!({"op":"import","path":wav,"start":10 * BAR,"lane":2,"token":keys["token"]}))?;
+    let long =
+        mcp.call(json!({"op":"import","path":wav,"start":10 * BAR,"token":keys["token"]}))?;
     assert_eq!(long["frames"], 14 * BAR);
     let target = dir.path().join("grown.wav");
     cli.call(json!({"op":"export","path":target,"token":long["token"]}))?;
@@ -277,7 +332,6 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     let shorter = cli.call(json!({"op":"arrange","token":long["token"],"edits":[
         {"path":["playlist","placements","late"]},
         {"path":["playlist","placements","echo"]},
-        {"path":["playlist","lanes",clip]},
         {"path":["clips",clip]}]}))?;
     assert_eq!(shorter["frames"], 2 * BAR);
     let undone =
@@ -626,8 +680,8 @@ fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
     {"path":["tracks","low"],"value":{"name":"Bass","instruments":["low"],"effects":["Distortion"]}},
     {"path":["effects","Distortion"],"value":{"op":"patch","graph":{"nodes":nodes,"outputs":["Output/out0","Output/out1"]}}},
     {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
-    {"path":["playlist","patterns","answer"],"value":{"instrument":"low","name":"Answer","length":3840,"events":{"low":{"tick":kick,"pitch":36,"velocity":95,"duration":960}}}},
-    {"path":["playlist","placements","bass1"],"value":{"lane":3,"pattern":"answer","tick":0}}
+    {"path":["playlist","patterns","answer"],"value":{"name":"Answer","track":"low","length":3840,"events":{"low":{"tick":kick,"pitch":36,"velocity":95,"duration":960}}}},
+    {"path":["playlist","placements","bass1"],"value":{"pattern":"answer","tick":0}}
  ]}))?;
     let task = philoop::harness::task(
         &path,
@@ -695,9 +749,9 @@ fn typed_python_chord_balance() -> Result<()> {
     let parsed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
     let proposal=client.call(json!({"op":"propose","token":v["token"],"processors":[{"spec":spec,"authorized_digest":parsed.digest(),"id":"low","voices":2,"release":4096,"params":{"edge":0.35}}],"edits":[
  {"path":["tracks","low"],"value":{"instruments":["low"],"name":"Bass Synth"}},
- {"path":["playlist","patterns","bass"],"value":{"instrument":"low","name":"Answer","length":3840,"events":{
+ {"path":["playlist","patterns","bass"],"value":{"name":"Answer","track":"low","length":3840,"events":{
  "left":{"tick":0,"pitch":43,"velocity":93,"duration":240},"right":{"tick":0,"pitch":50,"velocity":89,"duration":240}}}},
- {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0,"lane":2}}]}))?;
+ {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0}}]}))?;
     let built=client.call(json!({"op":"adopt","token":v["token"],"ticket":proposal["ticket"],"checked":proposal["checked"]}))?;
     let center = client.call(json!({"op":"inspect"}))?;
     let stereo = client.call(json!({"op":"arrange","token":center["token"],"edits":[
@@ -766,14 +820,17 @@ fn delegated_comp_keeps_kick_and_adapts_bass_without_touching_the_pair() -> Resu
     ]}))?;
     let line = agent.call(json!({"op":"arrange","token":alt["token"],"edits":[
         {"path":["playlist","patterns","beat","events","36-0","tick"],"value":240},
-        {"path":["playlist","patterns","bass"],"value":{"name":"Bass","instrument":"03","length":3840,"events":{"a":{"pitch":36,"velocity":90,"tick":240,"duration":720}}}},
-        {"path":["playlist","placements","line"],"value":{"pattern":"bass","lane":5,"tick":0}}
+        {"path":["playlist","patterns","bass"],"value":{"name":"Bass","track":"03","length":3840,"events":{"a":{"pitch":36,"velocity":90,"tick":240,"duration":720}}}},
+        {"path":["playlist","placements","line"],"value":{"pattern":"bass","tick":0}}
     ]}))?;
     let t = &line["token"];
-    // Pages 1–4 run from Playlist to Graph. There is no Source page.
-    let source = agent.call(json!({"op":"show_workspace","page":5,"frame":6000,"token":t}));
-    assert!(source.unwrap_err().to_string().contains("page 1–4"));
-    agent.call(json!({"op":"show_workspace","page":2,"frame":6000,"placement":"line","track":"03","token":t}))?;
+    // Pages 1–3 are Playlist, Controls and Graph. The Step Sequencer and
+    // Piano Roll dock on the Playlist, so a placement opens them there.
+    for gone in [4, 5] {
+        let page = agent.call(json!({"op":"show_workspace","page":gone,"frame":6000,"token":t}));
+        assert!(page.unwrap_err().to_string().contains("page 1–3"));
+    }
+    agent.call(json!({"op":"show_workspace","page":1,"frame":6000,"placement":"line","track":"03","token":t}))?;
     let view = agent.call(json!({"op":"take_links","token":t}))?;
     assert!(view
         .as_array()
@@ -861,7 +918,7 @@ fn paired_kick_scope_and_conflict_replay() -> Result<()> {
             let base=player.call(json!({"op":"arrange","token":draft["token"],"edits":[
                 {"path":["playlist","patterns","beat","events","kick"],"value":{"tick":0,"duration":240,"pitch":36,"velocity":100}},
                 {"path":["playlist","patterns","beat","events","hat"],"value":{"tick":2880,"duration":240,"pitch":42,"velocity":88}},
-                {"path":["playlist","placements","beat1"],"value":{"pattern":"beat","tick":3840,"lane":0}}
+                {"path":["playlist","placements","beat1"],"value":{"pattern":"beat","tick":3840}}
             ]}))?;
             let own = player.call(json!({"op":"fork","token":base["token"],"paired":true}))?;
             let peer = own["links"]

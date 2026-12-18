@@ -75,12 +75,24 @@ impl Session {
         }
         let old = std::mem::replace(&mut self.score.rides, next);
         if let Some(audio) = &mut self.audio {
-            if let Err(e) = audio.update(&self.score, &keys, false, self.version + 1) {
+            // In pattern mode the loop's own score keeps every other track
+            // muted while a fader moves.
+            let score = match &mut self.looped {
+                Some(looped) => {
+                    looped.score.rides = self.score.rides.clone();
+                    &looped.score
+                }
+                None => &self.score,
+            };
+            if let Err(e) = audio.update(score, &keys, false, self.version + 1) {
                 if matches!(phase, "hold" | "release") {
+                    if let Some(looped) = &mut self.looped {
+                        looped.score.rides = old.clone();
+                    }
                     self.score.rides = old;
                 } else {
                     self.stop.stop();
-                    self.audio = None;
+                    self.release();
                 }
                 return Err(e);
             }

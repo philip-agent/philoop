@@ -36,7 +36,7 @@ pub(crate) fn names<'a>(v: &'a Value, key: &str) -> Result<impl Iterator<Item = 
         .collect::<Result<Vec<_>>>()?;
     Ok(ids.into_iter())
 }
-fn silence() -> Value {
+pub(crate) fn silence() -> Value {
     json!({"op":"patch","graph":{"nodes":{"z":{"op":"control","value":0}},"outputs":["z","z"]}})
 }
 pub(crate) fn validate(graph: &Value) -> Result<()> {

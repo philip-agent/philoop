@@ -60,7 +60,10 @@ impl Saves {
 
 fn immediate(cmd: &Value) -> bool {
     match cmd["op"].as_str() {
-        Some("arrange" | "edit_patch") => true,
+        Some(
+            "arrange" | "edit_patch" | "move_placement" | "move_pattern" | "clone_to_track"
+            | "delete_pattern",
+        ) => true,
         Some("clone_pattern") => cmd["own_sound"] != true,
         _ => false,
     }
@@ -222,13 +225,13 @@ impl Studio {
         };
         if matches!(
             receipt["op"].as_str(),
-            Some("reverse_edit" | "clone_pattern")
+            Some("reverse_edit" | "clone_pattern" | "move_placement")
         ) {
             if let (Some(before), Some(after)) = (&song.pages, &next.pages) {
                 self.pages.local_assignment(
                     &before.playlist,
                     &after.playlist,
-                    receipt["op"] == "clone_pattern",
+                    receipt["op"] != "reverse_edit",
                 );
             }
         }
@@ -297,13 +300,37 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
             list.patterns
                 .values()
                 .all(|p| p.length > 0 && p.events.values().all(|e| e.tick < p.length)),
-            "Pattern ends before its notes"
+            "The MIDI clip ends before its notes"
         );
         let geometry = philoop::PlaylistGeometry::new(&data.clock, &list)?;
         data.bounds = geometry.bounds;
         data.miniatures = geometry.miniatures;
-        editor.local_assignment(&data.playlist, &list, cmd["op"] == "clone_pattern");
+        editor.local_assignment(
+            &data.playlist,
+            &list,
+            matches!(cmd["op"].as_str(), Some("clone_pattern" | "move_placement")),
+        );
         data.playlist = list;
+    }
+    // A clip dragged onto another track moves to that row with its waveform.
+    let mut moved = vec![];
+    for track in &mut song.tracks {
+        let mut i = 0;
+        while i < track.clips.len() {
+            let owner = next["clips"][&track.clips[i].id]["track"]
+                .as_str()
+                .unwrap_or("backing");
+            if next["clips"].get(&track.clips[i].id).is_some() && owner != track.id {
+                moved.push((owner.to_owned(), track.clips.remove(i)));
+            } else {
+                i += 1;
+            }
+        }
+    }
+    for (owner, clip) in moved {
+        if let Some(track) = song.tracks.iter_mut().find(|t| t.id == owner) {
+            track.clips.push(clip);
+        }
     }
     for track in &mut song.tracks {
         let row = &next["tracks"][&track.id];

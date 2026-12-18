@@ -108,14 +108,27 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
             };
             reach(at(tick(p.length)?)?);
             // A sampler hit plays its whole sample. A note ends at its release.
-            let sampler = list.samplers.get(&p.instrument);
+            // Every sampler and instrument on the clip's track plays it.
+            let instruments = score["tracks"][&p.track]["instruments"]
+                .as_array()
+                .is_some_and(|voices| !voices.is_empty());
             for n in p.events.values() {
-                reach(match sampler.and_then(|s| s.pads.get(&n.pitch)) {
-                    Some(pad) => at(tick(n.tick)?)?.saturating_add(pad.frames),
-                    None => at(tick(n.tick)?
+                let start = at(tick(n.tick)?)?;
+                let pads: Vec<u64> = list
+                    .samplers
+                    .values()
+                    .filter(|s| s.track == p.track)
+                    .filter_map(|s| s.pads.get(&n.pitch))
+                    .map(|pad| pad.frames)
+                    .collect();
+                for frames in &pads {
+                    reach(start.saturating_add(*frames));
+                }
+                if pads.is_empty() || instruments {
+                    reach(at(tick(n.tick)?
                         .checked_add(n.duration)
-                        .context("Pattern position overflow")?)?,
-                });
+                        .context("Pattern position overflow")?)?);
+                }
             }
         }
         for &marker in list.markers.values() {

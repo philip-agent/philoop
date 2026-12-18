@@ -1,9 +1,9 @@
-//! Drive Material through the pointer and read the saved, verified handoff.
+//! Drive the docked Piano Roll through the pointer and read the saved, verified handoff.
 use super::*;
 
 fn focus() -> Desktop {
     let mut d = open();
-    for key in ["beat7", "Material", "piano", "hit-38-4"] {
+    for key in ["beat7", "Playlist", "piano", "hit-38-4"] {
         click(&mut d, key);
     }
     d
@@ -25,9 +25,15 @@ pub(super) fn tap(d: &mut Desktop, p: Pos2) {
     d.frame(vec![]);
     d.check()
 }
+// Choose every copy: a click on the clip's name lets go of the copy, the
+// next picks the clip itself, and the hit is chosen again.
 fn bank(d: &mut Desktop) {
-    let p = label(d, "Pocket   ");
-    tap(d, p);
+    for _ in 0..2 {
+        // A moment apart, so egui does not join the clicks.
+        (0..30).for_each(|_| d.frame(vec![]));
+        click(d, "bank-beat");
+    }
+    click(d, "hit-38-4");
 }
 fn handoff(shared: bool) {
     let mut d = focus();
@@ -190,7 +196,7 @@ fn scope_queued_drag_then_delete_follows_copy_through_navigation() {
 
 fn chord_focus() -> Desktop {
     let mut d = open();
-    for key in ["beat7", "Material", "piano", "hit-36-0", "select-chord"] {
+    for key in ["beat7", "Playlist", "piano", "hit-36-0", "select-chord"] {
         click(&mut d, key);
     }
     let s = d.app.song.as_ref().unwrap();
@@ -217,10 +223,10 @@ fn scope_peer_replacement_cancels_chord_and_drag() {
             d.motion(point + vec2(-14., 0.));
         }
         let now=peer.request(&json!({"op":"arrange","token":old["token"],"edits":[
-    {"path":["playlist","patterns","other"],"value":{"instrument":"03","name":"Other","length":3840,"events":{
+    {"path":["playlist","patterns","other"],"value":{"name":"Other","track":"03","length":3840,"events":{
       "36-0":{"tick":450,"duration":360,"velocity":60,"pitch":63},
       "42-0":{"tick":860,"duration":720,"velocity":81,"pitch":67}}}},
-    {"path":["playlist","placements","other0"],"value":{"pattern":"other","lane":2,"tick":0}},
+    {"path":["playlist","placements","other0"],"value":{"pattern":"other","tick":0}},
     {"path":["playlist","placements","beat7","pattern"],"value":"other"}
  ]}),false).unwrap();
         d.wait(|a| a.song.as_ref().unwrap().token == now["token"] && !a.reloading);
@@ -250,7 +256,7 @@ fn scope_peer_replacement_cancels_chord_and_drag() {
         assert_eq!(d.app.pages.history(true), None);
         click(&mut d, "Playlist");
         click(&mut d, "beat7");
-        click(&mut d, "Material");
+        click(&mut d, "Playlist");
         assert!(!d.app.pages.replaced && d.app.pages.selected_event().is_empty());
     }
 }
@@ -333,7 +339,7 @@ fn erase_one_member_keeps_the_other_audible() {
                 assert!(scope.get("events").is_none());
             }
             click(&mut d, "Controls");
-            click(&mut d, "Material");
+            click(&mut d, "Playlist");
             let path = d.dir.path().join("test.sqlite");
             let mut reopened = philoop::Desk::default();
             let current = reopened

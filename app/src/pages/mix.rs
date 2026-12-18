@@ -2,8 +2,8 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) struct Curve<'a> {
-    effect: &'a str,
-    name: &'a str,
+    pub(super) effect: &'a str,
+    pub(super) name: &'a str,
     node: &'a Value,
 }
 impl Curve<'_> {
@@ -108,8 +108,17 @@ impl Studio {
         }
     }
 
-    pub(super) fn curve_lane(&mut self, ui: &mut Ui, s: &Song, c: &Curve<'_>, r: Rect) {
-        let p = ui.painter();
+    /// Draw and edit one curve across the song. The Playlist shows its name in
+    /// the fixed track column, so only the `visible` part paints and responds.
+    pub(super) fn curve_lane(
+        &mut self,
+        ui: &mut Ui,
+        s: &Song,
+        c: &Curve<'_>,
+        r: Rect,
+        visible: Rect,
+    ) {
+        let p = ui.painter().with_clip_rect(visible);
         let (lo, hi) = c.limits();
         // Share the Playlist's horizontal scale, including the empty bars.
         let extent = self.pages.extent.max(1);
@@ -117,19 +126,9 @@ impl Studio {
         let py = |v: f64| r.bottom() - r.height() * ((v - lo) / (hi - lo)).clamp(0., 1.) as f32;
         let tint = COLORS[1];
         p.block(r, 4, rgb(0x272331));
-        let left = pos2(r.left() - 72., r.top() + 17.);
-        let label =
-            p.with_clip_rect(rect(left.x, r.top(), 71., r.height()).intersect(ui.clip_rect()));
-        label.bold(left, Align2::LEFT_CENTER, c.name, 12., tint);
-        label.label(
-            left + vec2(0., 21.),
-            Align2::LEFT_CENTER,
-            c.effect,
-            11.,
-            QUIET,
-        );
+        let note = pos2(visible.right().min(r.right()) - 8., r.top() + 11.);
         let response = ui.interact(
-            r,
+            r.intersect(visible),
             self.pages.drag_id(ui, s, ("curve", c.effect, c.name)),
             Sense::click(),
         );
@@ -161,7 +160,7 @@ impl Studio {
         p.rule(prior, pos2(r.right(), prior.y), tint);
         if !continuous {
             p.label(
-                r.right_top() + vec2(-8., 11.),
+                note,
                 Align2::RIGHT_CENTER,
                 "Custom event timing · edit with philoop-agent to preserve holds and jumps",
                 12.,
@@ -176,7 +175,7 @@ impl Studio {
                 lo + (hi - lo) * ((r.bottom() - cursor.y) / r.height()).clamp(0., 1.) as f64;
             p.circle_stroke(cursor, 4., Stroke::new(1_f32, WHITE));
             p.label(
-                r.right_top() + vec2(-8., 11.),
+                note,
                 Align2::RIGHT_CENTER,
                 &format!("{value:.2}  ·  click to add, right-click to remove"),
                 12.,
@@ -272,7 +271,7 @@ impl Studio {
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button(if frozen { "Restore live" } else { "Render track" }).clicked() {
-                    self.page_write(json!({"op":if frozen {"restore_track"}else{"render_track"},"track":row.id,"lane":self.track+2}));
+                    self.page_write(json!({"op":if frozen {"restore_track"}else{"render_track"},"track":row.id}));
                 }
                 if ui.button("Signal flow").clicked() {
                     self.pages.page = Page::Graph;

@@ -318,8 +318,7 @@ impl Studio {
     fn request(&mut self, s: &Song, scope: &Scope, offline: bool) {
         if self.pages.replaced {
             self.dialog = Dialog::Error(
-                "Placement changed. Select a pattern or placement again before requesting an edit."
-                    .into(),
+                "The MIDI clip changed. Select it again before requesting an edit.".into(),
             );
             return;
         }

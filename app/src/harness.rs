@@ -84,15 +84,16 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         let events = super::selected_events(selection)?;
         let list = music::playlist::Playlist::read(&v["score"])?;
         let p = list.patterns.get(pattern).context("Missing pattern")?;
+        // The MIDI clip plays on the track, through the selected copy or,
+        // for a shared edit, any copy.
+        let copy = selection["placement"].as_str();
         ensure!(
             events.iter().all(|id| p.events.contains_key(*id))
-                && (list
-                    .samplers
-                    .get(&p.instrument)
-                    .is_some_and(|s| s.track == track)
-                    || v["score"]["tracks"][track]["instruments"]
-                        .as_array()
-                        .is_some_and(|ids| ids.contains(&json!(p.instrument)))),
+                && p.track == track
+                && list
+                    .placements
+                    .iter()
+                    .any(|(id, a)| a.pattern == pattern && copy.is_none_or(|c| c == id)),
             "Selected hit or track changed"
         );
         if let Some(place) = selection.get("placement") {
@@ -1079,6 +1080,10 @@ impl Harness {
                         | "arrange"
                         | "edit_patch"
                         | "clone_pattern"
+                        | "move_placement"
+                        | "move_pattern"
+                        | "clone_to_track"
+                        | "delete_pattern"
                         | "load_pad"
                         | "render_track"
                         | "restore_track"

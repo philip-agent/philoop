@@ -1,4 +1,5 @@
 use crate::{
+    playlist::{Note, Playlist},
     score::{Keys, Score},
     Effect, Output, Stop, Voice,
 };
@@ -733,6 +734,9 @@ impl Audio {
         Ok(())
     }
     pub fn audition(&mut self, epoch: u64, source: Source, duration: u64) -> Result<()> {
+        self.solo(epoch, source, duration, [1.; 2])
+    }
+    fn solo(&mut self, epoch: u64, source: Source, duration: u64, level: [f32; 2]) -> Result<()> {
         self.engine.audition(
             epoch,
             Hit {
@@ -744,11 +748,80 @@ impl Audio {
                 fade_in: 0,
                 fade_out: 0,
                 release: 0,
-                level: [1.; 2],
+                level,
                 source,
             },
         )?;
         Ok(())
+    }
+    /// One note on a track, as a Piano Roll plays a key or note you click:
+    /// the first of the track's layers that sounds the pitch, at the track's
+    /// level and pan but before its effects. The note's place in the song
+    /// sets its length, and an instrument adds its release. Only that
+    /// instrument or pad loads, never the whole song. False means no layer
+    /// sounds the pitch, like an empty drum pad.
+    pub fn note(
+        &mut self,
+        epoch: u64,
+        score: &Score,
+        registry: &Registry,
+        track: &str,
+        n: &Note,
+    ) -> Result<bool> {
+        let list = Playlist::read(&score.raw)?;
+        let fader = score.levels(track);
+        let pan = crate::score::pan(&serde_json::json!({"pan": f64::from(n.pan) / 100.}));
+        let level = |gain: f32| [0, 1].map(|i| pan[i] * gain * fader[i]);
+        let end = n
+            .tick
+            .checked_add(n.duration)
+            .context("Note past the song")?;
+        let start = crate::playlist::frame(&score.raw, score.rate, n.tick)?;
+        let stop = crate::playlist::frame(&score.raw, score.rate, end)?;
+        ensure!(start < stop, "That note is shorter than a frame");
+        let mut compiled = false;
+        for voice in list.voices(&score.raw, track)? {
+            if let Some(sampler) = list.samplers.get(&voice) {
+                // Like a drum rack, a pitch without a pad stays silent.
+                let Some(pad) = sampler.pads.get(&n.pitch) else {
+                    continue;
+                };
+                let file = score.raw["takes"][&pad.take].as_str().context("pad take")?;
+                let source = Source::Media(self.media(score, file)?);
+                let gain = (f64::from(n.velocity) / 127.) as f32;
+                self.solo(epoch, source, pad.frames, level(gain))?;
+                return Ok(true);
+            }
+            let spec = &score.raw["instruments"][&voice];
+            let p: Arc<dyn Processor> = match spec["op"].as_str() {
+                Some("stock") => Arc::new(crate::stock::Stock),
+                Some("native") => registry
+                    .find(score, spec)
+                    .with_context(|| format!("instrument {voice}"))?,
+                // A compiled instrument plays whole schedules, never one note.
+                _ => {
+                    compiled = true;
+                    continue;
+                }
+            };
+            let row = serde_json::json!({"instrument":voice,"pitch":n.pitch,"velocity":n.velocity,"span":[start,stop]});
+            let (sound, release) = p.voice(
+                spec,
+                "audition",
+                &row,
+                [start, stop],
+                score.rate,
+                score.frames,
+            )?;
+            let length = (stop - start).saturating_add(release);
+            self.solo(epoch, Source::Voice(sound), length, level(1.))?;
+            return Ok(true);
+        }
+        ensure!(
+            !compiled,
+            "A compiled instrument cannot play a single note yet"
+        );
+        Ok(false)
     }
     pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {
         let id = self.id();
