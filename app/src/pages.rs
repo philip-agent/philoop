@@ -69,7 +69,13 @@ pub struct Editor {
     pub(super) replaced: bool,
     marker: String,
     zoom: u32,
+    /// How far the musician has scrolled the Playlist past its room.
+    reach: u64,
+    /// Frames shown across the Playlist and its curve lanes.
+    pub(crate) extent: u64,
     curve_only: bool,
+    /// The ruler drag in progress selects time instead of moving the playhead.
+    selecting: bool,
     undo: Vec<String>,
     redo: Vec<String>,
     gesture_epoch: u64,
@@ -167,7 +173,7 @@ impl Editor {
             v["target"].as_str(),
         );
     }
-    fn probe(&mut self, _key: &str, _pos: Pos2) {
+    pub(crate) fn probe(&mut self, _key: &str, _pos: Pos2) {
         #[cfg(test)]
         self.probes.insert(_key.into(), _pos);
     }
@@ -526,7 +532,7 @@ impl Studio {
                 if let Some(i) = s.tracks.iter().position(|t| v["track"] == t.id) {
                     self.choose_track(i);
                 }
-                self.pages.agent_frame = v["frame"].as_u64().filter(|f| *f < s.frames);
+                self.pages.agent_frame = v["frame"].as_u64().filter(|f| *f < s.horizon);
             }
         }
         self.take_comparison(ui, s);

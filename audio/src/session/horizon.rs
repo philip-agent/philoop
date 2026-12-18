@@ -23,9 +23,15 @@ impl Horizon {
         (self.gate.swap(generation.wrapping_add(UPDATING), SeqCst) & COUNT) as usize
     }
 
-    pub fn open(&self, state: &Status, visits: &[[u64; 2]], started: u64, frames: usize) {
+    pub fn open(
+        &self,
+        state: &Status,
+        (visits, wrap): (&[[u64; 2]], Option<u64>),
+        started: u64,
+        frames: usize,
+    ) {
         let mut projected = *state;
-        projected.advance_by(visits, frames as u64);
+        projected.advance_by(visits, wrap, frames as u64);
         self.position.store(projected.position, SeqCst);
         self.serial.store(started, SeqCst);
         self.gate.fetch_add(UPDATING, SeqCst);
@@ -80,33 +86,73 @@ impl Horizon {
     }
 }
 
+/// How playback moved to a different place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Jump {
+    None,
+    /// The next visit of a play order.
+    Visit,
+    /// Repeat started over. Holds the frame where the pass ended.
+    Loop(u64),
+    /// A route that rings out passed its end. Holds that frame.
+    End(u64),
+}
+
 impl Status {
+    /// The frame where the current visit ends or, for a repeating song
+    /// that has not yet passed its end, where it starts over.
+    pub(super) fn turn(&self, visits: &[[u64; 2]], wrap: Option<u64>) -> (u64, bool) {
+        if self.ended_at.is_some() {
+            return (u64::MAX, false);
+        }
+        let end = visits[self.visit][1];
+        match wrap {
+            Some(w) if self.repeat && self.position < w && w < end => (w, true),
+            _ => (end, false),
+        }
+    }
     // Advance across whole spans for the projection and single samples for
     // DSP. Work is bounded by the block length even for one-frame visits.
-    pub(super) fn advance_by(&mut self, visits: &[[u64; 2]], mut frames: u64) -> bool {
-        let mut jumped = false;
+    // A song route keeps playing through the silence after its end unless
+    // it repeats, and a playhead already past the end never jumps back.
+    pub(super) fn advance_by(
+        &mut self,
+        visits: &[[u64; 2]],
+        wrap: Option<u64>,
+        mut frames: u64,
+    ) -> Jump {
+        let mut jump = Jump::None;
         while self.playing && frames > 0 {
-            let end = visits[self.visit][1];
+            let (end, wraps) = self.turn(visits, wrap);
             let take = frames.min(end - self.position);
             frames -= take;
             self.position += take;
             if self.position < end {
                 break;
             }
-            if self.visit + 1 < visits.len() {
-                self.visit += 1;
-            } else if self.repeat {
-                self.iteration += 1;
-                self.visit = 0;
-            } else {
+            let looped = wraps || self.visit + 1 == visits.len();
+            if looped && !wraps && !self.repeat {
+                if self.ring {
+                    self.ended_at = Some(end);
+                    jump = Jump::End(end);
+                    continue;
+                }
                 self.playing = false;
                 break;
             }
+            if looped {
+                self.iteration += 1;
+                self.visit = 0;
+            } else {
+                self.visit += 1;
+            }
             let next = visits[self.visit][0];
-            jumped |= self.position != next;
+            if self.position != next {
+                jump = if looped { Jump::Loop(end) } else { Jump::Visit };
+            }
             self.position = next;
         }
-        jumped
+        jump
     }
 }
 
@@ -127,7 +173,7 @@ fn advancing_during_preparation_requires_a_fresh_head() -> Result<()> {
                     playing: true,
                     ..Status::default()
                 },
-                &[[0, 50000], [100000, 150000]],
+                (&[[0, 50000], [100000, 150000]], None),
                 1,
                 128,
             );
@@ -137,6 +183,223 @@ fn advancing_during_preparation_requires_a_fresh_head() -> Result<()> {
     assert_eq!(observed, [49983, 100111]);
     assert_eq!(installed, 100111);
     assert_eq!(h.claim(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_song_repeats_at_its_end_and_otherwise_plays_into_silence() -> Result<()> {
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    // Each sample names its frame plus one. Silence is zero.
+    s.pcm(1, (1..=300).map(|i| [i as f32; 2]).collect())?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Put(Hit {
+                id: 2,
+                bus: 1,
+                start: 0,
+                stop: 300,
+                offset: 0,
+                fade_in: 0,
+                fade_out: 0,
+                release: 0,
+                level: [1.; 2],
+                source: Source::Media(1),
+            }),
+        ],
+    )?;
+    let heard = |s: &mut Session, n: usize| -> Result<Vec<u64>> {
+        Ok(s.pull(n)?.iter().map(|x| x[0] as u64).collect())
+    };
+    // Without Repeat the playhead runs on past the end of the song.
+    s.play_song_from(0, [100, 1000], false, 90, false)?;
+    assert_eq!(heard(&mut s, 20)?, (91..=110).collect::<Vec<_>>());
+    // Turning Repeat on after the end keeps playing forward.
+    s.set_repeat(0, true)?;
+    assert_eq!(heard(&mut s, 10)?, (111..=120).collect::<Vec<_>>());
+    // Before the end, Repeat starts over at the end.
+    s.play_song_from(0, [100, 1000], true, 95, false)?;
+    assert_eq!(heard(&mut s, 10)?, [96, 97, 98, 99, 100, 1, 2, 3, 4, 5]);
+    assert_eq!(s.status().iteration, 1);
+    // The end moves while the song plays.
+    s.set_wrap(0, 8)?;
+    assert_eq!(heard(&mut s, 6)?, [6, 7, 8, 1, 2, 3]);
+    s.set_wrap(0, 2)?;
+    assert_eq!(heard(&mut s, 3)?, [4, 5, 6]);
+    // The route itself still ends.
+    s.play_song_from(0, [100, 200], false, 195, false)?;
+    assert_eq!(heard(&mut s, 8)?, [196, 197, 198, 199, 200, 0, 0, 0]);
+    assert!(!s.status().playing);
+    assert!(s.play_song_from(0, [300, 200], false, 0, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_loop_lets_echoes_and_releases_ring_into_the_next_pass() -> Result<()> {
+    // Each sample names the note's age plus one.
+    struct Age;
+    impl Voice for Age {
+        fn sample(&self, age: u64) -> Stereo {
+            [age as f32 + 1.; 2]
+        }
+    }
+    let note = |id, [start, stop, release]: [u64; 3], source| {
+        Edit::Put(Hit {
+            id,
+            bus: 1,
+            start,
+            stop,
+            offset: 0,
+            fade_in: 0,
+            fade_out: 0,
+            release,
+            level: [1.; 2],
+            source,
+        })
+    };
+    let heard = |s: &mut Session, n: usize| -> Result<Vec<f32>> {
+        Ok(s.pull(n)?.iter().map(|x| x[0]).collect())
+    };
+    let bus = Edit::Bus {
+        id: 1,
+        parent: None,
+        level: [1.; 2],
+    };
+    let voice = || Source::Voice(Arc::new(Age));
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    s.submit(
+        0,
+        1,
+        vec![
+            bus,
+            // Ends at 80 and releases until 110.
+            note(2, [60, 110, 30], voice()),
+            // Still held when the loop starts over at 100.
+            note(3, [90, 120, 10], voice()),
+        ],
+    )?;
+    s.play(0, vec![[0, 100]], true)?;
+    let first = heard(&mut s, 100)?;
+    assert_eq!(
+        first[60..90],
+        (1..=30).map(|x| x as f32).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        first[90..],
+        (0..10).map(|i| 32. + 2. * i as f32).collect::<Vec<_>>()
+    );
+    // The release finishes in the next pass. The held note fades out over
+    // 5 ms (240 frames) instead of stopping with a click.
+    let second = heard(&mut s, 100)?;
+    for (k, y) in second[..20].iter().enumerate() {
+        let release = if k < 10 { 41. + k as f32 } else { 0. };
+        let held = (11. + k as f32) * (240 - k) as f32 / 241.;
+        assert!((y - (release + held)).abs() < 1e-4, "frame {k}: {y}");
+    }
+    assert_eq!(second[20..60], [0.; 40]);
+    assert_eq!(second[60..], first[60..]);
+
+    // An echo after the end of the song carries into the next pass.
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    s.pcm(1, vec![[1.; 2]; 10])?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(Delay::new(vec![(30, [0.5; 2])], u64::MAX, 0)?),
+            },
+            note(2, [90, 100, 0], Source::Media(1)),
+        ],
+    )?;
+    s.play_song_from(0, [100, 1000], true, 80, false)?;
+    let first = heard(&mut s, 20)?;
+    assert_eq!(first[10..], [1.; 10]);
+    let second = heard(&mut s, 40)?;
+    assert_eq!(second[..20], [0.; 20]);
+    assert_eq!(second[20..30], [0.5; 10]);
+    assert_eq!(second[30..], [0.; 10]);
+    Ok(())
+}
+
+#[test]
+fn a_route_rings_out_with_nothing_new_after_its_end() -> Result<()> {
+    // Each sample names the note's age plus one.
+    struct Age;
+    impl Voice for Age {
+        fn sample(&self, age: u64) -> Stereo {
+            [age as f32 + 1.; 2]
+        }
+    }
+    let hit = |id, [start, stop, release]: [u64; 3], source| {
+        Edit::Put(Hit {
+            id,
+            bus: 1,
+            start,
+            stop,
+            offset: 0,
+            fade_in: 0,
+            fade_out: 0,
+            release,
+            level: [1.; 2],
+            source,
+        })
+    };
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    s.pcm(1, vec![[1000.; 2]; 200])?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(Delay::new(vec![(30, [0.5; 2])], u64::MAX, 0)?),
+            },
+            // Ends at 80 and releases until 110.
+            hit(2, [60, 110, 30], Source::Voice(Arc::new(Age))),
+            // Starts at the end and never sounds.
+            hit(3, [100, 150, 0], Source::Voice(Arc::new(Age))),
+            // A clip over the end stops there.
+            hit(4, [95, 200, 0], Source::Media(1)),
+        ],
+    )?;
+    // The bus input of the song played straight, and after the end.
+    let song = |m: u64| {
+        let note = if (60..110).contains(&m) { m - 59 } else { 0 };
+        let clip = if (95..200).contains(&m) { 1000 } else { 0 };
+        (note + clip) as f32
+    };
+    let after = |m: u64| if m < 110 { (m - 59) as f32 } else { 0. };
+    s.play_out(0, vec![[0, 100]], 0)?;
+    let heard: Vec<f32> = s.pull(160)?.iter().map(|x| x[0]).collect();
+    for (n, y) in heard.iter().enumerate() {
+        let n = n as u64;
+        let input = |m: u64| if m < 100 { song(m) } else { after(m) };
+        let echo = if n >= 30 { 0.5 * input(n - 30) } else { 0. };
+        assert_eq!(*y, input(n) + echo, "frame {n}");
+    }
+    // The echoes ring on and the playhead keeps counting.
+    assert!(heard[100..130].iter().any(|y| *y > 400.));
+    let status = s.status();
+    assert!(status.playing && status.ring);
+    assert_eq!((status.position, status.ended_at), (160, Some(100)));
     Ok(())
 }
 
@@ -152,7 +415,7 @@ fn sustained_race_cannot_publish_a_stale_head() {
             playing: true,
             ..Status::default()
         };
-        h.open(&s, &[[0, 100000]], 0, 128);
+        h.open(&s, (&[[0, 100000]], None), 0, 128);
         position += 128;
         Ok(frame)
     });

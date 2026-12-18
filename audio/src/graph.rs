@@ -480,16 +480,24 @@ impl Graph {
         }
     }
 
+    /// Follow automation from `frame` and keep every other state, so
+    /// echoes and filters ring on across a loop point.
+    pub(crate) fn relocate(&mut self, frame: u64) {
+        for op in &mut self.ops {
+            if let Op::Control(control) = op {
+                // A queued set belongs to the first writable sample,
+                // including a start or seek in the same block.
+                let pending = control.pending.take();
+                control.seek(frame);
+                control.pending = pending;
+            }
+        }
+    }
+
     pub(crate) fn reset(&mut self, frame: u64) {
+        self.relocate(frame);
         for op in &mut self.ops {
             match op {
-                Op::Control(control) => {
-                    // A queued set belongs to the first writable sample,
-                    // including a start or seek in the same block.
-                    let pending = control.pending.take();
-                    control.seek(frame);
-                    control.pending = pending;
-                }
                 Op::Sine { phase, .. } => *phase = 0.0,
                 Op::Lowpass { state, .. } => *state = 0.0,
                 Op::Delay { cursor, filled, .. } => {

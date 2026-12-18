@@ -92,7 +92,7 @@ fn preview_commit_history_and_play_have_the_same_onset() -> Result<()> {
     let listen = |v: &Value, e: Value| {
         project(
             &db,
-            json!({"op":"preview","expected":v["token"],"edits":e,"targets":["score/mix","score/stem/l"]}),
+            json!({"op":"preview","expected":v["token"],"edits":e,"targets":["score/mix","score/stem/l"],"stop":128}),
         )
     };
     let proposal = listen(&v, edits.clone())?;

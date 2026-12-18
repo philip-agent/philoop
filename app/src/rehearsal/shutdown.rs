@@ -123,7 +123,7 @@ fn accepted_export_and_section_survive_process_exit() {
         let path = dir.path().join("song.sqlite");
         let app = Studio::start(
             &Context::default(),
-            json!({"op":"new","playlist":false,"seconds":2,"path":path}),
+            json!({"op":"new","playlist":false,"bpm":120,"path":path}),
             Output::Manual,
         )
         .unwrap();
@@ -131,8 +131,7 @@ fn accepted_export_and_section_survive_process_exit() {
         d.wait(|a| !a.opening());
         d.frame(vec![]);
         let out = d.dir.path().join("song.wav");
-        d.app.probes.wav_path = Some(out.clone());
-        d.key(Key::E, Modifiers::COMMAND);
+        d.export_wav(out.clone());
         d.check();
         assert!(d.app.exporting || out.is_file());
         d.app

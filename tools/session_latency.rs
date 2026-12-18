@@ -25,6 +25,7 @@ fn hit(id: u64, bus: u64, start: u64, len: u64) -> Edit {
         offset: 0,
         fade_in: 0,
         fade_out: 0,
+        release: 0,
         source: Source::Voice(Arc::new(Tone)),
     })
 }

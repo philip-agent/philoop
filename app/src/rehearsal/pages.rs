@@ -292,6 +292,140 @@ fn playlist_miniatures_follow_the_tempo_map_and_ruler() {
     assert_ne!(p["grid-8"].x, (p["grid-0"].x + p["grid-16"].x) * 0.5);
 }
 
+/// Let egui's double-click window pass, so the next click stands alone.
+fn pause(d: &mut Desktop) {
+    for _ in 0..24 {
+        d.frame(vec![]);
+    }
+}
+
+/// One click that egui cannot pair with the previous one.
+fn tap(d: &mut Desktop, at: Pos2) {
+    pause(d);
+    d.button(at, true);
+    d.button(at, false);
+    d.frame(vec![]);
+}
+
+fn sweep(d: &mut Desktop, from: Pos2, to: Pos2) {
+    d.motion(from);
+    d.button(from, true);
+    d.motion(to);
+    d.button(to, false);
+    d.frame(vec![]);
+}
+
+#[test]
+fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
+    const BAR: u64 = 96000;
+    let mut d = open();
+    let ruler = |d: &Desktop, bar: u64| d.app.pages.probes[&format!("grid-{}", bar * 16)];
+    let (one, two, three, four, five) = (
+        ruler(&d, 0) + vec2(2., 0.),
+        ruler(&d, 1),
+        ruler(&d, 2),
+        ruler(&d, 3),
+        ruler(&d, 4),
+    );
+    // A plain drag on the ruler moves the playhead and selects nothing.
+    sweep(&mut d, two, four);
+    assert_eq!(d.app.range, None);
+    assert!(d.app.position.abs_diff(3 * BAR) <= 1, "{}", d.app.position);
+    // Ctrl+drag selects time and moves the playhead to its start.
+    d.app.probes.modifiers = Modifiers::COMMAND;
+    sweep(&mut d, two, four);
+    d.app.probes.modifiers = Modifiers::NONE;
+    let [a, b] = d.app.range.expect("a time selection");
+    assert!(a.abs_diff(BAR) <= 1 && b.abs_diff(3 * BAR) <= 1, "{a} {b}");
+    assert_eq!(d.app.position, a);
+    // A click keeps the selection. Inside it the playhead goes where you
+    // click, after it to the same point in the loop and before it to its
+    // start.
+    tap(&mut d, three);
+    assert!(d.app.position.abs_diff(2 * BAR) <= 1, "{}", d.app.position);
+    tap(&mut d, five);
+    assert!(d.app.position.abs_diff(2 * BAR) <= 2, "{}", d.app.position);
+    tap(&mut d, one);
+    assert_eq!(d.app.position, a);
+    assert_eq!(d.app.range, Some([a, b]));
+    // While it plays, a click inside jumps there and keeps the selection.
+    // A double-click clears it.
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    tap(&mut d, three);
+    assert_eq!(d.app.range, Some([a, b]));
+    pause(&mut d);
+    for _ in 0..2 {
+        d.button(three, true);
+        d.button(three, false);
+    }
+    d.frame(vec![]);
+    assert_eq!(d.app.range, None);
+    assert!(d.app.playing);
+    // Ctrl+click clears a selection too. Changing the selection while a
+    // restart is still being prepared stops playback instead, so let it start.
+    d.wait(|s| !s.control.as_ref().unwrap().preparing());
+    pause(&mut d);
+    d.app.probes.modifiers = Modifiers::COMMAND;
+    sweep(&mut d, two, four);
+    assert!(d.app.range.is_some());
+    pause(&mut d);
+    d.button(three, true);
+    d.button(three, false);
+    d.frame(vec![]);
+    d.app.probes.modifiers = Modifiers::NONE;
+    assert_eq!(d.app.range, None);
+    assert!(d.app.playing);
+    // Stop returns to where playback started.
+    d.space();
+    assert!(!d.app.playing);
+    pause(&mut d);
+    d.button(four, true);
+    d.button(four, false);
+    d.frame(vec![]);
+    let start = d.app.position;
+    assert!(start.abs_diff(3 * BAR) <= 1, "{start}");
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.pull(4800);
+    d.space();
+    assert!(!d.app.playing);
+    assert_eq!(d.app.position, start);
+    // In a selection too.
+    pause(&mut d);
+    d.app.probes.modifiers = Modifiers::COMMAND;
+    sweep(&mut d, two, four);
+    d.app.probes.modifiers = Modifiers::NONE;
+    tap(&mut d, three);
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.pull(4800);
+    d.space();
+    assert!(d.app.position.abs_diff(2 * BAR) <= 1, "{}", d.app.position);
+    assert_eq!(d.app.range, Some([a, b]));
+    // Right-click deletes a clip.
+    let t = token(&d);
+    let at = d.app.pages.probes["beat0"];
+    d.motion(at);
+    for pressed in [true, false] {
+        d.frame(vec![Input::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    settle(&mut d, &t);
+    assert!(!data(&d).playlist.placements.contains_key("beat0"));
+    // Ctrl+wheel zooms in.
+    let bar = |d: &Desktop| d.app.pages.probes["grid-16"].x - d.app.pages.probes["grid-0"].x;
+    let before = bar(&d);
+    d.motion(d.app.pages.probes["grid-16"] + vec2(0., 80.));
+    d.frame(vec![Input::Zoom(1.5)]);
+    d.frame(vec![]);
+    assert!(bar(&d) > before * 1.5, "{before} {}", bar(&d));
+}
+
 #[test]
 fn project_settings_regroup_bars_until_undo() {
     let mut d = open();
@@ -301,6 +435,11 @@ fn project_settings_regroup_bars_until_undo() {
         let p = &d.app.pages.probes;
         assert_eq!(p[&format!("bar-{n}")].x, p[&format!("grid-{step}")].x);
     };
+    // Like FL Studio, the End sits on a bar line of the meter. One beat
+    // lasts 24,000 frames at 120 BPM.
+    let end = |d: &Desktop| d.app.song.as_ref().unwrap().frames;
+    let before = end(&d);
+    assert_eq!(before % (4 * 24000), 0);
     bar(&d, 2, 16);
     let mut film = motion::Film("meter", 0);
     click(&mut d, "project-settings");
@@ -321,7 +460,8 @@ fn project_settings_regroup_bars_until_undo() {
     assert_eq!(saved["score"]["meter"], json!([3, 4]));
     bar(&d, 2, 12);
     bar(&d, 3, 24);
-    assert!(original == d.reference());
+    assert_eq!(end(&d) % (3 * 24000), 0);
+    assert!(original == d.render(before));
     film.snap(&mut d, "3/4 applied · bar 2 after three beats, same audio");
     let t = token(&d);
     click(&mut d, "meter-unit");
@@ -330,6 +470,7 @@ fn project_settings_regroup_bars_until_undo() {
     let eighths = philoop_music::Meter::try_from([3, 8]).unwrap();
     assert_eq!(d.app.song.as_ref().unwrap().meter, eighths);
     bar(&d, 2, 6);
+    assert_eq!(end(&d) % (3 * 12000), 0);
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.dialog == Dialog::None);
     // A new pattern lasts one bar of the chosen meter.
@@ -359,6 +500,7 @@ fn project_settings_regroup_bars_until_undo() {
         .is_none());
     click(&mut d, "Playlist");
     bar(&d, 2, 16);
+    assert_eq!(end(&d), before);
     assert!(original == d.reference());
 }
 
@@ -398,14 +540,20 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     click(&mut d, "select-range");
     assert_eq!(d.app.range, Some([672000, 768000]));
     compare(&d.pull(96000), &reference[672000..]);
-    compare(&d.pull(2048), &reference[672000..674048]);
+    // The echoes at the end of the first pass ring into the second.
+    let looped = d.looped([672000, 768000], 98048);
+    assert_ne!(looped[96000..], reference[672000..674048]);
+    compare(&d.pull(2048), &looped[96000..]);
+    // Ctrl+drag on the ruler selects time, as in FL Studio.
     let from = d.app.pages.probes["grid-16"];
     let to = d.app.pages.probes["grid-32"];
+    d.app.probes.modifiers = Modifiers::COMMAND;
     d.motion(from);
     d.button(from, true);
     d.motion(to);
     assert_eq!(d.app.range, Some([672000, 768000]));
     d.button(to, false);
+    d.app.probes.modifiers = Modifiers::NONE;
     let [start, end] = d.app.range.unwrap();
     assert!(start.abs_diff(96000) <= 1 && end.abs_diff(192000) <= 1);
     compare(&d.pull(2048), &reference[start as usize..][..2048]);
@@ -701,6 +849,210 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
 }
 
 #[test]
+fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
+    const BAR: u64 = 96000;
+    let dir = tempfile::tempdir().unwrap();
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"new","playlist":true,"bpm":120,"path":dir.path().join("test.sqlite")}),
+        Output::Manual,
+    )
+    .unwrap();
+    let mut d = Desktop { app, dir };
+    d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
+    d.frame(vec![]);
+    let song = d.app.song.as_ref().unwrap();
+    // The blank starter bar is the whole song. Fit shows fifteen empty bars.
+    assert_eq!((song.frames, song.room), (BAR, 16 * BAR));
+    // Like FL Studio the song loops at its End until Repeat is turned off.
+    assert!(d.app.repeat);
+    d.app.repeat = false;
+    let end = d.app.pages.probes["song-end"];
+    // A kick on the last sixteenth plays its whole sample, into bar two.
+    click(&mut d, "beat0");
+    let t = token(&d);
+    click(&mut d, "Material");
+    click(&mut d, "pad-36-15");
+    settle(&mut d, &t);
+    assert_eq!(d.app.song.as_ref().unwrap().frames, 2 * BAR);
+    click(&mut d, "Playlist");
+    // Place the pattern at bar nine while the song plays.
+    d.space();
+    d.wait(|s| s.playing && !s.pending());
+    let mut heard = d.pull(BAR as usize);
+    let t = token(&d);
+    let bar_nine = pos2(
+        d.app.pages.probes["grid-128"].x,
+        d.app.pages.probes["beat0"].y,
+    );
+    d.motion(bar_nine);
+    d.button(bar_nine, true);
+    d.button(bar_nine, false);
+    d.frame(vec![]);
+    d.check();
+    settle(&mut d, &t);
+    assert_eq!(d.app.song.as_ref().unwrap().frames, 10 * BAR);
+    assert!(data(&d)
+        .playlist
+        .placements
+        .values()
+        .any(|p| p.pattern == "beat" && p.tick == 8 * philoop_music::playlist::BAR));
+    assert!(d.app.pages.probes["song-end"].x > end.x);
+    // Playback carries on into the new bars and past the end.
+    assert!(d.app.playing);
+    heard.extend(d.pull(10 * BAR as usize));
+    let expected = d.render(11 * BAR);
+    let kick = (8 * BAR + 15 * 6000) as usize;
+    assert!(expected[kick..kick + 4800].iter().any(|f| f[0] != 0.));
+    compare(&heard, &expected);
+    assert!(d.app.playing);
+    d.space();
+    d.saved();
+    // Scrolling right keeps adding empty bars.
+    let room = d.app.song.as_ref().unwrap().room;
+    let canvas = d.app.pages.probes["beat0"] + vec2(200., 0.);
+    d.motion(canvas);
+    for _ in 0..12 {
+        d.frame(vec![Input::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: vec2(-4000., 0.),
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..20 {
+            d.frame(vec![]);
+        }
+    }
+    assert!(d.app.pages.extent > 2 * room, "{}", d.app.pages.extent);
+    // Click the ruler far past the end and play from there.
+    d.app.pages.probes.clear();
+    d.frame(vec![]);
+    let ruler = d.app.pages.probes["song-end"].y;
+    let far = d
+        .app
+        .pages
+        .probes
+        .iter()
+        .filter(|(k, p)| k.starts_with("grid-") && (300.0..1300.).contains(&p.x))
+        .map(|(_, p)| pos2(p.x, ruler))
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap();
+    d.motion(far);
+    d.button(far, true);
+    d.button(far, false);
+    d.frame(vec![]);
+    let start = d.app.position;
+    assert!(start > 2 * room, "{start}");
+    d.space();
+    d.wait(|s| s.playing && !s.pending());
+    compare(&d.pull(4800), &d.render(start + 4800)[start as usize..]);
+    d.space();
+    d.saved();
+    // Undo shrinks the song under a parked playhead, which stays put.
+    d.app.position = start;
+    for frames in [2 * BAR, BAR] {
+        let t = token(&d);
+        d.key(Key::Z, Modifiers::COMMAND);
+        settle(&mut d, &t);
+        assert_eq!(d.app.song.as_ref().unwrap().frames, frames);
+    }
+    assert_eq!(d.app.position, start);
+}
+
+#[test]
+fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
+    const BAR: usize = 96000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"new","playlist":true,"bpm":120,"path":path}),
+        Output::Manual,
+    )
+    .unwrap();
+    let mut d = Desktop { app, dir };
+    d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
+    // A chord on the last sixteenth echoes past the End of the one-bar song.
+    let t = token(&d);
+    let mut peer = philoop::Desk::default();
+    peer.request(&json!({"op":"open","path":path}), false)
+        .unwrap();
+    peer.request(
+        &json!({"op":"arrange","token":t,"edits":[{"path":["playlist","patterns","chord","events","last"],
+            "value":{"tick":3600,"duration":240,"pitch":72,"velocity":110}}]}),
+        false,
+    )
+    .unwrap();
+    settle(&mut d, &t);
+    assert_eq!(d.app.song.as_ref().unwrap().frames, BAR as u64);
+    // Keep is the default.
+    let keep = d.dir.path().join("keep.wav");
+    d.export_wav(keep.clone());
+    d.wait(|a| !a.exporting);
+    let kept = wav(&keep);
+    assert!(kept.len() > BAR + 4800, "{}", kept.len());
+    assert_eq!(kept[..BAR], d.reference()[..]);
+    // Wrap is remembered for the next export. The file is the song as
+    // Repeat plays it once the echoes of earlier passes have come around.
+    let looped = d.dir.path().join("loop.wav");
+    d.app.probes.wav_path = Some(looped.clone());
+    d.key(Key::E, Modifiers::COMMAND);
+    d.frame(vec![]);
+    click(&mut d, "tail-wrap");
+    click(&mut d, "export-wav");
+    d.wait(|a| !a.exporting);
+    let wrapped = wav(&looped);
+    assert_eq!(wrapped.len(), BAR);
+    compare(&wrapped, &d.looped([0, BAR as u64], 16 * BAR)[15 * BAR..]);
+    // The echo is longer than the song, so it wraps more than once.
+    assert!(kept.len() > 2 * BAR);
+    let mut sum = kept[..BAR].to_vec();
+    for (i, x) in kept[BAR..].iter().enumerate() {
+        sum[i % BAR][0] += x[0];
+        sum[i % BAR][1] += x[1];
+    }
+    for (i, (frame, x)) in wrapped.iter().zip(&sum).enumerate() {
+        let silence = philoop_music::length::SILENCE;
+        assert!(
+            (0..2).all(|c| (frame[c] - x[c]).abs() <= silence),
+            "frame {i}"
+        );
+    }
+    assert_eq!(d.app.tail, philoop_music::length::Tail::Wrap);
+    let cut = d.dir.path().join("cut.wav");
+    d.app.probes.wav_path = Some(cut.clone());
+    d.key(Key::E, Modifiers::COMMAND);
+    d.frame(vec![]);
+    click(&mut d, "tail-cut");
+    click(&mut d, "export-wav");
+    d.wait(|a| !a.exporting);
+    assert_eq!(wav(&cut), kept[..BAR]);
+    // A selection has the same choice. Cut exports it exactly.
+    d.app.set_range(Some([BAR as u64 / 2, BAR as u64 + 4800]));
+    let part = d.dir.path().join("part.wav");
+    d.export_wav(part.clone());
+    d.wait(|a| !a.exporting);
+    assert_eq!(wav(&part), kept[BAR / 2..BAR + 4800]);
+    // Keep lets the echo finish after it, as the song does.
+    let rest = d.dir.path().join("rest.wav");
+    d.app.probes.wav_path = Some(rest.clone());
+    d.key(Key::E, Modifiers::COMMAND);
+    d.frame(vec![]);
+    click(&mut d, "tail-keep");
+    click(&mut d, "export-wav");
+    d.wait(|a| !a.exporting);
+    assert_eq!(wav(&rest), kept[BAR / 2..]);
+}
+
+fn wav(path: &std::path::Path) -> Vec<[f32; 2]> {
+    let samples: Vec<f32> = hound::WavReader::open(path)
+        .unwrap()
+        .samples::<f32>()
+        .map(Result::unwrap)
+        .collect();
+    samples.chunks(2).map(|x| [x[0], x[1]]).collect()
+}
+
+#[test]
 fn audio_moves_close_and_reopen() {
     let mut d = open();
     let path = d.dir.path().join("test.sqlite");
@@ -972,7 +1324,7 @@ fn lane_move_leaves_running_loop_unchanged() {
     settle(&mut d, &before);
     assert_eq!(data(&d).playlist.placements["beat7"].lane, 1);
     compare(&d.pull(3072), &reference[673024..676096]);
-    compare(&d.pull(4096), &reference[672000..676096]);
+    compare(&d.pull(4096), &d.looped([672000, 676096], 8192)[4096..]);
 }
 #[test]
 fn reviewer_double() {
@@ -1034,6 +1386,7 @@ fn pending_rides_hold_across_confirmations() {
         d.app
             .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
         d.wait(|s| !s.control.as_ref().unwrap().preparing());
+        d.settle_loop(4096);
         let prior = d.pull(4096);
         let a = d.app.pages.probes["gain-kit"];
         d.motion(a);
@@ -1064,6 +1417,7 @@ fn pending_rides_rejected_while_held() {
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
     d.wait(|s| !s.control.as_ref().unwrap().preparing());
+    d.settle_loop(4096);
     let reference = d.pull(4096);
     let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'synthetic rejection'); END; BEGIN IMMEDIATE").unwrap();
@@ -1091,14 +1445,17 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         let stem =
             |id: &str| serde_json::from_value::<Vec<[f32; 2]>>(v["targets"][id].clone()).unwrap();
         let kit = stem("score/stem/kit");
-        let glass = stem("score/stem/backing");
         click(&mut d, "Controls");
         let range = Some([672000, 676096]);
         d.app.set_range(range);
         d.app.repeat = true;
         d.space();
         d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
-        d.pull(4096);
+        // The dry kit sounds the same in every pass. Once the echoes of
+        // the Glass keys settle, the rest of the mix repeats as well.
+        d.settle_loop(4096);
+        let settled = d.pull(4096);
+        let gain = data(&d).score["tracks"]["kit"]["gain"].as_f64().unwrap() as f32;
         let lock = lock_writer(&d);
         if pending {
             drag(&mut d, "gain-kit", vec2(-30., 0.));
@@ -1122,7 +1479,7 @@ fn escape_cancels_ride_in_actual_selected_loop() {
             .map(|i| {
                 let j = (384 + i) % 4096;
                 let level = from + (to - from) * (i + 1).min(64) as f32 / 64.;
-                std::array::from_fn(|c| kit[j][c] * level + glass[j][c] * 0.9)
+                std::array::from_fn(|c| kit[j][c] * level + (settled[j][c] - kit[j][c] * gain))
             })
             .collect();
         eprintln!(
@@ -1389,16 +1746,11 @@ fn paired_follow_pause_and_resume() {
     d.button(b, false);
     settle(&mut d, &prior);
     let player_score = philoop::snapshot(&player, None).unwrap();
-    let fresh = philoop_music::render(
-        &player,
-        token(&d).as_str(),
-        0,
-        4096,
-        philoop::starter::registry(),
-    )
-    .unwrap();
-    compare(&riding[64..], &fresh[64..]);
-    compare(&d.pull(4096), &fresh);
+    // Each pass carries the echoes of the one before, so compare with
+    // the loop played straight through at the saved fader level.
+    let looped = d.looped([0, 4096], 12288);
+    compare(&riding[64..], &looped[4096 + 64..8192]);
+    compare(&d.pull(4096), &looped[8192..]);
     assert_ne!(player_score["score"], initial["score"]);
     assert_eq!(
         philoop::snapshot(&path, None).unwrap()["score"],
@@ -1604,7 +1956,7 @@ fn typed_flare_default_control_on_real_panel() {
     let path = dir.path().join("test.sqlite");
     let mut agent = philoop::Desk::default();
     let mut call = |cmd: Value| agent.request(&cmd, false).unwrap();
-    let new = call(json!({"op":"new","path":path,"playlist":true,"bars":1,"bpm":120}));
+    let new = call(json!({"op":"new","path":path,"playlist":true,"bpm":120}));
     let spec = philoop::typed::template("instrument").unwrap();
     let typed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone()).unwrap();
     let build =

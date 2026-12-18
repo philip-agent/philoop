@@ -371,7 +371,9 @@ pub(crate) struct Voices {
 }
 /// Allocate bounded independent state in onset / literal ID order. Never steal
 /// a sounding note. Release reserves the voice after gate-off for its tail.
-pub(crate) fn schedules(score: &Score, kind: &str, id: &str) -> Result<Voices> {
+/// A note that ends at `bound` keeps its gate open to the end of the
+/// render. Prepared audio passes the horizon, so every gate closes.
+pub(crate) fn schedules(score: &Score, kind: &str, id: &str, bound: u64) -> Result<Voices> {
     let node = &score.raw[kind][id];
     // Source and artifact were verified on the cold path. Parameter or
     // note changes do not restore, compile or inspect the artifact.
@@ -463,7 +465,7 @@ pub(crate) fn schedules(score: &Score, kind: &str, id: &str) -> Result<Voices> {
             index: gate,
             value: 1.,
         });
-        if b < score.frames {
+        if b < bound {
             events.push(Event {
                 frame: b,
                 index: gate,

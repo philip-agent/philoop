@@ -123,7 +123,10 @@ pub struct Score {
     // Expansion can create a notes or clips object absent in the original.
     omitted_maps: [bool; 2],
     pub rate: u32,
+    /// The end of the song: the first bar line after its content.
     pub frames: u64,
+    /// The shortest end, set by an original project that makes sound.
+    floor: u64,
     pub clock: Clock,
     pub files: Value,
     pub backing: Value,
@@ -249,6 +252,7 @@ impl Score {
         let mut raw = data["score"].take();
         let rate = data["rate"].as_u64().context("rate")?.try_into()?;
         let frames = data["frames"].as_u64().context("frames")?;
+        let floor = data["floor"].as_u64().unwrap_or(1);
         let clock = Clock::new(rate, frames, &raw)?;
         let omitted_maps = ["notes", "clips"].map(|k| raw.get(k).is_none());
         crate::playlist::expand(&mut raw, &clock, frames)?;
@@ -282,6 +286,7 @@ impl Score {
             raw,
             rate,
             frames,
+            floor,
             clock,
             files: data["files"].take(),
             backing: data["backing"].take(),
@@ -289,6 +294,26 @@ impl Score {
             output: data["output"].as_str().context("output")?.into(),
             solos,
         })
+    }
+    /// The last frame playback and rendering can reach, past any end.
+    /// Prepared audio keeps it, so moving the end never rebuilds playback.
+    pub fn horizon(&self) -> u64 {
+        crate::length::horizon(self.rate)
+    }
+    /// Move the end after a change to the content. Rebuild the clock and
+    /// the expanded Playlist rows at the new end, as a reopen would.
+    fn fit_length(&mut self) -> Result<()> {
+        let frames = crate::length::end(&self.raw, self.rate, self.floor)?;
+        if frames != self.frames {
+            let mut next = Self::load(json!({
+                "rate":self.rate,"frames":frames,"floor":self.floor,"score":self.authored(),
+                "output":self.output,"files":self.files,"backing":self.backing,
+                "clip_inputs":self.clip_inputs,"layout":self.layout.rules
+            }))?;
+            next.rides = std::mem::take(&mut self.rides);
+            *self = next;
+        }
+        Ok(())
     }
     pub fn validate_layout(&self) -> Result<()> {
         if let Some((_, msg)) = self.layout.invalid.first_key_value() {
@@ -352,8 +377,8 @@ impl Score {
     /// the small leaf-edit vocabulary. Diff only when the complete routing,
     /// clock, processors and media still describe the prepared graph.
     pub(crate) fn event_changes(&self, next: &Self) -> Option<Keys> {
+        // Prepared audio reaches the horizon, so a moved end keeps it.
         if self.rate != next.rate
-            || self.frames != next.frames
             || self.files != next.files
             || self.backing != next.backing
             || self.output != next.output
@@ -460,7 +485,7 @@ impl Score {
                 v["op"] == "processor",
                 "incremental controls require an isolated processor"
             );
-            crate::program::schedules(self, kind, id)?;
+            crate::program::schedules(self, kind, id, self.horizon())?;
             return Ok(());
         }
         if kind == "notes" {
@@ -661,6 +686,7 @@ impl Score {
         let mut inverse = vec![];
         let result = (|| {
             let mut check_playlist = false;
+            let mut timed = false;
             for edit in edits {
                 inverse.push(self.swap(edit, keys)?);
                 let path = &edit["path"];
@@ -668,6 +694,10 @@ impl Score {
                     || visual(edit)
                     || (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
                     || (path[0] == "tracks" && path[2].is_null());
+                timed |= timed_edit(edit);
+            }
+            if timed {
+                self.fit_length()?;
             }
             // A live row edit can invalidate a lane, render or sampler even
             // if the clip itself still validates. Check the final transaction.
@@ -710,8 +740,21 @@ impl Score {
         for edit in inverse {
             self.swap(edit, keys).expect("inverse of accepted edit");
         }
+        // The restored content had this length before. A failure leaves the
+        // previous end, which the next accepted change or reload replaces.
+        if inverse.iter().any(timed_edit) {
+            let _ = self.fit_length();
+        }
         self.layout.refresh();
     }
+}
+
+/// Live edits that can move the end of the song. Mixer, control and
+/// routing gestures never scan the score.
+fn timed_edit(e: &Value) -> bool {
+    let p = &e["path"];
+    matches!(p[0].as_str(), Some("notes" | "clips" | "regions"))
+        || (p[0] == "playlist" && p[1] == "markers")
 }
 
 /// The same audible interval, source and envelope feed Manual and Batch.

@@ -118,7 +118,9 @@ fn compare(path: &Path, v: &Value, wav: &Path) -> Result<Vec<[f32; 2]>> {
     let samples = hound::WavReader::open(wav)?
         .into_samples::<f32>()
         .collect::<hound::Result<Vec<_>>>()?;
-    assert!(samples.iter().eq(full.iter().flatten()));
+    // The file keeps the echoes that ring on after the end.
+    assert!(samples.len() >= 2 * full.len());
+    assert!(samples[..2 * full.len()].iter().eq(full.iter().flatten()));
     Ok(full)
 }
 

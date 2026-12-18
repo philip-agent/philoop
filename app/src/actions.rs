@@ -37,9 +37,17 @@ impl Studio {
         if let Some(control) = &self.control {
             control.stop()
         }
+        // Like FL Studio, Stop returns to where playback started, even in a
+        // selection. A WAV preview leaves the playhead alone.
+        if let Some(s) = self
+            .song
+            .as_ref()
+            .filter(|_| self.playing && !self.playing_file)
+        {
+            self.position = self.started.min(s.horizon - 1);
+        }
         self.playing = false;
         self.playing_file = false;
-        self.position = self.song.as_ref().map_or(0, |s| self.cue(s));
         self.visit = 0;
     }
 
@@ -385,6 +393,15 @@ impl Studio {
             } else {
                 refresh = true
             }
+        }
+        // A saved live edit can move the end of the song. Redraw the End
+        // and the empty bars after it.
+        if !following
+            && !self.canvas.dragging()
+            && state["pending"] == 0
+            && state["frames"].as_u64().is_some_and(|f| f != song.frames)
+        {
+            refresh = true;
         }
         if !update.created.is_empty() {
             self.canvas.ids = update.created.into_iter().collect();

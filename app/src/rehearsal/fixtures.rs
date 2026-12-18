@@ -100,6 +100,8 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
         "layout" | "wide" => {
             let wide = mode == "wide";
             frames = if wide { 128 } else { 512 };
+            // A song ends on a bar line. Make one bar exactly this long.
+            score["tempo"] = json!([[0, 4 * 60 * 48000 / frames]]);
             let id = if wide { "select" } else { "swap" };
             score["tracks"] = json!({"one":{"effects":[id]},"two":{}});
             score["effects"][id] = json!({"op":"patch","graph":{"nodes":{"0":{"op":"input","channel":0},"1":{"op":"input","channel":1}},"outputs":if wide {["0","1"]}else{["1","0"]}}});
@@ -140,6 +142,8 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
             files["sound.rs"] = json!(philoop::hash(&root.join("sound.rs"))?);
             if mode.starts_with("starter-") {
                 frames = 16384;
+                // One bar is exactly the dry clip. 703.125 BPM.
+                score["tempo"] = json!([[0, "5625/8"]]);
                 wave(root, "dry.wav", 48000, 1, vec![0.375; frames])?;
                 let keys = json!({"op":"native","source":"sound.rs","params":{"voice":"Keys","delay":137}});
                 score["tracks"] =

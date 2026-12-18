@@ -37,7 +37,8 @@ fn example() -> anyhow::Result<()> {
         Edit::Bus { id: 1, parent: None, level: [1.; 2] },
         Edit::Put(Hit {
             id: 3, bus: 1, start: 0, stop: 1024, offset: 0,
-            fade_in: 0, fade_out: 0, level: [1.; 2], source: Source::Media(8)
+            fade_in: 0, fade_out: 0, release: 0, level: [1.; 2],
+            source: Source::Media(8)
         })
     ])?;
     s.play(epoch, vec![[0, 1024]], true)?;
@@ -76,7 +77,7 @@ retain their separate applied journals and dry capture.
 | --- | --- | --- |
 | `Bus` | `bus` with id, optional parent, level | Insert once. Create parents first. Unparented buses sum to stereo. |
 | `Level` | `level` with id, level, optional ramp | Two linear amplitudes after the insert. Resolve pan, mute and gain into the pair. |
-| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, speed, fade_in, fade_out, level | Insert or replace by hit ID, including a change of start, bus, source or end. |
+| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, speed, fade_in, fade_out, release, level | Insert or replace by hit ID, including a change of start, bus, source or end. `release` counts the frames at the end that sound after the note ends. |
 | `Remove(id)` | `remove` with the integer hit ID | Remove only that interval. Unknown IDs fail. |
 | `Insert` | `patch` with id, graph, frames | Install a [Live graph](live.md) compiled with two inputs, no backing and stereo output. A mono output broadcasts. |
 | `Insert` | `delay` with id, taps, end, optional fade | Add taps [positive frame delay, [left, right]] to the dry stereo input. Optional final fade to zero at end minus one. |
@@ -202,18 +203,47 @@ frame must lie inside that visit. `set_repeat` changes wrapping in place.
 level, offset, speed and fades but ignoring the bus. Resume with a new Play.
 These direct Play and seek calls start cold. At every visit boundary, including a wrap,
 history continues if the next start equals the preceding exclusive end.
-Other jumps reset effects, including oscillator phase and delay lines.
+Other jumps between visits reset effects, including oscillator phase and
+delay lines. Repeat is different. Like FL Studio, where plugins do not
+reset on transport, the loop point keeps effects ringing into the next
+pass. `Effect::relocate` lets an insert follow its automation from the new
+frame. A scheduled instrument ends a note held over the loop point, like a
+note-off, and lets it release at its pitch, level and pan until the voice
+plays again. If a note also sounds where the loop starts over, a voice
+that was still holding starts fresh so that note strikes again. A hit whose
+note ended by the loop point, as `Hit::release` counts it, finishes its
+release over the next pass. A voice still holding its note fades out over
+5 ms, unless it also sounds where the loop starts over. Other hits stop
+there. So do streamed files, whose pages follow the playhead. A pass that ended at the loop point keeps
+its delay lines in the next one, so compare a repeat with a render of the
+passes played in a row rather than with the first pass.
 There is no implicit pre-roll. Extend the route to include a tail. A moved
 hit supplies its current age if already sounding and never emits its replaced
 future attack. Audio already rendered cannot be recalled. Local edits do not
 crossfade or restart other signals.
+
+Use `play_song_from(epoch, [end, until], repeat, frame, context)` to play a
+whole song as one visit from zero to `until`. With repeat it starts over at
+`end`, unless the start or the playhead is already past it. Without repeat
+it plays on through the tail and the silence after `end`, like the
+arrangement of most DAWs. `set_wrap(epoch, end)` moves that end while the
+song plays, for example after an edit makes the song longer or shorter.
+Other routes ignore it. `play_out(epoch, visits, frame)` plays the visits
+once and then lets the tails ring out with nothing new starting, like the
+remainder a DAW renders after a passage. From its end, which `ended_at`
+reports, the hits that pass the loop-point rules above play on, instruments
+get `Effect::ring_out` as a note-off and stop reading their schedules, and
+effects hold the last frame's automation while their history decays. The
+playhead keeps counting until Stop. A context start beyond `WARM_SECONDS` reports an
+error, so callers start later positions cold.
 
 ### Selections with prior DSP history
 
 Use Rust `play_context_from(epoch, visits, repeat, visit, frame)` to hear
 a selection as part of the song. For example, after a note ends at frame
 15,472, call `s.play_context_from(epoch, vec![[15472, 16720]], true, 0, 15472)?`
-to repeat the next 1,248 frames including its release. This is an explicit
+to hear the next 1,248 frames including its release. Each later pass
+carries on from the end of the one before. This is an explicit
 alternative to a cold seek. It needs the same authorized, prepared session.
 
 * Check the expected score revision on the session owner and capture a Stop
@@ -230,7 +260,8 @@ alternative to a cold seek. It needs the same authorized, prepared session.
   the required prefix, possibly from a cached checkpoint of this revision.
   Streamed WAVs share immutable storage with private read heads. It retains
   no rendered selection audio. The existing render worker restores state at
-  jumps and loops. Contiguous visits continue normally. The device callback
+  jumps between visits and keeps it at the loop point. Contiguous visits
+  continue normally. The device callback
   continues to consume PCM. Manual playback remains deterministic.
 * Preparation errors include the failing frame for signal faults. Errors
   publish no replacement start. A first start far into a song can take
@@ -240,7 +271,8 @@ alternative to a cold seek. It needs the same authorized, prepared session.
 * For a contextual loop, `submit` prepares new state for future visits
   when an insert or schedule changes, or a hit starts before a later
   entry point in either the old or new score. The current visit continues
-  with its running history. The next jump or wrap uses the revised prefix.
+  with its running history, and so does the next pass after the loop
+  point. The next jump between visits uses the revised prefix.
   Level changes alone skip this preparation. An incompatible layout can
   require a new session. See [score playback](../../music/docs/native.md#in-context-playback).
 * A contextual start settles earlier bus ramps to their

@@ -279,8 +279,7 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     d.space();
     let exported = d.dir.path().join("bounce.wav");
     d.app.set_range(Some([0, 128]));
-    d.app.probes.wav_path = Some(exported);
-    d.key(Key::E, Modifiers::COMMAND);
+    d.export_wav(exported);
     assert!(d.app.probes.wav_path.is_none());
     d.wait(|a| !a.exporting);
     fixtures::verify_double(d.dir.path()).unwrap();

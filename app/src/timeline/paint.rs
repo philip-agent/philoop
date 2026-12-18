@@ -164,12 +164,19 @@ impl Studio {
         }
         if self.canvas.grid {
             let mut prev = -100.;
-            for (j, &tick) in s.ticks.iter().enumerate() {
-                let x = v.x(tick);
-                if x > f.right() {
-                    break;
-                }
-                if x < f.left() || x - prev < 6. || j % self.canvas.snap.max(1) != 0 {
+            let snap = self.canvas.snap.max(1) as u64;
+            let first = s.grid.index(v.frame(f.left(), s.horizon)) / snap * snap;
+            let last = s.grid.index(v.frame(f.right(), s.horizon));
+            // Draw lines at least six pixels apart, in whole snap steps.
+            let gap = f64::from(v.x(s.grid.frame(last + 1)) - v.x(s.grid.frame(first)))
+                / (last + 1 - first) as f64;
+            let mut stride = snap;
+            while (stride as f64) * gap < 6. && stride < 1 << 40 {
+                stride *= 2;
+            }
+            for j in (first..=last).step_by(stride as usize) {
+                let x = v.x(s.grid.frame(j));
+                if x < f.left() || x - prev < 6. {
                     continue;
                 }
                 let color = if j % 4 == 0 {
@@ -179,6 +186,29 @@ impl Studio {
                 };
                 p.rule(pos2(x, top + 33.), pos2(x, f.bottom()), color);
                 prev = x;
+            }
+        }
+        {
+            // Dim the empty bars after the end. Writing there makes the song
+            // longer, and playback runs on into them.
+            let end = v.x(s.frames);
+            if end < f.right() {
+                let left = end.max(f.left());
+                p.block(
+                    rect(left, top + 33., f.right() - left, f.bottom() - top - 33.),
+                    0,
+                    Color32::from_black_alpha(46),
+                );
+                if end >= f.left() {
+                    p.rule(pos2(end, top + 22.), pos2(end, f.bottom()), QUIET);
+                    p.label(
+                        pos2(end + 4., top + 44.),
+                        Align2::LEFT_CENTER,
+                        "End",
+                        12.,
+                        QUIET,
+                    );
+                }
             }
         }
         for (j, name) in self.order.iter().enumerate() {
@@ -279,8 +309,8 @@ impl Studio {
             }
             let notes: Vec<_> = track
                 .visible(
-                    v.frame(f.left() - 3., s.frames),
-                    v.frame(f.right() + 3., s.frames),
+                    v.frame(f.left() - 3., s.horizon),
+                    v.frame(f.right() + 3., s.horizon),
                 )
                 .filter(|n| v.x(n.start) < f.right() + 2. && v.x(n.end) > f.left() - 2.)
                 .filter(|n| !self.canvas.eraser.notes.contains(&n.id))
@@ -394,13 +424,13 @@ impl Studio {
                 p.label(badge, Align2::CENTER_CENTER, ph::ERASER, 15., DARK);
             }
         } else if let Some(pt) = hover {
-            let raw = v.frame(pt.x, s.frames);
+            let raw = v.frame(pt.x, s.horizon);
             let step = if ui.input(|i| i.modifiers.alt) {
                 0
             } else {
                 self.canvas.snap
             };
-            let x = v.x(snap(&s.ticks, raw, step));
+            let x = v.x(s.grid.snap(raw, step));
             if x >= f.left() && x <= f.right() {
                 p.rule(
                     pos2(x, v.roll.top()),

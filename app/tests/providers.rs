@@ -337,7 +337,7 @@ fn main() -> Result<()> {
     copy("custom")?;
     let mut d = Desk::default();
     let v = d.request(
-        &json!({"op":"new","playlist":false,"path":song.join("song.sqlite"),"seconds":1}),
+        &json!({"op":"new","playlist":false,"path":song.join("song.sqlite")}),
         false,
     )?;
     // System Node and provider installations must never enter this rehearsal.
@@ -524,7 +524,7 @@ fn main() -> Result<()> {
     )?;
     assert!(h.handle(&mut d, &run).is_err());
     let original = d.request(
-        &json!({"op":"new","path":song.join("main.sqlite"),"playlist":true,"bars":1,"bpm":120}),
+        &json!({"op":"new","path":song.join("main.sqlite"),"playlist":true,"bpm":120}),
         false,
     )?;
     let v=d.request(&json!({"op":"arrange","token":original["token"],"edits":[

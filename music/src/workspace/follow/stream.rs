@@ -51,7 +51,7 @@ impl Stream {
         let dir = root(path)?;
         import(&mut data, &dir)?;
         let score = Score::load(data)?;
-        ensure!(end <= score.frames, "invalid render range");
+        ensure!(end <= score.horizon(), "invalid render range");
         let stop = Stop::default();
         let handle = stop.clone();
         let (request, rx) = mpsc::sync_channel::<usize>(1);

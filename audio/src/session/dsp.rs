@@ -100,6 +100,16 @@ impl Bus {
             e.reset();
         }
     }
+    pub fn relocate(&mut self, pos: u64) {
+        if let Some(e) = &mut self.effect {
+            e.relocate(pos);
+        }
+    }
+    pub fn ring_out(&mut self) {
+        if let Some(e) = &mut self.effect {
+            e.ring_out();
+        }
+    }
     pub fn tick(&mut self, pos: u64) -> Stereo {
         let mut x = self.sum.map(|v| v as f32);
         self.sum = [0.; 2];
@@ -219,6 +229,11 @@ impl Effect for Patch {
     }
     fn reset(&mut self) {
         self.cold = true;
+    }
+    fn relocate(&mut self, position: u64) {
+        if !self.cold {
+            self.graph.relocate(position);
+        }
     }
     fn tick(&mut self, position: u64, input: Stereo) -> Stereo {
         if self.cold {

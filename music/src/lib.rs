@@ -4,6 +4,7 @@ mod arrange;
 mod tools;
 use tools::batch;
 pub mod alignment;
+pub mod length;
 pub mod listening;
 pub mod midi;
 pub mod playlist;
@@ -178,8 +179,9 @@ impl Session {
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.score.span(v)
     }
+    /// The song grows to fit a span past its current end.
     pub fn retime(&self, v: &Value, frames: [u64; 2]) -> Result<Value> {
-        self.score.clock.retime(&self.score.raw, v, frames)
+        Clock::new(self.score.rate, u64::MAX, &self.score.raw)?.retime(&self.score.raw, v, frames)
     }
     pub fn receipt(&self, id: &str) -> Result<Value> {
         self.store.receipt(id)
@@ -219,7 +221,7 @@ impl Session {
             "schema":store::SCHEMA,
             "token": self.store.token(), "version": self.version,
             "saved": self.saved, "pending": self.pending.len(),
-            "frames": self.score.frames, "rate": self.score.rate,
+            "frames": self.score.frames, "horizon": self.score.horizon(), "rate": self.score.rate,
             "playing": s.playing, "starting": s.starting, "frame": s.position,
             "repeat": s.repeat, "visit": s.visit, "iteration": s.iteration,
             "output": s.clock, "applied": s.revision, "applied_at": s.applied_at,
@@ -246,9 +248,42 @@ impl Session {
             a.repeat = repeat;
             return Ok(());
         }
-        let context = cmd
-            .get("context")
-            .map_or(Ok(false), |v| v.as_bool().context("context flag"))?;
+        let horizon = self.score.horizon();
+        // Without a selection, Play covers the whole song and the silence
+        // after it. A seek keeps the current route.
+        let song = cmd.get("visits").is_none() && (op == "play" || self.audio()?.song);
+        let visits = if let Some(v) = cmd.get("visits") {
+            let list = v.as_array().context("expected visits")?;
+            ensure!((1..=65536).contains(&list.len()), "invalid visit count");
+            // A selection can reach into the empty bars after the end.
+            let clock = Clock::new(self.score.rate, horizon, &self.score.raw)?;
+            list.iter()
+                .map(|v| clock.span(&self.score.raw, v))
+                .collect::<Result<Vec<_>>>()?
+        } else if song {
+            vec![[0, horizon]]
+        } else {
+            self.audio()?.visits.clone()
+        };
+        let visit = cmd
+            .get("visit")
+            .map_or(Ok(0), |v| v.as_u64().context("visit"))? as usize;
+        let start = visits.get(visit).context("unknown visit")?[0];
+        let frame = cmd
+            .get("frame")
+            .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
+        // Effects warm up from frame zero. Like other DAWs, start them cold
+        // far into a long song, and after the last echo of the song has faded.
+        let rate = u64::from(self.score.rate);
+        let warm = frame <= philoop_engine::session::WARM_SECONDS * rate
+            && visits
+                .iter()
+                .all(|v| v[0] <= philoop_engine::session::WARM_SECONDS * rate)
+            && !(song && frame >= self.score.frames + length::MAX_TAIL_SECONDS * rate);
+        let context = warm
+            && cmd
+                .get("context")
+                .map_or(Ok(false), |v| v.as_bool().context("context flag"))?;
         let stop = self.stop.clone();
         let guard = if context {
             ensure!(cmd["version"] == self.version, "stale selection version");
@@ -260,42 +295,42 @@ impl Session {
         } else {
             None
         };
-        let visits = if let Some(v) = cmd.get("visits") {
-            let list = v.as_array().context("expected visits")?;
-            ensure!((1..=65536).contains(&list.len()), "invalid visit count");
-            list.iter()
-                .map(|v| self.span(v))
-                .collect::<Result<Vec<_>>>()?
-        } else if op == "seek" {
-            self.audio()?.visits.clone()
-        } else {
-            vec![[0, self.score.frames]]
-        };
+        let end = self.score.frames;
         let a = self.audio()?;
-        let visit = cmd
-            .get("visit")
-            .map_or(Ok(0), |v| v.as_u64().context("visit"))? as usize;
-        let start = visits.get(visit).context("unknown visit")?[0];
-        let frame = cmd
-            .get("frame")
-            .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
         let repeat = cmd
             .get("repeat")
             .map_or(Ok(op == "seek" && a.repeat), |v| {
                 v.as_bool().context("repeat")
             })?;
-        if context {
+        if song {
+            a.engine
+                .play_song_from(epoch, [end, horizon], repeat, frame, context)?;
+        } else if context {
             a.engine
                 .play_context_from(epoch, visits.clone(), repeat, visit, frame)?;
-            drop(guard);
-            ensure!(stop.epoch() == epoch, "selection cancelled");
         } else {
             a.engine
                 .play_from(epoch, visits.clone(), repeat, visit, frame)?;
         }
+        if context {
+            drop(guard);
+            ensure!(stop.epoch() == epoch, "selection cancelled");
+        }
         a.visits = visits;
         a.repeat = repeat;
+        a.song = song;
         Ok(())
+    }
+    /// Repeat follows the end of the song while it plays.
+    fn follow_end(&mut self, frames: u64) {
+        let end = self.score.frames;
+        if end != frames {
+            if let Some(a) = self.audio.as_mut().filter(|a| a.song) {
+                // The edit stands even if the queue is momentarily full. The
+                // next Play or seek installs the new end.
+                let _ = a.engine.set_wrap(self.stop.epoch(), end);
+            }
+        }
     }
     /// File-only check for a manual client before it submits a gesture
     /// or asks for samples. Never called by playback or a render callback.
@@ -392,6 +427,7 @@ impl Session {
         let durable = matches!(op, "commit" | "undo" | "redo");
         ensure!(!durable || self.pending.len() < 128, "save queue full");
         let was_solo = self.score.solos > 0;
+        let frames = self.score.frames;
         let mut keys = Keys::new();
         let mut diff = self
             .preview
@@ -464,6 +500,7 @@ impl Session {
                 }
             }
         }
+        self.follow_end(frames);
         self.version += 1;
         self.preview = None;
         if op == "audition" {
@@ -534,6 +571,7 @@ impl Session {
         // the old view until verification replaces it with a full snapshot.
         let mut keys = Keys::new();
         let was_solo = self.score.solos > 0;
+        let frames = self.score.frames;
         let rollback = self
             .preview
             .iter()
@@ -573,6 +611,7 @@ impl Session {
             self.stop.stop();
             self.audio = None;
         }
+        self.follow_end(frames);
         // Every accepted change has exactly one ordered edit notification,
         // even if installing the same revision in the audio engine fails.
         let mut change = self.reply(&all, None);
@@ -694,7 +733,9 @@ impl Session {
                             }
 
                             self.store.seq = seq;
+                            let frames = self.score.frames;
                             self.score = score;
+                            self.follow_end(frames);
                             self.history = h;
                             self.eligible = self.history.availability();
                             self.preview = None;

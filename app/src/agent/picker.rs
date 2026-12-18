@@ -347,8 +347,11 @@ mod tests {
     #[test]
     fn each_take_keeps_its_own_audio_notes_like_its_draft_text() {
         let song = |name: &str| -> Song {
-            serde_json::from_value(json!({"title":"Song","workspace":name,"token":"t","rate":8000,
-                "frames":8000,"bpm":"120","undo":false,"redo":false,"regions":[],"tracks":[],"ticks":[]}))
+            serde_json::from_value(
+                json!({"title":"Song","workspace":name,"token":"t","rate":8000,
+                "frames":8000,"room":8000,"horizon":16000,"bpm":"120","undo":false,"redo":false,
+                "regions":[],"tracks":[],"grid":[8000,16000,null]}),
+            )
             .unwrap()
         };
         let (a, b, other) = (song("a.sqlite"), song("b.sqlite"), song("other.sqlite"));

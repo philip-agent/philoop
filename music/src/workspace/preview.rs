@@ -9,16 +9,26 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::NamedTempFile;
 
+/// A requested range can reach past the end of the song into its tail.
+/// The requested range, if the request names one.
+pub(super) fn range(v: &Value, r: &Value) -> Result<Option<[u64; 2]>> {
+    ["start", "stop", "region"]
+        .iter()
+        .any(|k| r.get(*k).is_some())
+        .then(|| interval(v, r))
+        .transpose()
+}
 pub(super) fn interval(v: &Value, r: &Value) -> Result<[u64; 2]> {
     let frames = v["frames"].as_u64().context("frames")?;
+    let rate = v["rate"].as_u64().context("rate")?.try_into()?;
     let bounds = json!([
         r.get("start").unwrap_or(&json!(0)),
         r.get("stop").unwrap_or(&json!(frames))
     ]);
     span(
         &v["score"],
-        v["rate"].as_u64().context("rate")?.try_into()?,
-        frames,
+        rate,
+        crate::length::horizon(rate),
         r.get("region").unwrap_or(&bounds),
     )
 }
@@ -231,13 +241,16 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 .context("One WAV requires exactly one target")?,
             None => string(&v["project"], "output")?,
         };
-        return super::playback::export_range(
+        let out = Path::new(string(r, "out")?);
+        // The whole song or a range keeps, cuts or wraps its tail.
+        return super::playback::export(
             path,
             &v,
-            Path::new(string(r, "out")?),
+            out,
             registry,
-            interval(&v, r)?,
             Some(target),
+            range(&v, r)?,
+            crate::length::Tail::parse(r.get("tail"))?,
         );
     }
     let [a, b] = interval(&v, r)?;

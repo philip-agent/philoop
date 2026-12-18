@@ -1,4 +1,5 @@
 use super::*;
+use philoop_music::length::Tail;
 use rfd::FileDialog;
 
 fn dialog(s: &Song) -> FileDialog {
@@ -59,7 +60,9 @@ impl Studio {
         }
     }
 
-    pub fn export(&mut self, s: &Song) {
+    /// Choose what happens after the end, then the file, like a DAW's
+    /// export dialog.
+    pub fn export(&mut self, _: &Song) {
         if self.exporting {
             return;
         }
@@ -68,6 +71,10 @@ impl Studio {
                 Dialog::Error("Choose the full song or a single section to export.".into());
             return;
         }
+        self.dialog = Dialog::Export;
+    }
+
+    fn export_wav(&mut self, s: &Song) {
         let scope = if self.range.is_some() {
             "Selection"
         } else {
@@ -84,7 +91,10 @@ impl Studio {
         if let Some(path) = path {
             self.exporting = true;
             self.status = "Exporting WAV…".into();
-            self.send(json!({"op":"export","regions":self.visits(),"path":path}));
+            self.remember_tail();
+            self.send(
+                json!({"op":"export","regions":self.visits(),"path":path,"tail":self.tail.name()}),
+            );
         }
     }
 
@@ -137,6 +147,7 @@ impl Studio {
         }
         let title = match current {
             Dialog::New => "New song",
+            Dialog::Export => "Export",
             Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Range => "Sections and play order",
@@ -400,18 +411,52 @@ impl Studio {
                 }
             }
             Dialog::New => {
-                ui.label("Start with a sampler kit, four instruments and a blank beat. The song and its edit history inherit the permissions of the folder you choose.");
+                ui.label("Start with a sampler kit, four instruments and a blank beat. The song grows as you add to it. The song and its edit history inherit the permissions of the folder you choose.");
                 ui.add(Slider::new(&mut self.bpm, 60..=200).text("BPM"));
-                ui.add(Slider::new(&mut self.seconds, 1..=600).text("Seconds"));
                 if ui.button("Create song…").clicked() {
                     if let Some(path) = FileDialog::new()
                         .add_filter("Philoop workspace", &["sqlite"])
                         .set_file_name("Untitled.sqlite")
                         .save_file()
                     {
-                        self.send(
-                            json!({"op":"new","playlist":true,"path":path,"bpm":self.bpm,"seconds":self.seconds}),
-                        );
+                        self.send(json!({"op":"new","playlist":true,"path":path,"bpm":self.bpm}));
+                        stay = false;
+                    }
+                }
+            }
+            Dialog::Export => {
+                if let Some(s) = song {
+                    // Like FL Studio, a selection or section has the same
+                    // choice as the whole song.
+                    ui.label(match (&self.range, self.order.first()) {
+                        (None, None) => "Full song. After the End:".into(),
+                        (None, Some(section)) => format!("{section}. After it ends:"),
+                        (Some(_), _) => "Selection. After it ends:".into(),
+                    });
+                    for (tail, text, tip) in [
+                        (
+                            Tail::Keep,
+                            "Keep the tail until it fades out",
+                            "Like Leave remainder in FL Studio or Include Audio Tail in Logic. Releases and echoes finish and nothing new starts.",
+                        ),
+                        (
+                            Tail::Cut,
+                            "Cut at the end",
+                            "The file stops exactly at the end",
+                        ),
+                        (
+                            Tail::Wrap,
+                            "Wrap the tail onto the start",
+                            "For loops, like Wrap remainder in FL Studio. The file is one pass as Repeat plays it, so echoes from the end play over the beginning. It is exactly as long as what you export.",
+                        ),
+                    ] {
+                        let choice = ui.radio_value(&mut self.tail, tail, text).on_hover_text(tip);
+                        self.pages.probe(&format!("tail-{}", tail.name()), choice.rect.center());
+                    }
+                    let go = ui.button("Export WAV…");
+                    self.pages.probe("export-wav", go.rect.center());
+                    if go.clicked() {
+                        self.export_wav(s);
                         stay = false;
                     }
                 }

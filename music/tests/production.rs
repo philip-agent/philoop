@@ -43,7 +43,7 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     let out = d.path().join("stem.wav");
     project(
         &db,
-        json!({"op":"render","expected":v["token"],"region":"tail","targets":["score/stem/keys"],"out":out}),
+        json!({"op":"render","expected":v["token"],"region":"tail","targets":["score/stem/keys"],"out":out,"tail":"cut"}),
     )?;
     let actual = hound::WavReader::open(out)?
         .samples::<f32>()
@@ -73,13 +73,44 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     s.command(
         json!({"op":"play","visits":["tail"],"epoch":0,"version":1,"context":true,"repeat":true}),
     )?;
-    assert_eq!(s.pull(1024)?, full[1024..1536].repeat(2));
+    assert_eq!(s.pull(512)?, full[1024..1536]);
+    // The bell is still releasing at the loop point. Its release rings on
+    // over the next pass until frame 1824 of the first.
+    let second = s.pull(512)?;
+    for (k, y) in second.iter().enumerate() {
+        let carried = full.get(1536 + k).filter(|_| 1536 + k < 1824);
+        for c in 0..2 {
+            let x = full[1024 + k][c] + carried.map_or(0., |x| x[c]);
+            assert!((y[c] - x).abs() < 1e-6, "frame {k}: {y:?}");
+        }
+    }
+    assert!(second[287] != full[1311] && second[288] == full[1312]);
     s.stop_handle().stop();
     assert_eq!(s.pull(8)?, vec![[0.; 2]; 8]);
+    // A section keeps its tail: the bell releases on past it to frame
+    // 1824 with nothing after it, as the song plays straight.
+    let kept = d.path().join("kept.wav");
+    project(
+        &db,
+        json!({"op":"export","expected":v["token"],"region":"tail","out":kept}),
+    )?;
+    let kept = hound::WavReader::open(kept)?
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(kept.len() > 2 * 512 && kept.len() <= 2 * (1824 - 1024));
+    assert_eq!(
+        kept,
+        full[1024..1024 + kept.len() / 2]
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    // Cut exports it exactly.
     let selection = d.path().join("tail.wav");
     project(
         &db,
-        json!({"op":"export","expected":v["token"],"region":"tail","out":selection}),
+        json!({"op":"export","expected":v["token"],"region":"tail","out":selection,"tail":"cut"}),
     )?;
     assert_eq!(
         hound::WavReader::open(selection)?
@@ -212,7 +243,7 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
     let db = d.path().join("w.sqlite");
     let v = media(&db)?;
     let output = d.path().join("export.wav");
-    let req = json!({"op":"export","expected":v["token"],"out":output});
+    let req = json!({"op":"export","expected":v["token"],"out":output,"stop":1024,"tail":"cut"});
     project(&db, req.clone())?;
     assert!(project(&db, req).is_err());
     let audio = render(

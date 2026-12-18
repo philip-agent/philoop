@@ -135,7 +135,11 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     struct Quarter;
     impl Processor for Quarter {
         fn insert(&self, _: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
-            assert_eq!((rate, frames), (48000, 1024));
+            // Playback can run past the end of the song, up to the horizon.
+            assert_eq!(
+                (rate, frames),
+                (48000, philoop_music::length::horizon(48000))
+            );
             Ok(Some(Box::new(Scale(0.25))))
         }
     }

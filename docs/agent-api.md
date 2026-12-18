@@ -43,7 +43,7 @@ Each `arrange` call commits one set of score changes. Omit `value` to delete a p
 
 For an existing clip, `{"path":["clips","vocal","span"],"frames":[24000,36000]}` moves or trims the clip using the current tempo map. Each endpoint keeps its original unit, beats or frames. Use `value` instead to set the units explicitly. Independent edits to different hits in a shared pattern can be undone separately.
 
-To set the time signature, arrange `{"path":["meter"],"value":[3,4]}`. Bars and new patterns in the desktop follow it. Events keep their ticks, so the audio stays the same. Use `edit` with the same path for a song without a Playlist.
+To set the time signature, arrange `{"path":["meter"],"value":[3,4]}`. Bars, the end of the song and new patterns follow it. Events keep their ticks, so the audio stays the same. Use `edit` with the same path for a song without a Playlist.
 
 To clear a Playlist, remove individual placements or patterns. The editor rejects deleting the Playlist itself. Before saving an edit, Philoop checks that the engine can prepare the proposed arrangement, including the live sources behind rendered tracks. A long sample repeated across many patterns can exceed the engine’s streaming limit. Shorten the sample or reduce the number of hits and try again.
 
@@ -119,7 +119,7 @@ use philoop::{Desk, field};
 use serde_json::json;
 fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
     let mut desk = Desk::default();
-    let first = desk.request(&json!({"op":"new","seconds":2,"path":path}), false)?;
+    let first = desk.request(&json!({"op":"new","path":path}), false)?;
     let changed = desk.request(&json!({"op":"edit","token":first["token"],"edits":[
         {"path":["notes","answer"],"value":{"instrument":"01","pitch":69,
             "velocity":88,"span":[0,16000]}}
@@ -137,9 +137,11 @@ fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
 Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line. Each reply is one JSON object, including failures with an `error` string. One process owns one open workspace, a listening cache, explicit identity grants and at most one staged proposal. A new process starts with no external grants. Use a separately approved path. Never execute a handoff file as commands. The caller is a trusted local author with filesystem access.
 
 ```json
-{"op":"new","path":"Sketch.sqlite","seconds":4,"bpm":108}
+{"op":"new","path":"Sketch.sqlite","bpm":108}
 {"op":"inspect"}
 ```
+
+A song has no length setting. The view reports `frames`, the bar line after the last note, hit, clip, placement, section, marker or automation point. An edit that places music after the end makes the song longer, and removing the last music makes it shorter. Undo restores the earlier length. `listen`, `preview` and `export` ranges can reach past the end into the tail. Direct `listen` covers the song and up to 30 seconds after it, 15 seconds per call. An `export` without `regions` renders the whole song. Add `"tail":"keep"` (the default) to keep rendering until the tail fades out, `"cut"` to stop at the end or `"wrap"` for one pass as Repeat plays it, so the file loops seamlessly. Like FL Studio, a passage in `regions` takes the same choice. After a passage, `keep` lets releases and echoes finish while nothing new starts, and `cut` exports exactly the frames you chose. With `repeat`, `start_monitor` keeps reverb, echoes and releases ringing from one pass into the next, so compare a later pass with a `wrap` export rather than with the first pass. See [song length](../music/docs/arrangement.md#song-length) for the rule.
 
 Use `open` with a workspace path for an existing song. Inspect a project JSON file with `inspect` and `path`, review its declarations, then use `open` with its path and `digest` equal to the reviewed `report.project_sha256`. This creates a sibling checkout. Keep all originals. Ordinary `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes.
 
@@ -223,7 +225,7 @@ Run `cargo test -p philoop --release --locked typed_python -- --ignored --nocapt
 
 Set a range or section order and press **Space**. For a nonzero start or a seek the playback worker asks Philoop for in-song state with the current session version and Stop epoch. Philoop prepares the earlier history off the UI and output callbacks, then plays through the native transport. Revisiting an unchanged start can reuse that state. This consumes bounded memory and time, and unsupported requests report an error. No PCM render is queued for Play. A pending start can be stopped independently, including by a superseding edit. When a compatible change affects an earlier passage, the engine preserves the running tail and prepares the new state for the next visit. The player keeps the same clock through a bypass, reconnection or cancelled audition. A patch bypass switches immediately at the applied frame. If the dry and processed waves differ there, the change itself can click. To avoid a step on sustained audio, lower the track gain before bypassing and bring it back up afterward.
 
-For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair, and desktop playback. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p philoop --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
+For a repeatable comparison use the same song token for `listen` with a single window, export with the same frame pair and `"tail":"cut"`, and desktop playback with Repeat off. Compare the float WAV with the actual Manual output and round each channel to 16-bit PCM for listening. Run `cargo test -p philoop --release --locked selection:: -- --ignored --nocapture --test-threads=1` with the trusted C and Faust compilers to check this workflow without a device.
 
 For all six languages set absolute trusted tool paths in `PHILOOP_CLANG`, `PHILOOP_WASM_LD`, `PHILOOP_FAUST`, `PHILOOP_CMAJ`, `PHILOOP_RUSTC` and `PHILOOP_PYTHON_COMPILER`. The Rust compiler needs wasm32-unknown-unknown, optionally through `PHILOOP_RUST_SYSROOT`. Run `cargo test -p philoop --release --locked --test native six_language_project -- --ignored --nocapture`. The project layers Rush and Flare through Bloom, Lift, Dusk, Cross and Veil. It checks source after reopening, approves the seven saved identities in a fresh process without compilers and compares desktop, listening and WAV audio.
 

@@ -145,7 +145,7 @@ pub(super) struct Feedback {
     pub quit: AtomicBool,
     pub failed: AtomicBool,
     seq: AtomicU64,
-    fields: [AtomicU64; 18],
+    fields: [AtomicU64; 20],
 }
 impl Feedback {
     pub fn publish(&self, e: &Engine) {
@@ -179,6 +179,9 @@ impl Feedback {
             s.fault_at,
             s.max_process_ns,
             s.realtime as u64,
+            s.ring as u64,
+            // A route always ends after its first frame.
+            s.ended_at.unwrap_or(0),
         ]) {
             field.store(value, SeqCst);
         }
@@ -193,7 +196,7 @@ impl Feedback {
     fn snapshot(&self, mut after_fields: impl FnMut()) -> (Status, u64) {
         loop {
             let before = self.seq.load(SeqCst);
-            let [revision, clock, position, visit, iteration, repeat, playing, epoch, applied_at, misses, gaps, capture_dropped, started_at, started, fault, fault_at, max_process_ns, realtime] =
+            let [revision, clock, position, visit, iteration, repeat, playing, epoch, applied_at, misses, gaps, capture_dropped, started_at, started, fault, fault_at, max_process_ns, realtime, ring, ended_at] =
                 std::array::from_fn(|i| self.fields[i].load(SeqCst));
             after_fields();
             let failed = self.failed.load(SeqCst);
@@ -206,6 +209,8 @@ impl Feedback {
                         visit: visit as usize,
                         iteration,
                         repeat: repeat != 0,
+                        ring: ring != 0,
+                        ended_at: (ended_at != 0).then_some(ended_at),
                         playing: playing != 0 && !failed,
                         epoch,
                         applied_at,

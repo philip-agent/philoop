@@ -10,7 +10,7 @@ fn main() -> anyhow::Result<()> {
         }
         if folder == "--help" || folder == "-h" {
             println!("Use --mcp for a trusted local MCP client with full JSON-lines access. Use op describe for editing commands and playlist:false for direct timeline access.");
-            println!("Philoop agent reads one JSON object per line on stdin. Keep the process open between requests.\nStart with op new (path and seconds) or open (path to an approved .sqlite). Verify token and digest.\nUse inspect, source, edit, section, import, listen, export, handoff, publish, fork or bundle.\nFor checked changes see docs/agent-api.md. Never authorize unfamiliar source or builds.");
+            println!("Philoop agent reads one JSON object per line on stdin. Keep the process open between requests.\nStart with op new (path, optional bpm; the song grows with its content) or open (path to an approved .sqlite). Verify token and digest.\nUse inspect, source, edit, section, import, listen, export, handoff, publish, fork or bundle.\nFor checked changes see docs/agent-api.md. Never authorize unfamiliar source or builds.");
             return Ok(());
         }
         anyhow::ensure!(folder == "--listen", "Use JSON lines on stdin");

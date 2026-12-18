@@ -3,7 +3,7 @@ use super::*;
 use music::playlist::{Note, Pad, Pattern, Placement, Playlist, Render, Sampler, BAR, STEP};
 use std::collections::BTreeMap;
 
-pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) -> Result<()> {
+pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool) -> Result<()> {
     let mut list = Playlist::default();
     let mut pads = BTreeMap::new();
     // Short, reproducible synthetic one-shots. The kit owns its WAVs.
@@ -119,18 +119,15 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
     list.patterns.insert("beat".into(), kit);
     list.patterns.insert("chord".into(), keys);
     for n in 0..if demo { 8 } else { 1 } {
-        let tick = n * BAR;
-        if music::playlist::frame(score, 48_000, tick + BAR)? <= frames {
-            for (lane, id) in [(0, "beat"), (1, "chord")] {
-                list.placements.insert(
-                    format!("{id}{n}"),
-                    Placement {
-                        pattern: id.into(),
-                        tick,
-                        lane,
-                    },
-                );
-            }
+        for (lane, id) in [(0, "beat"), (1, "chord")] {
+            list.placements.insert(
+                format!("{id}{n}"),
+                Placement {
+                    pattern: id.into(),
+                    tick: n * BAR,
+                    lane,
+                },
+            );
         }
     }
     score["playlist"] = serde_json::to_value(list)?;
@@ -270,7 +267,7 @@ impl Desk {
             ensure!(score.get("playlist").is_some(), "Expected a Playlist");
             let clock = music::Clock::new(
                 view["rate"].as_u64().context("rate")?.try_into()?,
-                view["frames"].as_u64().context("frames")?,
+                u64::MAX,
                 score,
             )?;
             let plan = ArrangementEdit::plan(score, &clock, cmd)?;
@@ -447,7 +444,9 @@ impl Desk {
                             "The backing contains audio. Render a separate instrument track."
                         );
                     }
-                    music::write_stem(
+                    // The stem keeps its releases and echoes, so the clip can
+                    // reach past the end and lengthen the song.
+                    let frames = music::write_stem(
                         path,
                         token,
                         track,
@@ -495,7 +494,7 @@ impl Desk {
                         json!({"path":["takes",title],"value":name}),
                         json!({"path":["tracks",track,"effects"],"value":[]}),
                         json!({"path":["tracks",track,"instruments"],"value":[]}),
-                        json!({"path":["clips",key],"value":{"track":track,"take":title,"span":[0,view["frames"]]}})
+                        json!({"path":["clips",key],"value":{"track":track,"take":title,"span":[0,frames]}})
                     ]);
                 }
                 file.as_file().sync_all()?;

@@ -957,9 +957,11 @@ fn empty_philoop_graph_identity() -> Result<()> {
         &d.path().join("w.sqlite"),
         json!({"op":"create","frames":100}),
     )?;
+    // An empty song is one bar long, whatever length it was created with.
+    assert_eq!(v["frames"], 96000);
     assert_eq!(
         v["project_sha256"],
-        "f9ab0fd69b4f885e7e5e868a5c688cdd385f7043ad789fce7d1477a6fad36128"
+        "c545e0b59aa8e50a9a223c4c8e2fa741d873230c5332ef9d8c96cb735a1f3ad6"
     );
     Ok(())
 }
@@ -999,16 +1001,140 @@ fn contextual_patch_repeats_and_direct_jumps() -> Result<()> {
     play["expected"] = v["token"].clone();
     play["repeat"] = json!(true);
     s.command(play.clone())?;
+    assert!(s.pull(1248)? == expected[15472..16720]);
     for _ in 0..2 {
-        assert!(s.pull(1248)? == expected[15472..16720]);
         assert!(s.pull(10608)? == expected[5520..16128]);
         assert!(s.pull(1248)? == expected[15472..16720]);
+        // Repeat keeps the tone and its echo running, so the next pass
+        // sounds as if the song had played on.
+        assert!(s.pull(1248)? == expected[16720..17968]);
     }
     s.command(json!({"op":"seek","context":true,"epoch":0,"version":1,"visit":1,"frame":8000}))?;
     assert!(s.pull(8128)? == expected[8000..16128]);
     s.command(json!({"op":"stop"}))?;
     assert!(s.command(play).is_err());
     assert!(s.pull(128)?.iter().flatten().all(|&x| x == 0.));
+    Ok(())
+}
+
+// Each pass after a loop point continues the voices of the pass before,
+// as FL Studio does. Every check compares against a song played straight.
+#[test]
+#[ignore = "explicitly compile the reviewed reed instrument"]
+fn a_loop_ends_held_notes_and_lets_releases_ring() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("loop.db");
+    let head = project(&db, json!({"op":"create","frames":32000}))?;
+    let reed: Value = serde_json::from_str(REED)?;
+    let a = build(&db, &head["token"], "reed", &reed)?;
+    let mut registry = Registry::default();
+    registry.authorize(a["node"]["identity"].as_str().unwrap());
+    let note = |pitch: u64, span: [u64; 2]| json!({"instrument":"reed","pitch":pitch,"velocity":100,"span":span});
+    let v = project(
+        &db,
+        json!({"op":"adopt_direct","actor":"author","expected":head["token"],"candidates":[a],"authorized":[a["node"]["identity"]],"edits":[
+            {"path":["tracks","lead"],"value":{"instruments":["reed"]}}
+        ]}),
+    )?;
+    let mut token = v["token"].clone();
+    let mut song = |low: [u64; 2], high: [u64; 2]| -> Result<Value> {
+        let edits = json!([
+            {"path":["notes","low"],"value":note(48, low)},
+            {"path":["notes","high"],"value":note(72, high)}
+        ]);
+        token = project(
+            &db,
+            json!({"op":"edit","actor":"author","expected":token,"edits":edits}),
+        )?["token"]
+            .clone();
+        Ok(token.clone())
+    };
+    let straight = |token: &Value| render(&db, token.as_str().unwrap(), 0, 16000, registry.clone());
+    // Two passes of bars [2000, 8000), warm like the desktop, or cold.
+    let looped = |token: &Value, warm: bool| -> Result<Vec<[f32; 2]>> {
+        let mut s = Session::open_native(&db, "listener", Stop::default())?;
+        s.prepare(128, Output::Manual, registry.clone())?;
+        let status = s.status();
+        ensure!(status["token"] == *token, "stale session");
+        s.command(json!({"op":"play","context":warm,"epoch":status["epoch"],"version":status["version"],"expected":token,"visits":[[2000,8000]],"repeat":true}))?;
+        s.pull(12000)
+    };
+    let audible = |x: &[[f32; 2]]| x.iter().flatten().any(|s| s.abs() > 1e-3);
+
+    // Both notes share a voice. The high note still releases at the loop
+    // point and keeps its pitch, though the low note set the voice there.
+    let t = song([500, 1500], [6000, 7500])?;
+    let full = straight(&t)?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == full[2000..8000]);
+    assert!(audible(&full[8000..8500]) && heard[6000..10000] == full[8000..12000]);
+
+    // A note held over the loop point ends there, like a note-off.
+    let t = song([500, 1500], [6000, 9000])?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == straight(&t)?[2000..8000]);
+    let ended = straight(&song([500, 1500], [6000, 8000])?)?;
+    assert!(audible(&ended[8000..8500]) && heard[6000..10000] == ended[8000..12000]);
+
+    // The voice is still holding when the low note starts the loop, so the
+    // low note strikes again on a fresh voice, as after a cold start.
+    let t = song([2000, 3000], [6000, 9000])?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == straight(&t)?[2000..8000]);
+    assert!(heard[6000..10000] == looped(&t, false)?[..4000]);
+
+    // A voice that is only releasing plays the low note over its release,
+    // as if the low note followed straight after.
+    let t = song([2000, 3000], [6000, 7000])?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == straight(&t)?[2000..8000]);
+    let edits = json!([{"path":["notes","again"],"value":note(48, [8000, 9000])}]);
+    let next = project(
+        &db,
+        json!({"op":"edit","actor":"author","expected":t,"edits":edits}),
+    )?;
+    let after = straight(&next["token"])?;
+    assert!(heard[6000..10000] == after[8000..12000]);
+
+    // A selection exported with its tail ends the held note at its end,
+    // like a note-off, and starts nothing after it.
+    let edits = json!([
+        {"path":["notes","high","span"],"value":[6000, 9000]},
+        {"path":["notes","again"]},
+        {"path":["notes","later"],"value":note(60, [8500, 9500])}
+    ]);
+    let t = project(
+        &db,
+        json!({"op":"edit","actor":"author","expected":next["token"],"edits":edits}),
+    )?["token"]
+        .clone();
+    let wav = d.path().join("kept.wav");
+    let out = philoop_music::project_with_registry(
+        &db,
+        json!({"op":"export","expected":t,"out":wav,"start":2000,"stop":8000}),
+        registry.clone(),
+    )?;
+    let kept: Vec<f32> = hound::WavReader::open(&wav)?
+        .samples::<f32>()
+        .collect::<Result<_, _>>()?;
+    assert!(out["frames"].as_u64().unwrap() > 6000 + 500);
+    let edits = json!([
+        {"path":["notes","high","span"],"value":[6000, 8000]},
+        {"path":["notes","later"]}
+    ]);
+    let ended = project(
+        &db,
+        json!({"op":"edit","actor":"author","expected":t,"edits":edits}),
+    )?;
+    let frames = kept.len() as u64 / 2;
+    let ended = render(
+        &db,
+        ended["token"].as_str().unwrap(),
+        2000,
+        2000 + frames,
+        registry.clone(),
+    )?;
+    assert!(kept == ended.into_iter().flatten().collect::<Vec<_>>());
     Ok(())
 }
 
@@ -1050,15 +1176,18 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         s.command(json!({"op":"play","context":true,"epoch":status["epoch"],"version":status["version"],"expected":status["token"],"visits":[[15472,16720],[5520,16128]],"repeat":true}))
     };
     play(&mut s)?;
-    for _ in 0..2 {
-        assert!(s.pull(1248)? == tail);
+    // After the loop point both voices keep releasing, as if the song had
+    // played on. A jump to the second visit restores the song's history.
+    let carried = &full[16128..17376];
+    for first in [&tail[..], carried] {
+        assert!(s.pull(1248)? == first);
         assert!(s.pull(10608)? == full[5520..16128]);
     }
     eprintln!("selection peak {peak}, both windows and repeats exact");
     s.command(json!({"op":"commit","version":s.status()["version"],"gesture":"later","edits":[{"path":["notes","future","pitch"],"value":70}]}))?;
     drain(&mut s)?;
     assert_eq!(s.status()["epoch"], 0);
-    assert!(s.pull(1248)? == tail);
+    assert!(s.pull(1248)? == carried);
     let mut change = json!({"op":"audition","version":s.status()["version"],"gesture":"earlier","edits":[{"path":["notes","b","pitch"],"value":75}]});
     s.command(change.clone())?;
     s.command(json!({"op":"cancel","version":s.status()["version"]}))?;
@@ -1071,14 +1200,17 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
     drain(&mut s)?;
     s.pull(10608)?;
     assert_eq!(s.status()["epoch"], 0);
+    // The edit arrived inside the second visit and the loop carries that
+    // pass on. The next jump to the second visit restores the new history.
     let revised = render(
         &db,
         s.status()["token"].as_str().unwrap(),
-        15472,
-        16720,
+        5520,
+        16128,
         registry.clone(),
     )?;
-    assert!(revised != tail && revised == s.pull(1248)?);
+    s.pull(1248)?;
+    assert!(revised != full[5520..16128] && revised == s.pull(10608)?);
     // A contextual restart is independent of how often the device pulled
     // between fader and note gestures. The 64-frame live ramp from 0.9
     // must not leak into the first sample of the next selection.
@@ -1106,6 +1238,7 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         16720,
         registry.clone(),
     )?;
+    s.command(json!({"op":"seek","context":true,"epoch":s.status()["epoch"],"version":s.status()["version"],"visits":[[15472,16720],[5520,16128]],"visit":0,"frame":15472,"repeat":true}))?;
     let fresh = s.pull(1248)?;
     eprintln!(
         "queued fader restart first sample {:?}, expected {:?}",
@@ -1124,14 +1257,16 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         s.poll();
     }
     assert_eq!(s.status()["epoch"], 0);
-    s.pull(10608)?;
+    // Playback was already in the second visit. After one more pass the
+    // jump to it restores the peer's history.
+    s.pull(10608 + 1248)?;
     assert!(
-        s.pull(1248)?
+        s.pull(10608)?
             == render(
                 &db,
                 peer["token"].as_str().unwrap(),
-                15472,
-                16720,
+                5520,
+                16128,
                 registry.clone()
             )?
     );

@@ -600,7 +600,8 @@ impl Worker {
         reference_pitch: &mut Option<f64>,
     ) -> Result<Vec<Value>> {
         let kind = input["kind"].as_str().context("Missing nudge target")?;
-        let frames = state["frames"].as_u64().context("Missing duration")?;
+        // The song grows to fit a nudge past its end.
+        let end = state["horizon"].as_u64().context("Missing horizon")?;
         let mut dx = input["dx"].as_i64().context("Missing offset")?;
         let mut dy = input["dy"].as_i64().context("Missing interval")?;
         let mut group = Vec::new();
@@ -609,7 +610,10 @@ impl Worker {
             let object = self.session.object(kind, id);
             let [left, right]: [u64; 2] = serde_json::from_value(object["span"].clone())
                 .context("The selection changed before this adjustment.")?;
-            dx = dx.clamp(-(left as i64), (frames - right) as i64);
+            dx = dx.clamp(
+                -(left as i64),
+                i64::try_from(end - right).unwrap_or(i64::MAX),
+            );
             let pitch = object["value"]["pitch"].as_i64().unwrap_or_default();
             dy = dy.clamp(-pitch, 127 - pitch);
             group.push((id, object, left, right, pitch));
