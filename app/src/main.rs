@@ -67,6 +67,12 @@ struct Studio {
     last_fader: Option<Id>,
     song: Option<Arc<Song>>,
     playing: bool,
+    // The MIDI clip that playback loops on its own, as in FL Studio's
+    // pattern mode, how far into it the loop is, in frames, and its length
+    // in ticks when the loop began.
+    looping: Option<String>,
+    loop_frame: u64,
+    loop_length: u64,
     // The session's dropout count when this playback began.
     dropouts_before: Option<u64>,
     play_rect: Rect,
@@ -148,6 +154,9 @@ impl Studio {
             last_fader: None,
             song: None,
             playing: false,
+            looping: None,
+            loop_frame: 0,
+            loop_length: 0,
             dropouts_before: None,
             play_rect: Rect::NOTHING,
             stop_pressed: false,
@@ -478,6 +487,9 @@ impl Studio {
             self.position = frame;
             return;
         }
+        // A song position while a clip loops switches back to the song, as
+        // a click on FL Studio's Playlist ruler does.
+        self.looping = None;
         if clear_range {
             self.send(json!({"op":"play","frame":frame,"repeat":self.repeat}));
             return;
@@ -513,6 +525,12 @@ impl Studio {
         if self.playing_file {
             return;
         }
+        // Like a click on FL Studio's Playlist ruler in pattern mode, a song
+        // position lets go of the open clip, so Space plays the song from
+        // there. A clip looping at the time gives way to the song.
+        if self.open_clip().is_some() {
+            self.unfocus();
+        }
         let frame = frame.min(s.frames - 1);
         let inside = self.range.is_some_and(|[a, b]| (a..b).contains(&frame))
             || s.regions
@@ -546,28 +564,43 @@ impl Studio {
         if range.is_some() && playlist {
             self.canvas.pick = timeline::Pick::None;
         }
+        // A clip looping on its own keeps playing. The range waits until
+        // you let go of the clip and the song plays.
         if changed
             && (self.playing_file
-                || self
-                    .control
-                    .as_ref()
-                    .is_some_and(session::Control::preparing))
+                || (self.looping.is_none()
+                    && self
+                        .control
+                        .as_ref()
+                        .is_some_and(session::Control::preparing)))
         {
             self.stop();
         }
-        let release =
-            self.playing && range.is_none() && (self.range.is_some() || !self.order.is_empty());
+        let song = self.playing && self.looping.is_none();
+        let release = song && range.is_none() && (self.range.is_some() || !self.order.is_empty());
         self.order.clear();
         self.range = range;
         if release {
             self.jump(self.position, true);
         }
         if let Some([a, _]) = range {
-            if !self.playing {
+            if !song {
                 self.position = a;
             } else if playlist && changed {
                 self.jump(a, false);
             }
+        }
+    }
+
+    /// Home: a clip looping on its own starts over, and the song returns to
+    /// its start or the range's.
+    fn restart(&mut self, s: &Song) {
+        self.visit = 0;
+        if self.playing && self.looping.is_some() {
+            self.stop_transport();
+            self.play();
+        } else {
+            self.jump(self.cue(s), false);
         }
     }
 
@@ -584,12 +617,64 @@ impl Studio {
         }
     }
 
+    /// The MIDI clip that Space loops on its own, like FL Studio's pattern
+    /// mode: the clip you opened in the docked editor. A song range waits
+    /// until you let go of it. A clip the followed agent shows you leaves
+    /// Space playing the song where the agent is.
+    fn open_clip(&self) -> Option<String> {
+        let d = self.song.as_ref()?.pages.as_ref()?;
+        self.pages
+            .open_clip(d)
+            .filter(|_| !self.pages.following)
+            .map(str::to_owned)
+    }
+
+    /// The length in ticks of the clip that loops.
+    fn looping_length(&self) -> Option<u64> {
+        let d = self.song.as_ref()?.pages.as_ref()?;
+        Some(d.playlist.patterns.get(self.looping.as_deref()?)?.length)
+    }
+
+    /// While playing, playback follows what Space would start now. Opening a
+    /// clip loops it from its start, opening another loops that one, and
+    /// letting go plays the song from its beginning, with no need to stop
+    /// and start again. A looping clip whose length changes starts over at
+    /// its new length.
+    fn follow_focus(&mut self) {
+        let Some(s) = self.song.clone().filter(|s| s.pages.is_some()) else {
+            return;
+        };
+        if !self.playing || self.playing_file {
+            return;
+        }
+        let open = self.open_clip();
+        let resized = open.is_some()
+            && open == self.looping
+            && self.looping_length() != Some(self.loop_length);
+        if open == self.looping && !resized {
+            return;
+        }
+        self.stop_transport();
+        if open.is_none() {
+            self.position = self.cue(&s);
+        }
+        self.play();
+    }
+
     fn play(&mut self) {
         if self.playing {
             self.send(json!({"op":"stop"}));
         } else {
             self.playing = true;
             self.status = "Starting…".into();
+            // With a clip open, play just that clip from its start, looping.
+            self.looping = self.open_clip();
+            if let Some(pattern) = self.looping.clone() {
+                self.loop_frame = 0;
+                self.loop_length = self.looping_length().unwrap_or_default();
+                self.send(json!({"op":"play","pattern":pattern,"repeat":true}));
+                return;
+            }
             let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
             if self.range.is_some() || !self.order.is_empty() {
                 cmd["visits"] = self.visits()
@@ -622,8 +707,7 @@ impl Studio {
                 if key == Key::Space && !repeat {
                     self.play();
                 } else if key == Key::Home {
-                    self.visit = 0;
-                    self.jump(self.cue(s), false);
+                    self.restart(s);
                 } else if modifiers.command {
                     match key {
                         Key::Z => {
@@ -764,8 +848,7 @@ impl Studio {
             "Return to start   Home",
             false,
         ) {
-            self.visit = 0;
-            self.jump(self.cue(s), false);
+            self.restart(s);
         }
         let center = pos2(x + 49., y);
         let play = target(ui, Rect::from_center_size(center, vec2(44., 44.)), "play")
@@ -804,14 +887,21 @@ impl Studio {
             self.repeat,
         ) {
             self.repeat = !self.repeat;
-            if self.playing && !self.playing_file {
+            // A clip playing on its own always loops.
+            if self.playing && !self.playing_file && self.looping.is_none() {
                 self.send(json!({"op":"repeat","repeat":self.repeat}))
             }
         }
         let clock = rect(x + 131., y - 22., if wide { 238. } else { 131. }, 44.);
         p.block(clock, 7, rgb(0x141518));
         p.outline(clock, 7, rgb(0x37383c));
-        let t = self.position.saturating_mul(1000) / s.rate;
+        // A clip looping on its own shows its own time, as in FL Studio.
+        let shown = if self.looping.is_some() {
+            self.loop_frame
+        } else {
+            self.position
+        };
+        let t = shown.saturating_mul(1000) / s.rate;
         let display = format!("{:02}:{:02}.{:03}", t / 60000, t / 1000 % 60, t % 1000);
         p.text(
             pos2(clock.left() + 14., y + 1.),
@@ -1104,6 +1194,7 @@ impl Studio {
             });
         self.dialogs(ctx, song.as_deref());
         self.finish_inspection(ctx);
+        self.follow_focus();
         drop(song);
         self.show_release();
         if self.pending() || self.playing {

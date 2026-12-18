@@ -11,7 +11,7 @@ playback admission never prints, replaces, bypasses or changes that node.
 
 ## Bypassing an insert
 
-The [Playlist](../../docs/editor.md#try-the-four-pages) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
+The [Playlist](../../docs/editor.md#try-the-three-pages) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
 
 While a live patch is parked, its dry signal passes unchanged. Each frame the session advances that patch once with silent input. Feedback rings decay on time, filter history follows silence and oscillators and automation keep running. A dry hit during bypass never enters the delayed signal. The patch costs one normal graph evaluation per sample while parked. Reconnecting requires no catch-up or file access. The change is immediate and can click if the dry and processed samples differ.
 

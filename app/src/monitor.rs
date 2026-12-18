@@ -95,8 +95,28 @@ impl Desk {
             let mut session = music::Session::open_native(&path, "agent", music::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
-            session.prepare(128, music::Output::Manual, self.grants.registry())?;
-            session.command(json!({"op":"play","context":true,"version":state["version"],"expected":token,"epoch":state["epoch"],"visits":cmd["visits"],"repeat":cmd["repeat"]==true}))?;
+            let mut play = json!({"op":"play","context":true,"version":state["version"],"expected":token,"epoch":state["epoch"]});
+            if let Some(pattern) = cmd.get("pattern") {
+                // Pattern mode loops one MIDI clip on its own, as the
+                // desktop does with a clip open.
+                ensure!(
+                    cmd.get("visits").is_none(),
+                    "A pattern loops on its own. Omit visits."
+                );
+                let pattern = pattern.as_str().context("Expected a pattern ID")?;
+                session.prepare_pattern(
+                    pattern,
+                    128,
+                    music::Output::Manual,
+                    self.grants.registry(),
+                )?;
+                play["repeat"] = json!(true);
+            } else {
+                session.prepare(128, music::Output::Manual, self.grants.registry())?;
+                play["visits"] = cmd["visits"].clone();
+                play["repeat"] = json!(cmd["repeat"] == true);
+            }
+            session.command(play)?;
             session.monitor_head()?;
             let mut result = json!({});
             self.retire_monitor(&mut result);

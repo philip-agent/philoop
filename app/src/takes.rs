@@ -90,7 +90,7 @@ impl Desk {
             for required in choices[*index]["requires"].as_array().into_iter().flatten() {
                 ensure!(
                     seen.contains(&(required.as_u64().unwrap() as usize)),
-                    "Select the entire pattern and its placement together, or the print with its graph and media"
+                    "Select the whole MIDI clip and its copy together, or the print with its graph and media"
                 );
             }
         }
@@ -251,20 +251,20 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
                         .unwrap_or_default();
                     if assigned != parent && assigned != id && !siblings(key) {
                         blocked =
-                            Some("Placement changed independently. Review its current pattern.");
+                            Some("This copy changed independently. Review its current MIDI clip.");
                         continue;
                     }
                     let live = &now["patterns"][assigned];
                     if edit["value"]["variation_of"] == parent && live.is_object() {
                         if current.is_some() && assigned != id {
-                            blocked = Some("Pattern ID already in use.");
+                            blocked = Some("MIDI clip ID already in use.");
                             continue;
                         }
                         if merged_from
                             .replace(assigned)
                             .is_some_and(|prior| prior != assigned)
                         {
-                            blocked=Some("The proposed pattern combines distinct local variations. Compare them separately.");
+                            blocked=Some("The proposed MIDI clip combines distinct local variations. Compare them separately.");
                             continue;
                         }
                         edit["value"] =
@@ -272,7 +272,7 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
                         conflict = !conflicts.is_empty();
                     } else if live != previously {
                         blocked = Some(
-                            "The shared pattern was edited. Review this independent replacement.",
+                            "The shared MIDI clip was edited. Review this independent replacement.",
                         );
                     }
                 }
@@ -396,9 +396,7 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
                     .as_str()
                     .is_some_and(|name| recipe["inputs"].get(name).is_some());
             let media = matches!(p[0].as_str(), Some("takes" | "clips" | "tracks")) && p[1] == *id;
-            let detail = p[0] == "playlist"
-                && matches!(p[1].as_str(), Some("lanes" | "recipes"))
-                && (p[2].is_null() || p[2] == *id);
+            let detail = p[0] == "playlist" && p[1] == "recipes" && (p[2].is_null() || p[2] == *id);
             if media || detail || input {
                 group.insert(j);
                 group.extend(
@@ -431,18 +429,18 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
         let mut notes = vec![];
         for (id, place) in &list.placements {
             let pattern = &list.patterns[&place.pattern];
-            if list.samplers.contains_key(&pattern.instrument) {
+            // The track's sampler or instrument plays the clip.
+            if list.samplers.values().any(|s| s.track == pattern.track) {
                 continue;
             }
-            let prior = original.placements.get(id);
+            let prior = original
+                .placements
+                .get(id)
+                .filter(|p| p.tick == place.tick)
+                .and_then(|p| original.patterns.get(&p.pattern))
+                .filter(|p| p.track == pattern.track);
             for (key, n) in &pattern.events {
-                if prior.is_some_and(|p| p.tick == place.tick)
-                    && prior
-                        .and_then(|p| original.patterns.get(&p.pattern))
-                        .is_some_and(|p| {
-                            p.instrument == pattern.instrument && p.events.get(key) == Some(n)
-                        })
-                {
+                if prior.is_some_and(|p| p.events.get(key) == Some(n)) {
                     continue;
                 }
                 let at = place.tick.saturating_add(n.tick);
@@ -450,7 +448,7 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
                     at,
                     at.saturating_add(n.duration),
                     n.pitch,
-                    pattern.instrument.clone(),
+                    pattern.track.clone(),
                     format!("{id}/{key}"),
                 ));
             }

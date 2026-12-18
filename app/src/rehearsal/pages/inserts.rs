@@ -87,7 +87,7 @@ fn signal(pulse: bool) -> (Desktop, String, Vec<[f32; 2]>) {
     wavefile(&d, "Probe", &x);
     let t = token(&d);
     d.app
-        .send(json!({"op":"import","path":d.dir.path().join("Probe.wav"),"start":0,"lane":0}));
+        .send(json!({"op":"import","path":d.dir.path().join("Probe.wav"),"start":0}));
     settle(&mut d, &t);
     let key = full(&d)["score"]["clips"]
         .as_object()

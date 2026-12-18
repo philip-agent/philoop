@@ -79,6 +79,23 @@ impl Desktop {
             .iter()
             .any(|c| matches!(c, ViewportCommand::CancelClose))
     }
+    /// Drop a file from the desktop at a point, as a window system would.
+    fn drop_file(&mut self, pos: Pos2, path: PathBuf) {
+        self.motion(pos);
+        let ctx = self.app.ctx.clone();
+        let mut raw = RawInput {
+            screen_rect: Some(rect(0., 0., 1536., 960.)),
+            events: vec![Input::PointerMoved(pos)],
+            dropped_files: vec![DroppedFile {
+                path: Some(path),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
+        let _ = ctx.run(raw, |ctx| self.app.draw(ctx));
+        self.check();
+    }
     fn frame_output(&mut self, events: Vec<Input>, close: bool) -> FullOutput {
         let ctx = self.app.ctx.clone();
         let mut raw = RawInput {

@@ -242,8 +242,8 @@ fn main() -> Result<()> {
         {"path":["tracks","bass"],"value":{"instruments":["low"]}},
         {"path":["instruments","low"],"value":{"op":"stock","params":{"attack":0.005}}},
         {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
-        {"path":["playlist","patterns","riff"],"value":{"length":3840,"instrument":"low","name":"Bass","events":{"x":{"tick":0,"duration":240,"velocity":92,"pitch":38}}}},
-        {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"lane":2}}
+        {"path":["playlist","patterns","riff"],"value":{"length":3840,"name":"Bass","track":"bass","events":{"x":{"tick":0,"duration":240,"velocity":92,"pitch":38}}}},
+        {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0}}
     ]}),false)?;
     let player = d.request(
         &json!({"op":"fork","paired":true,"token":v["token"]}),

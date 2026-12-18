@@ -33,7 +33,8 @@ fn hits(d: &Desktop) -> usize {
 #[test]
 fn a_real_slow_read_does_not_block_the_next_hit() {
     let mut d = open();
-    click(&mut d, "Material");
+    click(&mut d, "Playlist");
+    click(&mut d, "beat0");
     click(&mut d, "pad-38-2");
     saved(&mut d);
     assert_eq!(hits(&d), 14);
@@ -44,7 +45,7 @@ fn a_real_slow_read_does_not_block_the_next_hit() {
     db.execute_batch("BEGIN EXCLUSIVE").unwrap();
     click(&mut d, "inspect-sound");
     assert!(d.app.bench.busy);
-    click(&mut d, "Material");
+    click(&mut d, "Playlist");
     click(&mut d, "pad-38-3");
     assert_eq!(hits(&d), 15);
     assert!(!d.app.bench.busy && d.app.pending());
@@ -60,17 +61,15 @@ fn a_real_slow_read_does_not_block_the_next_hit() {
 #[test]
 fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     let mut d = open();
+    // Space loops the open clip, and its new hits play as it loops.
+    click(&mut d, "Playlist");
+    click(&mut d, "beat0");
     d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
     d.pull(4096);
     let lock = lock_writer(&d);
     let (tx, rx) = hold(&mut d);
-    for key in [
-        "Material",
-        "pad-38-2",
-        "Controls",
-        "Glass Keys",
-        "inspect-sound",
-    ] {
+    for key in ["pad-38-2", "Controls", "Glass Keys", "inspect-sound"] {
         click(&mut d, key);
     }
     assert!(d.app.playing && !d.app.bench.busy);
@@ -87,7 +86,7 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     assert_eq!(d.status()["frame"], 4096);
     d.pull(4096);
     let lock = lock_writer(&d);
-    click(&mut d, "Material");
+    click(&mut d, "Playlist");
     click(&mut d, "pad-38-3");
     assert_eq!(hits(&d), 15);
     d.pull(512);
@@ -99,7 +98,7 @@ fn leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play() {
     saved(&mut d);
     assert!(d.app.dialog == Dialog::None && d.app.playing);
     assert_eq!(hits(&d), 15);
-    let reference = d.reference();
+    let reference = looped(&d, "beat", 56704);
     assert_eq!(d.status()["frame"], 8704);
     compare(&d.pull(48000), &reference[8704..56704]);
     assert_eq!(d.status()["gaps"], 0);
@@ -113,7 +112,8 @@ fn inspection_waits_without_a_modal_and_follows_only_the_requested_track() {
         let mut d = open();
         let writer = lock_writer(&d);
         for key in [
-            "Material",
+            "Playlist",
+            "beat0",
             "pad-38-2",
             "Controls",
             "Glass Keys",

@@ -4,25 +4,24 @@ Call `arrange(project, score)` or send `{"op":"arrange","project":...,"score":..
 
 ## Playlist
 
-The optional `score.playlist` object stores reusable musical material. This fragment assumes a take named Kick and a mixer track named drums.
+The optional `score.playlist` object stores reusable musical material on tracks. This fragment assumes a take named Kick and a mixer track named drums.
 
 ```json
 {
   "samplers":{"kit":{"track":"drums","pads":{"36":{"take":"Kick","frames":12000}}}},
-  "patterns":{"beat":{"name":"Pulse","instrument":"kit","length":3840,
+  "patterns":{"beat":{"name":"Pulse","track":"drums","length":3840,
     "events":{"one":{"tick":0,"duration":240,"pitch":36,"velocity":110}}}},
-  "placements":{"first":{"pattern":"beat","tick":0,"lane":2}},
+  "placements":{"first":{"pattern":"beat","tick":0}},
   "markers":{"Opening":0},
-  "lanes":{},
   "renders":{}
 }
 ```
 
-Use 960 ticks per quarter note. Event ticks are relative to the pattern. Placement ticks are absolute. The tempo map resolves both at playback and export. A pattern holds events for one instrument. Multiple placements share the events. The sampler maps each pitch to a pinned take, with one-shot length in frames. Ordinary instrument notes use their duration in ticks. Tails can outlast a placement up to the end of the song.
+Use 960 ticks per quarter note. Event ticks are relative to the pattern. Placement ticks are absolute. The tempo map resolves both at playback and export. The desktop calls a pattern a MIDI clip. Each pattern belongs to one `track`, as in a track-based DAW, and every sampler and instrument on that track plays it, like the layers of an instrument rack. On a sampler track a note without a pad stays silent, like a drum rack. Each placement repeats the pattern on its track at a tick, and these linked copies share the events. `move_placement` changes a placement's tick. `move_pattern` moves a pattern, with every placement, to another track. `clone_to_track` copies one placement onto another track at the same tick as a new pattern with its own events. `delete_pattern` removes a pattern with every placement. A variation made for one placement is a pattern of its own and stays. A track needs an instrument or sampler to take a pattern, even one with no placements. The sampler maps each pitch to a pinned take, with one-shot length in frames. Ordinary instrument notes use their duration in ticks. Tails can outlast a placement up to the end of the song.
 
-The optional top-level `meter` sets the time signature as `[beats, unit]`, for example `[3,4]` or `[6,8]`. It defaults to `[4,4]` and allows 1 to 16 beats over a unit of 1, 2, 4, 8 or 16. Bar lines, bar numbers and the length of a new pattern follow it. 6/8, 9/8 and 12/8 count dotted beats. Ticks and the tempo map still count quarter notes, so changing the meter never moves an event or changes the sound.
+The optional top-level `meter` sets the time signature as `[beats, unit]`, for example `[3,4]` or `[6,8]`. It defaults to `[4,4]` and allows 1 to 16 beats over a unit of 1, 2, 4, 8 or 16. Bar lines, bar numbers and the length of a new MIDI clip follow it. 6/8, 9/8 and 12/8 count dotted beats. Ticks and the tempo map still count quarter notes, so changing the meter never moves an event or changes the sound.
 
-Use `markers` for named frame positions and `lanes` for ordinary clip IDs mapped to display lanes 0–255. Lanes and markers leave routing and sound unchanged. A rendered track stores its parked clips, instrument, sampler and effect assignments plus the replacement clip ID under `renders`. Restore the live track before changing its instruments, inserts or routing. The workspace checks the original channel layout when saving a pattern or sampler edit. Remove individual placements or patterns to clear music while preserving the Playlist.
+Use `markers` for named frame positions. Markers leave routing and sound unchanged. An audio clip plays through its `track`, or `backing` when it has none. Earlier Playlists kept display `lanes` apart from the sounding track, tied each pattern to one `instrument`, or let each placement choose its own `track`. Philoop no longer opens those songs. A rendered track stores its parked clips, instrument, sampler and effect assignments plus the replacement clip ID under `renders`. Restore the live track before changing its instruments, inserts or routing. While rendered, a track holds only its printed clip and takes no new placements or audio. Placements already on it stay silent until you restore it. The workspace checks the original channel layout when saving a pattern or sampler edit. Remove individual placements or patterns to clear music while preserving the Playlist.
 
 Philoop expands placements into transient `@pattern/` notes and clips for playback and compilation. Edit the pattern events or placement IDs in the score. The reserved prefix prevents collisions. Each compilation accepts up to 262,144 placed events. The workspace stores inverse receipts for Playlist edits. Only explicit reversals cancel corresponding changes in overlap checks.
 

@@ -97,12 +97,26 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let mut tracks = vec![];
     let mut voices = HashMap::new();
     let mut ids = HashMap::new();
-    let names = score["tracks"]
+    // Tracks that play an instrument or sampler come first, then audio tracks,
+    // so a new audio track lands at the bottom of the Playlist and mixer.
+    let list = &score["playlist"];
+    let voiced = |id: &str| {
+        score["tracks"][id]["instruments"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+            || list["renders"].get(id).is_some()
+            || list["samplers"]
+                .as_object()
+                .is_some_and(|m| m.values().any(|s| s["track"] == id))
+    };
+    let mut names: Vec<&str> = score["tracks"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
         .map(String::as_str)
-        .filter(|k| *k != "backing");
+        .filter(|k| *k != "backing")
+        .collect();
+    names.sort_by_key(|id| !voiced(id));
     for id in std::iter::once("backing").chain(names) {
         let row = &score["tracks"][id];
         let name = row["name"]

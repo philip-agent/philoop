@@ -342,6 +342,10 @@ impl Desk {
                                     | "set_pattern_hit"
                                     | "edit_patch"
                                     | "clone_pattern"
+                                    | "move_placement"
+                                    | "move_pattern"
+                                    | "clone_to_track"
+                                    | "delete_pattern"
                                     | "edit"
                                     | "reverse_edit"
                             )
@@ -451,7 +455,8 @@ impl Desk {
         };
         match op {
             "route_effect" | "set_hit" | "set_pattern_hit" | "arrange" | "edit_patch"
-            | "clone_pattern" | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
+            | "clone_pattern" | "move_placement" | "move_pattern" | "clone_to_track"
+            | "delete_pattern" | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
                 self.arrangement(&view, cmd, actor)
             }
             "preview_revert" => {
@@ -536,7 +541,7 @@ impl Desk {
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "take_links" => music::take_links(&path),
             "show_workspace" if !desktop => {
-                let page = cmd["page"].as_u64().context("Choose page 1 to 4")?;
+                let page = cmd["page"].as_u64().context("Choose page 1 to 3")?;
                 let frame = cmd["frame"]
                     .as_u64()
                     .filter(|f| Some(*f) < view["frames"].as_u64())
@@ -710,6 +715,20 @@ impl Desk {
                 run(json!({"op":"edit","edits":edits}))
             }
             "import" | "print_graph" => {
+                reject_lane(
+                    cmd,
+                    "Supply track to add the audio to an existing track, or leave it out for a new track.",
+                )?;
+                // Like dropping audio on a DAW track. Without one the file
+                // gets its own new track, named after it.
+                let track = cmd
+                    .get("track")
+                    .map(|v| v.as_str().context("Expected a track ID"))
+                    .transpose()?;
+                ensure!(
+                    track.is_none_or(|id| view["score"]["tracks"][id].is_object()),
+                    "Unknown track"
+                );
                 let printed = if op == "print_graph" {
                     ensure!(
                         view["score"].get("playlist").is_some(),
@@ -761,26 +780,21 @@ impl Desk {
                     .context("Missing filename")?
                     .to_string_lossy();
                 finish_import(&path, &name, &before, copy, || {
-                    let mut edits = vec![
-                        json!({"path":["tracks",key],"value":{"name":title}}),
+                    let mut edits = vec![];
+                    if track.is_none() {
+                        edits.push(json!({"path":["tracks",key],"value":{"name":title}}));
+                    }
+                    edits.extend([
                         json!({"path":["takes",key],"value":name}),
-                        json!({"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}),
-                    ];
-                    if view["score"].get("playlist").is_some() {
+                        json!({"path":["clips",key],"value":{"take":key,"track":track.unwrap_or(&key),"span":[start,end]}}),
+                    ]);
+                    if let Some(result) = &printed {
                         let mut playlist = music::playlist::Playlist::read(&view["score"])?;
-                        let lane = cmd
-                            .get("lane")
-                            .map(|v| v.as_u64().context("Expected lane"))
-                            .transpose()?
-                            .unwrap_or_default();
-                        playlist.lanes.insert(key.clone(), lane.try_into()?);
-                        if let Some(result) = &printed {
-                            ensure!(
-                                start + wave_frames <= frames,
-                                "The print would exceed the song duration"
-                            );
-                            playlist.recipes.insert(key.clone(), result.recipe.clone());
-                        }
+                        ensure!(
+                            start + wave_frames <= frames,
+                            "The print would exceed the song duration"
+                        );
+                        playlist.recipes.insert(key.clone(), result.recipe.clone());
                         edits.push(playlist.edit());
                     }
                     let request = json!({"op":"edit","actor":actor,"expected":token,"files":{name.clone():before},"edits":edits,
@@ -800,6 +814,15 @@ impl Desk {
             _ => bail!("Unknown authoring operation {op}"),
         }
     }
+}
+
+/// Earlier Playlists drew clips and renders on lanes apart from their track.
+fn reject_lane(cmd: &Value, hint: &str) -> Result<()> {
+    ensure!(
+        cmd.get("lane").is_none(),
+        "Playlist lanes were replaced by tracks. {hint}"
+    );
+    Ok(())
 }
 
 fn finish_import(

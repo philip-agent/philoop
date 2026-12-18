@@ -165,8 +165,8 @@ pub(crate) fn visual(e: &Value) -> bool {
     };
     p.iter().all(Value::is_string)
         && p.first().is_some_and(|v| v == "playlist")
-        && ((p.len() == 4 && p[1] == "placements" && p[3] == "lane")
-            || ((2..=3).contains(&p.len()) && matches!(p[1].as_str(), Some("lanes" | "markers"))))
+        && (2..=3).contains(&p.len())
+        && p[1] == "markers"
 }
 
 pub(crate) fn live_parameters(kind: &str, node: &Value) -> bool {
@@ -290,6 +290,55 @@ impl Score {
             solos,
         })
     }
+    /// FL Studio's pattern mode plays one MIDI clip on its own. This is the
+    /// song holding only that clip, once from the start, so its own track
+    /// plays it through the track's instrument, inserts and fader. Every
+    /// other track is muted, and no audio clip or backing plays. Returns
+    /// the score and the clip's span in frames.
+    pub(crate) fn pattern_loop(&self, pattern: &str) -> Result<(Self, [u64; 2])> {
+        let list = crate::playlist::Playlist::read(&self.raw)?;
+        let clip = list
+            .patterns
+            .get(pattern)
+            .context("That MIDI clip is gone")?;
+        let name = self.raw["tracks"][&clip.track]["name"]
+            .as_str()
+            .unwrap_or(&clip.track);
+        ensure!(
+            !list.renders.contains_key(&clip.track),
+            "Restore {name} to live playback to hear its MIDI clips"
+        );
+        let mut raw = self.authored();
+        raw["playlist"]["placements"] = json!({"loop":{"pattern":pattern,"tick":0}});
+        // A rendered track keeps its print, muted below.
+        let prints: BTreeSet<&str> = list.renders.values().map(|r| r.clip.as_str()).collect();
+        if let Some(clips) = raw.get_mut("clips").and_then(Value::as_object_mut) {
+            clips.retain(|id, _| prints.contains(id.as_str()));
+        }
+        if let Some(notes) = raw.get_mut("notes").and_then(Value::as_object_mut) {
+            notes.clear();
+        }
+        if let Some(tracks) = raw.get_mut("tracks").and_then(Value::as_object_mut) {
+            for (id, row) in tracks.iter_mut() {
+                if let Some(row) = row.as_object_mut() {
+                    row.remove("solo");
+                    if *id != clip.track {
+                        row.insert("mute".into(), json!(true));
+                    }
+                }
+            }
+        }
+        let mut score = Self::load(json!({
+            "score":raw, "rate":self.rate, "frames":self.frames,
+            "layout":self.layout.rules, "files":self.files, "output":self.output,
+            "clip_inputs":self.clip_inputs, "backing":crate::arrange::silence(),
+        }))?;
+        score.rides = self.rides.clone();
+        let end = crate::playlist::frame(&score.raw, self.rate, clip.length)?.min(self.frames);
+        ensure!(end > 0, "That MIDI clip is shorter than a frame");
+        Ok((score, [0, end]))
+    }
+
     pub fn validate_layout(&self) -> Result<()> {
         if let Some((_, msg)) = self.layout.invalid.first_key_value() {
             return Err(LayoutConflict(msg.clone()).into());
@@ -669,7 +718,7 @@ impl Score {
                     || (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
                     || (path[0] == "tracks" && path[2].is_null());
             }
-            // A live row edit can invalidate a lane, render or sampler even
+            // A live row edit can invalidate a render or sampler even
             // if the clip itself still validates. Check the final transaction.
             if check_playlist && self.raw.get("playlist").is_some() {
                 crate::playlist::Playlist::read(&self.raw)?.validate(
