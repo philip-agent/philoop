@@ -6,7 +6,7 @@ use std::fs;
 const EARLY: &str = "0.000187499999999999999";
 
 fn song() -> Value {
-    json!({"op":"create","rate":48000,"frames":128,"score":{
+    json!({"op":"create","rate":48000,"score":{
         "tracks":{"l":{"instruments":["tone"]}},
         "instruments":{"tone":{"op":"stock","params":{"wave":"square","attack":0,"release":0,"gain":0.5}}},
         "notes":{"a":{"span":[0,55],"instrument":"tone","velocity":127,"pitch":69}},

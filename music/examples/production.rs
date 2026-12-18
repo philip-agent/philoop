@@ -24,10 +24,7 @@ fn main() -> Result<()> {
                 "span":[{"beat":beat},{"beat":beat+1}]});
         }
     }
-    let start = project(
-        &db,
-        json!({"op":"create","rate":16000,"frames":72000,"score":score}),
-    )?;
+    let start = project(&db, json!({"op":"create","rate":16000,"score":score}))?;
     let mut items = vec![];
     let mut head = start;
     for (name, pitch) in [("first", 64), ("second", 65)] {

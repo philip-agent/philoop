@@ -66,7 +66,7 @@ fn build_request(d: &Value) -> Value {
 fn review_without_toolchain() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("author.db");
-    let head = cold(&db, &[json!({"op":"create","frames":8195})])?;
+    let head = cold(&db, &[json!({"op":"create"})])?;
     let desc = cold(&db, &[json!({"op":"describe"})])?;
     assert_eq!(
         desc["processor"]["languages"],
@@ -154,7 +154,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("song.sqlite");
     let db = db.as_path();
-    let start = cold(db, &[json!({"op":"create","frames":8195})])?;
+    let start = cold(db, &[json!({"op":"create"})])?;
     let mut builds = vec![];
     for id in ["pulse", "shimmer"] {
         let draft = cold(
@@ -359,7 +359,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
 fn typed_identifiers_preserve_literal_source_and_comparison() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("bindings.db");
-    let v = cold(&db, &[json!({"op":"create","frames":256})])?;
+    let v = cold(&db, &[json!({"op":"create"})])?;
     // Micro sign and Greek small mu bind the same Python variable. The
     // authored codepoint sequence and line endings still identify this take.
     let source="def tick(rate: float, level: float) -> float:\r\n    \u{b5} = 0.125\r\n    \u{3bc} = 0.25\r\n    if level != 0.5:\r\n        return \u{b5} + \u{3bc}\r\n    return 0.0\r\n";

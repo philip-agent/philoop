@@ -679,14 +679,16 @@ impl Desk {
                 // A direct request has just verified its own token. Establish
                 // the comparison baseline only when we actually return audio.
                 // The MCP lease instead keeps its original approved scope.
-                // Cover the song and its longest tail, so echoes after the end
-                // stay audible.
+                // Cover the song as it is now and its longest tail, so music
+                // added after the first listen and echoes after the end stay
+                // audible.
                 let tail =
                     music::length::MAX_TAIL_SECONDS * view["rate"].as_u64().context("rate")?;
-                let reach = view["frames"].as_u64().context("frames")? + tail;
+                let spans = json!([[0, view["frames"].as_u64().context("frames")? + tail]]);
                 let mut listener = self.listener.take().unwrap_or_else(|| {
-                    listen::Listener::new(&path, &view, json!([[0, reach]]), self.grants.clone())
+                    listen::Listener::new(&path, &view, spans.clone(), self.grants.clone())
                 });
+                listener.follow(spans);
                 let result = listener.call(
                     cmd.get("arguments").unwrap_or(&json!({})),
                     None,

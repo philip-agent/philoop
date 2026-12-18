@@ -95,6 +95,77 @@ impl Note {
     }
 }
 
+/// The names of Philoop's private folders in the temporary directory start
+/// with these: one for each audio note's takes, and one for each harness run
+/// with the copies of the notes it hears.
+pub const NOTE_FOLDER: &str = "philoop-note-";
+pub const RUN_FOLDER: &str = "philoop-listen-";
+/// Each private folder holds a lock on this file for as long as it exists.
+/// The system releases the lock when Philoop stops, even in a crash.
+const LOCK: &str = "folder.lock";
+
+/// A private folder in the temporary directory, named with one of the
+/// prefixes above. Dropping it deletes the folder. If Philoop stops first,
+/// the next start deletes it.
+pub struct Folder {
+    lock: Option<fs::File>,
+    path: PathBuf,
+}
+
+impl Folder {
+    pub fn new(path: PathBuf) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&path)?;
+        let mut folder = Self { lock: None, path };
+        // Lock the file before it takes its name, so a start never finds
+        // the lock free while the folder is in use.
+        let next = folder.path.join("folder.next");
+        let lock = fs::File::create_new(&next)?;
+        lock.try_lock()?;
+        fs::rename(next, folder.path.join(LOCK))?;
+        folder.lock = Some(lock);
+        Ok(folder)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // Release the lock first, as a crash would, then delete everything.
+        drop(self.lock.take());
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Delete the private folders in `temp` that a Philoop left behind when it
+/// stopped without cleaning up. Folders that another running Philoop holds
+/// stay, and so does everything else.
+pub fn reclaim(temp: &Path) {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let ours = [NOTE_FOLDER, RUN_FOLDER]
+            .iter()
+            .any(|p| name.to_string_lossy().starts_with(p))
+            && entry.file_type().is_ok_and(|t| t.is_dir());
+        // Only a stopped owner leaves the lock free.
+        if ours && fs::File::open(path.join(LOCK)).is_ok_and(|f| f.try_lock().is_ok()) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 /// The length, rounded to milliseconds, and SHA-256 that identify saved bytes.
 pub fn describe(note: &Note, bytes: &[u8]) -> Value {
     let millis = note.samples.len() as u64 * 1000 / note.rate as u64;

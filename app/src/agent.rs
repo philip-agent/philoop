@@ -858,8 +858,7 @@ impl Studio {
         if self.playing {
             self.stop();
         }
-        self.playing = true;
-        self.playing_file = true;
+        self.start_transport(true);
         self.agent.playing = Some((file.clone(), Instant::now()));
         self.send(json!({"op":"play_file","path":file}));
     }

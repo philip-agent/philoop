@@ -77,10 +77,9 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
             }
         }
     }
-    let frames = music::length::end(&score, RATE, 1)?;
     let view = music::project(
         path,
-        json!({"op":"create","frames":frames,"rate":RATE,"score":score,"files":files,"shared":true}),
+        json!({"op":"create","rate":RATE,"score":score,"files":files,"shared":true}),
     )?;
     publish_song(path, field(&view, "token")?, &original)?;
     Ok(())

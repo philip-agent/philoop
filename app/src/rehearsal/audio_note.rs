@@ -4,17 +4,45 @@ use super::pages::{click, open, saved};
 use super::*;
 use philoop::note::Note;
 
-/// The workspace build places the audio helper beside this test's folder.
+/// The workspace build places the audio helper in Cargo's profile folder,
+/// somewhere above the folder this test runs from.
 fn helper() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let release = exe.parent().unwrap().parent().unwrap();
-    let path = release.join(format!("philoop-output{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        path.is_file(),
-        "Build the workspace first. Missing {}",
-        path.display()
-    );
-    path
+    let name = format!("philoop-output{}", std::env::consts::EXE_SUFFIX);
+    above(&exe, &name).unwrap_or_else(|| {
+        panic!(
+            "Build the workspace first. Missing {name} above {}",
+            exe.display()
+        )
+    })
+}
+
+// The nearest file called `name` in a folder above `exe`.
+fn above(exe: &std::path::Path, name: &str) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+#[test]
+fn the_helper_is_found_from_either_cargo_layout() {
+    let target = tempfile::tempdir().unwrap();
+    let release = target.path().join("release");
+    let name = format!("philoop-output{}", std::env::consts::EXE_SUFFIX);
+    // Older Cargo runs this test from deps, newer Cargo from deeper inside
+    // build. Both put the workspace programs in the profile folder.
+    let tests = [
+        release.join("deps/philoop-0123"),
+        release.join("build/philoop/0123/out/philoop-0123"),
+    ];
+    for test in &tests {
+        std::fs::create_dir_all(test.parent().unwrap()).unwrap();
+    }
+    std::fs::write(release.join(&name), b"").unwrap();
+    for test in &tests {
+        assert_eq!(above(test, &name), Some(release.join(&name)));
+    }
 }
 
 // A stereo hum, louder on the left, so mixing to mono is audible.

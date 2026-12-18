@@ -569,7 +569,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
     let run = nonce();
     let folder = env::temp_dir()
         .canonicalize()?
-        .join(format!("philoop-listen-{run}"));
+        .join(format!("{}{run}", note::RUN_FOLDER));
     ensure!(
         !folder.starts_with(root),
         "Choose a temporary directory outside the song"
@@ -730,21 +730,6 @@ impl Fence {
         Ok(())
     }
 }
-// The run's private folder and how many audio notes it staged.
-struct Staging(PathBuf, usize);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let notes = (1..=self.1).map(listen::note_file);
-        for file in ["scope.json", "owner.lock", "settings.json", "progress.json"]
-            .map(String::from)
-            .into_iter()
-            .chain(notes)
-        {
-            let _ = fs::remove_file(self.0.join(file));
-        }
-        let _ = fs::remove_dir(&self.0);
-    }
-}
 struct Job {
     child: Arc<Mutex<Child>>,
     stage: PathBuf,
@@ -754,7 +739,8 @@ struct Job {
     readers: thread::JoinHandle<()>,
     install: Option<Install>,
     progress: Value,
-    cleanup: Option<Staging>,
+    // The run's private folder, with its staged audio notes.
+    cleanup: Option<note::Folder>,
 }
 impl Job {
     fn stop(&mut self) {
@@ -1016,8 +1002,7 @@ impl Harness {
                 let mut c = program(Path::new(&argv[0]));
                 c.args(&argv[1..])
                     .current_dir(desk.path()?.parent().unwrap());
-                fs::create_dir(&plan.folder)?;
-                let stage = Staging(plan.folder.clone(), plan.notes.len());
+                let stage = note::Folder::new(plan.folder.clone())?;
                 let lease = fs::File::create_new(plan.folder.join("owner.lock"))?;
                 lease.try_lock()?;
                 let settings = &plan.info["listening"]["settings"];
@@ -1299,8 +1284,8 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
     }
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let stage = root.join("run");
-    fs::create_dir(&stage)?;
+    let stage = root.join(format!("{}test", note::RUN_FOLDER));
+    let folder = note::Folder::new(stage.clone())?;
     let owner = fs::File::create_new(stage.join("owner.lock"))?;
     owner.try_lock()?;
     let scope = stage.join("scope.json");
@@ -1312,7 +1297,7 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
     ]);
     let mut job = spawn(c, stage.clone(), None, Events::Text, None)?;
     let child = job.child.clone();
-    job.cleanup = Some(Staging(stage.clone(), 0));
+    job.cleanup = Some(folder);
     let mut h = Harness::default();
     h.active = Some(job);
     let fence = h.fence();
@@ -1326,6 +1311,9 @@ fn revoke_stops_the_selected_child_without_waiting_for_authoring() -> Result<()>
     fence.revoke();
     assert!(!scope.exists());
     assert!(fs::File::open(stage.join("owner.lock"))?.try_lock().is_ok());
+    // Listening has ended, but a start leaves the folder to its run.
+    note::reclaim(root);
+    assert!(stage.exists());
     drop(h);
     assert!(child
         .lock()

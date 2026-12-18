@@ -712,9 +712,10 @@ impl Studio {
                         hit.context_menu(|ui| self.clip_menu(ui, s, d, id));
                         // Clicking any lit copy of the clip in focus lets go of it,
                         // and every clip shows alike. A double-click, or a quicker
-                        // run of clicks, keeps the clicked copy open.
+                        // run of clicks, keeps the clicked copy open, so the first
+                        // click waits to see which it is.
                         if hit.clicked() && !(hit.double_clicked() || hit.triple_clicked()) && focused && !self.pages.replaced {
-                            self.unfocus();
+                            self.let_go_later(ui.ctx(), hit.rect);
                         } else if hit.clicked() || hit.double_clicked() || hit.drag_started() {
                             self.select_pattern(s, d, &place.pattern, id);
                         }
@@ -756,11 +757,12 @@ impl Studio {
                             continue;
                         }
                         if hit.clicked() && !(hit.double_clicked() || hit.triple_clicked()) && self.pages.audio == c.id {
-                            self.unfocus();
+                            self.let_go_later(ui.ctx(), hit.rect);
                         } else if hit.clicked() || hit.double_clicked() || hit.drag_started() {
                             self.choose_track(row.index);
                             self.pages.audio = c.id.clone();
                             self.pages.place.clear();
+                            self.pages.letting_go = None;
                             self.canvas.clip = Some(c.id.clone());
                             self.canvas.pick = timeline::Pick::Objects;
                         }

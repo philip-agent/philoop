@@ -1,7 +1,8 @@
 //! Record the musician's audio note through the separate audio helper. Only a
 //! click on the microphone opens the input device. The note stays in a private
 //! temporary folder until the musician deletes it, opens another song or quits.
-use philoop::note::{Note, SECONDS};
+//! A folder left by a crash goes at the next start.
+use philoop::note::{Folder, Note, NOTE_FOLDER, SECONDS};
 use philoop_engine::batch::session;
 use serde_json::{json, Value};
 use std::{
@@ -47,7 +48,7 @@ enum State {
 }
 
 pub struct AudioNote {
-    dir: tempfile::TempDir,
+    dir: Folder,
     pub note: Note,
     pub file: PathBuf,
     // The original file's name, for audio attached from outside Philoop.
@@ -214,7 +215,8 @@ pub fn clock(seconds: f64) -> String {
 
 impl AudioNote {
     pub fn new() -> std::io::Result<Self> {
-        let dir = tempfile::Builder::new().prefix("philoop-note-").tempdir()?;
+        let name = format!("{NOTE_FOLDER}{}", uuid::Uuid::new_v4().simple());
+        let dir = Folder::new(std::env::temp_dir().join(name))?;
         let file = dir.path().join("note.wav");
         Ok(Self {
             dir,
@@ -383,14 +385,20 @@ impl AudioNote {
     fn finish_take(&mut self, take: Take) -> Result<(), String> {
         let report = control(&take.token, "wait", 5.);
         let _ = control(&take.token, "release", 0.);
+        self.finalize(&take.path, report)
+    }
+
+    /// Add a finished take to the note with the helper's report, then delete
+    /// the take. A take with input glitches still keeps what it recorded.
+    fn finalize(&mut self, take: &Path, report: anyhow::Result<Value>) -> Result<(), String> {
         // A device error still leaves the finalized audio from before it.
         let kept = match &report {
             Ok(r) if !r.is_object() => Err(anyhow::anyhow!("The recording did not finish")),
             Ok(r) if r["frames"].as_u64() == Some(0) => Ok(false),
-            _ => self.keep(&take.path),
+            _ => self.keep(take),
         };
-        let _ = fs::remove_file(&take.path);
-        let mut sidecar = take.path.into_os_string();
+        let _ = fs::remove_file(take);
+        let mut sidecar = take.as_os_str().to_owned();
         sidecar.push(".json");
         let _ = fs::remove_file(sidecar);
         match (report, kept) {
@@ -428,6 +436,7 @@ impl Drop for AudioNote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{process::Stdio, time::Duration};
 
     fn write(path: &Path, rate: u32, channels: u16, frames: usize) {
         let mut wav = hound::WavWriter::create(
@@ -489,5 +498,121 @@ mod tests {
         write(&long, 8000, 1, 8000 * SECONDS as usize + 1);
         assert!(refused(&long).contains("2 minutes"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn a_take_with_input_glitches_keeps_its_audio() {
+        let mut note = AudioNote::new().unwrap();
+        let take = note.dir.path().join("take-1.wav");
+        write(&take, 48000, 2, 4800);
+        let expected = Note::read(&take).unwrap();
+        let mut sidecar = take.clone().into_os_string();
+        sidecar.push(".json");
+        // The helper's report for a whole take without gaps that lost some
+        // input in one device glitch.
+        let report = json!({"requested_frames":4800,"frames":4800,"gaps":[],
+            "input_xruns":1,"output_xruns":0,"complete":false});
+        fs::write(&sidecar, report.to_string()).unwrap();
+        // A spoken note keeps its audio and shows no error.
+        assert_eq!(note.finalize(&take, Ok(report)), Ok(()));
+        assert_eq!(note.note, expected);
+        assert_eq!(fs::read(&note.file).unwrap(), expected.wav().unwrap());
+        assert!(!take.exists() && !Path::new(&sidecar).exists());
+    }
+
+    #[test]
+    fn the_next_start_deletes_notes_a_crash_left_but_keeps_live_ones() {
+        const ROOT: &str = "PHILOOP_TEST_NOTE_ROOT";
+        if let Some(root) = std::env::var_os(ROOT) {
+            // A desktop with a recorded note, in its own temporary folder.
+            // It quits when its input closes, unless it is killed first.
+            let mut note = AudioNote::new().unwrap();
+            let take = note.dir.path().join("take-1.wav");
+            write(&take, 48000, 1, 4800);
+            note.keep(&take).unwrap();
+            let ready = Path::new(&root).join(format!("{}.ready", std::process::id()));
+            fs::write(ready, b"").unwrap();
+            let _ = std::io::stdin().read_to_end(&mut vec![]);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let notes = || -> Vec<PathBuf> {
+            fs::read_dir(root)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.join("note.wav").is_file())
+                .collect()
+        };
+        let start = || {
+            let mut child = crate::bridge::background_command(std::env::current_exe().unwrap())
+                .env(ROOT, root)
+                .env("TMP", root)
+                .env("TEMP", root)
+                .env("TMPDIR", root)
+                .args([
+                    "--exact",
+                    "agent::recorder::tests::the_next_start_deletes_notes_a_crash_left_but_keeps_live_ones",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let ready = root.join(format!("{}.ready", child.id()));
+            let begin = Instant::now();
+            while !ready.exists() {
+                assert!(child.try_wait().unwrap().is_none());
+                assert!(begin.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(10));
+            }
+            child
+        };
+        let mut crashed = start();
+        let orphan = notes().pop().unwrap();
+        let mut live = start();
+        let kept = notes().into_iter().find(|n| *n != orphan).unwrap();
+        // Killing a program runs none of its cleanup, as in a crash.
+        crashed.kill().unwrap();
+        crashed.wait().unwrap();
+        assert!(orphan.join("note.wav").is_file());
+        // A note's name alone never makes a file or folder Philoop's, and a
+        // crashed note's files stay under another name.
+        let unrelated = [
+            root.join(format!("{NOTE_FOLDER}idea.wav")),
+            root.join(format!("{NOTE_FOLDER}unlocked")).join("note.wav"),
+        ];
+        for path in &unrelated {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"keep").unwrap();
+        }
+        let copy = root.join("philoop-checks");
+        fs::create_dir(&copy).unwrap();
+        for file in fs::read_dir(&orphan).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+        }
+        // The system frees a stopped program's locks soon after it ends.
+        let begin = Instant::now();
+        while orphan.exists() {
+            assert!(
+                begin.elapsed() < Duration::from_secs(10),
+                "{} stays",
+                orphan.display()
+            );
+            philoop::note::reclaim(root);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(kept.join("note.wav").is_file());
+        for path in &unrelated {
+            assert_eq!(fs::read(path).unwrap(), b"keep");
+        }
+        assert!(copy.join("note.wav").is_file());
+        for child in [&crashed, &live] {
+            assert!(root.join(format!("{}.ready", child.id())).is_file());
+        }
+        // A Philoop that quits normally deletes its own notes.
+        drop(live.stdin.take());
+        assert!(live.wait().unwrap().success());
+        assert!(!kept.exists());
     }
 }

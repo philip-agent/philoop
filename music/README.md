@@ -19,7 +19,7 @@ Put the executable on PATH or invoke it by its full path. No runtime installatio
 
 ~~~sh
 philoop-score describe
-echo '{"op":"create","frames":48000,"score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"a":{"instrument":"bell","pitch":69,"velocity":100,"span":[0,24000]}}}}' | philoop-score song.sqlite
+echo '{"op":"create","score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"a":{"instrument":"bell","pitch":69,"velocity":100,"span":[0,24000]}}}}' | philoop-score song.sqlite
 echo '{"op":"inspect"}' | philoop-score song.sqlite
 ~~~
 

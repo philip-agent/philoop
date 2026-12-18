@@ -60,7 +60,7 @@ fn guide_failures_and_edges() -> Result<()> {
 #[test]
 fn seek_slices_preserve_observation_ids() -> Result<()> {
     let mut report = json!({"mode":"record","frames":800,"played_frames":600,"backing_frames":500,
- "route":[[40,160],[40,160]],"gaps":[],"graph":{"seeks":[{"frame":100,"position":70},{"frame":100,"position":118},{"frame":301,"position":0}]}});
+ "route":[[40,160],[40,160]],"gaps":[],"input_xruns":0,"graph":{"seeks":[{"frame":100,"position":70},{"frame":100,"position":118},{"frame":301,"position":0}]}});
     let fit = json!({"offset":22,"speed":1.002});
     let rows = passes(&report, "v", [41, 160], None)?;
     assert_eq!(rows.len(), 5);
@@ -78,7 +78,7 @@ fn seek_slices_preserve_observation_ids() -> Result<()> {
 }
 #[test]
 fn interpolation_monitor_and_dry_evidence() -> Result<()> {
-    let mut r = json!({"mode":"record","frames":30,"played_frames":30,"backing_frames":10,"route":[[0,10],[0,10],[0,10]],"gaps":[[10,20]],"monitor_gaps":[[0,12]]});
+    let mut r = json!({"mode":"record","frames":30,"played_frames":30,"backing_frames":10,"route":[[0,10],[0,10],[0,10]],"gaps":[[10,20]],"monitor_gaps":[[0,12]],"input_xruns":0});
     let rows = passes(&r, "v", [0, 10], None)?;
     assert!(rows[0]["clip"].is_object());
     assert_eq!(rows[1]["monitor_gaps"], json!([[10, 12]]));
@@ -92,6 +92,40 @@ fn interpolation_monitor_and_dry_evidence() -> Result<()> {
     assert_eq!(
         passes(&r, "v", [0, 10], Some(&json!({"offset":-1})))?[0]["reasons"],
         json!(["before_capture", "unknown_length", "unknown_gaps"])
+    );
+    Ok(())
+}
+#[test]
+fn input_glitch_leaves_the_take_without_exact_clips() -> Result<()> {
+    // A dropped capture packet moves every later frame earlier by its length,
+    // so frame 24000 of the take may have played against a later backing frame.
+    let mut r = json!({"mode":"record","frames":48000,"played_frames":48000,"backing_frames":48000,
+        "route":[[0,48000]],"gaps":[],"monitor_gaps":[],"input_xruns":1,"complete":false});
+    let rows = passes(&r, "v", [24000, 25000], None)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["capture"], json!([24000, 25000]));
+    assert_eq!(rows[0]["reasons"], json!(["uncertain_input_timing"]));
+    assert!(rows[0]["clip"].is_null());
+    let request = json!({"op":"punch","report":r,"take":"v","region":[24000,25000]});
+    for error in [
+        punch(&r, "v", [24000, 25000], 0, None).unwrap_err(),
+        project(Path::new("."), request).unwrap_err(),
+    ] {
+        assert!(
+            format!("{error:#}").contains("uncertain_input_timing"),
+            "{error:#}"
+        );
+    }
+    r["input_xruns"] = json!(0);
+    r["complete"] = json!(true);
+    assert_eq!(
+        punch(&r, "v", [24000, 25000], 0, None)?,
+        json!({"take":"v","span":[24000,25000],"offset":24000,"speed":1.0})
+    );
+    r.as_object_mut().unwrap().remove("input_xruns");
+    assert_eq!(
+        passes(&r, "v", [24000, 25000], None)?[0]["reasons"],
+        json!(["unknown_xruns"])
     );
     Ok(())
 }
@@ -137,7 +171,7 @@ fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Resu
     let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"stock"}},"notes":notes});
     project(
         &d.path().join("duo.sqlite"),
-        json!({"op":"create","score":score,"frames":256,"playable":true}),
+        json!({"op":"create","score":score,"playable":true}),
     )?;
     let mut saved = note_events(&score, 48000, 256, "duo")?;
     let copy = d.path().join("second.mid");

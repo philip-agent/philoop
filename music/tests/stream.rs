@@ -52,7 +52,7 @@ fn startup_and_misses_do_not_consume_the_rest_of_the_song() -> Result<()> {
     registry.register(&digest, Arc::new(Synth(gate.clone())));
     let v = project(
         &path,
-        json!({"op":"create","frames":10_000_000,"files":{"synth.txt":digest},
+        json!({"op":"create","files":{"synth.txt":digest},
         "score":{"tracks":{"part":{"instruments":["key"]}},"instruments":{"key":{"op":"native","source":"synth.txt"}},
         "notes":{"n":{"instrument":"key","span":[0,1024],"velocity":96,"pitch":60}}}}),
     )?;
@@ -91,7 +91,7 @@ fn contextual_seek_and_loop_preserve_preceding_starter_echoes() -> Result<()> {
     fs::write(&source, starter::SOURCE)?;
     let v = project(
         &db,
-        json!({"op":"create","frames":48000,"files":{"Starter.rs":philoop_engine::batch::sha(&source)?},
+        json!({"op":"create","files":{"Starter.rs":philoop_engine::batch::sha(&source)?},
         "score":{"tracks":{"part":{"instruments":["key"]}},"instruments":{"key":{"op":"native","source":"Starter.rs","params":{"voice":"Pluck","delay":1200}}},
         "notes":{"n":{"instrument":"key","span":[0,880],"velocity":96,"pitch":60}}}}),
     )?;

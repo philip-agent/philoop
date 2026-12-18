@@ -25,7 +25,7 @@ fn song(path: &Path, name: &str, text: &str) -> Result<Value> {
     project(
         path,
         json!({
-            "op":"create","rate":48000,"frames":96000,"files":{(name):format!("{:x}",Sha256::digest(text))},
+            "op":"create","rate":48000,"files":{(name):format!("{:x}",Sha256::digest(text))},
             "score":{"tempo":[[0,108]],"instruments":instruments,"tracks":{
                 "backing":{"instruments":["01"],"gain":0.9},
                 "02":{"instruments":["02"],"gain":0.72,"pan":-0.12},

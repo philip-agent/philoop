@@ -471,6 +471,130 @@ fn an_open_clip_loops_until_the_ruler_returns_to_the_song() {
 }
 
 #[test]
+fn a_double_click_keeps_the_looping_clip_and_its_notes() {
+    let mut d = glass();
+    // Select every note of Glass, then loop it.
+    let p = &d.app.pages.probes;
+    let (high, low) = (p["hit-key2"], p["hit-key1"]);
+    gesture(
+        &mut d,
+        high + vec2(-20., -6.),
+        low + vec2(20., 6.),
+        PointerButton::Primary,
+        Modifiers::COMMAND,
+    );
+    d.key(Key::A, Modifiers::COMMAND);
+    d.frame(vec![]);
+    let all = ["key0", "key1", "key2", "key3", "key4"];
+    assert_eq!(picked(&d), all);
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    let alone = looped(&d, "chord", 96000 * 2);
+    compare(&d.pull(48000), &alone[..48000]);
+    let mut heard = 48000;
+    // Like opening a pattern in FL Studio, a double-click on a lit copy
+    // shows the hidden editor, and so does one on the clip's name in the
+    // list. The clip stays open with every note selected, the loop goes on
+    // from where it was, and the song never plays in between.
+    for key in ["chord3", "bank-chord"] {
+        click(&mut d, "editor-toggle");
+        d.app.pages.probes.remove("lane");
+        (0..60).for_each(|_| d.frame(vec![]));
+        assert!(!d.app.pages.probes.contains_key("lane"));
+        let at = d.app.pages.probes[key];
+        d.motion(at);
+        for pressed in [true, false, true, false] {
+            d.button(at, pressed);
+            assert_eq!(d.app.looping.as_deref(), Some("chord"), "{key}");
+        }
+        (0..60).for_each(|_| d.frame(vec![]));
+        assert_eq!(d.app.looping.as_deref(), Some("chord"), "{key}");
+        assert!(d.app.pages.probes.contains_key("lane"), "{key}");
+        assert_eq!(picked(&d), all, "{key}");
+        compare(&d.pull(24000), &alone[heard..][..24000]);
+        heard += 24000;
+    }
+    d.space();
+}
+
+#[test]
+fn one_click_on_a_lit_copy_lets_go_once_no_second_click_can_follow() {
+    let mut d = glass();
+    let song = d.reference();
+    let apart = |d: &mut Desktop| (0..60).for_each(|_| d.frame(vec![]));
+    // A click on a lit copy waits out egui's double-click window, then lets
+    // go. While stopped nothing else redraws the editor, so it asks to be
+    // drawn again when the window ends and lets go with no further input.
+    apart(&mut d);
+    let at = d.app.pages.probes["chord5"];
+    d.motion(at);
+    d.button(at, true);
+    let release = vec![
+        Input::PointerMoved(at),
+        Input::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ];
+    for events in [release, vec![]] {
+        let output = d.frame_output(events, false);
+        let wait = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+        assert!(wait <= Duration::from_millis(300), "{wait:?}");
+        assert_eq!(d.app.open_clip().as_deref(), Some("chord"));
+    }
+    (0..20).for_each(|_| d.frame(vec![]));
+    assert_eq!(d.app.open_clip(), None);
+    // While the clip loops, a click on a lit copy lets go the same way and
+    // the song plays from its beginning.
+    click(&mut d, "chord5");
+    d.space();
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    assert_eq!(d.app.looping.as_deref(), Some("chord"));
+    d.pull(4096);
+    apart(&mut d);
+    click(&mut d, "chord2");
+    assert_eq!(d.app.looping.as_deref(), Some("chord"));
+    (0..20).for_each(|_| d.frame(vec![]));
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing() && s.looping.is_none());
+    assert_eq!(d.app.open_clip(), None);
+    compare(&d.pull(4096), &song[..4096]);
+    d.space();
+    // A key ends the wait at once, so Space right after the click plays
+    // the song, never the clip.
+    apart(&mut d);
+    click(&mut d, "chord5");
+    apart(&mut d);
+    click(&mut d, "chord5");
+    d.space();
+    assert_eq!(d.app.open_clip(), None);
+    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    assert_eq!(d.app.looping, None);
+    compare(&d.pull(4096), &song[..4096]);
+    d.space();
+    // So does a press anywhere else. A click right after it on an empty
+    // spot of the clip's track starts a new clip there, as it does with no
+    // clip open, rather than painting another copy of the clip let go.
+    apart(&mut d);
+    click(&mut d, "chord5");
+    apart(&mut d);
+    click(&mut d, "chord5");
+    let t = token(&d);
+    let p = &d.app.pages.probes;
+    let empty = pos2(p["bar-9"].x + 20., p["head-backing"].y);
+    scope::tap(&mut d, empty);
+    settle(&mut d, &t);
+    let list = &data(&d).playlist;
+    let (id, place) = d.app.pages.selected_pattern();
+    assert_ne!(id, "chord");
+    assert_eq!(list.patterns[id].track, "backing");
+    assert_eq!(list.placements[place].tick, 8 * 3840);
+    let copies = list.placements.values().filter(|p| p.pattern == "chord");
+    assert_eq!(copies.count(), 8);
+}
+
+#[test]
 fn a_note_pushed_past_the_clip_end_stays_on_the_grid() {
     let mut d = glass();
     let step = cell(&d);

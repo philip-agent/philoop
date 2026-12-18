@@ -222,10 +222,24 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     )?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    // A song has no length setting.
-    assert!(cli
-        .call(json!({"op":"new","path":path,"playlist":true,"bars":4}))
-        .is_err());
+    // A song has no length setting. Asking for one creates nothing.
+    let listing = || -> Result<Vec<std::ffi::OsString>> {
+        let mut names = std::fs::read_dir(dir.path())?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let before = listing()?;
+    for (option, value) in [("seconds", 30), ("bars", 4)] {
+        for client in [&mut cli, &mut mcp] {
+            let refused = client
+                .call(json!({"op":"new","path":path,"playlist":true,option:value}))
+                .map_or_else(|e| e.to_string(), |_| format!("new accepted {option}"));
+            assert!(refused.contains("no fixed length"), "{refused}");
+            assert_eq!(listing()?, before);
+        }
+    }
     let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     assert!(new["score"].get("length").is_none());
     assert_eq!(new["frames"], BAR);
@@ -338,6 +352,64 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
         mcp.call(json!({"op":"reverse_edit","token":shorter["token"],"target":shorter["token"]}))?;
     assert_eq!(undone["frames"], 14 * BAR);
     assert_eq!(undone["digest"], long["digest"]);
+    Ok(())
+}
+
+#[test]
+fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
+    const BAR: u64 = 96000;
+    const SECOND: u64 = 48000;
+    // Hear one second from start and return its description and WAV blocks.
+    let listen = |client: &mut Caller, token: &Value, start: u64| {
+        let heard = client.call(json!({"op":"listen","token":token,
+            "arguments":{"start":start,"stop":start + SECOND}}))?;
+        let content = heard["content"].as_array().context("Missing content")?;
+        let info: Value =
+            serde_json::from_str(content[0]["text"].as_str().context("Missing text")?)?;
+        let wavs = content[1..]
+            .iter()
+            .map(|a| -> Result<Vec<u8>> {
+                Ok(STANDARD.decode(a["data"].as_str().context("Missing audio")?)?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        anyhow::Ok((info, wavs))
+    };
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("outro.sqlite");
+        let mut client = Caller::start(mcp)?;
+        let new = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
+        assert_eq!(new["frames"], BAR);
+        // The first listen sets the original, a silent bar.
+        let (_, original) = listen(&mut client, &new["token"], 0)?;
+        // A Glass note and a copy at bar 21 grow the song far past the 30
+        // seconds after the end that the first listen could reach.
+        let outro = client.call(json!({"op":"arrange","token":new["token"],"edits":[
+            {"path":["playlist","patterns","chord","events","high"],
+             "value":{"tick":0,"duration":240,"pitch":72,"velocity":110}},
+            {"path":["playlist","placements","outro"],"value":{"pattern":"chord","tick":76800}}]}))?;
+        assert_eq!(outro["frames"], 21 * BAR);
+        let (info, heard) = listen(&mut client, &outro["token"], 20 * BAR)?;
+        assert_eq!(info["audio"], json!(["current"]));
+        let fresh = philoop_music::render(
+            &path,
+            outro["token"].as_str().unwrap(),
+            20 * BAR,
+            20 * BAR + SECOND,
+            philoop::starter::registry(),
+        )?;
+        assert!(fresh.iter().flatten().any(|x| x.abs() > 0.001));
+        assert!(heard == [philoop::listen::wav(48000, &fresh, true)?]);
+        // The first window still pairs the original with the new note.
+        let (info, paired) = listen(&mut client, &outro["token"], 0)?;
+        assert_eq!(info["audio"], json!(["original", "current"]));
+        assert!(paired[0] == original[0] && paired[1] != original[0]);
+        // Listening reaches 30 seconds past the new end and no further.
+        let reach = 21 * BAR + 30 * SECOND;
+        listen(&mut client, &outro["token"], reach - SECOND)?;
+        let past = listen(&mut client, &outro["token"], reach);
+        assert!(past.is_err_and(|e| e.to_string().contains("Stay inside")));
+    }
     Ok(())
 }
 

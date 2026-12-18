@@ -31,9 +31,16 @@ impl Studio {
             || self.control.as_ref().is_some_and(Control::busy)
     }
 
+    /// Playback begins, of the song, a clip or a WAV. Each playback counts
+    /// only the dropouts heard during it, however the one before it ended.
+    pub(crate) fn start_transport(&mut self, file: bool) {
+        self.playing = true;
+        self.playing_file = file;
+        self.dropouts_before = None;
+    }
+
     pub(crate) fn stop_transport(&mut self) {
         self.pages.saves.play = None;
-        self.dropouts_before = None;
         if let Some(control) = &self.control {
             control.stop()
         }
@@ -628,6 +635,7 @@ impl Studio {
         {
             self.abort();
         }
+        self.settle_click(ctx);
     }
     pub fn end_input(&mut self, ctx: &Context) {
         if self.gesture.is_some() && !ctx.input(|i| i.pointer.primary_down()) {
