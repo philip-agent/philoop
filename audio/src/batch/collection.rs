@@ -200,8 +200,27 @@ fn check_lock(file: &fs::File, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A held store lock. On macOS and Linux a process that another thread starts
+/// holds a copy of every open descriptor until its program loads, and closing
+/// the file alone leaves the lock to that copy. Dropping the guard unlocks first.
+pub struct Guard(fs::File);
+
+impl std::ops::Deref for Guard {
+    type Target = fs::File;
+    fn deref(&self) -> &fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // If this fails, closing still releases the lock once the last copy goes.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Only an empty directory may become a new Philoop store.
-pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<fs::File>> {
+pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<Guard>> {
     let root = directory(root)?;
     if create {
         project::editable(&root)?;
@@ -235,8 +254,9 @@ pub fn lock(root: &Path, create: bool, exclusive: bool) -> Result<Option<fs::Fil
         file.try_lock_shared()
     }
     .context("Philoop store busy, retry when jobs finish")?;
-    check_lock(&file, &path)?;
-    Ok(Some(file))
+    let guard = Guard(file);
+    check_lock(&guard, &path)?;
+    Ok(Some(guard))
 }
 
 fn strict_json(path: &Path) -> Result<Value> {
@@ -759,6 +779,21 @@ mod tests {
         assert!(scan.remove(&guard).is_err());
         assert!(files[0].is_file());
         assert_eq!(fs::read(&files[1])?, b"changed after verification");
+        Ok(())
+    }
+
+    // On macOS and Linux a process that another thread starts holds a copy of
+    // every open descriptor until its program loads. The copy must not keep
+    // the store locked once the job that locked it lets go.
+    #[test]
+    fn a_released_store_is_free_while_a_copy_of_its_lock_lives_on() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let job = lock(&root, true, false)?.unwrap();
+        let copy = job.try_clone()?;
+        drop(job);
+        assert!(lock(&root, false, true)?.is_some());
+        drop(copy);
         Ok(())
     }
 }

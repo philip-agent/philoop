@@ -3,7 +3,7 @@ use super::*;
 use music::playlist::{Note, Pad, Pattern, Placement, Playlist, Render, Sampler, BAR, STEP};
 use std::collections::BTreeMap;
 
-pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) -> Result<()> {
+pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool) -> Result<()> {
     let mut list = Playlist::default();
     let mut pads = BTreeMap::new();
     // Short, reproducible synthetic one-shots. The kit owns its WAVs.
@@ -59,7 +59,7 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
         variation_of: None,
         local_events: None,
         name: "Pocket".into(),
-        instrument: "kit".into(),
+        track: "kit".into(),
         length: BAR,
         events: BTreeMap::new(),
     };
@@ -67,7 +67,7 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
         variation_of: None,
         local_events: None,
         name: "Glass".into(),
-        instrument: "01".into(),
+        track: "backing".into(),
         length: BAR,
         events: BTreeMap::new(),
     };
@@ -119,18 +119,14 @@ pub(crate) fn starter(dir: &Path, score: &mut Value, demo: bool, frames: u64) ->
     list.patterns.insert("beat".into(), kit);
     list.patterns.insert("chord".into(), keys);
     for n in 0..if demo { 8 } else { 1 } {
-        let tick = n * BAR;
-        if music::playlist::frame(score, 48_000, tick + BAR)? <= frames {
-            for (lane, id) in [(0, "beat"), (1, "chord")] {
-                list.placements.insert(
-                    format!("{id}{n}"),
-                    Placement {
-                        pattern: id.into(),
-                        tick,
-                        lane,
-                    },
-                );
-            }
+        for id in ["beat", "chord"] {
+            list.placements.insert(
+                format!("{id}{n}"),
+                Placement {
+                    pattern: id.into(),
+                    tick: n * BAR,
+                },
+            );
         }
     }
     score["playlist"] = serde_json::to_value(list)?;
@@ -144,6 +140,14 @@ pub struct ArrangementEdit {
     pub playable: bool,
 }
 
+// Graph edits can typecheck as JSON yet still make the song unplayable.
+// Run a proposal that reaches a compiled voice through the real engine first.
+fn custom_voice(score: &Value) -> bool {
+    score["instruments"]
+        .as_object()
+        .is_some_and(|voices| voices.values().any(|v| v["op"] == "processor"))
+}
+
 impl ArrangementEdit {
     pub fn plan(score: &Value, clock: &music::Clock, cmd: &Value) -> Result<Self> {
         match field(cmd, "op")? {
@@ -155,6 +159,44 @@ impl ArrangementEdit {
                     playable: false,
                 })
             }
+            "move_placement" => {
+                ensure!(
+                    cmd.get("track").is_none(),
+                    "A copy stays on its MIDI clip's track. Use move_pattern to move the clip."
+                );
+                let tick = cmd["tick"].as_u64().context("Expected a tick")?;
+                let edits = Playlist::read(score)?.move_edits(field(cmd, "placement")?, tick)?;
+                ensure!(!edits.is_empty(), "Nothing to change");
+                Ok(Self {
+                    edits,
+                    playable: custom_voice(score),
+                })
+            }
+            "move_pattern" => {
+                let edits = Playlist::read(score)?.move_to(
+                    score,
+                    field(cmd, "pattern")?,
+                    field(cmd, "track")?,
+                )?;
+                ensure!(!edits.is_empty(), "Nothing to change");
+                Ok(Self {
+                    edits,
+                    playable: custom_voice(score),
+                })
+            }
+            "clone_to_track" => Ok(Self {
+                edits: Playlist::read(score)?.clone_to(
+                    score,
+                    field(cmd, "placement")?,
+                    field(cmd, "track")?,
+                    field(cmd, "id")?,
+                )?,
+                playable: custom_voice(score),
+            }),
+            "delete_pattern" => Ok(Self {
+                edits: Playlist::read(score)?.delete_edits(score, field(cmd, "pattern")?)?,
+                playable: custom_voice(score),
+            }),
             "edit_patch" => {
                 let id = field(cmd, "id")?;
                 ensure!(
@@ -218,11 +260,6 @@ impl ArrangementEdit {
                         *edit = json!({"path":p,"value":span});
                     }
                 }
-                // Graph edits can typecheck as JSON yet still make the song
-                // unplayable. Run the proposal through the real engine first.
-                let custom_voice = score["instruments"]
-                    .as_object()
-                    .is_some_and(|voices| voices.values().any(|v| v["op"] == "processor"));
                 let mixer = changes.iter().all(|e| {
                     e["path"][0] == "tracks"
                         && matches!(
@@ -231,8 +268,11 @@ impl ArrangementEdit {
                         )
                         && e["path"].as_array().is_some_and(|p| p.len() == 3)
                 });
+                // A meter only regroups bars. It cannot make the song unplayable.
+                let meter = changes.iter().all(|e| e["path"] == json!(["meter"]));
                 let check = !mixer
-                    && (custom_voice
+                    && !meter
+                    && (custom_voice(score)
                         || changes
                             .iter()
                             .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips"))));
@@ -261,13 +301,21 @@ impl Desk {
             }
             music::project_with_registry(path, request, self.grants.registry())
         };
-        if matches!(op, "edit_patch" | "route_effect" | "arrange")
-            || (op == "clone_pattern" && cmd["own_sound"] != true)
+        if matches!(
+            op,
+            "edit_patch"
+                | "route_effect"
+                | "arrange"
+                | "move_placement"
+                | "move_pattern"
+                | "clone_to_track"
+                | "delete_pattern"
+        ) || (op == "clone_pattern" && cmd["own_sound"] != true)
         {
             ensure!(score.get("playlist").is_some(), "Expected a Playlist");
             let clock = music::Clock::new(
                 view["rate"].as_u64().context("rate")?.try_into()?,
-                view["frames"].as_u64().context("frames")?,
+                u64::MAX,
                 score,
             )?;
             let plan = ArrangementEdit::plan(score, &clock, cmd)?;
@@ -375,9 +423,9 @@ impl Desk {
                 return run(json!({"op":"edit","edits":edits}));
             }
             "clone_pattern" => {
-                let id = field(cmd, "id")?;
-                list.clone_at(field(cmd, "placement")?, id)?;
-                copy_sound(&mut list, score, id, &mut edits)?;
+                let (place, id) = (field(cmd, "placement")?, field(cmd, "id")?);
+                list.clone_at(place, id)?;
+                copy_sound(&mut list, score, place, id, &mut edits)?;
             }
             "restore_track" => {
                 edits.extend(list.restore(field(cmd, "track")?)?);
@@ -429,6 +477,7 @@ impl Desk {
                     );
                     edits.push(json!({"path":["takes",take],"value":name}));
                 } else {
+                    super::reject_lane(cmd, "A render stays on the track it replaces.")?;
                     let track = field(cmd, "track")?;
                     let row = score["tracks"].get(track).context("No such track")?;
                     ensure!(
@@ -444,7 +493,9 @@ impl Desk {
                             "The backing contains audio. Render a separate instrument track."
                         );
                     }
-                    music::write_stem(
+                    // The stem keeps its releases and echoes, so the clip can
+                    // reach past the end and lengthen the song.
+                    let frames = music::write_stem(
                         path,
                         token,
                         track,
@@ -480,19 +531,11 @@ impl Desk {
                             clips,
                         },
                     );
-                    list.lanes.insert(
-                        key.clone(),
-                        cmd.get("lane")
-                            .map(|v| v.as_u64().context("Expected lane"))
-                            .transpose()?
-                            .unwrap_or_default()
-                            .try_into()?,
-                    );
                     edits.extend([
                         json!({"path":["takes",title],"value":name}),
                         json!({"path":["tracks",track,"effects"],"value":[]}),
                         json!({"path":["tracks",track,"instruments"],"value":[]}),
-                        json!({"path":["clips",key],"value":{"track":track,"take":title,"span":[0,view["frames"]]}})
+                        json!({"path":["clips",key],"value":{"track":track,"take":title,"span":[0,frames]}})
                     ]);
                 }
                 file.as_file().sync_all()?;
@@ -531,9 +574,16 @@ impl Desk {
     }
 }
 
-// Copy the voice and insert chain, never a track's independent audio clips.
+// Copy the MIDI clip's track onto a new one: its voice and insert chain,
+// never its independent audio clips. The copy's new clip then plays there.
 // Samples and compiled sources stay pinned to their original content.
-fn copy_sound(list: &mut Playlist, score: &Value, id: &str, edits: &mut Vec<Value>) -> Result<()> {
+fn copy_sound(
+    list: &mut Playlist,
+    score: &Value,
+    placement: &str,
+    id: &str,
+    edits: &mut Vec<Value>,
+) -> Result<()> {
     let new = format!("part-{id}");
     ensure!(
         new.len() <= 96
@@ -542,32 +592,32 @@ fn copy_sound(list: &mut Playlist, score: &Value, id: &str, edits: &mut Vec<Valu
             && !list.samplers.contains_key(&new),
         "Choose a shorter, unused sound ID"
     );
-    let voice = list.patterns[id].instrument.clone();
-    let (track, instruments) = if let Some(mut sampler) = list.samplers.get(&voice).cloned() {
-        let original = std::mem::replace(&mut sampler.track, new.clone());
-        list.samplers.insert(new.clone(), sampler);
-        (original, json!([]))
-    } else {
-        let (track, _) = score["tracks"]
-            .as_object()
-            .context("Tracks")?
-            .iter()
-            .find(|(_, row)| {
-                row["instruments"]
-                    .as_array()
-                    .is_some_and(|keys| keys.iter().any(|k| k == &voice))
-            })
-            .context("Restore the original sound before copying it")?;
-        if let Some(panel) = list.panels.get(&voice).cloned() {
-            list.panels.insert(new.clone(), panel);
-        }
-        edits.push(json!({"path":["instruments",new],"value":score["instruments"][&voice]}));
-        (track.clone(), json!([new]))
-    };
+    let track = list
+        .placements
+        .get(placement)
+        .and_then(|p| list.patterns.get(&p.pattern))
+        .context("Unknown placement")?
+        .track
+        .clone();
     ensure!(
         !list.renders.contains_key(&track),
         "Restore the original sound before copying it"
     );
+    let voice = match list.voices(score, &track)?.as_slice() {
+        [voice] => voice.clone(),
+        _ => bail!("Clone with sound copies a track with one instrument or sampler."),
+    };
+    let instruments = if let Some(mut sampler) = list.samplers.get(&voice).cloned() {
+        sampler.track = new.clone();
+        list.samplers.insert(new.clone(), sampler);
+        json!([])
+    } else {
+        if let Some(panel) = list.panels.get(&voice).cloned() {
+            list.panels.insert(new.clone(), panel);
+        }
+        edits.push(json!({"path":["instruments",new],"value":score["instruments"][&voice]}));
+        json!([new])
+    };
     let mut row = score["tracks"][&track].clone();
     let mut chain = vec![];
     for (index, fx) in row["effects"].as_array().into_iter().flatten().enumerate() {
@@ -584,8 +634,8 @@ fn copy_sound(list: &mut Playlist, score: &Value, id: &str, edits: &mut Vec<Valu
     row["effects"] = json!(chain);
     list.patterns
         .get_mut(id)
-        .context("Unknown clone")?
-        .instrument = new.clone();
+        .context("Unknown MIDI clip")?
+        .track = new.clone();
     edits.push(json!({"path":["tracks",new],"value":row}));
     Ok(())
 }

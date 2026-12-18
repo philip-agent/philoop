@@ -336,10 +336,19 @@ impl Program {
         })
     }
     pub fn scheduled(&self, rate: u32, events: Vec<Event>) -> Result<Scheduled> {
+        let spec = self.spec();
         Ok(Scheduled {
             processor: self.instantiate(rate)?,
-            schedule: Schedule::new(self.spec(), events)?,
+            schedule: Schedule::new(spec, events)?,
             chase: true,
+            gate: spec
+                .controls
+                .iter()
+                .position(|c| c.name == "gate")
+                .filter(|_| spec.kind == Kind::Instrument),
+            held: false,
+            frozen: false,
+            pan: 0.,
             lease: None,
         })
     }
@@ -403,6 +412,11 @@ impl Processor {
     fn set(&mut self, index: usize, value: f32) {
         let i = self.offset + 4 * index;
         self.memory.data_mut(&mut self.store)[i..i + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn get(&self, index: usize) -> f32 {
+        let i = self.offset + 4 * index;
+        let bytes = &self.memory.data(&self.store)[i..i + 4];
+        f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
     }
     fn sample(&mut self, input: [f32; 2]) -> Result<[f32; 2], Fault> {
         if let Some(f) = self.fault {
@@ -566,9 +580,25 @@ pub struct Scheduled {
     processor: Processor,
     schedule: Schedule,
     chase: bool,
+    /// An instrument's note control.
+    gate: Option<usize>,
+    /// Since a loop point, the voice keeps its last note's controls and
+    /// side until it plays its next note.
+    held: bool,
+    /// The route ended. The schedule plays no further.
+    frozen: bool,
+    pan: f32,
     lease: Option<Lease>,
 }
 impl Scheduled {
+    /// The scheduled value of control `index` at `frame`.
+    fn scheduled_at(&self, index: usize, frame: u64) -> f32 {
+        let lane = &self.schedule.lanes[index];
+        match lane.partition_point(|e| e.frame <= frame) {
+            0 => self.processor.program.spec().controls[index].default,
+            n => lane[n - 1].value,
+        }
+    }
     pub fn with_balance(mut self, points: Vec<(u64, f32)>) -> Result<Self> {
         self.schedule.set_balance(points)?;
         Ok(self)
@@ -585,6 +615,8 @@ impl Scheduled {
         }
         // Re-apply current lanes, including any edits since preparation.
         self.chase = true;
+        self.held = false;
+        self.frozen = false;
     }
     pub(crate) fn admit(&mut self, budget: &Budget, rate: u32) -> Result<()> {
         ensure!(
@@ -596,7 +628,8 @@ impl Scheduled {
     }
     pub(crate) fn replace(&mut self, schedule: &mut Schedule) {
         std::mem::swap(&mut self.schedule, schedule);
-        self.chase = true;
+        self.chase = !self.frozen;
+        self.held = self.frozen;
     }
     pub(crate) fn spec(&self) -> &Spec {
         self.processor.program.spec()
@@ -614,9 +647,45 @@ impl Effect for Scheduled {
             self.processor.fault = Some(Fault::ProcessorTrap);
         }
         self.chase = true;
+        self.held = false;
+        self.frozen = false;
+    }
+    // At a loop point a held note ends, like a note-off, and its release
+    // keeps its pitch, level and side until the voice plays its next note.
+    // A note that sounds where the loop starts over strikes again, on a
+    // fresh voice if this one was still holding. Effects follow automation.
+    fn relocate(&mut self, frame: u64) {
+        let Some(gate) = self.gate else {
+            self.chase = true;
+            return;
+        };
+        let holding = self.processor.get(gate) > 0.;
+        if self.scheduled_at(gate, frame) > 0. {
+            if holding {
+                return self.reset();
+            }
+            self.chase = true;
+            self.held = false;
+        } else {
+            self.processor.set(gate, 0.);
+            self.held = true;
+        }
+    }
+    // Like an all-notes-off at the end of a render, then nothing new.
+    fn ring_out(&mut self) {
+        if let Some(gate) = self.gate {
+            self.processor.set(gate, 0.);
+        }
+        self.held = true;
+        self.frozen = true;
     }
     fn tick(&mut self, frame: u64, input: [f32; 2]) -> [f32; 2] {
-        for (i, lane) in self.schedule.lanes.iter().enumerate() {
+        let lanes = if self.frozen {
+            &[][..]
+        } else {
+            &self.schedule.lanes[..]
+        };
+        for (i, lane) in lanes.iter().enumerate() {
             let n = lane.partition_point(|e| e.frame <= frame);
             if n == 0 {
                 if self.chase {
@@ -624,7 +693,11 @@ impl Effect for Scheduled {
                         .set(i, self.processor.program.spec().controls[i].default);
                 }
             } else if self.chase || lane[n - 1].frame == frame {
-                self.processor.set(i, lane[n - 1].value);
+                let value = lane[n - 1].value;
+                if Some(i) == self.gate && value > 0. {
+                    self.held = false;
+                }
+                self.processor.set(i, value);
             }
         }
         self.chase = false;
@@ -632,15 +705,15 @@ impl Effect for Scheduled {
             self.processor.fault = Some(f);
             [f32::NAN; 2]
         });
-        let n = self
-            .schedule
-            .balance
-            .partition_point(|(at, _)| *at <= frame);
-        if n > 0 {
-            let pan = self.schedule.balance[n - 1].1;
-            out[0] *= 1. - pan.max(0.);
-            out[1] *= 1. + pan.min(0.);
+        if !self.held {
+            let balance = &self.schedule.balance;
+            self.pan = match balance.partition_point(|(at, _)| *at <= frame) {
+                0 => 0.,
+                n => balance[n - 1].1,
+            };
         }
+        out[0] *= 1. - self.pan.max(0.);
+        out[1] *= 1. + self.pan.min(0.);
         out
     }
 }

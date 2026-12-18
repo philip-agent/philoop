@@ -53,7 +53,7 @@ fn lab_edit(d: &mut Desktop, changes: Value) {
         token0,
         "failed {} / {}",
         d.app.status,
-        d.app.pages.error
+        d.app.pages.failed
     );
 }
 fn wavefile(d: &Desktop, name: &str, s: &[[f32; 2]]) {
@@ -66,7 +66,11 @@ fn wavefile(d: &Desktop, name: &str, s: &[[f32; 2]]) {
 fn signal(pulse: bool) -> (Desktop, String, Vec<[f32; 2]>) {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = philoop::Desk::default();
-    desk.request(&json!({"op":"new","path":dir.path().join("test.sqlite"),"playlist":true,"bars":1,"bpm":120}),false).unwrap();
+    desk.request(
+        &json!({"op":"new","path":dir.path().join("test.sqlite"),"playlist":true,"bpm":120}),
+        false,
+    )
+    .unwrap();
     let mut d = gui(dir, "test.sqlite");
     let x: Vec<_> = (0..16384)
         .map(|i| {
@@ -87,7 +91,7 @@ fn signal(pulse: bool) -> (Desktop, String, Vec<[f32; 2]>) {
     wavefile(&d, "Probe", &x);
     let t = token(&d);
     d.app
-        .send(json!({"op":"import","path":d.dir.path().join("Probe.wav"),"start":0,"lane":0}));
+        .send(json!({"op":"import","path":d.dir.path().join("Probe.wav"),"start":0}));
     settle(&mut d, &t);
     let key = full(&d)["score"]["clips"]
         .as_object()
@@ -134,6 +138,28 @@ fn clicks(d: &mut Desktop, name: &str) {
     let t = token(d);
     click(d, name);
     settle(d, &t)
+}
+/// The rack's echo and amp over track input that runs on from pass to
+/// pass, as Repeat plays it. A bypassed echo passes the dry signal and
+/// rings on with silence as its input.
+fn racked(input: impl IntoIterator<Item = ([f32; 2], bool)>) -> Vec<[f32; 2]> {
+    let mut ring = [[0f32; 2]; 512];
+    let (mut cursor, mut filled) = (0, 0);
+    input
+        .into_iter()
+        .map(|(x, connected)| {
+            let delayed = if filled == ring.len() {
+                ring[cursor]
+            } else {
+                filled += 1;
+                [0.; 2]
+            };
+            let heard = if connected { x } else { [0.; 2] };
+            ring[cursor] = std::array::from_fn(|c| heard[c] + delayed[c] * 0.5);
+            cursor = (cursor + 1) % ring.len();
+            (if connected { delayed } else { x }).map(|v| v * 0.5)
+        })
+        .collect()
 }
 fn tail(i: usize) -> [f32; 2] {
     if i % 512 >= 64 && i % 512 < 96 && i >= 512 {
@@ -291,16 +317,31 @@ fn rack_bypass_wrap_does_not_capture_the_dry_hit() {
     compare(&bypass, &dry);
     lab_clock(&d, &epoch, 152);
     clicks(&mut d, "connect-echo");
+    // The echo of the first pass rings on through the loop point, but the
+    // hit played while the echo was bypassed never reaches it.
+    let x = &x;
+    let pass = |from: usize, to: usize, connected: bool| (from..to).map(move |i| (x[i], connected));
+    let expected = racked(
+        pass(0, 1800, true)
+            .chain(pass(1800, 2048, false))
+            .chain(pass(0, 152, false))
+            .chain(pass(152, 2048, true))
+            .chain(pass(0, 1700, true)),
+    );
+    compare(&expected[..1800], &original[..1800]);
+    compare(&expected[1800..2200], &dry);
     let returned = d.pull(1896);
-    assert!(returned.iter().flatten().all(|v| *v == 0.));
-    compare(&d.pull(1700), &original[..1700]);
+    assert!(returned.iter().flatten().any(|v| *v != 0.));
+    assert!(returned[424..456].iter().all(|v| v[0].abs() < 0.02));
+    compare(&returned, &expected[2200..4096]);
+    compare(&d.pull(1700), &expected[4096..]);
     lab_clock(&d, &epoch, 1700);
 }
 
 #[test]
 fn late_selection_refreshes_after_bypass() {
     for reconnect in [false, true] {
-        let (mut d, key, _) = signal(false);
+        let (mut d, key, x) = signal(false);
         rack(&mut d, &key);
         d.app.set_range(Some([4096, 8192]));
         d.app.repeat = true;
@@ -314,10 +355,19 @@ fn late_selection_refreshes_after_bypass() {
         );
         let epoch = play_probe(&mut d);
         let full = d.reference();
+        // From the song's history at frame 4096, each pass continues the
+        // echo of the one before.
+        let x = &x;
+        let pass = |from: usize| (from..8192).map(move |i| (x[i], true));
+        let looped = racked(pass(0).chain(pass(4096)).chain(pass(4096)));
+        compare(&looped[..8192], &full[..8192]);
         compare(&d.pull(4096), &full[4096..8192]);
-        compare(&d.pull(2791), &full[4096..6887]);
+        compare(&d.pull(2791), &looped[8192..10983]);
         lab_clock(&d, &epoch, 6887);
-        film.snap(&mut d, "Second visit · frame 6887 · exact pre-roll");
+        film.snap(
+            &mut d,
+            "Second pass · frame 6887 · the first pass still echoes",
+        );
         clicks(&mut d, "bypass-echo");
         let dry = d.reference();
         assert_ne!(full[4096..8192], dry[4096..8192]);
@@ -331,21 +381,33 @@ fn late_selection_refreshes_after_bypass() {
         compare(
             &remaining,
             if reconnect {
-                &full[6887..8192]
+                &looped[10983..12288]
             } else {
                 &dry[6887..8192]
             },
         );
         lab_clock(&d, &epoch, 4096);
-        compare(&d.pull(4096), &new[4096..8192]);
+        // A bypassed echo stays out of the next pass. A reconnected one
+        // kept its history and rings on.
+        compare(
+            &d.pull(4096),
+            if reconnect {
+                &looped[12288..]
+            } else {
+                &new[4096..8192]
+            },
+        );
         lab_clock(&d, &epoch, 4096);
-        film.snap(&mut d, "Next visit · new pre-roll matches fresh render");
+        film.snap(
+            &mut d,
+            "Next pass · matches the echo played straight through",
+        );
     }
 }
 
 #[test]
 fn private_loop_bypass_cancel_and_commit() {
-    let (mut d, key, _) = signal(true);
+    let (mut d, key, x) = signal(true);
     rack(&mut d, &key);
     let path = d.dir.path().join("test.sqlite");
     let mut desk = philoop::Desk::default();
@@ -355,6 +417,17 @@ fn private_loop_bypass_cancel_and_commit() {
     let token = &opened["token"];
     let wet = d.reference();
     assert!(wet[4096..8192].iter().flatten().any(|x| x.abs() > 0.00001));
+    // Each pass continues the echo of the one before. A cancelled
+    // audition leaves the echo and its history in place.
+    let x = &x;
+    let pass = |from: usize| (from..8192).map(move |i| (x[i], true));
+    let looped = racked(
+        pass(0)
+            .chain(pass(4096))
+            .chain(pass(4096))
+            .chain(pass(4096)),
+    );
+    compare(&looped[..8192], &wet[..8192]);
     desk.request(
         &json!({"op":"start_monitor","token":token,"visits":[[4096,8192]],"repeat":true}),
         false,
@@ -368,7 +441,7 @@ fn private_loop_bypass_cancel_and_commit() {
         serde_json::from_value(v["audio"].clone()).unwrap()
     };
     compare(&pull(&mut desk, token, 4096), &wet[4096..8192]);
-    compare(&pull(&mut desk, token, 2791), &wet[4096..6887]);
+    compare(&pull(&mut desk, token, 2791), &looped[8192..10983]);
     for action in ["cancel", "commit"] {
         desk.request(&json!({"op":"audition","gesture":action,"token":token,"edits":[{"path":["tracks",key,"effects"],"value":["amp"]}]}),false).unwrap();
         assert_eq!(full(&d)["token"], *token);
@@ -376,9 +449,9 @@ fn private_loop_bypass_cancel_and_commit() {
             .request(&json!({"op":action,"gesture":action,"token":token}), false)
             .unwrap();
         if action == "cancel" {
-            compare(&pull(&mut desk, token, 1305), &wet[6887..8192]);
-            compare(&pull(&mut desk, token, 4096), &wet[4096..8192]);
-            compare(&pull(&mut desk, token, 2791), &wet[4096..6887]);
+            compare(&pull(&mut desk, token, 1305), &looped[10983..12288]);
+            compare(&pull(&mut desk, token, 4096), &looped[12288..16384]);
+            compare(&pull(&mut desk, token, 2791), &looped[16384..19175]);
         } else {
             let saved = &result["token"];
             assert_ne!(saved, token);

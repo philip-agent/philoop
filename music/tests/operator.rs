@@ -12,7 +12,7 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
     let path = d.path().join("gesture.sqlite");
     let v = project(
         &path,
-        json!({"op":"create","frames":16,"score":{"tracks":{"lead":{"gain":1}}}}),
+        json!({"op":"create","score":{"tracks":{"lead":{"gain":1}}}}),
     )?;
     let drag = |token: &Value, actor: &str, gain: f64| {
         project(
@@ -56,7 +56,7 @@ fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
     let path = d.path().join("recovery.sqlite");
     project(
         &path,
-        json!({"op":"create","frames":16,"score":{"tracks":{"lead":{"gain":1}}}}),
+        json!({"op":"create","score":{"tracks":{"lead":{"gain":1}}}}),
     )?;
     let mut s = Session::open_native(&path, "person", Stop::default())?;
     let id = s.operation_id("fader");
@@ -112,13 +112,10 @@ fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
 fn compare_defaults_to_first_requested_stem_and_reports_channel_levels() -> Result<()> {
     let d = tempfile::tempdir()?;
     let path = d.path().join("compare.sqlite");
-    let v = project(
-        &path,
-        json!({"op":"create","frames":16,"score":{"tracks":{"lead":{}}}}),
-    )?;
+    let v = project(&path, json!({"op":"create","score":{"tracks":{"lead":{}}}}))?;
     let mut one = project(
         &path,
-        json!({"op":"preview","expected":v["token"],"targets":["score/stem/lead","score/mix"]}),
+        json!({"op":"preview","expected":v["token"],"targets":["score/stem/lead","score/mix"],"stop":16}),
     )?;
     one["name"] = json!("A");
     let two = json!({"name":"B","rate":48000,"start":0,"stop":16,"targets":{"score/stem/lead":one["targets"]["score/stem/lead"]}});

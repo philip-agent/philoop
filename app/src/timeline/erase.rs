@@ -146,8 +146,8 @@ mod tests {
         let note = |id: &str, start: u64, pitch: i32| json!({"id":id, "start":start, "end":start + 2, "pitch":pitch, "velocity":80});
         let mut song: Song = serde_json::from_value(json!({
             "title":"Test", "workspace":"test.sqlite", "token":"a", "rate":48000,
-            "frames":200, "bpm":"100", "undo":false, "redo":false,
-            "ticks":[], "regions":[], "tracks":[
+            "frames":200, "room":200, "horizon":400, "bpm":"100", "undo":false, "redo":false,
+            "grid":[48000, 400, null], "regions":[], "tracks":[
                 {"id":"one", "name":"Keys", "gain":1, "pan":0, "mute":false, "solo":false,
                  "notes":[note("a",20,65),note("b",80,65),note("off",20,61)],
                  "clips":[{"id":"wave","start":140,"end":190,"name":"A","wave":[]}]},

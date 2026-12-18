@@ -356,6 +356,7 @@ impl Worker {
                     self.serial = req.serial;
                     update.queued = req.sent.elapsed().max(Duration::from_nanos(1));
                     let pitch = req.input["op"] == "pitch";
+                    let note = req.input["op"] == "play_note";
                     let file = req.input["op"] == "play_file";
                     let handled = self.handle(req.input, req.generation, req.epoch, &mut update);
                     if let Some(active) = req.priming {
@@ -368,11 +369,13 @@ impl Worker {
                         }
                     }
                     if let Err(e) = handled {
-                        if pitch || (file && !self.touched.is_empty()) {
+                        if pitch || note || (file && !self.touched.is_empty()) {
                             // Reference listening is optional. Preserve a concurrent
                             // pencil stroke, including its original generation.
                             let name = if pitch {
                                 "Pitch preview"
+                            } else if note {
+                                "Note preview"
                             } else {
                                 "WAV playback"
                             };
@@ -484,6 +487,27 @@ impl Worker {
         Ok(())
     }
 
+    // Like FL Studio's Piano Roll, play a clicked key or note through the
+    // track that plays its clip. Only while stopped, so a click never
+    // replaces the song, and never after the Stop that followed the click.
+    fn play_note(&mut self, input: &Value, epoch: u64) -> Result<()> {
+        if input["reference_epoch"] != epoch
+            || self.stop.epoch() != epoch
+            || self.route == Some(epoch)
+        {
+            return Ok(());
+        }
+        let track = input["track"].as_str().context("Missing track")?;
+        let note = serde_json::from_value(input["note"].clone()).context("Invalid note")?;
+        // Load only that instrument or pad, never the whole song.
+        self.session.prepare_audition(128, self.output)?;
+        if self.stop.epoch() == epoch {
+            let registry = self.grants.registry();
+            self.session.audition_note(epoch, track, &note, &registry)?;
+        }
+        Ok(())
+    }
+
     fn handle(
         &mut self,
         input: Value,
@@ -505,7 +529,10 @@ impl Worker {
             self.cancel();
             return Ok(());
         }
-        if matches!(op, "play" | "seek" | "repeat" | "pitch" | "play_file") {
+        if matches!(
+            op,
+            "play" | "seek" | "repeat" | "pitch" | "play_note" | "play_file"
+        ) {
             if epoch != self.stop.epoch() {
                 return Ok(());
             }
@@ -520,9 +547,21 @@ impl Worker {
                 let pitch = input["pitch"].as_f64().context("Missing reference pitch")?;
                 return self.reference(&input, epoch, pitch);
             }
+            if op == "play_note" {
+                return self.play_note(&input, epoch);
+            }
             if op == "play_file" {
                 self.session.prepare_audition(128, self.output)?;
-            } else if !self.session.prepared() {
+            } else if let Some(pattern) = input["pattern"].as_str() {
+                // Like FL Studio's pattern mode, the open clip loops on its own.
+                if !self.session.prepared() || self.session.looping() != Some(pattern) {
+                    self.session.release();
+                    self.session
+                        .prepare_pattern(pattern, 128, self.output, self.grants.registry())
+                        .context("Cannot play that MIDI clip")?;
+                }
+            } else if !self.session.prepared() || self.session.looping().is_some() {
+                self.session.release();
                 self.session
                     .prepare(128, self.output, self.grants.registry())
                     .context("Cannot start song playback")?;
@@ -600,7 +639,8 @@ impl Worker {
         reference_pitch: &mut Option<f64>,
     ) -> Result<Vec<Value>> {
         let kind = input["kind"].as_str().context("Missing nudge target")?;
-        let frames = state["frames"].as_u64().context("Missing duration")?;
+        // The song grows to fit a nudge past its end.
+        let end = state["horizon"].as_u64().context("Missing horizon")?;
         let mut dx = input["dx"].as_i64().context("Missing offset")?;
         let mut dy = input["dy"].as_i64().context("Missing interval")?;
         let mut group = Vec::new();
@@ -609,7 +649,10 @@ impl Worker {
             let object = self.session.object(kind, id);
             let [left, right]: [u64; 2] = serde_json::from_value(object["span"].clone())
                 .context("The selection changed before this adjustment.")?;
-            dx = dx.clamp(-(left as i64), (frames - right) as i64);
+            dx = dx.clamp(
+                -(left as i64),
+                i64::try_from(end - right).unwrap_or(i64::MAX),
+            );
             let pitch = object["value"]["pitch"].as_i64().unwrap_or_default();
             dy = dy.clamp(-pitch, 127 - pitch);
             group.push((id, object, left, right, pitch));

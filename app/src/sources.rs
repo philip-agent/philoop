@@ -110,6 +110,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
             "regions",
             "takes",
             "tempo",
+            "meter",
         ] {
             let (a, b) = (&current["score"][kind], &view["score"][kind]);
             if a == b {

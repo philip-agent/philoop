@@ -8,12 +8,19 @@ use philoop::{
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
+/// A song at least `seconds` long. A section holds it open like any content.
 fn song(root: &Path, seconds: u64) -> Result<(Desk, Value)> {
     let mut desk = Desk::default();
-    let opened = desk.request(
-        &json!({"op":"new","playlist":false,"seconds":seconds,"bpm":120,"path":root.join("song.sqlite")}),
+    let mut opened = desk.request(
+        &json!({"op":"new","playlist":false,"bpm":120,"path":root.join("song.sqlite")}),
         false,
     )?;
+    if seconds * 48000 > opened["frames"].as_u64().unwrap() {
+        opened = desk.request(
+            &json!({"op":"section","token":opened["token"],"name":"Length","span":[0,seconds * 48000]}),
+            false,
+        )?;
+    }
     Ok((desk, opened))
 }
 fn meta(v: &Value, n: usize) -> Value {
@@ -191,10 +198,17 @@ fn checkout_and_free_preview_preserve_original_and_match_export() -> Result<()> 
     assert!(preview.iter().flatten().any(|v| v.abs() > 0.05));
     assert!(d.preview(copy["token"].as_str().unwrap(), &span).is_err());
     let out = root.join("portion.wav");
-    let cmd = json!({"op":"export","regions":[span],"path":out,"token":changed["token"]});
+    let cmd =
+        json!({"op":"export","regions":[span],"path":out,"token":changed["token"],"tail":"cut"});
     d.request(&cmd, false)?;
     let saved = fs::read(&out)?;
-    assert_eq!(saved, listen::wav(48000, &preview, false)?);
+    let exported = hound::WavReader::new(std::io::Cursor::new(&saved))?
+        .into_samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        exported,
+        preview.iter().flatten().copied().collect::<Vec<_>>()
+    );
     assert!(d.request(&cmd, false).is_err());
     assert_eq!(fs::read(out)?, saved);
     assert_eq!(fs::read(original)?, bytes);

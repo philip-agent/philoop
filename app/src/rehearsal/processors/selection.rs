@@ -9,7 +9,7 @@ fn start(long: bool) -> (Desktop, Desk, Value) {
     let mut agent = Desk::default();
     let first = request(
         &mut agent,
-        json!({"op":"new","playlist":false,"seconds":if long {32}else{1},"path":path,"bpm":153}),
+        json!({"op":"new","playlist":false,"path":path,"bpm":153}),
     );
     let mut voice = processor(
         "01",
@@ -81,6 +81,8 @@ fn selection_between_audio_pulls() {
 fn compare_visits(queued: bool) {
     let (mut d, mut agent, token) = start(false);
     let full = hear(&mut d);
+    // Cut exports each passage exactly.
+    d.app.tail = philoop_music::length::Tail::Cut;
     let mut order = vec![];
     for (lo, hi) in [(15472, 16720), (5520, 16128)] {
         let expected = &full[lo..hi];
@@ -100,8 +102,7 @@ fn compare_visits(queued: bool) {
             assert_eq!(d.status()["token"], token);
         }
         let wav = d.dir.path().join(format!("passage-{lo}.wav"));
-        d.app.probes.wav_path = Some(wav.clone());
-        d.key(Key::E, Modifiers::COMMAND);
+        d.export_wav(wav.clone());
         d.wait(|a| !a.exporting);
         assert!(hound::WavReader::open(&wav)
             .unwrap()
@@ -134,7 +135,12 @@ fn compare_visits(queued: bool) {
     d.app.repeat = true;
     order.extend_from_slice(&full[15472..16720]);
     d.space();
-    assert!(d.pull(order.len() * 2) == [order.as_slice(), order.as_slice()].concat());
+    // Jumps between sections restore the song there. At the loop point the
+    // voices keep releasing, so the first section carries on as the song
+    // does after frame 16720.
+    let mut again = full[16720..17968].to_vec();
+    again.extend_from_slice(&order[1248..]);
+    assert!(d.pull(order.len() * 2) == [order.as_slice(), again.as_slice()].concat());
     d.app.jump(6012, false);
     assert!(d.pull(512) == full[6012..6524]);
     let track = d.app.song.as_ref().unwrap().clone();
@@ -279,7 +285,7 @@ fn selection_late_and_superseded() {
     d.space();
     let fresh = d.dir.path().join("next.sqlite");
     d.app
-        .send(json!({"op":"new","playlist":false,"path":fresh,"seconds":1}));
+        .send(json!({"op":"new","playlist":false,"path":fresh}));
     assert!(!d.app.playing);
     resume.send(()).unwrap();
     d.wait(|a| !a.opening());
@@ -355,7 +361,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let mut agent = Desk::default();
     let first = request(
         &mut agent,
-        json!({"op":"new","playlist":false,"seconds":1,"bpm":120,"path":path}),
+        json!({"op":"new","playlist":false,"bpm":120,"path":path}),
     );
     let wav = dir.path().join("pulse.wav");
     fs::write(

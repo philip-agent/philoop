@@ -31,14 +31,33 @@ impl Studio {
             || self.control.as_ref().is_some_and(Control::busy)
     }
 
-    fn stop_transport(&mut self) {
+    /// Playback begins, of the song, a clip or a WAV. Each playback counts
+    /// only the dropouts heard during it, however the one before it ended.
+    pub(crate) fn start_transport(&mut self, file: bool) {
+        self.playing = true;
+        self.playing_file = file;
+        self.dropouts_before = None;
+    }
+
+    pub(crate) fn stop_transport(&mut self) {
         self.pages.saves.play = None;
         if let Some(control) = &self.control {
             control.stop()
         }
+        // Like FL Studio, Stop returns to where playback started, even in a
+        // selection. A WAV preview leaves the playhead alone.
+        if let Some(s) = self
+            .song
+            .as_ref()
+            .filter(|_| self.playing && !self.playing_file)
+        {
+            self.position = self.started.min(s.horizon - 1);
+        }
         self.playing = false;
         self.playing_file = false;
-        self.position = self.song.as_ref().map_or(0, |s| self.cue(s));
+        // A clip looping on its own never moved the song, so its playhead
+        // stays where playback started.
+        self.looping = None;
         self.visit = 0;
     }
 
@@ -77,7 +96,7 @@ impl Studio {
         }
         if let Some(control) = &mut self.control {
             let op = cmd["op"].as_str().unwrap_or_default();
-            if !matches!(op, "pitch" | "repeat" | "cancel" | "ride")
+            if !matches!(op, "pitch" | "play_note" | "repeat" | "cancel" | "ride")
                 && control.cancel_priming()
                 && !matches!(op, "play" | "play_file" | "seek")
             {
@@ -133,14 +152,10 @@ impl Studio {
         let op = cmd["op"].as_str().unwrap_or_default();
         if matches!(op, "new" | "open" | "demo" | "fork") {
             self.cancel_inspection();
-            if self.pages.patch_draft() {
-                self.review_patch(true);
-                return;
-            }
         }
         match op {
             "stop" => return self.stop(),
-            "play" | "play_file" | "pitch" | "seek" | "repeat" => {
+            "play" | "play_file" | "pitch" | "play_note" | "seek" | "repeat" => {
                 if op == "repeat" {
                     if let Some(play) = &mut self.pages.saves.play {
                         play["repeat"] = cmd["repeat"].clone();
@@ -213,12 +228,18 @@ impl Studio {
                         self.exporting = false;
                         self.status = "WAV export cancelled".into();
                     }
+                    let message = "Finish the edit and wait for it to save. Stop playback before switching songs.";
                     if op == "run_harness" {
-                        self.agent.running = false
+                        // Never sent. The message returns to the composer.
+                        self.agent.finished(agent::Finished {
+                            error: Some(message.into()),
+                            ..Default::default()
+                        });
                     }
-                    self.dialog = Dialog::Error(
-                        "Finish the edit and wait for it to save. Stop playback before switching songs.".into(),
-                    );
+                    if op == "review" {
+                        self.agent.sending = false;
+                    }
+                    self.dialog = Dialog::Error(message.into());
                     return;
                 }
             }
@@ -243,6 +264,8 @@ impl Studio {
             self.bench.begin();
         }
         let export = op == "export";
+        let run = op == "run_harness";
+        let check = op == "review";
         if let Some(song) = &self.song {
             if cmd.get("token").is_none() {
                 cmd["token"] = json!(song.token)
@@ -255,7 +278,15 @@ impl Studio {
             }
             self.bench.busy = false;
             self.reloading = false;
-            self.agent.running = false;
+            if run {
+                self.agent.finished(agent::Finished {
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                });
+            }
+            if check {
+                self.agent.sending = false;
+            }
             self.dialog = Dialog::Error(e.to_string());
         }
     }
@@ -311,16 +342,31 @@ impl Studio {
             }
         }
         if current && self.playing && self.pages.saves.play.is_none() {
+            // Dropouts keep playing. Count those heard since this play began.
+            let missed = state["missed"].as_u64().unwrap_or_default();
+            let before = *self.dropouts_before.get_or_insert(missed);
             if state["starting"] == true {
                 self.status = "Starting…".into();
             } else if state["playing"] == true {
-                self.status = if state["version"] != state["applied"] && !self.playing_file {
-                    "Playing · change queued"
-                } else {
-                    "Playing"
-                }
-                .into();
-                if !self.playing_file && !self.canvas.seeking() {
+                self.status = playing_status(
+                    state["version"] != state["applied"] && !self.playing_file,
+                    missed.saturating_sub(before),
+                    state["realtime"] == true,
+                );
+                if let Some(clip) = &self.looping {
+                    // A clip looping on its own keeps the song's playhead
+                    // where it was and counts its own time.
+                    self.loop_frame = state["frame"].as_u64().unwrap_or(self.loop_frame);
+                    let name = self
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.pages.as_ref())
+                        .and_then(|d| d.playlist.patterns.get(clip))
+                        .map_or("the clip", |p| p.name.as_str());
+                    self.status = self
+                        .status
+                        .replacen("Playing", &format!("Looping {name}"), 1);
+                } else if !self.playing_file && !self.canvas.seeking() {
                     self.position = state["frame"].as_u64().unwrap_or(self.position);
                     self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
                 }
@@ -371,6 +417,15 @@ impl Studio {
                 refresh = true
             }
         }
+        // A saved live edit can move the end of the song. Redraw the End
+        // and the empty bars after it.
+        if !following
+            && !self.canvas.dragging()
+            && state["pending"] == 0
+            && state["frames"].as_u64().is_some_and(|f| f != song.frames)
+        {
+            refresh = true;
+        }
         if !update.created.is_empty() {
             self.canvas.ids = update.created.into_iter().collect();
             self.canvas.pick = timeline::Pick::None;
@@ -383,9 +438,6 @@ impl Studio {
                 "Local edit"
             };
             self.agent.change(format!("{who}\n{}", changes.join("\n")));
-            if matches!(self.dialog, Dialog::Review(_)) {
-                self.dialog = Dialog::Error("The song changed. Review the request again.".into());
-            }
         }
         if refresh || (update.external && self.reloading && self.projection_token != song.token) {
             self.refresh_projection();
@@ -487,21 +539,24 @@ impl Studio {
             .filter(|_| self.pitches && !self.playing && !self.agent.running)
     }
 
+    /// The Piano Roll plays a key or note you click, as in FL Studio, but
+    /// only while stopped, because hearing it replaces the song.
+    pub fn note_epoch(&self) -> Option<u64> {
+        self.reference_epoch
+            .filter(|_| !self.playing && !self.agent.running)
+    }
+
     /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
         // A Stop in this batch, or a reply processed before layout, must
         // never turn an edit made during playback into standalone listening.
-        self.reference_epoch = if input.focused
-            && self.pitches
-            && !self.playing
-            && !self.agent.running
-            && !self.opening()
-        {
-            self.control.as_ref().map(Control::epoch)
-        } else {
-            None
-        };
+        self.reference_epoch =
+            if input.focused && !self.playing && !self.agent.running && !self.opening() {
+                self.control.as_ref().map(Control::epoch)
+            } else {
+                None
+            };
         if input.viewport().close_requested() {
             self.stop_for_close();
         }
@@ -580,6 +635,7 @@ impl Studio {
         {
             self.abort();
         }
+        self.settle_click(ctx);
     }
     pub fn end_input(&mut self, ctx: &Context) {
         if self.gesture.is_some() && !ctx.input(|i| i.pointer.primary_down()) {
@@ -590,4 +646,32 @@ impl Studio {
             self.suppressed = false
         }
     }
+}
+
+/// The playing status line. Dropouts are counted since this playback began.
+fn playing_status(queued: bool, dropouts: u64, realtime: bool) -> String {
+    let mut status = String::from(if queued {
+        "Playing · change queued"
+    } else {
+        "Playing"
+    });
+    if dropouts > 0 {
+        let plural = if dropouts == 1 { "" } else { "s" };
+        status += &format!(" · {dropouts} dropout{plural}");
+        if !realtime {
+            status += " (no real-time priority)";
+        }
+    }
+    status
+}
+
+#[test]
+fn playing_status_counts_dropouts_heard_in_this_playback() {
+    assert_eq!(playing_status(false, 0, true), "Playing");
+    assert_eq!(playing_status(true, 0, false), "Playing · change queued");
+    assert_eq!(playing_status(false, 1, true), "Playing · 1 dropout");
+    assert_eq!(
+        playing_status(true, 3, false),
+        "Playing · change queued · 3 dropouts (no real-time priority)"
+    );
 }

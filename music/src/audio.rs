@@ -1,4 +1,5 @@
 use crate::{
+    playlist::{Note, Playlist},
     score::{Keys, Score},
     Effect, Output, Stop, Voice,
 };
@@ -92,6 +93,8 @@ pub struct Audio {
     pub engine: Engine,
     pub visits: Vec<[u64; 2]>,
     pub repeat: bool,
+    /// Playing the whole song and the silence after it.
+    pub song: bool,
     revision: u64,
     next: u64,
     tracks: BTreeMap<String, (u64, u64)>,
@@ -126,7 +129,7 @@ pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<Patch>> {
     Ok(Box::new(Patch::new(
         spec["graph"].clone(),
         score.rate,
-        score.frames,
+        score.horizon(),
     )?))
 }
 
@@ -207,15 +210,16 @@ impl Audio {
             p,
         )?;
         let start = p["start"].as_u64().unwrap_or(0);
-        if start < score.frames {
+        if start < score.horizon() {
             edits.push(Edit::Put(Hit {
                 id: self.id(),
                 bus,
                 start,
-                stop: score.frames,
+                stop: score.horizon(),
                 offset: p["offset"].as_u64().unwrap_or(0),
                 fade_in: 0,
                 fade_out: 0,
+                release: 0,
                 level: [(level * p["gain"].as_f64().unwrap_or(1.)) as f32; 2],
                 source,
             }));
@@ -233,6 +237,7 @@ impl Audio {
             engine: Engine::with_stop(rate, block, output, stop)?,
             visits: vec![],
             repeat: false,
+            song: false,
             revision: 0,
             next: 0,
             tracks: BTreeMap::new(),
@@ -369,7 +374,7 @@ impl Audio {
                 let effect: Box<dyn Effect> = match spec["op"].as_str() {
                     Some("native") => registry
                         .find(score, spec)
-                        .and_then(|p| p.insert(spec, score.rate, score.frames))
+                        .and_then(|p| p.insert(spec, score.rate, score.horizon()))
                         .with_context(|| format!("effect {key}"))?
                         .context("missing insert")?,
                     Some("patch") => patch(spec, score).with_context(|| format!("effect {key}"))?,
@@ -407,7 +412,7 @@ impl Audio {
                             .find(score, spec)
                             .with_context(|| format!("instrument {key}"))?;
                         if let Some(effect) = p
-                            .effect(spec, score.rate, score.frames)
+                            .effect(spec, score.rate, score.horizon())
                             .with_context(|| format!("instrument {key}"))?
                         {
                             edits.push(Edit::Insert { id: dest, effect })
@@ -479,7 +484,7 @@ impl Audio {
             .with_context(|| format!("{kind}/{key}"))?;
         let program = crate::program::restore(node)?;
         let mut ids = vec![];
-        let voices = crate::program::schedules(score, kind, key)?;
+        let voices = crate::program::schedules(score, kind, key, score.horizon())?;
         for (events, balance) in voices.events.into_iter().zip(voices.balance) {
             let id = if kind == "effects" {
                 dest
@@ -530,6 +535,7 @@ impl Audio {
                 offset: clip.offset,
                 fade_in: clip.fades[0],
                 fade_out: clip.fades[1],
+                release: 0,
                 level: clip
                     .balance
                     .map(|level| level * clip.gain.as_f64().unwrap_or(1.) as f32),
@@ -548,16 +554,18 @@ impl Audio {
                 v,
                 [start, stop],
                 score.rate,
-                score.frames,
+                score.horizon(),
             )?;
+            let end = stop.saturating_add(release).min(score.horizon());
             Ok(Hit {
                 id,
                 bus: *bus,
                 start,
-                stop: stop.saturating_add(release).min(score.frames),
+                stop: end,
                 offset: 0,
                 fade_in: 0,
                 fade_out: 0,
+                release: end - stop.min(end),
                 level: crate::score::pan(v),
                 source: Source::Voice(voice),
             })
@@ -662,7 +670,7 @@ impl Audio {
             if keys.contains(&(kind.clone(), id.clone()))
                 || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
             {
-                let voices = crate::program::schedules(score, kind, id)?;
+                let voices = crate::program::schedules(score, kind, id, score.horizon())?;
                 for ((&id, events), balance) in buses.iter().zip(voices.events).zip(voices.balance)
                 {
                     edits.push(Edit::VoiceSchedule {
@@ -726,6 +734,9 @@ impl Audio {
         Ok(())
     }
     pub fn audition(&mut self, epoch: u64, source: Source, duration: u64) -> Result<()> {
+        self.solo(epoch, source, duration, [1.; 2])
+    }
+    fn solo(&mut self, epoch: u64, source: Source, duration: u64, level: [f32; 2]) -> Result<()> {
         self.engine.audition(
             epoch,
             Hit {
@@ -736,11 +747,81 @@ impl Audio {
                 offset: 0,
                 fade_in: 0,
                 fade_out: 0,
-                level: [1.; 2],
+                release: 0,
+                level,
                 source,
             },
         )?;
         Ok(())
+    }
+    /// One note on a track, as a Piano Roll plays a key or note you click:
+    /// the first of the track's layers that sounds the pitch, at the track's
+    /// level and pan but before its effects. The note's place in the song
+    /// sets its length, and an instrument adds its release. Only that
+    /// instrument or pad loads, never the whole song. False means no layer
+    /// sounds the pitch, like an empty drum pad.
+    pub fn note(
+        &mut self,
+        epoch: u64,
+        score: &Score,
+        registry: &Registry,
+        track: &str,
+        n: &Note,
+    ) -> Result<bool> {
+        let list = Playlist::read(&score.raw)?;
+        let fader = score.levels(track);
+        let pan = crate::score::pan(&serde_json::json!({"pan": f64::from(n.pan) / 100.}));
+        let level = |gain: f32| [0, 1].map(|i| pan[i] * gain * fader[i]);
+        let end = n
+            .tick
+            .checked_add(n.duration)
+            .context("Note past the song")?;
+        let start = crate::playlist::frame(&score.raw, score.rate, n.tick)?;
+        let stop = crate::playlist::frame(&score.raw, score.rate, end)?;
+        ensure!(start < stop, "That note is shorter than a frame");
+        let mut compiled = false;
+        for voice in list.voices(&score.raw, track)? {
+            if let Some(sampler) = list.samplers.get(&voice) {
+                // Like a drum rack, a pitch without a pad stays silent.
+                let Some(pad) = sampler.pads.get(&n.pitch) else {
+                    continue;
+                };
+                let file = score.raw["takes"][&pad.take].as_str().context("pad take")?;
+                let source = Source::Media(self.media(score, file)?);
+                let gain = (f64::from(n.velocity) / 127.) as f32;
+                self.solo(epoch, source, pad.frames, level(gain))?;
+                return Ok(true);
+            }
+            let spec = &score.raw["instruments"][&voice];
+            let p: Arc<dyn Processor> = match spec["op"].as_str() {
+                Some("stock") => Arc::new(crate::stock::Stock),
+                Some("native") => registry
+                    .find(score, spec)
+                    .with_context(|| format!("instrument {voice}"))?,
+                // A compiled instrument plays whole schedules, never one note.
+                _ => {
+                    compiled = true;
+                    continue;
+                }
+            };
+            let row = serde_json::json!({"instrument":voice,"pitch":n.pitch,"velocity":n.velocity,"span":[start,stop]});
+            let (sound, release) = p.voice(
+                spec,
+                "audition",
+                &row,
+                [start, stop],
+                score.rate,
+                score.frames,
+            )?;
+            let length = (stop - start).saturating_add(release);
+            self.solo(epoch, Source::Voice(sound), length, level(1.))?;
+            return Ok(true);
+        }
+        ensure!(
+            !compiled,
+            "A compiled instrument cannot play a single note yet"
+        );
+        Ok(false)
     }
     pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {
         let id = self.id();

@@ -34,7 +34,7 @@ fn new_shared_origin_publish_branch_and_handoff_leave_existing_files_alone() -> 
     let beat: Value = serde_json::from_str("0.000187499999999999999")?;
     let v = project(
         &db,
-        json!({"op":"create","shared":true,"frames":1024,
+        json!({"op":"create","shared":true,
             "files":{"Starter.rs":philoop_engine::batch::sha(&source)?},"score":{
             "tracks":{"backing":{"instruments":["01"]}},
             "instruments":{"01":{"op":"native","source":"Starter.rs","params":{"voice":"Keys","delay":20000}}},

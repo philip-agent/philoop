@@ -10,6 +10,7 @@ pub use print::digest as graph_digest;
 pub mod harness;
 pub mod listen;
 pub mod mcp;
+pub mod note;
 mod sources;
 pub use philoop_music::starter;
 mod takes;
@@ -114,11 +115,17 @@ fn sqlite(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
 }
+/// The last frame a range can reach, past the end of the song.
+fn horizon(view: &Value) -> Result<u64> {
+    Ok(music::length::horizon(
+        view["rate"].as_u64().context("Missing rate")?.try_into()?,
+    ))
+}
 fn span(view: &Value, interval: &Value) -> Result<[u64; 2]> {
     music::span(
         &view["score"],
         view["rate"].as_u64().context("Missing rate")? as u32,
-        view["frames"].as_u64().context("Missing duration")?,
+        horizon(view)?,
         interval,
     )
 }
@@ -126,7 +133,7 @@ pub fn export_bounds(view: &Value, cmd: &Value) -> Result<[u64; 2]> {
     ensure!(
         cmd.as_object().is_some_and(|obj| obj
             .keys()
-            .all(|key| matches!(key.as_str(), "op" | "token" | "path" | "regions"))),
+            .all(|key| matches!(key.as_str(), "op" | "token" | "path" | "regions" | "tail"))),
         "Use regions with one section name or one frame pair"
     );
     let regions = match cmd.get("regions") {
@@ -205,7 +212,6 @@ impl Desk {
         let mut response = if desktop {
             let mut song = display::song(&path, &view)?;
             song["links"] = view["links"].clone();
-            song["recipe_drafts"] = music::graph_drafts(&path, field(&view, "token")?)?;
             if view["score"].get("playlist").is_some() {
                 song["history"] = json!(music::edit_history(
                     &path,
@@ -343,6 +349,10 @@ impl Desk {
                                     | "set_pattern_hit"
                                     | "edit_patch"
                                     | "clone_pattern"
+                                    | "move_placement"
+                                    | "move_pattern"
+                                    | "clone_to_track"
+                                    | "delete_pattern"
                                     | "edit"
                                     | "reverse_edit"
                             )
@@ -452,7 +462,8 @@ impl Desk {
         };
         match op {
             "route_effect" | "set_hit" | "set_pattern_hit" | "arrange" | "edit_patch"
-            | "clone_pattern" | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
+            | "clone_pattern" | "move_placement" | "move_pattern" | "clone_to_track"
+            | "delete_pattern" | "render_track" | "restore_track" | "load_pad" | "reverse_edit" => {
                 self.arrangement(&view, cmd, actor)
             }
             "preview_revert" => {
@@ -537,7 +548,7 @@ impl Desk {
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "take_links" => music::take_links(&path),
             "show_workspace" if !desktop => {
-                let page = cmd["page"].as_u64().context("Choose page 1 to 5")?;
+                let page = cmd["page"].as_u64().context("Choose page 1 to 3")?;
                 let frame = cmd["frame"]
                     .as_u64()
                     .filter(|f| Some(*f) < view["frames"].as_u64())
@@ -615,6 +626,17 @@ impl Desk {
                 let mut task = harness::task(&path, &view, cmd)?;
                 let version = out.with_extension("song.json");
                 ensure!(version != out, "Choose a distinct request name");
+                // Check the note before publishing anything. It never enters the song.
+                let notes = harness::audio_notes(cmd)?;
+                let files: Vec<PathBuf> = (1..=notes.len())
+                    .map(|n| out.with_extension(format!("note-{n}.wav")))
+                    .collect();
+                ensure!(
+                    files
+                        .iter()
+                        .all(|f| *f != out && f.symlink_metadata().is_err()),
+                    "Choose a new request name"
+                );
                 let saved = run(json!({"op":"publish","out":version}))?;
                 let data = task.as_object_mut().unwrap();
                 data.remove("workspace");
@@ -623,39 +645,50 @@ impl Desk {
                 task["project"] = json!(version.file_name().unwrap().to_string_lossy());
                 task["revision"] = saved["id"].clone();
                 task["project_sha256"] = saved["project_sha256"].clone();
+                if !notes.is_empty() {
+                    let mut entries = vec![];
+                    for ((recorded, bytes), file) in notes.iter().zip(&files) {
+                        fresh(file, bytes)?;
+                        let mut entry = note::describe(recorded, bytes);
+                        entry["file"] = json!(file.file_name().unwrap().to_string_lossy());
+                        entries.push(entry);
+                    }
+                    task["audio_notes"] = json!(entries);
+                }
                 fresh(&out, &serde_json::to_vec_pretty(&task)?)?;
                 Ok(json!({"saved":out,"status":"Saved local request and version"}))
             }
             "export" => {
                 let out = target()?;
                 let [a, b] = export_bounds(&view, cmd)?;
-                if a == 0 && view["frames"] == b {
-                    let mut result = run(json!({"op":"export","out":out}))?;
-                    result["exported"] = json!(true);
-                    result["saved"] = json!(out);
-                    result["status"] = json!(format!("Exported {}", out.display()));
-                    return Ok(result);
+                let tail = music::length::Tail::parse(cmd.get("tail"))?;
+                // Like FL Studio, a selection keeps, cuts or wraps its tail
+                // just as the whole song does.
+                let mut request = json!({"op":"export","out":out,"tail":tail.name()});
+                if a != 0 || view["frames"] != b {
+                    request["start"] = json!(a);
+                    request["stop"] = json!(b);
                 }
-                let audio = music::render(&path, token, a, b, self.grants.registry())?;
-                let bytes = listen::wav(view["rate"].as_u64().unwrap() as u32, &audio, false)?;
-                snapshot(&path, Some(token))?;
-                fresh(&out, &bytes)?;
-                Ok(
-                    json!({"saved":out,"exported":true,"status":format!("Exported {}",out.display())}),
-                )
+                let mut result = run(request)?;
+                result["exported"] = json!(true);
+                result["saved"] = json!(out);
+                result["status"] = json!(format!("Exported {}", out.display()));
+                Ok(result)
             }
             "listen" => {
                 // A direct request has just verified its own token. Establish
                 // the comparison baseline only when we actually return audio.
                 // The MCP lease instead keeps its original approved scope.
+                // Cover the song as it is now and its longest tail, so music
+                // added after the first listen and echoes after the end stay
+                // audible.
+                let tail =
+                    music::length::MAX_TAIL_SECONDS * view["rate"].as_u64().context("rate")?;
+                let spans = json!([[0, view["frames"].as_u64().context("frames")? + tail]]);
                 let mut listener = self.listener.take().unwrap_or_else(|| {
-                    listen::Listener::new(
-                        &path,
-                        &view,
-                        json!([[0, view["frames"]]]),
-                        self.grants.clone(),
-                    )
+                    listen::Listener::new(&path, &view, spans.clone(), self.grants.clone())
                 });
+                listener.follow(spans);
                 let result = listener.call(
                     cmd.get("arguments").unwrap_or(&json!({})),
                     None,
@@ -711,6 +744,20 @@ impl Desk {
                 run(json!({"op":"edit","edits":edits}))
             }
             "import" | "print_graph" => {
+                reject_lane(
+                    cmd,
+                    "Supply track to add the audio to an existing track, or leave it out for a new track.",
+                )?;
+                // Like dropping audio on a DAW track. Without one the file
+                // gets its own new track, named after it.
+                let track = cmd
+                    .get("track")
+                    .map(|v| v.as_str().context("Expected a track ID"))
+                    .transpose()?;
+                ensure!(
+                    track.is_none_or(|id| view["score"]["tracks"][id].is_object()),
+                    "Unknown track"
+                );
                 let printed = if op == "print_graph" {
                     ensure!(
                         view["score"].get("playlist").is_some(),
@@ -726,8 +773,8 @@ impl Desk {
                     Path::new(field(cmd, "path")?)
                 };
                 let start = cmd["start"].as_u64().context("Missing start")?;
-                let frames = view["frames"].as_u64().unwrap();
-                ensure!(start < frames, "Place the playhead inside the song");
+                let bound = horizon(&view)?;
+                ensure!(start < bound, "Place the playhead inside the song");
                 let key = Uuid::new_v4().simple().to_string();
                 let name = format!("philoop-{key}.wav");
 
@@ -754,7 +801,8 @@ impl Desk {
                     );
                 }
                 let wave_frames = wave.frames as u64;
-                let end = frames.min(start + wave_frames);
+                // The song grows to keep the whole recording.
+                let end = bound.min(start.saturating_add(wave_frames));
                 drop(wave);
 
                 let title = src
@@ -762,26 +810,21 @@ impl Desk {
                     .context("Missing filename")?
                     .to_string_lossy();
                 finish_import(&path, &name, &before, copy, || {
-                    let mut edits = vec![
-                        json!({"path":["tracks",key],"value":{"name":title}}),
+                    let mut edits = vec![];
+                    if track.is_none() {
+                        edits.push(json!({"path":["tracks",key],"value":{"name":title}}));
+                    }
+                    edits.extend([
                         json!({"path":["takes",key],"value":name}),
-                        json!({"path":["clips",key],"value":{"take":key,"track":key,"span":[start,end]}}),
-                    ];
-                    if view["score"].get("playlist").is_some() {
+                        json!({"path":["clips",key],"value":{"take":key,"track":track.unwrap_or(&key),"span":[start,end]}}),
+                    ]);
+                    if let Some(result) = &printed {
                         let mut playlist = music::playlist::Playlist::read(&view["score"])?;
-                        let lane = cmd
-                            .get("lane")
-                            .map(|v| v.as_u64().context("Expected lane"))
-                            .transpose()?
-                            .unwrap_or_default();
-                        playlist.lanes.insert(key.clone(), lane.try_into()?);
-                        if let Some(result) = &printed {
-                            ensure!(
-                                start + wave_frames <= frames,
-                                "The print would exceed the song duration"
-                            );
-                            playlist.recipes.insert(key.clone(), result.recipe.clone());
-                        }
+                        ensure!(
+                            start.saturating_add(wave_frames) <= bound,
+                            "The print would exceed the song duration"
+                        );
+                        playlist.recipes.insert(key.clone(), result.recipe.clone());
                         edits.push(playlist.edit());
                     }
                     let request = json!({"op":"edit","actor":actor,"expected":token,"files":{name.clone():before},"edits":edits,
@@ -801,6 +844,15 @@ impl Desk {
             _ => bail!("Unknown authoring operation {op}"),
         }
     }
+}
+
+/// Earlier Playlists drew clips and renders on lanes apart from their track.
+fn reject_lane(cmd: &Value, hint: &str) -> Result<()> {
+    ensure!(
+        cmd.get("lane").is_none(),
+        "Playlist lanes were replaced by tracks. {hint}"
+    );
+    Ok(())
 }
 
 fn finish_import(
@@ -832,10 +884,7 @@ fn rejected_import_removes_only_its_own_unchanged_copy() -> Result<()> {
     let root = dir.path();
     let path = root.join("song.sqlite");
     let mut peer = Desk::default();
-    let original = peer.request(
-        &json!({"op":"new","playlist":false,"path":path,"seconds":1}),
-        false,
-    )?;
+    let original = peer.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let dst = root.join("test.wav");
     for replaced in [false, true] {
         let mut copy = tempfile::NamedTempFile::new_in(root)?;

@@ -1,6 +1,9 @@
-//! Reusable event material. A placement owns a time and a display lane.
-//! Only the instrument (or the sampler's output) determines where it sounds.
-//! Resolve into transient rows at the common graph and Session boundary.
+//! MIDI clips on tracks. A pattern (shown as a MIDI clip) belongs to one
+//! track, whose instrument or sampler plays it, as in a track-based DAW. Each
+//! placement repeats it on that track at a time, and these linked copies share
+//! their notes. To hear a clip elsewhere, move it to another track or clone it
+//! there. Audio clips sit on the track they play through. Resolve into
+//! transient rows at the common graph and Session boundary.
 use crate::{arrange::object, time::Clock};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -10,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PPQ: u64 = 960;
 pub const STEP: u64 = PPQ / 4;
 pub const BAR: u64 = 4 * PPQ;
-pub const LANES: u16 = 256;
 const LIMIT: usize = 262_144;
 const PREFIX: &str = "@pattern/";
 
@@ -23,7 +25,6 @@ pub struct Playlist {
     pub placements: BTreeMap<String, Placement>,
     pub samplers: BTreeMap<String, Sampler>,
     pub markers: BTreeMap<String, u64>,
-    pub lanes: BTreeMap<String, u16>,
     pub renders: BTreeMap<String, Render>,
     /// Printed media keyed by take, so moving or trimming a clip keeps
     /// its origin. A recipe is inert until an explicit render request.
@@ -104,7 +105,8 @@ pub struct Pattern {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_events: Option<BTreeSet<String>>,
     pub name: String,
-    pub instrument: String,
+    /// The track whose instrument or sampler plays every copy.
+    pub track: String,
     pub length: u64,
     pub events: BTreeMap<String, Note>,
 }
@@ -124,12 +126,12 @@ fn center(pan: &i8) -> bool {
     *pan == 0
 }
 
+/// One copy of a MIDI clip at a time, on the clip's own track.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
     pub pattern: String,
     pub tick: u64,
-    pub lane: u16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -166,15 +168,161 @@ fn valid_id(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
+fn track_name<'a>(score: &'a Value, track: &'a str) -> &'a str {
+    score["tracks"][track]["name"].as_str().unwrap_or(track)
+}
+
 impl Playlist {
     pub fn read(score: &Value) -> Result<Self> {
-        serde_json::from_value(
-            score
-                .get("playlist")
-                .context("Score has no playlist")?
-                .clone(),
-        )
-        .context("Invalid playlist")
+        let raw = score.get("playlist").context("Score has no playlist")?;
+        // Earlier builds kept display lanes apart from the sounding track, tied
+        // each pattern to one instrument, or let each copy sit on any track.
+        let rows = |kind: &str| raw[kind].as_object().into_iter().flat_map(|m| m.values());
+        ensure!(
+            raw.get("lanes").is_none()
+                && rows("placements").all(|p| p.get("lane").is_none() && p.get("track").is_none())
+                && rows("patterns")
+                    .all(|p| p.get("instrument").is_none() && p.get("track").is_some()),
+            "This song comes from an earlier Playlist. Now each MIDI clip belongs to one \
+             track, whose instrument or sampler plays it. Open the song in an earlier build \
+             or start a new one."
+        );
+        serde_json::from_value(raw.clone()).context("Invalid playlist")
+    }
+
+    /// Every live voice on a track: its samplers, then its instruments. They
+    /// all play each MIDI clip placed there, like layers in an instrument rack.
+    pub fn voices(&self, score: &Value, track: &str) -> Result<Vec<String>> {
+        let row = score["tracks"]
+            .get(track)
+            .filter(|row| row.is_object())
+            .context("Unknown track")?;
+        let name = track_name(score, track);
+        ensure!(
+            !self.renders.contains_key(track),
+            "Restore {name} to live playback before placing MIDI clips on it"
+        );
+        let mut voices: Vec<String> = self
+            .samplers
+            .iter()
+            .filter(|(_, s)| s.track == track)
+            .map(|(id, _)| id.clone())
+            .collect();
+        voices.extend(
+            row["instruments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|id| {
+                    matches!(
+                        score["instruments"][*id]["op"].as_str(),
+                        Some("native" | "stock" | "processor")
+                    )
+                })
+                .map(str::to_owned),
+        );
+        ensure!(
+            !voices.is_empty(),
+            "{name} has no instrument. Choose an instrument or sampler track."
+        );
+        Ok(voices)
+    }
+
+    /// Move a copy to a new start. It stays on its MIDI clip's track.
+    pub fn move_edits(&self, placement: &str, tick: u64) -> Result<Vec<Value>> {
+        let place = self
+            .placements
+            .get(placement)
+            .context("Unknown placement")?;
+        let moved = Placement {
+            tick,
+            ..place.clone()
+        };
+        Ok(if moved == *place {
+            vec![]
+        } else {
+            vec![json!({"path":["playlist","placements",placement],"value":moved})]
+        })
+    }
+
+    /// Move a MIDI clip, with every copy, to another track, whose instrument
+    /// or sampler then plays it. The copies keep sharing their notes.
+    pub fn move_to(&self, score: &Value, pattern: &str, track: &str) -> Result<Vec<Value>> {
+        let p = self.patterns.get(pattern).context("Unknown MIDI clip")?;
+        if p.track == track {
+            return Ok(vec![]);
+        }
+        ensure!(
+            !self.renders.contains_key(&p.track),
+            "Restore {} to live playback before moving its MIDI clips",
+            track_name(score, &p.track)
+        );
+        self.voices(score, track)?;
+        Ok(vec![
+            json!({"path":["playlist","patterns",pattern,"track"],"value":track}),
+        ])
+    }
+
+    /// Clone one copy onto another track at the same time, as a new MIDI clip
+    /// with its own notes, so you can hear that track play it too.
+    pub fn clone_to(
+        &self,
+        score: &Value,
+        placement: &str,
+        track: &str,
+        id: &str,
+    ) -> Result<Vec<Value>> {
+        let place = self
+            .placements
+            .get(placement)
+            .context("Unknown placement")?;
+        let mut copy = self
+            .patterns
+            .get(&place.pattern)
+            .context("Unknown pattern")?
+            .clone();
+        ensure!(
+            copy.track != track,
+            "Choose another track. Clone here gives this copy its own notes."
+        );
+        ensure!(
+            valid_id(id) && !self.patterns.contains_key(id) && !self.placements.contains_key(id),
+            "Choose a new MIDI clip ID"
+        );
+        self.voices(score, track)?;
+        copy.variation_of = None;
+        copy.local_events = None;
+        copy.name.push_str(" · copy");
+        copy.track = track.into();
+        let at = Placement {
+            pattern: id.into(),
+            tick: place.tick,
+        };
+        Ok(vec![
+            json!({"path":["playlist","patterns",id],"value":copy}),
+            json!({"path":["playlist","placements",id],"value":at}),
+        ])
+    }
+
+    /// Delete a MIDI clip with every copy of it, as deleting a pattern does
+    /// in FL Studio. A copy given its own notes is a clip of its own and
+    /// stays.
+    pub fn delete_edits(&self, score: &Value, pattern: &str) -> Result<Vec<Value>> {
+        let p = self.patterns.get(pattern).context("Unknown MIDI clip")?;
+        ensure!(
+            !self.renders.contains_key(&p.track),
+            "Restore {} to live playback before deleting its MIDI clips",
+            track_name(score, &p.track)
+        );
+        let mut edits: Vec<Value> = self
+            .placements
+            .iter()
+            .filter(|(_, place)| place.pattern == pattern)
+            .map(|(id, _)| json!({"path":["playlist","placements",id]}))
+            .collect();
+        edits.push(json!({"path":["playlist","patterns",pattern]}));
+        Ok(edits)
     }
 
     /// Validate the whole selection before emitting a single copy-on-write.
@@ -186,6 +334,18 @@ impl Playlist {
         new_id: &str,
     ) -> Result<Vec<Value>> {
         self.event_edits(pattern, placement, notes, false, new_id)
+    }
+
+    /// Add several new notes as one edit, such as copies of a selection.
+    pub fn insert_edits(
+        &self,
+        pattern: &str,
+        placement: Option<&str>,
+        notes: BTreeMap<String, Note>,
+        new_id: &str,
+    ) -> Result<Vec<Value>> {
+        let notes = notes.into_iter().map(|(k, n)| (k, Some(n))).collect();
+        self.event_edits(pattern, placement, notes, true, new_id)
     }
 
     pub fn hit_edits(
@@ -341,7 +501,6 @@ impl Playlist {
             .renders
             .remove(track)
             .context("Track is already live")?;
-        self.lanes.remove(&render.clip);
         let mut edits = vec![
             json!({"path":["clips",render.clip]}),
             json!({"path":["tracks",track,"instruments"],"value":render.instruments}),
@@ -422,15 +581,6 @@ impl Playlist {
                 valid_id(id) && !p.name.trim().is_empty() && p.length > 0,
                 "Invalid pattern {id}"
             );
-            let sampler = self.samplers.get(&p.instrument);
-            ensure!(
-                sampler.is_some()
-                    || matches!(
-                        score["instruments"][&p.instrument]["op"].as_str(),
-                        Some("native" | "stock" | "processor")
-                    ),
-                "Pattern {id} requires a single playable instrument"
-            );
             for (key, note) in &p.events {
                 ensure!(
                     valid_id(key)
@@ -442,12 +592,26 @@ impl Playlist {
                         && note.tick.checked_add(note.duration).is_some(),
                     "Invalid event {key} in {id}"
                 );
-                ensure!(
-                    sampler.is_none_or(|s| s.pads.contains_key(&note.pitch)),
-                    "No sampler pad for event {key} at pitch {}",
-                    note.pitch
-                );
             }
+        }
+        // A MIDI clip needs one instrument or sampler on its track to play.
+        // A rendered track keeps its clips silent until Restore live.
+        for (id, p) in &self.patterns {
+            ensure!(
+                tracks.is_some_and(|rows| rows.contains_key(&p.track)),
+                "MIDI clip {id} belongs to an unknown track {}",
+                p.track
+            );
+            if !self.renders.contains_key(&p.track) {
+                self.voices(score, &p.track)
+                    .with_context(|| format!("MIDI clip {id} cannot play"))?;
+            }
+        }
+        for (id, place) in &self.placements {
+            ensure!(
+                self.patterns.contains_key(&place.pattern),
+                "Copy {id} repeats an unknown MIDI clip"
+            );
         }
         for (label, &at) in &self.markers {
             ensure!(
@@ -455,16 +619,17 @@ impl Playlist {
                 "Invalid marker {label}"
             );
         }
-        for (clip, &lane) in &self.lanes {
-            ensure!(
-                lane < LANES
-                    && (score["clips"].get(clip).is_some()
-                        || self.renders.values().any(|r| r.clips.contains_key(clip))),
-                "Invalid audio lane for {clip}"
-            );
-        }
         if self.renders.is_empty() {
             return Ok(());
+        }
+        // Like a frozen DAW track, a render holds only its printed clip.
+        for (id, clip) in score["clips"].as_object().into_iter().flatten() {
+            let track = clip["track"].as_str().unwrap_or("backing");
+            ensure!(
+                generated(id) || self.renders.get(track).is_none_or(|r| r.clip == *id),
+                "Restore {} to live playback before adding audio to it",
+                track_name(score, track)
+            );
         }
         // A render temporarily removes its live routes. Keep the IDs reserved
         // so another track can't play them or prevent restoration.
@@ -546,35 +711,44 @@ pub(crate) fn expand(raw: &mut Value, clock: &Clock, frames: u64) -> Result<()> 
             )
         };
         ensure!(
-            valid_id(key)
-                && place.lane < LANES
-                && at(0)? < at(p.length)?
-                && at(p.length)? <= frames,
+            valid_id(key) && at(0)? < at(p.length)? && at(p.length)? <= frames,
             "Placement {key} outside playlist"
         );
+        // A rendered track plays its print instead.
+        if list.renders.contains_key(&p.track) {
+            continue;
+        }
+        let voices = list.voices(raw, &p.track)?;
         remaining = remaining
-            .checked_sub(p.events.len())
+            .checked_sub(p.events.len() * voices.len())
             .context("Too many placed pattern events")?;
-        let sampler = list.samplers.get(&p.instrument);
         for (event, n) in &p.events {
-            let id = occurrence_id(key, event);
+            let first = occurrence_id(key, event);
             let a = at(n.tick)?;
             ensure!(a < frames, "Event outside song in placement {key}");
-            if let Some(s) = sampler {
-                if list.renders.contains_key(&s.track) {
-                    continue;
+            for (layer, voice) in voices.iter().enumerate() {
+                // The first voice keeps the plain ID. Each layer adds its own.
+                let id = match layer {
+                    0 => first.clone(),
+                    _ => format!("{first}/{voice}"),
+                };
+                let kind = if let Some(s) = list.samplers.get(voice) {
+                    // Like a drum rack, a note without a pad stays silent.
+                    let Some(pad) = s.pads.get(&n.pitch) else {
+                        continue;
+                    };
+                    let b = a.saturating_add(pad.frames).min(frames);
+                    raw["clips"][&id] = json!({"track":s.track,"take":pad.take,"span":[a,b],"gain":n.velocity as f64 / 127.});
+                    "clips"
+                } else {
+                    let b = at(n.tick + n.duration)?.min(frames);
+                    ensure!(a < b, "Event shorter than a frame in placement {key}");
+                    raw["notes"][&id] = json!({"instrument":voice,"pitch":n.pitch,"velocity":n.velocity,"span":[a,b]});
+                    "notes"
+                };
+                if n.pan != 0 {
+                    raw[kind][&id]["pan"] = json!(f64::from(n.pan) / 100.);
                 }
-                let pad = &s.pads[&n.pitch];
-                let b = a.saturating_add(pad.frames).min(frames);
-                raw["clips"][&id] = json!({"track":s.track,"take":pad.take,"span":[a,b],"gain":n.velocity as f64 / 127.});
-            } else {
-                let b = at(n.tick + n.duration)?.min(frames);
-                ensure!(a < b, "Event shorter than a frame in placement {key}");
-                raw["notes"][&id] = json!({"instrument":p.instrument,"pitch":n.pitch,"velocity":n.velocity,"span":[a,b]});
-            }
-            if n.pan != 0 {
-                raw[if sampler.is_some() { "clips" } else { "notes" }][id]["pan"] =
-                    json!(f64::from(n.pan) / 100.);
             }
         }
     }
@@ -592,9 +766,9 @@ mod tests {
             let mut score = json!({
                 "tracks":{"drums":{}},
                 "playlist":{
-                    "patterns":{"beat":{"name":"Pulse","instrument":"kit","length":3840,
+                    "patterns":{"beat":{"name":"Pulse","track":"drums","length":3840,
                         "events":{"one":{"tick":0,"duration":240,"pitch":36,"velocity":110}}}},
-                    "placements":{"first":{"pattern":"beat","tick":0,"lane":2}}
+                    "placements":{"first":{"pattern":"beat","tick":0}}
                 }
             });
             if sampler {
@@ -613,6 +787,281 @@ mod tests {
             assert_eq!(live.authored(), score);
         }
         Ok(())
+    }
+
+    fn studio() -> Value {
+        json!({
+            "tracks":{
+                "keys":{"name":"Keys","instruments":["piano"]},
+                "bass":{"name":"Bass","instruments":["sub"]},
+                "drums":{"name":"Drums"},
+                "fx":{"name":"Fx"}
+            },
+            "instruments":{"piano":{"op":"stock","wave":"sine"},"sub":{"op":"stock","wave":"square"}},
+            "takes":{"Kick":"kick.wav"},
+            "playlist":{
+                "samplers":{"kit":{"track":"drums","pads":{"36":{"take":"Kick","frames":12000}}}},
+                "patterns":{
+                    "riff":{"name":"Riff","track":"keys","length":3840,
+                        "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":100}}},
+                    "beat":{"name":"Beat","track":"drums","length":3840,
+                        "events":{"k":{"tick":0,"duration":240,"pitch":36,"velocity":100}}}
+                },
+                "placements":{
+                    "one":{"pattern":"riff","tick":0},
+                    "two":{"pattern":"riff","tick":3840},
+                    "hit":{"pattern":"beat","tick":0}
+                }
+            }
+        })
+    }
+
+    fn load(score: &Value) -> Result<Score> {
+        Score::load(
+            json!({"score":score,"output":"out","rate":48000,"frames":192000,"layout":{"tracks":{}}}),
+        )
+    }
+
+    #[test]
+    fn a_midi_clip_moves_to_another_track_with_every_copy() -> Result<()> {
+        let score = studio();
+        let list = Playlist::read(&score)?;
+        // A copy moves in time and stays on its clip's track.
+        assert_eq!(
+            list.move_edits("one", 960)?,
+            vec![json!({"path":["playlist","placements","one"],
+                "value":{"pattern":"riff","tick":960}})]
+        );
+        assert!(list.move_edits("one", 0)?.is_empty());
+        let live = load(&score)?;
+        assert_eq!(live.raw["notes"]["@pattern/one/a"]["instrument"], "piano");
+        // Moved to Bass, both copies play its voice and still share notes.
+        assert!(list.move_to(&score, "riff", "keys")?.is_empty());
+        let edits = list.move_to(&score, "riff", "bass")?;
+        assert_eq!(
+            edits,
+            vec![json!({"path":["playlist","patterns","riff","track"],"value":"bass"})]
+        );
+        let moved = apply_paths(&score, &edits);
+        let next = Playlist::read(&moved)?;
+        assert_eq!(next.placements, list.placements);
+        assert_eq!(next.patterns["riff"].events, list.patterns["riff"].events);
+        let live = load(&moved)?;
+        for copy in ["one", "two"] {
+            assert_eq!(
+                live.raw["notes"][format!("@pattern/{copy}/a")]["instrument"],
+                "sub"
+            );
+        }
+        // On a sampler track a note without a pad is silent, like a drum rack.
+        let drums = apply_paths(&moved, &next.move_to(&moved, "riff", "drums")?);
+        let live = load(&drums)?;
+        assert!(live.raw["notes"].get("@pattern/one/a").is_none());
+        assert!(live.raw["clips"].get("@pattern/one/a").is_none());
+        assert_eq!(live.raw["clips"]["@pattern/hit/k"]["track"], "drums");
+        Ok(())
+    }
+
+    #[test]
+    fn a_clone_on_another_track_has_its_own_notes() -> Result<()> {
+        let score = studio();
+        let list = Playlist::read(&score)?;
+        let edits = list.clone_to(&score, "two", "bass", "fresh")?;
+        let cloned = apply_paths(&score, &edits);
+        let next = Playlist::read(&cloned)?;
+        // The clone starts with the same notes, on Bass, at the same time.
+        let copy = &next.patterns["fresh"];
+        assert_eq!(
+            (copy.name.as_str(), copy.track.as_str()),
+            ("Riff · copy", "bass")
+        );
+        assert_eq!(copy.events, list.patterns["riff"].events);
+        assert_eq!(next.placements["fresh"].tick, 3840);
+        assert_eq!(next.patterns["riff"], list.patterns["riff"]);
+        let live = load(&cloned)?;
+        assert_eq!(live.raw["notes"]["@pattern/fresh/a"]["instrument"], "sub");
+        assert_eq!(live.raw["notes"]["@pattern/two/a"]["instrument"], "piano");
+        // Its own track, a track that can't play it or a used ID refuse it.
+        let refused = |track, id| {
+            list.clone_to(&score, "two", track, id)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused("keys", "fresh").contains("Clone here"));
+        assert!(refused("fx", "fresh").contains("Fx has no instrument"));
+        assert!(refused("bass", "one").contains("new MIDI clip ID"));
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_midi_clip_removes_every_copy() -> Result<()> {
+        let score = studio();
+        let list = Playlist::read(&score)?;
+        // Riff goes with both of its copies, and Beat plays on.
+        let deleted = crate::workspace::project_edits(&score, &list.delete_edits(&score, "riff")?)?;
+        let next = Playlist::read(&deleted)?;
+        assert!(!next.patterns.contains_key("riff"));
+        assert_eq!(next.placements.keys().collect::<Vec<_>>(), ["hit"]);
+        let live = load(&deleted)?;
+        assert!(live.raw["notes"].get("@pattern/one/a").is_none());
+        assert_eq!(live.raw["clips"]["@pattern/hit/k"]["track"], "drums");
+        // A copy given its own notes is a clip of its own, so it stays.
+        let note = Note {
+            tick: 480,
+            duration: 240,
+            pitch: 64,
+            velocity: 90,
+            pan: 0,
+        };
+        let notes = BTreeMap::from([("b".to_owned(), note)]);
+        let own = apply_paths(
+            &score,
+            &list.insert_edits("riff", Some("two"), notes, "own")?,
+        );
+        let edits = Playlist::read(&own)?.delete_edits(&own, "riff")?;
+        let next = Playlist::read(&crate::workspace::project_edits(&own, &edits)?)?;
+        assert_eq!(next.placements["two"].pattern, "own");
+        assert!(next.patterns.contains_key("own") && !next.placements.contains_key("one"));
+        // A clip with no copies goes alone, and an unknown one says so.
+        let spare = apply_paths(
+            &score,
+            &[json!({"path":["playlist","patterns","spare"],
+                "value":{"name":"Spare","track":"keys","length":3840,"events":{}}})],
+        );
+        assert_eq!(
+            Playlist::read(&spare)?.delete_edits(&spare, "spare")?,
+            vec![json!({"path":["playlist","patterns","spare"]})]
+        );
+        let error = list.delete_edits(&score, "gone").unwrap_err().to_string();
+        assert!(error.contains("Unknown MIDI clip"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn copies_of_several_notes_arrive_as_one_edit() -> Result<()> {
+        let score = studio();
+        let list = Playlist::read(&score)?;
+        let copy = |tick| Note {
+            tick,
+            duration: 240,
+            pitch: 64,
+            velocity: 90,
+            pan: 0,
+        };
+        let notes = BTreeMap::from([("b".to_owned(), copy(480)), ("c".to_owned(), copy(960))]);
+        // Shared by both copies of the riff, each note is its own path.
+        let shared = list.insert_edits("riff", None, notes.clone(), "fresh")?;
+        assert_eq!(shared.len(), 2);
+        let next = Playlist::read(&apply_paths(&score, &shared))?;
+        assert_eq!(next.patterns["riff"].events.len(), 3);
+        assert_eq!(next.patterns["riff"].events["c"], copy(960));
+        // Inside one placement, the copies make one variation for it alone.
+        let local = list.insert_edits("riff", Some("two"), notes.clone(), "fresh")?;
+        let next = Playlist::read(&apply_paths(&score, &local))?;
+        assert_eq!(next.placements["one"].pattern, "riff");
+        assert_eq!(next.placements["two"].pattern, "fresh");
+        let variation = &next.patterns["fresh"];
+        assert_eq!(variation.events.len(), 3);
+        assert_eq!(variation.track, "keys");
+        assert_eq!(
+            variation.local_events,
+            Some(BTreeSet::from(["b".to_owned(), "c".to_owned()]))
+        );
+        // A note that is already there cannot arrive again.
+        let taken = BTreeMap::from([("a".to_owned(), copy(0))]);
+        assert!(list.insert_edits("riff", None, taken, "fresh").is_err());
+        Ok(())
+    }
+
+    // Follow each edit's whole path, however deep.
+    fn apply_paths(score: &Value, edits: &[Value]) -> Value {
+        let mut next = score.clone();
+        for e in edits {
+            let mut at = &mut next;
+            for key in e["path"].as_array().unwrap() {
+                at = &mut at[key.as_str().unwrap()];
+            }
+            *at = e["value"].clone();
+        }
+        next
+    }
+
+    #[test]
+    fn a_midi_clip_needs_a_track_that_can_play_it() -> Result<()> {
+        let mut score = studio();
+        let list = Playlist::read(&score)?;
+        let error = |track| list.move_to(&score, "riff", track).unwrap_err().to_string();
+        assert!(error("fx").contains("Fx has no instrument"));
+        assert!(error("nowhere").contains("Unknown track"));
+        // Even a clip with no copies keeps a track that can play it.
+        let mut silent = score.clone();
+        silent["playlist"]["placements"] = json!({});
+        silent["playlist"]["patterns"]["riff"]["track"] = json!("fx");
+        let error = format!("{:#}", load(&silent).err().unwrap());
+        assert!(error.contains("MIDI clip riff cannot play"), "{error}");
+        // Every instrument on a track plays its MIDI clips, like rack layers.
+        score["instruments"]["lead"] = json!({"op":"stock","wave":"square"});
+        score["tracks"]["bass"]["instruments"] = json!(["sub", "lead"]);
+        score["playlist"]["patterns"]["riff"]["track"] = json!("bass");
+        let list = Playlist::read(&score)?;
+        assert_eq!(list.voices(&score, "bass")?, ["sub", "lead"]);
+        let live = load(&score)?;
+        assert_eq!(live.raw["notes"]["@pattern/two/a"]["instrument"], "sub");
+        assert_eq!(
+            live.raw["notes"]["@pattern/two/a/lead"]["instrument"],
+            "lead"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rendered_track_keeps_only_its_print() -> Result<()> {
+        let mut score = studio();
+        score["takes"]["Print"] = json!("print.wav");
+        score["takes"]["Loop"] = json!("loop.wav");
+        score["clips"] = json!({"print":{"track":"bass","take":"Print","span":[0,192000]}});
+        score["tracks"]["bass"]["instruments"] = json!([]);
+        score["playlist"]["patterns"]["riff"]["track"] = json!("bass");
+        score["playlist"]["renders"] = json!({"bass":{"clip":"print","instruments":["sub"],
+            "samplers":[],"effects":[],"clips":{}}});
+        // The rendered track's own clips stay silent while the print plays.
+        let live = load(&score)?;
+        assert!(live.raw["notes"].get("@pattern/two/a").is_none());
+        let list = Playlist::read(&score)?;
+        let error = list.move_to(&score, "beat", "bass");
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("Restore Bass to live playback before placing MIDI clips"));
+        let error = list.move_to(&score, "riff", "keys");
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("Restore Bass to live playback before moving its MIDI clips"));
+        let error = list.delete_edits(&score, "riff");
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("Restore Bass to live playback before deleting its MIDI clips"));
+        score["clips"]["loop"] = json!({"track":"bass","take":"Loop","span":[0,48000]});
+        let error = format!("{:#}", load(&score).err().unwrap());
+        assert!(error.contains("Restore Bass to live playback before adding audio to it"));
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_playlists_are_rejected_with_a_reason() {
+        for old in [
+            json!({"playlist":{"placements":{"a":{"pattern":"p","tick":0,"lane":1}}}}),
+            json!({"playlist":{"lanes":{"clip":3}}}),
+            json!({"playlist":{"patterns":{"p":{"name":"P","instrument":"kit","length":1,"events":{}}}}}),
+            // Each copy of a MIDI clip once chose its own track.
+            json!({"playlist":{"placements":{"a":{"pattern":"p","tick":0,"track":"keys"}}}}),
+            json!({"playlist":{"patterns":{"p":{"name":"P","length":1,"events":{}}}}}),
+        ] {
+            let error = Playlist::read(&old).unwrap_err().to_string();
+            assert!(error.contains("earlier Playlist"), "{error}");
+        }
     }
 
     #[test]

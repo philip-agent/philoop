@@ -30,10 +30,7 @@ fn typed_python_panel() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let new = request(
-        &mut agent,
-        json!({"op":"new","playlist":false,"seconds":1,"path":path}),
-    );
+    let new = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
     let mut d = desktop(dir);
     let old_source = field_text(&new["score"]["instruments"]["01"]["source"]);
     let starter_file = path.parent().unwrap().join(&old_source);
@@ -143,6 +140,11 @@ fn typed_python_panel() {
     );
     let pcm = hear(&mut d);
     assert_ne!(pcm, wet);
+    // Space plays the whole song, which ends on the bar line after the
+    // note: one four-beat bar at 108 BPM.
+    let song = hear_song(&mut d);
+    assert_eq!(song.len(), 106667);
+    assert!(song.starts_with(&pcm));
     for grant in adjusted["authorizations"].as_array().unwrap() {
         // Only the two explicitly built, reviewed templates in this test.
         assert!(
@@ -159,11 +161,13 @@ fn typed_python_panel() {
         &mut agent,
         json!({"op":"export","token":adjusted["token"],"path":wave}),
     );
+    // What rings after the end faded long before it, so the export holds
+    // exactly the song as heard.
     assert!(hound::WavReader::open(wave)
         .unwrap()
         .samples::<f32>()
         .map(Result::unwrap)
-        .eq(pcm.iter().flatten().copied()));
+        .eq(song.iter().flatten().copied()));
     d.space();
     d.pull(4096);
     d.space();
@@ -190,10 +194,7 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let first = request(
-        &mut agent,
-        json!({"op":"new","playlist":false,"seconds":1,"path":path}),
-    );
+    let first = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
     let original = request(
         &mut agent,
         json!({"op":"edit","token":first["token"],"edits":[
@@ -229,7 +230,6 @@ fn long_diagnostics_never_move_the_source_text() {
     let mut d = open();
     click(&mut d, "Controls");
     click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
     panel(&mut d);
     d.click(d.app.bench.python_instrument.unwrap().center());
     for _ in 0..4 {
@@ -267,7 +267,6 @@ fn typed_python_build_keeps_new_input_on_success_and_failure() {
     let mut d = open();
     click(&mut d, "Controls");
     click(&mut d, "Glass Keys");
-    click(&mut d, "Source");
     d.app.send(json!({"op":"source"}));
     saved(&mut d);
     for _ in 0..4 {

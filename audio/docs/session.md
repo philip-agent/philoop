@@ -11,7 +11,7 @@ playback admission never prints, replaces, bypasses or changes that node.
 
 ## Bypassing an insert
 
-The [Playlist](../../docs/editor.md#try-the-five-pages) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
+The [Playlist](../../docs/editor.md#try-the-three-pages) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
 
 While a live patch is parked, its dry signal passes unchanged. Each frame the session advances that patch once with silent input. Feedback rings decay on time, filter history follows silence and oscillators and automation keep running. A dry hit during bypass never enters the delayed signal. The patch costs one normal graph evaluation per sample while parked. Reconnecting requires no catch-up or file access. The change is immediate and can click if the dry and processed samples differ.
 
@@ -37,7 +37,8 @@ fn example() -> anyhow::Result<()> {
         Edit::Bus { id: 1, parent: None, level: [1.; 2] },
         Edit::Put(Hit {
             id: 3, bus: 1, start: 0, stop: 1024, offset: 0,
-            fade_in: 0, fade_out: 0, level: [1.; 2], source: Source::Media(8)
+            fade_in: 0, fade_out: 0, release: 0, level: [1.; 2],
+            source: Source::Media(8)
         })
     ])?;
     s.play(epoch, vec![[0, 1024]], true)?;
@@ -76,7 +77,7 @@ retain their separate applied journals and dry capture.
 | --- | --- | --- |
 | `Bus` | `bus` with id, optional parent, level | Insert once. Create parents first. Unparented buses sum to stereo. |
 | `Level` | `level` with id, level, optional ramp | Two linear amplitudes after the insert. Resolve pan, mute and gain into the pair. |
-| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, speed, fade_in, fade_out, level | Insert or replace by hit ID, including a change of start, bus, source or end. |
+| `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, speed, fade_in, fade_out, release, level | Insert or replace by hit ID, including a change of start, bus, source or end. `release` counts the frames at the end that sound after the note ends. |
 | `Remove(id)` | `remove` with the integer hit ID | Remove only that interval. Unknown IDs fail. |
 | `Insert` | `patch` with id, graph, frames | Install a [Live graph](live.md) compiled with two inputs, no backing and stereo output. A mono output broadcasts. |
 | `Insert` | `delay` with id, taps, end, optional fade | Add taps [positive frame delay, [left, right]] to the dry stereo input. Optional final fade to zero at end minus one. |
@@ -169,15 +170,30 @@ for eligible isolated effects on the recording transport.
   pipes or takes a lock. The first callback measures the complete request,
   including all fragments of an integer conversion. Startup callbacks are
   silent and outside the output clock until a measured request fits in the
-  queued audio. After arming, every shortage latches an underrun.
-  The producer targets the largest request observed plus about two blocks,
-  bounded by a 16,384-frame ring. The initial request must fit in the
+  queued audio. After arming, a shortage plays silence for that request and
+  keeps the queued audio for the next one, so nothing rendered is lost or
+  repeated. The producer counts each shortage in `misses` and its silent
+  frames in `gaps` and keeps playing, as a DAW does after an overload.
+  The producer targets the largest request observed plus about two blocks.
+  While a route plays it keeps at least 40 ms queued, like a DAW's playback
+  buffer, so edits, seeks and level changes are heard about 40 ms later.
+  Stopped output keeps only the request margin, so Play stays prompt. Stop
+  silences queued audio at once. All targets are bounded by a 16,384-frame
+  ring. The initial request must fit in the
   whole blocks that fit in this ring. On later refills a partial block
   can cross the ring boundary. Its remaining samples keep the original
   epoch and its status is published at block end. The ring starts with at
   least 2048 frames of clocked silence. Normal edits cannot replace queued PCM.
-  Status advances through completed consumed blocks. A device underrun
-  latches failure. Device buffering and speaker latency need hardware tests.
+  Status advances through completed consumed blocks. A request larger than
+  the ring can never be served and still latches an underrun failure.
+  Both audio threads request real-time scheduling: the producer through
+  `audio_thread_priority` (MMCSS on Windows, time-constraint threads on
+  macOS) and the helper's device thread through CPAL. `realtime` reports
+  whether the producer was promoted and the device thread reported no
+  refusal. A refusal keeps normal scheduling and playback continues. This
+  build has no D-Bus access to RTKit, so on Linux both threads keep normal
+  scheduling and `realtime` is `false`. Device buffering and speaker latency
+  need hardware tests.
 
 Use `play(epoch, visits, repeat)` or Rust
 `play_from(epoch, visits, repeat, visit, frame)` for Play, seek or complete
@@ -187,18 +203,47 @@ frame must lie inside that visit. `set_repeat` changes wrapping in place.
 level, offset, speed and fades but ignoring the bus. Resume with a new Play.
 These direct Play and seek calls start cold. At every visit boundary, including a wrap,
 history continues if the next start equals the preceding exclusive end.
-Other jumps reset effects, including oscillator phase and delay lines.
+Other jumps between visits reset effects, including oscillator phase and
+delay lines. Repeat is different. Like FL Studio, where plugins do not
+reset on transport, the loop point keeps effects ringing into the next
+pass. `Effect::relocate` lets an insert follow its automation from the new
+frame. A scheduled instrument ends a note held over the loop point, like a
+note-off, and lets it release at its pitch, level and pan until the voice
+plays again. If a note also sounds where the loop starts over, a voice
+that was still holding starts fresh so that note strikes again. A hit whose
+note ended by the loop point, as `Hit::release` counts it, finishes its
+release over the next pass. A voice still holding its note fades out over
+5 ms, unless it also sounds where the loop starts over. Other hits stop
+there. So do streamed files, whose pages follow the playhead. A pass that ended at the loop point keeps
+its delay lines in the next one, so compare a repeat with a render of the
+passes played in a row rather than with the first pass.
 There is no implicit pre-roll. Extend the route to include a tail. A moved
 hit supplies its current age if already sounding and never emits its replaced
 future attack. Audio already rendered cannot be recalled. Local edits do not
 crossfade or restart other signals.
+
+Use `play_song_from(epoch, [end, until], repeat, frame, context)` to play a
+whole song as one visit from zero to `until`. With repeat it starts over at
+`end`, unless the start or the playhead is already past it. Without repeat
+it plays on through the tail and the silence after `end`, like the
+arrangement of most DAWs. `set_wrap(epoch, end)` moves that end while the
+song plays, for example after an edit makes the song longer or shorter.
+Other routes ignore it. `play_out(epoch, visits, frame)` plays the visits
+once and then lets the tails ring out with nothing new starting, like the
+remainder a DAW renders after a passage. From its end, which `ended_at`
+reports, the hits that pass the loop-point rules above play on, instruments
+get `Effect::ring_out` as a note-off and stop reading their schedules, and
+effects hold the last frame's automation while their history decays. The
+playhead keeps counting until Stop. A context start beyond `WARM_SECONDS` reports an
+error, so callers start later positions cold.
 
 ### Selections with prior DSP history
 
 Use Rust `play_context_from(epoch, visits, repeat, visit, frame)` to hear
 a selection as part of the song. For example, after a note ends at frame
 15,472, call `s.play_context_from(epoch, vec![[15472, 16720]], true, 0, 15472)?`
-to repeat the next 1,248 frames including its release. This is an explicit
+to hear the next 1,248 frames including its release. Each later pass
+carries on from the end of the one before. This is an explicit
 alternative to a cold seek. It needs the same authorized, prepared session.
 
 * Check the expected score revision on the session owner and capture a Stop
@@ -215,7 +260,8 @@ alternative to a cold seek. It needs the same authorized, prepared session.
   the required prefix, possibly from a cached checkpoint of this revision.
   Streamed WAVs share immutable storage with private read heads. It retains
   no rendered selection audio. The existing render worker restores state at
-  jumps and loops. Contiguous visits continue normally. The device callback
+  jumps between visits and keeps it at the loop point. Contiguous visits
+  continue normally. The device callback
   continues to consume PCM. Manual playback remains deterministic.
 * Preparation errors include the failing frame for signal faults. Errors
   publish no replacement start. A first start far into a song can take
@@ -225,7 +271,8 @@ alternative to a cold seek. It needs the same authorized, prepared session.
 * For a contextual loop, `submit` prepares new state for future visits
   when an insert or schedule changes, or a hit starts before a later
   entry point in either the old or new score. The current visit continues
-  with its running history. The next jump or wrap uses the revised prefix.
+  with its running history, and so does the next pass after the loop
+  point. The next jump between visits uses the revised prefix.
   Level changes alone skip this preparation. An incompatible layout can
   require a new session. See [score playback](../../music/docs/native.md#in-context-playback).
 * A contextual start settles earlier bus ramps to their
@@ -272,9 +319,11 @@ silence. `position` is the next project frame, `visit` is zero-based and
 `iteration` counts completed wraps since start. `starting` distinguishes a
 pending Play from `playing`. `applied_at` and `started_at` are output frames.
 A failure silences output and requires reopening. Inspect `failed`, `fault`,
-`fault_at` and `gaps`. Missing pages, non-finite signals, device underruns
-and lost workers are distinct. A failed block counts its unwritten tail
-as a gap. Worker loss reports the last known clock. No missing page is
+`fault_at` and `gaps`. Missing pages, non-finite signals, impossible device
+requests and lost workers are distinct. A device dropout is not a failure:
+`failed` and `fault` stay clear while `misses` and `gaps` grow. Compare
+monitor output with a fresh render only when both are zero. A failed block
+counts its unwritten tail as a gap. Worker loss reports the last known clock. No missing page is
 treated as valid silence. Events, bus inputs and bus outputs must all be
 finite even when a later processor discards its input.
 
@@ -347,7 +396,7 @@ The device producer checks the next block against the active page leases
 and completed rolling reads. It updates sequential demand when requests
 grow. If a refill reaches pages still in flight, it leaves that block
 writable, without advancing clocks or DSP. New edits, seeks and Stop can
-take effect at that same boundary. The receiver still reports an underrun
+take effect at that same boundary. The receiver still counts a dropout
 if it exhausts queued audio. A page service failure still surfaces on
 the first unavailable sample. No disk operation runs on either audio path.
 
@@ -356,7 +405,7 @@ within the same source reuses its cursor when the page mapping is
 unchanged. Changing the speed, or the offset of a resampled hit, can
 require a new cursor. Page service follows actual
 read positions on a separate thread. A disk stall beyond the lookahead
-can still fail playback. Registration, seek preparation and streamed
+plays silence until the pages arrive, counted as dropouts. Registration, seek preparation and streamed
 edits can wait on the scheduling caller. Neither Stop nor the sink waits.
 
 ### Legacy 24-in-32 WAV
@@ -468,7 +517,9 @@ consumed position 54096 first changes output frame 24576, which needs
 source frame 66384. Previously this latched a missing page with 4096 gaps.
 The test checks every sample across the move, seek and Stop. It also
 checks 128-frame rendering with 480-frame requests, a canceled start,
-large initial float and split requests, and a deliberate underrun.
+large initial float and split requests, deliberate shortages that resume
+without losing queued audio, the 40 ms playing lead, an impossible
+request and reporting of real-time scheduling.
 With source offset 4095, a 12,288-frame first request previously exceeded
 the startup pins at clock 6145. Tests hold the page service while checking
 both orderings of Play and measurement, a growing request, cancellation,

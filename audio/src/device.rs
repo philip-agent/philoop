@@ -1,15 +1,86 @@
 //! CPAL device boundary. The caller starts each stream explicitly with play().
+//! CPAL requests real-time scheduling for the stream threads it runs before
+//! their callbacks. Core Audio callback threads are already real-time.
 use anyhow::{bail, Context, Result};
 use cpal::{
     traits::{DeviceTrait, HostTrait},
-    Device, FromSample, Host, Sample, SampleFormat, Stream, SupportedStreamConfig,
+    Device, ErrorKind, FromSample, Host, Sample, SampleFormat, Stream, SupportedStreamConfig,
     SupportedStreamConfigRange, I24,
 };
 use serde_json::{json, Value};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Arc,
 };
+
+/// Failures named in messages. Any other kind reads as a device error.
+const CAUSES: [ErrorKind; 8] = [
+    ErrorKind::DeviceBusy,
+    ErrorKind::DeviceNotAvailable,
+    ErrorKind::PermissionDenied,
+    ErrorKind::StreamInvalidated,
+    ErrorKind::UnsupportedConfig,
+    ErrorKind::ResourceExhausted,
+    ErrorKind::HostUnavailable,
+    ErrorKind::BackendError,
+];
+const UNNAMED: u8 = u8::MAX;
+
+/// What CPAL's error callback reported for one stream. The callback can run
+/// on the device thread, so this only stores atomics.
+pub struct Health {
+    /// The stream stopped or must be rebuilt.
+    pub failed: AtomicBool,
+    /// The OS kept the device thread at normal priority. Audio still
+    /// plays, with more risk of dropouts under load.
+    pub realtime_denied: AtomicBool,
+    /// Glitches such as captured packets the system dropped. CPAL keeps the
+    /// stream running after each one.
+    pub xruns: AtomicU64,
+    cause: AtomicU8,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self {
+            failed: AtomicBool::new(false),
+            realtime_denied: AtomicBool::new(false),
+            xruns: AtomicU64::new(0),
+            cause: AtomicU8::new(UNNAMED),
+        }
+    }
+}
+
+impl Health {
+    fn report(&self, err: &cpal::Error) {
+        match err.kind() {
+            ErrorKind::RealtimeDenied => self.realtime_denied.store(true, Ordering::Release),
+            ErrorKind::Xrun => {
+                self.xruns.fetch_add(1, Ordering::Relaxed);
+            }
+            kind => {
+                // Keep the first failure. Later errors usually follow from it.
+                if let Some(i) = CAUSES.iter().position(|k| *k == kind) {
+                    let _ = self.cause.compare_exchange(
+                        UNNAMED,
+                        i as u8,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+                self.failed.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// The first named failure, for a message after the stream stops.
+    pub fn because(&self) -> String {
+        CAUSES
+            .get(self.cause.load(Ordering::Acquire) as usize)
+            .map(|kind| format!(": {kind}"))
+            .unwrap_or_default()
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -160,12 +231,12 @@ pub fn input(
     id: Option<&str>,
     rate: u32,
     channels: usize,
-    failed: Arc<AtomicBool>,
+    health: Arc<Health>,
     mut callback: impl FnMut(&[f32]) + Send + 'static,
 ) -> Result<Stream> {
     let (device, selected) = Direction::Input.select(id, rate, channels)?;
     let cfg = selected.config();
-    let fail = move |_| failed.store(true, Ordering::Release);
+    let fail = move |err: cpal::Error| health.report(&err);
     match selected.sample_format() {
         SampleFormat::F32 => device.build_input_stream(cfg, move |x, _| callback(x), fail, None),
         SampleFormat::I32 => {
@@ -189,12 +260,12 @@ pub fn output(
     id: Option<&str>,
     rate: u32,
     channels: usize,
-    failed: Arc<AtomicBool>,
+    health: Arc<Health>,
     mut callback: impl FnMut(&mut [f32], bool) + Send + 'static,
 ) -> Result<Stream> {
     let (device, selected) = Direction::Output.select(id, rate, channels)?;
     let cfg = selected.config();
-    let fail = move |_| failed.store(true, Ordering::Release);
+    let fail = move |err: cpal::Error| health.report(&err);
     match selected.sample_format() {
         SampleFormat::F32 => {
             device.build_output_stream(cfg, move |x, _| callback(x, true), fail, None)
@@ -250,6 +321,37 @@ mod tests {
         assert!(choose(ranges, 96_000, 2).is_none());
         assert!(choose(ranges, 48_000, 3).is_none());
         assert!(choose(ranges, 48_000, 4).is_none());
+    }
+
+    #[test]
+    fn refused_real_time_scheduling_is_a_warning_not_a_stream_failure() {
+        let health = Health::default();
+        health.report(&ErrorKind::RealtimeDenied.into());
+        assert!(health.realtime_denied.load(Ordering::Acquire));
+        assert!(!health.failed.load(Ordering::Acquire));
+        health.report(&ErrorKind::DeviceNotAvailable.into());
+        assert!(health.failed.load(Ordering::Acquire));
+    }
+
+    // WASAPI reports a dropped capture packet as Xrun and keeps capturing.
+    #[test]
+    fn glitches_are_counted_and_the_first_failure_names_its_cause() {
+        let health = Health::default();
+        for _ in 0..3 {
+            health.report(&ErrorKind::Xrun.into());
+        }
+        assert_eq!(health.xruns.load(Ordering::Relaxed), 3);
+        assert!(!health.failed.load(Ordering::Acquire));
+        assert_eq!(health.because(), "");
+        health.report(&ErrorKind::Other.into());
+        assert!(health.failed.load(Ordering::Acquire));
+        assert_eq!(health.because(), "");
+        health.report(&ErrorKind::PermissionDenied.into());
+        health.report(&ErrorKind::DeviceNotAvailable.into());
+        assert_eq!(
+            health.because(),
+            format!(": {}", ErrorKind::PermissionDenied)
+        );
     }
 
     #[test]

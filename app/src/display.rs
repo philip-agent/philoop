@@ -79,14 +79,11 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let frames = view["frames"].as_u64().context("Missing frames")?;
     let rate = view["rate"].as_u64().context("Missing rate")? as u32;
     let clock = music::Clock::new(rate, frames, score)?;
-    let mut ticks = vec![];
-    for i in 0..=65536 {
-        let frame = clock.position(&json!({"beat":i as f64 / 4.}))?;
-        ticks.push(frame.min(frames));
-        if frame >= frames {
-            break;
-        }
-    }
+    let meter = music::Meter::read(score)?;
+    // The timeline continues past the end. Anything placed there makes the
+    // song longer, and playback runs on into the silence.
+    let room = room(&clock, frames, meter)?;
+    let horizon = music::length::horizon(rate);
     let mut regions = vec![];
     for (name, interval) in score["regions"].as_object().into_iter().flatten() {
         let [start, end] = clock.span(score, interval)?;
@@ -96,12 +93,26 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let mut tracks = vec![];
     let mut voices = HashMap::new();
     let mut ids = HashMap::new();
-    let names = score["tracks"]
+    // Tracks that play an instrument or sampler come first, then audio tracks,
+    // so a new audio track lands at the bottom of the Playlist and mixer.
+    let list = &score["playlist"];
+    let voiced = |id: &str| {
+        score["tracks"][id]["instruments"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+            || list["renders"].get(id).is_some()
+            || list["samplers"]
+                .as_object()
+                .is_some_and(|m| m.values().any(|s| s["track"] == id))
+    };
+    let mut names: Vec<&str> = score["tracks"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
         .map(String::as_str)
-        .filter(|k| *k != "backing");
+        .filter(|k| *k != "backing")
+        .collect();
+    names.sort_by_key(|id| !voiced(id));
     for id in std::iter::once("backing").chain(names) {
         let row = &score["tracks"][id];
         let name = row["name"]
@@ -176,8 +187,13 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             }
         });
     let pages = if score.get("playlist").is_some() {
+        // Page edits past the end of the song are valid spans.
         let mut data = json!({"score":{"playlist":score["playlist"],"tracks":score["tracks"],"regions":score["regions"],"clips":score["clips"]},"bounds":{}, "miniatures":{},
-            "clock":[rate, frames, score["tempo"]]});
+            "clock":[rate, u64::MAX, score["tempo"]]});
+        // Every local preview reads the meter back from this partial score.
+        if let Some(m) = score.get("meter") {
+            data["score"]["meter"] = m.clone();
+        }
         let root = path.parent().context("Missing song directory")?;
         let mut widths = HashMap::new();
         for track in &mut tracks {
@@ -226,8 +242,21 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     };
     Ok(
         json!({"pages":pages,"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
-        "undo":false,"redo":false,"frames":frames,"rate":rate,"bpm":bpm,"ticks":ticks,"tracks":tracks,"regions":regions}),
+        "undo":false,"redo":false,"frames":frames,"room":room,"horizon":horizon,"rate":rate,"bpm":bpm,"meter":meter,"grid":[rate, horizon, score["tempo"]],"tracks":tracks,"regions":regions}),
     )
+}
+
+/// Fit shows sixteen bars of a short song and eight empty bars after a long
+/// one, in bars of the song's meter.
+fn room(clock: &music::Clock, frames: u64, meter: music::Meter) -> Result<u64> {
+    let bar = |n: u64| {
+        clock.position(&json!({"beat":format!("{}/{}", n * meter.bar(), music::playlist::PPQ)}))
+    };
+    let mut bars = 0;
+    while bar(bars)? < frames {
+        bars += 1;
+    }
+    bar((bars + 8).max(16))
 }
 
 #[derive(Default, serde::Deserialize)]

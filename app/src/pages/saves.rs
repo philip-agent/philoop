@@ -43,13 +43,6 @@ impl Saves {
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(750))
     }
 
-    pub(super) fn applying(&self) -> Option<&str> {
-        self.commands
-            .front()
-            .filter(|c| c["submitted"].is_string())?["id"]
-            .as_str()
-    }
-
     pub(crate) fn progress(&self) -> Option<&'static str> {
         if self
             .commands
@@ -67,17 +60,13 @@ impl Saves {
 
 fn immediate(cmd: &Value) -> bool {
     match cmd["op"].as_str() {
-        Some("arrange") => true,
-        Some("edit_patch") => !cmd["submitted"].is_string(),
+        Some(
+            "arrange" | "edit_patch" | "move_placement" | "move_pattern" | "clone_to_track"
+            | "delete_pattern",
+        ) => true,
         Some("clone_pattern") => cmd["own_sound"] != true,
         _ => false,
     }
-}
-
-// A submitted graph is checked before it can supply any controls, but
-// unlike a history reversal it cannot replace a note, clip or mixer row.
-fn replaces_score(cmd: &Value) -> bool {
-    !immediate(cmd) && !cmd["submitted"].is_string()
 }
 
 impl Editor {
@@ -120,8 +109,7 @@ impl Studio {
             || self.bench.retired.is_some()
             || self.control.as_ref().is_none_or(|c| c.blocked || !c.ready)
             || (!saves.active() && self.control.as_ref().is_some_and(session::Control::busy))
-            || (!history && saves.commands.iter().any(replaces_score))
-            || (cmd["submitted"].is_string() && saves.active())
+            || (!history && saves.commands.iter().any(|c| !immediate(c)))
         {
             self.status =
                 "Waiting for the current revision. Try this edit again when it finishes.".into();
@@ -130,11 +118,6 @@ impl Studio {
         if !saves.active() {
             let token = &self.song.as_ref().unwrap().token;
             saves.lineage.push_back(token.clone());
-            // A dirty draft can follow unrelated local edits. Never advance
-            // a stale base or a draft whose graph changed under it.
-            if !cmd["submitted"].is_string() && self.pages.source_base == *token {
-                self.pages.source_pending = true;
-            }
         }
         let first = saves.commands.is_empty();
         self.pages.failed.clear();
@@ -183,33 +166,15 @@ impl Studio {
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
         self.pages.new_pattern = None;
-        if self.pages.source_pending {
-            self.pages.source_pending = false;
-            self.pages.source_base.clear();
-        }
         if saves.play.is_some() {
             self.stop();
         }
         let song = self.song.as_ref().unwrap();
-        let patch = saves
-            .commands
-            .front()
-            .is_some_and(|c| c["submitted"].is_string());
         for edit in saves.commands {
-            // The active editor holds this draft. If the musician has
-            // typed ahead, preserve the rejected submission separately.
-            if edit["submitted"].as_str() == Some(&self.pages.source) {
-                continue;
-            }
             self.unconfirmed
                 .push(json!({"workspace":song.workspace,"base":saves.lineage.back(),"edit":edit}));
         }
-        if patch {
-            self.pages.error = format!("Patch not applied. {error}");
-        }
-        if !patch || !self.unconfirmed.is_empty() {
-            self.pages.failed = format!("Check edits in Project. {error}");
-        }
+        self.pages.failed = format!("Check edits in Project. {error}");
         self.refresh_projection();
     }
 
@@ -231,11 +196,7 @@ impl Studio {
         };
         self.pages.record(&receipt);
         let saves = &mut self.pages.saves;
-        if saves
-            .commands
-            .pop_front()
-            .is_some_and(|c| replaces_score(&c))
-        {
+        if saves.commands.pop_front().is_some_and(|c| !immediate(&c)) {
             self.pages.cancel_drag();
         }
         let saves = &mut self.pages.saves;
@@ -253,18 +214,6 @@ impl Studio {
                 self.reject_pages("Session unavailable. Reopen the song before editing.".into());
                 return false;
             }
-            if receipt["submitted"].is_string() {
-                // The pending gestures already have a newer visible
-                // projection. Merge just the checked patch into that view.
-                let Some(pages) = ev.song.as_ref().and_then(|s| s.pages.as_ref()) else {
-                    self.reject_pages("Saved, but the checked patch is missing.".into());
-                    return false;
-                };
-                let song = Arc::get_mut(self.song.as_mut().unwrap()).unwrap();
-                let id = &self.pages.source_id;
-                song.pages.as_mut().unwrap().score["effects"][id] =
-                    pages.score["effects"][id].clone();
-            }
             self.dispatch_page();
             return false;
         }
@@ -276,13 +225,13 @@ impl Studio {
         };
         if matches!(
             receipt["op"].as_str(),
-            Some("reverse_edit" | "clone_pattern")
+            Some("reverse_edit" | "clone_pattern" | "move_placement")
         ) {
             if let (Some(before), Some(after)) = (&song.pages, &next.pages) {
                 self.pages.local_assignment(
                     &before.playlist,
                     &after.playlist,
-                    receipt["op"] == "clone_pattern",
+                    receipt["op"] != "reverse_edit",
                 );
             }
         }
@@ -306,21 +255,6 @@ impl Studio {
         if let Some(index) = saves.lineage.iter().position(|v| v == token) {
             saves.lineage.drain(..index);
             if saves.commands.is_empty() && saves.lineage.len() == 1 {
-                if self.pages.source_pending {
-                    // Only advance a draft read from this exact local chain.
-                    self.pages.source_pending = false;
-                    let graph = &self.song.as_ref().unwrap().pages.as_ref().unwrap().score
-                        ["effects"][&self.pages.source_id]["graph"];
-                    if serde_json::from_str::<Value>(&self.pages.source_saved)
-                        .ok()
-                        .as_ref()
-                        == Some(graph)
-                    {
-                        self.pages.source_base = token.clone();
-                    } else {
-                        self.pages.source_base.clear();
-                    }
-                }
                 let play = saves.play.take();
                 let riding = saves.riding;
                 *saves = Saves::default();
@@ -336,10 +270,6 @@ impl Studio {
             *saves = Saves::default();
             self.native(json!({"op":"ride","phase":"reject"}));
             self.cancel_inspection();
-            if self.pages.source_pending {
-                self.pages.source_pending = false;
-                self.pages.source_base.clear();
-            }
             self.stop();
             self.abort();
             self.refresh_projection();
@@ -353,6 +283,7 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
     let next = philoop_music::project_edits(&data.score, &plan.edits)?;
+    let meter = philoop_music::Meter::read(&next)?;
     // Resolve every visible span before changing the displayed assignment.
     // A rejected timing edit must leave the whole projection intact.
     let mut spans = std::collections::BTreeMap::new();
@@ -369,13 +300,37 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
             list.patterns
                 .values()
                 .all(|p| p.length > 0 && p.events.values().all(|e| e.tick < p.length)),
-            "Pattern ends before its notes"
+            "The MIDI clip ends before its notes"
         );
         let geometry = philoop::PlaylistGeometry::new(&data.clock, &list)?;
         data.bounds = geometry.bounds;
         data.miniatures = geometry.miniatures;
-        editor.local_assignment(&data.playlist, &list, cmd["op"] == "clone_pattern");
+        editor.local_assignment(
+            &data.playlist,
+            &list,
+            matches!(cmd["op"].as_str(), Some("clone_pattern" | "move_placement")),
+        );
         data.playlist = list;
+    }
+    // A clip dragged onto another track moves to that row with its waveform.
+    let mut moved = vec![];
+    for track in &mut song.tracks {
+        let mut i = 0;
+        while i < track.clips.len() {
+            let owner = next["clips"][&track.clips[i].id]["track"]
+                .as_str()
+                .unwrap_or("backing");
+            if next["clips"].get(&track.clips[i].id).is_some() && owner != track.id {
+                moved.push((owner.to_owned(), track.clips.remove(i)));
+            } else {
+                i += 1;
+            }
+        }
+    }
+    for (owner, clip) in moved {
+        if let Some(track) = song.tracks.iter_mut().find(|t| t.id == owner) {
+            track.clips.push(clip);
+        }
     }
     for track in &mut song.tracks {
         let row = &next["tracks"][&track.id];
@@ -392,6 +347,7 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
             true
         });
     }
+    song.meter = meter;
     data.score = next;
     Ok(())
 }

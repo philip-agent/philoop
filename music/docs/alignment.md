@@ -43,8 +43,13 @@ report separately. The report supplies the applied playback map.
 All intervals are half-open. For `partial`, try the shorter `backing` interval.
 For `capture_gap`, inspect the damaged dry frames before shortening the edit.
 `before_capture` and `truncated` mark the recording boundaries.
-`unknown_length` or `unknown_gaps` means the report lacks evidence needed
-to check the source. Monitor gaps alone leave the dry clip available.
+`uncertain_input_timing` means `input_xruns` in the report is above zero:
+the input device dropped audio during the take. The take has no gap there,
+so each later frame sits earlier than the backing it was played against, by
+an unknown length. No visit of that take gives a clip, whatever the
+alignment. Record the phrase again. `unknown_length`, `unknown_gaps` or
+`unknown_xruns` means the report lacks evidence needed to check the source.
+Monitor gaps alone leave the dry clip available.
 Check the full report for monitor errors and verify replay separately.
 
 Without a guide, omit `alignment` to assume zero delay and equal clock speeds.

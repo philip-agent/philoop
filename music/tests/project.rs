@@ -33,7 +33,7 @@ fn cli(path: &Path, request: Value) -> Result<Value> {
 fn two_writers_and_revision_checkout() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.sqlite");
-    let v = cli(&db, json!({"op":"create","frames":8193}))?;
+    let v = cli(&db, json!({"op":"create"}))?;
     let mut human = Session::open_native(&db, "human", Stop::default())?;
     let req = json!({"op":"edit","expected":v["token"],"actor":"producer","edits":[{"path":["tracks","left"],"value":{"gain":0.5,"pan":-0.5}},{"path":["regions","a"],"value":[0,1024]}]});
     let next = cli(&db, req.clone())?;
@@ -101,7 +101,7 @@ fn two_writers_and_revision_checkout() -> Result<()> {
 fn implicit_backing_and_net_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("live.db");
-    let initial = project(&db, json!({"op":"create","frames":96000}))?;
+    let initial = project(&db, json!({"op":"create"}))?;
     let mut musician = Session::open_native(&db, "artist", Stop::default())?;
     musician.prepare(128, Output::Manual, Registry::default())?;
     musician.command(json!({"op":"play","epoch":0}))?;
@@ -217,7 +217,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     assert_eq!(exact.as_f64(), js.as_f64());
     let initial = cli(
         &db,
-        json!({"op":"create","frames":1024,"files":{"tap.wav":philoop_engine::batch::sha(&wav)?},
+        json!({"op":"create","files":{"tap.wav":philoop_engine::batch::sha(&wav)?},
         "score":{"tracks":{"clicks":{}},"takes":{"dry":"tap.wav"},
             "clips":{"tap":{"track":"clicks","take":"dry","span":[{"beat":exact},500]}}}}),
     )?;
@@ -340,7 +340,7 @@ fn plain_score_projection_agrees_with_preflight() -> Result<()> {
 fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("w.sqlite");
-    let first = project(&db, json!({"op":"create","frames":512}))?;
+    let first = project(&db, json!({"op":"create"}))?;
     let wav = d.path().join("dry.wav");
     let mut writer = hound::WavWriter::create(
         &wav,
@@ -428,7 +428,7 @@ fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<(
     let d = tempfile::tempdir()?;
     let mut spec: Value = serde_json::from_str(REED)?;
     let seed = d.path().join("seed.db");
-    let v = project(&seed, json!({"op":"create","frames":2000}))?;
+    let v = project(&seed, json!({"op":"create"}))?;
     let original = build(&seed, &v["token"], "reed", &spec)?;
     let start = project(
         &seed,
@@ -440,10 +440,7 @@ fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<(
     spec["source"] = json!(spec["source"].as_str().unwrap().replace("1.3f", "0.95f"));
     for live in [false, true] {
         let db = d.path().join(format!("{live}.db"));
-        let copy = project(
-            &db,
-            json!({"op":"create","score":start["score"],"frames":2000}),
-        )?;
+        let copy = project(&db, json!({"op":"create","score":start["score"]}))?;
         let changed = build(&db, &copy["token"], "reed", &spec)?;
         let saved = project(
             &db,
@@ -506,7 +503,7 @@ fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<(
 fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("lanes.sqlite");
-    let v = project(&db, json!({"op":"create","frames":8192}))?;
+    let v = project(&db, json!({"op":"create"}))?;
     let mut spec: Value = serde_json::from_str(REED)?;
     spec["controls"][1]["default"] = json!(1);
     let mut reed = build(&db, &v["token"], "reed", &spec)?;
@@ -554,7 +551,7 @@ fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result
     let score = js["metadata"]["arrangement"]["score"].clone();
     let clone = d.path().join("from-json.db");
     assert_eq!(
-        project(&clone, json!({"op":"create","frames":8192,"score":score}))?["digest"],
+        project(&clone, json!({"op":"create","score":score}))?["digest"],
         accepted["digest"]
     );
     assert_eq!(
@@ -610,7 +607,7 @@ fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result
 fn native_proof() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.sqlite");
-    let v = cli(&db, json!({"op":"create","frames":12003}))?;
+    let v = cli(&db, json!({"op":"create"}))?;
     let t = &v["token"];
     let mut synth: Value = serde_json::from_str(REED)?;
     let fx: Value = serde_json::from_str(FOLD)?;
@@ -880,7 +877,7 @@ fn reverse(db: &Path, head: &Value, target: &Value) -> Result<Value> {
 fn session_cli_and_editable_drafts() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.sqlite");
-    let v = cli(&db, json!({"op":"create","frames":1024}))?;
+    let v = cli(&db, json!({"op":"create"}))?;
     let draft = d.path().join("proposal.json");
     std::fs::write(&draft, v["project"].to_string())?;
     let info = cli(&draft, json!({"op":"inspect_json"}))?;
@@ -924,7 +921,7 @@ fn session_cli_and_editable_drafts() -> Result<()> {
 fn timing_controls_and_source_authorization() -> Result<()> {
     let d = tempfile::tempdir()?;
     let path = d.path().join("music.sqlite");
-    let mut bad = json!({"op":"create","frames":100,"score":{"tempo":[[1,120]]}});
+    let mut bad = json!({"op":"create","score":{"tempo":[[1,120]]}});
     assert!(project(&path, bad.clone()).is_err());
     bad["score"] = json!({"tempo":[[0,120],[0,130]]});
     assert!(project(&path, bad).is_err());
@@ -933,7 +930,7 @@ fn timing_controls_and_source_authorization() -> Result<()> {
         json!({"op":"route","frames":48000,"rate":48000,"score":{"tempo":[[0,120],[1,60]],"regions":{"end":[{"beat":"1/3"},{"beat":"3/2"}]}},"visits":["end","end"]}),
     )?;
     assert_eq!(visits, json!([[8000, 48000], [8000, 48000]]));
-    let v = project(&path, json!({"op":"create","frames":1024}))?;
+    let v = project(&path, json!({"op":"create"}))?;
     let spec: Value = serde_json::from_str(REED)?;
     let source = json!({"op":"digest","spec":spec,"dependencies":{"filter":"float filter(float x){return x;}"}});
     let digest = project(&path, source)?;
@@ -953,13 +950,12 @@ fn timing_controls_and_source_authorization() -> Result<()> {
 #[test]
 fn empty_philoop_graph_identity() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let v = project(
-        &d.path().join("w.sqlite"),
-        json!({"op":"create","frames":100}),
-    )?;
+    let v = project(&d.path().join("w.sqlite"), json!({"op":"create"}))?;
+    // An empty song is one bar long.
+    assert_eq!(v["frames"], 96000);
     assert_eq!(
         v["project_sha256"],
-        "f9ab0fd69b4f885e7e5e868a5c688cdd385f7043ad789fce7d1477a6fad36128"
+        "3d2a957924ad6e97ad49b063e67258c478000fb9b451810db2e0a972782e5d0c"
     );
     Ok(())
 }
@@ -999,10 +995,13 @@ fn contextual_patch_repeats_and_direct_jumps() -> Result<()> {
     play["expected"] = v["token"].clone();
     play["repeat"] = json!(true);
     s.command(play.clone())?;
+    assert!(s.pull(1248)? == expected[15472..16720]);
     for _ in 0..2 {
-        assert!(s.pull(1248)? == expected[15472..16720]);
         assert!(s.pull(10608)? == expected[5520..16128]);
         assert!(s.pull(1248)? == expected[15472..16720]);
+        // Repeat keeps the tone and its echo running, so the next pass
+        // sounds as if the song had played on.
+        assert!(s.pull(1248)? == expected[16720..17968]);
     }
     s.command(json!({"op":"seek","context":true,"epoch":0,"version":1,"visit":1,"frame":8000}))?;
     assert!(s.pull(8128)? == expected[8000..16128]);
@@ -1012,12 +1011,133 @@ fn contextual_patch_repeats_and_direct_jumps() -> Result<()> {
     Ok(())
 }
 
+// Each pass after a loop point continues the voices of the pass before,
+// as FL Studio does. Every check compares against a song played straight.
+#[test]
+#[ignore = "explicitly compile the reviewed reed instrument"]
+fn a_loop_ends_held_notes_and_lets_releases_ring() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("loop.db");
+    let head = project(&db, json!({"op":"create"}))?;
+    let reed: Value = serde_json::from_str(REED)?;
+    let a = build(&db, &head["token"], "reed", &reed)?;
+    let mut registry = Registry::default();
+    registry.authorize(a["node"]["identity"].as_str().unwrap());
+    let note = |pitch: u64, span: [u64; 2]| json!({"instrument":"reed","pitch":pitch,"velocity":100,"span":span});
+    let v = project(
+        &db,
+        json!({"op":"adopt_direct","actor":"author","expected":head["token"],"candidates":[a],"authorized":[a["node"]["identity"]],"edits":[
+            {"path":["tracks","lead"],"value":{"instruments":["reed"]}}
+        ]}),
+    )?;
+    let mut token = v["token"].clone();
+    let mut song = |low: [u64; 2], high: [u64; 2]| -> Result<Value> {
+        let edits = json!([
+            {"path":["notes","low"],"value":note(48, low)},
+            {"path":["notes","high"],"value":note(72, high)}
+        ]);
+        token = project(
+            &db,
+            json!({"op":"edit","actor":"author","expected":token,"edits":edits}),
+        )?["token"]
+            .clone();
+        Ok(token.clone())
+    };
+    let straight = |token: &Value| render(&db, token.as_str().unwrap(), 0, 16000, registry.clone());
+    // Two passes of bars [2000, 8000), warm like the desktop, or cold.
+    let looped = |token: &Value, warm: bool| -> Result<Vec<[f32; 2]>> {
+        let mut s = Session::open_native(&db, "listener", Stop::default())?;
+        s.prepare(128, Output::Manual, registry.clone())?;
+        let status = s.status();
+        ensure!(status["token"] == *token, "stale session");
+        s.command(json!({"op":"play","context":warm,"epoch":status["epoch"],"version":status["version"],"expected":token,"visits":[[2000,8000]],"repeat":true}))?;
+        s.pull(12000)
+    };
+    let audible = |x: &[[f32; 2]]| x.iter().flatten().any(|s| s.abs() > 1e-3);
+
+    // Both notes share a voice. The high note still releases at the loop
+    // point and keeps its pitch, though the low note set the voice there.
+    let t = song([500, 1500], [6000, 7500])?;
+    let full = straight(&t)?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == full[2000..8000]);
+    assert!(audible(&full[8000..8500]) && heard[6000..10000] == full[8000..12000]);
+
+    // A note held over the loop point ends there, like a note-off.
+    let t = song([500, 1500], [6000, 9000])?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == straight(&t)?[2000..8000]);
+    let ended = straight(&song([500, 1500], [6000, 8000])?)?;
+    assert!(audible(&ended[8000..8500]) && heard[6000..10000] == ended[8000..12000]);
+
+    // The voice is still holding when the low note starts the loop, so the
+    // low note strikes again on a fresh voice, as after a cold start.
+    let t = song([2000, 3000], [6000, 9000])?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == straight(&t)?[2000..8000]);
+    assert!(heard[6000..10000] == looped(&t, false)?[..4000]);
+
+    // A voice that is only releasing plays the low note over its release,
+    // as if the low note followed straight after.
+    let t = song([2000, 3000], [6000, 7000])?;
+    let heard = looped(&t, true)?;
+    assert!(heard[..6000] == straight(&t)?[2000..8000]);
+    let edits = json!([{"path":["notes","again"],"value":note(48, [8000, 9000])}]);
+    let next = project(
+        &db,
+        json!({"op":"edit","actor":"author","expected":t,"edits":edits}),
+    )?;
+    let after = straight(&next["token"])?;
+    assert!(heard[6000..10000] == after[8000..12000]);
+
+    // A selection exported with its tail ends the held note at its end,
+    // like a note-off, and starts nothing after it.
+    let edits = json!([
+        {"path":["notes","high","span"],"value":[6000, 9000]},
+        {"path":["notes","again"]},
+        {"path":["notes","later"],"value":note(60, [8500, 9500])}
+    ]);
+    let t = project(
+        &db,
+        json!({"op":"edit","actor":"author","expected":next["token"],"edits":edits}),
+    )?["token"]
+        .clone();
+    let wav = d.path().join("kept.wav");
+    let out = philoop_music::project_with_registry(
+        &db,
+        json!({"op":"export","expected":t,"out":wav,"start":2000,"stop":8000}),
+        registry.clone(),
+    )?;
+    let kept: Vec<f32> = hound::WavReader::open(&wav)?
+        .samples::<f32>()
+        .collect::<Result<_, _>>()?;
+    assert!(out["frames"].as_u64().unwrap() > 6000 + 500);
+    let edits = json!([
+        {"path":["notes","high","span"],"value":[6000, 8000]},
+        {"path":["notes","later"]}
+    ]);
+    let ended = project(
+        &db,
+        json!({"op":"edit","actor":"author","expected":t,"edits":edits}),
+    )?;
+    let frames = kept.len() as u64 / 2;
+    let ended = render(
+        &db,
+        ended["token"].as_str().unwrap(),
+        2000,
+        2000 + frames,
+        registry.clone(),
+    )?;
+    assert!(kept == ended.into_iter().flatten().collect::<Vec<_>>());
+    Ok(())
+}
+
 #[test]
 #[ignore = "explicitly compile reviewed reed and fold for native selection history"]
 fn contextual_release_and_edit_invalidation() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("phrase.db");
-    let head = project(&db, json!({"op":"create","frames":32000}))?;
+    let head = project(&db, json!({"op":"create"}))?;
     let reed: Value = serde_json::from_str(REED)?;
     let fold: Value = serde_json::from_str(FOLD)?;
     let a = build(&db, &head["token"], "reed", &reed)?;
@@ -1050,15 +1170,18 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         s.command(json!({"op":"play","context":true,"epoch":status["epoch"],"version":status["version"],"expected":status["token"],"visits":[[15472,16720],[5520,16128]],"repeat":true}))
     };
     play(&mut s)?;
-    for _ in 0..2 {
-        assert!(s.pull(1248)? == tail);
+    // After the loop point both voices keep releasing, as if the song had
+    // played on. A jump to the second visit restores the song's history.
+    let carried = &full[16128..17376];
+    for first in [&tail[..], carried] {
+        assert!(s.pull(1248)? == first);
         assert!(s.pull(10608)? == full[5520..16128]);
     }
     eprintln!("selection peak {peak}, both windows and repeats exact");
     s.command(json!({"op":"commit","version":s.status()["version"],"gesture":"later","edits":[{"path":["notes","future","pitch"],"value":70}]}))?;
     drain(&mut s)?;
     assert_eq!(s.status()["epoch"], 0);
-    assert!(s.pull(1248)? == tail);
+    assert!(s.pull(1248)? == carried);
     let mut change = json!({"op":"audition","version":s.status()["version"],"gesture":"earlier","edits":[{"path":["notes","b","pitch"],"value":75}]});
     s.command(change.clone())?;
     s.command(json!({"op":"cancel","version":s.status()["version"]}))?;
@@ -1071,14 +1194,17 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
     drain(&mut s)?;
     s.pull(10608)?;
     assert_eq!(s.status()["epoch"], 0);
+    // The edit arrived inside the second visit and the loop carries that
+    // pass on. The next jump to the second visit restores the new history.
     let revised = render(
         &db,
         s.status()["token"].as_str().unwrap(),
-        15472,
-        16720,
+        5520,
+        16128,
         registry.clone(),
     )?;
-    assert!(revised != tail && revised == s.pull(1248)?);
+    s.pull(1248)?;
+    assert!(revised != full[5520..16128] && revised == s.pull(10608)?);
     // A contextual restart is independent of how often the device pulled
     // between fader and note gestures. The 64-frame live ramp from 0.9
     // must not leak into the first sample of the next selection.
@@ -1106,6 +1232,7 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         16720,
         registry.clone(),
     )?;
+    s.command(json!({"op":"seek","context":true,"epoch":s.status()["epoch"],"version":s.status()["version"],"visits":[[15472,16720],[5520,16128]],"visit":0,"frame":15472,"repeat":true}))?;
     let fresh = s.pull(1248)?;
     eprintln!(
         "queued fader restart first sample {:?}, expected {:?}",
@@ -1124,14 +1251,16 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
         s.poll();
     }
     assert_eq!(s.status()["epoch"], 0);
-    s.pull(10608)?;
+    // Playback was already in the second visit. After one more pass the
+    // jump to it restores the peer's history.
+    s.pull(10608 + 1248)?;
     assert!(
-        s.pull(1248)?
+        s.pull(10608)?
             == render(
                 &db,
                 peer["token"].as_str().unwrap(),
-                15472,
-                16720,
+                5520,
+                16128,
                 registry.clone()
             )?
     );
@@ -1139,7 +1268,7 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
     let long = d.path().join("late.db");
     let mut score = v["score"].clone();
     score["notes"]["future"]["span"] = json!([1392000, 1445000]);
-    let late = project(&long, json!({"op":"create","frames":1500000,"score":score}))?;
+    let late = project(&long, json!({"op":"create","score":score}))?;
     let mut late_session = Session::open_native(&long, "listener", Stop::default())?;
     late_session.prepare(128, Output::Manual, registry.clone())?;
     let stop = late_session.stop_handle();
@@ -1209,7 +1338,7 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
 fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
-    let first = project(&path, json!({"op":"create","frames":8192}))?;
+    let first = project(&path, json!({"op":"create"}))?;
     let later = project(
         &path,
         json!({"op":"edit","actor":"player","expected":first["token"],"edits":[{"path":["tracks","new"],"value":{"gain":0.9}}]}),
@@ -1280,7 +1409,7 @@ fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
 fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
-    let v = project(&path, json!({"op":"create","frames":8192}))?;
+    let v = project(&path, json!({"op":"create"}))?;
     let db = rusqlite::Connection::open(&path)?;
     db.execute_batch("INSERT INTO evidence VALUES('synthetic',0,zeroblob(360000))")?;
     let expected = std::fs::read(&path)?;

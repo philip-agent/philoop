@@ -16,7 +16,7 @@ fn signatures(rows: &[(&str, &str, &str)]) -> Value {
 
 pub(super) fn commands() -> Value {
     let cold = signatures(&[
-        ("create","new workspace","frames? rate? project? score? files? playable? shared? authorized?"),
+        ("create","new workspace","rate? project? score? files? playable? shared? authorized?"),
         ("inspect","workspace","expected? offset? actor?"),
         ("token","workspace",""),
         ("historical","workspace","expected"),
@@ -37,9 +37,9 @@ pub(super) fn commands() -> Value {
         ("preview_revert","workspace","expected target authorized?"),
         ("revert","workspace","expected actor target checked authorized?"),
         ("listen","workspace","expected start stop authorized?"),
-        ("export","workspace","expected out region? start? stop? authorized?"),
+        ("export","workspace","expected out region? start? stop? tail? authorized?"),
         ("preview","workspace or sealed JSON","expected region? start? stop? edits? targets? authorized? engine? store? base? fresh? retain?"),
-        ("render","workspace or sealed JSON","expected out? region? start? stop? edits? authorized? engine? store? base? fresh? targets? retain?"),
+        ("render","workspace or sealed JSON","expected out? region? start? stop? tail? edits? authorized? engine? store? base? fresh? targets? retain?"),
         ("play_graph","workspace or sealed JSON","expected authorized? targets? edits?"),
         ("prepare_mix","workspace or sealed JSON","expected out region? start? stop? edits? authorized?"),
         ("mix_route","workspace or sealed JSON","expected bank visits"),
@@ -82,7 +82,7 @@ pub(super) fn commands() -> Value {
             "",
         ),
         ("object", "open session", "kind id"),
-        ("prepare", "open session", "authorized? output?"),
+        ("prepare", "open session", "authorized? output? pattern?"),
         (
             "play seek",
             "open session",
@@ -91,6 +91,7 @@ pub(super) fn commands() -> Value {
         ("repeat", "open session", "epoch repeat"),
         ("pull", "open session", "frames"),
         ("audition_wav", "open session", "epoch path"),
+        ("audition_note", "open session", "epoch track note"),
         ("commit audition", "open session", "version gesture edits"),
         ("cancel", "open session", "version"),
         ("undo redo", "open session", "version gesture? target?"),
@@ -111,10 +112,11 @@ pub(super) fn commands() -> Value {
     json!({"cold":cold,"--session":session,"--follow":follow,
         "--pcm":signatures(&[("plan","workspace","expected range quantum? fade? authorized? repeat? bounded?")]),
         "usage":[
-            "Optional score.playlist holds patterns and placements (960 ticks per beat), samplers, frame markers, clip lanes and rendered tracks. Edit the source events, never generated @pattern/ hits. See docs/arrangement.md.",
+            "Optional score.playlist holds MIDI clips as patterns (960 ticks per beat), each on one track whose instruments or sampler play it, their placements at ticks on that track, samplers, frame markers and rendered tracks. An audio clip plays through its own track. Edit the source events, never generated @pattern/ hits. See docs/arrangement.md.",
+            "Optional score.meter [beats, unit] groups quarter-note beats into bars for display, the end of the song and new patterns. It defaults to [4,4]. It never moves events, but like FL Studio a new meter moves the end to one of its bar lines.",
             "philoop-score PATH reads one JSON object with op. Use . for unused paths. New outputs must be absent.",
             "Session and follow modes read one object per line, beginning with open. PCM reads a single plan without op and emits stereo f32 little-endian.",
-            "Create requires frames unless project supplies it. Inspect with offset requires the current expected token. Render requires out for native WAV or engine and store for Batch.",
+            "Create takes no frames. A song ends on the bar line after its last note or clip, and never before the end of a base project that makes sound. Inspect with offset requires the current expected token. Render requires out for native WAV or engine and store for Batch.",
             "Expected is a workspace token or sealed revision ID. Check and adopt take candidate or candidates. Build takes a reviewed draft with draft_digest or inline id and spec.",
             "Use the captured epoch for transport and the current version for edits and contextual play or seek. Frames are zero-based. Stops are exclusive.",
             "For session recovery open as the original actor. Before commit use operation_id with gesture. After a lost reply query receipt by that id or by gesture. Null means no durable receipt yet. Poll and inspect before retrying.",

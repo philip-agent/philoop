@@ -201,9 +201,11 @@ pub fn db(gain: f32) -> String {
     }
 }
 
+/// Note names as in FL Studio, where middle C (MIDI 60) is C5. DAWs
+/// disagree here, and Philoop follows FL Studio.
 pub fn note_name(pitch: i32) -> String {
     let name = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ][pitch as usize % 12];
-    format!("{name}{}", pitch / 12 - 1)
+    format!("{name}{}", pitch / 12)
 }

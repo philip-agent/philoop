@@ -14,19 +14,72 @@ pub struct Song {
     pub workspace: PathBuf,
     pub token: String,
     pub rate: u64,
+    /// The end of the song, on the bar line after its last note or clip.
     pub frames: u64,
+    /// The song and eight empty bars after it, as Fit shows them.
+    pub room: u64,
+    /// The last frame the timeline, playhead and ranges can reach.
+    pub horizon: u64,
     pub bpm: String,
     #[serde(default)]
-    pub links: Value,
+    pub meter: philoop_music::Meter,
     #[serde(default)]
-    pub recipe_drafts: Vec<(String, String, String)>,
+    pub links: Value,
     pub history: Option<[Vec<String>; 2]>,
     pub undo: bool,
     pub redo: bool,
     pub regions: Vec<Region>,
     pub tracks: Vec<Track>,
-    pub ticks: Vec<u64>,
+    #[serde(deserialize_with = "grid")]
+    pub grid: Grid,
     pub pages: Option<Pages>,
+}
+
+/// Sixteenth-note grid lines at exact frames anywhere on the timeline,
+/// including the empty bars after the end.
+pub struct Grid(philoop_music::Clock);
+impl Grid {
+    #[cfg(test)]
+    pub fn new(rate: u32, tempo: &Value) -> anyhow::Result<Self> {
+        let timing = serde_json::json!({"tempo":tempo});
+        Ok(Self(philoop_music::Clock::new(rate, u64::MAX, &timing)?))
+    }
+    /// The frame of sixteenth `i`.
+    pub fn frame(&self, i: u64) -> u64 {
+        self.0
+            .position(&serde_json::json!({"beat":format!("{i}/4")}))
+            .unwrap_or(u64::MAX)
+    }
+    /// The last sixteenth at or before a frame.
+    pub fn index(&self, frame: u64) -> u64 {
+        let guess = self.0.display_beat(frame).unwrap_or_default() * 4.;
+        let mut i = guess.max(0.) as u64;
+        while i > 0 && self.frame(i) > frame {
+            i -= 1;
+        }
+        while self.frame(i + 1) <= frame {
+            i += 1;
+        }
+        i
+    }
+    /// The nearest line every `step` sixteenths, or the frame itself.
+    pub fn snap(&self, frame: u64, step: usize) -> u64 {
+        if step == 0 {
+            return frame;
+        }
+        let step = step as u64;
+        let left = self.index(frame) / step * step;
+        let [a, b] = [self.frame(left), self.frame(left + step)];
+        if b.abs_diff(frame) < a.abs_diff(frame) {
+            b
+        } else {
+            a
+        }
+    }
+}
+
+fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
+    playlist_clock(input).map(Grid)
 }
 
 #[derive(Deserialize)]
@@ -184,12 +237,21 @@ pub struct Event {
     #[serde(skip)]
     pub inspection_id: Option<String>,
     pub studio_error: Option<String>,
+    // The answer to a message check, prepared or refused.
+    #[serde(skip)]
+    pub reviewed: bool,
     pub review: Option<Value>,
     pub comparison: Option<Value>,
     pub links: Option<Value>,
     pub reply: Option<String>,
+    // The harness's activity and standard error, kept apart from its reply.
+    pub log: Option<String>,
+    // What a running harness is doing now.
+    pub step: Option<String>,
     pub listening: Option<String>,
+    pub started: bool,
     pub finished: bool,
+    pub success: Option<bool>,
     pub catalog: Option<Catalog>,
     pub setup_message: Option<String>,
     pub setup_failed: bool,
@@ -358,12 +420,15 @@ fn author(
         event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
         event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
         event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
+        event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
         let sent = tx.send(event).is_ok();
         ctx.request_repaint();
         sent
     };
     loop {
-        match rx.recv_timeout(std::time::Duration::from_millis(160)) {
+        // Check a running harness often enough for its reply to read as live.
+        let wait = if harness.running() { 50 } else { 160 };
+        match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
             Ok(cmd) => {
                 let op = cmd["op"].as_str().unwrap_or_default();
                 let source = matches!(

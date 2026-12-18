@@ -293,7 +293,7 @@ impl Plan {
             return Ok(history);
         };
         ensure!(
-            end <= 1800 * rate as u64,
+            end <= WARM_SECONDS * rate as u64,
             "selection history exceeds 30 minutes"
         );
         let mut buses = Vec::with_capacity(self.tracks.len());
@@ -319,7 +319,7 @@ impl Plan {
                 media.sync_at(pos, None, &cancelled)?;
                 let until = target.min(pos + CHUNK);
                 while pos < until {
-                    match Engine::mix(&timeline, &mut buses, pos) {
+                    match Engine::mix(&timeline, &mut buses, pos, true, (&mut [], 0)) {
                         Ok(sample) if finite(sample) => {}
                         result => anyhow::bail!(
                             "selection preparation at frame {pos}: {:?}",

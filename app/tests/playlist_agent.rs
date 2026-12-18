@@ -64,6 +64,90 @@ impl Drop for Caller {
 }
 
 #[test]
+fn cli_and_mcp_share_one_meter() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("meter.sqlite");
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let described = mcp.call(json!({"op":"describe"}))?;
+    assert!(described["playlist"]["time"]
+        .as_str()
+        .is_some_and(|text| text.contains("meter")));
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":90}))?;
+    mcp.call(json!({"op":"open","path":path}))?;
+    let waltz = mcp.call(
+        json!({"op":"arrange","token":new["token"],"edits":[{"path":["meter"],"value":[3,4]}]}),
+    )?;
+    let seen = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], waltz["token"]);
+    assert_eq!(seen["score"]["meter"], json!([3, 4]));
+    let compound = cli.call(
+        json!({"op":"arrange","token":waltz["token"],"edits":[{"path":["meter"],"value":[12,8]}]}),
+    )?;
+    assert_eq!(compound["score"]["playlist"], new["score"]["playlist"]);
+    assert_eq!(
+        mcp.call(json!({"op":"inspect"}))?["score"]["meter"],
+        json!([12, 8])
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_and_mcp_move_a_midi_clip_onto_another_track() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tracks.sqlite");
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    let described = mcp.call(json!({"op":"describe"}))?;
+    let operations = described["operations"].as_array().unwrap();
+    for op in [
+        "move_placement",
+        "move_pattern",
+        "clone_to_track",
+        "delete_pattern",
+    ] {
+        assert!(operations.iter().any(|o| o == op), "{op}");
+    }
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"demo":true,"bpm":120}))?;
+    mcp.call(json!({"op":"open","path":path}))?;
+    // Clone the last Pocket copy onto Sub Bass, which plays its own copy
+    // of the notes there. The kit keeps the original.
+    let cloned = mcp.call(
+        json!({"op":"clone_to_track","token":new["token"],"placement":"beat7","track":"03","id":"low"}),
+    )?;
+    let seen = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], cloned["token"]);
+    let list = &seen["score"]["playlist"];
+    assert_eq!(
+        list["placements"]["low"],
+        json!({"pattern":"low","tick":26880})
+    );
+    assert_eq!(list["patterns"]["low"]["track"], "03");
+    assert_eq!(list["patterns"]["beat"]["track"], "kit");
+    // Then move Pocket, with all its copies, to Sub Bass as well.
+    let moved = cli
+        .call(json!({"op":"move_pattern","token":cloned["token"],"pattern":"beat","track":"03"}))?;
+    let seen = mcp.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], moved["token"]);
+    assert_eq!(seen["score"]["playlist"]["patterns"]["beat"]["track"], "03");
+    let stale =
+        cli.call(json!({"op":"move_pattern","token":new["token"],"pattern":"beat","track":"kit"}));
+    assert!(stale.is_err());
+    // Delete the clone. Pocket and its copies stay.
+    let deleted =
+        mcp.call(json!({"op":"delete_pattern","token":moved["token"],"pattern":"low"}))?;
+    let seen = cli.call(json!({"op":"inspect"}))?;
+    assert_eq!(seen["token"], deleted["token"]);
+    let list = &seen["score"]["playlist"];
+    assert!(list["patterns"].get("low").is_none() && list["placements"].get("low").is_none());
+    assert_eq!(
+        list["placements"]["beat7"],
+        json!({"pattern":"beat","tick":26880})
+    );
+    Ok(())
+}
+
+#[test]
 fn two_processes_one_playlist() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("beat.sqlite");
@@ -74,15 +158,15 @@ fn two_processes_one_playlist() -> Result<()> {
     )?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     let opened = mcp.call(json!({"op":"open","path":path}))?;
     assert_eq!(new["digest"], opened["digest"]);
     let sampler = mcp.call(
         json!({"op":"load_pad","sampler":"kit","pitch":55,"path":wav,"token":new["token"]}),
     )?;
     assert_eq!(sampler["score"]["clips"], json!({}));
-    let placed = cli
-        .call(json!({"op":"import","path":wav,"start":48000,"lane":0,"token":sampler["token"]}))?;
+    let placed =
+        cli.call(json!({"op":"import","path":wav,"start":48000,"token":sampler["token"]}))?;
     let beat=mcp.call(json!({"op":"arrange","token":placed["token"],"edits":[{"path":["playlist","patterns","beat","events","one"],"value":{"tick":0,"duration":240,"pitch":55,"velocity":127}}]}))?;
     let target = dir.path().join("final.wav");
     cli.call(json!({"op":"export","path":target,"token":beat["token"]}))?;
@@ -127,6 +211,209 @@ fn two_processes_one_playlist() -> Result<()> {
 }
 
 #[test]
+fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
+    const BAR: u64 = 96000;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("grow.sqlite");
+    let wav = dir.path().join("long.wav");
+    std::fs::write(
+        &wav,
+        philoop::listen::wav(48000, &[[0.25, -0.5]; 300_000], false)?,
+    )?;
+    let mut cli = Caller::start(false)?;
+    let mut mcp = Caller::start(true)?;
+    // A song has no length setting. Asking for one creates nothing.
+    let listing = || -> Result<Vec<std::ffi::OsString>> {
+        let mut names = std::fs::read_dir(dir.path())?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let before = listing()?;
+    for (option, value) in [("seconds", 30), ("bars", 4)] {
+        for client in [&mut cli, &mut mcp] {
+            let refused = client
+                .call(json!({"op":"new","path":path,"playlist":true,option:value}))
+                .map_or_else(|e| e.to_string(), |_| format!("new accepted {option}"));
+            assert!(refused.contains("no fixed length"), "{refused}");
+            assert_eq!(listing()?, before);
+        }
+    }
+    let new = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
+    assert!(new["score"].get("length").is_none());
+    assert_eq!(new["frames"], BAR);
+    mcp.call(json!({"op":"open","path":path}))?;
+    let placed = mcp.call(json!({"op":"arrange","token":new["token"],"edits":[
+        {"path":["playlist","placements","late"],"value":{"pattern":"beat","tick":30720}}]}))?;
+    assert_eq!(placed["frames"], 9 * BAR);
+    // A kick on the last sixteenth plays its whole sample into bar ten.
+    let kick = cli.call(json!({"op":"arrange","token":placed["token"],"edits":[
+        {"path":["playlist","patterns","beat","events","one"],
+         "value":{"tick":3600,"duration":240,"pitch":36,"velocity":127}}]}))?;
+    assert_eq!(kick["frames"], 10 * BAR);
+    // A note that ends on bar ten echoes past it, and export keeps the echo.
+    let keys = mcp.call(json!({"op":"arrange","token":kick["token"],"edits":[
+        {"path":["playlist","patterns","chord","events","last"],
+         "value":{"tick":3600,"duration":240,"pitch":72,"velocity":110}},
+        {"path":["playlist","placements","echo"],"value":{"pattern":"chord","tick":34560}}]}))?;
+    assert_eq!(keys["frames"], 10 * BAR);
+    let ringing = dir.path().join("ringing.wav");
+    let out = cli.call(json!({"op":"export","path":ringing,"token":keys["token"]}))?;
+    let heard = hound::WavReader::open(&ringing)?
+        .into_samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    let frames = heard.len() as u64 / 2;
+    assert!(
+        frames > 10 * BAR + 4800 && frames < 10 * BAR + 30 * 48000,
+        "{frames}"
+    );
+    let silence = philoop_music::length::SILENCE;
+    assert!(heard[heard.len() - 2..].iter().any(|x| x.abs() > silence));
+    let fresh = philoop_music::render(
+        &path,
+        keys["token"].as_str().unwrap(),
+        0,
+        frames + 96000,
+        philoop::starter::registry(),
+    )?;
+    assert!(
+        heard
+            == fresh[..frames as usize]
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>()
+    );
+    assert!(fresh[frames as usize..]
+        .iter()
+        .flatten()
+        .all(|x| x.abs() <= silence));
+    assert_eq!(out["exported"], true);
+    // The same tail choices as the desktop. Cut stops at the end. Wrap is
+    // the song as Repeat plays it, a file exactly as long as the song with
+    // the echo back over its start.
+    let samples = |p: &std::path::Path| -> Result<Vec<f32>> {
+        Ok(hound::WavReader::open(p)?
+            .into_samples::<f32>()
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let end = 2 * 10 * BAR as usize;
+    let cut = dir.path().join("cut.wav");
+    mcp.call(json!({"op":"export","path":cut,"token":keys["token"],"tail":"cut"}))?;
+    assert!(samples(&cut)? == heard[..end]);
+    let looped = dir.path().join("loop.wav");
+    cli.call(json!({"op":"export","path":looped,"token":keys["token"],"tail":"wrap"}))?;
+    let wrapped = samples(&looped)?;
+    assert_eq!(wrapped.len(), end);
+    for (i, x) in wrapped.iter().enumerate() {
+        let folded = heard[i] + heard.get(end + i).copied().unwrap_or(0.);
+        assert!((x - folded).abs() <= silence, "{i}");
+    }
+    // A selection has the same choices.
+    let part = dir.path().join("part.wav");
+    cli.call(json!({"op":"export","path":part,"token":keys["token"],"regions":[[0,96000]],"tail":"wrap"}))?;
+    assert_eq!(samples(&part)?.len(), 2 * 96000);
+    // The last bar keeps the same echo as the song, since nothing starts
+    // after it.
+    let kept = dir.path().join("kept.wav");
+    mcp.call(
+        json!({"op":"export","path":kept,"token":keys["token"],"regions":[[9 * BAR, 10 * BAR]]}),
+    )?;
+    let kept = samples(&kept)?;
+    assert!(kept.len() > 2 * BAR as usize);
+    assert!(kept == heard[2 * 9 * BAR as usize..]);
+    // The whole recording stays, past the previous end.
+    let long =
+        mcp.call(json!({"op":"import","path":wav,"start":10 * BAR,"token":keys["token"]}))?;
+    assert_eq!(long["frames"], 14 * BAR);
+    let target = dir.path().join("grown.wav");
+    cli.call(json!({"op":"export","path":target,"token":long["token"]}))?;
+    let data = hound::WavReader::open(&target)?
+        .into_samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    let at = |frame: u64| [data[2 * frame as usize], data[2 * frame as usize + 1]];
+    // Nothing sounds after the end, so the file ends there.
+    assert_eq!(data.len() as u64, 2 * 14 * BAR);
+    assert!((9 * BAR..9 * BAR + 4800).any(|f| at(f) != [0.; 2]));
+    assert_eq!(at(10 * BAR + 299_999), [0.25, -0.5]);
+    assert_eq!(at(10 * BAR + 300_000), [0.; 2]);
+    // Removing the late bars and the recording shortens the song again.
+    let (clip, _) = long["score"]["clips"]
+        .as_object()
+        .and_then(|c| c.iter().next())
+        .context("Missing recording")?;
+    let shorter = cli.call(json!({"op":"arrange","token":long["token"],"edits":[
+        {"path":["playlist","placements","late"]},
+        {"path":["playlist","placements","echo"]},
+        {"path":["clips",clip]}]}))?;
+    assert_eq!(shorter["frames"], 2 * BAR);
+    let undone =
+        mcp.call(json!({"op":"reverse_edit","token":shorter["token"],"target":shorter["token"]}))?;
+    assert_eq!(undone["frames"], 14 * BAR);
+    assert_eq!(undone["digest"], long["digest"]);
+    Ok(())
+}
+
+#[test]
+fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
+    const BAR: u64 = 96000;
+    const SECOND: u64 = 48000;
+    // Hear one second from start and return its description and WAV blocks.
+    let listen = |client: &mut Caller, token: &Value, start: u64| {
+        let heard = client.call(json!({"op":"listen","token":token,
+            "arguments":{"start":start,"stop":start + SECOND}}))?;
+        let content = heard["content"].as_array().context("Missing content")?;
+        let info: Value =
+            serde_json::from_str(content[0]["text"].as_str().context("Missing text")?)?;
+        let wavs = content[1..]
+            .iter()
+            .map(|a| -> Result<Vec<u8>> {
+                Ok(STANDARD.decode(a["data"].as_str().context("Missing audio")?)?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        anyhow::Ok((info, wavs))
+    };
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("outro.sqlite");
+        let mut client = Caller::start(mcp)?;
+        let new = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
+        assert_eq!(new["frames"], BAR);
+        // The first listen sets the original, a silent bar.
+        let (_, original) = listen(&mut client, &new["token"], 0)?;
+        // A Glass note and a copy at bar 21 grow the song far past the 30
+        // seconds after the end that the first listen could reach.
+        let outro = client.call(json!({"op":"arrange","token":new["token"],"edits":[
+            {"path":["playlist","patterns","chord","events","high"],
+             "value":{"tick":0,"duration":240,"pitch":72,"velocity":110}},
+            {"path":["playlist","placements","outro"],"value":{"pattern":"chord","tick":76800}}]}))?;
+        assert_eq!(outro["frames"], 21 * BAR);
+        let (info, heard) = listen(&mut client, &outro["token"], 20 * BAR)?;
+        assert_eq!(info["audio"], json!(["current"]));
+        let fresh = philoop_music::render(
+            &path,
+            outro["token"].as_str().unwrap(),
+            20 * BAR,
+            20 * BAR + SECOND,
+            philoop::starter::registry(),
+        )?;
+        assert!(fresh.iter().flatten().any(|x| x.abs() > 0.001));
+        assert!(heard == [philoop::listen::wav(48000, &fresh, true)?]);
+        // The first window still pairs the original with the new note.
+        let (info, paired) = listen(&mut client, &outro["token"], 0)?;
+        assert_eq!(info["audio"], json!(["original", "current"]));
+        assert!(paired[0] == original[0] && paired[1] != original[0]);
+        // Listening reaches 30 seconds past the new end and no further.
+        let reach = 21 * BAR + 30 * SECOND;
+        listen(&mut client, &outro["token"], reach - SECOND)?;
+        let past = listen(&mut client, &outro["token"], reach);
+        assert!(past.is_err_and(|e| e.to_string().contains("Stay inside")));
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "explicit trusted PHILOOP_RENDER renderer"]
 fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -134,7 +421,7 @@ fn printed_graph_keeps_source_and_pinned_sample_through_reopen() -> Result<()> {
     let engine = std::env::var("PHILOOP_RENDER")?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
+    let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     mcp.call(json!({"op":"open","path":path}))?;
     let project: Value = serde_json::from_str(include_str!("../../audio/examples/native.json"))?;
     let checked = mcp.call(json!({"op":"graph_digest","project":project}))?;
@@ -273,7 +560,7 @@ fn monitor_lifecycle_preserves_every_outcome_and_pins_the_audition() -> Result<(
         let path = dir.path().join("monitor.sqlite");
         let mut client = Caller::start(mcp)?;
         let mut peer = Caller::start(!mcp)?;
-        let v = client.call(json!({"op":"new","playlist":true,"path":path,"bars":1,"bpm":120}))?;
+        let v = client.call(json!({"op":"new","playlist":true,"path":path,"bpm":120}))?;
         let mut head = v["token"].clone();
         peer.call(json!({"op":"open","path":path}))?;
         let db = rusqlite::Connection::open(&path)?;
@@ -445,7 +732,7 @@ fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("bass.sqlite");
     let mut cli = Caller::start(false)?;
-    let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":1}))?;
+    let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     let mut nodes = json!({"Input/Gain":{"op":"control","value":9.0},"Output/Gain":{"op":"control","value":0.7}});
     for i in 0..2 {
         nodes[format!("Input/in{i}")] = json!({"op":"input","channel":i});
@@ -465,8 +752,8 @@ fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
     {"path":["tracks","low"],"value":{"name":"Bass","instruments":["low"],"effects":["Distortion"]}},
     {"path":["effects","Distortion"],"value":{"op":"patch","graph":{"nodes":nodes,"outputs":["Output/out0","Output/out1"]}}},
     {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
-    {"path":["playlist","patterns","answer"],"value":{"instrument":"low","name":"Answer","length":3840,"events":{"low":{"tick":kick,"pitch":36,"velocity":95,"duration":960}}}},
-    {"path":["playlist","placements","bass1"],"value":{"lane":3,"pattern":"answer","tick":0}}
+    {"path":["playlist","patterns","answer"],"value":{"name":"Answer","track":"low","length":3840,"events":{"low":{"tick":kick,"pitch":36,"velocity":95,"duration":960}}}},
+    {"path":["playlist","placements","bass1"],"value":{"pattern":"answer","tick":0}}
  ]}))?;
     let task = philoop::harness::task(
         &path,
@@ -529,14 +816,14 @@ fn typed_python_chord_balance() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("bass.sqlite");
     let mut client = Caller::start(false)?;
-    let v = client.call(json!({"op":"new","path":path,"bars":1,"playlist":true,"bpm":120}))?;
+    let v = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     let spec = philoop::typed::template("instrument")?;
     let parsed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
     let proposal=client.call(json!({"op":"propose","token":v["token"],"processors":[{"spec":spec,"authorized_digest":parsed.digest(),"id":"low","voices":2,"release":4096,"params":{"edge":0.35}}],"edits":[
  {"path":["tracks","low"],"value":{"instruments":["low"],"name":"Bass Synth"}},
- {"path":["playlist","patterns","bass"],"value":{"instrument":"low","name":"Answer","length":3840,"events":{
+ {"path":["playlist","patterns","bass"],"value":{"name":"Answer","track":"low","length":3840,"events":{
  "left":{"tick":0,"pitch":43,"velocity":93,"duration":240},"right":{"tick":0,"pitch":50,"velocity":89,"duration":240}}}},
- {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0,"lane":2}}]}))?;
+ {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0}}]}))?;
     let built=client.call(json!({"op":"adopt","token":v["token"],"ticket":proposal["ticket"],"checked":proposal["checked"]}))?;
     let center = client.call(json!({"op":"inspect"}))?;
     let stereo = client.call(json!({"op":"arrange","token":center["token"],"edits":[
@@ -605,11 +892,17 @@ fn delegated_comp_keeps_kick_and_adapts_bass_without_touching_the_pair() -> Resu
     ]}))?;
     let line = agent.call(json!({"op":"arrange","token":alt["token"],"edits":[
         {"path":["playlist","patterns","beat","events","36-0","tick"],"value":240},
-        {"path":["playlist","patterns","bass"],"value":{"name":"Bass","instrument":"03","length":3840,"events":{"a":{"pitch":36,"velocity":90,"tick":240,"duration":720}}}},
-        {"path":["playlist","placements","line"],"value":{"pattern":"bass","lane":5,"tick":0}}
+        {"path":["playlist","patterns","bass"],"value":{"name":"Bass","track":"03","length":3840,"events":{"a":{"pitch":36,"velocity":90,"tick":240,"duration":720}}}},
+        {"path":["playlist","placements","line"],"value":{"pattern":"bass","tick":0}}
     ]}))?;
     let t = &line["token"];
-    agent.call(json!({"op":"show_workspace","page":2,"frame":6000,"placement":"line","track":"03","token":t}))?;
+    // Pages 1–3 are Playlist, Controls and Graph. The Step Sequencer and
+    // Piano Roll dock on the Playlist, so a placement opens them there.
+    for gone in [4, 5] {
+        let page = agent.call(json!({"op":"show_workspace","page":gone,"frame":6000,"token":t}));
+        assert!(page.unwrap_err().to_string().contains("page 1–3"));
+    }
+    agent.call(json!({"op":"show_workspace","page":1,"frame":6000,"placement":"line","track":"03","token":t}))?;
     let view = agent.call(json!({"op":"take_links","token":t}))?;
     assert!(view
         .as_array()
@@ -693,12 +986,11 @@ fn paired_kick_scope_and_conflict_replay() -> Result<()> {
             let path = dir.path().join("main.sqlite");
             let mut player = Caller::start(flip)?;
             let mut agent = Caller::start(!flip)?;
-            let draft =
-                player.call(json!({"op":"new","path":path,"playlist":true,"bpm":120,"bars":2}))?;
+            let draft = player.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
             let base=player.call(json!({"op":"arrange","token":draft["token"],"edits":[
                 {"path":["playlist","patterns","beat","events","kick"],"value":{"tick":0,"duration":240,"pitch":36,"velocity":100}},
                 {"path":["playlist","patterns","beat","events","hat"],"value":{"tick":2880,"duration":240,"pitch":42,"velocity":88}},
-                {"path":["playlist","placements","beat1"],"value":{"pattern":"beat","tick":3840,"lane":0}}
+                {"path":["playlist","placements","beat1"],"value":{"pattern":"beat","tick":3840}}
             ]}))?;
             let own = player.call(json!({"op":"fork","token":base["token"],"paired":true}))?;
             let peer = own["links"]
@@ -829,7 +1121,7 @@ fn checked_playlist_history_across_clients() -> Result<()> {
     let path = dir.path().join("main.sqlite");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    let main = cli.call(json!({"op":"new","path":path,"bars":1}))?;
+    let main = cli.call(json!({"op":"new","path":path}))?;
     assert!(main["score"]["playlist"].is_object());
     let take = cli.call(json!({"op":"fork","token":main["token"],"paired":true}))?;
     let branch = &take["workspace"];
@@ -883,7 +1175,7 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("main.sqlite");
         let mut writer = Caller::start(mcp)?;
-        let song = writer.call(json!({"op":"new","path":path,"bars":1}))?;
+        let song = writer.call(json!({"op":"new","path":path}))?;
         let main = writer.call(json!({"op":"arrange","token":song["token"],"edits":[
             {"path":["playlist","patterns","chord","events","tone"],"value":{"pitch":60,"tick":0,"duration":1600,"velocity":100}}
         ]}))?;
@@ -977,7 +1269,7 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
     let main = root.join("main.sqlite");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
-    let created = cli.call(json!({"op":"new","path":main,"bars":1}))?;
+    let created = cli.call(json!({"op":"new","path":main}))?;
     let first = cli.call(json!({"op":"fork","token":created["token"],"paired":true}))?;
     let changed = cli.call(json!({"op":"arrange","token":first["token"],"edits":[
         {"path":["tracks","backing","gain"],"value":0.6},

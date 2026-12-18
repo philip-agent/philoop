@@ -7,6 +7,11 @@ use std::{
     io::{BufRead, Cursor},
 };
 
+/// A reviewed audio note, staged in the run's private folder. Numbers start at 1.
+pub fn note_file(number: usize) -> String {
+    format!("audio-note-{number}.wav")
+}
+
 pub fn wav(rate: u32, audio: &[[f32; 2]], pcm: bool) -> Result<Vec<u8>> {
     use hound::{SampleFormat, WavSpec, WavWriter};
     let mut buf = Cursor::new(Vec::new());
@@ -119,6 +124,45 @@ impl Listener {
     pub(super) fn has_audio(&self) -> bool {
         self.count != 0
     }
+    /// Direct listening follows the song as it grows and shrinks, keeping
+    /// the original it has heard. A lease keeps its reviewed visits.
+    pub(super) fn follow(&mut self, spans: Value) {
+        self.scope["spans"] = spans;
+    }
+    fn permitted(&self, permission: Option<&Path>) -> Result<()> {
+        if let Some(p) = permission {
+            check_owner(p)?;
+            #[cfg(windows)]
+            check_harness(&self.scope)?;
+            ensure!(
+                serde_json::from_slice::<Value>(&fs::read(p)?)? == self.scope,
+                "Listening ended"
+            )
+        }
+        Ok(())
+    }
+    /// Return one of the musician's reviewed notes from the approved run's
+    /// folder. The number follows the order they were recorded, from 1.
+    pub fn note(&self, permission: &Path, args: &Value) -> Result<(Value, usize)> {
+        keys(args, &["number"])?;
+        let notes = self.scope["audio_notes"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let n = number(args, "number", 1)? as usize;
+        let entry = notes
+            .get(n.wrapping_sub(1))
+            .with_context(|| format!("Choose a note from 1 to {}", notes.len()))?;
+        let expected = field(entry, "sha256")?;
+        self.permitted(Some(permission))?;
+        let bytes = fs::read(permission.with_file_name(note_file(n)))?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == expected,
+            "Audio note {n} changed after it was sent"
+        );
+        self.permitted(Some(permission))?;
+        let info = json!({"number":n,"of":notes.len(),"seconds":entry["seconds"],"audio":["note"]});
+        Ok((json!({"content":[text(&info), audio(&bytes)]}), n))
+    }
     pub fn call(
         &mut self,
         args: &Value,
@@ -134,19 +178,7 @@ impl Listener {
         expected: Option<&str>,
         mut render: impl FnMut(&Path, &str, u64, u64, music::Registry) -> Result<Vec<[f32; 2]>>,
     ) -> Result<(Value, Value)> {
-        let permitted = || -> Result<()> {
-            if let Some(p) = permission {
-                check_owner(p)?;
-                #[cfg(windows)]
-                check_harness(&self.scope)?;
-                ensure!(
-                    serde_json::from_slice::<Value>(&fs::read(p)?)? == self.scope,
-                    "Listening ended"
-                )
-            }
-            Ok(())
-        };
-        permitted()?;
+        self.permitted(permission)?;
         let view = snapshot(&self.path, expected)?;
         let token = field(&view, "token")?;
         let original = self.scope["token"] == token;
@@ -189,8 +221,10 @@ impl Listener {
             let [left, right]: [u64; 2] =
                 serde_json::from_value(self.scope["spans"][visit as usize - 1].clone())
                     .context("Choose a reviewed visit")?;
+            // The song can shrink under an approved visit. Its tail and the
+            // silence after it stay audible up to the horizon.
             ensure!(
-                left < right && right <= view["frames"].as_u64().context("Missing duration")?,
+                left < right && right <= music::length::horizon(rate.try_into()?),
                 "Invalid listening scope"
             );
             let mut info = json!({"token":token,"rate":rate,"visit":visit});
@@ -327,7 +361,7 @@ impl Listener {
             }
         }
         snapshot(&self.path, Some(token))?;
-        permitted()?;
+        self.permitted(permission)?;
         // Commit the whole batch together. Failed, stale or revoked calls
         // must neither add unheard originals nor evict previously heard ones.
         for entry in originals {
@@ -354,10 +388,7 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
     let mut desk = Desk::default();
-    let v = desk.request(
-        &json!({"op":"new","playlist":false,"seconds":1,"path":path}),
-        false,
-    )?;
+    let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let view = desk.request(&json!({"op":"edit","token":v["token"],"edits":[
         {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
     ]}),false)?;
@@ -407,13 +438,94 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
         assert_eq!(listener.cache[0].frames, [555, 795]);
         assert_eq!(listener.cache[0].bytes, bytes);
     }
-    assert!(harness::final_preview(&path, &progress).contains("did not preview the final edit"));
+    assert!(harness::final_preview(&path, &progress, 0).contains("did not preview the final edit"));
     let (_, report) = listener.call(&batch, Some(&file), None)?;
     assert_eq!(report["pairs"], 0);
     let (paired, report) = listener.call(&json!({}), Some(&file), None)?;
     assert_eq!(report["pairs"], 1);
     assert_eq!(paired["content"][1], heard["content"][1]);
     assert_ne!(paired["content"][1], paired["content"][2]);
+    Ok(())
+}
+
+#[test]
+fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.sqlite");
+    let mut desk = Desk::default();
+    let view = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
+    let hum = note::Note {
+        rate: 24000,
+        samples: vec![0, 4096, -4096, 32767],
+    };
+    let tap = note::Note {
+        rate: 48000,
+        samples: vec![100; 4800],
+    };
+    let notes = [hum.wav()?, tap.wav()?];
+    let mut listener = Listener::new(&path, &view, json!([[0, 4800]]), Default::default());
+    let file = dir.path().join("scope.json");
+    let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
+    owner.try_lock()?;
+    // A request without notes offers none to return.
+    listener.scope["harness_pid"] = json!(std::process::id());
+    fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
+    assert!(listener.note(&file, &json!({})).is_err());
+    listener.scope["audio_notes"] = json!([
+        note::describe(&hum, &notes[0]),
+        note::describe(&tap, &notes[1])
+    ]);
+    fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
+    for (i, bytes) in notes.iter().enumerate() {
+        fs::write(dir.path().join(note_file(i + 1)), bytes)?;
+    }
+    // Without a number the agent hears the first note and learns the count.
+    let (first, n) = listener.note(&file, &json!({}))?;
+    assert_eq!((first["content"][1].clone(), n), (audio(&notes[0]), 1));
+    let (second, n) = listener.note(&file, &json!({"number":2}))?;
+    assert_eq!((second["content"][1].clone(), n), (audio(&notes[1]), 2));
+    let info: Value = serde_json::from_str(second["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(
+        info,
+        json!({"number":2,"of":2,"seconds":0.1,"audio":["note"]})
+    );
+    for wrong in [
+        json!({"number":0}),
+        json!({"number":3}),
+        json!({"clip":"a"}),
+    ] {
+        assert!(listener.note(&file, &wrong).is_err(), "{wrong}");
+    }
+    // A replaced recording or an ended run never reaches the agent.
+    fs::write(dir.path().join(note_file(2)), notes[0].repeat(2))?;
+    assert!(listener
+        .note(&file, &json!({"number":2}))
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    fs::write(dir.path().join(note_file(2)), &notes[1])?;
+    drop(owner);
+    assert!(listener.note(&file, &json!({})).is_err());
+    Ok(())
+}
+
+#[test]
+fn progress_waits_out_a_reader_instead_of_ending_the_session() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("progress.json");
+    fs::write(&file, b"{}")?;
+    // The desktop holds the file open while it polls.
+    let reader = fs::File::open(&file)?;
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop(reader);
+    });
+    progress(dir.path(), &json!({"notes":[1, 2]}));
+    release.join().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&file)?)?,
+        json!({"notes":[1, 2]})
+    );
     Ok(())
 }
 
@@ -444,7 +556,14 @@ pub fn serve(folder: &Path) -> Result<()> {
         count: 0,
     };
     let mut ready = false;
-    let tool: Value = serde_json::from_str(include_str!("listen.json"))?;
+    let mut tools = vec![serde_json::from_str::<Value>(include_str!("listen.json"))?];
+    let notes = listener.scope["audio_notes"].as_array().map_or(0, Vec::len);
+    if notes > 0 {
+        tools.push(serde_json::from_str(include_str!("audio_note.json"))?);
+    }
+    // The latest mix report, and which notes were returned.
+    let mut report = json!({});
+    let mut returned = BTreeSet::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(req) = serde_json::from_str::<Value>(&line?) else {
             println!(
@@ -458,7 +577,8 @@ pub fn serve(folder: &Path) -> Result<()> {
         }
         let mut reply = json!({"jsonrpc":"2.0","id":req["id"]});
         let params = &req["params"];
-        let mut progress = None;
+        let failed = |e: anyhow::Error| json!({"isError":true,"content":[{"type":"text","text":format!("{e:#}")}]});
+        let mut changed = false;
         match req["method"].as_str() {
             Some("initialize") => {
                 ready = true;
@@ -469,30 +589,59 @@ pub fn serve(folder: &Path) -> Result<()> {
                 reply["result"] = json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"philoop","version":"1.0"}})
             }
             Some("ping") => reply["result"] = json!({}),
-            Some("tools/list") if ready => reply["result"] = json!({"tools":[tool]}),
+            Some("tools/list") if ready => reply["result"] = json!({"tools":tools}),
             Some("tools/call") if ready && params["name"] == "listen" => match listener.call(
                 params.get("arguments").unwrap_or(&json!({})),
                 Some(&file),
                 None,
             ) {
-                Ok((result, p)) => {
+                Ok((result, mut p)) => {
                     reply["result"] = result;
-                    progress = Some(p)
+                    if p["excerpts"] != 0 {
+                        if let Some(heard) = report.get("notes") {
+                            p["notes"] = heard.clone();
+                        }
+                        report = p;
+                        changed = true;
+                    }
                 }
-                Err(e) => {
-                    reply["result"] =
-                        json!({"isError":true,"content":[{"type":"text","text":format!("{e:#}")}]})
-                }
+                Err(e) => reply["result"] = failed(e),
             },
+            Some("tools/call") if ready && notes > 0 && params["name"] == "audio_note" => {
+                match listener.note(&file, params.get("arguments").unwrap_or(&json!({}))) {
+                    Ok((result, n)) => {
+                        reply["result"] = result;
+                        changed = returned.insert(n);
+                        report["notes"] = json!(returned);
+                    }
+                    Err(e) => reply["result"] = failed(e),
+                }
+            }
             _ => reply["error"] = json!({"code":-32601,"message":"Unknown method or tool"}),
         }
         println!("{reply}");
         std::io::stdout().flush()?;
-        if let Some(p) = progress.filter(|p| p["excerpts"] != 0 && file.exists()) {
-            let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
-            serde_json::to_writer(&mut tmp, &p)?;
-            tmp.persist(folder.join("progress.json"))?;
+        if changed && file.exists() {
+            progress(folder, &report);
         }
     }
     Ok(())
+}
+
+/// Progress only informs the desktop's summary. Windows refuses to replace
+/// the file while the desktop reads it, so retry briefly, then skip. Listening
+/// must never end over it.
+fn progress(folder: &Path, report: &Value) {
+    let save = || -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer(&mut tmp, report)?;
+        tmp.persist(folder.join("progress.json"))?;
+        Ok(())
+    };
+    for wait in [5, 10, 20, 40, 80, 0] {
+        if save().is_ok() || wait == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
 }

@@ -45,7 +45,7 @@ fn fixture(root: &Path, n: usize) -> Result<()> {
     }
     philoop_music::project(
         &root.join("w.sqlite"),
-        json!({"op":"create","frames":512*(n+2),"files":{"tone.txt":format!("{:x}",Sha256::digest(PROCESSOR))},
+        json!({"op":"create","files":{"tone.txt":format!("{:x}",Sha256::digest(PROCESSOR))},
         "score":{"tracks":{"tone":{"instruments":["tone"]},"other":{"gain":1}},"instruments":{"tone":{"op":"native","source":"tone.txt"}},"notes":notes}}),
     )?;
     if n == 4 {
@@ -135,7 +135,11 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     struct Quarter;
     impl Processor for Quarter {
         fn insert(&self, _: &Value, rate: u32, frames: u64) -> Result<Option<Box<dyn Effect>>> {
-            assert_eq!((rate, frames), (48000, 1024));
+            // Playback can run past the end of the song, up to the horizon.
+            assert_eq!(
+                (rate, frames),
+                (48000, philoop_music::length::horizon(48000))
+            );
             Ok(Some(Box::new(Scale(0.25))))
         }
     }
@@ -147,7 +151,7 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     let spec = json!({"op":"native","source":"dual.txt"});
     philoop_music::project(
         &root.join("w.sqlite"),
-        json!({"op":"create","frames":1024,
+        json!({"op":"create",
         "files":{"dual.txt":format!("{:x}",Sha256::digest(DUAL)),"quarter.txt":format!("{:x}",Sha256::digest(QUARTER))},
         "score":{"tracks":{"lead":{"instruments":["tone"],"effects":["half","quarter"]}},
         "instruments":{"tone":spec},"effects":{"half":spec,"quarter":{"op":"native","source":"quarter.txt"}}}}),
@@ -206,6 +210,235 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     drop(s);
     let s = Session::open_native(&dir.path().join("w.sqlite"), "editor", Stop::default())?;
     assert_eq!(s.object("notes", "2")["value"]["pitch"], 61);
+    Ok(())
+}
+
+/// A Piano Roll plays the key or note you click through the track that
+/// plays the clip. Before any effects, it matches the note in a render.
+#[test]
+fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
+    use philoop_music::playlist::Note;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(root.join("kick.wav"), spec)?;
+    for i in 0..4800 {
+        w.write_sample(0.5 - i as f32 / 9600.)?;
+    }
+    w.finalize()?;
+    let kick = format!(
+        "{:x}",
+        Sha256::digest(std::fs::read(root.join("kick.wav"))?)
+    );
+    let path = root.join("w.sqlite");
+    // At 120 BPM a bar lasts 96000 frames. The riff's note lasts a quarter
+    // second, and the kick lands on the second bar.
+    let view = philoop_music::project(
+        &path,
+        json!({"op":"create","files":{"kick.wav":kick},"score":{
+            "tempo":[[0,120]],
+            "tracks":{
+                "keys":{"name":"Keys","instruments":["piano"],"gain":0.5,"pan":0.25},
+                "drums":{"name":"Drums","gain":0.8}
+            },
+            "instruments":{"piano":{"op":"stock","params":{"wave":"triangle","release":0.05}}},
+            "takes":{"Kick":"kick.wav"},
+            "playlist":{
+                "samplers":{"kit":{"track":"drums","pads":{"36":{"take":"Kick","frames":2400}}}},
+                "patterns":{
+                    "riff":{"name":"Riff","track":"keys","length":3840,"events":{
+                        "a":{"tick":0,"duration":480,"pitch":64,"velocity":90,"pan":-40}}},
+                    "beat":{"name":"Beat","track":"drums","length":3840,"events":{
+                        "k":{"tick":0,"duration":240,"pitch":36,"velocity":100}}}
+                },
+                "placements":{
+                    "one":{"pattern":"riff","tick":0},
+                    "two":{"pattern":"beat","tick":3840}
+                }
+            }
+        }}),
+    )?;
+    let token = view["token"].as_str().unwrap();
+    let song = philoop_music::render(&path, token, 0, 192000, Registry::default())?;
+    let same = |heard: &[[f32; 2]], played: &[[f32; 2]]| {
+        assert_eq!(heard.len(), played.len());
+        for (i, (a, b)) in heard.iter().zip(played).enumerate() {
+            let error = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+            assert!(error <= 2e-6, "frame {i}: {a:?} expected {b:?}");
+        }
+        assert!(played.iter().any(|x| x[0].abs() > 0.01));
+    };
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    let riff = Note {
+        tick: 0,
+        duration: 480,
+        pitch: 64,
+        velocity: 90,
+        pan: -40,
+    };
+    let registry = Registry::default();
+    assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
+    // A sink is enough. Only the note's instrument or pad loads.
+    s.prepare_audition(128, Output::Manual)?;
+    // The synth: a quarter second and its release, at the track's level.
+    assert!(s.audition_note(0, "keys", &riff, &registry)?);
+    assert!(!s.prepared());
+    same(&s.pull(14400)?, &song[..14400]);
+    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
+    // The sampler pad, scaled by the note's velocity.
+    let kick = Note {
+        tick: 3840,
+        duration: 240,
+        pitch: 36,
+        velocity: 100,
+        pan: 0,
+    };
+    assert!(s.audition_note(0, "drums", &kick, &registry)?);
+    same(&s.pull(2400)?, &song[96000..98400]);
+    // A pitch without a pad stays silent, as in the song.
+    let snare = Note { pitch: 38, ..kick };
+    assert!(!s.audition_note(0, "drums", &snare, &registry)?);
+    // A song prepared for playback plays the same note.
+    s.prepare(128, Output::Manual, Registry::default())?;
+    assert!(s.audition_note(0, "keys", &riff, &registry)?);
+    same(&s.pull(14400)?, &song[..14400]);
+    // Programs hear the same pad through philoop-score.
+    let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
+        .arg(&path)
+        .arg("--session")
+        .env("PATH", "")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut pipe = child.stdin.take().unwrap();
+    for cmd in [
+        json!({"op":"open","expected":token,"actor":"program"}),
+        json!({"op":"prepare_audition"}),
+        json!({"op":"audition_note","epoch":0,"track":"drums","note":kick}),
+        json!({"op":"pull","frames":2400}),
+    ] {
+        use std::io::Write;
+        writeln!(pipe, "{cmd}")?;
+    }
+    drop(pipe);
+    let replies = String::from_utf8(child.wait_with_output()?.stdout)?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(replies[2]["sounded"], true, "{replies:?}");
+    let heard: Vec<[f32; 2]> = serde_json::from_value(replies[3]["audio"].clone())?;
+    same(&heard, &song[96000..98400]);
+    // After Stop, an old click no longer sounds.
+    s.stop_handle().stop();
+    assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
+    assert_eq!(s.pull(64)?, vec![[0.; 2]; 64]);
+    Ok(())
+}
+
+/// FL Studio's pattern mode: one MIDI clip loops on its own through its
+/// track. Each pass matches a render of a song holding only that clip, and
+/// an edit made while it loops is heard on the next pass.
+#[test]
+fn a_midi_clip_loops_on_its_own_in_pattern_mode() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let score = |placements: Value, pitch: u8| {
+        json!({
+            "tempo":[[0,120]],
+            "tracks":{
+                "keys":{"name":"Keys","instruments":["piano"],"gain":0.5},
+                "bass":{"name":"Bass","instruments":["low"],"gain":0.4}
+            },
+            "instruments":{
+                "piano":{"op":"stock","params":{"wave":"triangle"}},
+                "low":{"op":"stock","params":{"wave":"square"}}
+            },
+            "playlist":{
+                "patterns":{
+                    "riff":{"name":"Riff","track":"keys","length":3840,"events":{
+                        "a":{"tick":0,"duration":240,"pitch":pitch,"velocity":90},
+                        "b":{"tick":1920,"duration":240,"pitch":67,"velocity":70}}},
+                    "line":{"name":"Line","track":"bass","length":3840,"events":{
+                        "x":{"tick":0,"duration":960,"pitch":40,"velocity":100}}}
+                },
+                "placements":placements
+            }
+        })
+    };
+    let create = |name: &str, score: Value| {
+        philoop_music::project(&dir.path().join(name), json!({"op":"create","score":score}))
+    };
+    let render = |name: &str, token: &Value| {
+        philoop_music::render(
+            &dir.path().join(name),
+            token.as_str().unwrap(),
+            0,
+            96000,
+            Registry::default(),
+        )
+    };
+    // What pattern mode should play: a song with only the riff, at its start.
+    let alone = |name: &str, pitch| -> Result<Vec<[f32; 2]>> {
+        let v = create(name, score(json!({"x":{"pattern":"riff","tick":0}}), pitch))?;
+        render(name, &v["token"])
+    };
+    let same = |heard: &[[f32; 2]], played: &[[f32; 2]]| {
+        assert_eq!(heard.len(), played.len());
+        for (i, (a, b)) in heard.iter().zip(played).enumerate() {
+            let error = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+            assert!(error <= 2e-6, "frame {i}: {a:?} expected {b:?}");
+        }
+        assert!(played.iter().any(|x| x[0].abs() > 0.01));
+    };
+    // The song has the riff in bars 2 and 3, and a bass line in bars 1 and 2.
+    let song = create(
+        "song.sqlite",
+        score(
+            json!({"r1":{"pattern":"riff","tick":3840},"r2":{"pattern":"riff","tick":7680},
+                "l1":{"pattern":"line","tick":0},"l2":{"pattern":"line","tick":3840}}),
+            64,
+        ),
+    )?;
+    let path = dir.path().join("song.sqlite");
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    assert!(s
+        .prepare_pattern("nothing", 128, Output::Manual, Registry::default())
+        .is_err());
+    s.prepare_pattern("riff", 128, Output::Manual, Registry::default())?;
+    assert_eq!(s.looping(), Some("riff"));
+    s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
+    // Every pass is the riff alone, without the bass or its other copy.
+    let riff = alone("riff.sqlite", 64)?;
+    same(&s.pull(96000)?, &riff);
+    same(&s.pull(96000)?, &riff);
+    // A peer's edit while it loops is heard on the next pass.
+    let edited = philoop_music::project(
+        &path,
+        json!({"op":"edit","actor":"peer","expected":song["token"],
+            "edits":[{"path":["playlist","patterns","riff","events","a","pitch"],"value":60}]}),
+    )?;
+    let start = Instant::now();
+    while s.status()["token"] != edited["token"] {
+        ensure!(
+            start.elapsed() < Duration::from_secs(4),
+            "peer edit not delivered"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        s.poll();
+    }
+    assert_eq!(s.looping(), Some("riff"));
+    same(&s.pull(96000)?, &alone("lower.sqlite", 60)?);
+    // Prepared for the song again, everything plays.
+    s.release();
+    s.prepare(128, Output::Manual, Registry::default())?;
+    assert_eq!(s.looping(), None);
+    s.command(json!({"op":"play","epoch":0}))?;
+    same(&s.pull(96000)?, &render("song.sqlite", &edited["token"])?);
     Ok(())
 }
 

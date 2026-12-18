@@ -35,7 +35,7 @@ pub struct Canvas {
     pub clip: Option<String>,
     pub pick: Pick,
     from: f64,
-    span: f64,
+    pub(crate) span: f64,
     high: i32,
     rows: i32,
     pending_press: Option<Pos2>,
@@ -141,6 +141,8 @@ impl View {
 }
 
 impl Canvas {
+    /// Show the whole song, like zoom to fit in a DAW. Zoom out or scroll
+    /// right for the empty bars after the end.
     pub fn fit(&mut self, s: &Song) {
         self.from = 0.;
         self.span = s.frames as f64;
@@ -287,24 +289,6 @@ fn pointer_path(events: &[InputEvent], button: PointerButton) -> (&[InputEvent],
         }
     }
     (&events[start..], None)
-}
-
-fn snap(grid: &[u64], frame: u64, step: usize) -> u64 {
-    if step == 0 || grid.is_empty() {
-        return frame;
-    }
-    let i = grid.partition_point(|&tick| tick < frame);
-    if i >= grid.len() {
-        return frame;
-    }
-    let hi = i.div_ceil(step) * step;
-    let right = grid[hi.min(grid.len() - 1)];
-    let left = grid[hi.saturating_sub(step)];
-    if right.abs_diff(frame) < left.abs_diff(frame) {
-        right
-    } else {
-        left
-    }
 }
 
 // Clamp the gesture once so the intervals between attacks never change.
@@ -460,8 +444,8 @@ impl View {
     ) -> impl DoubleEndedIterator<Item = &'a Note> {
         // Include the minimum 2.8-pixel mark and the one-pixel hit margin.
         song.tracks[track].visible(
-            self.frame(left - 4., song.frames),
-            self.frame(right + 4., song.frames),
+            self.frame(left - 4., song.horizon),
+            self.frame(right + 4., song.horizon),
         )
     }
 
@@ -501,17 +485,19 @@ impl View {
 
 impl Studio {
     fn place(&self, s: &Song, v: &View, pt: Pos2, step: usize) -> Note {
-        let start = snap(&s.ticks, v.frame(pt.x, s.frames), step).min(s.frames - 1);
+        let start = s
+            .grid
+            .snap(v.frame(pt.x, s.horizon), step)
+            .min(s.horizon - 1);
         let end = if step == 0 {
             start + s.rate / 4
         } else {
-            let i = s.ticks.partition_point(|&f| f < start);
-            s.ticks.get(i + step).copied().unwrap_or(start + s.rate / 4)
+            s.grid.frame(s.grid.index(start) + step as u64)
         };
         Note {
             id: String::new(),
             start,
-            end: end.clamp(start + 1, s.frames),
+            end: end.clamp(start + 1, s.horizon),
             pitch: v.pitch(pt.y),
             velocity: self.velocity,
         }
@@ -529,7 +515,7 @@ impl Studio {
         if pt.y < v.roll.top() || self.canvas.tool == Tool::Range {
             if !resp.secondary_clicked() {
                 self.canvas.clear();
-                self.seek_to(s, snap(&s.ticks, v.frame(pt.x, s.frames), step));
+                self.seek_to(s, s.grid.snap(v.frame(pt.x, s.horizon), step));
             }
             return;
         }
@@ -578,7 +564,7 @@ impl Studio {
             }
             Hit::Empty => {
                 self.canvas.clear();
-                self.seek_to(s, snap(&s.ticks, v.frame(pt.x, s.frames), step));
+                self.seek_to(s, s.grid.snap(v.frame(pt.x, s.horizon), step));
             }
         }
     }
@@ -663,16 +649,19 @@ impl Studio {
         let origin = drag.origin;
         let dx = v.delta(pt.x - origin.x);
         let shift = |frame: u64| {
-            let dest = frame.saturating_add_signed(dx).min(s.frames);
+            let dest = frame.saturating_add_signed(dx).min(s.horizon);
             if dx == 0 {
                 frame
             } else {
-                snap(&s.ticks, dest, step)
+                s.grid.snap(dest, step)
             }
         };
         match &mut drag.kind {
             Motion::Seek(_) => {
-                let target = snap(&s.ticks, v.frame(pt.x, s.frames), step).min(s.frames - 1);
+                let target = s
+                    .grid
+                    .snap(v.frame(pt.x, s.horizon), step)
+                    .min(s.horizon - 1);
                 if done {
                     self.seek_to(s, target);
                 } else {
@@ -680,8 +669,8 @@ impl Studio {
                 }
             }
             Motion::Range => {
-                let a = snap(&s.ticks, v.frame(origin.x, s.frames), step);
-                let b = snap(&s.ticks, v.frame(pt.x, s.frames), step);
+                let a = s.grid.snap(v.frame(origin.x, s.horizon), step);
+                let b = s.grid.snap(v.frame(pt.x, s.horizon), step);
                 if a != b {
                     self.set_range(Some([a.min(b), a.max(b)]));
                 } else {
@@ -690,7 +679,7 @@ impl Studio {
             }
             Motion::Pan(from, high) => {
                 self.canvas.from =
-                    (*from - dx as f64).clamp(0., s.frames as f64 - self.canvas.span);
+                    (*from - dx as f64).clamp(0., s.horizon as f64 - self.canvas.span);
                 let jump = ((pt.y - origin.y) / v.row).round() as i32;
                 self.canvas.high = (*high + jump).clamp(self.canvas.rows - 1, 127);
             }
@@ -710,7 +699,7 @@ impl Studio {
                     Edge::Body => {
                         let dx = shift(n.start) as i64 - n.start as i64;
                         let dy = ((origin.y - pt.y) / v.row).round() as i32;
-                        *next = translate(orig, s.frames, dx, dy);
+                        *next = translate(orig, s.horizon, dx, dy);
                     }
                 }
                 if previous != next[*anchor].pitch {
@@ -724,7 +713,7 @@ impl Studio {
                 }
             }
             Motion::Clip(id, start, end, to) => {
-                *to = shift(*start).min(s.frames - (*end - *start));
+                *to = shift(*start).min(s.horizon - (*end - *start));
                 if *to != *start {
                     let cmd = json!({"op":"clip","id":id,"start":to});
                     if done {
@@ -737,7 +726,7 @@ impl Studio {
                 }
             }
             Motion::Ink(notes, tail) => {
-                let end = snap(&s.ticks, v.frame(pt.x, s.frames), step);
+                let end = s.grid.snap(v.frame(pt.x, s.horizon), step);
                 let pitch = v.pitch(pt.y);
                 let count = notes.len();
                 ink(notes, tail, end, pitch, step != 0);
@@ -800,7 +789,7 @@ impl Studio {
                     if mods.shift || wheel.x.abs() > wheel.y.abs() {
                         let dx = if wheel.x != 0. { wheel.x } else { wheel.y };
                         c.from =
-                            (c.from - v.delta(dx * 2.) as f64).clamp(0., s.frames as f64 - c.span);
+                            (c.from - v.delta(dx * 2.) as f64).clamp(0., s.horizon as f64 - c.span);
                     } else if mods.alt {
                         c.high = (c.high + wheel.y.signum() as i32 * 3).clamp(c.rows - 1, 127);
                     } else if mods.command {
@@ -810,7 +799,8 @@ impl Studio {
                             .clamp(rows - 1, 127);
                         c.rows = rows;
                     } else {
-                        c.zoom(s.frames, (-wheel.y as f64 * 0.006).exp(), f);
+                        let reach = s.room.max((c.from + c.span) as u64);
+                        c.zoom(reach, (-wheel.y as f64 * 0.006).exp(), f);
                     }
                     ui.ctx().request_repaint();
                 }
@@ -1006,8 +996,10 @@ impl Studio {
                     self.canvas.fit(s);
                 } else {
                     let f = (self.position as f64 - self.canvas.from) / self.canvas.span;
+                    // Zoom out as far as the song and what has been scrolled into.
+                    let reach = s.room.max((self.canvas.from + self.canvas.span) as u64);
                     self.canvas.zoom(
-                        s.frames,
+                        reach,
                         factor,
                         if (0.0..=1.0).contains(&f) { f } else { 0.5 },
                     );
@@ -1347,13 +1339,22 @@ mod tests {
     }
 
     #[test]
-    fn free_is_exact_and_guides_are_optional() {
-        let ticks = [0, 100, 200, 300, 397];
-        assert_eq!(snap(&ticks, 103, Canvas::default().snap), 103);
-        assert_eq!(snap(&ticks, 103, 1), 100);
-        assert_eq!(snap(&ticks, 103, 2), 200);
-        assert_eq!(snap(&ticks, 387, 4), 397);
-        assert_eq!(snap(&ticks, 420, 1), 420);
+    fn free_is_exact_and_guides_follow_the_tempo_past_the_end() -> anyhow::Result<()> {
+        // A sixteenth is 6000 frames at 120 BPM and 12000 from beat 4 at 60.
+        let grid = crate::bridge::Grid::new(48000, &json!([[0, 120], [4, 60]]))?;
+        assert_eq!(grid.snap(6100, Canvas::default().snap), 6100);
+        assert_eq!(grid.snap(6100, 1), 6000);
+        assert_eq!(grid.snap(6100, 2), 12000);
+        assert_eq!((grid.frame(16), grid.frame(17)), (96000, 108000));
+        assert_eq!((grid.index(107999), grid.index(108000)), (16, 17));
+        assert_eq!(grid.snap(103000, 1), 108000);
+        // The same exact lines continue far past the end of any song.
+        let far = grid.frame(400_000);
+        assert_eq!(far, 96000 + 99_996 * 48000);
+        assert_eq!(grid.index(far + 11999), 400_000);
+        assert_eq!(grid.snap(far + 6001, 1), far + 12000);
+        assert_eq!(grid.snap(far + 6001, 4), far);
+        Ok(())
     }
 
     #[test]

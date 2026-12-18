@@ -23,7 +23,7 @@ For a moved hit, listen twice. Compare the same absolute interval to hear how th
 
 ## Offline graph path
 
-With `philoop-score`, native `render` or `export` writes a stereo WAV at `out`. Supply a `region` or `start` and `stop` for a selection with its preceding effect history. Include enough time for the tail. To print an isolated part, use `render` with a single entry in `targets`, such as `["score/stem/lead"]`. Use `preview` to inspect several targets together.
+With `philoop-score`, native `render` or `export` writes a stereo WAV at `out`. Supply a `region` or `start` and `stop` for a selection with its preceding effect history. A range can reach past the end of the song to include a tail. Without a range, `render` and `export` cover the whole song. Either way they keep going until the tail fades out. After a range nothing new starts. Pass `"tail":"cut"` to stop exactly at the end or `"tail":"wrap"` for one pass as Repeat plays it, for a loop. To print an isolated part, use `render` with a single entry in `targets`, such as `["score/stem/lead"]`. Use `preview` to inspect several targets together.
 
 For independent Batch execution, supply `engine` (the absolute path to the trusted `philoop-render` executable) and `store` (a working directory). Use `render` for a full project and a persistent run manifest. Use `preview` for a frame range. Pass optional targets, fresh or a base manifest for reuse. Inputs are verified and staged in a private temporary directory. Custom masters, graph automation and pinned plugins use this route. Executables and plugins are trusted. Keep untrusted files in declaration-only inspection.
 

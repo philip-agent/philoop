@@ -27,6 +27,31 @@ use style::*;
 
 use timeline::{Canvas, Tool};
 
+/// Where files dragged from another program are dropped. Windows sends no
+/// pointer moves during such a drag, so fall back to the system cursor.
+fn drop_point(ctx: &Context) -> Option<Pos2> {
+    ctx.pointer_hover_pos().or_else(|| system_cursor(ctx))
+}
+
+#[cfg(all(windows, not(test)))]
+fn system_cursor(ctx: &Context) -> Option<Pos2> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: GetCursorPos only writes the point it is given.
+    if unsafe { GetCursorPos(&mut at) } == 0 {
+        return None;
+    }
+    // egui keeps the window's inner rectangle in screen points.
+    let inner = ctx.input(|i| i.viewport().inner_rect)?;
+    Some(pos2(at.x as f32, at.y as f32) / ctx.pixels_per_point() - inner.min.to_vec2())
+}
+
+// Tests place drops explicitly. Elsewhere a drop without a pointer has no position.
+#[cfg(not(all(windows, not(test))))]
+fn system_cursor(_: &Context) -> Option<Pos2> {
+    None
+}
+
 fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::Region]) -> bool {
     order.iter().any(|name| {
         before.iter().find(|r| &r.name == name) != after.iter().find(|r| &r.name == name)
@@ -37,15 +62,16 @@ fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::R
 enum Dialog {
     None,
     Project,
+    Settings,
     Sources,
     Open(PathBuf, String, String),
     New,
+    Export,
     Range,
     Rename,
     Section,
     Harness,
     Install(String),
-    Review(Value),
     Recovery,
     Error(String),
 }
@@ -66,6 +92,14 @@ struct Studio {
     last_fader: Option<Id>,
     song: Option<Arc<Song>>,
     playing: bool,
+    // The MIDI clip that playback loops on its own, as in FL Studio's
+    // pattern mode, how far into it the loop is, in frames, and its length
+    // in ticks when the loop began.
+    looping: Option<String>,
+    loop_frame: u64,
+    loop_length: u64,
+    // The session's dropout count when this playback began.
+    dropouts_before: Option<u64>,
     play_rect: Rect,
     stop_pressed: bool,
     space_down: bool,
@@ -76,6 +110,8 @@ struct Studio {
     repeat: bool,
     exporting: bool,
     position: u64,
+    /// Where playback last started. Like FL Studio, Stop returns here.
+    started: u64,
     order: Vec<String>,
     selection: Vec<String>,
     range: Option<[u64; 2]>,
@@ -87,7 +123,11 @@ struct Studio {
     velocity: i32,
     name: String,
     bpm: u32,
-    seconds: u32,
+    /// What Export does after the end. Like FL Studio's export settings,
+    /// the last choice is remembered for the next launch.
+    tail: philoop_music::length::Tail,
+    /// Where that choice is kept. Tests and checks keep none.
+    settings: Option<PathBuf>,
     takes: Vec<PathBuf>,
     agent: agent::Agent,
     #[cfg(test)]
@@ -125,13 +165,54 @@ fn startup(path: Option<std::ffi::OsString>) -> std::io::Result<Value> {
         }
     }
 }
+/// The tail choice from the last export, if Philoop kept one.
+fn saved_tail(settings: &std::path::Path) -> Option<philoop_music::length::Tail> {
+    let saved: Value = serde_json::from_slice(&std::fs::read(settings).ok()?).ok()?;
+    philoop_music::length::Tail::parse(saved["export"].get("tail")).ok()
+}
+impl Studio {
+    /// Keep the tail choice for the next launch. Losing it never stops the
+    /// export.
+    fn remember_tail(&self) {
+        let Some(path) = &self.settings else {
+            return;
+        };
+        let keep = || -> anyhow::Result<()> {
+            let mut saved: Value = std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            if !saved["export"].is_object() {
+                saved["export"] = json!({});
+            }
+            saved["export"]["tail"] = json!(self.tail.name());
+            let folder = path.parent().ok_or_else(|| anyhow::anyhow!("No folder"))?;
+            std::fs::create_dir_all(folder)?;
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&saved)?)?;
+            file.persist(path)?;
+            Ok(())
+        };
+        if let Err(e) = keep() {
+            eprintln!("Could not remember the export choice: {e:#}");
+        }
+    }
+}
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        Self::start(
+        // Recordings that a crash left behind go before any new ones.
+        philoop::note::reclaim(&std::env::temp_dir());
+        let mut studio = Self::start(
             ctx,
             startup(std::env::args_os().nth(1))?,
             philoop_music::Output::Device,
-        )
+        )?;
+        studio.settings = philoop::home().ok().map(|home| home.join("settings.json"));
+        if let Some(tail) = studio.settings.as_deref().and_then(saved_tail) {
+            studio.tail = tail;
+        }
+        Ok(studio)
     }
     fn start(ctx: &Context, open: Value, output: philoop_music::Output) -> std::io::Result<Self> {
         style::install(ctx);
@@ -145,6 +226,10 @@ impl Studio {
             last_fader: None,
             song: None,
             playing: false,
+            looping: None,
+            loop_frame: 0,
+            loop_length: 0,
+            dropouts_before: None,
             play_rect: Rect::NOTHING,
             stop_pressed: false,
             space_down: false,
@@ -152,9 +237,12 @@ impl Studio {
             playing_file: false,
             visit: 0,
             pitches: false,
-            repeat: false,
+            // Like FL Studio, the song and a selection loop until you turn
+            // Repeat off.
+            repeat: true,
             exporting: false,
             position: 0,
+            started: 0,
             order: vec![],
             selection: vec![],
             range: None,
@@ -166,7 +254,8 @@ impl Studio {
             velocity: 86,
             name: String::new(),
             bpm: 108,
-            seconds: 60,
+            tail: Default::default(),
+            settings: None,
             navigation: Default::default(),
             takes: vec![],
             agent: agent::Agent::new(),
@@ -299,8 +388,8 @@ impl Studio {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
             if ev.opened {
-                // History, source drafts and in-flight drags belong to one
-                // workspace even when a take shares the original timeline.
+                // History and in-flight drags belong to one workspace even
+                // when a take shares the original timeline.
                 if ev.take {
                     self.remember_navigation();
                 } else {
@@ -308,19 +397,10 @@ impl Studio {
                 }
                 self.pages = Default::default();
                 self.pages.enter(&s);
-                for (id, digest, text) in s.recipe_drafts.drain(..) {
-                    self.pages
-                        .recipes
-                        .insert((s.workspace.clone(), id, digest), text);
-                }
                 if let Some([undo, redo]) = s.history.take() {
                     self.pages.restore_history(undo, redo);
                 }
-                let same_song = ev.take
-                    && self
-                        .song
-                        .as_ref()
-                        .is_some_and(|old| old.rate == s.rate && old.frames == s.frames);
+                let same_song = ev.take && self.song.as_ref().is_some_and(|old| old.rate == s.rate);
                 if same_song {
                     let old = &self.song.as_ref().unwrap().tracks[self.track];
                     self.track =
@@ -344,7 +424,9 @@ impl Studio {
                     self.restore_navigation(&s);
                 }
                 self.pitches = false;
-                self.agent.switch(self.song.as_deref(), &s, same_song);
+                if let Some(e) = self.agent.switch(self.song.as_deref(), &s, same_song) {
+                    self.dialog = Dialog::Error(e);
+                }
                 if !self.takes.contains(&s.workspace) {
                     self.takes.push(s.workspace.clone());
                 }
@@ -359,10 +441,6 @@ impl Studio {
                     if self.dialog == Dialog::Rename {
                         self.dialog = Dialog::None;
                     }
-                }
-                if matches!(self.dialog, Dialog::Review(_)) {
-                    self.dialog =
-                        Dialog::Error("The song changed. Review the request again.".into());
                 }
             }
             if !ev.created.is_empty() {
@@ -411,18 +489,32 @@ impl Studio {
             self.agent
                 .install_result(ev.setup_finished, ev.setup_failed, ev.setup_message);
         }
+        if ev.started {
+            self.agent.started();
+        }
         if ev.finished {
-            self.agent.running = false;
-            self.agent.listening = None;
+            self.agent.finished(agent::Finished {
+                reply: ev.reply.take(),
+                log: ev.log.take(),
+                listening: ev.listening.take(),
+                status: ev.status.clone(),
+                success: ev.success,
+                error: ev.error.clone(),
+            });
+        } else {
+            if let Some(message) = ev.listening.take() {
+                self.agent.progress(message);
+            }
+            if ev.reply.is_some() || ev.log.is_some() || ev.step.is_some() {
+                self.agent
+                    .streamed(ev.reply.take(), ev.log.take(), ev.step.take());
+            }
         }
-        if let Some(message) = ev.listening {
-            self.agent.listening = Some(message);
-        }
-        if let Some(reply) = ev.reply {
-            self.agent.reply = reply;
-        }
-        if let Some(review) = ev.review {
-            self.dialog = Dialog::Review(review);
+        // The worker checked a message. Run it if its send is still pending.
+        if ev.reviewed && std::mem::take(&mut self.agent.sending) {
+            if let Some(review) = ev.review {
+                self.send_checked(&review);
+            }
         }
         if ev.opened {
             self.status = "Opening song…".into();
@@ -474,12 +566,17 @@ impl Studio {
         let frame = self
             .song
             .as_ref()
-            .map_or(frame, |s| frame.min(s.frames - 1));
+            .map_or(frame, |s| frame.min(s.horizon - 1));
         if !self.playing {
             self.position = frame;
             return;
         }
-        if clear_range {
+        self.started = frame;
+        // A song position while a clip loops switches back to the song, as
+        // a click on FL Studio's Playlist ruler does.
+        self.looping = None;
+        // Without a selection, Play covers the song and the silence after it.
+        if clear_range || (self.range.is_none() && self.order.is_empty()) {
             self.send(json!({"op":"play","frame":frame,"repeat":self.repeat}));
             return;
         }
@@ -502,11 +599,7 @@ impl Studio {
         // A previous start may still be priming. Resolve this intent with
         // its own visits even if that earlier request never took effect.
         let mut cmd = json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat});
-        cmd["visits"] = if self.range.is_some() || !self.order.is_empty() {
-            self.visits()
-        } else {
-            json!([[0, self.song.as_ref().unwrap().frames]])
-        };
+        cmd["visits"] = self.visits();
         self.send(cmd);
     }
 
@@ -514,7 +607,13 @@ impl Studio {
         if self.playing_file {
             return;
         }
-        let frame = frame.min(s.frames - 1);
+        // Like a click on FL Studio's Playlist ruler in pattern mode, a song
+        // position lets go of the open clip, so Space plays the song from
+        // there. A clip looping at the time gives way to the song.
+        if self.open_clip().is_some() {
+            self.unfocus();
+        }
+        let frame = frame.min(s.horizon - 1);
         let inside = self.range.is_some_and(|[a, b]| (a..b).contains(&frame))
             || s.regions
                 .iter()
@@ -525,6 +624,31 @@ impl Studio {
             self.order.clear();
         }
         self.jump(frame, clear);
+    }
+
+    /// Where a click on the Playlist ruler puts the playhead. Like FL Studio,
+    /// the time selection stays. After it the playhead goes to the same point
+    /// in the loop. Playback starts inside the selection, so a click before
+    /// it cues its start.
+    fn in_range(&self, frame: u64) -> u64 {
+        match self.range {
+            Some([a, _]) if frame < a => a,
+            Some([a, b]) if frame >= b => a + (frame - a).checked_rem(b - a).unwrap_or(0),
+            _ => frame,
+        }
+    }
+
+    /// Move the playhead from the Playlist ruler and keep the time selection.
+    /// The ruler belongs to the song, so it lets go of the open clip.
+    fn cue_at(&mut self, s: &Song, frame: u64) {
+        if self.open_clip().is_some() {
+            self.unfocus();
+        }
+        if self.range.is_some() {
+            self.jump(self.in_range(frame), false);
+        } else {
+            self.seek_to(s, frame);
+        }
     }
 
     fn bounds(&self, s: &Song) -> Option<[u64; 2]> {
@@ -547,28 +671,58 @@ impl Studio {
         if range.is_some() && playlist {
             self.canvas.pick = timeline::Pick::None;
         }
+        // A clip looping on its own keeps playing. The range waits until
+        // you let go of the clip and the song plays.
         if changed
             && (self.playing_file
-                || self
-                    .control
-                    .as_ref()
-                    .is_some_and(session::Control::preparing))
+                || (self.looping.is_none()
+                    && self
+                        .control
+                        .as_ref()
+                        .is_some_and(session::Control::preparing)))
         {
             self.stop();
         }
-        let release =
-            self.playing && range.is_none() && (self.range.is_some() || !self.order.is_empty());
+        let song = self.playing && self.looping.is_none();
+        let release = song && range.is_none() && (self.range.is_some() || !self.order.is_empty());
         self.order.clear();
         self.range = range;
         if release {
             self.jump(self.position, true);
         }
         if let Some([a, _]) = range {
-            if !self.playing {
+            if !song {
                 self.position = a;
             } else if playlist && changed {
                 self.jump(a, false);
             }
+        }
+    }
+
+    /// Clear the selection and keep playing the whole song, as a double-click
+    /// on FL Studio's ruler does. Like a seek, the new start takes over from
+    /// one that is still being prepared.
+    fn release_range(&mut self) {
+        if !self.playing || self.playing_file {
+            return self.set_range(None);
+        }
+        let had = self.range.is_some() || !self.order.is_empty();
+        self.order.clear();
+        self.range = None;
+        if had {
+            self.jump(self.position, true);
+        }
+    }
+
+    /// Home: a clip looping on its own starts over, and the song returns to
+    /// its start or the range's.
+    fn restart(&mut self, s: &Song) {
+        self.visit = 0;
+        if self.playing && self.looping.is_some() {
+            self.stop_transport();
+            self.play();
+        } else {
+            self.jump(self.cue(s), false);
         }
     }
 
@@ -585,12 +739,65 @@ impl Studio {
         }
     }
 
+    /// The MIDI clip that Space loops on its own, like FL Studio's pattern
+    /// mode: the clip you opened in the docked editor. A song range waits
+    /// until you let go of it. A clip the followed agent shows you leaves
+    /// Space playing the song where the agent is.
+    fn open_clip(&self) -> Option<String> {
+        let d = self.song.as_ref()?.pages.as_ref()?;
+        self.pages
+            .open_clip(d)
+            .filter(|_| !self.pages.following)
+            .map(str::to_owned)
+    }
+
+    /// The length in ticks of the clip that loops.
+    fn looping_length(&self) -> Option<u64> {
+        let d = self.song.as_ref()?.pages.as_ref()?;
+        Some(d.playlist.patterns.get(self.looping.as_deref()?)?.length)
+    }
+
+    /// While playing, playback follows what Space would start now. Opening a
+    /// clip loops it from its start, opening another loops that one, and
+    /// letting go plays the song from its beginning, with no need to stop
+    /// and start again. A looping clip whose length changes starts over at
+    /// its new length.
+    fn follow_focus(&mut self) {
+        let Some(s) = self.song.clone().filter(|s| s.pages.is_some()) else {
+            return;
+        };
+        if !self.playing || self.playing_file {
+            return;
+        }
+        let open = self.open_clip();
+        let resized = open.is_some()
+            && open == self.looping
+            && self.looping_length() != Some(self.loop_length);
+        if open == self.looping && !resized {
+            return;
+        }
+        self.stop_transport();
+        if open.is_none() {
+            self.position = self.cue(&s);
+        }
+        self.play();
+    }
+
     fn play(&mut self) {
         if self.playing {
             self.send(json!({"op":"stop"}));
         } else {
-            self.playing = true;
+            self.start_transport(false);
+            self.started = self.position;
             self.status = "Starting…".into();
+            // With a clip open, play just that clip from its start, looping.
+            self.looping = self.open_clip();
+            if let Some(pattern) = self.looping.clone() {
+                self.loop_frame = 0;
+                self.loop_length = self.looping_length().unwrap_or_default();
+                self.send(json!({"op":"play","pattern":pattern,"repeat":true}));
+                return;
+            }
             let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
             if self.range.is_some() || !self.order.is_empty() {
                 cmd["visits"] = self.visits()
@@ -623,8 +830,7 @@ impl Studio {
                 if key == Key::Space && !repeat {
                     self.play();
                 } else if key == Key::Home {
-                    self.visit = 0;
-                    self.jump(self.cue(s), false);
+                    self.restart(s);
                 } else if modifiers.command {
                     match key {
                         Key::Z => {
@@ -765,8 +971,7 @@ impl Studio {
             "Return to start   Home",
             false,
         ) {
-            self.visit = 0;
-            self.jump(self.cue(s), false);
+            self.restart(s);
         }
         let center = pos2(x + 49., y);
         let play = target(ui, Rect::from_center_size(center, vec2(44., 44.)), "play")
@@ -805,14 +1010,21 @@ impl Studio {
             self.repeat,
         ) {
             self.repeat = !self.repeat;
-            if self.playing && !self.playing_file {
+            // A clip playing on its own always loops.
+            if self.playing && !self.playing_file && self.looping.is_none() {
                 self.send(json!({"op":"repeat","repeat":self.repeat}))
             }
         }
         let clock = rect(x + 131., y - 22., if wide { 238. } else { 131. }, 44.);
         p.block(clock, 7, rgb(0x141518));
         p.outline(clock, 7, rgb(0x37383c));
-        let t = self.position.saturating_mul(1000) / s.rate;
+        // A clip looping on its own shows its own time, as in FL Studio.
+        let shown = if self.looping.is_some() {
+            self.loop_frame
+        } else {
+            self.position
+        };
+        let t = shown.saturating_mul(1000) / s.rate;
         let display = format!("{:02}:{:02}.{:03}", t / 60000, t / 1000 % 60, t % 1000);
         p.text(
             pos2(clock.left() + 14., y + 1.),
@@ -831,6 +1043,12 @@ impl Studio {
                 11.,
                 QUIET,
             );
+        }
+        let gear = pos2(w - 312., y);
+        #[cfg(test)]
+        self.pages.probes.insert("project-settings".into(), gear);
+        if tool(ui, gear, ph::GEAR_SIX, "Project settings", false) {
+            self.dialog = Dialog::Settings;
         }
         if tool(
             ui,
@@ -932,28 +1150,7 @@ impl Studio {
             4.,
             if self.playing { ACCENT } else { rgb(0x6acdad) },
         );
-        // Keep the draft link separate from transport, progress and
-        // subsequent errors. Each failure has its own recovery action.
-        let mut status = rect(30., foot, w - 395., 32.);
-        if !self.pages.error.is_empty() {
-            let link = rect(status.left(), foot, 244., 32.);
-            let review = target(ui, link, "review-patch").on_hover_text(&self.pages.error);
-            p.bold(
-                link.left_center(),
-                Align2::LEFT_CENTER,
-                "Patch not applied · Review in Source",
-                13.,
-                ACCENT,
-            );
-            #[cfg(test)]
-            self.pages
-                .probes
-                .insert("review-patch".into(), link.center());
-            if review.clicked() {
-                self.review_patch(false);
-            }
-            status.min.x = link.right();
-        }
+        let status = rect(30., foot, w - 395., 32.);
         p.with_clip_rect(status).label(
             pos2(status.min.x + 3., foot + 15.),
             Align2::LEFT_CENTER,
@@ -1062,6 +1259,7 @@ impl Studio {
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
+        self.note_tick(ctx);
         if !self.close_pending() {
             self.closing = false;
         }
@@ -1120,6 +1318,7 @@ impl Studio {
             });
         self.dialogs(ctx, song.as_deref());
         self.finish_inspection(ctx);
+        self.follow_focus();
         drop(song);
         self.show_release();
         if self.pending() || self.playing {
@@ -1137,10 +1336,6 @@ impl Studio {
                 || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.request_repaint();
-            } else if self.pages.patch_draft() {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.review_patch(true);
                 ctx.request_repaint();
             } else if !self.unconfirmed.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);

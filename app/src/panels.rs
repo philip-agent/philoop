@@ -1,4 +1,5 @@
 use super::*;
+use philoop_music::length::Tail;
 use rfd::FileDialog;
 
 fn dialog(s: &Song) -> FileDialog {
@@ -59,7 +60,9 @@ impl Studio {
         }
     }
 
-    pub fn export(&mut self, s: &Song) {
+    /// Choose what happens after the end, then the file, like a DAW's
+    /// export dialog.
+    pub fn export(&mut self, _: &Song) {
         if self.exporting {
             return;
         }
@@ -68,6 +71,10 @@ impl Studio {
                 Dialog::Error("Choose the full song or a single section to export.".into());
             return;
         }
+        self.dialog = Dialog::Export;
+    }
+
+    fn export_wav(&mut self, s: &Song) {
         let scope = if self.range.is_some() {
             "Selection"
         } else {
@@ -84,7 +91,10 @@ impl Studio {
         if let Some(path) = path {
             self.exporting = true;
             self.status = "Exporting WAV…".into();
-            self.send(json!({"op":"export","regions":self.visits(),"path":path}));
+            self.remember_tail();
+            self.send(
+                json!({"op":"export","regions":self.visits(),"path":path,"tail":self.tail.name()}),
+            );
         }
     }
 
@@ -137,23 +147,21 @@ impl Studio {
         }
         let title = match current {
             Dialog::New => "New song",
+            Dialog::Export => "Export",
             Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Range => "Sections and play order",
             Dialog::Harness => "Choose a harness",
             Dialog::Install(_) => "Install a harness",
             Dialog::Section => "Name this passage",
-            Dialog::Review(_) => "Review external request",
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Project => "Project",
+            Dialog::Settings => "Project settings",
             Dialog::Rename => "Rename track",
             Dialog::Error(_) => "Philoop",
             Dialog::None => return,
         };
-        let picker = matches!(
-            current,
-            Dialog::Harness | Dialog::Install(_) | Dialog::Review(_)
-        );
+        let picker = matches!(current, Dialog::Harness | Dialog::Install(_));
         let width = if current == Dialog::Sources {
             660.
         } else if picker {
@@ -226,12 +234,10 @@ impl Studio {
                 }
                 if ui
                     .add_enabled(
-                        !self.pending() && !self.opening() && !self.pages.patch_draft(),
+                        !self.pending() && !self.opening(),
                         Button::new("Discard this list and exit"),
                     )
-                    .on_disabled_hover_text(
-                        "Finish pending edits and review your Source draft first.",
-                    )
+                    .on_disabled_hover_text("Finish pending edits first.")
                     .clicked()
                 {
                     self.unconfirmed.clear();
@@ -246,7 +252,6 @@ impl Studio {
             }
             Dialog::Harness => return self.harness_dialog(ui),
             Dialog::Install(key) => return self.install_dialog(ui, key),
-            Dialog::Review(review) => return self.review_dialog(ui, review),
             Dialog::Section => {
                 if let Some([a, b]) = self.range {
                     ui.label(format!("{a} – {b} frames. Sections can overlap."));
@@ -302,6 +307,10 @@ impl Studio {
                         return false;
                     }
                     ui.horizontal(|ui| {
+                        if ui.button("Project settings…").clicked() {
+                            stay = false;
+                            self.dialog = Dialog::Settings;
+                        }
                         if ui.button("New song").clicked() {
                             stay = false;
                             self.dialog = Dialog::New;
@@ -338,8 +347,7 @@ impl Studio {
                                 .pick_file()
                             {
                                 stay = false;
-                                self.playing = true;
-                                self.playing_file = true;
+                                self.start_transport(true);
                                 self.send(json!({"op":"play_file","path":path}));
                             }
                         }
@@ -351,19 +359,103 @@ impl Studio {
                     }
                 }
             }
+            Dialog::Settings => {
+                let Some(s) = song else { return false };
+                let playlist = s.pages.is_some();
+                // Show the saved or previewed meter. Each choice is one edit.
+                let mut meter: [u64; 2] = s.meter.into();
+                ui.label(RichText::new("Time signature").strong());
+                ui.add_enabled_ui(playlist, |ui| {
+                    ui.horizontal(|ui| {
+                        for (field, id, choices) in [
+                            (0, "meter-beats", (1..=16).collect()),
+                            (1, "meter-unit", vec![1, 2, 4, 8, 16]),
+                        ] {
+                            if field == 1 {
+                                ui.label("/");
+                            }
+                            let _combo = ComboBox::from_id_salt(id)
+                                .width(48.)
+                                .selected_text(meter[field].to_string())
+                                .show_ui(ui, |ui| {
+                                    for n in choices {
+                                        let _choice = ui.selectable_value(
+                                            &mut meter[field],
+                                            n,
+                                            n.to_string(),
+                                        );
+                                        #[cfg(test)]
+                                        self.pages
+                                            .probes
+                                            .insert(format!("{id}-{n}"), _choice.rect.center());
+                                    }
+                                });
+                            #[cfg(test)]
+                            self.pages
+                                .probes
+                                .insert(id.into(), _combo.response.rect.center());
+                        }
+                    });
+                });
+                if !playlist {
+                    ui.label(
+                        RichText::new("Time signatures apply to Playlist songs.").color(QUIET),
+                    );
+                }
+                if let Some(m) = philoop_music::Meter::try_from(meter)
+                    .ok()
+                    .filter(|m| *m != s.meter)
+                {
+                    self.page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
+                }
+            }
             Dialog::New => {
-                ui.label("Start with a sampler kit, four instruments and a blank beat. The song and its edit history inherit the permissions of the folder you choose.");
+                ui.label("Start with a sampler kit, four instruments and a blank beat. The song grows as you add to it. The song and its edit history inherit the permissions of the folder you choose.");
                 ui.add(Slider::new(&mut self.bpm, 60..=200).text("BPM"));
-                ui.add(Slider::new(&mut self.seconds, 1..=600).text("Seconds"));
                 if ui.button("Create song…").clicked() {
                     if let Some(path) = FileDialog::new()
                         .add_filter("Philoop workspace", &["sqlite"])
                         .set_file_name("Untitled.sqlite")
                         .save_file()
                     {
-                        self.send(
-                            json!({"op":"new","playlist":true,"path":path,"bpm":self.bpm,"seconds":self.seconds}),
-                        );
+                        self.send(json!({"op":"new","playlist":true,"path":path,"bpm":self.bpm}));
+                        stay = false;
+                    }
+                }
+            }
+            Dialog::Export => {
+                if let Some(s) = song {
+                    // Like FL Studio, a selection or section has the same
+                    // choice as the whole song.
+                    ui.label(match (&self.range, self.order.first()) {
+                        (None, None) => "Full song. After the End:".into(),
+                        (None, Some(section)) => format!("{section}. After it ends:"),
+                        (Some(_), _) => "Selection. After it ends:".into(),
+                    });
+                    for (tail, text, tip) in [
+                        (
+                            Tail::Keep,
+                            "Keep the tail until it fades out",
+                            "Like Leave remainder in FL Studio or Include Audio Tail in Logic. Releases and echoes finish and nothing new starts.",
+                        ),
+                        (
+                            Tail::Cut,
+                            "Cut at the end",
+                            "The file stops exactly at the end",
+                        ),
+                        (
+                            Tail::Wrap,
+                            "Wrap the tail onto the start",
+                            "For loops, like Wrap remainder in FL Studio. The file is one pass as Repeat plays it, so echoes from the end play over the beginning. It is exactly as long as what you export.",
+                        ),
+                    ] {
+                        let choice = ui.radio_value(&mut self.tail, tail, text).on_hover_text(tip);
+                        self.pages.probe(&format!("tail-{}", tail.name()), choice.rect.center());
+                    }
+                    let go = ui.button("Export WAV…");
+                    self.pages.probe("export-wav", go.rect.center());
+                    if go.clicked() {
+                        self.export_wav(s);
                         stay = false;
                     }
                 }

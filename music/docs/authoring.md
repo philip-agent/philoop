@@ -33,7 +33,7 @@ use serde_json::json;
 use std::path::Path;
 
 fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
-    let v = project(db, json!({"op":"create","frames":96000,"rate":48000}))?;
+    let v = project(db, json!({"op":"create","rate":48000}))?;
     let w = project(db, json!({"op":"edit","expected":v["token"],"actor":"writer",
         "edits":[{"path":["regions","answer"],"value":[0,{"beat":2}]}]}))?;
     render(db, w["token"].as_str().unwrap(), 0, 48000, Registry::default())
@@ -43,7 +43,10 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 * `create` writes a sibling origin JSON and a Philoop SQLite workspace.
   Supply optional `score`, editable base `project` and `files` mapping
   project-relative paths to approved SHA-256 hashes. The default is a
-  stereo silent backing and empty track score. To add a WAV, write a
+  stereo silent backing and empty track score. A song has no fixed
+  length, so `create` rejects `frames`. The song ends on the bar line
+  after its last note or clip, and never before the end of a base
+  project that makes sound. To add a WAV, write a
   unique sibling file, pin it with `files` on the same edit that adds
   `["takes","dry"]` and a clip such as `{"take":"dry","span":[0,4800]}`.
   The database retains the first bytes for each hash. Names cannot be

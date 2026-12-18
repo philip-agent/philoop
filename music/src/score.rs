@@ -123,7 +123,10 @@ pub struct Score {
     // Expansion can create a notes or clips object absent in the original.
     omitted_maps: [bool; 2],
     pub rate: u32,
+    /// The end of the song: the first bar line after its content.
     pub frames: u64,
+    /// The shortest end, set by an original project that makes sound.
+    floor: u64,
     pub clock: Clock,
     pub files: Value,
     pub backing: Value,
@@ -165,8 +168,8 @@ pub(crate) fn visual(e: &Value) -> bool {
     };
     p.iter().all(Value::is_string)
         && p.first().is_some_and(|v| v == "playlist")
-        && ((p.len() == 4 && p[1] == "placements" && p[3] == "lane")
-            || ((2..=3).contains(&p.len()) && matches!(p[1].as_str(), Some("lanes" | "markers"))))
+        && (2..=3).contains(&p.len())
+        && p[1] == "markers"
 }
 
 pub(crate) fn live_parameters(kind: &str, node: &Value) -> bool {
@@ -249,6 +252,7 @@ impl Score {
         let mut raw = data["score"].take();
         let rate = data["rate"].as_u64().context("rate")?.try_into()?;
         let frames = data["frames"].as_u64().context("frames")?;
+        let floor = data["floor"].as_u64().unwrap_or(1);
         let clock = Clock::new(rate, frames, &raw)?;
         let omitted_maps = ["notes", "clips"].map(|k| raw.get(k).is_none());
         crate::playlist::expand(&mut raw, &clock, frames)?;
@@ -282,6 +286,7 @@ impl Score {
             raw,
             rate,
             frames,
+            floor,
             clock,
             files: data["files"].take(),
             backing: data["backing"].take(),
@@ -290,6 +295,77 @@ impl Score {
             solos,
         })
     }
+    /// The last frame playback and rendering can reach, past any end.
+    /// Prepared audio keeps it, so moving the end never rebuilds playback.
+    pub fn horizon(&self) -> u64 {
+        crate::length::horizon(self.rate)
+    }
+    /// Move the end after a change to the content. Rebuild the clock and
+    /// the expanded Playlist rows at the new end, as a reopen would.
+    fn fit_length(&mut self) -> Result<()> {
+        let frames = crate::length::end(&self.raw, self.rate, self.floor)?;
+        if frames != self.frames {
+            let mut next = Self::load(json!({
+                "rate":self.rate,"frames":frames,"floor":self.floor,"score":self.authored(),
+                "output":self.output,"files":self.files,"backing":self.backing,
+                "clip_inputs":self.clip_inputs,"layout":self.layout.rules
+            }))?;
+            next.rides = std::mem::take(&mut self.rides);
+            *self = next;
+        }
+        Ok(())
+    }
+    /// FL Studio's pattern mode plays one MIDI clip on its own. This is the
+    /// song holding only that clip, once from the start, so its own track
+    /// plays it through the track's instrument, inserts and fader. Every
+    /// other track is muted, and no audio clip or backing plays. Returns
+    /// the score and the clip's span in frames.
+    pub(crate) fn pattern_loop(&self, pattern: &str) -> Result<(Self, [u64; 2])> {
+        let list = crate::playlist::Playlist::read(&self.raw)?;
+        let clip = list
+            .patterns
+            .get(pattern)
+            .context("That MIDI clip is gone")?;
+        let name = self.raw["tracks"][&clip.track]["name"]
+            .as_str()
+            .unwrap_or(&clip.track);
+        ensure!(
+            !list.renders.contains_key(&clip.track),
+            "Restore {name} to live playback to hear its MIDI clips"
+        );
+        let mut raw = self.authored();
+        raw["playlist"]["placements"] = json!({"loop":{"pattern":pattern,"tick":0}});
+        // A rendered track keeps its print, muted below.
+        let prints: BTreeSet<&str> = list.renders.values().map(|r| r.clip.as_str()).collect();
+        if let Some(clips) = raw.get_mut("clips").and_then(Value::as_object_mut) {
+            clips.retain(|id, _| prints.contains(id.as_str()));
+        }
+        if let Some(notes) = raw.get_mut("notes").and_then(Value::as_object_mut) {
+            notes.clear();
+        }
+        if let Some(tracks) = raw.get_mut("tracks").and_then(Value::as_object_mut) {
+            for (id, row) in tracks.iter_mut() {
+                if let Some(row) = row.as_object_mut() {
+                    row.remove("solo");
+                    if *id != clip.track {
+                        row.insert("mute".into(), json!(true));
+                    }
+                }
+            }
+        }
+        // A clip with no copies left can outlast the song, which ends after
+        // its last copy, so the loop reaches the clip's own end.
+        let end = crate::playlist::frame(&raw, self.rate, clip.length)?;
+        ensure!(end > 0, "That MIDI clip is shorter than a frame");
+        let mut score = Self::load(json!({
+            "score":raw, "rate":self.rate, "frames":self.frames.max(end),
+            "layout":self.layout.rules, "files":self.files, "output":self.output,
+            "clip_inputs":self.clip_inputs, "backing":crate::arrange::silence(),
+        }))?;
+        score.rides = self.rides.clone();
+        Ok((score, [0, end]))
+    }
+
     pub fn validate_layout(&self) -> Result<()> {
         if let Some((_, msg)) = self.layout.invalid.first_key_value() {
             return Err(LayoutConflict(msg.clone()).into());
@@ -352,8 +428,8 @@ impl Score {
     /// the small leaf-edit vocabulary. Diff only when the complete routing,
     /// clock, processors and media still describe the prepared graph.
     pub(crate) fn event_changes(&self, next: &Self) -> Option<Keys> {
+        // Prepared audio reaches the horizon, so a moved end keeps it.
         if self.rate != next.rate
-            || self.frames != next.frames
             || self.files != next.files
             || self.backing != next.backing
             || self.output != next.output
@@ -370,9 +446,10 @@ impl Score {
             .keys()
             .chain(next.raw.as_object()?.keys())
         {
+            // The meter only groups beats on screen.
             if !matches!(
                 key.as_str(),
-                "playlist" | "notes" | "clips" | "effects" | "tracks"
+                "playlist" | "notes" | "clips" | "effects" | "tracks" | "meter"
             ) && self.raw.get(key) != next.raw.get(key)
             {
                 return None;
@@ -459,7 +536,7 @@ impl Score {
                 v["op"] == "processor",
                 "incremental controls require an isolated processor"
             );
-            crate::program::schedules(self, kind, id)?;
+            crate::program::schedules(self, kind, id, self.horizon())?;
             return Ok(());
         }
         if kind == "notes" {
@@ -660,6 +737,7 @@ impl Score {
         let mut inverse = vec![];
         let result = (|| {
             let mut check_playlist = false;
+            let mut timed = false;
             for edit in edits {
                 inverse.push(self.swap(edit, keys)?);
                 let path = &edit["path"];
@@ -667,8 +745,12 @@ impl Score {
                     || visual(edit)
                     || (path[0] == "clips" && (path[2].is_null() || path[2] == "track"))
                     || (path[0] == "tracks" && path[2].is_null());
+                timed |= timed_edit(edit);
             }
-            // A live row edit can invalidate a lane, render or sampler even
+            if timed {
+                self.fit_length()?;
+            }
+            // A live row edit can invalidate a render or sampler even
             // if the clip itself still validates. Check the final transaction.
             if check_playlist && self.raw.get("playlist").is_some() {
                 crate::playlist::Playlist::read(&self.raw)?.validate(
@@ -709,8 +791,21 @@ impl Score {
         for edit in inverse {
             self.swap(edit, keys).expect("inverse of accepted edit");
         }
+        // The restored content had this length before. A failure leaves the
+        // previous end, which the next accepted change or reload replaces.
+        if inverse.iter().any(timed_edit) {
+            let _ = self.fit_length();
+        }
         self.layout.refresh();
     }
+}
+
+/// Live edits that can move the end of the song. Mixer, control and
+/// routing gestures never scan the score.
+fn timed_edit(e: &Value) -> bool {
+    let p = &e["path"];
+    matches!(p[0].as_str(), Some("notes" | "clips" | "regions"))
+        || (p[0] == "playlist" && p[1] == "markers")
 }
 
 /// The same audible interval, source and envelope feed Manual and Batch.

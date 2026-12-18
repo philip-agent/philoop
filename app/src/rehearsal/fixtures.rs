@@ -93,13 +93,14 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
         return Ok(());
     }
     let count = mode.parse::<usize>().unwrap_or_default();
-    let mut frames = 96000 + 4800 * count;
     let mut score = json!({"tempo":[[0,120]],"tracks":{},"instruments":{},"notes":{},"regions":{},"takes":{},"clips":{},"effects":{}});
     let mut files = json!({});
     match mode {
         "layout" | "wide" => {
             let wide = mode == "wide";
-            frames = if wide { 128 } else { 512 };
+            let frames = if wide { 128 } else { 512 };
+            // A song ends on a bar line. Make one bar exactly this long.
+            score["tempo"] = json!([[0, 4 * 60 * 48000 / frames]]);
             let id = if wide { "select" } else { "swap" };
             score["tracks"] = json!({"one":{"effects":[id]},"two":{}});
             score["effects"][id] = json!({"op":"patch","graph":{"nodes":{"0":{"op":"input","channel":0},"1":{"op":"input","channel":1}},"outputs":if wide {["0","1"]}else{["1","0"]}}});
@@ -139,7 +140,9 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
             fs::write(root.join("sound.rs"), source)?;
             files["sound.rs"] = json!(philoop::hash(&root.join("sound.rs"))?);
             if mode.starts_with("starter-") {
-                frames = 16384;
+                let frames = 16384;
+                // One bar is exactly the dry clip. 703.125 BPM.
+                score["tempo"] = json!([[0, "5625/8"]]);
                 wave(root, "dry.wav", 48000, 1, vec![0.375; frames])?;
                 let keys = json!({"op":"native","source":"sound.rs","params":{"voice":"Keys","delay":137}});
                 score["tracks"] =
@@ -199,10 +202,7 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
     {
         files[file] = json!(philoop::hash(&root.join(file))?);
     }
-    let view = project(
-        &path,
-        json!({"op":"create","score":score,"frames":frames,"files":files}),
-    )?;
+    let view = project(&path, json!({"op":"create","score":score,"files":files}))?;
     project(
         &path,
         json!({"op":"publish","expected":view["token"],"out":root.join("original.json")}),

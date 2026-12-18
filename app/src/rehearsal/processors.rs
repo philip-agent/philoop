@@ -29,8 +29,16 @@ fn desktop(dir: TempDir) -> Desktop {
     d
 }
 fn hear(d: &mut Desktop) -> Vec<[f32; 2]> {
+    hear_frames(d, 48000)
+}
+/// The whole song, which ends on the bar line after its last note.
+fn hear_song(d: &mut Desktop) -> Vec<[f32; 2]> {
+    let frames = d.app.song.as_ref().unwrap().frames;
+    hear_frames(d, frames as usize)
+}
+fn hear_frames(d: &mut Desktop, frames: usize) -> Vec<[f32; 2]> {
     d.space();
-    let pcm = d.pull(48000);
+    let pcm = d.pull(frames);
     d.space();
     d.inspect(|_| ());
     d.frame(vec![]);
@@ -58,10 +66,7 @@ fn simultaneous_build(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let first = request(
-        &mut agent,
-        json!({"op":"new","playlist":false,"seconds":1,"path":path}),
-    );
+    let first = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
     let mut d = desktop(dir);
     let original = first["files"].clone();
     let (rush, bloom) = if typed {
@@ -117,6 +122,11 @@ fn simultaneous_build(typed: bool) {
     let pcm = hear(&mut d);
     let peak = pcm.iter().flatten().map(|v| v.abs()).fold(0., f32::max);
     assert!(peak > 0.1);
+    // Space plays the whole song, which ends on the bar line after the
+    // note: one four-beat bar at 108 BPM.
+    let song = hear_song(&mut d);
+    assert_eq!(song.len(), 106667);
+    assert!(song.starts_with(&pcm));
     let wave = d.dir.path().join("original.wav");
     request(
         &mut agent,
@@ -127,7 +137,9 @@ fn simultaneous_build(typed: bool) {
         .samples::<f32>()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert!(pcm.iter().flatten().copied().eq(samples));
+    // What rings after the end faded long before it, so the export holds
+    // exactly the song as heard.
+    assert!(song.iter().flatten().copied().eq(samples));
     let listen = json!({"op":"listen","token":built["token"],"arguments":{"windows":[{"note":"hit","after":4800}]}});
     assert_eq!(
         request(&mut agent, listen.clone())["content"][1]["type"],
@@ -529,7 +541,7 @@ fn simultaneous_build(typed: bool) {
         json!({"op":"open","path":revision,"digest":report["report"]["project_sha256"]}),
     );
     assert_eq!(back["score"], saved["score"]);
-    eprintln!("Manual/export 48000 frames at peak {peak}, exact before/after undo; failed compile and concurrent change preserved");
+    eprintln!("Manual/export {} frames at peak {peak}, exact before/after undo; failed compile and concurrent change preserved", song.len());
 }
 fn field_text(v: &Value) -> String {
     v.as_str().unwrap().to_owned()

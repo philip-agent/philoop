@@ -5,7 +5,7 @@ use identity::{environment, recipes};
 use project::parents;
 
 pub struct Baseline {
-    _guard: fs::File,
+    _guard: collection::Guard,
     pub store: PathBuf,
     pub manifest: Value,
     project: Value,

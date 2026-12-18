@@ -595,8 +595,9 @@ impl Bank {
                 && h.fade_out != 1
                 && h.fade_in <= dur
                 && h.fade_out <= dur - h.fade_in
+                && h.release <= dur
                 && finite(h.level),
-            "invalid interval, fades or level"
+            "invalid interval, fades, release or level"
         );
         let sound = match h.source {
             Source::Voice(v) => {
@@ -621,6 +622,7 @@ impl Bank {
             offset: h.offset,
             fade_in: h.fade_in,
             fade_out: h.fade_out,
+            release: h.release,
             level: h.level,
             sound,
         }))

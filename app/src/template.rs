@@ -14,17 +14,11 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     ensure!((60..=200).contains(&bpm), "Choose 60 to 200 BPM");
     let tempo = json!({"tempo":[[0,bpm]]});
     let beat = |v: f64| music::beat_frame(&tempo, RATE, &json!(v));
-    let frames = if demo {
-        beat(if playlist { 32. } else { 64. })?
-    } else if let Some(seconds) = cmd.get("seconds") {
-        let n = seconds
-            .as_u64()
-            .context("Choose a whole number of seconds")?;
-        ensure!((1..=600).contains(&n), "Choose 1 to 600 seconds");
-        n * RATE as u64
-    } else {
-        beat(cmd["bars"].as_u64().unwrap_or(16) as f64 * 4.)?
-    };
+    // The song grows and shrinks with its content. There is no length to set.
+    ensure!(
+        cmd.get("seconds").is_none() && cmd.get("bars").is_none(),
+        "A song has no fixed length. It ends after its last note or clip."
+    );
     let mut score = json!({"tempo":tempo["tempo"],"tracks":{},"takes":{},"clips":{},"regions":{},"instruments":{},"effects":{},"notes":{}});
     let root = path.parent().unwrap();
     let original = path.with_file_name(format!(
@@ -59,7 +53,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
         score["instruments"][id] = json!({"op":"native","source":format!("{media}/Starter.rs"),"params":{"voice":voice,"delay":beat(0.75)?}});
     }
     if playlist {
-        super::arrangement::starter(&dir, &mut score, demo, frames)?;
+        super::arrangement::starter(&dir, &mut score, demo)?;
         for (id, name) in [
             ("Kick", "Kick.wav"),
             ("Snare", "Snare.wav"),
@@ -85,7 +79,7 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     }
     let view = music::project(
         path,
-        json!({"op":"create","frames":frames,"rate":RATE,"score":score,"files":files,"shared":true}),
+        json!({"op":"create","rate":RATE,"score":score,"files":files,"shared":true}),
     )?;
     publish_song(path, field(&view, "token")?, &original)?;
     Ok(())
