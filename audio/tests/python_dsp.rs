@@ -4,7 +4,7 @@ use anyhow::{ensure, Result};
 use philoop_engine::{
     helper,
     processor::*,
-    session::{Edit, Output, Session},
+    session::{Edit, Effect, Output, Session},
     Wave,
 };
 use std::{fs, time::Instant};
@@ -289,7 +289,17 @@ fn python_edits_and_cold_archive() -> Result<()> {
     session.play(0, vec![[0, 1536]], true)?;
     let looped = session.pull(3200)?;
     assert_eq!(&looped[..1536], &a[..1536]);
-    assert_eq!(&looped[1536..3072], &a[..1536]);
+    // Like FL Studio, each loop point ends the held note like a note-off.
+    // It releases until the gate opens again at frame 13 and the effect
+    // rings on, so the passes play like the song straight on with those
+    // note-offs.
+    let mut released = chain.clone();
+    let events = &mut released.chain[0].events;
+    for end in [1536, 3072] {
+        events.extend([e(end, 1, 0.), e(end + 13, 1, 1.)]);
+    }
+    events.sort_by_key(|x| x.frame);
+    assert_eq!(looped, render(&released, 32)?[..3200]);
     let epoch = session.stop_handle().stop();
     assert_eq!(session.pull(128)?, [[0.; 2]; 128]);
     assert!(session.play(0, vec![[0, 128]], false).is_err());
@@ -460,9 +470,14 @@ fn selection_after_release_and_new_revision() -> Result<()> {
     s.play(0, visits.clone(), false)?;
     assert_eq!(s.pull(tail.len())?, vec![[0.; 2]; tail.len()]);
     s.play_context_from(0, visits.clone(), true, 0, 15472)?;
+    // The jump to the second visit restores the song there. The loop point
+    // keeps the voice and effect running, so each later pass of the release
+    // carries on as the song does after frame 16128.
+    let mut release = tail;
     for _ in 0..3 {
-        assert_eq!(s.pull(tail.len())?, tail);
+        assert_eq!(s.pull(tail.len())?, release);
         assert_eq!(s.pull(16128 - 5520)?, all[5520..16128]);
+        release = &all[16128..][..tail.len()];
     }
     let mut paced = chain.prepare(&auth, 128, Output::Paced)?;
     paced.play_context_from(0, vec![visits[0]], false, 0, 15472)?;
@@ -514,7 +529,11 @@ fn selection_after_release_and_new_revision() -> Result<()> {
     let changed = render(&chain, 64)?;
     assert_eq!(before, changed[5520..5648]);
     assert_eq!(session.pull(352)?, changed[5648..6000]);
-    assert_eq!(session.pull(480)?, changed[5520..6000]);
+    // The revised note still sounds where the loop starts over, so it
+    // strikes again on a fresh voice, as after a cold start.
+    let mut cold = chain.prepare(&chain.inspect()?, 128, Output::Manual)?;
+    cold.play(0, route.clone(), false)?;
+    assert_eq!(session.pull(480)?, cold.pull(480)?);
     lanes.insert(0, e(0, 0, 110.));
     session.submit(
         2,
@@ -538,32 +557,41 @@ fn selection_after_release_and_new_revision() -> Result<()> {
 fn late_selection_cost() -> Result<()> {
     let a = build(&arc())?;
     let b = build(&glaze())?;
-    let mut s = Session::new(48000, 128, Output::Manual)?;
-    let mut edits = vec![
-        Edit::Bus {
+    // Four voices on buses into bus 0, each starting its note at `gate`.
+    let voices = |gate: u64| -> Result<Vec<Edit>> {
+        let mut edits = vec![Edit::Bus {
             id: 0,
             parent: None,
             level: [1.; 2],
-        },
+        }];
+        for id in 1..=4 {
+            edits.push(Edit::Bus {
+                id,
+                parent: Some(0),
+                level: [0.1; 2],
+            });
+            edits.push(Edit::Insert {
+                id,
+                effect: Box::new(
+                    a.scheduled(48000, vec![e(0, 0, 110. * id as f32), e(gate, 1, 1.)])?,
+                ),
+            });
+        }
+        Ok(edits)
+    };
+    let mut s = Session::new(48000, 128, Output::Manual)?;
+    let mut edits = voices(13)?;
+    edits.insert(
+        1,
         Edit::Insert {
             id: 0,
             effect: Box::new(b.scheduled(48000, vec![])?),
         },
-    ];
-    for id in 1..=4 {
-        edits.push(Edit::Bus {
-            id,
-            parent: Some(0),
-            level: [0.1; 2],
-        });
-        edits.push(Edit::Insert {
-            id,
-            effect: Box::new(a.scheduled(48000, vec![e(0, 0, 110. * id as f32), e(13, 1, 1.)])?),
-        });
-    }
+    );
     s.submit(0, 1, edits)?;
     let at = 30 * 48000;
     let mut expected = None;
+    let mut looped = vec![];
     for _ in 0..2 {
         let start = Instant::now();
         s.play_context_from(0, vec![[at, at + 128]], true, 0, at)?;
@@ -577,8 +605,29 @@ fn late_selection_cost() -> Result<()> {
             assert_eq!(reference, &out);
         }
         assert!(out.iter().flatten().any(|x| x.abs() > 0.001));
-        assert_eq!(s.pull(128)?, out);
+        looped.push(s.pull(128)?);
         expected = Some(out);
+    }
+    // The notes still sound where the loop starts over, so each strikes
+    // again on a fresh voice while the effect rings on. Feed the dry voices
+    // up to the loop point and then fresh ones through a new effect.
+    let dry = |gate: u64, frames: u64| -> Result<Vec<[f32; 2]>> {
+        let mut d = Session::new(48000, 128, Output::Manual)?;
+        d.submit(0, 1, voices(gate)?)?;
+        d.play(0, vec![[0, frames]], false)?;
+        d.pull(frames as usize)
+    };
+    let mut effect = b.scheduled(48000, vec![])?;
+    let wet: Vec<_> = dry(13, at + 128)?
+        .iter()
+        .chain(&dry(0, 128)?)
+        .enumerate()
+        .map(|(i, x)| effect.tick(i as u64, *x))
+        .collect();
+    let (first, again) = wet[at as usize..].split_at(128);
+    assert_eq!(expected.unwrap(), first);
+    for next in looped {
+        assert_eq!(next, again);
     }
     Ok(())
 }
@@ -602,7 +651,18 @@ fn fault_in_prefix_rejects_only_the_new_start() -> Result<()> {
         err.to_string().contains("1024") && err.to_string().contains("ProcessorTrap"),
         "{err}"
     );
-    assert_eq!(s.pull(512)?, saved);
+    // The loop plays on as it would have. Its next pass ends the held note
+    // at the loop point like a note-off until the gate opens again at 13,
+    // as the song plays straight on with that note-off.
+    let mut released = chain.clone();
+    let events = &mut released.chain[0].events;
+    events.extend([e(512, 1, 0.), e(525, 1, 1.)]);
+    events.sort_by_key(|x| x.frame);
+    let mut straight = released.prepare(&released.inspect()?, 128, Output::Manual)?;
+    straight.play(0, vec![[0, 1024]], false)?;
+    let passes = straight.pull(1024)?;
+    assert_eq!(saved, passes[..512]);
+    assert_eq!(s.pull(512)?, passes[512..]);
     assert!(!s.status().failed);
     Ok(())
 }

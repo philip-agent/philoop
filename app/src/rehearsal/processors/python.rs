@@ -140,6 +140,11 @@ fn typed_python_panel() {
     );
     let pcm = hear(&mut d);
     assert_ne!(pcm, wet);
+    // Space plays the whole song, which ends on the bar line after the
+    // note: one four-beat bar at 108 BPM.
+    let song = hear_song(&mut d);
+    assert_eq!(song.len(), 106667);
+    assert!(song.starts_with(&pcm));
     for grant in adjusted["authorizations"].as_array().unwrap() {
         // Only the two explicitly built, reviewed templates in this test.
         assert!(
@@ -156,11 +161,13 @@ fn typed_python_panel() {
         &mut agent,
         json!({"op":"export","token":adjusted["token"],"path":wave}),
     );
+    // What rings after the end faded long before it, so the export holds
+    // exactly the song as heard.
     assert!(hound::WavReader::open(wave)
         .unwrap()
         .samples::<f32>()
         .map(Result::unwrap)
-        .eq(pcm.iter().flatten().copied()));
+        .eq(song.iter().flatten().copied()));
     d.space();
     d.pull(4096);
     d.space();
