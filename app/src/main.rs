@@ -201,6 +201,8 @@ impl Studio {
 }
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
+        // Recordings that a crash left behind go before any new ones.
+        philoop::note::reclaim(&std::env::temp_dir());
         let mut studio = Self::start(
             ctx,
             startup(std::env::args_os().nth(1))?,
@@ -785,7 +787,7 @@ impl Studio {
         if self.playing {
             self.send(json!({"op":"stop"}));
         } else {
-            self.playing = true;
+            self.start_transport(false);
             self.started = self.position;
             self.status = "Starting…".into();
             // With a clip open, play just that clip from its start, looping.

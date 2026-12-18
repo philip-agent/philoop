@@ -45,7 +45,7 @@ fn fixture(root: &Path, n: usize) -> Result<()> {
     }
     philoop_music::project(
         &root.join("w.sqlite"),
-        json!({"op":"create","frames":512*(n+2),"files":{"tone.txt":format!("{:x}",Sha256::digest(PROCESSOR))},
+        json!({"op":"create","files":{"tone.txt":format!("{:x}",Sha256::digest(PROCESSOR))},
         "score":{"tracks":{"tone":{"instruments":["tone"]},"other":{"gain":1}},"instruments":{"tone":{"op":"native","source":"tone.txt"}},"notes":notes}}),
     )?;
     if n == 4 {
@@ -151,7 +151,7 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     let spec = json!({"op":"native","source":"dual.txt"});
     philoop_music::project(
         &root.join("w.sqlite"),
-        json!({"op":"create","frames":1024,
+        json!({"op":"create",
         "files":{"dual.txt":format!("{:x}",Sha256::digest(DUAL)),"quarter.txt":format!("{:x}",Sha256::digest(QUARTER))},
         "score":{"tracks":{"lead":{"instruments":["tone"],"effects":["half","quarter"]}},
         "instruments":{"tone":spec},"effects":{"half":spec,"quarter":{"op":"native","source":"quarter.txt"}}}}),
@@ -240,7 +240,7 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     // second, and the kick lands on the second bar.
     let view = philoop_music::project(
         &path,
-        json!({"op":"create","frames":192000,"files":{"kick.wav":kick},"score":{
+        json!({"op":"create","files":{"kick.wav":kick},"score":{
             "tempo":[[0,120]],
             "tracks":{
                 "keys":{"name":"Keys","instruments":["piano"],"gain":0.5,"pan":0.25},
@@ -371,10 +371,7 @@ fn a_midi_clip_loops_on_its_own_in_pattern_mode() -> Result<()> {
         })
     };
     let create = |name: &str, score: Value| {
-        philoop_music::project(
-            &dir.path().join(name),
-            json!({"op":"create","frames":384000,"score":score}),
-        )
+        philoop_music::project(&dir.path().join(name), json!({"op":"create","score":score}))
     };
     let render = |name: &str, token: &Value| {
         philoop_music::render(

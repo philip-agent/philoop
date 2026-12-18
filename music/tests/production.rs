@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 fn song(path: &Path) -> Result<Value> {
     project(
         path,
-        json!({"op":"create","frames":4096,"rate":8000,
+        json!({"op":"create","rate":8000,
  "score":{"tracks":{"keys":{"instruments":["bell"],"pan":0.5,"gain":0.5}},
  "instruments":{"bell":{"op":"stock","params":{"wave":"sine","attack":0,"release":0.1,"gain":0.25}}},
  "notes":{"hit":{"instrument":"bell","span":[0,1024],"pitch":69,"velocity":127}},
@@ -229,7 +229,7 @@ fn media(path: &Path) -> Result<Value> {
     let hash = philoop_engine::batch::sha(&wav)?;
     project(
         path,
-        json!({"op":"create","rate":48000,"frames":1024,"files":{"take.wav":hash},
+        json!({"op":"create","rate":48000,"files":{"take.wav":hash},
  "score":{"tracks":{},"takes":{"t":"take.wav"},"clips":{
  "slow":{"take":"t","span":[0,128],"speed":0.5},
  "hold":{"take":"t","span":[128,256],"offset":12,"speed":0},
@@ -535,7 +535,7 @@ fn reject_conflicting_portable_takes_and_existing_workspace() -> Result<()> {
         let path = dir.join(format!("{name}.json"));
         let empty = project(
             &dir.join("song.sqlite"),
-            json!({"op":"create","frames":256,"shared":true}),
+            json!({"op":"create","shared":true}),
         )?;
         let mut p = empty["project"].clone();
         p["attachments"] = json!({"evidence":"take.txt"});

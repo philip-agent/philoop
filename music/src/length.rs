@@ -151,22 +151,41 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
     Ok(end)
 }
 
+/// The original project under a song: its output, which becomes the
+/// backing, and its own length. From the first arrangement on, the
+/// project's frames follow the score, so the arrangement keeps that length
+/// as `backing_frames`.
+pub(crate) fn backing(project: &Value) -> Result<(&str, u64)> {
+    let arrangement = &project["metadata"]["arrangement"];
+    let (id, frames) = if arrangement.is_null() {
+        (&project["output"], &project["frames"])
+    } else {
+        ensure!(
+            arrangement.get("backing_frames").is_some(),
+            "This song comes from an earlier build. Now a song keeps the length of the \
+             project it was built on. Open the song in an earlier build or start a new one."
+        );
+        (&arrangement["backing"], &arrangement["backing_frames"])
+    };
+    Ok((
+        id.as_str().context("backing")?,
+        frames
+            .as_u64()
+            .filter(|&frames| frames > 0)
+            .context("backing frames")?,
+    ))
+}
+
 /// A new song starts from silence and can shrink to one bar. A song made
 /// on top of an original project that makes sound keeps at least its length.
-pub(crate) fn floor(project: &Value) -> u64 {
-    let backing = project["metadata"]["arrangement"]["backing"]
-        .as_str()
-        .or_else(|| project["output"].as_str());
-    let node = backing.map_or(&Value::Null, |id| &project["nodes"][id]);
+pub(crate) fn floor(project: &Value) -> Result<u64> {
+    let (id, frames) = backing(project)?;
+    let node = &project["nodes"][id];
     let silent = node["op"] == "patch"
         && node["graph"]["nodes"].as_object().is_some_and(|nodes| {
             nodes.values().all(|n| {
                 n["op"] == "control" && n["value"].as_f64() == Some(0.) && n.get("events").is_none()
             })
         });
-    if silent {
-        1
-    } else {
-        project["frames"].as_u64().unwrap_or(1)
-    }
+    Ok(if silent { 1 } else { frames })
 }

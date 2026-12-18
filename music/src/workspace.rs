@@ -390,7 +390,7 @@ pub(crate) fn load(path: &Path) -> Result<Value> {
     let (mut v, _, base) = read_base(&path, 0)?;
     import(&mut v, &root(&path)?)?;
     // A live session moves the end itself and needs the same floor.
-    v["floor"] = json!(crate::length::floor(&base["project"]));
+    v["floor"] = json!(crate::length::floor(&base["project"])?);
     Ok(v)
 }
 fn archive(tx: &Transaction, root: &Path, files: &Value) -> Result<()> {
@@ -1062,10 +1062,16 @@ fn project_inner(
             return new_workspace(out()?, &v, &Value::Null, shared);
         }
         "create" => {
+            // The song grows and shrinks with its content. There is no length to set.
+            ensure!(
+                r.get("frames").is_none(),
+                "A song has no fixed length. It ends after its last note or clip."
+            );
+            // Without a project the song starts from one frame of silence.
             let base = r.get("project").cloned().unwrap_or_else(|| {
                 json!({
                     "format":"philoop.graph/1","rate":r.get("rate").unwrap_or(&json!(48000)),
-                    "frames":r["frames"],"output":"silence",
+                    "frames":1,"output":"silence",
                     "nodes":{"silence":{"op":"patch","graph":{
                         "nodes":{"zero":{"op":"control","value":0}},
                         "outputs":["zero","zero"]

@@ -46,7 +46,7 @@ Each `arrange` call commits one set of score changes. Omit `value` to delete a p
 
 For an existing clip, `{"path":["clips","vocal","span"],"frames":[24000,36000]}` moves or trims the clip using the current tempo map. Add `{"path":["clips","vocal","track"],"value":"02"}` to move it onto another track. Each endpoint keeps its original unit, beats or frames. Use `value` instead to set the units explicitly. Independent edits to different hits in a shared pattern can be undone separately.
 
-To set the time signature, arrange `{"path":["meter"],"value":[3,4]}`. Bars, the end of the song and new patterns follow it. Events keep their ticks, so the audio stays the same. Use `edit` with the same path for a song without a Playlist.
+To set the time signature, arrange `{"path":["meter"],"value":[3,4]}`. Bars, the end of the song and new patterns follow it. Events keep their ticks, but like FL Studio the end moves to a bar line of the new meter. That changes `frames`, where `repeat` starts over and the length of a whole-song `cut` or `wrap` export. Use `edit` with the same path for a song without a Playlist. Its end follows the meter too.
 
 To clear a Playlist, remove individual placements, or use `delete_pattern` to remove a MIDI clip with its copies. The editor rejects deleting the Playlist itself. Before saving an edit, Philoop checks that the engine can prepare the proposed arrangement, including the live sources behind rendered tracks. A long sample repeated across many patterns can exceed the engine’s streaming limit. Shorten the sample or reduce the number of hits and try again.
 

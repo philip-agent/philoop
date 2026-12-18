@@ -9,7 +9,7 @@ fn disconnected_choices_stay_editable_and_require_approval_when_routed() -> Resu
     let db = d.path().join("song.sqlite");
     let v = project(
         &db,
-        json!({"op":"create","frames":4096,"score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","pitch":64,"velocity":100,"span":[0,512]}}}}),
+        json!({"op":"create","score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","pitch":64,"velocity":100,"span":[0,512]}}}}),
     )?;
     let hear = |v: &Value| {
         render(

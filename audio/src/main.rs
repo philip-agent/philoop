@@ -201,6 +201,34 @@ fn commands(
     }
 }
 
+/// The transport fields of a report, once both streams have closed.
+fn outcome(
+    plan: &Plan,
+    clock: &Clock,
+    saved: &Result<Option<record::Summary>>,
+    failed: bool,
+    stop: bool,
+) -> Value {
+    let take = saved.as_ref().ok().and_then(Option::as_ref);
+    let played = clock.played.load(Relaxed);
+    let frames = take.map_or(played, |t| t.frames);
+    let gaps = take.map(|t| t.gaps.as_slice()).unwrap_or_default();
+    // A device glitch can lose input the dry take cannot place.
+    let input_xruns = clock.input_xruns.load(Relaxed);
+    json!({
+        "version":1, "mode":plan.req.mode, "rate":plan.rate,
+        "channels":if plan.channels == 0 {plan.req.output_channels} else {plan.channels},
+        "output_channels":if plan.output {plan.req.output_channels} else {0},
+        "requested_frames":plan.frames, "frames":saved.is_ok().then_some(frames), "played_frames":played,
+        "stopped":stop && frames<plan.frames,
+        "complete":saved.is_ok() && !failed && frames==plan.frames && gaps.is_empty() && input_xruns==0,
+        "input_xruns":input_xruns, "output_xruns":clock.output_xruns.load(Relaxed),
+        "gaps":saved.is_ok().then_some(gaps), "monitor_underflow_frames":clock.underruns.load(Relaxed),
+        "monitor_overflow_frames":clock.overruns.load(Relaxed),
+        "stream_error":failed, "writer_error":saved.is_err()
+    })
+}
+
 fn run(req: Request) -> Result<String> {
     #[cfg(not(feature = "devices"))]
     ensure!(
@@ -269,24 +297,7 @@ fn run(req: Request) -> Result<String> {
     finished.store(true, Relaxed);
     // All capture handles have been dropped, including on a device error.
     let saved = writer.map(record::Writer::finish).transpose();
-    let take = saved.as_ref().ok().and_then(Option::as_ref);
-    let played = clock.played.load(Relaxed);
-    let frames = take.map_or(played, |t| t.frames);
-    let gaps = take.map(|t| t.gaps.as_slice()).unwrap_or_default();
-    // A device glitch can lose input the dry take cannot place.
-    let input_xruns = clock.input_xruns.load(Relaxed);
-    let mut report = json!({
-        "version":1, "mode":plan.req.mode, "rate":plan.rate,
-        "channels":if plan.channels == 0 {plan.req.output_channels} else {plan.channels},
-        "output_channels":if plan.output {plan.req.output_channels} else {0},
-        "requested_frames":plan.frames, "frames":saved.is_ok().then_some(frames), "played_frames":played,
-        "stopped":stop.load(Relaxed) && frames<plan.frames,
-        "complete":saved.is_ok() && result.is_ok() && frames==plan.frames && gaps.is_empty() && input_xruns==0,
-        "input_xruns":input_xruns, "output_xruns":clock.output_xruns.load(Relaxed),
-        "gaps":saved.is_ok().then_some(gaps), "monitor_underflow_frames":clock.underruns.load(Relaxed),
-        "monitor_overflow_frames":clock.overruns.load(Relaxed),
-        "stream_error":result.is_err(), "writer_error":saved.is_err()
-    });
+    let mut report = outcome(&plan, &clock, &saved, result.is_err(), stop.load(Relaxed));
     if let Some(stats) = stats {
         report["graph"] = stats.report();
     }
@@ -379,6 +390,32 @@ fn bad_message_does_not_consume_the_next_command() {
         "stop"
     );
     assert!(read_message(&mut input, 4).unwrap().is_none());
+}
+
+#[test]
+fn an_input_glitch_leaves_a_whole_take_incomplete() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let plan = Plan::prepare(serde_json::from_value(json!({
+        "mode":"record","take":dir.path().join("take.wav"),"rate":48000,"channels":1,"frames":48000,
+        "output_channels":2,"monitor_gain":0,"backing_gain":1,"block":256,"slots":128
+    }))?)?;
+    // Every frame the device delivered reached the disk.
+    let saved = Ok(Some(record::Summary {
+        frames: 48000,
+        gaps: vec![],
+    }));
+    for (input, output, complete) in [(0, 0, true), (1, 0, false), (0, 1, true)] {
+        let clock = Clock::default();
+        clock.played.store(48000, Relaxed);
+        clock.input_xruns.store(input, Relaxed);
+        clock.output_xruns.store(output, Relaxed);
+        let report = outcome(&plan, &clock, &saved, false, false);
+        assert_eq!(report["input_xruns"], input);
+        assert_eq!(report["output_xruns"], output);
+        assert_eq!(report["gaps"], json!([]));
+        assert_eq!(report["complete"], complete, "{input} {output}");
+    }
+    Ok(())
 }
 
 fn main() {

@@ -124,6 +124,11 @@ impl Listener {
     pub(super) fn has_audio(&self) -> bool {
         self.count != 0
     }
+    /// Direct listening follows the song as it grows and shrinks, keeping
+    /// the original it has heard. A lease keeps its reviewed visits.
+    pub(super) fn follow(&mut self, spans: Value) {
+        self.scope["spans"] = spans;
+    }
     fn permitted(&self, permission: Option<&Path>) -> Result<()> {
         if let Some(p) = permission {
             check_owner(p)?;

@@ -16,7 +16,7 @@ fn bank(root: &Path, count: usize, frames: u64) -> Result<Value> {
         score["notes"][&id] = json!({"instrument":id,"pitch":0,"velocity":127,"span":[0,frames]});
     }
     let db = root.join("song.sqlite");
-    let v = project(&db, json!({"op":"create","frames":frames,"score":score}))?;
+    let v = project(&db, json!({"op":"create","score":score}))?;
     let out = root.join("packed.wav");
     project(
         &db,

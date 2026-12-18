@@ -99,7 +99,10 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
 
 // Keep the publication guard through the final manifest rename. A base
 // must pass full verification before a new destination can be marked.
-pub fn locks(req: &Value, create: bool) -> Result<(Option<planning::Baseline>, Option<fs::File>)> {
+pub fn locks(
+    req: &Value,
+    create: bool,
+) -> Result<(Option<planning::Baseline>, Option<collection::Guard>)> {
     let base = planning::Baseline::open(req)?;
     let store = collection::lock(Path::new(text(req, "store")), create, false)?;
     Ok((base, store))

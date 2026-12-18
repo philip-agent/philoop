@@ -63,9 +63,12 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
 }
 pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     validate(graph)?;
+    // The song's frames follow the score. The original project keeps its own
+    // length beside the backing, so a checkout or branch can shrink back to it.
+    let (_, backing_frames) = crate::length::backing(graph)?;
+    let floor = crate::length::floor(graph)?;
     let mut graph = graph.clone();
     let rate = graph["rate"].as_u64().context("rate")?.try_into()?;
-    let floor = crate::length::floor(&graph);
     graph["frames"] = json!(crate::length::end(raw, rate, floor)?);
     if graph.get("metadata").is_none() {
         graph["metadata"] = json!({});
@@ -87,7 +90,7 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     );
     let backing = if let Some(prev) = prior {
         ensure!(
-            object(prev)?.len() == 3
+            object(prev)?.len() == 4
                 && prev.get("score").is_some()
                 && old.get("score/mix").is_some()
                 && prev["digest"] == digest(&old)?,
@@ -188,8 +191,8 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     } else {
         nodes["score/mix"] = json!({"op":"mix","inputs":sources["backing"],"params":gain});
     }
-    graph["metadata"]["arrangement"] =
-        json!({"score":authored,"backing":backing,"digest":digest(&nodes)?});
+    graph["metadata"]["arrangement"] = json!({"score":authored,"backing":backing,
+        "backing_frames":backing_frames,"digest":digest(&nodes)?});
     let all = graph["nodes"].as_object_mut().unwrap();
     all.retain(|k, _| !k.starts_with("score/"));
     all.append(nodes.as_object_mut().unwrap());

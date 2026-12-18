@@ -86,6 +86,13 @@ pub fn passes(
         } else if gaps != json!([]) {
             reasons.push("capture_gap");
         }
+        // A packet the input device dropped leaves no gap in the take. Each
+        // later frame lands earlier than the backing it was played against.
+        match report["input_xruns"].as_u64() {
+            None => reasons.push("unknown_xruns"),
+            Some(0) => {}
+            Some(_) => reasons.push("uncertain_input_timing"),
+        }
         let clip = reasons
             .is_empty()
             .then(|| json!({"take":take,"span":[lo,hi],"offset":first,"speed":speed}));

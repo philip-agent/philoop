@@ -107,10 +107,7 @@ fn placements_hits_and_parked_clips_extend_a_playlist() -> Result<()> {
 }
 
 fn create(db: &Path, score: Value) -> Result<Value> {
-    project(
-        db,
-        json!({"op":"create","frames":RATE,"rate":RATE,"score":score}),
-    )
+    project(db, json!({"op":"create","rate":RATE,"score":score}))
 }
 fn edit(db: &Path, v: &Value, edits: Value) -> Result<Value> {
     project(
@@ -187,6 +184,279 @@ fn edits_grow_and_shrink_the_song_and_undo_restores_it() -> Result<()> {
         json!([{"path":["length"],"value":{"tail":4}}])
     )
     .is_err());
+    Ok(())
+}
+
+#[test]
+fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let score = song(json!({"notes":{"a":note(0., 1.)}}));
+    // Asking for ten seconds is an error, with or without a project under
+    // the song, and writes nothing.
+    let silence = json!({"format":"philoop.graph/1","rate":RATE,"frames":RATE,"output":"z",
+        "nodes":{"z":{"op":"patch","graph":{"nodes":{"z":{"op":"control","value":0}},"outputs":["z","z"]}}}});
+    for base in [None, Some(silence)] {
+        let mut request = json!({"op":"create","frames":10 * RATE,"rate":RATE,"score":score});
+        if let Some(base) = base {
+            request["project"] = base;
+        }
+        let error = format!(
+            "{:#}",
+            project(&dir.path().join("long.sqlite"), request).unwrap_err()
+        );
+        assert!(error.contains("no fixed length"), "{error}");
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+    }
+    // Without one, the song ends on the bar line after its last note.
+    let v = project(
+        &dir.path().join("song.sqlite"),
+        json!({"op":"create","rate":RATE,"score":score}),
+    )?;
+    assert_eq!(v["frames"], BAR);
+    let describe = project(Path::new("."), json!({"op":"describe"}))?;
+    let create = &describe["commands"]["cold"]["create"];
+    assert!(!create.to_string().contains("frames"), "{create}");
+    assert!(!describe["commands"]["usage"]
+        .to_string()
+        .contains("requires frames"));
+    Ok(())
+}
+
+/// A project whose output is a pinned stereo recording `frames` long, and
+/// the pin create needs for it.
+fn recording(dir: &Path, frames: u64) -> Result<(Value, Value)> {
+    let path = dir.join("bed.wav");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut wav = hound::WavWriter::create(&path, spec)?;
+    for i in 0..frames {
+        let x = (i % 240) as i16 * 40 - 4800;
+        wav.write_sample(x)?;
+        wav.write_sample(-x)?;
+    }
+    wav.finalize()?;
+    Ok((
+        json!({"format":"philoop.graph/1","rate":RATE,"frames":frames,"output":"bed",
+            "nodes":{"bed":{"op":"sample","files":{"audio":"bed.wav"}}}}),
+        json!({"bed.wav":philoop_engine::batch::sha(&path)?}),
+    ))
+}
+/// The length of the song saved at `db` as inspect and a reopened session
+/// report it, and of a whole-song export cut at the end.
+fn lengths(db: &Path) -> Result<[u64; 3]> {
+    let v = project(db, json!({"op":"inspect"}))?;
+    let reopened =
+        Session::open_native(db, "listener", Stop::default())?.status()["frames"].clone();
+    let wav = db.with_extension("cut.wav");
+    project(
+        db,
+        json!({"op":"export","expected":v["token"],"out":wav,"tail":"cut"}),
+    )?;
+    let cut = read(&wav)?.len() as u64;
+    std::fs::remove_file(&wav)?;
+    Ok([
+        v["frames"].as_u64().unwrap(),
+        reopened.as_u64().unwrap(),
+        cut,
+    ])
+}
+
+#[test]
+fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    // A patch that hums for five bars, ten seconds at 120 BPM.
+    let hum = json!({"format":"philoop.graph/1","rate":RATE,"frames":5 * BAR,"output":"hum",
+        "nodes":{"hum":{"op":"patch","graph":{"nodes":{"level":{"op":"control","value":0.01}},"outputs":["level","level"]}}}});
+    let long = song(json!({"notes":{"n":note(119., 120.)}}));
+    let cut = json!([{"path":["notes","n"]}]);
+    // A note on beat 120 makes a 30-bar song. Without it the song is as
+    // long as the patch again, cold or live.
+    let db = dir.path().join("song.sqlite");
+    let v = project(&db, json!({"op":"create","project":hum,"score":long}))?;
+    assert_eq!(v["frames"], 30 * BAR);
+    assert_eq!(edit(&db, &v, cut.clone())?["frames"], 5 * BAR);
+    assert_eq!(lengths(&db)?, [5 * BAR; 3]);
+    let live = dir.path().join("live.sqlite");
+    project(&live, json!({"op":"create","project":hum,"score":long}))?;
+    let mut s = Session::open_native(&live, "musician", Stop::default())?;
+    assert_eq!(s.status()["frames"], 30 * BAR);
+    s.command(json!({"op":"commit","version":s.status()["version"],"gesture":"cut","edits":cut}))?;
+    assert_eq!(s.status()["frames"], 5 * BAR);
+    settle(&mut s)?;
+    drop(s);
+    assert_eq!(lengths(&live)?, [5 * BAR; 3]);
+    // The same note added after create, then removed from the song and
+    // from a fork of it.
+    let short = dir.path().join("short.sqlite");
+    let v = project(
+        &short,
+        json!({"op":"create","project":hum,"score":song(json!({}))}),
+    )?;
+    assert_eq!(v["frames"], 5 * BAR);
+    let longer = edit(
+        &short,
+        &v,
+        json!([{"path":["notes","n"],"value":note(119., 120.)}]),
+    )?;
+    assert_eq!(longer["frames"], 30 * BAR);
+    let fork = dir.path().join("fork.sqlite");
+    let forked = project(
+        &short,
+        json!({"op":"fork","expected":longer["token"],"out":fork}),
+    )?;
+    for (db, v) in [(&short, &longer), (&fork, &forked)] {
+        let name = db.file_name().unwrap().to_string_lossy();
+        assert_eq!(edit(db, v, cut.clone())?["frames"], 5 * BAR, "{name}");
+        assert_eq!(lengths(db)?, [5 * BAR; 3], "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_checkout_fork_or_branch_shrinks_back_to_the_recording_under_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    // Four bars of a recording play under the song.
+    let (bed, files) = recording(dir.path(), 4 * BAR)?;
+    let score = song(json!({"playlist":{
+        "patterns":{"keys":{"name":"Keys","track":"lead","length":3840,
+            "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":90}}}},
+        "placements":{}
+    }}));
+    let db = dir.path().join("song.sqlite");
+    let v = project(
+        &db,
+        json!({"op":"create","project":bed,"files":files,"score":score}),
+    )?;
+    assert_eq!(v["frames"], 4 * BAR);
+    // A copy of the clip in bar 21 makes the song 21 bars long.
+    let longer = edit(
+        &db,
+        &v,
+        json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800}}]),
+    )?;
+    assert_eq!(longer["frames"], 21 * BAR);
+    let saved = dir.path().join("saved.json");
+    let published = project(
+        &db,
+        json!({"op":"publish","expected":longer["token"],"out":saved}),
+    )?;
+    let copy = dir.path().join("copy.sqlite");
+    let checkout = project(
+        &saved,
+        json!({"op":"checkout","expected":published["id"],"out":copy}),
+    )?;
+    let fork = dir.path().join("fork.sqlite");
+    let forked = project(
+        &db,
+        json!({"op":"fork","expected":longer["token"],"out":fork}),
+    )?;
+    // Removing the copy shrinks each back to the recording. So does a
+    // branch without it.
+    for (db, v) in [(&db, &longer), (&copy, &checkout), (&fork, &forked)] {
+        let name = db.file_name().unwrap().to_string_lossy();
+        assert_eq!(v["frames"], 21 * BAR, "{name}");
+        let shorter = edit(db, v, json!([{"path":["playlist","placements","p"]}]))?;
+        assert_eq!(shorter["frames"], 4 * BAR, "{name}");
+        assert_eq!(lengths(db)?, [4 * BAR; 3], "{name}");
+    }
+    let branched = project(
+        &saved,
+        json!({"op":"branch","expected":published["id"],"out":dir.path().join("branch.json"),"score":score}),
+    )?;
+    assert_eq!(branched["frames"], 4 * BAR);
+    // A live edit in the checkout keeps the recording's length too.
+    let mut s = Session::open_native(&copy, "musician", Stop::default())?;
+    s.command(
+        json!({"op":"commit","version":s.status()["version"],"gesture":"tap",
+        "edits":[{"path":["notes","tap"],"value":note(0., 1.)}]}),
+    )?;
+    assert_eq!(s.status()["frames"], 4 * BAR);
+    settle(&mut s)?;
+    drop(s);
+    assert_eq!(lengths(&copy)?, [4 * BAR; 3]);
+    Ok(())
+}
+
+/// Every file in `dir` with its bytes.
+fn folder(dir: &Path) -> Result<std::collections::BTreeMap<std::ffi::OsString, Vec<u8>>> {
+    std::fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            Ok((entry.file_name(), std::fs::read(entry.path())?))
+        })
+        .collect()
+}
+
+#[test]
+fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("song.sqlite");
+    let (bed, files) = recording(dir.path(), BAR)?;
+    let v = project(
+        &db,
+        json!({"op":"create","project":bed,"files":files,"score":song(json!({}))}),
+    )?;
+    let saved = dir.path().join("saved.json");
+    project(
+        &db,
+        json!({"op":"publish","expected":v["token"],"out":saved}),
+    )?;
+    // Earlier builds kept the score, backing and digest of an arrangement,
+    // but not the length of the project under it. Reseal a revision the
+    // way they saved it.
+    let earlier = |path: &Path| -> Result<String> {
+        let mut old: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let arrangement = old["metadata"]["arrangement"].as_object_mut().unwrap();
+        assert!(arrangement.remove("backing_frames").is_some());
+        old["metadata"]["philoop"]
+            .as_object_mut()
+            .unwrap()
+            .remove("id");
+        let id = philoop_engine::batch::digest(&old)?;
+        old["metadata"]["philoop"]["id"] = json!(id);
+        std::fs::write(path, old.to_string())?;
+        Ok(id)
+    };
+    let id = earlier(&saved)?;
+    // The workspace's own origin, as an earlier build saved it.
+    let sql = rusqlite::Connection::open(&db)?;
+    let origin: String = sql.query_row("SELECT origin FROM workspace", [], |r| r.get(0))?;
+    sql.execute(
+        "UPDATE workspace SET revision=?",
+        [earlier(&dir.path().join(origin))?],
+    )?;
+    drop(sql);
+    let before = folder(dir.path())?;
+    let rejected = |error: anyhow::Error| {
+        let error = format!("{error:#}");
+        assert!(error.contains("earlier build"), "{error}");
+    };
+    for request in [
+        json!({"op":"inspect_json"}),
+        json!({"op":"verify","expected":id}),
+        json!({"op":"checkout","expected":id,"out":dir.path().join("copy.sqlite")}),
+        json!({"op":"branch","expected":id,"out":dir.path().join("branch.json"),"score":song(json!({}))}),
+    ] {
+        rejected(project(&saved, request).unwrap_err());
+    }
+    for request in [
+        json!({"op":"inspect"}),
+        json!({"op":"edit","expected":v["token"],"actor":"agent",
+            "edits":[{"path":["notes","a"],"value":note(0., 1.)}]}),
+        json!({"op":"fork","expected":v["token"],"out":dir.path().join("fork.sqlite")}),
+    ] {
+        rejected(project(&db, request).unwrap_err());
+    }
+    rejected(
+        Session::open_native(&db, "musician", Stop::default())
+            .err()
+            .unwrap(),
+    );
+    assert_eq!(folder(dir.path())?, before);
     Ok(())
 }
 
@@ -456,8 +726,9 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     // Seven eighths make bars of three and a half beats.
     let seven = meter(json!([7, 8]), json!({"notes":{"n":note(6., 7.)}}));
     assert_eq!(end(&seven)?, 7 * BEAT);
-    // A new meter moves the end of a playing Playlist song, and Repeat
-    // follows it.
+    // A new meter moves the end of a playing Playlist song, though no note
+    // moves. Repeat starts over at the new end, and a whole-song export cut
+    // or wrapped there changes length with it.
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.sqlite");
     let v = create(
@@ -469,12 +740,29 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
         }})),
     )?;
     assert_eq!(v["frames"], BAR);
+    let exports = |v: &Value| -> Result<Vec<u64>> {
+        ["cut", "wrap"]
+            .into_iter()
+            .map(|tail| {
+                let wav = dir.path().join(format!("{tail}-{}.wav", v["frames"]));
+                project(
+                    &db,
+                    json!({"op":"export","expected":v["token"],"out":wav,"tail":tail}),
+                )?;
+                Ok(read(&wav)?.len() as u64)
+            })
+            .collect()
+    };
+    assert_eq!(exports(&v)?, [BAR; 2]);
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
     play(&mut s, 0, true)?;
-    s.pull(BEAT as usize)?;
+    // In 4/4 Repeat starts over after four beats.
+    s.pull((BAR + BEAT) as usize)?;
+    assert_eq!(s.status()["frame"], BEAT);
     let next = edit(&db, &v, json!([{"path":["meter"],"value":[3,4]}]))?;
     assert_eq!(next["frames"], 3 * BEAT);
+    assert_eq!(exports(&next)?, [3 * BEAT; 2]);
     let start = std::time::Instant::now();
     while s.status()["token"] != next["token"] {
         anyhow::ensure!(start.elapsed().as_secs() < 10, "missing peer edit");
@@ -483,6 +771,7 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     }
     assert_eq!(s.status()["frames"], 3 * BEAT);
     assert!(s.prepared());
+    // In 3/4 it starts over after three.
     s.pull((2 * BEAT + 100) as usize)?;
     let status = s.status();
     assert_eq!(

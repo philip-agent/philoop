@@ -347,8 +347,7 @@ impl Studio {
                                 .pick_file()
                             {
                                 stay = false;
-                                self.playing = true;
-                                self.playing_file = true;
+                                self.start_transport(true);
                                 self.send(json!({"op":"play_file","path":path}));
                             }
                         }

@@ -41,10 +41,12 @@ pub(super) fn double_click(d: &mut Desktop, key: &str) {
     d.check();
 }
 /// Click a lit copy of the open clip to let go of it, a moment after any
-/// earlier click so egui does not join them into a double-click.
+/// earlier click so egui does not join them into a double-click. It lets
+/// go once no second click can follow.
 pub(super) fn let_go(d: &mut Desktop, clip: &str) {
     (0..30).for_each(|_| d.frame(vec![]));
     click(d, clip);
+    (0..30).for_each(|_| d.frame(vec![]));
     assert_eq!(d.app.open_clip(), None);
 }
 pub(super) fn token(d: &Desktop) -> String {
@@ -185,6 +187,7 @@ fn clicking_a_lit_clip_lets_go() {
     assert_eq!(d.app.pages.selected_pattern(), ("", ""));
     film.snap(&mut d, "A song opens with every clip alike");
     // Clicks a moment apart, so egui does not join them into a double-click.
+    // A click that lets go waits that moment too, in case a second follows.
     let apart = |d: &mut Desktop| (0..30).for_each(|_| d.frame(vec![]));
     click(&mut d, "chord3");
     assert_eq!(d.app.pages.selected_pattern(), ("chord", "chord3"));
@@ -192,9 +195,9 @@ fn clicking_a_lit_clip_lets_go() {
     apart(&mut d);
     // Any lit copy lets go, not only the one clicked first.
     click(&mut d, "chord4");
+    apart(&mut d);
     assert_eq!(d.app.pages.selected_pattern(), ("", ""));
     film.snap(&mut d, "No clip in focus, so every clip shows alike");
-    apart(&mut d);
     // An unlit clip takes the focus from the clip in focus.
     click(&mut d, "chord4");
     apart(&mut d);
@@ -214,15 +217,15 @@ fn clicking_a_lit_clip_lets_go() {
     // Its highlighted name in the MIDI clip list lets go the same way. A
     // click on the name picks the clip again, for every copy.
     click(&mut d, "bank-beat");
-    assert_eq!(d.app.pages.selected_pattern(), ("", ""));
     apart(&mut d);
+    assert_eq!(d.app.pages.selected_pattern(), ("", ""));
     click(&mut d, "bank-beat");
     assert_eq!(d.app.pages.selected_pattern(), ("beat", ""));
     apart(&mut d);
     // Its copies are lit, so clicking one lets go too.
     click(&mut d, "beat6");
-    assert_eq!(d.app.pages.selected_pattern(), ("", ""));
     apart(&mut d);
+    assert_eq!(d.app.pages.selected_pattern(), ("", ""));
     click(&mut d, "bank-beat");
     apart(&mut d);
     // Clicking a selected audio clip again lets go of it and of the MIDI
@@ -242,8 +245,15 @@ fn clicking_a_lit_clip_lets_go() {
     assert!(!d.app.pages.selected_audio().is_empty());
     apart(&mut d);
     click(&mut d, &key);
+    apart(&mut d);
     assert_eq!(d.app.pages.selected_audio(), "");
     assert_eq!(d.app.pages.selected_pattern(), ("", ""));
+    // A double-click on it keeps it selected.
+    click(&mut d, &key);
+    apart(&mut d);
+    double_click(&mut d, &key);
+    apart(&mut d);
+    assert!(!d.app.pages.selected_audio().is_empty());
 }
 
 #[test]

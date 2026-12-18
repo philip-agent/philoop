@@ -82,6 +82,9 @@ pub struct Editor {
     pub(crate) held: Option<u8>,
     only_here: bool,
     pub(super) replaced: bool,
+    // When and where a click landed on the clip in focus. It lets go of the
+    // clip unless a second click there makes it a double-click.
+    letting_go: Option<(f64, Rect)>,
     marker: String,
     zoom: u32,
     /// How far the musician has scrolled the Playlist past its room.
@@ -269,6 +272,7 @@ impl Editor {
             self.chord.clear();
         }
         self.replaced = false;
+        self.letting_go = None;
         self.pattern = id.into();
         self.place = place.into();
         self.occurrence = (!place.is_empty()).then(|| place.into());
@@ -315,6 +319,7 @@ impl Editor {
         self.chord.clear();
         self.only_here = false;
         self.replaced = false;
+        self.letting_go = None;
         self.audio.clear();
     }
 }
@@ -530,6 +535,40 @@ impl Studio {
         self.pages.unfocus();
         self.canvas.pick = timeline::Pick::None;
         self.canvas.clip = None;
+    }
+    /// A click on the clip in focus lets go of it, but it can also be the
+    /// first of a double-click, which keeps the clip open, as a double-click
+    /// opens a pattern in FL Studio. Wait until egui's double-click window
+    /// has passed, and draw again then.
+    fn let_go_later(&mut self, ctx: &Context, clicked: Rect) {
+        self.pages.letting_go = Some((ctx.input(|i| i.time), clicked));
+        let window = ctx.options(|o| o.input_options.max_double_click_delay);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(window));
+    }
+    /// Before this frame's input acts, let go of the clip once the click on
+    /// it can no longer become a double-click. A key, or a press anywhere
+    /// else, means no second click is coming, so the clip lets go at once
+    /// and that input acts as it would after a single click.
+    pub(super) fn settle_click(&mut self, ctx: &Context) {
+        let Some((at, clicked)) = self.pages.letting_go else {
+            return;
+        };
+        let window = ctx.options(|o| o.input_options.max_double_click_delay);
+        let (since, other) = ctx.input(|i| {
+            let other = i.events.iter().any(|e| match *e {
+                eframe::egui::Event::Key { pressed: true, .. } => true,
+                eframe::egui::Event::PointerButton {
+                    pos, pressed: true, ..
+                } => !clicked.contains(pos),
+                _ => false,
+            });
+            (i.time - at, other)
+        });
+        if since < window && !other {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(window - since));
+        } else {
+            self.unfocus();
+        }
     }
     /// How far into a MIDI clip the playhead is, in ticks. A clip looping on
     /// its own counts from its start. Otherwise the song plays it through
@@ -908,7 +947,7 @@ impl Studio {
                     // Playlist. A double-click keeps it open.
                     let single = !(response.double_clicked() || response.triple_clicked());
                     if response.clicked() && single && active && !self.pages.replaced {
-                        self.unfocus();
+                        self.let_go_later(ui.ctx(), response.rect);
                     } else if response.clicked() {
                         self.select_pattern(s, d, id, "");
                     }
