@@ -118,7 +118,7 @@ fn compare_defaults_to_first_requested_stem_and_reports_channel_levels() -> Resu
     )?;
     let mut one = project(
         &path,
-        json!({"op":"preview","expected":v["token"],"targets":["score/stem/lead","score/mix"]}),
+        json!({"op":"preview","expected":v["token"],"targets":["score/stem/lead","score/mix"],"stop":16}),
     )?;
     one["name"] = json!("A");
     let two = json!({"name":"B","rate":48000,"start":0,"stop":16,"targets":{"score/stem/lead":one["targets"]["score/stem/lead"]}});

@@ -20,7 +20,7 @@ fn bank(root: &Path, count: usize, frames: u64) -> Result<Value> {
     let out = root.join("packed.wav");
     project(
         &db,
-        json!({"op":"prepare_mix","expected":v["token"],"out":out}),
+        json!({"op":"prepare_mix","expected":v["token"],"out":out,"stop":frames}),
     )
 }
 

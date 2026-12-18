@@ -24,10 +24,14 @@ mod timeline;
 pub use driver::Timing;
 use dsp::{Bus, Change};
 pub use dsp::{Delay, Patch};
+use horizon::Jump;
 use media::{Bank, Sound};
 use timeline::Timeline;
 
 pub const MAX_BUSES: usize = 256;
+/// A contextual start renders effect history from zero up to this many
+/// seconds. A later start begins with cold effects.
+pub const WARM_SECONDS: u64 = 1800;
 const MAX_EVENTS: usize = 1_000_000;
 const QUEUE: usize = 128;
 type Stereo = [f32; 2];
@@ -62,6 +66,12 @@ pub trait Effect: Send + std::any::Any {
     }
     fn tick(&mut self, position: u64, input: Stereo) -> Stereo;
     fn reset(&mut self);
+    /// Repeat started over at `position`. Keep ringing, as effects do at a
+    /// DAW's loop point, and follow any automation from `position`.
+    fn relocate(&mut self, _position: u64) {}
+    /// The route ended and only tails ring from here. End held notes and
+    /// start nothing new. Later ticks repeat the last position.
+    fn ring_out(&mut self) {}
     /// If present, the mapping must remain fixed for this insert's lifetime.
     fn controls(&mut self) -> Option<&mut dyn Controls> {
         None
@@ -89,7 +99,9 @@ pub enum Source {
 
 /// Half-open interval in session frames. Offset counts source frames.
 /// Fade lengths count session frames, including both endpoints.
-/// Include an instrument's release in stop.
+/// Include an instrument's release in stop and count it in `release`.
+/// A note that has ended by a loop point finishes its release after
+/// Repeat starts over. Anything else stops at the loop point.
 #[derive(Clone)]
 pub struct Hit {
     pub id: u64,
@@ -99,6 +111,7 @@ pub struct Hit {
     pub offset: u64,
     pub fade_in: u64,
     pub fade_out: u64,
+    pub release: u64,
     pub level: Stereo,
     pub source: Source,
 }
@@ -193,6 +206,11 @@ pub struct Status {
     pub visit: usize,
     pub iteration: u64,
     pub repeat: bool,
+    /// After its last visit the route lets tails ring out.
+    pub ring: bool,
+    /// The frame where such a route ended. From here nothing new starts
+    /// and effects hold the frame before it while their tails decay.
+    pub ended_at: Option<u64>,
     pub playing: bool,
     pub starting: bool,
     pub epoch: u64,
@@ -214,12 +232,32 @@ struct Event {
     offset: u64,
     fade_in: u64,
     fade_out: u64,
+    release: u64,
     level: Stereo,
     sound: Sound,
     resampled: bool,
 }
 
 impl Event {
+    /// How loud this sound carries on `age` frames after a pass that
+    /// ended at `c.end`. A note that had ended keeps releasing. A held note
+    /// fades out over `declick` frames, unless it sounds again where the
+    /// loop starts over. Clips and samples stop, and so do streams, whose
+    /// pages follow the playhead.
+    fn carried(&self, c: &Carry, declick: u64) -> Option<f32> {
+        let age = c.at - c.end;
+        if self.start >= c.end || matches!(self.sound, Sound::Stream(_)) {
+            None
+        } else if self.stop - self.release <= c.end {
+            Some(1.)
+        } else {
+            let again = c
+                .restart
+                .is_some_and(|r| (self.start..self.stop).contains(&r));
+            (matches!(self.sound, Sound::Voice(_)) && age < declick && !again)
+                .then(|| (declick - age) as f32 / (declick + 1) as f32)
+        }
+    }
     fn sample(&self, frame: u64) -> Option<Stereo> {
         let age = frame - self.start;
         let left = self.stop - frame - 1;
@@ -261,8 +299,26 @@ struct Route {
     context: bool,
     history: context::History,
     visits: Arc<[[u64; 2]]>,
+    /// The end of a song played as one long visit. Repeat starts over here.
+    wrap: Option<u64>,
     solo: Option<Arc<Event>>,
     pins: media::Leases,
+    /// After the last visit, let tails ring out with nothing new starting.
+    ring: bool,
+    /// Releases of the latest passes, still finishing after Repeat.
+    carry: [Option<Carry>; CARRIES],
+}
+
+/// Earlier passes that still ring. More than this many cut the oldest.
+const CARRIES: usize = 4;
+
+/// The rest of a pass that ended at `end`, now playing its frame `at`.
+/// A loop started over at `restart`.
+#[derive(Clone, Copy)]
+struct Carry {
+    at: u64,
+    end: u64,
+    restart: Option<u64>,
 }
 
 enum Command {
@@ -284,6 +340,7 @@ enum Command {
         activate: Option<media::Leases>,
     },
     Repeat(u64, bool),
+    Wrap(u64, u64),
 }
 
 // New stream leases live on the writer. Replaced leases accompany the
@@ -296,6 +353,8 @@ struct Preparation {
 
 struct Engine {
     horizon: Arc<horizon::Horizon>,
+    /// Frames over which a held note fades at the end of a pass.
+    declick: u64,
     stop: Stop,
     buses: Vec<Bus>,
     timeline: Timeline,
@@ -379,6 +438,8 @@ impl Engine {
                         s.visit = *visit;
                         s.iteration = 0;
                         s.repeat = *repeat;
+                        s.ring = self.route.ring;
+                        s.ended_at = None;
                         s.playing = true;
                         s.started_at = s.clock;
                         // The writer prepared this start with committed levels.
@@ -397,14 +458,23 @@ impl Engine {
                         s.repeat = *on;
                     }
                 }
+                Command::Wrap(e, end) => {
+                    if epoch == *e && self.route.wrap.is_some() {
+                        self.route.wrap = Some(*end);
+                    }
+                }
             }
             // The only other endpoint frees slots.
             self.retired.push(cmd).unwrap_or_else(|_| unreachable!());
         }
     }
     fn project(&self, frames: usize) {
-        self.horizon
-            .open(&self.state, &self.route.visits, self.started, frames);
+        self.horizon.open(
+            &self.state,
+            (&self.route.visits, self.route.wrap),
+            self.started,
+            frames,
+        );
     }
     fn boundary(&mut self, frames: usize) {
         self.claim();
@@ -415,7 +485,8 @@ impl Engine {
         self.claim();
         if self.state.playing {
             let pos = self.state.position;
-            let span = (self.route.visits[self.state.visit][1] - pos).min(out.len() as u64);
+            let (end, _) = self.state.turn(&self.route.visits, self.route.wrap);
+            let span = (end - pos).min(out.len() as u64);
             // A block is at most one page long. Every later entry into an
             // interval or visit is already pinned through the rest of this
             // block. Only the streams sounding at its start may need more.
@@ -423,7 +494,7 @@ impl Engine {
             let mut check = |event: &Event| ready &= event.device_ready(pos, span, burst);
             if let Some(solo) = &self.route.solo {
                 check(solo);
-            } else {
+            } else if self.state.ended_at.is_none() {
                 self.timeline.active(pos, &mut check);
             }
             if !ready {
@@ -438,23 +509,56 @@ impl Engine {
         true
     }
     fn sample(&mut self) -> Result<Stereo, Fault> {
-        let pos = self.state.position;
         if let Some(event) = &self.route.solo {
-            return event.sample(pos).ok_or(Fault::MissingPage);
+            return event.sample(self.state.position).ok_or(Fault::MissingPage);
         }
-        Self::mix(&self.timeline, &mut self.buses, pos)
+        let carry = (&mut self.route.carry[..], self.declick);
+        match self.state.ended_at {
+            // Nothing new starts after the end. Effects hold its last frame.
+            Some(end) => Self::mix(&self.timeline, &mut self.buses, end - 1, false, carry),
+            None => Self::mix(
+                &self.timeline,
+                &mut self.buses,
+                self.state.position,
+                true,
+                carry,
+            ),
+        }
     }
-    fn mix(timeline: &Timeline, buses: &mut [Bus], pos: u64) -> Result<Stereo, Fault> {
+    fn mix(
+        timeline: &Timeline,
+        buses: &mut [Bus],
+        pos: u64,
+        live: bool,
+        (carry, declick): (&mut [Option<Carry>], u64),
+    ) -> Result<Stereo, Fault> {
         let mut result = Ok(());
-        timeline.active(pos, &mut |e| {
+        let mut add = |e: &Event, frame: u64, gain: f32| {
             if result.is_ok() {
-                match e.sample(pos) {
-                    Some(x) if finite(x) => buses[e.bus].add(x),
+                match e.sample(frame) {
+                    Some(x) if finite(x) => buses[e.bus].add(x.map(|v| v * gain)),
                     Some(_) => result = Err(Fault::NonFinite),
                     None => result = Err(Fault::MissingPage),
                 }
             }
-        });
+        };
+        if live {
+            timeline.active(pos, &mut |e| add(e, pos, 1.));
+        }
+        for slot in carry {
+            let Some(c) = slot else { continue };
+            let mut ringing = false;
+            timeline.active(c.at, &mut |e| {
+                if let Some(gain) = e.carried(c, declick) {
+                    ringing = true;
+                    add(e, c.at, gain);
+                }
+            });
+            c.at += 1;
+            if !ringing {
+                *slot = None;
+            }
+        }
         result?;
         let mut total = [0.0f64; 2];
         for i in (0..buses.len()).rev() {
@@ -473,10 +577,45 @@ impl Engine {
         Ok(total.map(|x| x as f32))
     }
     fn advance(&mut self) {
-        if self.state.advance_by(&self.route.visits, 1) {
-            self.route
+        match self
+            .state
+            .advance_by(&self.route.visits, self.route.wrap, 1)
+        {
+            Jump::None => {}
+            Jump::Visit => self
+                .route
                 .history
-                .apply(&mut self.buses, self.state.position, false);
+                .apply(&mut self.buses, self.state.position, false),
+            // Like FL Studio, Repeat keeps echoes, reverb and releases
+            // ringing into the next pass instead of starting them over.
+            Jump::Loop(end) => {
+                self.carry(end, Some(self.state.position));
+                for bus in &mut self.buses {
+                    bus.relocate(self.state.position);
+                }
+            }
+            Jump::End(end) => {
+                self.carry(end, None);
+                for bus in &mut self.buses {
+                    bus.ring_out();
+                }
+            }
+        }
+    }
+    /// Let the pass that ended at `end` ring on. Use a free slot, or cut
+    /// the pass that has rung longest.
+    fn carry(&mut self, end: u64, restart: Option<u64>) {
+        if let Some(slot) = self
+            .route
+            .carry
+            .iter_mut()
+            .max_by_key(|c| c.map_or(u64::MAX, |c| c.at - c.end))
+        {
+            *slot = Some(Carry {
+                at: end,
+                end,
+                restart,
+            });
         }
     }
     fn process(&mut self, out: &mut [Stereo]) {
@@ -579,6 +718,7 @@ impl Session {
         let horizon = Arc::new(horizon::Horizon::default());
         let mut engine = Engine {
             horizon: horizon.clone(),
+            declick: u64::from(rate) / 200,
             stop: stop.clone(),
             buses: Vec::with_capacity(MAX_BUSES),
             timeline: Timeline::default(),
@@ -944,7 +1084,7 @@ impl Session {
         visit: usize,
         frame: u64,
     ) -> Result<()> {
-        self.play_route(epoch, visits, repeat, visit, frame, false)
+        self.play_route(epoch, visits, (repeat, None, false), visit, frame, false)
     }
     /// Prepare DSP state from the beginning of this revision on the writer.
     /// Run away from UI and device callbacks. Stop cancels pending work.
@@ -957,13 +1097,50 @@ impl Session {
         visit: usize,
         frame: u64,
     ) -> Result<()> {
-        self.play_route(epoch, visits, repeat, visit, frame, true)
+        self.play_route(epoch, visits, (repeat, None, false), visit, frame, true)
+    }
+    /// Play a song from zero until `until`. Repeat starts over at `end`
+    /// unless the start is already past it. Without Repeat the song keeps
+    /// playing through the silence after its end, so releases and echoes
+    /// finish and the playhead can run into empty bars.
+    pub fn play_song_from(
+        &mut self,
+        epoch: u64,
+        [end, until]: [u64; 2],
+        repeat: bool,
+        frame: u64,
+        context: bool,
+    ) -> Result<()> {
+        ensure!(0 < end && end <= until, "invalid song end");
+        self.play_route(
+            epoch,
+            vec![[0, until]],
+            (repeat, Some(end), false),
+            0,
+            frame,
+            context,
+        )
+    }
+    /// Play the visits once from `frame` in the first, then let the tails
+    /// ring out with nothing new starting, like the remainder a DAW renders
+    /// after a passage. Notes that ended keep releasing, held notes fade
+    /// out quickly, clips stop, instruments get a note-off and effects ring
+    /// on at the last frame's automation. The playhead keeps counting.
+    pub fn play_out(&mut self, epoch: u64, visits: Vec<[u64; 2]>, frame: u64) -> Result<()> {
+        self.play_route(epoch, visits, (false, None, true), 0, frame, false)
+    }
+    /// Move the end of the playing song. Repeat follows it at once.
+    pub fn set_wrap(&mut self, epoch: u64, end: u64) -> Result<()> {
+        self.ready()?;
+        ensure!(epoch == self.stop.epoch(), "stale song end");
+        ensure!(end > 0, "invalid song end");
+        self.queue(Command::Wrap(epoch, end))
     }
     fn play_route(
         &mut self,
         epoch: u64,
         visits: Vec<[u64; 2]>,
-        repeat: bool,
+        (repeat, wrap, ring): (bool, Option<u64>, bool),
         visit: usize,
         frame: u64,
         context: bool,
@@ -998,8 +1175,11 @@ impl Session {
                 context,
                 history,
                 visits: visits.into(),
+                wrap,
                 solo: None,
                 pins,
+                ring,
+                carry: Default::default(),
             },
             repeat,
             visit,
@@ -1020,9 +1200,12 @@ impl Session {
             Route {
                 context: false,
                 visits,
+                wrap: None,
                 history: context::History::default(),
                 solo: Some(e),
                 pins: Arc::new(BTreeMap::from([(0, Arc::new(pins))])),
+                ring: false,
+                carry: Default::default(),
             },
             false,
             0,

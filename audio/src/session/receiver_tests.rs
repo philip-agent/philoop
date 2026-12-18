@@ -192,6 +192,7 @@ fn speed_clip(start: u64, offset: u64, speed: f64) -> Edit {
         offset,
         fade_in: 0,
         fade_out: 0,
+        release: 0,
         source: if speed == 1. {
             Source::Media(1)
         } else {

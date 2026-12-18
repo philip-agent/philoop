@@ -189,8 +189,10 @@ impl Listener {
             let [left, right]: [u64; 2] =
                 serde_json::from_value(self.scope["spans"][visit as usize - 1].clone())
                     .context("Choose a reviewed visit")?;
+            // The song can shrink under an approved visit. Its tail and the
+            // silence after it stay audible up to the horizon.
             ensure!(
-                left < right && right <= view["frames"].as_u64().context("Missing duration")?,
+                left < right && right <= music::length::horizon(rate.try_into()?),
                 "Invalid listening scope"
             );
             let mut info = json!({"token":token,"rate":rate,"visit":visit});
@@ -354,10 +356,7 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
     let mut desk = Desk::default();
-    let v = desk.request(
-        &json!({"op":"new","playlist":false,"seconds":1,"path":path}),
-        false,
-    )?;
+    let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let view = desk.request(&json!({"op":"edit","token":v["token"],"edits":[
         {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
     ]}),false)?;

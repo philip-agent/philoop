@@ -142,13 +142,27 @@ impl Clock {
             value.as_object().is_some_and(|o| o.len() == 1),
             "expected frame or beat"
         );
-        let beat = rational(&value["beat"])?;
-        let i = self.segments.partition_point(|s| s.beat <= beat);
+        self.frame_at(&rational(&value["beat"])?)
+    }
+    fn frame_at(&self, beat: &Q) -> Result<u64> {
+        let i = self.segments.partition_point(|s| &s.beat <= beat);
         let s = &self.segments[i - 1];
         (&s.frame + (beat - &s.beat) * &s.step + Q::new(One::one(), 2.into()))
             .to_integer()
             .to_u64()
             .context("beat outside project")
+    }
+    /// The first four-beat bar line at or after a frame.
+    pub(crate) fn bar_line(&self, frame: u64) -> Result<u64> {
+        let four = Q::from_integer(4.into());
+        let mut bar = (self.beat_at(frame) / &four).floor();
+        loop {
+            let at = self.frame_at(&(&bar * &four))?;
+            if at >= frame {
+                return Ok(at);
+            }
+            bar += Q::one();
+        }
     }
     fn pair<'a>(&self, score: &'a Value, value: &'a Value) -> Result<&'a Vec<Value>> {
         let v = if let Some(k) = value.as_str() {

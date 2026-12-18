@@ -93,17 +93,33 @@ impl Wave {
         let mut stream = fs::File::open(path)?;
         let mut h = [0u8; 12];
         stream.read_exact(&mut h)?;
+        // RF64 (EBU Tech 3306) keeps the sizes of a file past 4 GiB in ds64.
+        let rf64 = &h[..4] == b"RF64";
         ensure!(
-            &h[..4] == b"RIFF" && &h[8..] == b"WAVE",
+            (&h[..4] == b"RIFF" || rf64) && &h[8..] == b"WAVE",
             "expected RIFF WAV"
         );
-        let end = 8 + u32::from_le_bytes(h[4..8].try_into()?) as u64;
+        let mut end = 8 + u32::from_le_bytes(h[4..8].try_into()?) as u64;
+        let mut long = None;
+        if rf64 {
+            let mut ds = [0u8; 24];
+            stream.read_exact(&mut ds)?;
+            ensure!(
+                &ds[..4] == b"ds64" && u32::from_le_bytes(ds[4..8].try_into()?) >= 28,
+                "expected RF64 sizes"
+            );
+            end = 8 + u64::from_le_bytes(ds[8..16].try_into()?);
+            long = Some(u64::from_le_bytes(ds[16..24].try_into()?));
+        }
         ensure!(end <= stream.metadata()?.len(), "truncated WAV");
         let (mut pos, mut fmt, mut data) = (12, Vec::new(), None);
         while pos + 8 <= end {
             stream.seek(SeekFrom::Start(pos))?;
             stream.read_exact(&mut h[..8])?;
-            let size = u32::from_le_bytes(h[4..8].try_into()?) as u64;
+            let mut size = u32::from_le_bytes(h[4..8].try_into()?) as u64;
+            if &h[..4] == b"data" && size == u32::MAX as u64 {
+                size = long.unwrap_or(size);
+            }
             pos += 8;
             ensure!(pos + size <= end, "truncated WAV chunk");
             match &h[..4] {

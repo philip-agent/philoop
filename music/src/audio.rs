@@ -92,6 +92,8 @@ pub struct Audio {
     pub engine: Engine,
     pub visits: Vec<[u64; 2]>,
     pub repeat: bool,
+    /// Playing the whole song and the silence after it.
+    pub song: bool,
     revision: u64,
     next: u64,
     tracks: BTreeMap<String, (u64, u64)>,
@@ -126,7 +128,7 @@ pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<Patch>> {
     Ok(Box::new(Patch::new(
         spec["graph"].clone(),
         score.rate,
-        score.frames,
+        score.horizon(),
     )?))
 }
 
@@ -207,15 +209,16 @@ impl Audio {
             p,
         )?;
         let start = p["start"].as_u64().unwrap_or(0);
-        if start < score.frames {
+        if start < score.horizon() {
             edits.push(Edit::Put(Hit {
                 id: self.id(),
                 bus,
                 start,
-                stop: score.frames,
+                stop: score.horizon(),
                 offset: p["offset"].as_u64().unwrap_or(0),
                 fade_in: 0,
                 fade_out: 0,
+                release: 0,
                 level: [(level * p["gain"].as_f64().unwrap_or(1.)) as f32; 2],
                 source,
             }));
@@ -233,6 +236,7 @@ impl Audio {
             engine: Engine::with_stop(rate, block, output, stop)?,
             visits: vec![],
             repeat: false,
+            song: false,
             revision: 0,
             next: 0,
             tracks: BTreeMap::new(),
@@ -369,7 +373,7 @@ impl Audio {
                 let effect: Box<dyn Effect> = match spec["op"].as_str() {
                     Some("native") => registry
                         .find(score, spec)
-                        .and_then(|p| p.insert(spec, score.rate, score.frames))
+                        .and_then(|p| p.insert(spec, score.rate, score.horizon()))
                         .with_context(|| format!("effect {key}"))?
                         .context("missing insert")?,
                     Some("patch") => patch(spec, score).with_context(|| format!("effect {key}"))?,
@@ -407,7 +411,7 @@ impl Audio {
                             .find(score, spec)
                             .with_context(|| format!("instrument {key}"))?;
                         if let Some(effect) = p
-                            .effect(spec, score.rate, score.frames)
+                            .effect(spec, score.rate, score.horizon())
                             .with_context(|| format!("instrument {key}"))?
                         {
                             edits.push(Edit::Insert { id: dest, effect })
@@ -479,7 +483,7 @@ impl Audio {
             .with_context(|| format!("{kind}/{key}"))?;
         let program = crate::program::restore(node)?;
         let mut ids = vec![];
-        let voices = crate::program::schedules(score, kind, key)?;
+        let voices = crate::program::schedules(score, kind, key, score.horizon())?;
         for (events, balance) in voices.events.into_iter().zip(voices.balance) {
             let id = if kind == "effects" {
                 dest
@@ -530,6 +534,7 @@ impl Audio {
                 offset: clip.offset,
                 fade_in: clip.fades[0],
                 fade_out: clip.fades[1],
+                release: 0,
                 level: clip
                     .balance
                     .map(|level| level * clip.gain.as_f64().unwrap_or(1.) as f32),
@@ -548,16 +553,18 @@ impl Audio {
                 v,
                 [start, stop],
                 score.rate,
-                score.frames,
+                score.horizon(),
             )?;
+            let end = stop.saturating_add(release).min(score.horizon());
             Ok(Hit {
                 id,
                 bus: *bus,
                 start,
-                stop: stop.saturating_add(release).min(score.frames),
+                stop: end,
                 offset: 0,
                 fade_in: 0,
                 fade_out: 0,
+                release: end - stop.min(end),
                 level: crate::score::pan(v),
                 source: Source::Voice(voice),
             })
@@ -662,7 +669,7 @@ impl Audio {
             if keys.contains(&(kind.clone(), id.clone()))
                 || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
             {
-                let voices = crate::program::schedules(score, kind, id)?;
+                let voices = crate::program::schedules(score, kind, id, score.horizon())?;
                 for ((&id, events), balance) in buses.iter().zip(voices.events).zip(voices.balance)
                 {
                     edits.push(Edit::VoiceSchedule {
@@ -736,6 +743,7 @@ impl Audio {
                 offset: 0,
                 fade_in: 0,
                 fade_out: 0,
+                release: 0,
                 level: [1.; 2],
                 source,
             },

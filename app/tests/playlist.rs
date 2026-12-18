@@ -967,7 +967,7 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     let path = dir.path().join("song.sqlite");
     let mut desk = Desk::default();
     let v = desk.request(
-        &json!({"op":"new","path":path,"bars":32,"playlist":true,"bpm":120}),
+        &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
         false,
     )?;
     let mut edits = vec![
@@ -1143,7 +1143,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
         let path = dir.path().join("song.sqlite");
         let mut d = Desk::default();
         let new = d.request(
-            &json!({"op":"new","playlist":true,"path":path,"bpm":120,"bars":1}),
+            &json!({"op":"new","playlist":true,"path":path,"bpm":120}),
             false,
         )?;
         let initial=d.request(&json!({"op":"arrange","token":new["token"],"edits":[

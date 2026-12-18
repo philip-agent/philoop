@@ -28,6 +28,7 @@ fn hit(id: u64, bus: u64, start: u64, stop: u64, source: Source) -> Hit {
         offset: 0,
         fade_in: 0,
         fade_out: 0,
+        release: 0,
     }
 }
 struct Clock;

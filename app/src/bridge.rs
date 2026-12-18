@@ -14,7 +14,12 @@ pub struct Song {
     pub workspace: PathBuf,
     pub token: String,
     pub rate: u64,
+    /// The end of the song, on the bar line after its last note or clip.
     pub frames: u64,
+    /// The song and eight empty bars after it, as Fit shows them.
+    pub room: u64,
+    /// The last frame the timeline, playhead and ranges can reach.
+    pub horizon: u64,
     pub bpm: String,
     #[serde(default)]
     pub links: Value,
@@ -25,8 +30,56 @@ pub struct Song {
     pub redo: bool,
     pub regions: Vec<Region>,
     pub tracks: Vec<Track>,
-    pub ticks: Vec<u64>,
+    #[serde(deserialize_with = "grid")]
+    pub grid: Grid,
     pub pages: Option<Pages>,
+}
+
+/// Sixteenth-note grid lines at exact frames anywhere on the timeline,
+/// including the empty bars after the end.
+pub struct Grid(philoop_music::Clock);
+impl Grid {
+    #[cfg(test)]
+    pub fn new(rate: u32, tempo: &Value) -> anyhow::Result<Self> {
+        let timing = serde_json::json!({"tempo":tempo});
+        Ok(Self(philoop_music::Clock::new(rate, u64::MAX, &timing)?))
+    }
+    /// The frame of sixteenth `i`.
+    pub fn frame(&self, i: u64) -> u64 {
+        self.0
+            .position(&serde_json::json!({"beat":format!("{i}/4")}))
+            .unwrap_or(u64::MAX)
+    }
+    /// The last sixteenth at or before a frame.
+    pub fn index(&self, frame: u64) -> u64 {
+        let guess = self.0.display_beat(frame).unwrap_or_default() * 4.;
+        let mut i = guess.max(0.) as u64;
+        while i > 0 && self.frame(i) > frame {
+            i -= 1;
+        }
+        while self.frame(i + 1) <= frame {
+            i += 1;
+        }
+        i
+    }
+    /// The nearest line every `step` sixteenths, or the frame itself.
+    pub fn snap(&self, frame: u64, step: usize) -> u64 {
+        if step == 0 {
+            return frame;
+        }
+        let step = step as u64;
+        let left = self.index(frame) / step * step;
+        let [a, b] = [self.frame(left), self.frame(left + step)];
+        if b.abs_diff(frame) < a.abs_diff(frame) {
+            b
+        } else {
+            a
+        }
+    }
+}
+
+fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
+    playlist_clock(input).map(Grid)
 }
 
 #[derive(Deserialize)]

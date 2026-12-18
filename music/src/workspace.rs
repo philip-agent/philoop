@@ -393,8 +393,10 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
 }
 pub(crate) fn load(path: &Path) -> Result<Value> {
     let path = path.canonicalize()?;
-    let (mut v, _) = read(&path, 0)?;
+    let (mut v, _, base) = read_base(&path, 0)?;
     import(&mut v, &root(&path)?)?;
+    // A live session moves the end itself and needs the same floor.
+    v["floor"] = json!(crate::length::floor(&base["project"]));
     Ok(v)
 }
 fn archive(tx: &Transaction, root: &Path, files: &Value) -> Result<()> {
@@ -1174,13 +1176,15 @@ fn project_inner(
             Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
         }
         "bundle" => bundle(&path, &v, out()?, registry),
-        "export" => playback::export_range(
+        // The whole song or a range keeps, cuts or wraps its tail.
+        "export" => playback::export(
             &path,
             &v,
             out()?,
             registry,
-            preview::interval(&v, &r)?,
             None,
+            preview::range(&v, &r)?,
+            crate::length::Tail::parse(r.get("tail"))?,
         ),
         "publish" | "fork" => {
             ensure!(

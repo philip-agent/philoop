@@ -64,6 +64,9 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
 pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     validate(graph)?;
     let mut graph = graph.clone();
+    let rate = graph["rate"].as_u64().context("rate")?.try_into()?;
+    let floor = crate::length::floor(&graph);
+    graph["frames"] = json!(crate::length::end(raw, rate, floor)?);
     if graph.get("metadata").is_none() {
         graph["metadata"] = json!({});
     }
@@ -312,7 +315,7 @@ fn compile_tracks(
             }
             if op == "processor" {
                 crate::program::verify(node, kind)?;
-                let voices = crate::program::schedules(score, kind, id)?;
+                let voices = crate::program::schedules(score, kind, id, score.frames)?;
                 spec["schedules"] = serde_json::to_value(voices.events)?;
                 if voices.balance.iter().any(|b| !b.is_empty()) {
                     spec["voice_balance"] = json!(voices.balance);

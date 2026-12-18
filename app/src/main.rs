@@ -40,6 +40,7 @@ enum Dialog {
     Sources,
     Open(PathBuf, String, String),
     New,
+    Export,
     Range,
     Rename,
     Section,
@@ -76,6 +77,8 @@ struct Studio {
     repeat: bool,
     exporting: bool,
     position: u64,
+    /// Where playback last started. Like FL Studio, Stop returns here.
+    started: u64,
     order: Vec<String>,
     selection: Vec<String>,
     range: Option<[u64; 2]>,
@@ -87,7 +90,11 @@ struct Studio {
     velocity: i32,
     name: String,
     bpm: u32,
-    seconds: u32,
+    /// What Export does after the end. Like FL Studio's export settings,
+    /// the last choice is remembered for the next launch.
+    tail: philoop_music::length::Tail,
+    /// Where that choice is kept. Tests and checks keep none.
+    settings: Option<PathBuf>,
     takes: Vec<PathBuf>,
     agent: agent::Agent,
     #[cfg(test)]
@@ -125,13 +132,52 @@ fn startup(path: Option<std::ffi::OsString>) -> std::io::Result<Value> {
         }
     }
 }
+/// The tail choice from the last export, if Philoop kept one.
+fn saved_tail(settings: &std::path::Path) -> Option<philoop_music::length::Tail> {
+    let saved: Value = serde_json::from_slice(&std::fs::read(settings).ok()?).ok()?;
+    philoop_music::length::Tail::parse(saved["export"].get("tail")).ok()
+}
+impl Studio {
+    /// Keep the tail choice for the next launch. Losing it never stops the
+    /// export.
+    fn remember_tail(&self) {
+        let Some(path) = &self.settings else {
+            return;
+        };
+        let keep = || -> anyhow::Result<()> {
+            let mut saved: Value = std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            if !saved["export"].is_object() {
+                saved["export"] = json!({});
+            }
+            saved["export"]["tail"] = json!(self.tail.name());
+            let folder = path.parent().ok_or_else(|| anyhow::anyhow!("No folder"))?;
+            std::fs::create_dir_all(folder)?;
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&saved)?)?;
+            file.persist(path)?;
+            Ok(())
+        };
+        if let Err(e) = keep() {
+            eprintln!("Could not remember the export choice: {e:#}");
+        }
+    }
+}
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        Self::start(
+        let mut studio = Self::start(
             ctx,
             startup(std::env::args_os().nth(1))?,
             philoop_music::Output::Device,
-        )
+        )?;
+        studio.settings = philoop::home().ok().map(|home| home.join("settings.json"));
+        if let Some(tail) = studio.settings.as_deref().and_then(saved_tail) {
+            studio.tail = tail;
+        }
+        Ok(studio)
     }
     fn start(ctx: &Context, open: Value, output: philoop_music::Output) -> std::io::Result<Self> {
         style::install(ctx);
@@ -152,9 +198,12 @@ impl Studio {
             playing_file: false,
             visit: 0,
             pitches: false,
-            repeat: false,
+            // Like FL Studio, the song and a selection loop until you turn
+            // Repeat off.
+            repeat: true,
             exporting: false,
             position: 0,
+            started: 0,
             order: vec![],
             selection: vec![],
             range: None,
@@ -166,7 +215,8 @@ impl Studio {
             velocity: 86,
             name: String::new(),
             bpm: 108,
-            seconds: 60,
+            tail: Default::default(),
+            settings: None,
             navigation: Default::default(),
             takes: vec![],
             agent: agent::Agent::new(),
@@ -316,11 +366,7 @@ impl Studio {
                 if let Some([undo, redo]) = s.history.take() {
                     self.pages.restore_history(undo, redo);
                 }
-                let same_song = ev.take
-                    && self
-                        .song
-                        .as_ref()
-                        .is_some_and(|old| old.rate == s.rate && old.frames == s.frames);
+                let same_song = ev.take && self.song.as_ref().is_some_and(|old| old.rate == s.rate);
                 if same_song {
                     let old = &self.song.as_ref().unwrap().tracks[self.track];
                     self.track =
@@ -474,12 +520,14 @@ impl Studio {
         let frame = self
             .song
             .as_ref()
-            .map_or(frame, |s| frame.min(s.frames - 1));
+            .map_or(frame, |s| frame.min(s.horizon - 1));
         if !self.playing {
             self.position = frame;
             return;
         }
-        if clear_range {
+        self.started = frame;
+        // Without a selection, Play covers the song and the silence after it.
+        if clear_range || (self.range.is_none() && self.order.is_empty()) {
             self.send(json!({"op":"play","frame":frame,"repeat":self.repeat}));
             return;
         }
@@ -502,11 +550,7 @@ impl Studio {
         // A previous start may still be priming. Resolve this intent with
         // its own visits even if that earlier request never took effect.
         let mut cmd = json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat});
-        cmd["visits"] = if self.range.is_some() || !self.order.is_empty() {
-            self.visits()
-        } else {
-            json!([[0, self.song.as_ref().unwrap().frames]])
-        };
+        cmd["visits"] = self.visits();
         self.send(cmd);
     }
 
@@ -514,7 +558,7 @@ impl Studio {
         if self.playing_file {
             return;
         }
-        let frame = frame.min(s.frames - 1);
+        let frame = frame.min(s.horizon - 1);
         let inside = self.range.is_some_and(|[a, b]| (a..b).contains(&frame))
             || s.regions
                 .iter()
@@ -525,6 +569,27 @@ impl Studio {
             self.order.clear();
         }
         self.jump(frame, clear);
+    }
+
+    /// Where a click on the Playlist ruler puts the playhead. Like FL Studio,
+    /// the time selection stays. After it the playhead goes to the same point
+    /// in the loop. Playback starts inside the selection, so a click before
+    /// it cues its start.
+    fn in_range(&self, frame: u64) -> u64 {
+        match self.range {
+            Some([a, _]) if frame < a => a,
+            Some([a, b]) if frame >= b => a + (frame - a).checked_rem(b - a).unwrap_or(0),
+            _ => frame,
+        }
+    }
+
+    /// Move the playhead from the Playlist ruler and keep the time selection.
+    fn cue_at(&mut self, s: &Song, frame: u64) {
+        if self.range.is_some() {
+            self.jump(self.in_range(frame), false);
+        } else {
+            self.seek_to(s, frame);
+        }
     }
 
     fn bounds(&self, s: &Song) -> Option<[u64; 2]> {
@@ -572,6 +637,21 @@ impl Studio {
         }
     }
 
+    /// Clear the selection and keep playing the whole song, as a double-click
+    /// on FL Studio's ruler does. Like a seek, the new start takes over from
+    /// one that is still being prepared.
+    fn release_range(&mut self) {
+        if !self.playing || self.playing_file {
+            return self.set_range(None);
+        }
+        let had = self.range.is_some() || !self.order.is_empty();
+        self.order.clear();
+        self.range = None;
+        if had {
+            self.jump(self.position, true);
+        }
+    }
+
     fn choose_track(&mut self, index: usize) {
         if self.track != index {
             self.track = index;
@@ -590,6 +670,7 @@ impl Studio {
             self.send(json!({"op":"stop"}));
         } else {
             self.playing = true;
+            self.started = self.position;
             self.status = "Starting…".into();
             let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
             if self.range.is_some() || !self.order.is_empty() {

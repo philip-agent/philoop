@@ -80,6 +80,7 @@ fn clip(start: u64, offset: u64) -> Edit {
         offset,
         fade_in: 0,
         fade_out: 0,
+        release: 0,
         level: [1.; 2],
         source: Source::Media(1),
     })

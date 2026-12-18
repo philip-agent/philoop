@@ -172,7 +172,8 @@ call can delay cancellation. A failed start never substitutes a cold jump.
   During playback the normal ramp continues across visits and loops.
   When a compatible change affects a later visit’s history, the scheduling
   thread prepares the replacement state before submitting the edit. The
-  running visit retains its live processor tail. A wrap restores the new
+  running visit retains its live processor tail, and so does the next
+  pass after the loop point. The next jump between visits restores the new
   pre-roll. Bypass and reconnect use the original insert slot. Cancel a
   transient audition explicitly. A graph that requires different hardware
   or incompatible processor state still needs a new preparation.

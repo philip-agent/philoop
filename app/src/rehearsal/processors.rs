@@ -58,10 +58,7 @@ fn simultaneous_build(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let first = request(
-        &mut agent,
-        json!({"op":"new","playlist":false,"seconds":1,"path":path}),
-    );
+    let first = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
     let mut d = desktop(dir);
     let original = first["files"].clone();
     let (rush, bloom) = if typed {

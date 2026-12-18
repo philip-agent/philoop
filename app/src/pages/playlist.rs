@@ -31,7 +31,11 @@ impl Studio {
                 self.pages.zoom = 0;
             }
             ui.toggle_value(&mut self.pages.curve_only, "Curves only");
-            if ui.button("Clear range").clicked() {
+            if ui
+                .button("Clear range")
+                .on_hover_text("Or double-click the ruler")
+                .clicked()
+            {
                 self.set_range(None);
             }
             ui.add(
@@ -51,6 +55,11 @@ impl Studio {
                 self.arrange(vec![l.edit()]);
                 self.pages.marker.clear();
             }
+            // The song ends on the bar line after its last note or clip.
+            // Releases and echoes ring on after it, and Export keeps them.
+            let bars = s.grid.index(s.frames).div_ceil(16);
+            ui.label(muted(format!("{bars} bars")))
+                .on_hover_text("Place anything after the End to make the song longer");
         });
         ui.horizontal_wrapped(|ui| {
             if let Some(at) = list.placements.get(&self.pages.place) {
@@ -85,7 +94,7 @@ impl Studio {
                     self.arrange(vec![l.edit(), json!({"path":["clips",self.pages.audio]})]);
                 }
             } else {
-                ui.label(muted("Click a lane to place the selected pattern. Drag across the ruler to select a range."));
+                ui.label(muted("Click a lane to place the selected pattern and right-click a clip to delete it. Click or drag the ruler to move the playhead, and Ctrl+drag it to select a range."));
             }
         });
         let lanes = list
@@ -108,21 +117,28 @@ impl Studio {
             } else {
                 curves.len() as f32 * 91.
             };
-        let width =
+        // Fit shows the song and eight empty bars. Scrolling right keeps
+        // adding empty bars, so anything can go anywhere.
+        let fit =
             (ui.available_width() - LABEL - 15.).max(160.) * 2_f32.powi(self.pages.zoom as i32);
-        ScrollArea::both().id_salt("playlist_canvas").drag_to_scroll(false).show(ui, |ui| {
+        let scale = f64::from(fit) / s.room as f64;
+        let ahead = s.grid.frame(s.grid.index(self.position) + 16);
+        let extent = s.room.max(self.pages.reach).max(ahead).min(s.horizon);
+        self.pages.extent = extent;
+        let width = (extent as f64 * scale) as f32;
+        let scroll = ScrollArea::both().id_salt("playlist_canvas").drag_to_scroll(false).show(ui, |ui| {
             let (sheet, _) = ui.allocate_exact_size(vec2(width + LABEL, height), Sense::hover());
             let p = ui.painter().clone();
             let x = sheet.left() + LABEL;
             let top = sheet.top();
             let y = top + 52.;
-            let frame_x = |frame: u64| x + width * (frame as f64 / s.frames as f64) as f32;
-            let at_frame = |at: f32| (((at - x) / width).clamp(0., 1.) as f64 * s.frames as f64).round() as u64;
+            let frame_x = |frame: u64| x + (frame as f64 * scale) as f32;
+            let at_frame = |at: f32| ((f64::from(at - x) / scale).max(0.).round() as u64).min(extent);
             let at_tick = |at: f32| {
                 let f = at_frame(at);
-                let next = s.ticks.partition_point(|v| *v < f).min(s.ticks.len() - 1);
-                let nearest = if next > 0 && f.saturating_sub(s.ticks[next - 1]) < s.ticks[next].saturating_sub(f) { next - 1 } else { next };
-                nearest as u64 * STEP
+                let i = s.grid.index(f);
+                let nearest = if s.grid.frame(i + 1) - f <= f - s.grid.frame(i) { i + 1 } else { i };
+                nearest * STEP
             };
             let at_lane = |at: f32| (((at - y) / HEIGHT).floor() as u16).min(lanes - 1);
             p.block(sheet, 5, rgb(0x191a1f));
@@ -130,23 +146,40 @@ impl Studio {
             p.block(ruler, 3, HEADER);
             p.bold(pos2(sheet.left() + 6., top + 34.), Align2::LEFT_CENTER, "BARS", 11., QUIET);
             let time = ui.interact(ruler, self.pages.drag_id(ui,s,"time"), Sense::click_and_drag());
-            if time.clicked() {
+            // Like FL Studio: click or drag the ruler to move the playhead,
+            // Ctrl+drag it to select a range, and double-click or Ctrl+click
+            // it to clear the range. Other clicks keep the range.
+            let ctrl = ui.input(|i| i.modifiers.command);
+            // A click just before a double-click makes egui count three.
+            if time.double_clicked() || time.triple_clicked() || (time.clicked() && ctrl) {
+                self.release_range();
+            } else if time.clicked() {
                 if let Some(at) = time.interact_pointer_pos() {
-                    self.seek_to(s, at_frame(at.x));
+                    self.cue_at(s, at_frame(at.x));
                 }
+            }
+            if time.drag_started() {
+                self.pages.selecting = ctrl;
             }
             let mut selection = self.range;
             if time.dragged() || time.drag_stopped() {
                 if let Some(at) = time.interact_pointer_pos() {
-                    let a = at_frame(at.x - displacement(&time).x);
-                    let b = at_frame(at.x);
-                    if a != b {
-                        selection=Some([a.min(b), a.max(b)]);
-                        // Preview the drag locally and replace the active loop
-                        // once, when the musician releases the ruler.
-                        if time.drag_stopped() {
-                            self.set_range(selection);
+                    if self.pages.selecting {
+                        // A range can reach into the tail and the empty bars.
+                        let a = at_frame(at.x - displacement(&time).x);
+                        let b = at_frame(at.x);
+                        if a != b {
+                            selection=Some([a.min(b), a.max(b)]);
+                            // Preview the drag locally and replace the active
+                            // loop once, when the musician releases the ruler.
+                            if time.drag_stopped() {
+                                self.set_range(selection);
+                            }
                         }
+                    } else if time.drag_stopped() {
+                        self.cue_at(s, at_frame(at.x));
+                    } else if !self.playing {
+                        self.position = self.in_range(at_frame(at.x));
                     }
                 }
             }
@@ -160,15 +193,10 @@ impl Studio {
                 let blank = ui.interact(area, self.pages.drag_id(ui,s,"empty"), Sense::click());
                 if blank.clicked() && !self.pages.pattern.is_empty() {
                     if let Some(at) = blank.interact_pointer_pos() {
-                        if let Some(pattern) = list.patterns.get(&self.pages.pattern) {
-                            let tick = at_tick(at.x);
-                            if tick.saturating_add(pattern.length) > (s.ticks.len() - 1) as u64 * STEP {
-                                self.status = "The pattern extends beyond the end of the song.".into();
-                            } else {
-                                let id = fresh_id();
-                                let place = Placement { pattern: self.pages.pattern.clone(), tick, lane: at_lane(at.y) };
-                                self.arrange(vec![json!({"path":["playlist","placements",id],"value":place})]);
-                            }
+                        if list.patterns.contains_key(&self.pages.pattern) {
+                            let id = fresh_id();
+                            let place = Placement { pattern: self.pages.pattern.clone(), tick: at_tick(at.x), lane: at_lane(at.y) };
+                            self.arrange(vec![json!({"path":["playlist","placements",id],"value":place})]);
                         }
                     }
                 }
@@ -178,16 +206,21 @@ impl Studio {
                     }
                 }
             }
-            let stride = (s.ticks.len() as f32 * 4. / width).ceil().max(1.) as usize;
-            let label_every = (s.ticks.len() as f32 * 32. / (width * 16.)).ceil().max(1.) as usize;
-            for (i, &frame) in s.ticks.iter().enumerate() {
-                if frame >= s.frames {
-                    break;
+            // Draw only the visible lines, at least four pixels apart. Bars
+            // are labelled at least 32 pixels apart.
+            let first = s.grid.index(at_frame(ui.clip_rect().left() - 32.));
+            let last = s.grid.index(at_frame(ui.clip_rect().right())) + 1;
+            let step = f64::from(frame_x(s.grid.frame(last)) - frame_x(s.grid.frame(first))) / (last - first) as f64;
+            let every = |px: f64| {
+                let mut n = 1u64;
+                while (n as f64) * step < px && n < 1 << 40 {
+                    n *= 2;
                 }
-                if i % stride != 0 && i % 16 != 0 {
-                    continue;
-                }
-                let at = frame_x(frame);
+                n
+            };
+            let (stride, label_every) = (every(4.), every(32.).max(16));
+            for i in (first / stride * stride..=last).step_by(stride as usize) {
+                let at = frame_x(s.grid.frame(i));
                 #[cfg(test)]
                 self.pages.probe(&format!("grid-{i}"),pos2(at,top+32.));
                 if at < ui.clip_rect().left() - 32. || at > ui.clip_rect().right() {
@@ -204,10 +237,17 @@ impl Studio {
                         rgb(0x27282e)
                     },
                 );
-                if i % (16 * label_every) == 0 {
+                if i % label_every == 0 {
                     p.bold(pos2(at + 5., top + 35.), Align2::LEFT_CENTER, &(1 + i / 16).to_string(), 12., WHITE);
                 }
             }
+            // Dim the empty bars after the end. Placing anything there makes
+            // the song longer. Playback runs on into them.
+            let end = frame_x(s.frames);
+            p.block(rect(end, top + 24., x + width - end, height - 24.), 0, Color32::from_black_alpha(46));
+            p.rule(pos2(end, top + 24.), pos2(end, y + total), QUIET);
+            p.text(pos2(end + 4., top + 11.), Align2::LEFT_CENTER, "End", strong(12.), QUIET);
+            self.pages.probe("song-end", pos2(end, top + 32.));
             for (name, &f) in &list.markers {
                 let at = frame_x(f);
                 let label = p.text(pos2(at + 4., top + 11.), Align2::LEFT_CENTER, name, strong(12.), COLORS[4]);
@@ -232,6 +272,11 @@ impl Studio {
                     }
                     let hit = ui.interact(r, self.pages.drag_id(ui,s,("place",id)), Sense::click_and_drag());
                     self.pages.probe(id, r.center());
+                    if hit.secondary_clicked() {
+                        // Right-click deletes a clip, as in FL Studio.
+                        self.arrange(vec![json!({"path":["playlist","placements",id]})]);
+                        continue;
+                    }
                     let tint = id_color(&place.pattern);
                     let selected = self.pages.place == *id;
                     p.block(r, 4, blend(BG, tint, if selected { 0.42 } else { 0.21 }));
@@ -274,6 +319,13 @@ impl Studio {
                         let r = rect(start + 1., y + lane as f32 * HEIGHT + 3., (frame_x(c.end) - start - 2.).max(3.), HEIGHT - 7.);
                         #[cfg(test)] self.pages.probe(&format!("clip-{}",c.id),r.center());
                         let hit = ui.interact(r, self.pages.drag_id(ui,s,("audio",&c.id)), Sense::click_and_drag());
+                        if hit.secondary_clicked() && !list.renders.values().any(|r| r.clip == c.id) {
+                            // Right-click deletes a clip, as in FL Studio.
+                            let mut l = list.clone();
+                            l.lanes.remove(&c.id);
+                            self.arrange(vec![l.edit(), json!({"path":["clips",c.id]})]);
+                            continue;
+                        }
                         let ink = p.with_clip_rect(r.intersect(ui.clip_rect()));
                         let color = COLORS[2];
                         p.block(r, 4, rgb(0x203f3a));
@@ -295,7 +347,7 @@ impl Studio {
                         }
                         if hit.drag_stopped() {
                             let delta = displacement(&hit);
-                            let a = if delta.x.abs() < 3. { c.start } else { at_frame(start + delta.x).min(s.frames - (c.end - c.start)) };
+                            let a = if delta.x.abs() < 3. { c.start } else { at_frame(start + delta.x).min(s.horizon - (c.end - c.start)) };
                             let mut l = list.clone();
                             l.lanes.insert(c.id.clone(), at_lane(r.center().y + delta.y));
                             let mut edits = vec![l.edit()];
@@ -324,6 +376,20 @@ impl Studio {
             let cursor = frame_x(self.position);
             p.rule(pos2(cursor, top + 24.), pos2(cursor, sheet.bottom()), ACCENT);
             p.circle_filled(pos2(cursor, top + 25.), 4., ACCENT);
+            // Ctrl+wheel zooms, as in FL Studio.
+            if ui.rect_contains_pointer(sheet) {
+                let zoom = ui.input(|i| i.zoom_delta());
+                if zoom > 1. {
+                    self.pages.zoom = (self.pages.zoom + 1).min(6);
+                } else if zoom < 1. {
+                    self.pages.zoom = self.pages.zoom.saturating_sub(1);
+                }
+            }
         });
+        // Near the right edge, add another screen of empty bars.
+        let view = scroll.inner_rect.width();
+        if scroll.state.offset.x + view >= scroll.content_size.x - 64. && extent < s.horizon {
+            self.pages.reach = extent + (f64::from(view) / scale) as u64;
+        }
     }
 }

@@ -24,16 +24,16 @@ fn hit(source: Source, stop: u64) -> Edit {
         level: [1.; 2],
         fade_in: 0,
         fade_out: 0,
+        release: 0,
     })
+}
+fn echo() -> Result<Delay> {
+    Delay::new(vec![(111, [0.75, -0.5]), (1301, [0.5; 2])], 1_000_000, 0)
 }
 fn delay() -> Result<Edit> {
     Ok(Edit::Insert {
         id: 0,
-        effect: Box::new(Delay::new(
-            vec![(111, [0.75, -0.5]), (1301, [0.5; 2])],
-            1_000_000,
-            0,
-        )?),
+        effect: Box::new(echo()?),
     })
 }
 
@@ -74,7 +74,9 @@ fn correct_patch_history_across_repeats_partial_starts_and_replacement() -> Resu
     assert_eq!(s.pull(16128 - 8027)?, all[8027..16128]);
     for _ in 0..2 {
         assert_eq!(s.pull(1248)?, all[15472..16720]);
-        assert_eq!(s.pull(1248)?, all[15472..16720]);
+        // Repeat keeps the oscillator and both echoes running. The pitch
+        // has settled, so the next pass sounds as if the song played on.
+        assert_eq!(s.pull(1248)?, all[16720..17968]);
         assert_eq!(s.pull(16128 - 5520)?, all[5520..16128]);
     }
     // Neither a stale edit nor a partially valid submission can replace the plan.
@@ -226,12 +228,27 @@ fn streamed_media_uses_independent_read_heads() -> Result<()> {
     )?;
     s.play(0, vec![[0, 300000]], false)?;
     let all = s.pull(262128)?;
+    // Repeat keeps the echoes of one pass ringing into the next. Feed the
+    // dry song up to the loop and then the loop again through a new echo.
+    let mut dry = Session::new(48000, 128, Output::Manual)?;
+    dry.wav(1, &path)?;
+    dry.submit(0, 1, vec![bus(0, None), hit(Source::Media(1), 300000)])?;
+    dry.play(0, vec![[0, 262128]], false)?;
+    let input = dry.pull(262128)?;
+    let mut echo = echo()?;
+    let looped: Vec<_> = input
+        .iter()
+        .chain(&input[262000..])
+        .enumerate()
+        .map(|(i, x)| echo.tick(i as u64, *x))
+        .collect();
+    assert_eq!(looped[..262128], all);
     for _ in 0..2 {
         let start = Instant::now();
         s.play_context_from(0, vec![[262000, 262128]], true, 0, 262000)?;
         eprintln!("streamed selection prime {:?}", start.elapsed());
         assert_eq!(s.pull(128)?, all[262000..]);
-        assert_eq!(s.pull(128)?, all[262000..]);
+        assert_eq!(s.pull(128)?, looped[262128..]);
     }
     Ok(())
 }
@@ -391,6 +408,7 @@ fn contextual_restart_uses_committed_gain_even_without_intervening_pulls() -> Re
             offset: 0,
             fade_in: 0,
             fade_out: 0,
+            release: 0,
             level: [1.; 2],
         })
     };

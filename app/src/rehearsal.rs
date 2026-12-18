@@ -21,6 +21,8 @@ pub struct Probes {
     pub wav_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
     pub saved: Option<(Instant, Instant)>,
+    /// Modifier keys held during the following frames.
+    pub modifiers: Modifiers,
 }
 impl Default for Probes {
     fn default() -> Self {
@@ -36,6 +38,7 @@ impl Default for Probes {
             wav_path: None,
             queues: vec![],
             saved: None,
+            modifiers: Modifiers::NONE,
         }
     }
 }
@@ -84,6 +87,7 @@ impl Desktop {
         let mut raw = RawInput {
             screen_rect: Some(rect(0., 0., 1536., 960.)),
             events,
+            modifiers: self.app.probes.modifiers,
             ..Default::default()
         };
         if close {
@@ -174,11 +178,46 @@ impl Desktop {
     fn reference(&self) -> Vec<[f32; 2]> {
         let path = self.dir.path().join("test.sqlite");
         let v = philoop::snapshot(&path, None).unwrap();
+        self.render(v["frames"].as_u64().unwrap())
+    }
+    /// Export through the dialog, with `path` in place of the file picker.
+    fn export_wav(&mut self, path: PathBuf) {
+        self.app.probes.wav_path = Some(path);
+        self.key(Key::E, Modifiers::COMMAND);
+        self.frame(vec![]);
+        let at = self.app.pages.probes["export-wav"];
+        self.motion(at);
+        self.button(at, true);
+        self.button(at, false);
+    }
+    /// `frames` of a range played on repeat by a separate Manual session,
+    /// starting with the song's history as the desktop does. Like FL
+    /// Studio, each pass carries the echoes of the one before.
+    fn looped(&self, range: [u64; 2], frames: usize) -> Vec<[f32; 2]> {
+        let path = &self.app.song.as_ref().unwrap().workspace;
+        let mut s =
+            Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
+        s.prepare(128, Output::Manual, philoop::starter::registry())
+            .unwrap();
+        let v = s.status();
+        s.command(json!({"op":"play","context":true,"epoch":v["epoch"],"version":v["version"],"expected":v["token"],"visits":[range],"repeat":true}))
+            .unwrap();
+        s.pull(frames).unwrap()
+    }
+    /// Play 40 passes of a loop this long, until the echoes of earlier
+    /// passes have settled and each pass sounds the same as the next.
+    fn settle_loop(&mut self, len: usize) {
+        self.pull(len * 40);
+    }
+    /// A fresh render from zero, which can run past the end of the song.
+    fn render(&self, stop: u64) -> Vec<[f32; 2]> {
+        let path = self.dir.path().join("test.sqlite");
+        let v = philoop::snapshot(&path, None).unwrap();
         philoop_music::render(
             &path,
             v["token"].as_str().unwrap(),
             0,
-            v["frames"].as_u64().unwrap(),
+            stop,
             philoop::starter::registry(),
         )
         .unwrap()
@@ -718,6 +757,63 @@ fn one_pencil_stroke_is_one_reversible_group() {
         1
     );
     assert_eq!(d.status()["can_undo"], false);
+}
+
+#[test]
+fn a_pencil_note_after_the_end_extends_a_growing_timeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"new","playlist":false,"bpm":120,"path":dir.path().join("test.sqlite")}),
+        Output::Manual,
+    )
+    .unwrap();
+    let mut d = Desktop { app, dir };
+    d.wait(|a| a.control.is_some() && a.song.is_some() && !a.opening());
+    d.frame(vec![]);
+    d.check();
+    let song = d.app.song.as_ref().unwrap();
+    assert_eq!((song.frames, song.room), (96000, 16 * 96000));
+    // Fit shows the one-bar song. Zoom out to the empty bars after it.
+    assert_eq!(d.app.canvas.span, 96000.);
+    d.app.canvas.span = song.room as f64;
+    d.frame(vec![]);
+    d.key(Key::Num2, Modifiers::NONE);
+    let field = d.app.probes.field;
+    let at = pos2(field.left() + field.width() * 11.5 / 16., field.center().y);
+    d.button(at, true);
+    d.button(at, false);
+    d.saved();
+    d.wait(|a| a.song.as_ref().unwrap().frames > 96000 && !a.reloading);
+    let song = d.app.song.as_ref().unwrap();
+    let note = song.tracks[d.app.track]
+        .notes
+        .iter()
+        .max_by_key(|n| n.end)
+        .unwrap();
+    assert!(note.start > 10 * 96000);
+    // The end is the bar line after the new note.
+    assert_eq!(song.frames % 96000, 0);
+    assert!(song.frames >= note.end && song.frames < note.end + 96000);
+    assert_eq!(song.room, song.frames + 8 * 96000);
+    d.key(Key::Z, Modifiers::COMMAND);
+    d.saved();
+    d.wait(|a| a.song.as_ref().unwrap().frames == 96000 && !a.reloading);
+    assert!(d.app.song.as_ref().unwrap().tracks[d.app.track]
+        .notes
+        .is_empty());
+    // Click the ruler past the end. The playhead goes there and plays on.
+    let at = pos2(field.left() + field.width() * 14.5 / 16., field.top() + 10.);
+    d.button(at, true);
+    d.button(at, false);
+    d.frame(vec![]);
+    let start = d.app.position;
+    assert!((14 * 96000..15 * 96000).contains(&start), "{start}");
+    d.space();
+    d.wait(|s| s.playing && !s.pending());
+    compare(&d.pull(4800), &d.render(start + 4800)[start as usize..]);
+    assert!(d.app.playing);
+    d.space();
 }
 
 #[test]

@@ -79,14 +79,10 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let frames = view["frames"].as_u64().context("Missing frames")?;
     let rate = view["rate"].as_u64().context("Missing rate")? as u32;
     let clock = music::Clock::new(rate, frames, score)?;
-    let mut ticks = vec![];
-    for i in 0..=65536 {
-        let frame = clock.position(&json!({"beat":i as f64 / 4.}))?;
-        ticks.push(frame.min(frames));
-        if frame >= frames {
-            break;
-        }
-    }
+    // The timeline continues past the end. Anything placed there makes the
+    // song longer, and playback runs on into the silence.
+    let room = room(&clock, frames)?;
+    let horizon = music::length::horizon(rate);
     let mut regions = vec![];
     for (name, interval) in score["regions"].as_object().into_iter().flatten() {
         let [start, end] = clock.span(score, interval)?;
@@ -176,8 +172,9 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
             }
         });
     let pages = if score.get("playlist").is_some() {
+        // Page edits past the end of the song are valid spans.
         let mut data = json!({"score":{"playlist":score["playlist"],"tracks":score["tracks"],"regions":score["regions"],"clips":score["clips"]},"bounds":{}, "miniatures":{},
-            "clock":[rate, frames, score["tempo"]]});
+            "clock":[rate, u64::MAX, score["tempo"]]});
         let root = path.parent().context("Missing song directory")?;
         let mut widths = HashMap::new();
         for track in &mut tracks {
@@ -226,8 +223,17 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     };
     Ok(
         json!({"pages":pages,"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
-        "undo":false,"redo":false,"frames":frames,"rate":rate,"bpm":bpm,"ticks":ticks,"tracks":tracks,"regions":regions}),
+        "undo":false,"redo":false,"frames":frames,"room":room,"horizon":horizon,"rate":rate,"bpm":bpm,"grid":[rate, horizon, score["tempo"]],"tracks":tracks,"regions":regions}),
     )
+}
+
+/// Fit shows sixteen bars of a short song and eight empty bars after a long one.
+fn room(clock: &music::Clock, frames: u64) -> Result<u64> {
+    let mut bars = 0;
+    while clock.position(&json!({"beat":bars * 4}))? < frames {
+        bars += 1;
+    }
+    clock.position(&json!({"beat":(bars + 8).max(16) * 4}))
 }
 
 #[derive(Default, serde::Deserialize)]

@@ -126,7 +126,9 @@ impl Studio {
     pub(super) fn curve_lane(&mut self, ui: &mut Ui, s: &Song, c: &Curve<'_>, r: Rect) {
         let p = ui.painter();
         let (lo, hi) = c.limits();
-        let px = |f: u64| r.left() + f as f32 / s.frames as f32 * r.width();
+        // Share the Playlist's horizontal scale, including the empty bars.
+        let extent = self.pages.extent.max(1);
+        let px = |f: u64| r.left() + (f as f64 / extent as f64) as f32 * r.width();
         let py = |v: f64| r.bottom() - r.height() * ((v - lo) / (hi - lo)).clamp(0., 1.) as f32;
         let tint = COLORS[1];
         p.block(r, 4, rgb(0x272331));
@@ -151,7 +153,8 @@ impl Studio {
                 Sense::click()
             },
         );
-        self.pages.probe(c.name, r.center());
+        self.pages
+            .probe(c.name, r.intersect(ui.clip_rect()).center());
         let mut points = c.node["events"].as_array().cloned().unwrap_or_default();
         let mut next_start = 0;
         let mut continuous = true;
@@ -197,8 +200,8 @@ impl Studio {
             return;
         }
         if let Some(cursor) = response.hover_pos() {
-            let frame = (((cursor.x - r.left()) / r.width()) as f64 * s.frames as f64) as u64;
-            let frame = frame.min(s.frames - 1);
+            let frame = (((cursor.x - r.left()) / r.width()) as f64 * extent as f64) as u64;
+            let frame = frame.min(extent - 1);
             let value =
                 lo + (hi - lo) * ((r.bottom() - cursor.y) / r.height()).clamp(0., 1.) as f64;
             p.circle_stroke(cursor, 4., Stroke::new(1_f32, WHITE));

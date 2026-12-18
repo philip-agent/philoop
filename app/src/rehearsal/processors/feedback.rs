@@ -6,7 +6,7 @@ fn new_song() -> Desktop {
     let dir = tempfile::tempdir().unwrap();
     request(
         &mut Desk::default(),
-        json!({"op":"new","playlist":false,"seconds":1,"path":dir.path().join("test.sqlite")}),
+        json!({"op":"new","playlist":false,"path":dir.path().join("test.sqlite")}),
     );
     desktop(dir)
 }
@@ -201,8 +201,7 @@ fn failed_export_survives_source_and_another_failure_in_one_frame() {
     let mut d = new_song();
     let path = d.dir.path().join("occupied.wav");
     fs::write(&path, b"original").unwrap();
-    d.app.probes.wav_path = Some(path.clone());
-    d.key(Key::E, Modifiers::COMMAND);
+    d.export_wav(path.clone());
     assert!(d.app.exporting);
     let version = d.dir.path().join("occupied.json");
     fs::write(&version, b"previous version").unwrap();
