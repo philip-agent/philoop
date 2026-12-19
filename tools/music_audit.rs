@@ -23,6 +23,7 @@ fn main() -> Result<()> {
             "-z",
             "--",
             "music",
+            "docs/arrangement.md",
             "audio/src/processor/reed.json",
             "tests/fixtures/processors/fold.json",
             "tests/fixtures/processors/pulse.*",
@@ -114,10 +115,9 @@ fn main() -> Result<()> {
                 }
             }
         }
-        if name.starts_with("music/docs/")
+        if name == "docs/arrangement.md"
             || name == "audio/src/processor/reed.json"
             || name.starts_with("tests/fixtures/processors/")
-            || name.starts_with("music/LICENSE-")
             || name == "music/README.md"
         {
             release.push(name);
@@ -151,56 +151,27 @@ fn main() -> Result<()> {
             "unexpected dependency {name}"
         );
     }
+    let described = philoop_music::project(Path::new("."), json!({"op":"describe"}))?;
+    ensure!(described["operations"].is_array(), "discovery failed");
     let mut files = json!({});
     if let Some(dir) = std::env::args_os().nth(1) {
         let dir = Path::new(&dir);
         fs::create_dir(dir)?;
-        let exe = format!("philoop-score{}", std::env::consts::EXE_SUFFIX);
-        let bin = std::env::current_exe()?
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(&exe);
-        // The headless CLI statically links the workspace audio engine.
-        for name in ["audio/LICENSE-MIT", "audio/LICENSE-APACHE"] {
+        // The workspace licenses cover the music library and the audio engine it links.
+        for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
             let dest = dir.join(name);
             fs::create_dir_all(dest.parent().unwrap())?;
             let mut src = fs::File::open(workspace.join(name))?;
             std::io::copy(&mut src, &mut fs::File::create_new(&dest)?)?;
             files[name] = json!(philoop_engine::batch::sha(&dest)?);
         }
-        release.push(&exe);
         for name in release {
             let dest = dir.join(name);
             fs::create_dir_all(dest.parent().unwrap())?;
-            let source = if name == exe {
-                bin.clone()
-            } else {
-                workspace.join(name)
-            };
-            let mut input = fs::File::open(source)?;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            if name == exe {
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                // Request only ordinary source permissions and let umask restrict them.
-                options.mode(input.metadata()?.permissions().mode() & 0o777);
-            }
-            std::io::copy(&mut input, &mut options.open(&dest)?)?;
+            let mut input = fs::File::open(workspace.join(name))?;
+            std::io::copy(&mut input, &mut fs::File::create_new(&dest)?)?;
             files[name] = json!(philoop_engine::batch::sha(&dest)?);
         }
-        let smoke = Command::new(dir.join(exe))
-            .arg("describe")
-            .env_clear()
-            .env("PATH", "")
-            .output()?;
-        ensure!(
-            smoke.status.success()
-                && serde_json::from_slice::<Value>(&smoke.stdout)?["operations"].is_array(),
-            "discovery failed"
-        );
     }
     let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps,"typed_dsp":retained,"release":files});
     println!("{}", serde_json::to_string_pretty(&report)?);

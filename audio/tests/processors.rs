@@ -1,14 +1,11 @@
 use anyhow::Result;
-use philoop_engine::{helper, Wave};
+use philoop_engine::Wave;
 use philoop_engine::{
     processor::*,
     session::{Edit, Fault, Output, Session},
 };
 use serde_json::Value;
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 fn reed() -> Spec {
     serde_json::from_str(include_str!("../src/processor/reed.json")).unwrap()
@@ -30,22 +27,17 @@ fn ev(frame: u64, index: u32, value: f32) -> Event {
 #[test]
 #[ignore = "trusted source builds with clang, wasm-ld and Faust"]
 fn native_proof() -> Result<()> {
-    let file = "src/processor/reed.json";
-    let digest = reed().digest();
-    let build_stage = |auth: &str| {
-        helper(env!("CARGO_BIN_EXE_philoop-render"))
-            .args(["processor-build", file, "--authorize", auth])
-            .output()
+    let spec = reed();
+    let digest = spec.digest();
+    let tools = Toolchain::discover();
+    assert!(tools.compile(&spec, "wrong").is_err());
+    let built = tools.compile(&spec, &digest)?;
+    let stage = Stage {
+        spec: spec.clone(),
+        artifact: built.archive()?,
+        events: vec![],
     };
-    assert!(!build_stage("wrong")?.status.success());
-    let output = build_stage(&digest)?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stage: Stage = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(stage.spec, reed());
+    assert_eq!(stage.spec, spec);
     let a = Program::restore(&stage.spec, &stage.artifact)?;
     let b = build(&fold())?;
     let mut s = Session::new(48000, 128, Output::Manual)?;
@@ -180,15 +172,7 @@ fn inspect_is_data_only_and_bad_requests_fail_before_spawn() -> Result<()> {
     s.latency = 0;
     s.controls[0].name = s.controls[1].name.clone();
     assert!(s.validate().is_err());
-    let report = helper(env!("CARGO_BIN_EXE_philoop-render"))
-        .args(["processor-inspect", "src/processor/reed.json"])
-        .env("PATH", "")
-        .output()?;
-    assert!(report.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&report.stdout)?["digest"],
-        old
-    );
+    assert_eq!(reed().digest(), old);
     Ok(())
 }
 
@@ -266,28 +250,11 @@ fn revise_replay_and_export() -> Result<()> {
     eprintln!("paced 64 {:?}", live.timing());
 
     let temp = tempfile::tempdir()?;
-    let file = temp.path().join("song.json");
     let output = temp.path().join("song.wav");
-    fs::write(&file, serde_json::to_vec(&chain)?)?;
-    let render = |auth: &str| {
-        helper(env!("CARGO_BIN_EXE_philoop-render"))
-            .env("PATH", "")
-            .env("PHILOOP_FAUST", "missing")
-            .args(["processor-render"])
-            .arg(&file)
-            .args(["--authorize", auth, "--wav"])
-            .arg(&output)
-            .output()
-    };
-    assert!(!render("wrong")?.status.success());
+    assert!(chain.export("wrong", &output).is_err());
     assert!(!output.exists());
-    let done = render(&digest)?;
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    assert!(!render(&digest)?.status.success());
+    chain.export(&digest, &output)?;
+    assert!(chain.export(&digest, &output).is_err());
     assert_eq!(
         Wave::open(&output)?.read(0, expected.len())?,
         expected.as_flattened()

@@ -983,7 +983,6 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                         "voices":["Keys","Pad","Bass","Pluck"],"delay":"frames",
                         "sha256":&*crate::starter::DIGEST},
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"history":"refresh at discontinuity"},
-                    "modes":["--session","--follow","--pcm"],
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
                     "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"]},

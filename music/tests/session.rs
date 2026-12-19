@@ -332,31 +332,12 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
     s.prepare(128, Output::Manual, Registry::default())?;
     assert!(s.audition_note(0, &riff, &registry)?);
     same(&s.pull(14400)?, &song[..14400]);
-    // Programs hear the same Sampler note through philoop-score.
-    let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(&path)
-        .arg("--session")
-        .env("PATH", "")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()?;
-    let mut pipe = child.stdin.take().unwrap();
-    for cmd in [
-        json!({"op":"open","expected":token,"actor":"program"}),
-        json!({"op":"prepare_audition"}),
-        json!({"op":"audition_note","epoch":0,"note":kick}),
-        json!({"op":"pull","frames":2400}),
-    ] {
-        use std::io::Write;
-        writeln!(pipe, "{cmd}")?;
-    }
-    drop(pipe);
-    let replies = String::from_utf8(child.wait_with_output()?.stdout)?
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(replies[2]["sounded"], true, "{replies:?}");
-    let heard: Vec<[f32; 2]> = serde_json::from_value(replies[3]["audio"].clone())?;
+    // A fresh Session hears the same Sampler note via prepare_audition alone.
+    let mut fresh = Session::open_native(&path, "program", Stop::default())?;
+    assert_eq!(fresh.status()["token"], token);
+    fresh.prepare_audition(128, Output::Manual)?;
+    assert!(fresh.audition_note(0, &kick, &Registry::default())?);
+    let heard = fresh.pull(2400)?;
     same(&heard, &song[96000..98400]);
     // After Stop, an old click no longer sounds.
     s.stop_handle().stop();

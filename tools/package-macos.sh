@@ -26,7 +26,7 @@ version=$(cargo metadata --no-deps --locked --format-version 1 |
     jq -er '.packages[] | select(.name=="philoop") | .version')
 cargo build --workspace --locked --release --bins --message-format=json-render-diagnostics > "$scratch/build.jsonl"
 # The desktop runs alone in MacOS. Every other program is a helper.
-for tool in philoop philoop-agent philoop-output philoop-python philoop-render philoop-score; do
+for tool in philoop philoop-agent philoop-output philoop-python; do
     source=$(jq -ers --arg tool "$tool" '.[] | select(.reason=="compiler-artifact" and
         .target.name==$tool and .target.kind==["bin"] and .executable) | .executable' "$scratch/build.jsonl")
     [[ $(lipo -archs "$source") == "$arch" ]]
@@ -37,9 +37,7 @@ done
 
 # Ship the same editable instruments, project guides and licenses as on Windows.
 git ls-files -- README.md AGENTS.md PHILOSOPHY.md LICENSE-APACHE LICENSE-MIT \
-    docs/editor.md docs/agent-api.md docs/testing.md \
-    {audio,music}/{AGENTS.md,README.md,LICENSE-APACHE,LICENSE-MIT} \
-    'audio/docs/*.md' 'music/docs/*.md' \
+    'docs/*.md' \
     app/src/templates/{bloom,cross,dusk,lift,rush}.json app/src/templates/{flare,veil}.py > "$scratch/resources"
 while IFS= read -r file; do
     mkdir -p "$resources/$(dirname "$file")"
@@ -92,10 +90,6 @@ export PHILOOP_PYTHON_COMPILER="$helpers_copy/philoop-python"
 (
     cd "$scratch"
     export PHILOOP_HOME="$scratch/Test Songs"
-    "$helpers_copy/philoop-score" describe > /dev/null
-    "$helpers_copy/philoop-render" describe --section transport |
-        jq -e '.device_support == true and .binary_present == true and
-            (.commands | contains(["play", "rehearse"]))' > /dev/null
     if message=$("$helpers_copy/philoop-output" philoop-output-v1 2>&1); then exit 1; fi
     [[ $message == "missing device mapping" ]]
     "$copy/Contents/MacOS/philoop" --check-desktop --demo --play |

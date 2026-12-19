@@ -4,14 +4,14 @@ Use one session to audition changes against continuing signals. A producer resol
 its own time units, events, stereo levels and routing before submission. The
 session accepts an executable schedule in memory. Keep the editable score,
 processor code, input identities and decisions separately. Philoop [projects](format.md),
-[Batch](design.md) and the existing [Live transport](transport.md) work without
+Batch and the Live transport work without
 creating a session. A Rust kernel that needs the entire song can still be
 edited, saved, inspected, rendered, verified and checked out. A failed
 playback admission never prints, replaces, bypasses or changes that node.
 
 ## Bypassing an insert
 
-The [`route_effect` operation](../../docs/agent-api.md#playlist-operations) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
+The [`route_effect` operation](agent-api.md#playlist-operations) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
 
 While a live patch is parked, its dry signal passes unchanged. Each frame the session advances that patch once with silent input. Feedback rings decay on time, filter history follows silence and oscillators and automation keep running. A dry hit during bypass never enters the delayed signal. The patch costs one normal graph evaluation per sample while parked. Reconnecting requires no catch-up or file access. The change is immediate and can click if the dry and processed samples differ.
 
@@ -57,7 +57,7 @@ fn example() -> anyhow::Result<()> {
 thread that needs to cut output, including before startup. Only one device
 session at a time may attach to a handle.
 
-Run `philoop-render describe --section playback` to inspect limits. Rust samples are interleaved pairs of f32. All spans
+Rust samples are interleaved pairs of f32. All spans
 are absolute integer [start, stop) frames, all identifiers are u64, and
 bus, hit and media IDs have independent namespaces.
 
@@ -79,7 +79,7 @@ retain their separate applied journals and dry capture.
 | `Level` | `level` with id, level, optional ramp | Two linear amplitudes after the insert. Resolve pan, mute and gain into the pair. |
 | `Put(Hit)` | `put` with id, bus, start, stop, media and optional offset, speed, fade_in, fade_out, release, level | Insert or replace by hit ID, including a change of start, bus, source or end. `release` counts the frames at the end that sound after the note ends. |
 | `Remove(id)` | `remove` with the integer hit ID | Remove only that interval. Unknown IDs fail. |
-| `Insert` | `patch` with id, graph, frames | Install a [Live graph](live.md) compiled with two inputs, no backing and stereo output. A mono output broadcasts. |
+| `Insert` | `patch` with id, graph, frames | Install a Live graph compiled with two inputs, no backing and stereo output. A mono output broadcasts. |
 | `Insert` | `delay` with id, taps, end, optional fade | Add taps [positive frame delay, [left, right]] to the dry stereo input. Optional final fade to zero at end minus one. |
 | `Control` | `control` with id, name, value and optional ramp | Set a named insert control without replacing the processor or restarting its history. |
 | `Patch` | Bus ID, optional previous slot and prepared patch | Carry compatible state through a move or [temporary bypass](#bypassing-an-insert). |
@@ -146,7 +146,7 @@ render-time work, including reset and set. No allocation, locks, file access,
 panics or foreign runtime calls. A caller can prepare new kernels and compile
 patches on another thread before submission. The host is responsible for
 verifying equivalence, trust and CPU cost. No automatic interpretation of
-external plugin code occurs. Use the [monitor worker](monitor.md)
+external plugin code occurs. Use the monitor worker
 for eligible isolated effects on the recording transport.
 
 ### Meters
@@ -298,7 +298,7 @@ alternative to a cold seek. It needs the same authorized, prepared session.
   with its running history, and so does the next pass after the loop
   point. The next jump between visits uses the revised prefix.
   Level changes alone skip this preparation. An incompatible layout can
-  require a new session. See [score playback](../../music/docs/native.md#in-context-playback).
+  require a new session.
 * A contextual start settles earlier bus ramps to their
   committed targets once. Later changes still ramp across visit boundaries.
   Preparation uses committed target levels, scheduled events

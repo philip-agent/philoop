@@ -10,14 +10,8 @@ $Audits = @('tools/audit.ps1','tools/audio_audit.rs','tools/music_audit.rs')
 $Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|PHILOOP_PYTHON(?!_COMPILER)|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
 function Assert-PhiloopPlayback([string]$Folder) {
-    $Transport = & (Join-Path $Folder 'philoop-render.exe') describe --section transport | ConvertFrom-Json
-    if ($LASTEXITCODE -or $Transport.device_support -isnot [bool] -or !$Transport.device_support -or
-        $Transport.binary_present -isnot [bool] -or !$Transport.binary_present -or
-        $Transport.commands -cnotcontains 'play' -or $Transport.commands -cnotcontains 'rehearse') {
-        throw 'Packaged transport lacks playback support.'
-    }
-    # CLI discovery only checks that a sibling exists. The real output handler
-    # rejects a missing mapping before it can attach or access a device.
+    # The real output handler rejects a missing mapping before it can attach or
+    # access a device, while a file-only build does not recognize philoop-output-v1.
     $Start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Folder 'philoop-output.exe'), 'philoop-output-v1')
     $Start.UseShellExecute = $false
     $Start.CreateNoWindow = $true
@@ -76,18 +70,16 @@ try {
         throw 'Expected only the root workspace lockfile.'
     }
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','AGENTS.md','README.md',
-        'docs/editor.md','docs/agent-api.md','docs/testing.md','tools/audit.ps1','tools/package.ps1','tools/package-macos.sh',
+        'docs/editor.md','docs/agent-api.md','docs/processors.md','docs/testing.md','tools/audit.ps1','tools/package.ps1','tools/package-macos.sh',
         'app/src/actions.rs','app/src/bench.rs','app/src/bridge.rs',
         'app/src/lib.rs','app/src/mcp.rs','app/src/typed.rs','app/src/rehearsal/processors.rs','app/src/rehearsal/processors/feedback.rs',
         'app/src/rehearsal/processors/python.rs','app/tests/native.rs','app/tests/playlist_agent.rs','Cargo.toml','Cargo.lock',
-        'audio/AGENTS.md','audio/README.md','tests/fixtures/processors/arc.json',
-        'tests/fixtures/processors/glaze.json','audio/src/cli.rs','audio/src/lib.rs','audio/src/processor/build.rs',
-        'audio/src/processor/mod.rs','audio/tests/python_dsp.rs','audio/docs/agents-research.md',
-        'audio/docs/engines.md','audio/docs/monitor.md','audio/docs/processors.md','audio/docs/validation.md',
+        'tests/fixtures/processors/arc.json',
+        'tests/fixtures/processors/glaze.json','audio/src/lib.rs','audio/src/processor/build.rs',
+        'audio/src/processor/mod.rs','audio/tests/python_dsp.rs',
         'audio/python-compiler/Cargo.toml','audio/python-compiler/src/main.rs','audio/python-compiler/src/profile.rs',
-        'audio/sandbox/Dockerfile','audio/sandbox/Dockerfile.dockerignore','music/AGENTS.md','music/README.md',
         'music/src/program.rs','music/src/workspace.rs','music/tests/project.rs','music/tests/typed_python.rs',
-        'music/docs/authoring.md','music/docs/port.md','tests/fixtures/processors/pulse.json',
+        'tests/fixtures/processors/pulse.json',
         'tests/fixtures/processors/shimmer.json') + $Audits + $EngineInputs
     foreach ($File in $Files) {
         if ($File -cnotin $LanguageFiles -and $File -cnotin $TypedFiles -and
@@ -124,26 +116,11 @@ try {
     if ($Package) {
         if ($Triple -notmatch '-windows-') { throw 'The portable package requires a Windows host.' }
         $HostRelease = Join-Path $Main.target_directory "$Triple/release"
-        $Expected = $TypedFiles + @('philoop.exe','bin/philoop-agent.exe','bin/philoop-score.exe','bin/philoop-render.exe','bin/philoop-output.exe','bin/philoop-python.exe',
+        $Expected = $TypedFiles + @('philoop.exe','bin/philoop-agent.exe','bin/philoop-output.exe','bin/philoop-python.exe',
             'README.md','AGENTS.md','PHILOSOPHY.md','docs/editor.md','docs/agent-api.md','docs/testing.md',
+            'docs/arrangement.md','docs/format.md','docs/processors.md','docs/session.md',
             'LICENSE-APACHE','LICENSE-MIT','app/src/templates/rush.json','app/src/templates/bloom.json',
-            'app/src/templates/cross.json','app/src/templates/dusk.json','app/src/templates/lift.json',
-            'music/LICENSE-APACHE','music/LICENSE-MIT','audio/LICENSE-APACHE','audio/LICENSE-MIT')
-        $Expected += @(
-            'audio/AGENTS.md','audio/README.md','audio/docs/agents-research.md',
-            'audio/docs/checkpoints.md','audio/docs/clap.md','audio/docs/design.md',
-            'audio/docs/engines.md','audio/docs/feedback.md','audio/docs/format.md',
-            'audio/docs/incremental.md','audio/docs/live.md','audio/docs/midi.md',
-            'audio/docs/monitor.md','audio/docs/processors.md','audio/docs/revisions.md',
-            'audio/docs/sandbox.md','audio/docs/session.md','audio/docs/storage.md',
-            'audio/docs/transport.md','audio/docs/validation.md','audio/docs/vst3.md',
-            'music/AGENTS.md','music/README.md','music/docs/alignment.md',
-            'music/docs/arrangement.md','music/docs/authoring.md','music/docs/listening.md',
-            'music/docs/live.md','music/docs/mixer.md','music/docs/native.md',
-            'music/docs/notes.md','music/docs/output.md','music/docs/playback.md',
-            'music/docs/port.md','music/docs/session.md',
-            'music/docs/workspace.md'
-        )
+            'app/src/templates/cross.json','app/src/templates/dusk.json','app/src/templates/lift.json')
         $Actual = @(Get-ChildItem -LiteralPath $Package -Force -Recurse | ForEach-Object {
             if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Link in package' }
             if (!$_.PSIsContainer) { $_.FullName.Substring($Package.Length + 1).Replace('\','/') }

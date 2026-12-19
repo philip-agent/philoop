@@ -31,22 +31,14 @@ try {
     # Musicians open philoop.exe. Every other program is a helper in bin.
     New-Item -ItemType Directory -Path (Join-Path $Out 'bin') | Out-Null
     [System.IO.File]::Copy((Join-Path $Release 'philoop.exe'), (Join-Path $Out 'philoop.exe'), $false)
-    foreach ($File in 'philoop-agent.exe', 'philoop-score.exe', 'philoop-render.exe', 'philoop-output.exe', 'philoop-python.exe') {
+    foreach ($File in 'philoop-agent.exe', 'philoop-output.exe', 'philoop-python.exe') {
         [System.IO.File]::Copy((Join-Path $Release $File), (Join-Path $Out "bin/$File"), $false)
     }
     New-Item -ItemType Directory -Path (Join-Path $Out 'docs') | Out-Null
-    foreach ($File in 'README.md', 'AGENTS.md', 'PHILOSOPHY.md', 'LICENSE-APACHE', 'LICENSE-MIT',
-            'docs/editor.md', 'docs/agent-api.md', 'docs/testing.md') {
+    $Docs = git ls-files -- 'docs/*.md'
+    if ($LASTEXITCODE) { throw 'Cannot list docs reference files.' }
+    foreach ($File in @('README.md', 'AGENTS.md', 'PHILOSOPHY.md', 'LICENSE-APACHE', 'LICENSE-MIT') + @($Docs)) {
         [System.IO.File]::Copy((Join-Path $Repo $File), (Join-Path $Out $File), $false)
-    }
-    foreach ($Component in 'audio','music') {
-        New-Item -ItemType Directory -Path (Join-Path $Out $Component) | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $Out "$Component/docs") | Out-Null
-        $Manuals = git ls-files -- "$Component/docs/*.md"
-        if ($LASTEXITCODE) { throw "Cannot list $Component reference files." }
-        foreach ($File in @('LICENSE-APACHE','LICENSE-MIT','README.md','AGENTS.md') + @($Manuals | ForEach-Object { $_.Substring($Component.Length + 1) })) {
-            [System.IO.File]::Copy((Join-Path $Repo "$Component/$File"), (Join-Path $Out "$Component/$File"), $false)
-        }
     }
     $Templates = Join-Path $Out 'app/src/templates'
     New-Item -ItemType Directory -Path $Templates | Out-Null
@@ -54,10 +46,6 @@ try {
         [System.IO.File]::Copy((Join-Path $Repo "app/src/templates/$File"), (Join-Path $Templates $File), $false)
     }
     & (Join-Path $PSScriptRoot 'audit.ps1') -Package $Out
-    foreach ($Tool in 'philoop-score.exe','philoop-render.exe') {
-        & (Join-Path $Out "bin/$Tool") describe | Out-Null
-        if ($LASTEXITCODE) { throw "Packaged $Tool discovery failed." }
-    }
     $PreviousPackage = $env:PHILOOP_PACKAGE
     $PreviousCompiler = $env:PHILOOP_PYTHON_COMPILER
     try {

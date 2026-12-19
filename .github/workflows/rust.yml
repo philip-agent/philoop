@@ -55,13 +55,12 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           export PHILOOP_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
           export PHILOOP_OUTPUT="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
-          export PHILOOP_RENDER="$GITHUB_WORKSPACE/target/release/philoop-render$suffix"
           mkdir dist-audio
-          cp audio/LICENSE-APACHE audio/LICENSE-MIT "target/release/philoop-render$suffix" "target/release/philoop-output$suffix" dist-audio/
+          cp LICENSE-APACHE LICENSE-MIT "target/release/philoop-output$suffix" dist-audio/
           cargo run -p philoop-engine --locked --release --example audio_audit -- "$GITHUB_WORKSPACE/dist-audio"
           cargo test -p philoop-engine --locked --release --test python_dsp -- --include-ignored
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
-          cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
+          cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
           cargo test -p philoop --locked --release --test playlist_agent typed_python -- --ignored
@@ -71,11 +70,9 @@ jobs:
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           cargo test -p philoop-engine --locked --release --no-default-features --target-dir target/file-only
-          for tool in philoop-render philoop-output; do
-            cmp "dist-audio/$tool$suffix" "target/release/$tool$suffix"
-          done
-          "target/file-only/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":false'
-          "target/release/philoop-render$suffix" describe --section transport | grep -F '"device_support":true'
+          cmp "dist-audio/philoop-output$suffix" "target/release/philoop-output$suffix"
+          if message=$("target/file-only/release/philoop-output$suffix" devices 2>&1); then exit 1; fi
+          test "$message" = "built without audio device support"
           if message=$("target/release/philoop-output$suffix" philoop-output-v1 2>&1); then exit 1; fi
           test "$message" = "missing device mapping"
       - if: runner.os == 'Windows'
@@ -88,8 +85,6 @@ jobs:
           cargo test --locked --release --bin philoop typed_python -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/package-paths.ps1 -Scratch ./dist/package-regression
-      - if: runner.os == 'Linux'
-        run: docker build -f audio/sandbox/Dockerfile .
       - if: runner.os == 'macOS'
         name: Upload the verified Mac development build
         uses: actions/upload-artifact@v7

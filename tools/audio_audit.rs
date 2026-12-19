@@ -96,11 +96,8 @@ fn main() -> Result<()> {
                             | "../tests/fixtures/processors/glaze.json"
                             | "src/processor/mod.rs"
                             | "src/processor/build.rs"
-                            | "src/cli.rs"
                             | "src/lib.rs"
                             | "tests/python_dsp.rs"
-                            | "sandbox/Dockerfile"
-                            | "sandbox/Dockerfile.dockerignore"
                     ),
                 "{path}: unexpected language reference"
             );
@@ -267,7 +264,7 @@ fn main() -> Result<()> {
             );
         }
         actual.sort();
-        let mut expected: Vec<_> = ["philoop-render", "philoop-output"]
+        let mut expected: Vec<_> = ["philoop-output"]
             .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
             .into();
         expected.extend(["LICENSE-APACHE".to_owned(), "LICENSE-MIT".to_owned()]);

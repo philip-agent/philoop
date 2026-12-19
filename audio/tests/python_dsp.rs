@@ -1,8 +1,7 @@
 //! The standard host suite is interpreter-free. These trusted compiler tests
 //! require explicit opt-in.
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use philoop_engine::{
-    helper,
     processor::*,
     session::{Edit, Effect, Output, Session},
     Wave,
@@ -61,7 +60,7 @@ fn render(chain: &Chain, block: usize) -> Result<Vec<[f32; 2]>> {
 #[ignore = "trusted typed Python builds, no interpreter needed"]
 fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
     use philoop_engine::batch;
-    use serde_json::{json, Value};
+    use serde_json::json;
     let dir = tempfile::tempdir()?;
     let voice = build(&arc())?;
     let mut ids = Vec::new();
@@ -72,18 +71,16 @@ fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
         ids.push(batch::digest(&project)?);
         fs::write(dir.path().join(file), serde_json::to_vec(&project)?)?;
     }
+    let inputs = vec![
+        json!({"path": dir.path().join("a.json")}),
+        json!({"path": dir.path().join("b.json")}),
+    ];
     let run = |auth: &[&str]| {
-        let mut cmd = helper(env!("CARGO_BIN_EXE_philoop-render"));
-        cmd.current_dir(dir.path())
-            .env("PATH", "")
-            .env_remove("PHILOOP_PYTHON_COMPILER")
-            .args([
-                "batch", "a.json", "b.json", "--store", "runs", "--jobs", "2",
-            ]);
-        for id in auth {
-            cmd.args(["--authorize", id]);
+        let mut req = json!({"store": dir.path().join("runs")});
+        if !auth.is_empty() {
+            req["authorize"] = json!(auth);
         }
-        cmd.output()
+        batch::jobs::batch(req, inputs.clone(), 2)
     };
     let (a, b) = (ids[0].as_str(), ids[1].as_str());
     let wrong = "0".repeat(64);
@@ -95,16 +92,11 @@ fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
         vec![&wrong, b],
         vec![b, b],
     ] {
-        let failure = run(&missing)?;
-        assert!(!failure.status.success());
-        assert!(
-            String::from_utf8_lossy(&failure.stderr).contains("processor project not authorized")
-        );
+        let err = run(&missing).unwrap_err().to_string();
+        assert!(err.contains("processor project not authorized"), "{err}");
         assert!(!dir.path().join("runs").exists());
     }
-    let success = run(&[b, a])?;
-    ensure!(success.status.success(), "{success:?}");
-    let jobs: Value = serde_json::from_slice(&success.stdout)?;
+    let jobs = run(&[b, a])?;
     for (i, id) in ids.iter().enumerate() {
         let path = std::path::Path::new(jobs[i]["project"].as_str().unwrap());
         assert_eq!(&batch::digest(&batch::read_json(path)?)?, id);
@@ -121,19 +113,9 @@ fn batch_approves_each_distinct_project_before_any_render() -> Result<()> {
 #[ignore = "trusted typed Python builds, no interpreter needed"]
 fn mono_take_and_stereo_stage_match_scalar_history_and_replay() -> Result<()> {
     use philoop_engine::batch::{self, Signal};
-    use serde_json::{json, Value};
+    use serde_json::json;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let cli = |args: &[&str]| -> Result<Value> {
-        let r = helper(env!("CARGO_BIN_EXE_philoop-render"))
-            .current_dir(root)
-            .env("PATH", "")
-            .env_remove("PHILOOP_PYTHON_COMPILER")
-            .args(args)
-            .output()?;
-        ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
-        Ok(serde_json::from_slice(&r.stdout)?)
-    };
     let frames = 1031;
     let mut dry = Signal::new(1, frames)?;
     let mut wet = Signal::new(2, frames)?;
@@ -154,25 +136,27 @@ fn mono_take_and_stereo_stage_match_scalar_history_and_replay() -> Result<()> {
     batch::write_wave(&root.join("mono.wav"), 48000, &dry)?;
     batch::write_wave(&root.join("answer.wav"), 48000, &wet)?;
     let fx = stage(&build(&glaze())?, vec![e(512, 0, 0.75), e(1030, 0, 0.25)])?;
+    let chain = json!([{"op":"processor","stage":fx}]);
+    let chain_digest = batch::digest(&chain)?;
     for graph in [false, true] {
         let take = format!("take-{graph}.wav");
         let live = format!("live-{graph}.wav");
         let replay = format!("replay-{graph}.wav");
-        let mut q = json!({"action":"session","mode":"rehearse","source":"mono.wav","take":take,
-            "monitor_file":live,"slots":2,"effects":[{"op":"processor","stage":fx}]});
+        let mut q = json!({
+            "action":"session","mode":"rehearse","wait":true,
+            "binary":env!("CARGO_BIN_EXE_philoop-output"),
+            "root":root,"source":root.join("mono.wav"),"take":root.join(&take),
+            "monitor_file":root.join(&live),"slots":2,"effects":chain
+        });
         if graph {
             q["graph"] = json!({"nodes":{"l":{"op":"input","channel":0},"r":{"op":"input","channel":1}},
                                 "outputs":["l","r"]});
         }
-        fs::write(root.join("session.json"), serde_json::to_vec(&q)?)?;
-        assert!(cli(&["request", "session.json", "--authorize", "wrong"]).is_err());
+        q["authorize"] = json!("wrong");
+        assert!(batch::session::run(&q).is_err());
         assert!(!root.join(&take).exists());
-        let report = cli(&[
-            "request",
-            "session.json",
-            "--authorize",
-            &batch::digest(&q)?,
-        ])?;
+        q["authorize"] = json!(chain_digest);
+        let report = batch::session::run(&q)?;
         assert_eq!(report["complete"], true);
         assert_eq!(report["gaps"], json!([]));
         assert_eq!(report["channels"], 1);
@@ -188,17 +172,21 @@ fn mono_take_and_stereo_stage_match_scalar_history_and_replay() -> Result<()> {
         } else {
             json!({"action":"monitor_project","source":take,"config":report["effects"]})
         };
-        fs::write(root.join("rebuild.json"), serde_json::to_vec(&build)?)?;
-        let project = cli(&["request", "rebuild.json"])?;
-        fs::write(root.join("replay.json"), serde_json::to_vec(&project)?)?;
-        cli(&[
-            "render",
-            "replay.json",
-            "--authorize",
-            &batch::digest(&project)?,
-            "--wav",
-            &replay,
-        ])?;
+        let project = batch::run(build, &mut |_| anyhow::bail!("unexpected callback"))?;
+        let rendered = batch::jobs::render(&json!({
+            "action":"host_render",
+            "project":project,
+            "root":root,
+            "store":root.join(".philoop"),
+            "authorize":batch::digest(&project)?
+        }))?;
+        batch::export(
+            std::path::Path::new(rendered["manifest"].as_str().unwrap()),
+            &root.join(&replay),
+            None,
+            false,
+            false,
+        )?;
         for (reference, actual) in [
             ("mono.wav", take),
             ("answer.wav", live),
@@ -237,14 +225,6 @@ fn inspect_sources_without_tools() -> Result<()> {
         .unwrap()
         .to_string()
         .contains("PHILOOP_PYTHON_COMPILER"));
-    let report = helper(env!("CARGO_BIN_EXE_philoop-render"))
-        .env("PATH", "")
-        .env_remove("PHILOOP_PYTHON_COMPILER")
-        .args(["describe", "--section", "processors"])
-        .output()?;
-    let info: serde_json::Value = serde_json::from_slice(&report.stdout)?;
-    assert_eq!(info["python"]["compiler_found"], false);
-    assert_eq!(info["archive_playback"], true);
     Ok(())
 }
 
@@ -307,23 +287,8 @@ fn python_edits_and_cold_archive() -> Result<()> {
     assert_eq!(session.pull(256)?, a[..256]);
 
     let dir = tempfile::tempdir()?;
-    let file = dir.path().join("chain.json");
     let out = dir.path().join("play.wav");
-    fs::write(&file, serde_json::to_vec(&chain)?)?;
-    let done = helper(env!("CARGO_BIN_EXE_philoop-render"))
-        .current_dir(dir.path())
-        .env("PATH", "")
-        .env_remove("PHILOOP_PYTHON_COMPILER")
-        .args(["processor-render"])
-        .arg(&file)
-        .args(["--authorize", &old, "--wav"])
-        .arg(&out)
-        .output()?;
-    ensure!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
+    chain.export(&old, &out)?;
     assert_eq!(Wave::open(&out)?.read(0, a.len())?, a.as_flattened());
     Ok(())
 }
@@ -669,7 +634,7 @@ fn fault_in_prefix_rejects_only_the_new_start() -> Result<()> {
 
 #[test]
 #[ignore = "trusted intentional typed processor faults"]
-fn cli_reports_fault_and_frame_without_publishing() -> Result<()> {
+fn export_reports_fault_and_frame_without_publishing() -> Result<()> {
     for (body, reason, at) in [
         ("for _ in range(16):\n        for _ in range(16):\n            level = (level * level + 0.125) / (level + 1.125)\n    return level", "ProcessorFuel", 0),
         ("return 0.5 / level", "ProcessorTrap", 1),
@@ -686,16 +651,10 @@ fn cli_reports_fault_and_frame_without_publishing() -> Result<()> {
             chain: vec![stage(&p, vec![e(1, 2, 0.)])?],
         };
         let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("chain.json"), serde_json::to_vec(&chain)?)?;
-        let out = helper(env!("CARGO_BIN_EXE_philoop-render"))
-            .current_dir(dir.path())
-            .env("PATH", "")
-            .env_remove("PHILOOP_PYTHON_COMPILER")
-            .args(["processor-render", "chain.json", "--authorize", &chain.inspect()?, "--wav", "out.wav"])
-            .output()?;
-        assert!(!out.status.success() && !dir.path().join("out.wav").exists());
-        let err: serde_json::Value = serde_json::from_slice(&out.stderr)?;
-        assert!(err["message"].as_str().unwrap().contains(&format!("{reason} at project frame {at} (output frame {at})")), "{err}");
+        let out = dir.path().join("out.wav");
+        let err = chain.export(&chain.inspect()?, &out).unwrap_err().to_string();
+        assert!(!out.exists());
+        assert!(err.contains(&format!("{reason} at project frame {at} (output frame {at})")), "{err}");
     }
     Ok(())
 }
@@ -794,7 +753,7 @@ fn builtin_shadowing_resolves_to_the_authored_helpers() -> Result<()> {
 #[ignore = "trusted typed Python builds, no interpreter needed"]
 fn approved_batch_and_monitor_match_session() -> Result<()> {
     use philoop_engine::batch;
-    use serde_json::{json, Value};
+    use serde_json::json;
     let dir = tempfile::tempdir()?;
     let chain = patch()?;
     let reference = render(&chain, 96)?;
@@ -802,30 +761,17 @@ fn approved_batch_and_monitor_match_session() -> Result<()> {
         "dry":{"op":"processor","stage":chain.chain[0]},
         "wet":{"op":"processor","stage":chain.chain[1],"inputs":{"audio":"dry"}}
     }});
-    fs::write(dir.path().join("song.json"), serde_json::to_vec(&project)?)?;
-    let cli = |args: &[&str]| -> Result<Value> {
-        let r = helper(env!("CARGO_BIN_EXE_philoop-render"))
-            .current_dir(dir.path())
-            .env("PATH", "")
-            .env_remove("PHILOOP_PYTHON_COMPILER")
-            .args(args)
-            .output()?;
-        ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
-        Ok(serde_json::from_slice(&r.stdout)?)
-    };
-    let auth = cli(&["inspect", "song.json"])?["project_sha256"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(cli(&["render", "song.json", "--authorize", "wrong"]).is_err());
-    let run = cli(&[
-        "render",
-        "song.json",
-        "--authorize",
-        &auth,
-        "--timeout",
-        "60",
-    ])?;
+    let song_path = dir.path().join("song.json");
+    let store = dir.path().join(".philoop");
+    fs::write(&song_path, serde_json::to_vec(&project)?)?;
+    let auth = batch::digest(&project)?;
+    assert!(batch::jobs::render(&json!({
+        "action":"host_render","path":&song_path,"store":&store,"authorize":"wrong"
+    }))
+    .is_err());
+    let run = batch::jobs::render(&json!({
+        "action":"host_render","path":&song_path,"store":&store,"authorize":&auth
+    }))?;
     let m = std::path::Path::new(run["manifest"].as_str().unwrap());
     let samples = batch::local::audio(m, "wet", [0, 48000])?;
     assert_eq!(
@@ -833,23 +779,25 @@ fn approved_batch_and_monitor_match_session() -> Result<()> {
         reference.iter().map(|p| p[0]).collect::<Vec<_>>()
     );
     assert_eq!(
-        cli(&["render", "song.json", "--authorize", &auth])?["nodes"]["wet"]["cached"],
+        batch::jobs::render(&json!({
+            "action":"host_render","path":&song_path,"store":&store,"authorize":&auth
+        }))?["nodes"]["wet"]["cached"],
         true
     );
-    cli(&[
-        "preview",
-        "song.json",
-        "--start",
-        "503",
-        "--stop",
-        "1507",
-        "--fresh",
-        "--authorize",
-        &auth,
-        "--wav",
-        "clip.wav",
-    ])?;
-    let clip = hound::WavReader::open(dir.path().join("clip.wav"))?
+    let clip_wav = dir.path().join("clip.wav");
+    batch::iteration::dispatch(
+        &json!({
+            "action":"host_preview","path":&song_path,"store":&store,
+            "start":503,"stop":1507,"fresh":true,"authorize":&auth
+        }),
+        &mut |clip| {
+            if clip["index"] == 0 {
+                batch::export_clip(clip, &clip_wav, false)?;
+            }
+            Ok(())
+        },
+    )?;
+    let clip = hound::WavReader::open(&clip_wav)?
         .into_samples::<f32>()
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(
@@ -862,16 +810,19 @@ fn approved_batch_and_monitor_match_session() -> Result<()> {
     );
     batch::export(m, &dir.path().join("dry.wav"), Some("dry"), false, false)?;
     batch::export(m, &dir.path().join("wet.wav"), Some("wet"), false, false)?;
-    let q = json!({"action":"session","mode":"rehearse","source":"dry.wav","take":"take.wav","monitor_file":"monitor.wav",
-        "effects":[{"op":"processor","stage":chain.chain[1]}]});
-    fs::write(dir.path().join("session.json"), serde_json::to_vec(&q)?)?;
-    assert!(cli(&["request", "session.json"]).is_err());
-    let report = cli(&[
-        "request",
-        "session.json",
-        "--authorize",
-        &batch::digest(&q)?,
-    ])?;
+    let fx_chain = json!([{"op":"processor","stage":chain.chain[1]}]);
+    let mut q = json!({
+        "action":"session","mode":"rehearse","wait":true,
+        "binary":env!("CARGO_BIN_EXE_philoop-output"),
+        "root":dir.path(),
+        "source":dir.path().join("dry.wav"),
+        "take":dir.path().join("take.wav"),
+        "monitor_file":dir.path().join("monitor.wav"),
+        "effects":fx_chain
+    });
+    assert!(batch::session::run(&q).is_err());
+    q["authorize"] = json!(batch::digest(&fx_chain)?);
+    let report = batch::session::run(&q)?;
     assert_eq!(report["effects"]["processed_frames"], 48000);
     for (a, b) in [("dry", "take"), ("wet", "monitor")] {
         let result = batch::media::compare(

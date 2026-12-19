@@ -241,25 +241,20 @@ fn desktop_finds_helpers_in_their_own_folder() -> Result<()> {
     {
         // Stand-ins mark the helpers this check never starts.
         let _copy = EXECUTABLES.write().unwrap();
-        for name in [
-            "philoop-output",
-            "philoop-python",
-            "philoop-render",
-            "philoop-score",
-        ] {
+        for name in ["philoop-output", "philoop-python"] {
             fs::write(program(root, name), b"")?;
         }
     }
     let helpers = || -> Result<Value> {
         Ok(desktop(root, Path::new("--demo"), &[], false)?["helpers"].clone())
     };
-    let mut expected = json!({"philoop-agent":true,"philoop-output":true,"philoop-python":true,"philoop-render":true,"philoop-score":true});
+    let mut expected = json!({"philoop-agent":true,"philoop-output":true,"philoop-python":true});
     assert_eq!(helpers()?, expected);
     // A copy beside the desktop never stands in for a missing helper.
-    let render = program(root, "philoop-render");
-    let beside = program(root, "philoop").with_file_name(render.file_name().unwrap());
-    fs::rename(&render, beside)?;
-    expected["philoop-render"] = json!(false);
+    let helper = program(root, "philoop-python");
+    let beside = program(root, "philoop").with_file_name(helper.file_name().unwrap());
+    fs::rename(&helper, beside)?;
+    expected["philoop-python"] = json!(false);
     assert_eq!(helpers()?, expected);
     Ok(())
 }

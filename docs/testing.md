@@ -6,9 +6,9 @@ Follow [Build and open](../README.md#build-and-open) at the Philoop root. The fo
 
 Each package keeps its code in `src/` and its integration tests in `tests/` where applicable. The root `tests/` holds shared fixtures and packaging checks. Build and release utilities live in `tools/`. To launch the desktop from the workspace root after building all helpers, run `cargo run --release --locked -p philoop`.
 
-The command line tools ship together. Use `philoop-score` for lower-level score, capture and timing operations, `philoop-render` for raw graphs, analysis and Batch, `philoop-output` for isolated audio delivery and `philoop-python` for optional typed DSP.
+The command line tools ship together. Use `philoop-agent` for headless song editing, listening and MCP, `philoop-output` for isolated audio delivery and `philoop-python` for optional typed DSP.
 
-Keep the release binaries, manuals and both component licenses together.
+Keep the release binaries, manuals and licenses together.
 
 For focused checks, run these commands from the Philoop root. Keep both file-only builds in a separate target directory to preserve the workspace CLI and desktop playback helper. A package-only build of `philoop` leaves the existing helper in place. To restore a replaced helper, rebuild the full workspace with the same target settings as the desktop.
 
@@ -18,9 +18,9 @@ cargo test -p philoop-music --release --locked --target-dir target/file-only
 cargo test -p philoop-engine --release --locked --no-default-features --target-dir target/file-only
 ```
 
-With default Cargo settings, `target/release/philoop-render describe --section transport` should still report playback. The CLI in `target/file-only/release` should list only rehearsal. On Windows, run `.\tests\package-paths.ps1 -Scratch .\dist\package-regression` after these checks with a new scratch directory. It tests a configured host build, stale release files and mismatched helpers.
+With default Cargo settings, `target/release/philoop-output philoop-output-v1` should reject with `missing device mapping`, while `target/file-only/release/philoop-output devices` should report `built without audio device support`. On Windows, run `.\tests\package-paths.ps1 -Scratch .\dist\package-regression` after these checks with a new scratch directory. It tests a configured host build, stale release files and mismatched helpers.
 
-The [root workflow](../.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows, Linux and both Mac architectures. It points the independent Stage, Batch and rehearsal tests at the workspace CLI and audio helper. It builds the container on Linux, stages the portable folder on Windows and uploads each Mac ZIP after the corresponding native job passes its tests. Component manuals use paths relative to their component directory.
+The [root workflow](../.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, release inventory audits and typed DSP on Windows, Linux and both Mac architectures. It points the rehearsal tests at the workspace audio helper, stages the portable folder on Windows and uploads each Mac ZIP after the corresponding native job passes its tests.
 
 ## macOS application
 
@@ -30,7 +30,7 @@ Use a native Mac shell, stable Rust, Xcode Command Line Tools and `jq`. From a t
 bash tools/package-macos.sh dist/mac
 ```
 
-The script builds `Philoop.app` and a ZIP for the host architecture with a macOS 15 deployment target. The desktop program `philoop` is alone in `Philoop.app/Contents/MacOS` and the other five programs are in `Contents/Helpers`. For a local MCP client, select the absolute path to `philoop-agent` in `Contents/Helpers` and pass `--mcp`. Guides, licenses and editable templates are in `Contents/Resources`. Keep your working copies of songs and processors outside the signed app.
+The script builds `Philoop.app` and a ZIP for the host architecture with a macOS 15 deployment target. The desktop program `philoop` is alone in `Philoop.app/Contents/MacOS` and the other three programs are in `Contents/Helpers`. For a local MCP client, select the absolute path to `philoop-agent` in `Contents/Helpers` and pass `--mcp`. Guides, licenses and editable templates are in `Contents/Resources`. Keep your working copies of songs and processors outside the signed app.
 
 The script checks native architectures and ad hoc signatures, unpacks the ZIP into another directory and rehearses the desktop with synthetic stereo audio. The package tests compare playback and export, exercise CLI and MCP edits and build the reviewed typed instruments with an empty search path. The workflow also tests recovery and file-only operation. These checks run without opening an audio device. Before a public release, verify Finder launch, playback, latency and recording permissions on hardware. The optional Windows x64 VST3 adapter is unavailable on macOS.
 
@@ -76,7 +76,7 @@ cargo test --release --locked
 
 The Windows workflow removes interpreter directories from PATH. The ACL comparison uses Windows PowerShell on a synthetic folder. On Unix, `cargo test --locked --release --test workflows workspaces_and_required_assets_inherit_sibling_access` compares new databases, saved copies, inputs and journals with normal siblings under umasks 0002 and 0077. Its second writer uses the same OS account. To confirm cross-account access use a trusted shared test directory and a separate account with group access.
 
-`tools/package.ps1` builds all six release binaries together with `--locked` and an explicit Windows host target from `rustc -vV`. The folder holds `philoop.exe` and puts the other five programs in `bin`. Each program links the Visual C++ runtime statically and uses the Universal C Runtime that ships with Windows 10 and later, so the folder starts without the Visual C++ Redistributable. Unset `RUSTFLAGS` before packaging. The audit rejects any packaged program that imports `vcruntime140.dll`. Cross-packaging is unsupported. Both scripts use Cargo's target directory and its `<host-triple>/release` subdirectory, even when the build target is unset. Paths may contain spaces. Run the separate audit with the same checkout, toolchain and target directory before rebuilding. It compares every byte to the source or host build and only then runs the staged transport and helper checks. The helper must recognize `philoop-output-v1` and reject the missing mapping before any device access.
+`tools/package.ps1` builds all four release binaries together with `--locked` and an explicit Windows host target from `rustc -vV`. The folder holds `philoop.exe` and puts the other three programs in `bin`. Each program links the Visual C++ runtime statically and uses the Universal C Runtime that ships with Windows 10 and later, so the folder starts without the Visual C++ Redistributable. Unset `RUSTFLAGS` before packaging. The audit rejects any packaged program that imports `vcruntime140.dll`. Cross-packaging is unsupported. Both scripts use Cargo's target directory and its `<host-triple>/release` subdirectory, even when the build target is unset. Paths may contain spaces. Run the separate audit with the same checkout, toolchain and target directory before rebuilding. It compares every byte to the source or host build and only then runs the staged helper check. The helper must recognize `philoop-output-v1` and reject the missing mapping before any device access.
 
 The portable check copies the desktop and agent to a new directory in the shipped layout, sets PATH and home folders there, and plays a synthetic song without a DSP compiler. It also checks that the desktop finds every helper in `bin` and never uses a copy left beside `philoop.exe`. The typed test adds `philoop-python.exe` beside the agent for the build, removes the copy before replay and checks the editable result. Python is supported only as optional typed DSP source. No interpreter, provider, physical device or installed application is needed.
 

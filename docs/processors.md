@@ -1,38 +1,14 @@
 # Editable stereo processors
 
-Can a change to the voicing of a reed leave a sustained part and the history of a bus effect intact? Build one [C voice](../src/processor/reed.json) per overlapping note, route them into a [Faust effect](../../tests/fixtures/processors/fold.json), and change just one event list. Compare the result with a fresh run of the revised score. Keep both source and compiled versions so the first sound remains available.
+Can a change to the voicing of a reed leave a sustained part and the history of a bus effect intact? Build one [C voice](../audio/src/processor/reed.json) per overlapping note, route them into a [Faust effect](../tests/fixtures/processors/fold.json), and change just one event list. Compare the result with a fresh run of the revised score. Keep both source and compiled versions so the first sound remains available.
 
 The public API is `philoop_engine::processor`. The Rust session renderer runs the same WebAssembly instruction stream at every output speed. A small freestanding ABI lets several established compilers share isolation, memory limits, event timing, fault handling and replay. An interpreter costs CPU, but permits instruction metering and avoids dynamic native module loading, JIT executable pages and per-platform binaries in the song. There is no application rebuild or Python dependency when changing DSP.
 
 ## First render
 
-Build `cargo build --release --locked`. For headless systems add `--no-default-features --target-dir ../target/file-only` and use the CLI under `../target/file-only/release`. Ask the native executable for `describe --section processors --pretty`. Paths indicate discovery only. The tests below actually compile the sources. Use absolute paths to trusted executables, or an operator-controlled PATH. The two examples require Clang with wasm32, wasm-ld and Faust.
+Build with `cargo build --release --locked` (or add `--no-default-features --target-dir target/file-only` for headless builds). Call `Toolchain::discover()` to check local compiler paths without invoking them. The opt-in tests in [processors.rs](../audio/tests/processors.rs) and [python_dsp.rs](../audio/tests/python_dsp.rs) compile the reviewed example sources. Use absolute paths to trusted executables, or an operator-controlled PATH. The C and Faust examples require Clang with wasm32, wasm-ld and Faust.
 
-Only run the following from a trusted checkout after reviewing **these specific example files**. In a product, get authorization independently for the exact reviewed Spec digest and retain the resulting artifact identity. Never automatically approve a digest from a download, an agent-generated file or a project manifest.
-
-```powershell
-$bin = "..\target\release\philoop-render.exe"
-$parts = foreach ($name in "reed","fold") {
-    $file = if ($name -eq "reed") { "src/processor/reed.json" } else { "../tests/fixtures/processors/$name.json" }
-    $spec = & $bin processor-inspect $file | ConvertFrom-Json
-    if ($LASTEXITCODE) { throw "Inspection failed" }
-    & $bin processor-build $file --authorize $spec.digest | ConvertFrom-Json
-    if ($LASTEXITCODE) { throw "Compilation failed" }
-}
-$parts[0].events = @(
-    @{frame=13;index=1;value=1},
-    @{frame=47000;index=1;value=0}
-)
-$doc = @{format="philoop.chain/1";rate=48000;frames=48000;chain=$parts}
-$file = Join-Path $env:TEMP ("reed-" + [guid]::NewGuid() + ".json")
-$doc | ConvertTo-Json -Depth 15 | Set-Content -Encoding utf8 $file
-$check = & $bin processor-inspect $file | ConvertFrom-Json
-if ($LASTEXITCODE) { throw "Chain inspection failed" }
-& $bin processor-render $file --authorize $check.digest --wav "$file.wav"
-& $bin analyze "$file.wav"
-```
-
-`processor-inspect` only validates data and checksums. `processor-build` takes one Spec and emits one Stage with empty events. `processor-render` requires authorization of the entire inspected Chain. It uses Manual output and streams a new stereo float32 WAV, published only on success. CLI input is UTF-8 JSON up to 16 MiB. A Chain is an independent, portable audition document with one instrument and up to 15 effects in signal order, at most 16,777,216 frames and a million total events. It is separate from the Batch project schema. No implicit playback, fallback renderer, package resolution or automatic compilation occurs.
+In a product, get authorization independently for the exact reviewed Spec digest (`spec.digest()`) and retain the resulting artifact identity. Never automatically approve a digest from a download, an agent-generated file or a project manifest. `Chain::export` requires authorization of the entire inspected Chain (`chain.inspect()?`). It uses Manual output and streams a new stereo float32 WAV, published only on success. A Chain is an independent, portable audition document with one instrument and up to 15 effects in signal order, at most 16,777,216 frames and a million total events. It is separate from the Batch project schema. No implicit playback, fallback renderer, package resolution or automatic compilation occurs.
 
 ## Rust authoring and playback
 
@@ -47,7 +23,7 @@ if ($LASTEXITCODE) { throw "Chain inspection failed" }
 
 ## Supported source profiles
 
-The [processor fixtures](../../tests/fixtures/processors) are independent DSP sources inside editable JSON. This is a restricted freestanding target. No libc, system I/O, package manager, implicit dependencies, plugins, arbitrary compiler flags, dynamic initialization or runtime allocator is provided. A missing symbol, unsupported layout or missing tool is an error.
+The [processor fixtures](../tests/fixtures/processors) are independent DSP sources inside editable JSON. This is a restricted freestanding target. No libc, system I/O, package manager, implicit dependencies, plugins, arbitrary compiler flags, dynamic initialization or runtime allocator is provided. A missing symbol, unsupported layout or missing tool is an error.
 
 | Spec language | Tested source and toolchain on Windows x64 |
 | --- | --- |
@@ -56,7 +32,7 @@ The [processor fixtures](../../tests/fixtures/processors) are independent DSP so
 | `rust` | `warm.json`, rustc 1.98.1 with matching wasm32-unknown-unknown core. Define `fn tick(rate:f32, knobs:&[f32;32], input:[f32;2])->[f32;2]`. A single no_std translation unit is emitted directly as an object without Cargo or build scripts. |
 | `faust` | `fold.json`, [Faust](https://faustdoc.grame.fr/manual/compiler/) 2.95.5 single-precision C export and a small UI architecture. Zero or two inputs, two outputs. Match every writable zone by label. Sliders, buttons and numeric entries are supported. Only elementary arithmetic and a small set of builtins such as fabsf, floorf and sqrtf are available. |
 | `cmajor` | `echo.json`, [Cmajor](https://github.com/cmajor-lang/cmajor) 1.0.3209. Experimental adapter tied to the one-frame llvm-wasm32 export and generated layout. One stereo stream input for effects, float value inputs in control order and one stereo stream output. A fixed manifest is generated locally. The JS exporter supplies endpoint and size metadata only. No JS executes. State limited to 32 KiB. Recheck the layout against each new compiler. |
-| `python` | [Arc](../../tests/fixtures/processors/arc.py) and [Glaze](../../tests/fixtures/processors/glaze.py), RustPython parser 0.4.0 and [Waspy](https://crates.io/crates/waspy/1.0.0) 1.0.0 in a separate locked compiler. No external linker. |
+| `python` | [Arc](../tests/fixtures/processors/arc.py) and [Glaze](../tests/fixtures/processors/glaze.py), RustPython parser 0.4.0 and [Waspy](https://crates.io/crates/waspy/1.0.0) 1.0.0 in a separate locked compiler. No external linker. |
 
 **Existing Cmajor archives.** Early builds assumed stream offsets and could produce silence for reordered declarations. Restoring such an archive preserves its original audio, including silence. Explicitly review and rebuild the source using the layout-aware adapter, audition the result, and independently approve the new artifact digest before adoption. Nothing replaces an approved build automatically.
 
@@ -69,10 +45,9 @@ Build the optional compiler from the reviewed checkout. Keep it outside project 
 ```powershell
 cargo build --manifest-path python-compiler/Cargo.toml --locked --release
 $env:PHILOOP_PYTHON_COMPILER = (Resolve-Path ../target/release/philoop-python.exe).Path
-..\target\release\philoop-render.exe describe --section processors
 ```
 
-On Unix use the executable without the .exe suffix. Both full and section discovery in the native CLI expose `processors`. The `python.compiler_found` flag reports a file, without starting it. Playback of authorized archives needs only the host (`archive_playback`). Select `arc` and `glaze` in the first render example after reviewing those files. To edit an external .py, read its UTF-8 text into `spec.source` and save that new Spec before review. The .py examples match the JSON sources with LF endings. Only the inline source participates in the identity.
+On Unix use the executable without the .exe suffix. `Toolchain::discover().python_compiler` checks for the file without starting it. Playback of authorized archives needs only the host. To edit an external .py, read its UTF-8 text into `spec.source` and save that new Spec before review. The .py examples match the JSON sources with LF endings. Only the inline source participates in the identity.
 
 * Use `def tick(rate: float, freq: float, gate: float, level: float) -> float:` for Arc. Instruments return one value copied to both channels. Effects like Glaze use `def tick(rate: float, sample: float, drive: float) -> float:` with independent state per channel. After rate and any input sample, name each control in the exact order in the Spec. Choose ordinary Python identifiers. Scalar calculations use float64 with float32 audio and control boundaries.
 * Python identifier tokens compare after Unicode NFKC normalization. For example, the micro sign and Greek lowercase mu name one variable. Diagnostics keep the original token positions. The archive keeps the exact reviewed source bytes and compiler provenance. A compiler predating normalization can give different audio for equivalent spellings. Older approved artifacts keep their original sound. Review the source, explicitly authorize a rebuild, compare the two renders and approve the new artifact identity before switching.
@@ -116,4 +91,4 @@ This checks both source examples, a different feedback algorithm, time-varying c
 
 ## Batch and monitor playback
 
-A [processor node](format.md#archived-stages) carries a Stage. Put an instrument on its own bus and feed one or more effects from its output. The authorization for `processor-build` covers the Spec. A distinct approval covers the rendered project or session request, including the executable artifacts and events. Store that decision separately. For an end-to-end Rust example see `approved_batch_and_monitor_match_session` in [the DSP suite](../tests/python_dsp.rs).
+A [processor node](format.md#archived-stages) carries a Stage. Put an instrument on its own bus and feed one or more effects from its output. The authorization for `Toolchain::compile` covers the Spec. A distinct approval covers the rendered project or session request, including the executable artifacts and events. Store that decision separately. For an end-to-end Rust example see `approved_batch_and_monitor_match_session` in [the DSP suite](../audio/tests/python_dsp.rs).

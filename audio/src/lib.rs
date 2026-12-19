@@ -30,13 +30,7 @@ pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Programs a package keeps in its helper folder, apart from the desktop.
 #[doc(hidden)]
-pub const HELPERS: [&str; 5] = [
-    "philoop-agent",
-    "philoop-output",
-    "philoop-python",
-    "philoop-render",
-    "philoop-score",
-];
+pub const HELPERS: [&str; 3] = ["philoop-agent", "philoop-output", "philoop-python"];
 
 /// Locate another Philoop program. A portable folder keeps the helpers in
 /// `bin` beside the desktop and a Mac app keeps them in `Contents/Helpers`.
@@ -106,7 +100,7 @@ mod tests {
         std::fs::create_dir(&folder)?;
         std::fs::write(folder.join("unrelated"), b"")?;
         assert_eq!(super::helpers(&desktop), desktop);
-        std::fs::write(folder.join(super::executable("philoop-render")), b"")?;
+        std::fs::write(folder.join(super::executable("philoop-output")), b"")?;
         assert_eq!(super::helpers(&desktop), folder);
         // Helpers find each other in their own folder.
         assert_eq!(super::helpers(&folder), folder);

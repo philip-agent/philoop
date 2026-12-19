@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Philoop audio graph v1",
-  "description": "A finite signal graph for Batch mode. Use philoop-render check for graph references, cycles, sample bounds, ordering and host path checks.",
+  "description": "A finite signal graph for Batch mode. Validate with philoop_engine::batch::project::validate for graph references, cycles, sample bounds, ordering and host path checks.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "rate", "frames", "nodes", "output"],

@@ -66,7 +66,7 @@ pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 }
 /// Why the desktop refuses a song without a Playlist. It leaves the file
 /// as it was.
-pub const NO_PLAYLIST: &str = "This song has no Playlist, so Philoop's FL Studio windows cannot show it. Its file is unchanged. philoop-agent and philoop-score still read and edit it.";
+pub const NO_PLAYLIST: &str = "This song has no Playlist, so Philoop's FL Studio windows cannot show it. Its file is unchanged. philoop-agent still reads and edits it.";
 
 /// FL Studio's tempo range, in thousandths of a BPM. Philoop's clock is
 /// exact for any positive tempo, so the whole range plays. Only the

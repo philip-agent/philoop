@@ -392,7 +392,7 @@ fn monitor_replay_from_sealed_dry_take() -> Result<()> {
     )?;
     let preview = project(
         &path,
-        json!({"op":"preview","engine":std::env::var("PHILOOP_RENDER")?,"store":root.join("store"),"expected":saved["token"]}),
+        json!({"op":"preview","store":root.join("store"),"expected":saved["token"]}),
     )?;
     let samples: Vec<[f32; 2]> =
         serde_json::from_value(preview["targets"][graph["output"].as_str().unwrap()].clone())?;

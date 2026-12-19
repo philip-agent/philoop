@@ -1,14 +1,9 @@
 //! Cross-host starter contract. All files and audio are synthetic.
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use philoop_music::{project, render, starter, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{fs, path::Path};
 
 fn song(path: &Path, name: &str, text: &str) -> Result<Value> {
     fs::write(path.with_file_name(name), text)?;
@@ -36,43 +31,11 @@ fn song(path: &Path, name: &str, text: &str) -> Result<Value> {
     )
 }
 
-fn cli(path: &Path, requests: &[Value]) -> Result<Value> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_philoop-score"));
-    let scratch = path.parent().unwrap();
-    cmd.arg(path)
-        .env_clear()
-        .env("TMP", scratch)
-        .env("TEMP", scratch)
-        .env("TMPDIR", scratch);
-    if requests.len() > 1 {
-        cmd.arg("--session");
-    }
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    for request in requests {
-        writeln!(input, "{request}")?;
-    }
-    drop(input);
-    let out = child.wait_with_output()?;
-    let text = std::str::from_utf8(&out.stdout)?;
-    ensure!(
-        out.status.success() && text.lines().count() == requests.len(),
-        "{text}"
-    );
-    let mut result = Value::Null;
-    for line in text.lines() {
-        result = serde_json::from_str(line)?;
-        ensure!(result.get("error").is_none(), "{result}");
-    }
-    Ok(result)
-}
-
 fn compare(path: &Path, v: &Value, wav: &Path) -> Result<Vec<[f32; 2]>> {
     let token = &v["token"];
     let frames = v["frames"].as_u64().unwrap();
     let read = json!({"op":"source","kind":"instruments","id":"02","expected":token});
-    let source = cli(path, std::slice::from_ref(&read))?;
-    assert_eq!(source, project(path, read)?);
+    let source = project(path, read)?;
     assert_eq!(source["params"]["voice"], "Pad");
     assert_eq!(source["builtin"], json!({"name":"starter","version":1}));
     assert_eq!(
@@ -98,20 +61,12 @@ fn compare(path: &Path, v: &Value, wav: &Path) -> Result<Vec<[f32; 2]>> {
         assert_eq!(player.pull(block.len())?, block);
     }
     drop(player);
-    let pull = cli(
-        path,
-        &[
-            json!({"op":"open","expected":token,"actor":"cli"}),
-            json!({"op":"prepare","output":"manual"}),
-            json!({"op":"play","epoch":0}),
-            json!({"op":"pull","frames":4096}),
-        ],
-    )?;
-    assert_eq!(
-        serde_json::from_value::<Vec<[f32; 2]>>(pull["audio"].clone())?,
-        full[..4096]
-    );
-    cli(path, &[json!({"op":"render","expected":token,"out":wav})])?;
+    let mut default_player = Session::open_native(path, "default", Stop::default())?;
+    assert_eq!(default_player.status()["token"], *token);
+    default_player.prepare(128, Output::Manual, Registry::default())?;
+    default_player.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(default_player.pull(4096)?, full[..4096]);
+    project(path, json!({"op":"render","expected":token,"out":wav}))?;
     let api = wav.with_extension("api.wav");
     project(path, json!({"op":"export","expected":token,"out":api}))?;
     assert!(fs::read(wav)? == fs::read(api)?);
@@ -136,10 +91,10 @@ fn empty_then_beat_notes_with_an_idle_pad_match_play_and_export() -> Result<()> 
         "low":{"instrument":"03","pitch":36,"span":[0,8000],"velocity":105},
         "arp":{"instrument":"04","pitch":76,"span":[{"beat":0.75},{"beat":1.21}],"velocity":73}
     });
-    let edited = cli(
+    let edited = project(
         &path,
-        &[json!({"op":"edit","expected":v["token"],"actor":"composer",
-        "edits":[{"path":["notes"],"value":notes}]})],
+        json!({"op":"edit","expected":v["token"],"actor":"composer",
+        "edits":[{"path":["notes"],"value":notes}]}),
     )?;
     let full = compare(&path, &edited, &d.path().join("active.wav"))?;
     assert!(full[..4096].iter().any(|frame| frame[0].abs() > 0.01));
