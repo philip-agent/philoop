@@ -457,7 +457,7 @@ impl Listener {
 #[test]
 fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let take = dir.path().join("tone.wav");
     fs::write(&take, wav(48000, &vec![[0.5, 0.5]; 12000], false)?)?;
     let mut desk = Desk::default();
@@ -532,7 +532,7 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
 #[test]
 fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let mut desk = Desk::default();
     let view = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let hum = note::Note {
@@ -594,7 +594,7 @@ fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
 fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_revocation(
 ) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let take = dir.path().join("tone.wav");
     fs::write(&take, wav(48000, &vec![[0.5, 0.5]; 12000], false)?)?;
     let mut desk = Desk::default();

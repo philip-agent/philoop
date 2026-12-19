@@ -1155,25 +1155,32 @@ impl Studio {
         if !shown.keys.is_empty() {
             self.shortcuts(ctx, s, &shown.keys);
         }
+        let had_window_drop = !shown.dropped.is_empty();
         for Dropped { win, files, at } in shown.dropped {
             let paths: Vec<PathBuf> = files.into_iter().filter_map(|f| f.path).collect();
             if !paths.is_empty() {
                 self.dropped(s, d, &win, paths, at);
             }
         }
-        // A drop the system gave no position, as Windows does during some
-        // drags, goes to the message: attaching changes nothing in the song.
-        if !self.fl.windows.paused && self.fl.windows.is_visible(&Win::Agent) {
-            let unplaced = ctx.input(|i| {
+        // Dropping a `.phlp` song onto the workspace background opens it, as
+        // dropping one on FL Studio does. Otherwise an unplaced drop, as
+        // Windows sends during some drags, joins the Agent message.
+        if !self.fl.windows.paused && !had_window_drop {
+            let raw: Vec<PathBuf> = ctx.input(|i| {
                 i.raw
                     .dropped_files
                     .iter()
                     .filter_map(|f| f.path.clone())
-                    .collect::<Vec<_>>()
+                    .collect()
             });
-            if !unplaced.is_empty() && crate::drop_point(ctx).is_none() {
+            if raw.len() == 1 && philoop::is_song_path(&raw[0]) {
+                self.prompt_open(raw.into_iter().next().unwrap());
+            } else if !raw.is_empty()
+                && crate::drop_point(ctx).is_none()
+                && self.fl.windows.is_visible(&Win::Agent)
+            {
                 self.agent.changes = false;
-                self.attach(unplaced);
+                self.attach(raw);
             }
         }
         // The microphone never records out of view.
@@ -1216,10 +1223,15 @@ impl Studio {
         }
     }
 
-    /// Files dropped on a window: WAVs on the Agent join the message, on
-    /// the Channel rack become Samplers, on the Playlist audio clips, and
-    /// on a Sampler's window its sample.
+    /// Files dropped on a window: a `.phlp` song outside the Agent asks to
+    /// open it; WAVs on the Agent join the message, on the Channel rack become
+    /// Samplers, on the Playlist audio clips, and on a Sampler's window its
+    /// sample.
     fn dropped(&mut self, s: &Song, d: &Pages, win: &Win, files: Vec<PathBuf>, at: Option<Pos2>) {
+        if *win != Win::Agent && files.len() == 1 && philoop::is_song_path(&files[0]) {
+            self.prompt_open(files.into_iter().next().unwrap());
+            return;
+        }
         match win {
             Win::Agent => {
                 self.agent.changes = false;

@@ -13,7 +13,7 @@ use std::path::Path;
 const BAR: usize = 96000;
 
 fn song(dir: &Path) -> Result<(Desk, Value)> {
-    let path = dir.join("song.sqlite");
+    let path = dir.join("song.phlp");
     fixture::create(&path)?;
     let mut desk = Desk::default();
     let v = desk.request(&json!({"op":"open","path":path}), false)?;
@@ -158,7 +158,7 @@ fn delete_a_pattern_with_every_clip() -> Result<()> {
 fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let refused = desk.request(
         &json!({"op":"start_monitor","token":v["token"],"pattern":"glass","visits":[[0,4096]]}),
         false,
@@ -336,7 +336,7 @@ fn a_shared_pattern_and_a_unique_ending_survive_reopen() -> Result<()> {
     assert_ne!(shared[720000..], last[720000..]);
     let mut other = Desk::default();
     let reopened = other.request(
-        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        &json!({"op":"open","path":dir.path().join("song.phlp")}),
         false,
     )?;
     assert_eq!(last, hear(&other, &reopened)?);
@@ -364,7 +364,7 @@ fn undo_keeps_a_peers_other_hit_in_a_shared_pattern() -> Result<()> {
     let (mut first, start) = song(dir.path())?;
     let mut peer = Desk::default();
     peer.request(
-        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        &json!({"op":"open","path":dir.path().join("song.phlp")}),
         false,
     )?;
     let edit = |v: &Value, key: &str, velocity: u8| {
@@ -661,7 +661,7 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
     assert_eq!(waltz["score"]["playlist"], v["score"]["playlist"]);
     assert_eq!(before, hear(&desk, &waltz)?);
     let reopened = Desk::default().request(
-        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        &json!({"op":"open","path":dir.path().join("song.phlp")}),
         false,
     )?;
     assert_eq!(reopened["score"]["meter"], json!([3, 4]));
@@ -670,7 +670,7 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
     assert_eq!(before, hear(&desk, &undo)?);
     // A score without a Playlist accepts the same setting through edit.
     let classic = desk.request(
-        &json!({"op":"new","playlist":false,"bpm":90,"path":dir.path().join("classic.sqlite")}),
+        &json!({"op":"new","playlist":false,"bpm":90,"path":dir.path().join("classic.phlp")}),
         false,
     )?;
     let compound = desk.request(
@@ -684,7 +684,7 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
 #[test]
 fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","playlist":true,"bpm":120,"path":path}),
@@ -850,7 +850,7 @@ fn selective_undo_keeps_a_unique_clips_own_notes() -> Result<()> {
 #[test]
 fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
@@ -939,7 +939,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
     // insert 1.
     for (sound, insert, pitch) in [("Bass", "6", 36), ("Kick", "1", 60)] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("song.sqlite");
+        let path = dir.path().join("song.phlp");
         let mut d = Desk::default();
         let new = d.request(
             &json!({"op":"new","playlist":true,"path":path,"bpm":120}),
@@ -1188,7 +1188,7 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
 #[test]
 fn samplers_play_like_fl_studio() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("voices.sqlite");
+    let path = dir.path().join("voices.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
@@ -1352,7 +1352,7 @@ fn synthetic_wav_with_junk_and_id3(rate: u32, stereo: &[[i16; 2]]) -> Vec<u8> {
 #[test]
 fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let song_path = dir.path().join("native_rate.sqlite");
+    let song_path = dir.path().join("native_rate.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":song_path,"playlist":true,"bpm":120}),
@@ -1411,6 +1411,8 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     let take_file = added["score"]["takes"][take_key].as_str().unwrap();
     assert_eq!(added["files"][take_file], wav44_hash);
     assert_eq!(std::fs::read(dir.path().join(take_file))?, wav44_before);
+    // Like an FL Studio project folder, the sample keeps its name in Samples.
+    assert_eq!(take_file, "Samples/Bright Pop Key (@pack).wav");
 
     // Playing C5 on that Sampler renders 440 Hz for 12000 song frames (0.25 s) at 48 kHz.
     let noted = act(
@@ -1466,6 +1468,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         .unwrap();
     let file96 = loaded["score"]["takes"][take96].as_str().unwrap();
     assert_eq!(loaded["files"][file96], wav96_hash);
+    assert_eq!(file96, "Samples/HiRate.wav");
 
     // 3. Playlist audio clip import with 44.1 kHz WAV preserves original bytes and computes song-frame span.
     let imported = act(
@@ -1483,6 +1486,8 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         .unwrap();
     let clip_file = imported["score"]["takes"][clip_take].as_str().unwrap();
     assert_eq!(imported["files"][clip_file], wav44_hash);
+    // The same sound in a Sampler and on the Playlist is one file.
+    assert_eq!(clip_file, take_file);
 
     // 4. AIFF at 44.1 kHz imports losslessly at native 44.1 kHz into both Channel rack (with `at`) and Playlist.
     let inserted = act(
@@ -1516,6 +1521,26 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     assert_eq!(
         aiff_clip["score"]["clips"][&aiff_clip_id]["span"],
         json!([24_000, 28_800])
+    );
+
+    // The AIFF becomes one WAV under its own name, for the Sampler and the
+    // Playlist alike.
+    let aiff_take = &aiff_clip["score"]["clips"][&aiff_clip_id]["take"];
+    let aiff_file = aiff_clip["score"]["takes"][aiff_take.as_str().unwrap()].clone();
+    assert_eq!(aiff_file, "Samples/WarmPad.wav");
+    let sampled = &aiff_clip["score"]["playlist"]["samplers"][&aiff_ch]["take"];
+    assert_eq!(
+        aiff_clip["score"]["takes"][sampled.as_str().unwrap()],
+        aiff_file
+    );
+    // So the song's folder holds each sound once, in Samples.
+    let mut samples: Vec<_> = std::fs::read_dir(dir.path().join("Samples"))?
+        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<_>>()?;
+    samples.sort();
+    assert_eq!(
+        samples,
+        ["Bright Pop Key (@pack).wav", "HiRate.wav", "WarmPad.wav"]
     );
 
     // Original source files stay untouched.

@@ -1461,9 +1461,10 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-/// A WAV copied beside the song, checked and pinned.
+/// A WAV copied beside the song, checked and pinned. `named` says where it
+/// goes, and drops the copy when the song already holds the sound.
 pub(crate) struct Import {
-    pub(crate) file: tempfile::NamedTempFile,
+    pub(crate) file: Option<tempfile::NamedTempFile>,
     pub(crate) name: String,
     pub(crate) pin: String,
     pub(crate) frames: u64,
@@ -1490,16 +1491,52 @@ impl Import {
             drop(file);
             let pin = hash(wav.path())?;
             return Ok(Self {
-                name: format!("philoop-{}.wav", Uuid::new_v4().simple()),
+                name: String::new(),
                 frames,
                 rate: src_rate,
-                file: wav,
+                file: Some(wav),
                 pin,
             });
         }
         Self::check(file, before, rate, any_rate)
     }
 
+    /// Name the sound as FL Studio's project folders keep samples:
+    /// `Samples/<title>.wav`, numbered after `_` only when another sound has
+    /// that name in the song or in `folders`, the first of which holds the
+    /// song. A sound the song already holds keeps its one copy, and this
+    /// copy goes.
+    pub(crate) fn named(mut self, files: &Value, folders: &[&Path], title: &str) -> Self {
+        let pins = files.as_object();
+        let held = pins.into_iter().flatten().find(|(name, pin)| {
+            pin.as_str() == Some(self.pin.as_str())
+                && folders
+                    .first()
+                    .is_some_and(|song| song.join(name.as_str()).is_file())
+        });
+        if let Some((name, _)) = held {
+            self.name = name.clone();
+            self.file = None;
+            return self;
+        }
+        // Windows and macOS don't tell Kick.wav from kick.wav.
+        let taken = |name: &str| {
+            pins.into_iter()
+                .flatten()
+                .any(|(pinned, _)| pinned.eq_ignore_ascii_case(name))
+                || folders
+                    .iter()
+                    .any(|folder| folder.join(name).symlink_metadata().is_ok())
+        };
+        self.name = (1..)
+            .map(|n| match n {
+                1 => format!("Samples/{title}.wav"),
+                n => format!("Samples/{title}_{n}.wav"),
+            })
+            .find(|name| !taken(name))
+            .unwrap();
+        self
+    }
     fn check(
         file: tempfile::NamedTempFile,
         pin: String,
@@ -1525,10 +1562,10 @@ impl Import {
             );
         }
         Ok(Self {
-            name: format!("philoop-{}.wav", Uuid::new_v4().simple()),
+            name: String::new(),
             frames: wave.frames as u64,
             rate: wave.rate as u32,
-            file,
+            file: Some(file),
             pin,
         })
     }
@@ -1837,7 +1874,11 @@ impl Desk {
                     .context("Missing filename")?
                     .to_string_lossy()
                     .into_owned();
-                let import = Import::copy(root, &src, rate, true)?;
+                let import = Import::copy(root, &src, rate, true)?.named(
+                    &view["files"],
+                    &self.folders(root),
+                    &title,
+                );
                 let name = named.unwrap_or_else(|| title.clone());
                 let id = new_id(&name)?;
                 let take = take_name(score, &title);
@@ -1873,7 +1914,11 @@ impl Desk {
                     .context("Missing filename")?
                     .to_string_lossy()
                     .into_owned();
-                let import = Import::copy(root, &src, rate, true)?;
+                let import = Import::copy(root, &src, rate, true)?.named(
+                    &view["files"],
+                    &self.folders(root),
+                    &title,
+                );
                 let take = take_name(score, &title);
                 let mut edits = vec![json!({"path":["takes",take],"value":import.name})];
                 let sample_rate = (import.rate as u64 != rate).then_some(import.rate);

@@ -224,7 +224,7 @@ pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
     Ok((score, files))
 }
 
-/// Creates the song at `path`, a new `.sqlite` file, with its samples in a
+/// Creates the song at `path`, a new `.phlp` file, with its samples in a
 /// media folder beside it.
 pub fn create(path: &Path) -> Result<()> {
     let root = path

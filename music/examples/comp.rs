@@ -85,7 +85,7 @@ fn main() -> Result<()> {
     ] {
         files[name] = json!(philoop_engine::batch::sha(&dir.join(name))?);
     }
-    let song = dir.join("song.sqlite");
+    let song = dir.join("song.phlp");
     let v = project(
         &song,
         json!({"op":"create","files":files,"project":{

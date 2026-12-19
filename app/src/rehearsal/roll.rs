@@ -1213,7 +1213,7 @@ fn scope(control: &str, shared: bool) {
     d.app.fl.windows.maximize(&Win::PianoRoll);
     d.frame(vec![]);
     d.frame(vec![]);
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.dir.path().join("test.phlp");
     let ws = d.workspace();
     let original = d.reference();
     let before = philoop::snapshot(&ws, None).unwrap();

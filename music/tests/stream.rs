@@ -43,7 +43,7 @@ impl Processor for Synth {
 #[test]
 fn startup_and_misses_do_not_consume_the_rest_of_the_song() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("song.sqlite");
+    let path = d.path().join("song.phlp");
     let source = d.path().join("synth.txt");
     fs::write(&source, "test kernel")?;
     let digest = philoop_engine::batch::sha(&source)?;
@@ -86,7 +86,7 @@ fn startup_and_misses_do_not_consume_the_rest_of_the_song() -> Result<()> {
 #[test]
 fn contextual_seek_and_loop_preserve_preceding_echoes() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let take = d.path().join("take.wav");
     let spec = hound::WavSpec {
         channels: 1,

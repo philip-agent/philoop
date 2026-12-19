@@ -33,15 +33,15 @@ impl Desktop {
 fn multiple_loads_gate_input_until_the_last_result_including_failure() {
     for fail in [false, true] {
         let mut d = Desktop::open("0", Output::Manual);
-        for name in ["B.sqlite", "C.sqlite"] {
+        for name in ["B.phlp", "C.phlp"] {
             philoop::untitled::save(&d.workspace(), &d.dir.path().join(name), false).unwrap();
         }
         d.app
-            .send(json!({"op":"open","path":d.dir.path().join("C.sqlite")}));
+            .send(json!({"op":"open","path":d.dir.path().join("C.phlp")}));
         d.wait(|a| !a.opening());
         d.frame(vec![]);
-        let last = if fail { "absent.sqlite" } else { "B.sqlite" };
-        for name in ["test.sqlite", last] {
+        let last = if fail { "absent.phlp" } else { "B.phlp" };
+        for name in ["test.phlp", last] {
             d.app
                 .send(json!({"op":"open","path":d.dir.path().join(name)}));
         }
@@ -79,7 +79,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
         d.master(0.125);
         assert!(d.app.pending());
         d.app
-            .dispatch(json!({"op":"open","path":d.dir.path().join("C.sqlite")}));
+            .dispatch(json!({"op":"open","path":d.dir.path().join("C.phlp")}));
         assert!(matches!(d.app.dialog, Dialog::Error(_)));
         assert!(!d.app.opening());
         d.app.dialog = Dialog::None;
@@ -88,7 +88,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
         assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
         // Before saving, all saved song files on disk remain untouched.
         for file in ["test", "B", "C"] {
-            d.verify_take(&format!("{file}.sqlite"), "1", "0");
+            d.verify_take(&format!("{file}.phlp"), "1", "0");
         }
         d.save_song();
         for file in ["test", "B", "C"] {
@@ -97,7 +97,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
             } else {
                 ("1", "0")
             };
-            d.verify_take(&format!("{file}.sqlite"), gain, seq);
+            d.verify_take(&format!("{file}.phlp"), gain, seq);
         }
     }
 }

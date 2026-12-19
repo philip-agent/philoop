@@ -143,7 +143,7 @@ fn hear(db: &Path, v: &Value) -> Result<Vec<[f32; 2]>> {
 fn variant(dir: &Path, song: &Value, name: &str, edits: Value) -> Result<Vec<[f32; 2]>> {
     let mut changed = song.clone();
     changed["score"] = apply_edits(&song["score"], edits.as_array().unwrap())?;
-    let db = dir.join(format!("{name}.sqlite"));
+    let db = dir.join(format!("{name}.phlp"));
     let v = create(&db, &changed)?;
     hear(&db, &v)
 }
@@ -166,7 +166,7 @@ fn settle(s: &mut Session) -> Result<()> {
 fn channels_inserts_and_master_play_live_as_rendered() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let song = studio(dir.path())?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &song)?;
     assert_eq!(v["frames"], SONG);
     let fresh = hear(&db, &v)?;
@@ -259,7 +259,7 @@ fn channels_inserts_and_master_play_live_as_rendered() -> Result<()> {
 #[test]
 fn the_graph_mirrors_the_channel_stage_and_master() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // Glass is an instrument that plays notes here, a caller's native
     // processor. Building the graph runs no processor.
     let mut song = studio(dir.path())?;
@@ -366,7 +366,7 @@ fn a_sampler_repitches_c4_c5_and_c6_like_fl_resample() -> Result<()> {
             }
         }
     });
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &song)?;
     let fresh = render(
         &db,
@@ -419,7 +419,7 @@ fn a_muted_playlist_track_is_silent_and_follows_while_playing() -> Result<()> {
     // An audio clip shows on Playlist track 3 and plays through insert 2.
     song["score"]["clips"] =
         json!({"loop":{"take":"Kick","track":"2","lane":3,"span":[48000,52800]}});
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &song)?;
     let playing = hear(&db, &v)?;
     let mute = |tracks: Value| json!([{"path":["playlist","tracks"],"value":tracks}]);
@@ -464,7 +464,7 @@ fn a_muted_playlist_track_is_silent_and_follows_while_playing() -> Result<()> {
 #[test]
 fn a_channel_knob_turned_during_playback_is_heard_without_a_rebuild() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &studio(dir.path())?)?;
     let before = hear(&db, &v)?;
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
@@ -670,7 +670,7 @@ fn knob(id: &str, field: &str, value: Value) -> Value {
 #[test]
 fn the_meters_read_each_insert_and_channel_as_a_fresh_render() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &trio(dir.path())?)?;
     assert_eq!(v["frames"], 5 * BAR);
     let quiet = silent(&["1", "2", "backing"], &["bass", "glass", "kick"]);
@@ -759,7 +759,7 @@ fn the_meters_read_each_insert_and_channel_as_a_fresh_render() -> Result<()> {
 #[test]
 fn meters_follow_inserts_and_channels_as_they_come_and_go() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &trio(dir.path())?)?;
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
@@ -819,7 +819,7 @@ fn meters_follow_inserts_and_channels_as_they_come_and_go() -> Result<()> {
 fn the_session_protocol_reads_the_meters() -> Result<()> {
     use std::{io::Write, process::Stdio};
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, &trio(dir.path())?)?;
     let steps = [
         json!({"op":"prepare"}),
@@ -872,7 +872,7 @@ fn the_session_protocol_reads_the_meters() -> Result<()> {
 #[test]
 fn songs_with_an_earlier_playlist_are_refused_untouched() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("old.sqlite");
+    let db = dir.path().join("old.phlp");
     let error = create(
         &db,
         &json!({"score":{"tracks":{"keys":{"instruments":["piano"]}},
@@ -1003,7 +1003,7 @@ fn mixer_dsp_mix_and_dag_sends_match_between_live_render_and_batch() -> Result<(
     assert!(would_cycle(&song["score"], "2", "1"));
     assert!(would_cycle(&song["score"], "3", "1"));
     assert!(!would_cycle(&song["score"], "2", "3"));
-    let db = dir.path().join("dsp.sqlite");
+    let db = dir.path().join("dsp.phlp");
     let v = create(&db, &song)?;
     let n = 4096usize;
     let fresh = render(
@@ -1041,7 +1041,7 @@ fn mixer_dsp_mix_and_dag_sends_match_between_live_render_and_batch() -> Result<(
     // Turning fx_enabled off bypasses all effects on track 1 identically.
     let mut bypass_song = song.clone();
     bypass_song["score"]["tracks"]["1"]["fx_enabled"] = json!(false);
-    let db2 = dir.path().join("byp.sqlite");
+    let db2 = dir.path().join("byp.phlp");
     let v2 = create(&db2, &bypass_song)?;
     let f2 = render(
         &db2,
@@ -1058,14 +1058,14 @@ fn mixer_dsp_mix_and_dag_sends_match_between_live_render_and_batch() -> Result<(
     cyc["tracks"]["2"]["sends"] = json!({"1": 1.0});
     assert!(insert_topo_order(&cyc).is_err());
     assert!(create(
-        &dir.path().join("cyc.sqlite"),
+        &dir.path().join("cyc.phlp"),
         &json!({"files": song["files"], "score": cyc})
     )
     .is_err());
     // PanLaw::Triangular gives unity center on Sampler.
     let mut tri = song.clone();
     tri["score"]["playlist"]["pan_law"] = json!("triangular");
-    let v3 = create(&dir.path().join("tri.sqlite"), &tri)?;
+    let v3 = create(&dir.path().join("tri.phlp"), &tri)?;
     let g_node = &v3["project"]["nodes"]["score/channel/tone"]["graph"]["nodes"];
     assert_eq!(g_node["gain_left"]["value"].as_f64(), Some(1.0));
     Ok(())
@@ -1119,7 +1119,7 @@ fn playlist_trim_slice_mute_swing_cut_groups_and_reverse_sampler() -> Result<()>
             }
         }
     });
-    let db = dir.path().join("rev.sqlite");
+    let db = dir.path().join("rev.phlp");
     let v = create(&db, &song)?;
     let fresh = render(
         &db,

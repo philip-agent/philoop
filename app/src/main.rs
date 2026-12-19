@@ -137,10 +137,17 @@ struct Studio {
     home: Option<PathBuf>,
     /// The isolated working folder for the open song. Deleted on song switch or close.
     working: Option<philoop::untitled::Working>,
-    /// The saved `.sqlite` path on disk, or `None` while the song is untitled.
+    /// The saved `.phlp` path on disk, or `None` while the song is untitled.
     saved_path: Option<PathBuf>,
     /// The score digest that was last opened or saved to disk (for dirty detection).
     saved_digest: Option<String>,
+    /// Like FL Studio's Projects folder: where a song's first save starts, and
+    /// whose Backup keeps untitled songs' unsaved changes from a session that
+    /// ended without closing, for FILE › Revert to last backup.
+    projects: Option<PathBuf>,
+    /// The songs whose unsaved changes the last session left in Backup, to
+    /// mention once the new song is ready.
+    kept: Vec<String>,
     /// True while a `save_song` snapshot is being written to disk.
     saving: bool,
     /// Set once the musician explicitly confirmed closing without saving.
@@ -238,19 +245,24 @@ impl Studio {
 }
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        // Recordings and working folders that a crash left behind go first.
+        // Recordings, and working folders that checks left behind, go first.
         philoop::note::reclaim(&std::env::temp_dir());
         philoop::untitled::reclaim(&philoop::untitled::fallback_root());
         let home = philoop::home().ok();
-        if let Some(home) = &home {
-            philoop::untitled::reclaim(&philoop::untitled::root(home));
-        }
+        // Like FL Studio's autosaves, the unsaved changes in working folders
+        // that a crash left behind become backups.
+        let projects = philoop::projects().ok();
+        let kept = home.as_deref().map_or_else(Vec::new, |home| {
+            philoop::untitled::recover(&philoop::untitled::root(home), projects.as_deref())
+        });
         let mut studio = Self::launch(
             ctx,
             std::env::args_os().nth(1),
             home.clone(),
             philoop_music::Output::Device,
         )?;
+        studio.projects = projects;
+        studio.kept = kept;
         if let Some(home) = home {
             studio.restore_settings(home.join("settings.json"));
         }
@@ -315,6 +327,8 @@ impl Studio {
             working: None,
             saved_path: None,
             saved_digest: None,
+            projects: None,
+            kept: vec![],
             saving: false,
             force_close: false,
             save_request: None,
@@ -349,8 +363,18 @@ impl Studio {
         if let Some(saved_path) = ev.saved_song.take() {
             self.saved_path = Some(saved_path.clone());
             self.saved_digest = ev.saved_digest.take();
+            let title = ev.title.take();
+            // A later Philoop names a backup of this working copy, and keeps
+            // one only if it holds changes since this save.
+            let named = title
+                .as_deref()
+                .or(self.song.as_ref().map(|s| s.title.as_str()));
+            if let (Some(work), Some(named)) = (&mut self.working, named) {
+                let digest = self.saved_digest.as_deref();
+                let _ = work.describe(named, digest, Some(saved_path.as_path()));
+            }
             if let Some(s) = self.song.as_mut().and_then(Arc::get_mut) {
-                if let Some(title) = ev.title.take() {
+                if let Some(title) = title {
                     s.title = title;
                 }
                 s.saved_path = Some(saved_path);
@@ -416,7 +440,8 @@ impl Studio {
                 }
                 self.working = ev.working.take();
                 self.saved_path = s.saved_path.clone();
-                self.saved_digest = Some(s.digest.clone());
+                // A song reverted to its last backup differs from its file.
+                self.saved_digest = (!ev.reverted).then(|| s.digest.clone());
                 self.force_close = false;
                 self.control = Some(session::Control::open(
                     self.ctx.clone(),
@@ -992,6 +1017,18 @@ impl Studio {
                     ) {
                         self.open();
                     }
+                    if !self.editing_paused() {
+                        let dropped: Vec<PathBuf> = ctx.input(|i| {
+                            i.raw
+                                .dropped_files
+                                .iter()
+                                .filter_map(|f| f.path.clone())
+                                .collect()
+                        });
+                        if dropped.len() == 1 && philoop::is_song_path(&dropped[0]) {
+                            self.prompt_open(dropped.into_iter().next().unwrap());
+                        }
+                    }
                 }
             });
         self.dialogs(ctx, song.as_deref());
@@ -1071,8 +1108,8 @@ mod tests {
     #[test]
     fn a_named_song_opens_in_place_of_a_new_one() {
         assert_eq!(
-            startup("missing.sqlite".into()).unwrap(),
-            json!({"op":"open","path":"missing.sqlite"})
+            startup("missing.phlp".into()).unwrap(),
+            json!({"op":"open","path":"missing.phlp"})
         );
     }
     #[test]

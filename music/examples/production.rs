@@ -32,7 +32,7 @@ fn main() -> Result<()> {
             .context("supply a new output directory")?,
     );
     fs::create_dir(&dir)?;
-    let db = dir.join("song.sqlite");
+    let db = dir.join("song.phlp");
     // Two Samplers on inserts 1 and 2. Each plays its take as it is at C5,
     // and a semitone higher a twelfth of an octave faster.
     let files = json!({
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
                 {"path":["playlist","patterns","phrase","events","n5","pitch"],"value":pitch}]}),
             )?;
         }
-        let copy = dir.join(format!("{name}.sqlite"));
+        let copy = dir.join(format!("{name}.phlp"));
         let snap = save_workspace(&db, &copy, false, false)?;
         saved.push(json!({"path":copy,"token":snap["token"]}));
         let mut preview = project(

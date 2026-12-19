@@ -2,14 +2,14 @@ use super::*;
 
 pub(super) mod motion;
 
-/// The fixture song, `test.sqlite`, laid out as the After Hours demo was,
+/// The fixture song, `test.phlp`, laid out as the After Hours demo was,
 /// with a Sampler on every channel. At its 120 BPM a bar is 96,000 frames.
 pub(super) fn open() -> Desktop {
     open_with(Output::Manual)
 }
 pub(super) fn open_with(output: Output) -> Desktop {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     fixture::create(&path).unwrap();
     let ctx = Context::default();
     let app = Studio::start(
@@ -392,7 +392,7 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
 fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     const BAR: usize = 96000;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let app = Studio::start(
         &Context::default(),
         json!({

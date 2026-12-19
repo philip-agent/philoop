@@ -472,6 +472,17 @@ impl Studio {
                 {
                     self.dialog = Dialog::Recovery;
                 }
+                // Like FL Studio, the song's newest backup, from a session
+                // that ended without closing.
+                let projects = self.projects.as_deref();
+                let backup = philoop::untitled::backups_for(projects, self.saved_path.as_deref())
+                    .and_then(|backups| philoop::untitled::last_backup(&backups, &s.title));
+                let revert = "Revert to last backup";
+                if item_if(ui, &mut self.pages, "revert", revert, "", backup.is_some()) {
+                    if let Some(backup) = backup {
+                        self.revert(backup);
+                    }
+                }
                 ui.separator();
                 if item(ui, &mut self.pages, "close", "Close", "") {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);

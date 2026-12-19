@@ -51,9 +51,9 @@ impl Desktop {
 #[test]
 fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
     let mut d = Desktop::open("0", Output::Manual);
-    let first = d.dir.path().join("test.sqlite");
-    let second = d.dir.path().join("other.sqlite");
-    let moved = d.dir.path().join("unavailable.sqlite");
+    let first = d.dir.path().join("test.phlp");
+    let second = d.dir.path().join("other.phlp");
+    let moved = d.dir.path().join("unavailable.phlp");
     // Philoop blocks the disconnected writer. Recovery is an explicit
     // verified reopen, never a silent retry of an uncertain write.
     for (i, path) in [&first, &first, &second].into_iter().enumerate() {

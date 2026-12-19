@@ -378,6 +378,8 @@ pub struct Event {
     pub error: Option<String>,
     pub exported: bool,
     pub opened: bool,
+    /// The song opened from its last backup, so its changes are unsaved.
+    pub reverted: bool,
     pub created: Vec<String>,
     pub studio: Option<Value>,
     pub receipt: Option<Value>,
@@ -525,7 +527,7 @@ impl Bridge {
     }
 
     pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
-        let load = matches!(message["op"].as_str(), Some("new" | "open" | "demo"));
+        let load = matches!(message["op"].as_str(), Some("new" | "open"));
         if load {
             message["load_id"] = Value::from(self.requested + 1);
         }

@@ -2,7 +2,7 @@
 
 Create a Philoop workspace in a trusted project folder. Its embedded base graph, input pins and retained evidence are essential. The database can include full recordings and source code even after a score edit removes a reference. Protect the entire folder and use a folder whose readers and writers you trust.
 
-Use `inspect` for a verified view and `token` for the current head. Fetch ordered transactions with `changes` and `since`. Apply each event’s edits via `apply_edits`. If a missing input prevents replay, [recover the retained bytes](native.md#recovery) to a new file and check the hash before restoring the original. Use `save_workspace` to snapshot a workspace and its pinned files atomically to a new `.sqlite` path.
+Use `inspect` for a verified view and `token` for the current head. Fetch ordered transactions with `changes` and `since`. Apply each event’s edits via `apply_edits`. If a missing input prevents replay, [recover the retained bytes](native.md#recovery) to a new file and check the hash before restoring the original. Use `save_workspace` to snapshot a workspace and its pinned files atomically to a new `.phlp` path.
 
 ## Undo and Redo
 

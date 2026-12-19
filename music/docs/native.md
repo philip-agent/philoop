@@ -231,7 +231,7 @@ for overlapping notes, releases, cache timing, peer edits and cancellation.
 
 ## Recovery
 
-Open a current `.sqlite` workspace. A supported
+Open a current `.phlp` workspace. A supported
 interrupted journal is verified on a temporary copy before SQLite rolls
 back the original. A corrupt checkpoint or unsupported format fails
 without a write. For missing media, check the head with `token`, then

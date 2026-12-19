@@ -179,7 +179,7 @@ fn pattern_clips_and_markers_extend_a_playlist() -> Result<()> {
 #[test]
 fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // "Turn" sits on bar 5, after four bars of the keys.
     let mut score = playlist(
         json!({"keys":{"name":"Keys","events":{"a":event(0, 960)}}}),
@@ -211,7 +211,7 @@ fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
 #[test]
 fn a_pattern_grows_and_shrinks_the_song_with_its_notes() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let mut score = playlist(
         json!({"keys":{"name":"Keys","events":{"a":event(0, 240)}}}),
         json!({"p":{"pattern":"keys","tick":0,"track":1}}),
@@ -305,7 +305,7 @@ fn repeated(db: &Path, range: Option<[u64; 2]>, pass: u64) -> Result<Vec<[f32; 2
 #[test]
 fn edits_grow_and_shrink_the_song_and_undo_restores_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let first = create(&db, song(json!({"clips":{"a":clip(0., 1.)}})))?;
     assert_eq!(first["frames"], BAR);
     let longer = edit(
@@ -349,7 +349,7 @@ fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
         }
         let error = format!(
             "{:#}",
-            project(&dir.path().join("long.sqlite"), request).unwrap_err()
+            project(&dir.path().join("long.phlp"), request).unwrap_err()
         );
         assert!(error.contains("no fixed length"), "{error}");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
@@ -361,7 +361,7 @@ fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
     let mut files = tone(dir.path())?;
     files["bell.rs"] = json!(philoop_engine::batch::sha(&bell)?);
     let v = project(
-        &dir.path().join("song.sqlite"),
+        &dir.path().join("song.phlp"),
         json!({"op":"create","rate":RATE,"files":files,"score":score}),
     )?;
     assert_eq!(v["frames"], BAR);
@@ -430,7 +430,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     let files = tone(dir.path())?;
     // A clip on beat 120 makes a 30-bar song. Without it the song is as
     // long as the patch again, cold or live.
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = project(
         &db,
         json!({"op":"create","project":hum,"files":files,"score":long}),
@@ -438,7 +438,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     assert_eq!(v["frames"], 30 * BAR);
     assert_eq!(edit(&db, &v, cut.clone())?["frames"], 5 * BAR);
     assert_eq!(lengths(&db)?, [5 * BAR; 3]);
-    let live = dir.path().join("live.sqlite");
+    let live = dir.path().join("live.phlp");
     project(
         &live,
         json!({"op":"create","project":hum,"files":files,"score":long}),
@@ -452,7 +452,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     assert_eq!(lengths(&live)?, [5 * BAR; 3]);
     // The same clip added after create, then removed from the song and
     // from a fork of it.
-    let short = dir.path().join("short.sqlite");
+    let short = dir.path().join("short.phlp");
     let v = project(
         &short,
         json!({"op":"create","project":hum,"files":files,"score":song(json!({}))}),
@@ -464,7 +464,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
         json!([{"path":["clips","n"],"value":clip(119., 120.)}]),
     )?;
     assert_eq!(longer["frames"], 30 * BAR);
-    let copy = dir.path().join("copy.sqlite");
+    let copy = dir.path().join("copy.phlp");
     let copied = philoop_music::save_workspace(&short, &copy, false, false)?;
     for (db, v) in [(&short, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
@@ -485,7 +485,7 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
         "patterns":{"keys":{"name":"Keys","events":{"a":event(0, 240)}}},
         "placements":{}
     }}));
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = project(
         &db,
         json!({"op":"create","project":bed,"files":files,"score":score}),
@@ -498,7 +498,7 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
         json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800,"track":1}}]),
     )?;
     assert_eq!(longer["frames"], 21 * BAR);
-    let copy = dir.path().join("copy.sqlite");
+    let copy = dir.path().join("copy.phlp");
     let copied = philoop_music::save_workspace(&db, &copy, false, false)?;
     // Removing the clip shrinks each back to the recording.
     for (db, v) in [(&db, &longer), (&copy, &copied)] {
@@ -534,7 +534,7 @@ fn folder(dir: &Path) -> Result<std::collections::BTreeMap<std::ffi::OsString, V
 #[test]
 fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let (bed, files) = recording(dir.path(), BAR)?;
     let v = project(
         &db,
@@ -562,7 +562,7 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
         rejected(project(&db, request).unwrap_err());
     }
     rejected(
-        philoop_music::save_workspace(&db, &dir.path().join("copy.sqlite"), false, false)
+        philoop_music::save_workspace(&db, &dir.path().join("copy.phlp"), false, false)
             .unwrap_err(),
     );
     rejected(
@@ -577,7 +577,7 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
 #[test]
 fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // The last clip stops on the bar line and its echo rings past it.
     let v = create(&db, echoing(song(json!({"clips":{"a":clip(4., 8.)}}))))?;
     assert_eq!(v["frames"], 2 * BAR);
@@ -644,7 +644,7 @@ fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
 #[test]
 fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // A held control keeps a patch sounding after its last automation point.
     let drone = json!({"op":"patch","graph":{"nodes":{
         "hz":{"op":"control","value":220,"events":[{"frame":10,"value":110}]},
@@ -680,7 +680,7 @@ fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
 #[test]
 fn a_selection_keeps_or_wraps_its_tail_like_the_song() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // The first clip echoes past the end of the selection. The second
     // starts after it.
     let v = create(
@@ -748,7 +748,7 @@ fn play(s: &mut Session, frame: u64, repeat: bool) -> Result<Value> {
 #[test]
 fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     create(&db, song(json!({"clips":{"a":clip(0., 1.)}})))?;
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
@@ -802,7 +802,7 @@ fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
 #[test]
 fn a_peer_edit_past_the_end_reaches_an_open_session() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, song(json!({"clips":{"a":clip(0., 1.)}})))?;
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
@@ -843,7 +843,7 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     // or wrapped there changes length with it, as the pattern's own length
     // follows the bar.
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(
         &db,
         song(json!({"playlist":{

@@ -9,7 +9,7 @@ use std::{
 #[test]
 fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("gesture.sqlite");
+    let path = d.path().join("gesture.phlp");
     let v = project(
         &path,
         json!({"op":"create","score":{"tracks":{"lead":{"gain":1}}}}),
@@ -47,7 +47,7 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
 #[test]
 fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("recovery.sqlite");
+    let path = d.path().join("recovery.phlp");
     project(
         &path,
         json!({"op":"create","score":{"tracks":{"lead":{"gain":1}}}}),
@@ -105,7 +105,7 @@ fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
 #[test]
 fn compare_defaults_to_first_requested_stem_and_reports_channel_levels() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("compare.sqlite");
+    let path = d.path().join("compare.phlp");
     let v = project(&path, json!({"op":"create","score":{"tracks":{"lead":{}}}}))?;
     let mut one = project(
         &path,

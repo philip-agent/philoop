@@ -202,7 +202,7 @@ fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Resu
     registry.register(&digest, std::sync::Arc::new(Level));
     let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"native","source":"duo.rs"}},"notes":notes});
     project_with_registry(
-        &d.path().join("duo.sqlite"),
+        &d.path().join("duo.phlp"),
         json!({"op":"create","files":{"duo.rs":digest},"score":score,"playable":true}),
         registry,
     )?;
@@ -418,7 +418,7 @@ fn monitor_replay_from_sealed_dry_take() -> Result<()> {
         root,
         json!({"op":"performance_project","report":report,"source":"dry.wav","backing":"bed.wav"}),
     )?;
-    let path = root.join("performance.sqlite");
+    let path = root.join("performance.phlp");
     let saved = project(
         &path,
         json!({"op":"create","project":graph,"score":null,"files":{"dry.wav":philoop_engine::batch::sha(&take)?,"bed.wav":philoop_engine::batch::sha(&bed)?}}),

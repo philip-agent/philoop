@@ -505,7 +505,7 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
 
     // Take a consistent point-in-time snapshot into a private temporary folder.
     let stage_dir = tempfile::tempdir()?;
-    let snap = stage_dir.path().join("snapshot.sqlite");
+    let snap = stage_dir.path().join("snapshot.phlp");
     {
         let db = store::retry_journal(|| connect(&src, false))?;
         db.execute("VACUUM INTO ?1", [snap.to_str().context("snapshot path")?])?;

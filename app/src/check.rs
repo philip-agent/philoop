@@ -11,10 +11,7 @@ pub fn desktop() -> Result<()> {
     };
     let path = PathBuf::from(workspace);
     ensure!(
-        path.is_file()
-            && path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("sqlite")),
+        path.is_file() && philoop::is_song_path(&path),
         "Supply a workspace"
     );
     let open = json!({"op":"open","path":path});

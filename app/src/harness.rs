@@ -185,7 +185,10 @@ pub fn ask(
 /// path in a request.
 pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
     let path = editable(approved)?;
-    ensure!(sqlite(&path), "Expected an approved Philoop song (.sqlite)");
+    ensure!(
+        is_song_path(&path),
+        "Expected an approved Philoop song (.phlp)"
+    );
     let view = snapshot(&path, Some(field(data, "expected_token")?))?;
     let mut cmd = json!({"text":data["request"].as_str().context("Missing request")?});
     let saved = data.get("listening").is_none();

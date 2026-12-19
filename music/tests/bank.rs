@@ -28,7 +28,7 @@ fn bank(root: &Path, count: usize, frames: u64) -> Result<Value> {
         score["clips"][format!("c{i:03}")] =
             json!({"take":"dc","track":id,"span":[0,frames],"gain":(i+1) as f64/256.});
     }
-    let db = root.join("song.sqlite");
+    let db = root.join("song.phlp");
     let v = project(
         &db,
         json!({"op":"create","files":{"dc.wav":philoop_engine::batch::sha(&take)?},"score":score}),

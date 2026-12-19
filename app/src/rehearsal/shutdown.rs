@@ -121,7 +121,7 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         .unwrap()
         .unwrap()
         .path();
-    fixtures::verify_gain(&song.join("test.sqlite"), 0.32, "1");
+    fixtures::verify_gain(&song.join("test.phlp"), 0.32, "1");
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn accepted_export_and_section_survive_process_exit() {
     const ROOT: &str = "PHILOOP_TEST_EXPORT_ROOT";
     if let Some(parent) = std::env::var_os(ROOT) {
         let dir = tempfile::tempdir_in(parent).unwrap();
-        let path = dir.path().join("song.sqlite");
+        let path = dir.path().join("song.phlp");
         let app = Studio::start(
             &Context::default(),
             json!({
@@ -186,6 +186,6 @@ fn accepted_export_and_section_survive_process_exit() {
             .duration(),
         96000
     );
-    let read = philoop::snapshot(&song.join("song.sqlite"), None).unwrap();
+    let read = philoop::snapshot(&song.join("song.phlp"), None).unwrap();
     assert_eq!(read["score"]["regions"]["Return"], json!([123, 456]));
 }

@@ -271,7 +271,7 @@ and approve its identity explicitly.
   See [in-context playback](native.md#in-context-playback).
 * `recover` extracts retained input `name` to a new file at `out`.
   In Rust, `save_workspace` snapshots a workspace and its pinned files
-  atomically to a new `.sqlite` path.
+  atomically to a new `.phlp` path.
 
 ## Independent playback
 

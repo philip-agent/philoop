@@ -32,7 +32,7 @@ impl Processor for Bell {
 #[test]
 fn disconnected_choices_stay_editable_and_require_approval_when_routed() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let bell = d.path().join("bell.rs");
     fs::write(&bell, "caller-supplied test bell")?;
     let digest = philoop_engine::batch::sha(&bell)?;

@@ -977,7 +977,7 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     let dir = tempfile::tempdir().unwrap();
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"new","playlist":true,"bpm":120,"path":dir.path().join("test.sqlite")}),
+        json!({"op":"new","playlist":true,"bpm":120,"path":dir.path().join("test.phlp")}),
         Output::Manual,
     )
     .unwrap();
@@ -1208,7 +1208,7 @@ fn an_audio_clip_moves_copies_and_deletes_like_a_pattern_clip() {
 #[test]
 fn audio_moves_close_and_reopen() {
     let mut d = open();
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.dir.path().join("test.phlp");
     let file = d.dir.path().join("sound.wav");
     wav(&file, 48000, 0.125);
     let t = token(&d);
@@ -1237,7 +1237,7 @@ fn audio_moves_close_and_reopen() {
     drop(lock);
     d.saved();
     let expected = d.reference();
-    // Explicit Save: Close prompts for unsaved changes; Save writes test.sqlite.
+    // Explicit Save: Close prompts for unsaved changes; Save writes test.phlp.
     assert!(d.draw_frame(vec![], true));
     assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
     (0..3).for_each(|_| d.frame(vec![]));

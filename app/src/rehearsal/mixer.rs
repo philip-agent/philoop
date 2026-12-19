@@ -512,7 +512,7 @@ fn late_ride_under_writer_lock() {
     for (op, expected) in [("undo", &original), ("redo", &after)] {
         let current = token(&d);
         d.app
-            .send(json!({"op":"open","path":d.dir.path().join("test.sqlite")}));
+            .send(json!({"op":"open","path":d.dir.path().join("test.phlp")}));
         d.wait(|s| !s.opening() && !s.bridge.unsettled());
         d.app.send(json!({"op":op}));
         settle(&mut d, &current);
@@ -831,13 +831,13 @@ fn signal(pulse: bool) -> (Desktop, Vec<[f32; 2]>) {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = philoop::Desk::default();
     desk.request(
-        &json!({"op":"new","path":dir.path().join("test.sqlite"),"playlist":true,"bpm":120}),
+        &json!({"op":"new","path":dir.path().join("test.phlp"),"playlist":true,"bpm":120}),
         false,
     )
     .unwrap();
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"open","path":dir.path().join("test.sqlite")}),
+        json!({"op":"open","path":dir.path().join("test.phlp")}),
         Output::Manual,
     )
     .unwrap();
@@ -1287,7 +1287,7 @@ fn reviewer_double() {
     for expected in [first, 0.76] {
         let old = token(&d);
         d.app
-            .send(json!({"op":"open","path":d.dir.path().join("test.sqlite")}));
+            .send(json!({"op":"open","path":d.dir.path().join("test.phlp")}));
         d.wait(|s| !s.opening() && !s.bridge.unsettled());
         d.app.send(json!({"op":"undo"}));
         settle(&mut d, &old);
