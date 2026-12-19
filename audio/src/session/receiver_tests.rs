@@ -670,6 +670,50 @@ fn playing_keeps_forty_milliseconds_queued_and_stopped_output_stays_prompt() -> 
 }
 
 #[test]
+fn meters_follow_the_frames_the_device_has_played() -> Result<()> {
+    let mut d = Device::open(128)?;
+    d.writer.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Meter { id: 1 },
+            clip(50000),
+        ],
+    )?;
+    d.writer.play(0, vec![[50000, 200000]], false)?;
+    d.callback(480, 480, |_| 0.)?;
+    // Each frame plays its count from the start, so a peak names the last
+    // frame it covers.
+    let heard = |x: u64| if x < 2048 { 0. } else { (x - 2048 + 1) as f32 };
+    for _ in 0..8 {
+        d.callback(480, 480, heard)?;
+        let [left, right] = d.writer.peaks()[&1];
+        // Never the 1920 frames queued ahead of the device, and at most a
+        // group of blocks behind what it played.
+        let last = d.read - 1;
+        assert!(
+            left <= heard(last) && left >= heard(last.saturating_sub(GROUP)),
+            "{left} after {}",
+            d.read
+        );
+        assert_eq!(left, right);
+    }
+    // Stop silences the queued lead at once. None of it reaches the meters.
+    let epoch = d.writer.stop_handle().stop();
+    for _ in 0..5 {
+        d.callback(480, 480, |_| 0.)?;
+        assert_eq!(d.writer.peaks()[&1], [0.; 2]);
+    }
+    assert_eq!(d.writer.status().epoch, epoch);
+    Ok(())
+}
+
+#[test]
 fn status_reports_real_time_scheduling_of_both_audio_threads() -> Result<()> {
     // Compare with the same request from a scratch thread on this host.
     let available = thread::spawn(|| {

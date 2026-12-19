@@ -54,6 +54,9 @@ impl Monitor {
         state["pending"] = json!(self.pending.len());
         state["gesture"] = json!(self.gesture.as_ref().map(|g| &g.0));
         state["stopped"] = json!(self.stopped);
+        // The Mixer's meters and the Channel rack's lights, as FL Studio
+        // shows them: each side's loudest sample since the last response.
+        state["levels"] = json!(self.session.levels());
         if self.stopped {
             state["playing"] = json!(false);
             state["starting"] = json!(false);

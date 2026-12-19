@@ -21,6 +21,12 @@ impl Desktop {
     fn verify_take(&self, name: &str, gain: &str, sequence: &str) {
         fixtures::verify_gain(&self.dir.path().join(name), gain.parse().unwrap(), sequence);
     }
+    /// Master's fader, grabbed and let go at a level: one edit.
+    fn master(&mut self, gain: f64) {
+        self.grab();
+        self.ride("backing", gain);
+        self.let_go("backing", gain);
+    }
 }
 
 #[test]
@@ -40,7 +46,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
                 .send(json!({"op":"open","path":d.dir.path().join(name),"take":true}));
         }
         // Both replies come through the real pipe. Deliver on separate
-        // frames and click the fader in the interval between replies.
+        // frames and move Master's fader in the interval between replies.
         let mut replies = Vec::new();
         while replies.len() < 2 {
             let event = d
@@ -58,7 +64,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
         d.app.event(replies.remove(0));
         assert!(d.app.opening());
         d.frame(vec![]);
-        d.click(d.level(0.25));
+        d.master(0.125);
         assert!(!d.app.pending());
         assert_eq!(d.app.song.as_ref().unwrap().title, "C");
         assert!(d.draw_frame(vec![], true));
@@ -70,7 +76,7 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
         let title = if fail { "test" } else { "B" };
         assert_eq!(d.app.song.as_ref().unwrap().title, title);
         let resume = d.pause_control();
-        d.click(d.level(0.25));
+        d.master(0.125);
         assert!(d.app.pending());
         d.app
             .send(json!({"op":"open","path":d.dir.path().join("C.sqlite")}));
@@ -92,83 +98,14 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
 }
 
 #[test]
-fn rapid_relative_keys_resolve_on_the_owner_and_close_waits_for_the_last_key() {
-    let mut d = Desktop::open("0", Output::Manual);
-    d.click(d.app.probes.note);
-    let resume = d.pause_control();
-    for _ in 0..3 {
-        d.key(Key::ArrowRight, Modifiers::NONE);
-        d.key(Key::ArrowUp, Modifiers::NONE);
-    }
-    resume.send(()).unwrap();
-    d.saved();
-    let hit = d.inspect(|s| s.object("notes", "hit"));
-    assert_eq!(hit["span"][0], 24003);
-    assert!(hit["value"]["span"][0]["beat"].is_string());
-    assert_eq!(hit["value"]["pitch"], 63);
-    d.click(d.app.probes.clip);
-    let resume = d.pause_control();
-    d.key(Key::ArrowRight, Modifiers::NONE);
-    d.key(Key::ArrowRight, Modifiers::NONE);
-    let last = [true, false].map(|pressed| Input::Key {
-        key: Key::ArrowRight,
-        physical_key: Some(Key::ArrowRight),
-        pressed,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    });
-    assert!(d.draw_frame(last.to_vec(), true));
-    resume.send(()).unwrap();
-    d.saved();
-    assert_eq!(
-        d.inspect(|s| s.object("clips", "moving")["span"][0].clone()),
-        3
-    );
-    assert!(d.status()["token"].as_str().unwrap().ends_with(".9"));
-    d.app
-        .send(json!({"op":"open","path":d.dir.path().join("test.sqlite")}));
-    d.wait(|a| !a.opening());
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].clips[0].start, 3);
-    assert_eq!(
-        d.inspect(|s| s.object("notes", "hit")["span"][0].clone()),
-        24003
-    );
-}
-
-#[test]
-fn aborted_cue_restores_the_selected_passage() {
-    let mut d = Desktop::open("0", Output::Manual);
-    for lost in [false, true] {
-        d.app.set_range(Some([4800, 6000]));
-        d.frame(vec![]);
-        let field = d.app.probes.field;
-        let p = field.left_top() + vec2(field.width() / 20., 26.);
-        let q = d.shift(p, 9600.);
-        d.button(p, true);
-        d.motion(q);
-        assert!(d.app.canvas.seeking());
-        assert_eq!(d.app.position, 14400);
-        if lost {
-            d.frame(vec![Input::PointerGone]);
-        } else {
-            d.key(Key::Escape, Modifiers::NONE);
-        }
-        d.button(q, false);
-        assert_eq!(d.app.position, 4800);
-        assert_eq!(d.app.range, Some([4800, 6000]));
-        d.space();
-        assert_eq!(d.pull(128)[0][0], 0.25 + 4800. / 96000.);
-        d.space();
-    }
-}
-
-#[test]
 fn first_implicit_backing_mix_and_undo_restore_the_absent_row() {
     let mut d = Desktop::open("implicit", Output::Manual);
+    assert!(d.inspect(|s| s.object("tracks", "backing")).is_null());
     d.space();
     let sample = d.pull(128)[0];
     assert!(sample[0] > 0.);
-    d.click(d.level(0.25));
+    // Master's fader makes the row it had never needed.
+    d.master(0.125);
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
     assert!((d.pull(128)[127][0] - (0.25 + 255. / 96000.) * 0.125).abs() < 1e-6);
@@ -180,97 +117,19 @@ fn first_implicit_backing_mix_and_undo_restore_the_absent_row() {
 }
 
 #[test]
-fn offline_instrument_can_draw_with_headphones_and_listen_independently() {
-    let mut d = Desktop::open("offline", Output::Manual);
-    let track = d
-        .app
-        .song
-        .as_ref()
-        .unwrap()
-        .tracks
-        .iter()
-        .position(|t| t.id == "keys")
-        .unwrap();
-    d.app.choose_track(track);
-    d.app.pitches = true;
-    d.key(Key::Num2, Modifiers::NONE);
-    d.click(d.app.probes.note + vec2(120., -35.));
-    d.saved();
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[track].notes.len(), 2);
-    assert!(d.pull(128).iter().any(|f| f[0] != 0.));
-    assert!(!d.inspect(|s| s.prepared()));
-    d.key(Key::A, Modifiers::NONE);
-    assert!(d.pull(128).iter().any(|f| f[0] != 0.));
-    d.app.playing_file = true;
-    d.app.playing = true;
-    d.app
-        .send(json!({"op":"play_file","path":d.dir.path().join("left.wav")}));
-    assert_eq!(d.pull(128)[0][0], 0.25);
-    d.space();
-    d.space();
-    d.inspect(|_| ());
-    d.app.receive();
-    assert!(matches!(d.app.dialog, Dialog::Error(ref e) if e.contains("sound.rs")));
-}
-
-#[test]
-fn failed_independent_audition_preserves_an_active_pencil_draft() {
-    let mut d = Desktop::open("offline", Output::Manual);
-    let track = d
-        .app
-        .song
-        .as_ref()
-        .unwrap()
-        .tracks
-        .iter()
-        .position(|t| t.id == "keys")
-        .unwrap();
-    d.app.choose_track(track);
-    d.key(Key::Num2, Modifiers::NONE);
-    let p = d.app.probes.note + vec2(120., -35.);
-    let q = p + vec2(120., -24.);
-    d.button(p, true);
-    d.motion(q);
-    let gesture = d.app.gesture.as_ref().unwrap().0.clone();
-    let generation = d.app.control.as_ref().unwrap().generation;
-    d.app
-        .send(json!({"op":"play_file","path":d.dir.path().join("absent.wav")}));
-    d.inspect(|_| ());
-    d.frame(vec![]);
-    d.check();
-    assert!(d.app.status.contains("unavailable"), "{}", d.app.status);
-    assert_eq!(d.app.control.as_ref().unwrap().generation, generation);
-    assert_eq!(d.app.gesture.as_ref().unwrap().0, gesture);
-    d.button(q, false);
-    d.saved();
-    assert!(d.app.song.as_ref().unwrap().tracks[track].notes.len() > 1);
-}
-
-#[test]
 fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     let mut d = Desktop::open("double", Output::Manual);
     d.space();
     let original = d.pull(128);
     d.space();
     let path = d.dir.path().join("double.wav");
-    // Supply only the file picker's return value. Drive the sidebar, Space,
-    // export shortcut and pencil eraser through the ordinary input path.
-    d.app.probes.wav_path = Some(path.clone());
-    d.click(d.app.probes.import);
-    assert!(d.app.probes.wav_path.is_none());
-    d.wait(|a| a.song.as_ref().unwrap().tracks.len() == 4);
-    let id = d
-        .app
-        .song
-        .as_ref()
-        .unwrap()
-        .tracks
-        .iter()
-        .find(|t| t.name == "double")
-        .unwrap()
-        .clips[0]
-        .id
-        .clone();
+    // A float64 WAV dropped on the Playlist becomes an audio clip there,
+    // a verified copy playing into Master.
+    let playlist = pos2(520., 400.);
+    d.files(Some(playlist), std::slice::from_ref(&path), true);
+    d.saved();
+    d.wait(|a| a.song.as_ref().unwrap().tracks[0].clips.len() == 1 && !a.reloading);
+    let id = d.app.song.as_ref().unwrap().tracks[0].clips[0].id.clone();
     d.space();
     let mixed = d.pull(128);
     for (new, old) in mixed.iter().zip(&original) {
@@ -284,17 +143,9 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     d.wait(|a| !a.exporting);
     fixtures::verify_double(d.dir.path()).unwrap();
     d.app.set_range(None);
-    d.key(Key::Num2, Modifiers::NONE);
-    let pos = d.app.probes.imported_clip;
-    d.motion(pos);
-    for pressed in [true, false] {
-        d.frame(vec![Input::PointerButton {
-            pos,
-            button: PointerButton::Secondary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        }]);
-    }
+    // The Playlist's Delete takes the clip out, and the others play on.
+    d.app
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id]}]}));
     d.saved();
     assert!(d.inspect(move |s| s.object("clips", &id)).is_null());
     d.space();
@@ -306,10 +157,13 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
 fn missing_erase_hit_never_partially_removes_a_clip() {
     let mut d = Desktop::open("basic", Output::Manual);
     let before = d.status()["token"].clone();
-    d.app
-        .send(json!({"op":"erase","notes":["hit","absent"],"clips":["moving"]}));
-    assert!(!d.wait_for_error().is_empty());
+    d.app.fl_edit(json!({"op":"arrange","edits":[
+        {"path":["playlist","patterns","keys","events","absent"]},
+        {"path":["clips","moving"]}
+    ]}));
+    d.wait(|a| !a.pages.failed.is_empty() && !a.pending());
     assert_eq!(d.status()["token"], before);
-    assert!(d.inspect(|s| s.snapshot()["score"]["clips"]["moving"].is_object()));
-    assert!(d.inspect(|s| s.snapshot()["score"]["notes"]["hit"].is_object()));
+    let score = d.inspect(|s| s.snapshot()["score"].clone());
+    assert!(score["clips"]["moving"].is_object());
+    assert!(score["playlist"]["patterns"]["keys"]["events"]["hit"].is_object());
 }

@@ -3,7 +3,7 @@
 //! observed peer token. The playback follower and receipts can arrive in
 //! either order, including one follower update for many transactions.
 use super::*;
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -14,25 +14,38 @@ pub(crate) struct Saves {
     lineage: VecDeque<String>,
     started: Option<Instant>,
     pub play: Option<Value>,
-    pub(super) riding: bool,
+    pub(crate) riding: bool,
     preview_from: Option<usize>,
 }
 
 impl Saves {
-    pub(super) fn count(&self) -> usize {
-        self.commands.len()
-    }
+    /// Only knob and fader levels wait to save, so playback can go on.
     pub(crate) fn mixer_only(&self) -> bool {
-        self.riding
-            && self.commands.iter().all(|cmd| {
-                cmd["op"] == "arrange"
-                    && cmd["edits"].as_array().is_some_and(|edits| {
-                        edits.iter().all(|e| {
-                            e["path"][0] == "tracks"
-                                && matches!(e["path"][2].as_str(), Some("gain" | "pan"))
-                        })
-                    })
+        let levels = |cmd: &Value, row: &str, fields: [&str; 2]| {
+            cmd.as_object().is_some_and(|o| {
+                o.keys().all(|k| {
+                    matches!(k.as_str(), "op" | "token" | "direct")
+                        || k == row
+                        || fields.contains(&k.as_str())
+                })
             })
+        };
+        self.riding
+            && self.commands.iter().all(|cmd| match cmd["op"].as_str() {
+                Some("arrange") => cmd["edits"].as_array().is_some_and(|edits| {
+                    edits.iter().all(|e| {
+                        e["path"][0] == "tracks"
+                            && matches!(e["path"][2].as_str(), Some("gain" | "pan"))
+                    })
+                }),
+                Some("insert") => levels(cmd, "insert", ["gain", "pan"]),
+                Some("channel") => levels(cmd, "channel", ["volume", "pan"]),
+                _ => false,
+            })
+    }
+    /// How many edits wait to save.
+    pub(crate) fn count(&self) -> usize {
+        self.commands.len()
     }
     pub fn active(&self) -> bool {
         !self.lineage.is_empty()
@@ -44,29 +57,15 @@ impl Saves {
     }
 
     pub(crate) fn progress(&self) -> Option<&'static str> {
-        if self
-            .commands
-            .front()
-            .is_some_and(|cmd| cmd["op"] == "render_track")
-        {
-            Some("Rendering the selected track…")
-        } else if self.slow() {
-            Some("Still saving edits…")
-        } else {
-            None
-        }
+        self.slow().then_some("Still saving edits…")
     }
 }
 
+// An edit planned from the score alone shows before its save is confirmed.
 fn immediate(cmd: &Value) -> bool {
-    match cmd["op"].as_str() {
-        Some(
-            "arrange" | "edit_patch" | "move_placement" | "move_pattern" | "clone_to_track"
-            | "delete_pattern",
-        ) => true,
-        Some("clone_pattern") => cmd["own_sound"] != true,
-        _ => false,
-    }
+    cmd["op"]
+        .as_str()
+        .is_some_and(|op| philoop::PLANNED.contains(&op))
 }
 
 impl Editor {
@@ -152,7 +151,7 @@ impl Studio {
             if !immediate(&cmd) {
                 continue;
             }
-            if let Err(error) = preview(song, &cmd, &mut self.pages) {
+            if let Err(error) = preview(song, &cmd) {
                 self.status = format!("Checking edit. {error:#}");
             }
         }
@@ -165,7 +164,6 @@ impl Studio {
         self.cancel_inspection();
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
-        self.pages.new_pattern = None;
         if saves.play.is_some() {
             self.stop();
         }
@@ -174,7 +172,7 @@ impl Studio {
             self.unconfirmed
                 .push(json!({"workspace":song.workspace,"base":saves.lineage.back(),"edit":edit}));
         }
-        self.pages.failed = format!("Check edits in Project. {error}");
+        self.pages.failed = format!("Check edits in FILE › Review unconfirmed edits. {error}");
         self.refresh_projection();
     }
 
@@ -223,18 +221,6 @@ impl Studio {
             self.reject_pages("Saved, but the score was missing from the reply.".into());
             return false;
         };
-        if matches!(
-            receipt["op"].as_str(),
-            Some("reverse_edit" | "clone_pattern" | "move_placement")
-        ) {
-            if let (Some(before), Some(after)) = (&song.pages, &next.pages) {
-                self.pages.local_assignment(
-                    &before.playlist,
-                    &after.playlist,
-                    receipt["op"] != "reverse_edit",
-                );
-            }
-        }
         next.token = displayed;
         true
     }
@@ -279,40 +265,40 @@ impl Studio {
 
 // In-memory display data only. Never send this partial projection back to
 // Philoop. The authoring worker checks the original command on the full score.
-fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
+fn preview(song: &mut Song, cmd: &Value) -> Result<()> {
     let data = song.pages.as_mut().unwrap();
     let plan = philoop::ArrangementEdit::plan(&data.score, &data.clock, cmd)?;
     let next = philoop_music::project_edits(&data.score, &plan.edits)?;
     let meter = philoop_music::Meter::read(&next)?;
-    // Resolve every visible span before changing the displayed assignment.
-    // A rejected timing edit must leave the whole projection intact.
+    // An edit can change the tempo. Every boundary follows the new one.
+    let clock = philoop_music::Clock::new(data.clock.rate(), u64::MAX, &next)?;
+    // Resolve every visible span before changing the displayed song. A
+    // rejected timing edit must leave the whole projection intact.
     let mut spans = std::collections::BTreeMap::new();
     if let Some(clips) = next["clips"].as_object() {
         for clip in song.tracks.iter().flat_map(|track| &track.clips) {
             if let Some(row) = clips.get(&clip.id) {
-                spans.insert(clip.id.clone(), data.clock.span(&next, &row["span"])?);
+                spans.insert(clip.id.clone(), clock.span(&next, &row["span"])?);
             }
         }
     }
-    if data.score["playlist"] != next["playlist"] {
-        let list = philoop_music::playlist::Playlist::read(&next)?;
-        ensure!(
-            list.patterns
-                .values()
-                .all(|p| p.length > 0 && p.events.values().all(|e| e.tick < p.length)),
-            "The MIDI clip ends before its notes"
-        );
-        let geometry = philoop::PlaylistGeometry::new(&data.clock, &list)?;
-        data.bounds = geometry.bounds;
-        data.miniatures = geometry.miniatures;
-        editor.local_assignment(
-            &data.playlist,
-            &list,
-            matches!(cmd["op"].as_str(), Some("clone_pattern" | "move_placement")),
-        );
-        data.playlist = list;
+    let list = philoop_music::playlist::Playlist::read(&next)?;
+    let mut view = philoop::PlaylistView::new(&clock, &next)?;
+    view.sampler_waves = data.view.sampler_waves.clone();
+    for row in &mut view.rack {
+        if let Some(prev) = data.view.rack.iter().find(|r| r.id == row.id) {
+            if prev.sample == row.sample {
+                row.missing = prev.missing;
+            }
+        }
     }
-    // A clip dragged onto another track moves to that row with its waveform.
+    for ac in &mut view.audio {
+        if let Some(prev) = data.view.audio.iter().find(|a| a.id == ac.id) {
+            ac.source_frames = prev.source_frames;
+        }
+    }
+    // An audio clip moved to another insert moves to that strip with its
+    // waveform.
     let mut moved = vec![];
     for track in &mut song.tracks {
         let mut i = 0;
@@ -348,6 +334,9 @@ fn preview(song: &mut Song, cmd: &Value, editor: &mut Editor) -> Result<()> {
         });
     }
     song.meter = meter;
+    data.playlist = list;
+    data.view = view;
+    data.clock = clock;
     data.score = next;
     Ok(())
 }

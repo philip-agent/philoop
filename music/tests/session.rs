@@ -213,10 +213,10 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     Ok(())
 }
 
-/// A Piano Roll plays the key or note you click through the track that
-/// plays the clip. Before any effects, it matches the note in a render.
+/// A Piano Roll plays the key or note you click through its channel.
+/// Before any effects, it matches the note in a render.
 #[test]
-fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
+fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
     use philoop_music::playlist::Note;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -236,29 +236,39 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
         Sha256::digest(std::fs::read(root.join("kick.wav"))?)
     );
     let path = root.join("w.sqlite");
+    let channel = |name: &str, position: u64, volume: f64, pan: f64| json!({"name":name,"position":position,"volume":volume,"pan":pan,"mute":false,"solo":false});
     // At 120 BPM a bar lasts 96000 frames. The riff's note lasts a quarter
-    // second, and the kick lands on the second bar.
+    // second, and the kick lands an octave up on the second bar.
     let view = philoop_music::project(
         &path,
         json!({"op":"create","files":{"kick.wav":kick},"score":{
             "tempo":[[0,120]],
             "tracks":{
-                "keys":{"name":"Keys","instruments":["piano"],"gain":0.5,"pan":0.25},
-                "drums":{"name":"Drums","gain":0.8}
+                "1":{"name":"Keys","instruments":["piano"],"gain":0.5,"pan":0.25},
+                "2":{"name":"Drums","gain":0.8},
+                "backing":{"gain":0.9}
             },
             "instruments":{"piano":{"op":"stock","params":{"wave":"triangle","release":0.05}}},
             "takes":{"Kick":"kick.wav"},
             "playlist":{
-                "samplers":{"kit":{"track":"drums","pads":{"36":{"take":"Kick","frames":2400}}}},
+                "channels":{
+                    "piano":channel("Piano", 0, 0.8, -0.2),
+                    "kick":channel("Kick", 1, 1.0, 0.0),
+                    "empty":channel("Sampler", 2, 1.0, 0.0)
+                },
+                "samplers":{
+                    "kick":{"track":"2","take":"Kick","frames":4800},
+                    "empty":{"track":"backing"}
+                },
                 "patterns":{
-                    "riff":{"name":"Riff","track":"keys","length":3840,"events":{
-                        "a":{"tick":0,"duration":480,"pitch":64,"velocity":90,"pan":-40}}},
-                    "beat":{"name":"Beat","track":"drums","length":3840,"events":{
-                        "k":{"tick":0,"duration":240,"pitch":36,"velocity":100}}}
+                    "riff":{"name":"Riff","events":{
+                        "a":{"channel":"piano","tick":0,"duration":480,"pitch":64,"velocity":90,"pan":-40}}},
+                    "beat":{"name":"Beat","events":{
+                        "k":{"channel":"kick","tick":0,"duration":240,"pitch":72,"velocity":100}}}
                 },
                 "placements":{
-                    "one":{"pattern":"riff","tick":0},
-                    "two":{"pattern":"beat","tick":3840}
+                    "one":{"pattern":"riff","tick":0,"track":1},
+                    "two":{"pattern":"beat","tick":3840,"track":2}
                 }
             }
         }}),
@@ -275,39 +285,54 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     };
     let mut s = Session::open_native(&path, "editor", Stop::default())?;
     let riff = Note {
+        channel: "piano".into(),
         tick: 0,
         duration: 480,
         pitch: 64,
         velocity: 90,
         pan: -40,
+        ..Default::default()
     };
     let registry = Registry::default();
-    assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
-    // A sink is enough. Only the note's instrument or pad loads.
+    assert!(s.audition_note(0, &riff, &registry).is_err());
+    // A sink is enough. Only the note's instrument or sample loads.
     s.prepare_audition(128, Output::Manual)?;
-    // The synth: a quarter second and its release, at the track's level.
-    assert!(s.audition_note(0, "keys", &riff, &registry)?);
+    // The synth: a quarter second and its release, at the channel's level
+    // and the faders of its insert and Master.
+    assert!(s.audition_note(0, &riff, &registry)?);
     assert!(!s.prepared());
     same(&s.pull(14400)?, &song[..14400]);
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
-    // The sampler pad, scaled by the note's velocity.
+    // The Sampler plays its sample an octave up, in half the time, as loud
+    // as the note's velocity.
     let kick = Note {
+        channel: "kick".into(),
         tick: 3840,
         duration: 240,
-        pitch: 36,
+        pitch: 72,
         velocity: 100,
         pan: 0,
+        ..Default::default()
     };
-    assert!(s.audition_note(0, "drums", &kick, &registry)?);
+    assert!(s.audition_note(0, &kick, &registry)?);
     same(&s.pull(2400)?, &song[96000..98400]);
-    // A pitch without a pad stays silent, as in the song.
-    let snare = Note { pitch: 38, ..kick };
-    assert!(!s.audition_note(0, "drums", &snare, &registry)?);
+    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
+    // A Sampler without a sample stays silent, like FL's empty Sampler.
+    let empty = Note {
+        channel: "empty".into(),
+        ..kick.clone()
+    };
+    assert!(!s.audition_note(0, &empty, &registry)?);
+    let stray = Note {
+        channel: "gone".into(),
+        ..kick.clone()
+    };
+    assert!(s.audition_note(0, &stray, &registry).is_err());
     // A song prepared for playback plays the same note.
     s.prepare(128, Output::Manual, Registry::default())?;
-    assert!(s.audition_note(0, "keys", &riff, &registry)?);
+    assert!(s.audition_note(0, &riff, &registry)?);
     same(&s.pull(14400)?, &song[..14400]);
-    // Programs hear the same pad through philoop-score.
+    // Programs hear the same Sampler note through philoop-score.
     let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
         .arg(&path)
         .arg("--session")
@@ -319,7 +344,7 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     for cmd in [
         json!({"op":"open","expected":token,"actor":"program"}),
         json!({"op":"prepare_audition"}),
-        json!({"op":"audition_note","epoch":0,"track":"drums","note":kick}),
+        json!({"op":"audition_note","epoch":0,"note":kick}),
         json!({"op":"pull","frames":2400}),
     ] {
         use std::io::Write;
@@ -335,38 +360,45 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     same(&heard, &song[96000..98400]);
     // After Stop, an old click no longer sounds.
     s.stop_handle().stop();
-    assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
+    assert!(s.audition_note(0, &riff, &registry).is_err());
     assert_eq!(s.pull(64)?, vec![[0.; 2]; 64]);
     Ok(())
 }
 
-/// FL Studio's pattern mode: one MIDI clip loops on its own through its
-/// track. Each pass matches a render of a song holding only that clip, and
-/// an edit made while it loops is heard on the next pass.
+/// FL Studio's pattern mode (PAT): one pattern loops on its own through
+/// the normal mixer. Each pass matches a render of a song holding only
+/// that pattern. A muted insert stays muted, a muted Playlist track does
+/// not matter, and an edit made while it loops is heard on the next pass.
 #[test]
-fn a_midi_clip_loops_on_its_own_in_pattern_mode() -> Result<()> {
+fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     use std::time::Duration;
     let dir = tempfile::tempdir()?;
-    let score = |placements: Value, pitch: u8| {
+    let score = |placements: Value, pitch: u8, volume: f64, lanes: Value| {
+        let channel = |name: &str, position: u64, volume: f64| json!({"name":name,"position":position,"volume":volume,"pan":0.0,"mute":false,"solo":false});
         json!({
             "tempo":[[0,120]],
             "tracks":{
-                "keys":{"name":"Keys","instruments":["piano"],"gain":0.5},
-                "bass":{"name":"Bass","instruments":["low"],"gain":0.4}
+                "1":{"name":"Keys","instruments":["piano"],"gain":0.5},
+                "2":{"name":"Bass","instruments":["low"],"gain":0.4,"mute":true},
+                "backing":{"gain":0.8}
             },
             "instruments":{
                 "piano":{"op":"stock","params":{"wave":"triangle"}},
                 "low":{"op":"stock","params":{"wave":"square"}}
             },
             "playlist":{
+                "channels":{"piano":channel("Piano", 0, volume),"low":channel("Low", 1, 1.0)},
                 "patterns":{
-                    "riff":{"name":"Riff","track":"keys","length":3840,"events":{
-                        "a":{"tick":0,"duration":240,"pitch":pitch,"velocity":90},
-                        "b":{"tick":1920,"duration":240,"pitch":67,"velocity":70}}},
-                    "line":{"name":"Line","track":"bass","length":3840,"events":{
-                        "x":{"tick":0,"duration":960,"pitch":40,"velocity":100}}}
+                    // A pattern holds notes for any channels.
+                    "riff":{"name":"Riff","events":{
+                        "a":{"channel":"piano","tick":0,"duration":240,"pitch":pitch,"velocity":90},
+                        "b":{"channel":"piano","tick":1920,"duration":240,"pitch":67,"velocity":70},
+                        "c":{"channel":"low","tick":0,"duration":960,"pitch":40,"velocity":100}}},
+                    "line":{"name":"Line","events":{
+                        "x":{"channel":"piano","tick":0,"duration":960,"pitch":52,"velocity":100}}}
                 },
-                "placements":placements
+                "placements":placements,
+                "tracks":lanes
             }
         })
     };
@@ -382,26 +414,37 @@ fn a_midi_clip_loops_on_its_own_in_pattern_mode() -> Result<()> {
             Registry::default(),
         )
     };
-    // What pattern mode should play: a song with only the riff, at its start.
-    let alone = |name: &str, pitch| -> Result<Vec<[f32; 2]>> {
-        let v = create(name, score(json!({"x":{"pattern":"riff","tick":0}}), pitch))?;
+    // What pattern mode should play: a song with only the riff, at its
+    // start, through the same mixer. The muted Bass insert stays silent.
+    let alone = |name: &str, pitch, volume| -> Result<Vec<[f32; 2]>> {
+        let v = create(
+            name,
+            score(
+                json!({"x":{"pattern":"riff","tick":0,"track":1}}),
+                pitch,
+                volume,
+                json!({}),
+            ),
+        )?;
         render(name, &v["token"])
     };
     let same = |heard: &[[f32; 2]], played: &[[f32; 2]]| {
         assert_eq!(heard.len(), played.len());
         for (i, (a, b)) in heard.iter().zip(played).enumerate() {
-            let error = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
-            assert!(error <= 2e-6, "frame {i}: {a:?} expected {b:?}");
+            assert_eq!(a, b, "frame {i}");
         }
         assert!(played.iter().any(|x| x[0].abs() > 0.01));
     };
-    // The song has the riff in bars 2 and 3, and a bass line in bars 1 and 2.
+    // The song has the riff on muted Playlist track 1 in bars 2 and 3,
+    // and a line in bars 1 and 2.
     let song = create(
         "song.sqlite",
         score(
-            json!({"r1":{"pattern":"riff","tick":3840},"r2":{"pattern":"riff","tick":7680},
-                "l1":{"pattern":"line","tick":0},"l2":{"pattern":"line","tick":3840}}),
+            json!({"r1":{"pattern":"riff","tick":3840,"track":1},"r2":{"pattern":"riff","tick":7680,"track":1},
+                "l1":{"pattern":"line","tick":0,"track":2},"l2":{"pattern":"line","tick":3840,"track":2}}),
             64,
+            0.9,
+            json!({"1":{"mute":true}}),
         ),
     )?;
     let path = dir.path().join("song.sqlite");
@@ -412,8 +455,8 @@ fn a_midi_clip_loops_on_its_own_in_pattern_mode() -> Result<()> {
     s.prepare_pattern("riff", 128, Output::Manual, Registry::default())?;
     assert_eq!(s.looping(), Some("riff"));
     s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
-    // Every pass is the riff alone, without the bass or its other copy.
-    let riff = alone("riff.sqlite", 64)?;
+    // Every pass is the riff alone, without the line or its other clip.
+    let riff = alone("riff.sqlite", 64, 0.9)?;
     same(&s.pull(96000)?, &riff);
     same(&s.pull(96000)?, &riff);
     // A peer's edit while it loops is heard on the next pass.
@@ -432,13 +475,28 @@ fn a_midi_clip_loops_on_its_own_in_pattern_mode() -> Result<()> {
         s.poll();
     }
     assert_eq!(s.looping(), Some("riff"));
-    same(&s.pull(96000)?, &alone("lower.sqlite", 60)?);
+    same(&s.pull(96000)?, &alone("lower.sqlite", 60, 0.9)?);
+    // Turning the Piano channel down while it loops ramps like a fader.
+    s.command(
+        json!({"op":"commit","version":s.status()["version"],"gesture":"knob",
+        "edits":[{"path":["playlist","channels","piano","volume"],"value":0.45}]}),
+    )?;
+    assert_eq!(s.looping(), Some("riff"));
+    let quieter = s.pull(96000)?;
+    same(&quieter[64..], &alone("quieter.sqlite", 60, 0.45)?[64..]);
+    let start = Instant::now();
+    while s.status()["pending"] != 0 {
+        ensure!(start.elapsed() < Duration::from_secs(4), "save timed out");
+        std::thread::sleep(Duration::from_millis(5));
+        s.poll();
+    }
     // Prepared for the song again, everything plays.
     s.release();
     s.prepare(128, Output::Manual, Registry::default())?;
     assert_eq!(s.looping(), None);
     s.command(json!({"op":"play","epoch":0}))?;
-    same(&s.pull(96000)?, &render("song.sqlite", &edited["token"])?);
+    let token = s.status()["token"].clone();
+    same(&s.pull(96000)?, &render("song.sqlite", &token)?);
     Ok(())
 }
 

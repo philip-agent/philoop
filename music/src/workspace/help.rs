@@ -77,7 +77,7 @@ pub(super) fn commands() -> Value {
     let session = signatures(&[
         ("open", "workspace", "actor expected"),
         (
-            "status snapshot poll capture timing stop prepare_audition",
+            "status snapshot poll capture timing levels stop prepare_audition",
             "open session",
             "",
         ),
@@ -91,7 +91,7 @@ pub(super) fn commands() -> Value {
         ("repeat", "open session", "epoch repeat"),
         ("pull", "open session", "frames"),
         ("audition_wav", "open session", "epoch path"),
-        ("audition_note", "open session", "epoch track note"),
+        ("audition_note", "open session", "epoch note"),
         ("commit audition", "open session", "version gesture edits"),
         ("cancel", "open session", "version"),
         ("undo redo", "open session", "version gesture? target?"),
@@ -112,7 +112,7 @@ pub(super) fn commands() -> Value {
     json!({"cold":cold,"--session":session,"--follow":follow,
         "--pcm":signatures(&[("plan","workspace","expected range quantum? fade? authorized? repeat? bounded?")]),
         "usage":[
-            "Optional score.playlist holds MIDI clips as patterns (960 ticks per beat), each on one track whose instruments or sampler play it, their placements at ticks on that track, samplers, frame markers and rendered tracks. An audio clip plays through its own track. Edit the source events, never generated @pattern/ hits. See docs/arrangement.md.",
+            "Optional score.playlist is FL Studio's song: channels (instruments or samplers, each sent to one insert or Master, with volume, pan, mute and solo), patterns of notes for any channels (960 ticks per beat), pattern clips as placements at a tick on Playlist tracks 1 to 500, track names and mutes, and markers in ticks. Score tracks are mixer inserts and backing is Master, which sums them. An audio clip shows on a Playlist lane and plays through its insert. Edit the source notes, never generated @pattern/ rows. See docs/arrangement.md.",
             "Optional score.meter [beats, unit] groups quarter-note beats into bars for display, the end of the song and new patterns. It defaults to [4,4]. It never moves events, but like FL Studio a new meter moves the end to one of its bar lines.",
             "philoop-score PATH reads one JSON object with op. Use . for unused paths. New outputs must be absent.",
             "Session and follow modes read one object per line, beginning with open. PCM reads a single plan without op and emits stereo f32 little-endian.",

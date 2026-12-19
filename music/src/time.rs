@@ -70,22 +70,6 @@ pub(crate) fn timing_extension(score: &Value) -> Value {
             }
         }
     }
-    // A render parks the original clips outside the active timeline. They
-    // remain editable sources whose exact beats determine restored samples.
-    for (track, render) in score["playlist"]["renders"]
-        .as_object()
-        .into_iter()
-        .flatten()
-    {
-        for (id, clip) in render["clips"].as_object().into_iter().flatten() {
-            for i in 0..2 {
-                if let Some(value) = extra(&clip["span"][i]["beat"]) {
-                    out["playlist"]["renders"][track]["clips"][id][i.to_string()] =
-                        Value::String(value);
-                }
-            }
-        }
-    }
     out
 }
 
@@ -97,8 +81,12 @@ struct Segment {
 pub struct Clock {
     segments: Vec<Segment>,
     frames: u64,
+    rate: u32,
 }
 impl Clock {
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
     pub fn new(rate: u32, frames: u64, score: &Value) -> Result<Self> {
         ensure!(rate > 0, "invalid rate");
         let mut segments: Vec<Segment> = Vec::new();
@@ -131,7 +119,26 @@ impl Clock {
             segments.push(Segment { beat, frame, step });
         }
         ensure!(!segments.is_empty(), "empty tempo");
-        Ok(Self { segments, frames })
+        Ok(Self {
+            segments,
+            frames,
+            rate,
+        })
+    }
+    /// The frame at the same beat under `next`, another tempo map, so a
+    /// marker or an audio clip stays on its bar when the tempo changes. A
+    /// frame on a tick of this map lands on that tick exactly, so a
+    /// position on the grid keeps it through any number of changes.
+    pub fn follow(&self, frame: u64, next: &Clock) -> Result<u64> {
+        let beat = self.beat_at(frame);
+        let ppq = Q::from_integer(crate::playlist::PPQ.into());
+        let tick = (&beat * &ppq).round() / &ppq;
+        let beat = if self.frame_at(&tick)? == frame {
+            tick
+        } else {
+            beat
+        };
+        next.frame_at(&beat)
     }
     /// Resolve a frame or beat position without rebuilding the tempo map.
     pub fn position(&self, value: &Value) -> Result<u64> {

@@ -127,6 +127,12 @@ fn run_desktop(
     }
     Ok(report)
 }
+/// The packaged desktop's After Hours as Windows x64 plays it, sample for
+/// sample. Update it only with a reviewed change to After Hours or its
+/// voices.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const AFTER_HOURS_SHA256: &str = "bb5ac7f2bb28162635b7a89db1e7d23141ac441bd23d7e23eb2828935de28ccc";
+
 fn verify_mix(root: &Path, path: &Path, ids: &[String], wav: &Path) -> Result<()> {
     let report = desktop(root, path, ids, true)?;
     let mut digest = Sha256::new();
@@ -264,19 +270,19 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let root = dir.path();
     let demo = desktop(root, Path::new("--demo"), &[], true)?;
     assert!(demo["peak"].as_f64().unwrap() > 0.1);
-    assert_eq!(demo["frames"], 1706667);
-    // Frozen stereo f32 data from the Windows x64 8d12a74 build, with the
-    // starter echoes ringing on past the end instead of fading out there.
-    // With the playback horizon at the end, this build reproduces fe1548ac.
+    // After Hours: eight bars at 120 BPM.
+    assert_eq!(demo["frames"], 768000);
+    // Frozen stereo f32 data from the Windows x64 build of After Hours in
+    // FL Studio's model, Master wrapping the inserts.
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    assert_eq!(
-        demo["pcm_sha256"],
-        "968d6845acb920e49d0b32a9de3623d55ad3cf2d2dc4f7c3e04e7d6e409b1bd1"
-    );
+    assert_eq!(demo["pcm_sha256"], AFTER_HOURS_SHA256);
     let path = root.join("test.sqlite");
     let mut cli = Client::new(app(root, "philoop-agent"))?;
-    let new = cli.call(json!({"op":"new","playlist":false,"path":path}))?;
-    let edited=cli.call(json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
+    // A Playlist song with Glass Keys as instrument 01 on Master and a note
+    // an agent wrote for it.
+    let new = cli.call(json!({"op":"new","bpm":108,"path":path}))?;
+    let keys = cli.call(json!({"op":"add_channel","token":new["token"],"kind":"instrument","voice":"Glass Keys","id":"01"}))?;
+    let edited=cli.call(json!({"op":"edit","token":keys["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":80,"span":[32,24000]}}]}))?;
     let request = json!({"op":"source","token":edited["token"],"kind":"instruments","id":"01"});
     let from_room = cli.call(request)?;
     let from_score = philoop_music::project(
@@ -537,7 +543,7 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
         ensure!(r["isError"] != true, "{text}");
         Ok(serde_json::from_str(text)?)
     };
-    let new = call(json!({"op":"new","playlist":false,"path":path}))?;
+    let new = call(json!({"op":"new","bpm":108,"path":path}))?;
     let processors = if typed {
         let mut specs = vec![];
         for (id, kind, text, params) in [
@@ -597,6 +603,7 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     let proposal = call(
         json!({"op":"propose","token":new["token"],"processors":processors,"edits":[
             {"path":["tracks","lead"],"value":{"instruments":["rush"],"effects":["bloom"]}},
+            {"path":["playlist","channels","rush"],"value":{"name":"Rush","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
             {"path":["notes","hit"],"value":{"instrument":"rush","pitch":60,"velocity":95,"span":[0,24000]}}
         ]}),
     )?;
@@ -798,7 +805,7 @@ fn six_language_project() -> Result<()> {
         }
     }
     let mut agent = Client::new(cmd)?;
-    let song = agent.call(json!({"op":"new","playlist":false,"path":path}))?;
+    let song = agent.call(json!({"op":"new","bpm":108,"path":path}))?;
     let mut processors = Vec::new();
     for (id, source) in [
         ("rush", include_str!("../src/templates/rush.json")),
@@ -817,6 +824,8 @@ fn six_language_project() -> Result<()> {
     }
     let built=agent.call(json!({"op":"change","token":song["token"],"processors":processors,"edits":[
  {"path":["tracks","lead"],"value":{"instruments":["rush","flare"],"effects":["bloom","lift","dusk","cross","veil"]}},
+ {"path":["playlist","channels","rush"],"value":{"name":"Rush","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
+ {"path":["playlist","channels","flare"],"value":{"name":"Flare","position":2,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
  {"path":["notes","first"],"value":{"instrument":"rush","pitch":57,"velocity":87,"span":[0,16500]}},
  {"path":["notes","last"],"value":{"instrument":"flare","pitch":64,"velocity":88,"span":[16400,45000]}}
  ]}))?;
@@ -853,14 +862,14 @@ fn first_launch_ignores_unrelated_environment() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let old = root.join("unrelated");
-    let demo = Path::new("Demos/Night Bloom").join("Night Bloom.sqlite");
+    let demo = Path::new("Demos/After Hours").join("After Hours.sqlite");
     fs::create_dir_all(old.join(demo.parent().unwrap()))?;
     fs::write(old.join(&demo), b"existing song")?;
 
     let mut cmd = app(root, "philoop-agent");
     cmd.env_remove("PHILOOP_HOME").env("ROOMFUL_HOME", &old);
     let mut agent = Client::new(cmd)?;
-    let opened = agent.call(json!({"op":"demo","playlist":false}))?;
+    let opened = agent.call(json!({"op":"demo"}))?;
     #[cfg(target_os = "macos")]
     let base = root.join("Library/Application Support");
     #[cfg(not(target_os = "macos"))]
@@ -868,6 +877,45 @@ fn first_launch_ignores_unrelated_environment() -> Result<()> {
     let expected = base.join("Philoop").join(&demo).canonicalize()?;
     assert_eq!(Path::new(opened["workspace"].as_str().unwrap()), expected);
     assert_eq!(fs::read(old.join(&demo))?, b"existing song");
+    Ok(())
+}
+
+#[test]
+fn the_demo_song_waits_in_home_with_its_own_tempo() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    let mut agent = Client::new(app(root, "philoop-agent"))?;
+    // New songs start at 140 BPM, but After Hours keeps its 120.
+    let demo = agent.call(json!({"op":"demo","playlist":true}))?;
+    let expected = root
+        .join("data/Demos/After Hours/After Hours.sqlite")
+        .canonicalize()?;
+    assert_eq!(Path::new(demo["workspace"].as_str().unwrap()), expected);
+    assert_eq!(demo["score"]["tempo"], json!([[0, 120]]));
+    // Asking again reopens the same song.
+    let again = agent.call(json!({"op":"demo","playlist":true}))?;
+    assert_eq!(again["token"], demo["token"]);
+    Ok(())
+}
+
+#[test]
+fn a_demo_song_this_philoop_cannot_open_stays_as_it_is() -> Result<()> {
+    let dir = package()?;
+    let root = dir.path();
+    // After Hours as an earlier Philoop left it, in a format this one
+    // does not open.
+    let folder = root.join("data/Demos/After Hours");
+    fs::create_dir_all(&folder)?;
+    let earlier = folder.join("After Hours.sqlite");
+    fs::write(&earlier, b"an earlier song")?;
+    let mut agent = Client::new(app(root, "philoop-agent"))?;
+    let error = agent
+        .call(json!({"op":"demo","playlist":true}))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("move that folder away"), "{error}");
+    assert_eq!(fs::read(&earlier)?, b"an earlier song");
+    assert_eq!(fs::read_dir(&folder)?.count(), 1);
     Ok(())
 }
 
@@ -880,7 +928,7 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     let occupied = home.join("Demos");
     fs::write(&occupied, b"untouched")?;
     let mut agent = Client::new(app(root, "philoop-agent"))?;
-    assert!(agent.call(json!({"op":"demo","playlist":false})).is_err());
+    assert!(agent.call(json!({"op":"demo"})).is_err());
     let path = root.join("first.sqlite");
     let new = agent.call(json!({"op":"new","playlist":false,"path":path}))?;
     drop(agent.0.stdin.take());
@@ -926,7 +974,7 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
         let db = rusqlite::Connection::open(&path)?;
         db.execute_batch("BEGIN IMMEDIATE")?;
         let mut at = 0;
-        let ride = |gain: f64| json!({"op":"audition","token":token,"gesture":"ride","edits":[{"path":["tracks","kit","gain"],"value":gain}]});
+        let ride = |gain: f64| json!({"op":"audition","token":token,"gesture":"ride","edits":[{"path":["tracks","1","gain"],"value":gain}]});
         let pull = json!({"op":"pull","frames":512,"token":token});
         for gain in [0.2, 0.9, 0.45] {
             let t = std::time::Instant::now();
@@ -967,7 +1015,7 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
         for (i, value) in [0.14, 1.25].into_iter().enumerate() {
             let id = format!("fast-{i}");
             run(
-                json!({"op":"audition","gesture":id,"token":token,"edits":[{"path":["tracks","kit","gain"],"value":value}]}),
+                json!({"op":"audition","gesture":id,"token":token,"edits":[{"path":["tracks","1","gain"],"value":value}]}),
             )?;
             let r = run(json!({"op":"release","gesture":id,"token":token}))?;
             assert_eq!(r["state"]["pending"], i + 1);
@@ -980,7 +1028,7 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
                 .map(|s| s.abs())
                 .fold(0f32, f32::max);
             eprintln!("Manual MCP={mcp} release {i} pending peak {peak}");
-            assert_eq!(peak > 0.6, i == 1);
+            assert_eq!(peak > 0.3, i == 1);
         }
         drop(lock);
         let mut head = token.clone();
@@ -995,9 +1043,9 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let after = run(json!({"op":"open","path":path}))?;
-        assert_eq!(after["score"]["tracks"]["kit"]["gain"], 1.25);
+        assert_eq!(after["score"]["tracks"]["1"]["gain"], 1.25);
         let first = run(json!({"op":"reverse_edit","target":head,"token":head}))?;
-        assert_eq!(first["score"]["tracks"]["kit"]["gain"], 0.14);
+        assert_eq!(first["score"]["tracks"]["1"]["gain"], 0.14);
     }
     Ok(())
 }

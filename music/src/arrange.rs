@@ -139,6 +139,8 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     for id in score.track_ids() {
         sources.entry(id).or_insert(json!({}));
     }
+    // A Sampler's notes sum on its channel before its insert.
+    let mut voices: BTreeMap<&str, Value> = BTreeMap::new();
     for (id, v) in rows(raw, "clips")? {
         score.validate("clips", id)?;
         let clip = score.clip(v)?;
@@ -183,11 +185,19 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
                 nodes["score/silence"] = silence();
             }
         }
-        sources.get_mut(clip.track).context("unknown clip track")?[&key] = json!(key);
+        // A muted Playlist track keeps its audio clips, unrouted.
+        if score.muted_clips.contains(id) {
+            continue;
+        }
+        let inputs = match v["channel"].as_str() {
+            Some(channel) => voices.entry(channel).or_insert(json!({})),
+            None => sources.get_mut(clip.track).context("unknown clip track")?,
+        };
+        inputs[&key] = json!(key);
     }
     let gain = json!({"backing":raw.get("backing_gain").unwrap_or(&json!(1))});
     if tracks {
-        compile_tracks(&score, sources, &gain, &mut nodes)?
+        compile_tracks(&score, sources, voices, &gain, &mut nodes)?
     } else {
         nodes["score/mix"] = json!({"op":"mix","inputs":sources["backing"],"params":gain});
     }
@@ -200,9 +210,72 @@ pub fn arrange(graph: &Value, raw: &Value) -> Result<Value> {
     Ok(graph)
 }
 
+/// A stereo gain stage: each side times its level.
+fn gain_stage(input: &str, levels: [Value; 2]) -> Value {
+    let mut patch = json!({});
+    for (i, (side, value)) in ["left", "right"].iter().zip(levels).enumerate() {
+        let input = format!("in_{side}");
+        let level = format!("gain_{side}");
+        patch[&input] = json!({"op":"input","channel":i});
+        patch[&level] = json!({"op":"control","value":value});
+        patch[*side] = json!({"op":"mul","a":input,"b":level});
+    }
+    json!({"op":"patch","inputs":{"input":input},"graph":{"nodes":patch,"outputs":["left","right"]}})
+}
+
+/// A dry/wet stereo blend stage matching `Bus::tick`'s `f32` arithmetic.
+fn wet_blend(dry: &str, wet: &str, mix: f32) -> Value {
+    let d = 1.0f32 - mix;
+    json!({
+        "op": "patch",
+        "inputs": {"input": dry, "backing": wet},
+        "graph": {
+            "nodes": {
+                "dl": {"op": "input", "channel": 0},
+                "dr": {"op": "input", "channel": 1},
+                "wl": {"op": "backing", "channel": 0},
+                "wr": {"op": "backing", "channel": 1},
+                "kd": {"op": "control", "value": f64::from(d)},
+                "kw": {"op": "control", "value": f64::from(mix)},
+                "adl": {"op": "mul", "a": "dl", "b": "kd"},
+                "adr": {"op": "mul", "a": "dr", "b": "kd"},
+                "awl": {"op": "mul", "a": "wl", "b": "kw"},
+                "awr": {"op": "mul", "a": "wr", "b": "kw"},
+                "l": {"op": "add", "a": "adl", "b": "awl"},
+                "r": {"op": "add", "a": "adr", "b": "awr"}
+            },
+            "outputs": ["l", "r"]
+        }
+    })
+}
+
+/// The channel stage after an instrument or Sampler: `score/voices/<id>`
+/// sums its sound in stereo and `score/channel/<id>` applies its volume,
+/// pan, mute and solo before the insert.
+fn channel_stage(score: &Score, id: &str, mut inputs: Value, nodes: &mut Value) -> String {
+    inputs["silence"] = json!("score/silence");
+    let voices = format!("score/voices/{id}");
+    nodes[&voices] = json!({"op":"mix","inputs":inputs});
+    let mut source = voices;
+    if score.raw["playlist"]["samplers"][id]["swap_stereo"] == true {
+        let swapped = format!("score/swap/{id}");
+        let mut spec = crate::mixer::swap_stereo_patch();
+        spec["inputs"] = json!({"input": source});
+        nodes[&swapped] = spec;
+        source = swapped;
+    }
+    let output = format!("score/channel/{id}");
+    nodes[&output] = gain_stage(&source, score.channel_balance(id).map(|v| json!(v)));
+    output
+}
+
+/// Every insert sums its own sources, runs its effects and its fader. Like
+/// FL Studio's mixer, Master wraps the inserts: their pairwise sum joins
+/// Master's own sources, then Master's effects and fader make `score/mix`.
 fn compile_tracks(
     score: &Score,
-    sources: BTreeMap<&str, Value>,
+    mut sources: BTreeMap<&str, Value>,
+    mut voices: BTreeMap<&str, Value>,
     gain: &Value,
     nodes: &mut Value,
 ) -> Result<()> {
@@ -210,27 +283,34 @@ fn compile_tracks(
     let zero = "score/silence";
     nodes[zero] = silence();
     let mut assigned = BTreeSet::new();
+    let mut seen_fx = BTreeSet::new();
     let mut inserts = BTreeMap::new();
-    let mut outputs = vec![];
-    for (id, mut ports) in sources {
+    let mut track = |id: &str, mut ports: Value, nodes: &mut Value| -> Result<String> {
         let t = &raw["tracks"][id];
         if raw["tracks"].get(id).is_some() {
             score.validate("tracks", id)?;
             ensure!(
-                object(t)?.keys().all(|s| matches!(
-                    s.as_str(),
-                    "gain" | "pan" | "mute" | "solo" | "name" | "instruments" | "effects"
-                )),
+                object(t)?.keys().all(|s| crate::score::track_field(s)),
                 "unknown track field"
             );
         }
         for inst in names(t, "instruments")? {
             ensure!(
-                raw["instruments"].get(inst).is_some() && assigned.insert(inst),
+                raw["instruments"].get(inst).is_some() && assigned.insert(inst.to_owned()),
                 "unknown or duplicate instrument {inst}"
             );
-            let key = format!("score/instrument/{inst}");
+            let mut key = format!("score/instrument/{inst}");
+            if score.channel(inst) {
+                key = channel_stage(score, inst, json!({"instrument":key}), nodes);
+            }
             ports[&key] = json!(key);
+        }
+        for (sampler, s) in rows(&raw["playlist"], "samplers")? {
+            if s["track"] == id {
+                let clips = voices.remove(sampler.as_str()).unwrap_or(json!({}));
+                let key = channel_stage(score, sampler, clips, nodes);
+                ports[&key] = json!(key);
+            }
         }
         if object(&ports)?.is_empty() {
             ports = json!({"silence":zero});
@@ -240,34 +320,115 @@ fn compile_tracks(
         if id == "backing" {
             nodes[&signal]["params"] = gain.clone();
         }
+        let fx_on = t["fx_enabled"] != false;
         for fx in names(t, "effects")? {
             ensure!(
-                raw["effects"].get(fx).is_some() && inserts.insert(fx, signal).is_none(),
+                raw["effects"].get(fx).is_some() && seen_fx.insert(fx.to_owned()),
                 "unknown or duplicate effect {fx}"
             );
-            signal = format!("score/effect/{fx}");
+            if !fx_on {
+                continue;
+            }
+            let fx_node = format!("score/effect/{fx}");
+            let mix = score.fx_mix(fx);
+            if mix != 1.0 && raw["effects"][fx]["op"] != "mix" {
+                let dry = format!("score/dry/{fx}");
+                nodes[&dry] = json!({"op":"mix","inputs":{"audio":signal,"silence":zero}});
+                inserts.insert(fx.to_owned(), dry.clone());
+                let wet_in = format!("score/wet_in/{fx}");
+                nodes[&wet_in] = json!({"op":"mix","inputs":{"audio":fx_node,"silence":zero}});
+                let blended = format!("score/wet/{fx}");
+                nodes[&blended] = wet_blend(&dry, &wet_in, mix);
+                signal = blended;
+            } else {
+                inserts.insert(fx.to_owned(), signal);
+                signal = fx_node;
+            }
+        }
+        if let Some(mut dsp) = crate::mixer::strip_dsp_patch(t) {
+            let pre = format!("score/pre_dsp/{id}");
+            nodes[&pre] = json!({"op":"mix","inputs":{"audio":signal,"silence":zero}});
+            let dsp_node = format!("score/dsp/{id}");
+            dsp["inputs"] = json!({"input": pre});
+            nodes[&dsp_node] = dsp;
+            signal = dsp_node;
         }
         let stem = format!("score/stem/{id}");
         nodes[&stem] = json!({"op":"mix","inputs":{"audio":signal,"silence":zero}});
-        let mut patch = json!({});
-        let levels = score.balance(id);
-        for (i, side) in ["left", "right"].iter().enumerate() {
-            let input = format!("in_{side}");
-            let level = format!("gain_{side}");
-            let (value, integer) = levels[i];
-            let value = if integer {
+        let levels = score.balance(id).map(|(value, integer)| {
+            if integer {
                 json!(value as i64)
             } else {
                 json!(value)
-            };
-            patch[&input] = json!({"op":"input","channel":i});
-            patch[&level] = json!({"op":"control","value":value});
-            patch[*side] = json!({"op":"mul","a":input,"b":level});
-        }
+            }
+        });
         let output = format!("score/track/{id}");
-        nodes[&output] = json!({"op":"patch","inputs":{"input":stem},"graph":{"nodes":patch,"outputs":["left","right"]}});
-        outputs.push(output);
+        nodes[&output] = gain_stage(&stem, levels);
+        Ok(output)
+    };
+    if crate::mixer::has_custom_sends(raw) {
+        let order = crate::mixer::insert_topo_order(raw)?;
+        let mut extra: BTreeMap<String, Value> = BTreeMap::new();
+        for (topo_idx, id) in order.iter().enumerate().rev() {
+            let mut ports = sources.remove(id.as_str()).unwrap_or_else(|| json!({}));
+            if let Some(incoming) = extra.remove(id) {
+                if let Some(map) = incoming.as_object() {
+                    for (k, v) in map {
+                        ports[k] = v.clone();
+                    }
+                }
+            }
+            let out = track(id, ports, nodes)?;
+            if id == "backing" {
+                nodes["score/mix"] = json!({"op":"mix","inputs":{"backing":out}});
+            } else {
+                for (dst, base) in crate::mixer::insert_sends(raw, id) {
+                    let g = score.effective_send_gain(id, &dst, base);
+                    if g == 0.0 {
+                        continue;
+                    }
+                    let send_node = if g == 1.0 {
+                        out.clone()
+                    } else {
+                        let k = format!("score/send/{id}/{dst}");
+                        nodes[&k] = gain_stage(&out, [json!(f64::from(g)), json!(f64::from(g))]);
+                        k
+                    };
+                    let port = format!("0_send_{:04}_{id}", 9999 - topo_idx);
+                    extra.entry(dst).or_insert_with(|| json!({}))[&port] = json!(send_node);
+                }
+            }
+        }
+    } else {
+        let master = sources.remove("backing").unwrap_or(json!({}));
+        let mut outputs = vec![];
+        for (id, ports) in sources {
+            outputs.push(track(id, ports, nodes)?);
+        }
+        let mut index = 0;
+        while outputs.len() > 1 {
+            let mut next = vec![];
+            for pair in outputs.chunks(2) {
+                if pair.len() == 1 {
+                    next.push(pair[0].clone());
+                    continue;
+                }
+                let key = format!("score/sum/{index}");
+                nodes[&key] = json!({"op":"mix","inputs":{"left":pair[0],"right":pair[1]}});
+                next.push(key);
+                index += 1;
+            }
+            outputs = next;
+        }
+        let mut ports = master;
+        if let Some(sum) = outputs.pop() {
+            ports["inserts"] = json!(sum);
+        }
+        // A song without inserts compiles exactly as before Master wrapped them.
+        let output = track("backing", ports, nodes)?;
+        nodes["score/mix"] = json!({"op":"mix","inputs":{"backing":output}});
     }
+    ensure!(voices.is_empty(), "Sampler notes without a Sampler");
     type Midi<'a> = (u64, u8, &'a str, u64, u64, u64);
     let mut midi: BTreeMap<&str, Vec<Midi<'_>>> = BTreeMap::new();
     for (id, n) in rows(raw, "notes")? {
@@ -337,7 +498,7 @@ fn compile_tracks(
                     );
                 }
                 let port = if op == "patch" { "input" } else { "audio" };
-                spec["inputs"] = json!({port:inserts.get(id.as_str()).map_or(zero,String::as_str)});
+                spec["inputs"] = json!({port:inserts.get(id).map_or(zero,String::as_str)});
             } else {
                 ensure!(
                     matches!(op, "native" | "stock" | "sample" | "patch" | "processor"),
@@ -364,28 +525,6 @@ fn compile_tracks(
             }
             nodes[format!("{prefix}{id}")] = spec;
         }
-    }
-    let mut index = 0;
-    if outputs.len() == 1 {
-        nodes["score/mix"] = json!({"op":"mix","inputs":{"backing":outputs[0]}});
-    }
-    while outputs.len() > 1 {
-        let mut next = vec![];
-        for pair in outputs.chunks(2) {
-            if pair.len() == 1 {
-                next.push(pair[0].clone());
-                continue;
-            }
-            let key = if outputs.len() == 2 {
-                "score/mix".into()
-            } else {
-                format!("score/sum/{index}")
-            };
-            nodes[&key] = json!({"op":"mix","inputs":{"left":pair[0],"right":pair[1]}});
-            next.push(key);
-            index += 1;
-        }
-        outputs = next;
     }
     Ok(())
 }

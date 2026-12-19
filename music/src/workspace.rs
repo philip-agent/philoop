@@ -2,7 +2,7 @@
 //! a short conditional history transaction; session edits have their own writer.
 pub(crate) mod admission;
 mod alternatives;
-pub use alternatives::{link_take, pair_takes, show_workspace, take_base, take_links};
+pub use alternatives::{link_take, pair_takes, rename_link, show_workspace, take_base, take_links};
 pub(crate) use alternatives::{protected, read_links};
 mod follow;
 mod help;
@@ -102,7 +102,13 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 let map = path[1].as_str().unwrap();
                 if matches!(
                     map,
-                    "patterns" | "panels" | "placements" | "samplers" | "markers" | "renders"
+                    "channels"
+                        | "samplers"
+                        | "patterns"
+                        | "placements"
+                        | "tracks"
+                        | "markers"
+                        | "panels"
                 ) && score[kind].get(map).is_none()
                 {
                     score[kind][map] = json!({});
@@ -177,10 +183,6 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec
             "Expected one insert route"
         );
         let list = crate::playlist::Playlist::read(&score.raw)?;
-        ensure!(
-            !list.renders.contains_key(track),
-            "Restore live playback first"
-        );
         let before = names(&score.raw["tracks"][track], "effects")?
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -618,13 +620,7 @@ fn save(
     Ok(result)
 }
 
-fn change(
-    path: &Path,
-    r: &Value,
-    registry: Registry,
-    op: &str,
-    prints: Option<&Value>,
-) -> Result<Value> {
+fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value> {
     let reversing = matches!(op, "preview_revert" | "revert");
     let adoption = matches!(op, "check" | "adopt" | "adopt_direct");
     if matches!(op, "adopt" | "revert") {
@@ -714,24 +710,6 @@ fn change(
         } else {
             apply_edits(&v["score"], &edits)?
         };
-        if !reversing {
-            let prior = &v["score"]["playlist"]["recipes"];
-            let next = &raw["playlist"]["recipes"];
-            for (id, recipe) in rows(&v["score"]["playlist"], "recipes")? {
-                ensure!(
-                    next[id] == *recipe && v["score"]["takes"][id] == raw["takes"][id],
-                    "Keep the original print {id}. Edit a draft and render a new track."
-                );
-            }
-            for (id, recipe) in rows(&raw["playlist"], "recipes")? {
-                if prior.get(id).is_none() {
-                    ensure!(
-                        prints.is_some_and(|checked| checked[id] == *recipe),
-                        "Add recipes only by rendering or adopting the complete print"
-                    );
-                }
-            }
-        }
         for ((kind, id), n) in &built {
             // Unassigned candidates do not enter the song render, but still
             // require explicit authorization and valid module initialization.
@@ -758,27 +736,8 @@ fn change(
             reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
             "Keep the Playlist. Remove individual placements or patterns instead."
         );
-        // A rendered track plays a WAV. Its original instruments and effects
-        // are disconnected and cannot be checked by auditioning that WAV.
         // A bypassed patch can still be compiled before accepting its source.
-        if let Some(list) = raw.get("playlist") {
-            for (track, render) in rows(list, "renders")? {
-                let old = &v["score"]["playlist"]["renders"][track];
-                for kind in ["instruments", "effects", "samplers"] {
-                    ensure!(
-                        old.is_null() || old[kind] == render[kind],
-                        "Restore live playback on {track} before changing its routing"
-                    );
-                    if kind != "samplers" {
-                        for id in names(render, kind)? {
-                            ensure!(
-                                raw[kind][id] == v["score"][kind][id],
-                                "Restore live playback on {track} before editing {kind}/{id}"
-                            );
-                        }
-                    }
-                }
-            }
+        if raw.get("playlist").is_some() {
             let mut connected = BTreeSet::new();
             for (_, track) in rows(&raw, "tracks")? {
                 connected.extend(names(track, "effects")?);
@@ -848,7 +807,7 @@ fn change(
     }
     let audition = adoption || op == "revert" || r["playable"] == true;
     let prepare = r["prepare"] == true;
-    let score = layout::checked(&v, &dir, (audition || prepare).then_some(&registry))?;
+    let score = layout::checked(&v, &dir)?;
     for id in detached {
         crate::audio::patch(&score.raw["effects"][&id], &score)
             .with_context(|| format!("effect {id}"))?;
@@ -884,26 +843,13 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
         r.get("approved_comp").is_none(),
         "Approval belongs to the workstation"
     );
-    project_inner(path, r, registry, None)
+    project_with_approval(path, r, registry)
 }
 
-/// The host supplies the exact receipts from its render or verified linked
-/// score separately. A serialized authoring request cannot authorize itself.
-pub fn project_with_prints(
-    path: &Path,
-    r: Value,
-    registry: Registry,
-    receipts: &Value,
-) -> Result<Value> {
-    project_inner(path, r, registry, Some(receipts))
-}
-
-fn project_inner(
-    path: &Path,
-    r: Value,
-    mut registry: Registry,
-    prints: Option<&Value>,
-) -> Result<Value> {
+/// The workstation's own entry point. Only it may approve a comp on a
+/// protected main with `approved_comp`. A serialized authoring request
+/// through `project` or `project_with_registry` cannot approve itself.
+pub fn project_with_approval(path: &Path, r: Value, mut registry: Registry) -> Result<Value> {
     let op = string(&r, "op")?;
     for id in names(&r, "authorized")? {
         registry.authorize(id);
@@ -1091,7 +1037,7 @@ fn project_inner(
             let dir = root(path)?;
             let files = check_files(&p, &dir, &r["files"])?;
             let v = view(p, files)?;
-            layout::checked(&v, &dir, (r["playable"] == true).then_some(&registry))?;
+            layout::checked(&v, &dir)?;
             if r["playable"] == true {
                 listen(
                     path,
@@ -1124,7 +1070,7 @@ fn project_inner(
             let mut request = r.clone();
             request["op"] = json!("revert");
             request["target"] = json!(target);
-            let mut result = change(&path, &request, registry, "revert", prints)?;
+            let mut result = change(&path, &request, registry, "revert")?;
             result["target"] = json!(target);
             return Ok(result);
         }
@@ -1133,7 +1079,7 @@ fn project_inner(
         op,
         "edit" | "undo" | "redo" | "adopt" | "adopt_direct" | "check" | "preview_revert" | "revert"
     ) {
-        return change(&path, &r, registry, op, prints);
+        return change(&path, &r, registry, op);
     }
     if matches!(op, "changes" | "recover") {
         return history_request(&path, &r);

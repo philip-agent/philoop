@@ -304,6 +304,79 @@ impl Receiver {
     }
 }
 
+/// Frames whose peaks share a slot in `Heard`.
+const GROUP: u64 = 512;
+
+/// The peaks of rendered blocks, held until the device has played their
+/// frames, so the meters follow what is heard as the status does. Blocks
+/// of one start share a slot until it covers `GROUP` frames, so a queue
+/// allocated once covers the whole ring at any block size.
+struct Heard {
+    queue: std::collections::VecDeque<Slot>,
+    free: Vec<Box<[Stereo]>>,
+}
+struct Slot {
+    /// The output clock at the slot's first frame and after its last.
+    span: [u64; 2],
+    epoch: Option<u64>,
+    peaks: Box<[Stereo]>,
+}
+impl Heard {
+    fn new() -> Self {
+        // Filled slots for the ring and the rest of a block retained across
+        // its boundary, the one filling, and spares for starts among them.
+        // Preallocate every peak array so rendering never allocates.
+        let cap = CAP / GROUP as usize + 8;
+        let free = (0..cap)
+            .map(|_| vec![[0.; 2]; MAX_BUSES].into_boxed_slice())
+            .collect();
+        Self {
+            queue: std::collections::VecDeque::with_capacity(cap),
+            free,
+        }
+    }
+    /// Keep the peaks of the block of `frames` that the engine just
+    /// rendered. A full queue extends its newest slot instead of growing.
+    fn render(&mut self, e: &mut Engine, frames: usize) {
+        let end = e.state.clock;
+        let epoch = e.played_epoch;
+        let full = self.free.is_empty();
+        if !self
+            .queue
+            .back()
+            .is_some_and(|s| full || (s.epoch == epoch && s.span[1] - s.span[0] < GROUP))
+        {
+            let mut peaks = self.free.pop().unwrap();
+            peaks.fill([0.; 2]);
+            self.queue.push_back(Slot {
+                span: [end - frames as u64, end],
+                epoch,
+                peaks,
+            });
+        }
+        let slot = self.queue.back_mut().unwrap();
+        slot.span[1] = end;
+        e.take_peaks(|bus, [l, r]| {
+            let p = &mut slot.peaks[bus];
+            *p = [p[0].max(l), p[1].max(r)];
+        });
+    }
+    /// The device has consumed every frame before `read`. Hand their
+    /// peaks to the meters, unless Stop has since silenced them.
+    fn consume(&mut self, read: u64, epoch: u64, meters: &driver::Peaks) {
+        while let Some(slot) = self.queue.front().filter(|s| s.span[1] <= read) {
+            if slot.epoch == Some(epoch) {
+                for (bus, peak) in slot.peaks.iter().enumerate() {
+                    meters.add(bus, *peak);
+                }
+            }
+            if let Some(slot) = self.queue.pop_front() {
+                self.free.push(slot.peaks);
+            }
+        }
+    }
+}
+
 fn enqueue(d: &Shared, epoch: u64, pcm: &[Stereo]) {
     let start = d.write.load(SeqCst);
     for (i, x) in pcm.iter().enumerate() {
@@ -375,10 +448,12 @@ fn start_with(
     }
     let mut buf = vec![[0.; 2]; block];
     let mut replies = std::collections::VecDeque::with_capacity(CAP / block + 2);
+    let mut heard = Heard::new();
     while d.write.load(SeqCst) < 2048 {
         e.process(&mut buf);
         enqueue(d, e.state.epoch, &buf);
         replies.push_back((e.state, e.started, e.played_epoch));
+        heard.render(&mut e, block);
     }
     let child = launch(&lease.name)
         .stdin(Stdio::piped())
@@ -451,6 +526,9 @@ fn start_with(
                         applied.0.epoch = current;
                         applied.0.playing = false;
                     }
+                    // Before the status, so a reader that sees this clock
+                    // finds its peaks.
+                    heard.consume(read, current, &feedback.peaks);
                     changed = true;
                 }
                 // Load the shortage total before the request size. The
@@ -518,6 +596,7 @@ fn start_with(
                         .max_process_ns
                         .max(begin.elapsed().as_nanos() as u64);
                     replies.push_back((e.state, e.started, e.played_epoch));
+                    heard.render(&mut e, block);
                 } else {
                     #[cfg(test)]
                     {
@@ -578,6 +657,56 @@ fn shortage_inserts_silence_and_resumes_with_the_queued_audio() {
     assert_eq!(block, [0.5, 0.5, 0.75, 0.75, 0.25, 0.25]);
     assert_eq!(parent.data().read.load(SeqCst), 3);
     assert_eq!(parent.data().underrun.load(SeqCst), 3);
+}
+
+#[test]
+fn held_peaks_cover_the_ring_at_any_block_size_without_growing() -> Result<()> {
+    for block in [1, 128, 257, 300, 511, 512, 513, 4096] {
+        let mut s = Session::new(48000, block, Output::Manual)?;
+        s.pcm(1, vec![[0.5; 2]; 30000])?;
+        s.submit(
+            0,
+            1,
+            vec![
+                Edit::Bus {
+                    id: 1,
+                    parent: None,
+                    level: [1.; 2],
+                },
+                Edit::Meter { id: 1 },
+                Edit::Put(Hit {
+                    id: 2,
+                    bus: 1,
+                    start: 0,
+                    stop: 30000,
+                    offset: 0,
+                    fade_in: 0,
+                    fade_out: 0,
+                    release: 0,
+                    level: [1.; 2],
+                    source: Source::Media(1),
+                }),
+            ],
+        )?;
+        s.play(0, vec![[0, 30000]], false)?;
+        let mut e = s.manual.take().unwrap();
+        let mut heard = Heard::new();
+        let capacity = heard.queue.capacity();
+        let mut buf = vec![[0.; 2]; block];
+        // A full ring and a block kept back, all ahead of the device.
+        while e.state.clock < (CAP + block) as u64 {
+            e.process(&mut buf);
+            heard.render(&mut e, block);
+            assert!(heard.queue.len() < capacity, "block {block}");
+        }
+        let meters = driver::Peaks::default();
+        heard.consume(0, 0, &meters);
+        assert_eq!(meters.take(0), [0.; 2]);
+        heard.consume(e.state.clock, 0, &meters);
+        assert_eq!(meters.take(0), [0.5; 2]);
+        assert!(heard.queue.is_empty());
+    }
+    Ok(())
 }
 
 // Spawn the real test executable as a sink, without opening a device. In

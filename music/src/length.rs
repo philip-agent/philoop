@@ -1,12 +1,14 @@
 //! A song ends on the first bar line of its meter after the last thing in
-//! it: a note, sampler hit, clip, placement, section, marker or automation
-//! point.
-//! Releases and echoes are not part of the song. Playback keeps sounding
-//! after the end, and Export renders them until they fade out.
+//! it: a note, audio clip, pattern clip, section, marker or automation
+//! point. A pattern clip is as long as its pattern.
+//! Releases, echoes and the rest of a sample after its pattern clip are not
+//! part of the song. Playback keeps sounding after the end, and Export
+//! renders them until they fade out.
 use crate::{
     arrange::rows,
     playlist::{beat, generated, Playlist},
     time::Clock,
+    Meter,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -92,57 +94,27 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
             }
         }
     }
+    let bar = Meter::read(score)?.bar();
     if score.get("playlist").is_some() {
         let list = Playlist::read(score)?;
         let at = |tick: u64| clock.position(&json!({"beat":beat(tick)}));
+        // Muted or not, every pattern clip and marker is part of the song.
         for (key, place) in &list.placements {
             let p = list
                 .patterns
                 .get(&place.pattern)
-                .with_context(|| format!("Unknown pattern in placement {key}"))?;
-            let tick = |delta: u64| {
-                place
-                    .tick
-                    .checked_add(delta)
-                    .context("Pattern position overflow")
-            };
-            reach(at(tick(p.length)?)?);
-            // A sampler hit plays its whole sample. A note ends at its release.
-            // Every sampler and instrument on the clip's track plays it.
-            let instruments = score["tracks"][&p.track]["instruments"]
-                .as_array()
-                .is_some_and(|voices| !voices.is_empty());
-            for n in p.events.values() {
-                let start = at(tick(n.tick)?)?;
-                let pads: Vec<u64> = list
-                    .samplers
-                    .values()
-                    .filter(|s| s.track == p.track)
-                    .filter_map(|s| s.pads.get(&n.pitch))
-                    .map(|pad| pad.frames)
-                    .collect();
-                for frames in &pads {
-                    reach(start.saturating_add(*frames));
-                }
-                if pads.is_empty() || instruments {
-                    reach(at(tick(n.tick)?
-                        .checked_add(n.duration)
-                        .context("Pattern position overflow")?)?);
-                }
-            }
+                .with_context(|| format!("Pattern clip {key} plays an unknown pattern"))?;
+            reach(at(place
+                .tick
+                .checked_add(place.span_ticks(p, bar))
+                .context("Pattern position overflow")?)?);
         }
         for &marker in list.markers.values() {
-            reach(marker);
-        }
-        // A rendered track parks its live clips until Restore live.
-        for render in list.renders.values() {
-            for clip in render.clips.values() {
-                reach(clock.span(score, &clip["span"])?[1]);
-            }
+            reach(at(marker)?);
         }
     }
     // Like FL Studio, bars follow the time signature.
-    let end = clock.bar_line(last, crate::Meter::read(score)?.bar())?;
+    let end = clock.bar_line(last, bar)?;
     ensure!(
         end <= MAX_SECONDS * u64::from(rate),
         "The song would be longer than {} hours",

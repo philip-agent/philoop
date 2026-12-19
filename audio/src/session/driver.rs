@@ -1,5 +1,6 @@
 use super::*;
 use std::{
+    sync::atomic::AtomicU32,
     thread,
     time::{Duration, Instant},
 };
@@ -137,11 +138,41 @@ impl Pacing {
     }
 }
 
+/// Each bus's loudest output sample on each side since the reader last
+/// took it, as f32 bits. Peaks are never negative, and the bits of such
+/// floats order like the numbers, so `fetch_max` keeps the louder one
+/// without a lock. One fixed slot per possible bus, allocated with the
+/// session.
+pub(super) struct Peaks(Box<[[AtomicU32; 2]]>);
+impl Default for Peaks {
+    fn default() -> Self {
+        Self((0..MAX_BUSES).map(|_| Default::default()).collect())
+    }
+}
+impl Peaks {
+    /// The renderer's side, once per block and metered bus. Lock-free: only
+    /// the reader taking the same slot at that moment can make it retry.
+    pub fn add(&self, bus: usize, peak: Stereo) {
+        for (slot, x) in self.0[bus].iter().zip(peak) {
+            // Silence changes nothing. A NaN is never stored.
+            if x > 0. {
+                slot.fetch_max(x.to_bits(), SeqCst);
+            }
+        }
+    }
+    pub fn take(&self, bus: usize) -> Stereo {
+        self.0[bus]
+            .each_ref()
+            .map(|slot| f32::from_bits(slot.swap(0, SeqCst)))
+    }
+}
+
 // One writer. The reader alone retries a torn observation.
 #[derive(Default)]
 #[repr(C)]
 pub(super) struct Feedback {
     pub timing: Meter,
+    pub peaks: Peaks,
     pub quit: AtomicBool,
     pub failed: AtomicBool,
     seq: AtomicU64,
@@ -332,6 +363,7 @@ pub(super) fn paced(
                 engine.state.max_process_ns = pace.totals.max_process_ns;
                 feedback.timing.publish(&pace.totals);
                 feedback.publish(&engine);
+                engine.take_peaks(|bus, peak| feedback.peaks.add(bus, peak));
             }
         })?)
 }

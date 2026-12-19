@@ -342,8 +342,9 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let root = dir.path();
     fs::write(root.join("sibling.txt"), b"")?;
     let mut d = Desk::default();
+    // After Hours with its media, or a plain score with its Starter.rs.
     let created = d.request(
-        &json!({"op":"new","demo":true,"playlist":playlist,"path":root.join("song.sqlite")}),
+        &json!({"op":"new","demo":playlist,"playlist":playlist,"path":root.join("song.sqlite")}),
         false,
     )?;
     let input = tempfile::NamedTempFile::new_in(root)?;

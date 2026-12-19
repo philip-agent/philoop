@@ -1,9 +1,12 @@
 //! Adapted from the item 136 independent offscreen review fixture.
 use super::*;
 // Test-only software playback of the actual offscreen egui meshes.
-pub(super) struct Film(pub(super) &'static str, pub(super) usize);
+pub(in crate::rehearsal) struct Film(
+    pub(in crate::rehearsal) &'static str,
+    pub(in crate::rehearsal) usize,
+);
 impl Film {
-    pub(super) fn snap(&mut self, d: &mut Desktop, label: &str) {
+    pub(in crate::rehearsal) fn snap(&mut self, d: &mut Desktop, label: &str) {
         let Some(folder) = std::env::var_os("PHILOOP_TRACE_DIR") else {
             return;
         };
@@ -15,21 +18,24 @@ impl Film {
                 shape,
             })
         };
-        add(Shape::rect_filled(
-            rect(0., 873., 1536., 40.),
-            0.,
-            Color32::from_rgb(4, 42, 63),
-        ));
-        add(ctx.fonts(|f| {
-            Shape::text(
-                f,
-                pos2(20., 893.),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::monospace(20.),
-                Color32::WHITE,
-            )
-        }));
+        // A still without a caption shows the frame alone.
+        if !label.is_empty() {
+            add(Shape::rect_filled(
+                rect(0., 873., 1536., 40.),
+                0.,
+                Color32::from_rgb(4, 42, 63),
+            ));
+            add(ctx.fonts(|f| {
+                Shape::text(
+                    f,
+                    pos2(20., 893.),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::monospace(20.),
+                    Color32::WHITE,
+                )
+            }));
+        }
         if let Some(p) = ctx.pointer_latest_pos() {
             add(Shape::circle_stroke(
                 p,

@@ -92,13 +92,17 @@ impl Blueprint {
 
 struct Track {
     parent: Option<usize>,
+    sends: Option<Vec<(usize, f32)>>,
     level: Stereo,
+    wet: f32,
     insert: Blueprint,
 }
 
 pub(super) enum Update {
     Bus(Option<usize>, Stereo),
     Level(usize, Stereo),
+    Mix(usize, f32),
+    Sends(usize, Option<Vec<(usize, f32)>>),
     Insert(usize, Blueprint),
     Schedule(usize, Schedule),
 }
@@ -206,6 +210,8 @@ impl Plan {
             .filter_map(|change| match change {
                 Change::Bus(Some(bus)) => Some(Update::Bus(bus.parent, bus.current)),
                 Change::Level(i, level, _) => Some(Update::Level(*i, *level)),
+                Change::Mix(i, mix, _) => Some(Update::Mix(*i, *mix)),
+                Change::Sends(i, sends) => Some(Update::Sends(*i, sends.clone())),
                 Change::Insert(i, insert, _) => Some(Update::Insert(
                     *i,
                     insert
@@ -232,10 +238,14 @@ impl Plan {
                 }
                 Update::Bus(parent, level) => self.tracks.push(Track {
                     parent: *parent,
+                    sends: None,
                     level: *level,
+                    wet: 1.0,
                     insert: Blueprint::None,
                 }),
                 Update::Level(i, level) => std::mem::swap(&mut self.tracks[*i].level, level),
+                Update::Mix(i, mix) => std::mem::swap(&mut self.tracks[*i].wet, mix),
+                Update::Sends(i, sends) => std::mem::swap(&mut self.tracks[*i].sends, sends),
                 Update::Insert(i, insert) => std::mem::swap(&mut self.tracks[*i].insert, insert),
                 Update::Schedule(i, schedule) => {
                     if let Blueprint::Program(_, current) = &mut self.tracks[*i].insert {
@@ -300,6 +310,8 @@ impl Plan {
         for track in &self.tracks {
             ensure!(!cancelled(), "selection start cancelled");
             let mut bus = Bus::new(track.parent, track.level);
+            bus.sends = track.sends.clone();
+            bus.set_wet(track.wet);
             bus.effect = track.insert.instantiate(rate)?;
             bus.contextual = true;
             bus.reset();

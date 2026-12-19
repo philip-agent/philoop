@@ -2,11 +2,18 @@
 //! and a native Close, without relying on export or disk speed.
 use super::*;
 
+/// A new song with Glass Keys playing into Master, which Sound source and
+/// controls shows.
 fn new_song() -> Desktop {
     let dir = tempfile::tempdir().unwrap();
+    let mut agent = Desk::default();
+    let new = request(
+        &mut agent,
+        json!({"op":"new","path":dir.path().join("test.sqlite")}),
+    );
     request(
-        &mut Desk::default(),
-        json!({"op":"new","playlist":false,"path":dir.path().join("test.sqlite")}),
+        &mut agent,
+        json!({"op":"add_channel","token":new["token"],"kind":"instrument","voice":"Glass Keys"}),
     );
     desktop(dir)
 }
@@ -40,16 +47,18 @@ fn escape() -> Vec<Input> {
         .to_vec()
 }
 
-// Read what the musician sees in the bottom left of a 1536 x 960 frame.
+// Read what the musician sees in the toolbar's hint bar, under the menus.
 fn footer(d: &mut Desktop) -> String {
     d.frame_output(vec![], false)
         .shapes
         .into_iter()
         .find_map(|s| match s.shape {
-            Shape::Text(t) if t.pos.y > 928. && t.pos.x < 100. => Some(t.galley.text().to_owned()),
+            Shape::Text(t) if (32.0..64.).contains(&t.pos.y) && (13.0..16.).contains(&t.pos.x) => {
+                Some(t.galley.text().to_owned())
+            }
             _ => None,
         })
-        .expect("missing footer")
+        .expect("missing hint bar")
 }
 
 // Withhold real results until Close has been deferred, then release up to

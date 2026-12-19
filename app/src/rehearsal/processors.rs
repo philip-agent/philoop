@@ -66,7 +66,7 @@ fn simultaneous_build(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
-    let first = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
+    let first = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
     let mut d = desktop(dir);
     let original = first["files"].clone();
     let (rush, bloom) = if typed {
@@ -94,8 +94,11 @@ fn simultaneous_build(typed: bool) {
         );
         (rush, bloom)
     };
+    // In a Playlist song the instrument is a channel of the Channel rack,
+    // playing through its own insert.
     let initial = json!({"op":"change","token":first["token"],"processors":[rush,bloom],"edits":[
         {"path":["tracks","lead"],"value":{"name":"Lead","instruments":["rush"],"effects":["bloom"]}},
+        {"path":["playlist","channels","rush"],"value":{"name":"Rush","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
         {"path":["notes","hit"],"value":{"instrument":"rush","span":[0,24000],"pitch":60,"velocity":95}}
     ]});
     let mut wrong = initial.clone();
@@ -109,7 +112,7 @@ fn simultaneous_build(typed: bool) {
         first["token"]
     );
     let built = request(&mut agent, initial);
-    d.wait(|a| !a.reloading && a.song.as_ref().is_some_and(|s| s.tracks.len() == 5));
+    d.wait(|a| !a.reloading && a.song.as_ref().is_some_and(|s| s.tracks.len() == 2));
     d.space();
     let message = d.wait_for_error();
     eprintln!("Unapproved Play: {message}");
@@ -145,22 +148,12 @@ fn simultaneous_build(typed: bool) {
         request(&mut agent, listen.clone())["content"][1]["type"],
         "audio"
     );
-    // An actual user action commits through the editor's session. Inspect via
-    // the independent native agent and listen at the same ID.
-    let i = d
-        .app
-        .song
-        .as_ref()
-        .unwrap()
-        .tracks
-        .iter()
-        .position(|t| t.id == "lead")
-        .unwrap();
-    d.app.choose_track(i);
+    // An edit the musician makes commits through the editor's queue.
+    // Inspect via the independent native agent and listen at the same ID.
+    d.app.select_insert("lead");
     d.frame(vec![]);
-    d.click(d.app.probes.note);
-    assert!(d.app.canvas.ids.contains("hit"));
-    d.key(Key::ArrowUp, Modifiers::NONE);
+    d.app
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hit","pitch"],"value":61}]}));
     d.saved();
     let human = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(human["score"]["notes"]["hit"]["pitch"], 61);
@@ -375,7 +368,7 @@ fn simultaneous_build(typed: bool) {
         )
         .is_err());
     d.app
-        .send(json!({"op":"nudge","kind":"notes","ids":["hit"],"dx":0,"dy":1}));
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hit","pitch"],"value":62}]}));
     d.saved();
     let stale = agent.request(
         &json!({"op":"adopt","token":now["token"],"ticket":proposal["ticket"]}),
@@ -476,7 +469,7 @@ fn simultaneous_build(typed: bool) {
     // The opposite direction. Undo an agent's effect change after a human
     // note edit and prove the same source cannot be reverted over a peer.
     d.app
-        .send(json!({"op":"nudge","kind":"notes","ids":["hit"],"dx":0,"dy":1}));
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hit","pitch"],"value":63}]}));
     d.saved();
     let current = request(&mut agent, json!({"op":"inspect"}));
     let preview = request(

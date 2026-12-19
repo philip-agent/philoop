@@ -76,7 +76,9 @@ receipt lookup, session destruction or polling inside an audio callback.
   draft. If the restored score cannot play, the session stops and releases
   song playback. Prepare again after fixing the layout.
 * Paths are literal keys as in the cold `edit` operation. Change gain, pan, mute,
-  solo or name on an existing track. The first mixer field on an implicit
+  solo or name on an existing track, or a Playlist channel's volume, pan,
+  mute or solo at `["playlist","channels",id,field]`. Both ramp like
+  faders without a new preparation. The first mixer field on an implicit
   backing track creates the row. Undo removes it again. Change individual fields of a note or
   clip, supply a complete object at its ID to create or replace it, or omit
   the value there to delete it. Use existing instruments and takes. Use
@@ -96,13 +98,14 @@ receipt lookup, session destruction or polling inside an audio callback.
   Always pass the captured `epoch`. For a selection that should match
   this part of a full-song export, use [in-context playback](#in-context-playback).
   For FL Studio's pattern mode, Rust `prepare_pattern(pattern, 128, output,
-  registry)` prepares the song holding only that MIDI clip, once from its
-  start, with every other track muted and no audio clip or backing. Play
-  without visits then loops the clip, and edits to the song, from a peer or
-  a mixer ride, reach the loop. An edit that changes its sound's shape stops
-  it. `looping()` names the prepared clip. Call `release()` after Stop to
-  prepare the song or another clip. `philoop-score` takes the same `pattern`
-  in `prepare`.
+  registry)` prepares the song holding only that pattern, once from its
+  start, with no audio clip, raw note or backing. It plays through the
+  normal mixer, with every mute and solo as it is. Play without visits
+  then loops the pattern, and edits to the song, from a peer, a channel
+  knob or a mixer ride, reach the loop. An edit that changes its sound's
+  shape stops it. `looping()` names the prepared pattern. Call `release()`
+  after Stop to prepare the song or another pattern. `philoop-score` takes
+  the same `pattern` in `prepare`.
   For a trusted standalone WAV or a dry
   voice, call `prepare_audition(128, output)` and then `audition_wav` or
   `audition_voice` in Rust. This reuses an open sink or creates
@@ -110,14 +113,15 @@ receipt lookup, session destruction or polling inside an audio callback.
   replaces the current playback route. Use ordinary `prepare` before song
   Play if Rust `prepared()` is false. A failed reference request does not
   invalidate an edit version. After either preparation, Rust
-  `audition_note(epoch, track, note, registry)` plays one Playlist note the
-  way a Piano Roll plays a key or note you click. The track's first sampler
-  pad or instrument that sounds the pitch plays it at the track's level and
-  pan, without its effects, also in place of the route. Only that
-  instrument or pad loads, never the whole song. The note's tick in the song sets its
-  length, and an instrument adds its release. It returns false when nothing
-  on the track sounds that pitch, such as an empty drum pad. A compiled
-  instrument plays whole schedules, so it cannot preview a single note yet.
+  `audition_note(epoch, note, registry)` plays one Playlist note the way a
+  Piano Roll plays a key or note you click, through the note's `channel`:
+  at the channel's volume and pan and the faders of its insert and Master,
+  without effects, also in place of the route. Only that instrument or
+  sample loads, never the whole song. A Sampler plays its sample repitched
+  from C5 to its end. For an instrument the note's tick in the song sets
+  its length, and it adds its release. It returns false for a Sampler with
+  no sample. A compiled instrument plays whole schedules, so it cannot
+  preview a single note yet.
 * Call `poll()` on every control tick, even during continuous gestures.
   `saved` confirms a committed operation, `external` supplies ordered path
   changes, `reset` requires a fresh snapshot and explicit preparation, and
@@ -154,6 +158,17 @@ receipt lookup, session destruction or polling inside an audio callback.
   classify the first deadline crossing. `over_budget` counts engine times
   longer than a period. `streaks` counts runs of misses and `longest_streak`
   records the longest. Manual, device and unprepared sessions return zeros.
+* Call `levels()` on each display frame for FL Studio's Mixer meters and
+  Channel rack lights. `Levels` holds the loudest sample on each side
+  since the last call, as linear gain. `inserts` has Master, `backing`,
+  and each insert after its effects and fader, the `score/mix` and
+  `score/track/ID` stages of the [graph](mixer.md). `channels` has each
+  channel after its volume, pan, mute and solo, its `score/channel/ID`
+  stage. Every insert and channel of the song has a key, also before
+  playback and after a rebuild. Stopped, all read zero at once. Hold the
+  peaks on screen and let them fall, as FL does. With device output they
+  follow what the device has played. A Piano Roll `audition_note` plays
+  outside the mixer and reads zero.
 
 ## In-context playback
 
@@ -185,7 +200,10 @@ PCM. The first late request can take seconds. Repeated starts can reuse
 checkpoints within the revision. File reads or an in-flight processor
 call can delay cancellation. A failed start never substitutes a cold jump.
 
-* Faders follow track inserts, so fader changes can remain live.
+* Faders follow track inserts and channel knobs follow their channel, so
+  fader and knob changes can remain live. Rust `ride` holds, releases,
+  cancels, settles or rejects a drag of track gain and pan or channel
+  volume and pan without saving it.
   A fresh contextual start uses the latest submitted fader targets
   immediately, even if no samples were pulled after the last gesture.
   During playback the normal ramp continues across visits and loops.

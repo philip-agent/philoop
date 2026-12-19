@@ -96,6 +96,22 @@ pub fn link_take(parent: &Path, expected: &str, child: &Path, created: &str) -> 
     Ok(())
 }
 
+/// Point this workspace's take links at a sibling's new file name, after
+/// the folder they share was saved under another name. Identities and
+/// bases stay, so each link names the same take. Returns the links changed.
+pub fn rename_link(path: &Path, from: &str, to: &str) -> Result<usize> {
+    sibling(from)?;
+    sibling(to)?;
+    let mut db = connect(path, true)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let changed = tx.execute(
+        "UPDATE take_links SET name=? WHERE name=?",
+        params![to, from],
+    )?;
+    tx.commit()?;
+    Ok(changed)
+}
+
 /// Use the immutable, verified origin, never the movable Undo cursor.
 pub fn take_base(path: &Path, expected: &str) -> Result<Value> {
     let (v, _, base) = read_base(path, 0)?;
@@ -185,8 +201,8 @@ pub fn show_workspace(
     let links = read_links(&tx)?;
     let has = |role: &str| links.as_array().unwrap().iter().any(|l| l["role"] == role);
     ensure!(
-        has("main") && has("musician") && (1..=3).contains(&page),
-        "Use a paired agent take and page 1–3"
+        has("main") && has("musician") && (1..=4).contains(&page),
+        "Use a paired agent take and page 1–4"
     );
     tx.execute(
         "INSERT OR REPLACE INTO take_view VALUES(1,?,?,?,?,?)",

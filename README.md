@@ -23,19 +23,19 @@ Open `target/release/philoop` (`philoop.exe` on Windows). To build a Windows por
 
 The script builds and checks the folder with synthetic music. You can play and edit songs without installing a DSP compiler. The optional typed Python compiler is written in Rust. No Python interpreter is required.
 
-On first launch Philoop creates **After Hours** in `Philoop/Demos/After Hours` under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `~/.local/share` on Linux. Set `PHILOOP_HOME` to choose a different home. Playback and agent tools wait for you to start them.
+Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to play and edit. It no longer opens **After Hours** at launch. An untitled song waits in `Philoop/Unsaved` until you save it, and **FILE → Open demo song** creates or reopens After Hours in `Philoop/Demos/After Hours`. Philoop's home is under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `~/.local/share` on Linux. Set `PHILOOP_HOME` to choose a different home. Playback and agent tools wait for you to start them.
 
 ## Try one change
 
-1. Press **Space** to hear the beat. In **Playlist**, click the last **Pocket** clip on the Pocket kit track.
-2. In the editor docked below the tracks, open the **Piano Roll**, select a snare hit and check **This hit only**. Drag the hit slightly later.
-3. Compare the last repeat with the previous one. The other seven copies still share their original timing. Press **Ctrl+Z** to hear the original and **Ctrl+Y** to restore the edit. On Mac, use **Command+Z** and **Shift+Command+Z**.
+1. Choose **FILE → Open demo song**. Philoop opens After Hours in FL Studio's workspace, in SONG mode. Press **Space** to hear the beat.
+2. Choose **FILE → Copy song path** and start `philoop-agent` from the `bin` folder. Send `{"op":"open","path":"…"}` with that path, then `{"op":"make_unique","token":"T","placement":"pocket.8"}` and `{"op":"notes","token":"T","pattern":"pocket-2","set":{"snare-4":{"channel":"snare","tick":1080,"duration":240,"pitch":60,"velocity":105}}}`. Replace T with the token each reply returns. Make unique gives the last Pocket clip its own copy, and its snare comes a little later.
+3. Press **Space** again. Only the last bar changed. Send `reverse_edit` with the current token and each edit's token as `target` to hear the original.
 
-Explore **Controls** and **Graph** to change the instrument behind the notes. Drag a MIDI clip onto another track to hear that track's instrument play it. The [editor guide](docs/editor.md) covers all three pages, arranging on tracks, saving, recovery and the classic timeline.
+Edit by hand in FL Studio's Playlist, Channel rack, Piano roll, Mixer and channel windows, or alongside an agent. The [editor guide](docs/editor.md) covers each window, Playlist songs, saving and recovery.
 
 ## Work with an agent
 
-Start [paired takes](docs/editor.md#work-on-two-takes) to try ideas separately. Use **Follow Agent** to see the other take, listen to confirmed edits and choose what to bring back to the song. Type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean. **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
+Start [paired takes](docs/editor.md#work-on-two-takes) to try ideas separately. Open the other take from **Takes**, listen to confirmed edits and choose what to bring back to the song. Type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean. **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
 
 ## Reference
 

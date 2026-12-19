@@ -528,11 +528,12 @@ fn main() -> Result<()> {
         false,
     )?;
     let v=d.request(&json!({"op":"arrange","token":original["token"],"edits":[
-        {"path":["tracks","bass"],"value":{"instruments":["low"]}},
+        {"path":["tracks","1"],"value":{"instruments":["low"]}},
         {"path":["instruments","low"],"value":{"op":"stock","params":{"attack":0.005}}},
+        {"path":["playlist","channels","low"],"value":{"name":"Bass Synth","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
         {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
-        {"path":["playlist","patterns","riff"],"value":{"length":3840,"name":"Bass","track":"bass","events":{"x":{"tick":0,"duration":240,"velocity":92,"pitch":38}}}},
-        {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0}}
+        {"path":["playlist","patterns","riff"],"value":{"name":"Bass","events":{"x":{"channel":"low","tick":0,"duration":240,"velocity":92,"pitch":38}}}},
+        {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"track":1}}
     ]}),false)?;
     let player = d.request(
         &json!({"op":"fork","paired":true,"token":v["token"]}),
@@ -549,7 +550,7 @@ fn main() -> Result<()> {
     request["paired_agent"] = peer["identity"].clone();
     request["token"] = player["token"].clone();
     request["text"] = json!(RELEASE);
-    request["track"] = json!("bass");
+    request["track"] = json!("1");
     request.as_object_mut().unwrap().remove("frames");
     let plan = h.handle(&mut d, &request)?;
     h.handle(&mut d,&json!({"op":"run_harness","listen":true,"token":player["token"],"id":plan["review"]["id"]}))?;

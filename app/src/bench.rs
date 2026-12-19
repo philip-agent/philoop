@@ -801,9 +801,10 @@ fn label(item: &Value) -> String {
 
 impl Studio {
     pub fn source_panel(&mut self, ui: &mut Ui, s: &Song) -> bool {
+        let strip = self.track(s);
         let command = self
             .bench
-            .panel(ui, s, &s.tracks[self.track], &self.bridge.grants);
+            .panel(ui, s, &s.tracks[strip], &self.bridge.grants);
         if let Some(cmd) = command.filter(|_| !self.bench.busy && self.bench.retired.is_none()) {
             self.send(cmd)
         }
