@@ -227,7 +227,7 @@ fn stock_default_release_pin_and_drag() {
         {"path":["playlist","placements","line"],"value":{"pattern":"riff","tick":0,"track":3}}
     ]}));
     settle(&mut d, &prior);
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.dir.path().join("test.phlp");
     let ws = d.workspace();
     let base = philoop::snapshot(&ws, None).unwrap();
     let original = d.reference();
@@ -297,7 +297,7 @@ fn stock_default_release_pin_and_drag() {
 #[ignore = "Run explicitly with the reviewed typed compiler"]
 fn typed_flare_default_control_on_real_panel() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = philoop::Desk::default();
     let mut call = |cmd: Value| agent.request(&cmd, false).unwrap();
     let new = call(json!({"op":"new","path":path,"playlist":true,"bpm":120}));
@@ -628,7 +628,7 @@ fn switching_project_allows_a_new_inspection_with_the_same_track_id() {
     let mut d = controls();
     let (tx, rx) = hold(&mut d);
     let old = inspect(&mut d, &rx);
-    let path = d.dir.path().join("another.sqlite");
+    let path = d.dir.path().join("another.phlp");
     d.app.send(json!({
         "op": "new",
         "playlist": true,

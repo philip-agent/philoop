@@ -32,7 +32,7 @@ fn cli(path: &Path, request: Value) -> Result<Value> {
 #[test]
 fn two_writers_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let v = cli(&db, json!({"op":"create"}))?;
     let mut human = Session::open_native(&db, "human", Stop::default())?;
     let req = json!({"op":"edit","expected":v["token"],"actor":"producer","edits":[{"path":["tracks","left"],"value":{"gain":0.5,"pan":-0.5}},{"path":["regions","a"],"value":[0,1024]}]});
@@ -45,7 +45,7 @@ fn two_writers_and_saved_copy() -> Result<()> {
         human.poll();
     }
     assert_eq!(human.span(&json!("a"))?, [0, 1024]);
-    let copy = d.path().join("copy.sqlite");
+    let copy = d.path().join("copy.phlp");
     assert_eq!(
         save_workspace(&db, &copy, false, false)?["digest"],
         next["digest"]
@@ -318,7 +318,7 @@ fn plain_score_projection_agrees_with_preflight() -> Result<()> {
 #[test]
 fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("w.sqlite");
+    let db = d.path().join("w.phlp");
     let first = project(&db, json!({"op":"create"}))?;
     let wav = d.path().join("dry.wav");
     let mut writer = hound::WavWriter::create(
@@ -472,7 +472,7 @@ fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<(
 #[ignore = "explicitly build the reviewed C reed fixture"]
 fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("lanes.sqlite");
+    let db = d.path().join("lanes.phlp");
     let v = project(&db, json!({"op":"create"}))?;
     let mut spec: Value = serde_json::from_str(REED)?;
     spec["controls"][1]["default"] = json!(1);
@@ -576,7 +576,7 @@ fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result
 #[ignore = "explicitly build reviewed C and Faust fixtures with local compilers"]
 fn native_proof() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let v = cli(&db, json!({"op":"create"}))?;
     let t = &v["token"];
     let mut synth: Value = serde_json::from_str(REED)?;
@@ -636,7 +636,7 @@ fn native_proof() -> Result<()> {
         .collect::<Result<Vec<_>, _>>()?;
     assert!(heard.iter().flatten().copied().eq(samples));
     let copy_dir = tempfile::tempdir()?;
-    let copy = copy_dir.path().join("local.sqlite");
+    let copy = copy_dir.path().join("local.phlp");
     let fresh = save_workspace(&db, &copy, false, false)?;
     assert_eq!(
         render(
@@ -833,9 +833,9 @@ fn reverse(db: &Path, head: &Value, target: &Value) -> Result<Value> {
 #[test]
 fn session_cli_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let v = cli(&db, json!({"op":"create"}))?;
-    let copy = d.path().join("copy.sqlite");
+    let copy = d.path().join("copy.phlp");
     let saved = save_workspace(&db, &copy, false, false)?;
     assert_eq!(saved["digest"], v["digest"]);
     let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
@@ -871,7 +871,7 @@ fn session_cli_and_saved_copy() -> Result<()> {
 #[test]
 fn timing_controls_and_source_authorization() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("music.sqlite");
+    let path = d.path().join("music.phlp");
     let mut bad = json!({"op":"create","score":{"tempo":[[1,120]]}});
     assert!(project(&path, bad.clone()).is_err());
     bad["score"] = json!({"tempo":[[0,120],[0,130]]});
@@ -901,7 +901,7 @@ fn timing_controls_and_source_authorization() -> Result<()> {
 #[test]
 fn empty_philoop_graph_identity() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let v = project(&d.path().join("w.sqlite"), json!({"op":"create"}))?;
+    let v = project(&d.path().join("w.phlp"), json!({"op":"create"}))?;
     // An empty song is one bar long.
     assert_eq!(v["frames"], 96000);
     assert_eq!(
@@ -1288,13 +1288,13 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
 #[test]
 fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let first = project(&path, json!({"op":"create"}))?;
     let later = project(
         &path,
         json!({"op":"edit","actor":"player","expected":first["token"],"edits":[{"path":["tracks","new"],"value":{"gain":0.9}}]}),
     )?;
-    let out = dir.path().join("copy.sqlite");
+    let out = dir.path().join("copy.phlp");
     for sql in [
         "DROP TABLE playlist_reversals",
         "UPDATE workspace SET base='{}'",
@@ -1306,7 +1306,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
         "PRAGMA application_id=0",
         "PRAGMA journal_mode=WAL",
     ] {
-        let copy = dir.path().join("broken.sqlite");
+        let copy = dir.path().join("broken.phlp");
         std::fs::copy(&path, &copy)?;
         rusqlite::Connection::open(&copy)?.execute_batch(sql)?;
         let snapshot = || -> Result<std::collections::BTreeMap<_, _>> {
@@ -1327,7 +1327,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         if suffix != "-journal" {
-            let extra = dir.path().join(format!("song.sqlite{suffix}"));
+            let extra = dir.path().join(format!("song.phlp{suffix}"));
             let original = std::fs::read(&path)?;
             std::fs::write(&extra, b"unexpected")?;
             assert!(project(&path, json!({"op":"token"})).is_err());
@@ -1335,7 +1335,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
             assert_eq!(std::fs::read(&extra)?, b"unexpected");
             std::fs::remove_file(extra)?;
         }
-        let file = dir.path().join(format!("copy.sqlite{suffix}"));
+        let file = dir.path().join(format!("copy.phlp{suffix}"));
         std::fs::write(&file, b"occupied")?;
         let count = std::fs::read_dir(dir.path())?.count();
         assert!(save_workspace(&path, &out, false, false).is_err());
@@ -1349,7 +1349,7 @@ fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
 #[test]
 fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let v = project(&path, json!({"op":"create"}))?;
     let db = rusqlite::Connection::open(&path)?;
     db.execute_batch("INSERT INTO evidence VALUES('synthetic',0,zeroblob(360000))")?;
@@ -1358,10 +1358,10 @@ fn recover_only_a_verified_hot_delete_journal() -> Result<()> {
     // A small page cache only encourages a spill. Flush dirty pages while
     // the transaction is still open so the copied pair needs real rollback.
     db.cache_flush()?;
-    let hot = dir.path().join("hot.sqlite");
-    let log = dir.path().join("hot.sqlite-journal");
+    let hot = dir.path().join("hot.phlp");
+    let log = dir.path().join("hot.phlp-journal");
     std::fs::copy(&path, &hot)?;
-    std::fs::copy(dir.path().join("song.sqlite-journal"), &log)?;
+    std::fs::copy(dir.path().join("song.phlp-journal"), &log)?;
     db.execute_batch("ROLLBACK")?;
     assert_eq!(std::fs::read(&path)?, expected);
     let journal = std::fs::read(&log)?;

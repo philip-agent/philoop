@@ -25,7 +25,7 @@ fn same_access(path: &Path, reference: &Path) -> Result<()> {
 fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()> {
     let d = tempfile::tempdir()?;
     let root = d.path();
-    let db = root.join("session.sqlite");
+    let db = root.join("session.phlp");
     let source = root.join("Starter.rs");
     fs::write(&source, starter::SOURCE)?;
     let ordinary = root.join("ordinary");
@@ -49,7 +49,7 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let copy_dir = tempfile::tempdir()?;
     let copy_ordinary = copy_dir.path().join("ordinary");
     fs::write(&copy_ordinary, "new file")?;
-    let reopened = copy_dir.path().join("saved.sqlite");
+    let reopened = copy_dir.path().join("saved.phlp");
     let b = save_workspace(&db, &reopened, false, true)?;
     assert_eq!(b["score"], v["score"]);
     assert_eq!(

@@ -1,6 +1,6 @@
 # Follow structural edits
 
-Use Rust Playback::open or `philoop-score song.sqlite --follow`. Start with a verified fixed project range and expected token. The first window prepares synchronously. A separate thread monitors the head and renders structural replacements including tempo and routing changes. It checks identity, pins, approvals and the head again after preparation. Failure leaves the active samples in memory. Inspect errors and retry after restoring changed files. Reopen on workspace replacement.
+Use Rust Playback::open or `philoop-score song.phlp --follow`. Start with a verified fixed project range and expected token. The first window prepares synchronously. A separate thread monitors the head and renders structural replacements including tempo and routing changes. It checks identity, pins, approvals and the head again after preparation. Failure leaves the active samples in memory. Inspect errors and retry after restoring changed files. Reopen on workspace replacement.
 
 ~~~json
 {"op":"open","expected":"TOKEN","range":[0,32000],"quantum":128,"fade":64}

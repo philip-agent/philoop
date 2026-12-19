@@ -151,22 +151,20 @@ impl Studio {
             };
             dialog = dialog
                 .set_title(if copy { "Save song as" } else { "Save song" })
-                .add_filter("Philoop song", &["sqlite"])
+                .add_filter("Philoop song", &[philoop::EXTENSION])
                 .set_file_name(if copy {
-                    format!("{} copy.sqlite", song.title)
+                    format!("{} copy.{}", song.title, philoop::EXTENSION)
                 } else {
-                    format!("{}.sqlite", untitled::NAME)
+                    format!("{}.{}", untitled::NAME, philoop::EXTENSION)
                 });
             dialog.save_file()
         };
         #[cfg(test)]
         let (_, _, picked) = (song, copy, self.probes.save_path.take());
         let mut path = picked?;
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
-        {
-            path.as_mut_os_string().push(".sqlite");
+        if !philoop::is_song_path(&path) {
+            path.as_mut_os_string()
+                .push(format!(".{}", philoop::EXTENSION));
         }
         Some(if first {
             philoop::untitled::song_path(&path)

@@ -137,7 +137,7 @@ struct Studio {
     home: Option<PathBuf>,
     /// The isolated working folder for the open song. Deleted on song switch or close.
     working: Option<philoop::untitled::Working>,
-    /// The saved `.sqlite` path on disk, or `None` while the song is untitled.
+    /// The saved `.phlp` path on disk, or `None` while the song is untitled.
     saved_path: Option<PathBuf>,
     /// The score digest that was last opened or saved to disk (for dirty detection).
     saved_digest: Option<String>,
@@ -1017,6 +1017,18 @@ impl Studio {
                     ) {
                         self.open();
                     }
+                    if !self.editing_paused() {
+                        let dropped: Vec<PathBuf> = ctx.input(|i| {
+                            i.raw
+                                .dropped_files
+                                .iter()
+                                .filter_map(|f| f.path.clone())
+                                .collect()
+                        });
+                        if dropped.len() == 1 && philoop::is_song_path(&dropped[0]) {
+                            self.prompt_open(dropped.into_iter().next().unwrap());
+                        }
+                    }
                 }
             });
         self.dialogs(ctx, song.as_deref());
@@ -1096,8 +1108,8 @@ mod tests {
     #[test]
     fn a_named_song_opens_in_place_of_a_new_one() {
         assert_eq!(
-            startup("missing.sqlite".into()).unwrap(),
-            json!({"op":"open","path":"missing.sqlite"})
+            startup("missing.phlp".into()).unwrap(),
+            json!({"op":"open","path":"missing.phlp"})
         );
     }
     #[test]

@@ -11,7 +11,7 @@ fn main() -> Result<()> {
             .context("supply a new output directory")?,
     );
     fs::create_dir(&dir)?;
-    let db = dir.join("song.sqlite");
+    let db = dir.join("song.phlp");
     let mut score = json!({"tempo":[[0,120],[6,100]],"regions":{"answer":[{"beat":4},{"beat":8}]},
         "tracks":{"lead":{"instruments":["bell"],"pan":0.15},"bass":{"instruments":["low"],"gain":0.65}},
         "instruments":{"bell":{"op":"stock","params":{"release":0.18}},"low":{"op":"stock","params":{"wave":"triangle","gain":0.12}}},
@@ -37,7 +37,7 @@ fn main() -> Result<()> {
                 {"path":["notes","n5","pitch"],"value":pitch}]}),
             )?;
         }
-        let copy = dir.join(format!("{name}.sqlite"));
+        let copy = dir.join(format!("{name}.phlp"));
         let snap = save_workspace(&db, &copy, false, false)?;
         saved.push(json!({"path":copy,"token":snap["token"]}));
         let mut preview = project(

@@ -20,7 +20,7 @@ fn unused_region_and_tempo_are_bound_even_when_nodes_match() -> Result<()> {
         ("tempo", "120.00000000000000001", "120.0"),
     ] {
         let d = tempfile::tempdir()?;
-        let db = d.path().join("a.sqlite");
+        let db = d.path().join("a.phlp");
         let mut req = song();
         let field = if kind == "regions" {
             "/score/regions/cue/0/beat"
@@ -30,7 +30,7 @@ fn unused_region_and_tempo_are_bound_even_when_nodes_match() -> Result<()> {
         *req.pointer_mut(field).unwrap() = serde_json::from_str(literal)?;
         let v = project(&db, req.clone())?;
         *req.pointer_mut(field).unwrap() = serde_json::from_str(short)?;
-        let other = d.path().join("b.sqlite");
+        let other = d.path().join("b.phlp");
         let w = project(&other, req)?;
         assert_eq!(v["project"]["nodes"], w["project"]["nodes"]);
         assert_ne!(v["digest"], w["digest"]);
@@ -49,7 +49,7 @@ fn unused_region_and_tempo_are_bound_even_when_nodes_match() -> Result<()> {
 #[test]
 fn preview_commit_history_and_play_have_the_same_onset() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let mut req = song();
     req["score"]["notes"]["a"]["span"][0] = json!({"beat":serde_json::from_str::<Value>(EARLY)?});
     let v = project(&db, req)?;

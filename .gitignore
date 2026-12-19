@@ -45,6 +45,8 @@ artifacts/
 # Local projects, stores, drafts and requests
 .philoop/
 .philoop.lock
+*.phlp
+*.phlp-*
 *.sqlite
 *.sqlite-*
 * - original.json

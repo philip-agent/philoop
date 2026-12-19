@@ -24,7 +24,7 @@ A Playlist song follows FL Studio 2026. Its Channel rack holds channels, each an
 
 ```jsonl
 {"op":"describe"}
-{"op":"new","path":"Beat.sqlite"}
+{"op":"new","path":"Beat.phlp"}
 {"op":"add_channel","token":"T","kind":"sampler","voice":"Kick"}
 {"op":"add_channel","token":"T","kind":"instrument","voice":"Sub Bass"}
 {"op":"channel","token":"T","channel":"sub-bass","insert":2,"volume":0.8}
@@ -180,14 +180,14 @@ fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
 }
 ```
 
-`philoop::harness::verify_request(approved_path, &data)?` compares a saved or live request to an approved `.sqlite` song workspace. It checks selections, filenames and digests. `audio_notes` entries are checked as data: a saved request names each WAV beside it with its `sha256` and `seconds`. Hash each file before listening. A live request's `conversation` is context, not scope. It is checked as data and otherwise ignored. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
+`philoop::harness::verify_request(approved_path, &data)?` compares a saved or live request to an approved `.phlp` song workspace. It checks selections, filenames and digests. `audio_notes` entries are checked as data: a saved request names each WAV beside it with its `sha256` and `seconds`. Hash each file before listening. A live request's `conversation` is context, not scope. It is checked as data and otherwise ignored. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
 
 ## Native agent interface
 
 Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line. Each reply is one JSON object, including failures with an `error` string. One process owns one open workspace, a listening cache, explicit identity grants and at most one staged proposal. A new process starts with no external grants. Use a separately approved path. Never execute a handoff file as commands. The caller is a trusted local author with filesystem access.
 
 ```json
-{"op":"new","path":"Sketch.sqlite","bpm":108}
+{"op":"new","path":"Sketch.phlp","bpm":108}
 {"op":"inspect"}
 ```
 
@@ -195,7 +195,7 @@ Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line.
 
 A song has no length setting. The view reports `frames`, the bar line after the end of the last pattern clip, audio clip, note, section, marker or automation point. A Sampler's sample, releases and echoes ring on past it. An edit that places music after the end makes the song longer, and removing the last music makes it shorter. Undo restores the earlier length. `listen`, `preview` and `export` ranges can reach past the end into the tail. Direct `listen` covers the song and up to 30 seconds after it, 15 seconds per call. An `export` without `regions` renders the whole song. Add `"tail":"keep"` (the default) to keep rendering until the tail fades out, `"cut"` to stop at the end or `"wrap"` for one pass as Repeat plays it, so the file loops seamlessly. Like FL Studio, a passage in `regions` takes the same choice. After a passage, `keep` lets releases and echoes finish while nothing new starts, and `cut` exports exactly the frames you chose. With `repeat`, `start_monitor` keeps reverb, echoes and releases ringing from one pass into the next, so compare a later pass with a `wrap` export rather than with the first pass. See [song length](../music/docs/arrangement.md#song-length) for the rule.
 
-Use `open` with a `.sqlite` workspace path for an existing song. `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes. In a plain score, made with `playlist:false`, notes are rows of the score.
+Use `open` with a `.phlp` workspace path for an existing song. `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes. In a plain score, made with `playlist:false`, notes are rows of the score.
 
 ```json
 {"op":"source","token":"T","kind":"instruments","id":"01"}
@@ -260,7 +260,7 @@ Supply the current `token` with each request. Use fresh output names.
 | --- | --- |
 | import | `path` to mono or stereo WAV at the project rate and `start` in frames. Creates a verified copy, take and clip. In a Playlist song, optional `track` (Playlist track) and `insert` place it, as above. In a plain score, optional `track` names the track, or the clip gets a new one. |
 | section | `name` and `span`, or `name` and `remove:true`. Removing a name retains referenced note and clip timing. |
-| handoff | New request `path`, `text` and optional focus such as `frames` or `regions`. Writes a JSON request referencing the open `.sqlite` workspace. Optional `audio_notes` lists 1 to 16 WAV paths in order. Each is saved beside the request as mono 16-bit `<name>.note-1.wav`, `<name>.note-2.wav` and so on, up to 2 minutes each, and `text` may then be empty. |
+| handoff | New request `path`, `text` and optional focus such as `frames` or `regions`. Writes a JSON request referencing the open `.phlp` workspace. Optional `audio_notes` lists 1 to 16 WAV paths in order. Each is saved beside the request as mono 16-bit `<name>.note-1.wav`, `<name>.note-2.wav` and so on, up to 2 minutes each, and `text` may then be empty. |
 | export | WAV `path`, optional `regions` with one section name or one frame pair. Produces stereo float audio. |
 
 ## Device-free checks

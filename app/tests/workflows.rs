@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 fn song(root: &Path, seconds: u64) -> Result<(Desk, Value)> {
     let mut desk = Desk::default();
     let mut opened = desk.request(
-        &json!({"op":"new","playlist":false,"bpm":120,"path":root.join("song.sqlite")}),
+        &json!({"op":"new","playlist":false,"bpm":120,"path":root.join("song.phlp")}),
         false,
     )?;
     if seconds * 48000 > opened["frames"].as_u64().unwrap() {
@@ -34,8 +34,8 @@ fn rejects_wrong_destination_and_keeps_the_open_workspace() -> Result<()> {
     let (mut d, v) = song(root, 1)?;
     let entries = || fs::read_dir(root).unwrap().count();
     let n = entries();
-    for name in ["song.sqlite", "bad.wav", "missing.sqlite"] {
-        let op = if name == "missing.sqlite" {
+    for name in ["song.phlp", "bad.wav", "missing.phlp"] {
+        let op = if name == "missing.phlp" {
             "open"
         } else {
             "new"
@@ -88,7 +88,7 @@ fn save_workspace_is_independent_and_preserves_starter_pins() -> Result<()> {
         false,
     )?;
     let dest = tempfile::tempdir()?;
-    let alt_path = dest.path().join("alternate.sqlite");
+    let alt_path = dest.path().join("alternate.phlp");
     philoop::untitled::save(&original, &alt_path, false)?;
     let alt = d.request(&json!({"op":"open","path":alt_path}), false)?;
     assert_eq!(alt["score"], b["score"]);
@@ -326,7 +326,7 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let mut d = Desk::default();
     // After Hours with its media, or a plain score with its Starter.rs.
     let created = d.request(
-        &json!({"op":"new","demo":playlist,"playlist":playlist,"path":root.join("song.sqlite")}),
+        &json!({"op":"new","demo":playlist,"playlist":playlist,"path":root.join("song.phlp")}),
         false,
     )?;
     let input = tempfile::NamedTempFile::new_in(root)?;
@@ -340,9 +340,9 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     drop(input);
     let copy_dir = tempfile::tempdir()?;
     fs::write(copy_dir.path().join("sibling.txt"), b"")?;
-    let copy = copy_dir.path().join("copy.sqlite");
-    philoop::untitled::save(&root.join("song.sqlite"), &copy, false)?;
-    for (folder, path) in [(root, root.join("song.sqlite")), (copy_dir.path(), copy)] {
+    let copy = copy_dir.path().join("copy.phlp");
+    philoop::untitled::save(&root.join("song.phlp"), &copy, false)?;
+    for (folder, path) in [(root, root.join("song.phlp")), (copy_dir.path(), copy)] {
         let current = philoop::snapshot(&path, None)?;
         let db = rusqlite::Connection::open(&path)?;
         let mut files = vec![path.clone()];
@@ -355,7 +355,7 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
         );
         // Exercise creation of the SQLite journal, then a separate writer.
         db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE journal_probe(x);")?;
-        files.push(path.with_extension("sqlite-journal"));
+        files.push(path.with_extension("phlp-journal"));
         for file in files {
             assert!(file.is_file(), "{file:?}");
             #[cfg(unix)]
@@ -393,7 +393,7 @@ fn check_windows_acl(root: &Path) -> Result<()> {
         .join(r"System32\WindowsPowerShell\v1.0");
     let script = r#"$ErrorActionPreference='Stop'
         $acl=(Get-Acl -LiteralPath sibling.txt).GetSecurityDescriptorSddlForm('Access')
-        if (@(Get-ChildItem -Filter *.sqlite).Count -ne 1) { throw 'missing song' }
+        if (@(Get-ChildItem -Filter *.phlp).Count -ne 1) { throw 'missing song' }
         foreach ($song in (Get-ChildItem -Recurse -File)) {
             if ((Get-Acl -LiteralPath $song.FullName).GetSecurityDescriptorSddlForm('Access') -ne $acl) { throw $song.Name }
         }"#;
@@ -416,7 +416,7 @@ fn foreign_workspace_and_graph_leave_song_and_sidecars_intact() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let (mut d, v) = song(root, 1)?;
-    let path = root.join("unknown.sqlite");
+    let path = root.join("unknown.phlp");
     fs::copy(d.path()?, &path)?;
     let db = rusqlite::Connection::open(&path)?;
     db.execute_batch("PRAGMA application_id=0; PRAGMA user_version=2;")?;
@@ -428,12 +428,12 @@ fn foreign_workspace_and_graph_leave_song_and_sidecars_intact() -> Result<()> {
         "accepted a foreign workspace"
     );
     for suffix in ["-journal", "-wal", "-shm"] {
-        fs::write(root.join(format!("unknown.sqlite{suffix}")), b"keep")?;
+        fs::write(root.join(format!("unknown.phlp{suffix}")), b"keep")?;
     }
     assert!(d.request(&open, false).is_err());
     for suffix in ["-journal", "-wal", "-shm"] {
         assert_eq!(
-            fs::read(root.join(format!("unknown.sqlite{suffix}")))?,
+            fs::read(root.join(format!("unknown.phlp{suffix}")))?,
             b"keep"
         );
     }
@@ -461,9 +461,9 @@ fn foreign_workspace_and_graph_leave_song_and_sidecars_intact() -> Result<()> {
 fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut d, v) = song(dir.path(), 2)?;
-    let path = dir.path().join("new.sqlite");
+    let path = dir.path().join("new.phlp");
     for suffix in ["-journal", "-shm", "-wal"] {
-        let file = dir.path().join(format!("new.sqlite{suffix}"));
+        let file = dir.path().join(format!("new.phlp{suffix}"));
         fs::write(&file, b"retain")?;
         let count = fs::read_dir(dir.path())?.count();
         assert!(d
@@ -472,8 +472,8 @@ fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
         assert_eq!(count, fs::read_dir(dir.path())?.count());
         assert_eq!(fs::read(&file)?, b"retain");
         let dest = tempfile::tempdir()?;
-        let copy = dest.path().join("new.sqlite");
-        let sidecar = dest.path().join(format!("new.sqlite{suffix}"));
+        let copy = dest.path().join("new.phlp");
+        let sidecar = dest.path().join(format!("new.phlp{suffix}"));
         fs::write(&sidecar, b"retain")?;
         assert!(philoop::untitled::save(d.path()?, &copy, false).is_err());
         assert_eq!(fs::read(&sidecar)?, b"retain");

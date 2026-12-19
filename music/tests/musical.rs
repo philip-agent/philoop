@@ -170,7 +170,7 @@ fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Resu
     assert_eq!(notes["n-2"]["midi_track"], 2);
     let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"stock"}},"notes":notes});
     project(
-        &d.path().join("duo.sqlite"),
+        &d.path().join("duo.phlp"),
         json!({"op":"create","score":score,"playable":true}),
     )?;
     let mut saved = note_events(&score, 48000, 256, "duo")?;
@@ -385,7 +385,7 @@ fn monitor_replay_from_sealed_dry_take() -> Result<()> {
         root,
         json!({"op":"performance_project","report":report,"source":"dry.wav","backing":"bed.wav"}),
     )?;
-    let path = root.join("performance.sqlite");
+    let path = root.join("performance.phlp");
     let saved = project(
         &path,
         json!({"op":"create","project":graph,"score":null,"files":{"dry.wav":philoop_engine::batch::sha(&take)?,"bed.wav":philoop_engine::batch::sha(&bed)?}}),

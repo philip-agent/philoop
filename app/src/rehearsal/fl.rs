@@ -110,7 +110,7 @@ fn the_file_menu_reaches_its_actions() {
     });
     // Open… asks the picker, here the probe, and asks to trust a song.
     let other = tempfile::tempdir().unwrap();
-    let path = other.path().join("Other.sqlite");
+    let path = other.path().join("Other.phlp");
     philoop::Desk::default()
         .request(&json!({"op":"new","path":path}), false)
         .unwrap();
@@ -129,11 +129,11 @@ fn the_file_menu_reaches_its_actions() {
     // Takes submenu no longer exists in FILE.
     assert!(!d.app.pages.probes.contains_key("item-takes"));
     // Open demo song opens After Hours, here in the rehearsal's folder.
-    let demo = d.dir.path().join("After Hours.sqlite");
+    let demo = d.dir.path().join("After Hours.phlp");
     d.app.probes.demo_path = Some(demo.clone());
     menu(&mut d, "FILE", "demo");
     d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "After Hours");
-    // Edit, then FILE › Save writes directly to After Hours.sqlite with no picker.
+    // Edit, then FILE › Save writes directly to After Hours.phlp with no picker.
     let t = token(&d);
     d.app.page_write(json!({"op":"tempo","bpm":115}));
     settle(&mut d, &t);
@@ -145,7 +145,7 @@ fn the_file_menu_reaches_its_actions() {
         json!([[0, 115]])
     );
     // Save as… saves a standalone copy under the new name and keeps editing it.
-    let copy = demo.with_file_name("Copy.sqlite");
+    let copy = demo.with_file_name("Copy.phlp");
     d.app.probes.save_path = Some(copy.clone());
     menu(&mut d, "FILE", "save-as");
     d.wait(|a| !a.saving && !a.bridge.unsettled() && a.song.as_ref().unwrap().title == "Copy");
@@ -465,7 +465,7 @@ fn the_pattern_selectors_plus_and_menu_choose_the_current_pattern() {
 #[test]
 fn a_song_without_a_playlist_is_refused_and_left_as_it_was() {
     let mut d = pages::open();
-    let plain = d.dir.path().join("Plain.sqlite");
+    let plain = d.dir.path().join("Plain.phlp");
     philoop::Desk::default()
         .request(&json!({"op":"new","playlist":false,"path":plain}), false)
         .unwrap();
@@ -483,20 +483,42 @@ fn a_song_without_a_playlist_is_refused_and_left_as_it_was() {
     assert!(error.contains("This song has no Playlist"), "{error}");
     d.app.dialog = Dialog::None;
     d.wait(|a| !a.opening() && !a.bridge.unsettled());
-    // A non-sqlite JSON file is refused without touching its directory.
+    // Non-`.phlp` files, including `.json` and legacy `.sqlite`, are refused
+    // without touching their directory.
     let bogus = d.dir.path().join("Plain.json");
     std::fs::write(&bogus, b"{}").unwrap();
+    let legacy = d.dir.path().join("Legacy.sqlite");
+    std::fs::copy(&plain, &legacy).unwrap();
     let files = listing(&d);
-    d.app.send(json!({"op":"open","path":bogus}));
-    let error = d.wait_for_error();
-    assert!(error.contains(".sqlite"), "{error}");
-    d.app.dialog = Dialog::None;
-    d.wait(|a| !a.opening() && !a.bridge.unsettled());
+    for wrong in [&bogus, &legacy] {
+        d.app.send(json!({"op":"open","path":wrong}));
+        let error = d.wait_for_error();
+        assert!(error.contains(".phlp"), "{wrong:?}: {error}");
+        d.app.dialog = Dialog::None;
+        d.wait(|a| !a.opening() && !a.bridge.unsettled());
+    }
     assert_eq!(std::fs::read(&plain).unwrap(), before);
     assert_eq!(listing(&d), files);
     // The song that was open stays.
     let open = &d.app.song.as_ref().unwrap().workspace;
-    assert_eq!(open.file_name().unwrap(), "test.sqlite");
+    assert_eq!(open.file_name().unwrap(), "test.phlp");
+}
+
+#[test]
+fn dropping_a_phlp_song_opens_it_after_confirmation() {
+    let mut d = pages::open();
+    let other = tempfile::tempdir().unwrap();
+    let song = other.path().join("Dropped.phlp");
+    philoop::Desk::default()
+        .request(&json!({"op":"new","bpm":112,"path":song}), false)
+        .unwrap();
+    let target = d.app.fl.windows.rect(&Win::Playlist).unwrap().center();
+    d.files(Some(target), std::slice::from_ref(&song), true);
+    assert!(matches!(d.app.dialog, Dialog::Open(ref p, _) if p == &song));
+    d.frame(vec![]);
+    click(&mut d, "open-confirm");
+    d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "Dropped");
+    assert_eq!(d.app.song.as_ref().unwrap().bpm, "112");
 }
 
 /// Input for detached windows' OS windows, by viewport, which a stand-in
