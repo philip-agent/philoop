@@ -307,10 +307,7 @@ fn cli_and_mcp_build_a_song_like_fl_studio() -> Result<()> {
         *kick,
         json!({"track":"backing","take":"Kick","frames":19200})
     );
-    assert!(v["score"]["takes"]["Kick"]
-        .as_str()
-        .unwrap()
-        .starts_with("philoop-"));
+    assert_eq!(v["score"]["takes"]["Kick"], "Samples/Kick.wav");
     let v = gesture(
         &mut mcp,
         r,

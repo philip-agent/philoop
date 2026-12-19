@@ -378,6 +378,8 @@ pub struct Event {
     pub error: Option<String>,
     pub exported: bool,
     pub opened: bool,
+    /// The song opened from its last backup, so its changes are unsaved.
+    pub reverted: bool,
     pub created: Vec<String>,
     pub studio: Option<Value>,
     pub receipt: Option<Value>,

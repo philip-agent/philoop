@@ -48,7 +48,7 @@ pub fn verify_double(ws: &Path, root: &Path) -> Result<()> {
         .unwrap()
         .values()
         .filter_map(Value::as_str)
-        .find(|s| s.starts_with("philoop-"))
+        .find(|s| s.starts_with("Samples/"))
         .unwrap();
     assert_eq!(
         fs::read(ws.parent().unwrap().join(file))?,
