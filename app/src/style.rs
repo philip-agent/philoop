@@ -1,5 +1,4 @@
 use eframe::egui::*;
-use egui_phosphor::regular as ph;
 
 pub const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -166,22 +165,6 @@ pub fn tool(ui: &Ui, at: Pos2, glyph: &str, tip: &str, active: bool) -> bool {
     response.clicked()
 }
 
-pub fn icon(i: usize, instrument: bool) -> &'static str {
-    if !instrument {
-        return if i == 4 {
-            ph::VINYL_RECORD
-        } else {
-            ph::WAVEFORM
-        };
-    }
-    match i % 4 {
-        0 => ph::PIANO_KEYS,
-        1 => ph::WAVES,
-        2 => ph::WAVE_SINE,
-        _ => ph::WAVE_SAWTOOTH,
-    }
-}
-
 pub fn logo(p: &Painter, at: Pos2) {
     for (i, height) in [10., 22., 32., 17., 25.].iter().enumerate() {
         let off = [0., -1., 0., 3., -2.][i];
@@ -202,7 +185,8 @@ pub fn db(gain: f32) -> String {
 }
 
 /// Note names as in FL Studio, where middle C (MIDI 60) is C5. DAWs
-/// disagree here, and Philoop follows FL Studio.
+/// disagree here, and Philoop follows FL Studio. For the Piano roll.
+#[allow(dead_code)]
 pub fn note_name(pitch: i32) -> String {
     let name = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",

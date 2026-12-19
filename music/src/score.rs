@@ -6,7 +6,33 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Keys = BTreeSet<(String, String)>;
 
 fn mix_field(key: &str) -> bool {
-    matches!(key, "gain" | "pan" | "mute" | "solo" | "name")
+    matches!(
+        key,
+        "gain"
+            | "pan"
+            | "mute"
+            | "solo"
+            | "name"
+            | "locked"
+            | "color"
+            | "dock"
+            | "separator"
+            | "stereo_sep"
+    )
+}
+pub(crate) fn track_field(key: &str) -> bool {
+    mix_field(key)
+        || matches!(
+            key,
+            "instruments"
+                | "effects"
+                | "fx_enabled"
+                | "swap_stereo"
+                | "invert_phase"
+                | "delay_samples"
+                | "eq"
+                | "sends"
+        )
 }
 #[derive(Debug)]
 pub(crate) struct LayoutConflict(String);
@@ -132,7 +158,14 @@ pub struct Score {
     pub backing: Value,
     pub output: String,
     clip_inputs: Value,
+    /// Soloed inserts, not counting Master.
     pub solos: usize,
+    /// Soloed channels in the Channel rack.
+    pub channel_solos: usize,
+    /// Project panning law (Circular default for Playlist songs, Triangular for plain scores).
+    pub pan_law: crate::mixer::PanLaw,
+    /// Audio clips on muted Playlist tracks (or individually muted). They stay in the score, silent.
+    pub(crate) muted_clips: BTreeSet<String>,
     layout: Layout,
     // Only isolated instruments need whole ordered schedules. Keep ordinary
     // voice and clip gestures independent of the total note count.
@@ -166,10 +199,30 @@ pub(crate) fn visual(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
     };
-    p.iter().all(Value::is_string)
-        && p.first().is_some_and(|v| v == "playlist")
-        && (2..=3).contains(&p.len())
-        && p[1] == "markers"
+    if !p.iter().all(Value::is_string) {
+        return false;
+    }
+    let seg = |i: usize| p.get(i).and_then(Value::as_str);
+    match (seg(0), seg(1), p.len()) {
+        (Some("playlist"), Some("markers"), 2..=3) => true,
+        (Some("playlist"), Some("inserts"), 2) => true,
+        (
+            Some("playlist"),
+            Some("solo_channels" | "solo_tracks" | "solo_inserts" | "solo_insert_owners"),
+            2..=3,
+        ) => true,
+        (Some("playlist"), Some("tracks"), 4) => {
+            matches!(
+                seg(3),
+                Some("name" | "color" | "locked" | "lock_to_content")
+            )
+        }
+        (Some("playlist"), Some("channels"), 4) => {
+            matches!(seg(3), Some("name" | "color" | "locked"))
+        }
+        (Some("playlist"), Some("patterns"), 4) => matches!(seg(3), Some("name" | "color")),
+        _ => false,
+    }
 }
 
 pub(crate) fn live_parameters(kind: &str, node: &Value) -> bool {
@@ -189,6 +242,18 @@ pub(crate) fn routing(e: &Value) -> bool {
                 .is_some_and(|a| a.len() == 2 || (a.len() == 3 && a[2].is_string())))
 }
 
+/// The channel whose rack knob or light an edit sets, if it does.
+pub(crate) fn channel_field(e: &Value) -> Option<&str> {
+    let p = e["path"].as_array()?;
+    (p.len() == 4
+        && p[0] == "playlist"
+        && p[1] == "channels"
+        && matches!(p[3].as_str(), Some("volume" | "pan" | "mute" | "solo"))
+        && e.get("value").is_some())
+    .then(|| p[2].as_str().filter(|s| !s.is_empty()))
+    .flatten()
+}
+
 pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
@@ -198,6 +263,10 @@ pub fn supported(e: &Value) -> bool {
         && p[2] == "params"
     {
         return p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    }
+    // A channel's volume, pan, mute and solo play live, like mixer faders.
+    if channel_field(e).is_some() {
+        return true;
     }
     if !(2..=3).contains(&p.len()) || !p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
         return false;
@@ -231,6 +300,25 @@ fn integer(v: Option<&Value>, default: u64) -> Result<u64> {
 fn solo(v: &Value) -> usize {
     usize::from(v["solo"] == true)
 }
+/// Soloed inserts. Like FL Studio, every insert feeds Master, so Master's
+/// own solo silences nothing and a soloed insert leaves Master playing.
+fn insert_solos(tracks: &Value) -> usize {
+    tracks
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| *id != "backing")
+        .map(|(_, row)| solo(row))
+        .sum()
+}
+fn channel_solos(raw: &Value) -> usize {
+    raw["playlist"]["channels"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, c)| solo(c))
+        .sum()
+}
 
 impl Score {
     pub fn authored(&self) -> Value {
@@ -255,13 +343,17 @@ impl Score {
         let floor = data["floor"].as_u64().unwrap_or(1);
         let clock = Clock::new(rate, frames, &raw)?;
         let omitted_maps = ["notes", "clips"].map(|k| raw.get(k).is_none());
-        crate::playlist::expand(&mut raw, &clock, frames)?;
-        let solos = raw["tracks"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-            .map(solo)
-            .sum();
+        let muted_clips = crate::playlist::expand(&mut raw, &clock, frames)?;
+        let solos = insert_solos(&raw["tracks"]);
+        let channel_solos = channel_solos(&raw);
+        let pan_law = if raw.get("playlist").is_some() {
+            raw["playlist"]
+                .get("pan_law")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(crate::mixer::PanLaw::Circular)
+        } else {
+            crate::mixer::PanLaw::Triangular
+        };
         let mut scheduled_notes = BTreeMap::new();
         for (name, node) in crate::arrange::rows(&raw, "instruments")? {
             if node["op"] == "processor" {
@@ -293,6 +385,9 @@ impl Score {
             clip_inputs: data["clip_inputs"].take(),
             output: data["output"].as_str().context("output")?.into(),
             solos,
+            channel_solos,
+            pan_law,
+            muted_clips,
         })
     }
     /// The last frame playback and rendering can reach, past any end.
@@ -315,48 +410,32 @@ impl Score {
         }
         Ok(())
     }
-    /// FL Studio's pattern mode plays one MIDI clip on its own. This is the
-    /// song holding only that clip, once from the start, so its own track
-    /// plays it through the track's instrument, inserts and fader. Every
-    /// other track is muted, and no audio clip or backing plays. Returns
-    /// the score and the clip's span in frames.
+    /// FL Studio's pattern mode (PAT) plays one pattern on its own. This is
+    /// the song holding only that pattern, once from the start on Playlist
+    /// track 1, with no audio clips, raw notes or backing. Like FL, it plays
+    /// through the normal mixer: no mute or solo changes. Returns the score
+    /// and the pattern's span in frames.
     pub(crate) fn pattern_loop(&self, pattern: &str) -> Result<(Self, [u64; 2])> {
         let list = crate::playlist::Playlist::read(&self.raw)?;
-        let clip = list
+        let bar = crate::Meter::read(&self.raw)?.bar();
+        let length = list
             .patterns
             .get(pattern)
-            .context("That MIDI clip is gone")?;
-        let name = self.raw["tracks"][&clip.track]["name"]
-            .as_str()
-            .unwrap_or(&clip.track);
-        ensure!(
-            !list.renders.contains_key(&clip.track),
-            "Restore {name} to live playback to hear its MIDI clips"
-        );
+            .context("That pattern is gone")?
+            .length(bar);
         let mut raw = self.authored();
-        raw["playlist"]["placements"] = json!({"loop":{"pattern":pattern,"tick":0}});
-        // A rendered track keeps its print, muted below.
-        let prints: BTreeSet<&str> = list.renders.values().map(|r| r.clip.as_str()).collect();
-        if let Some(clips) = raw.get_mut("clips").and_then(Value::as_object_mut) {
-            clips.retain(|id, _| prints.contains(id.as_str()));
-        }
-        if let Some(notes) = raw.get_mut("notes").and_then(Value::as_object_mut) {
-            notes.clear();
-        }
-        if let Some(tracks) = raw.get_mut("tracks").and_then(Value::as_object_mut) {
-            for (id, row) in tracks.iter_mut() {
-                if let Some(row) = row.as_object_mut() {
-                    row.remove("solo");
-                    if *id != clip.track {
-                        row.insert("mute".into(), json!(true));
-                    }
-                }
+        raw["playlist"]["placements"] = json!({"loop":{"pattern":pattern,"tick":0,"track":1}});
+        // Playlist tracks only hold clips. Track 1 plays the pattern.
+        raw["playlist"].as_object_mut().unwrap().remove("tracks");
+        for kind in ["clips", "notes"] {
+            if let Some(rows) = raw.get_mut(kind).and_then(Value::as_object_mut) {
+                rows.clear();
             }
         }
-        // A clip with no copies left can outlast the song, which ends after
-        // its last copy, so the loop reaches the clip's own end.
-        let end = crate::playlist::frame(&raw, self.rate, clip.length)?;
-        ensure!(end > 0, "That MIDI clip is shorter than a frame");
+        // A pattern with no clips can outlast the song, which ends after its
+        // last clip, so the loop reaches the pattern's own end.
+        let end = crate::playlist::frame(&raw, self.rate, length)?;
+        ensure!(end > 0, "That pattern is shorter than a frame");
         let mut score = Self::load(json!({
             "score":raw, "rate":self.rate, "frames":self.frames.max(end),
             "layout":self.layout.rules, "files":self.files, "output":self.output,
@@ -385,8 +464,71 @@ impl Score {
             ],
             offset: v["offset"].as_u64().unwrap_or(0),
             gain: v.get("gain").cloned().unwrap_or(json!(1)),
-            balance: pan(v),
+            balance: self.pan_balance(v),
         })
+    }
+
+    pub(crate) fn pan_balance(&self, row: &Value) -> [f32; 2] {
+        let p = row["pan"].as_f64().unwrap_or_default();
+        self.pan_law.balance(p).map(|v| v as f32)
+    }
+
+    /// Track DSP JSON with any active live ride overrides (`stereo_sep`, `eq`) applied.
+    pub(crate) fn effective_track_dsp(&self, id: &str) -> Value {
+        let mut row = self.raw["tracks"]
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let Some(obj) = row.as_object_mut() else {
+            return row;
+        };
+        let base_sep = obj.get("stereo_sep").and_then(Value::as_f64).unwrap_or(0.0);
+        let sep = self.rides.level("tracks", id, "stereo_sep", base_sep);
+        if sep != base_sep {
+            obj.insert("stereo_sep".into(), json!(sep.clamp(-1.0, 1.0)));
+        }
+        if let Ok(mut bands) = crate::mixer::track_eq(&Value::Object(obj.clone())) {
+            let mut changed = false;
+            for (i, b) in bands.iter_mut().enumerate() {
+                let db = self
+                    .rides
+                    .level("dsp", id, &format!("{i}.db"), b.db)
+                    .clamp(-crate::mixer::EQ_MAX_DB, crate::mixer::EQ_MAX_DB);
+                let hz = self
+                    .rides
+                    .level("dsp", id, &format!("{i}.hz"), b.hz)
+                    .clamp(crate::mixer::EQ_MIN_HZ, crate::mixer::EQ_MAX_HZ);
+                let width = self
+                    .rides
+                    .level("dsp", id, &format!("{i}.width"), b.width)
+                    .clamp(0.0, 1.0);
+                if db != b.db || hz != b.hz || width != b.width {
+                    b.db = db;
+                    b.hz = hz;
+                    b.width = width;
+                    changed = true;
+                }
+            }
+            if changed {
+                obj.insert("eq".into(), json!(bands));
+            }
+        }
+        row
+    }
+
+    /// Effective wet/dry mix (`0.0..=1.0`) for an FX slot, including live rides.
+    pub(crate) fn fx_mix(&self, fx_id: &str) -> f32 {
+        let base = self.raw["playlist"]["fx"][fx_id]["mix"]
+            .as_f64()
+            .unwrap_or(1.0);
+        self.rides
+            .level("fx_mix", fx_id, "mix", base)
+            .clamp(0.0, 1.0) as f32
+    }
+
+    /// Effective send gain from `src` to `dst`, including live rides.
+    pub(crate) fn effective_send_gain(&self, src: &str, dst: &str, base: f64) -> f32 {
+        self.rides.level("sends", src, dst, base).max(0.0) as f32
     }
 
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
@@ -396,22 +538,21 @@ impl Score {
     /// number type for the batch graph because it participates in v1 seals.
     pub fn balance(&self, id: &str) -> [(f64, bool); 2] {
         let t = &self.raw["tracks"][id];
-        let muted = t["mute"] == true || (self.solos > 0 && solo(t) == 0);
+        // A soloed insert silences the other inserts, never Master.
+        let muted = t["mute"] == true || (id != "backing" && self.solos > 0 && solo(t) == 0);
         let gain = if muted {
             0.
         } else {
             self.rides
-                .level(id, "gain", t["gain"].as_f64().unwrap_or(1.))
+                .level("tracks", id, "gain", t["gain"].as_f64().unwrap_or(1.))
         };
         let integer = muted || t.get("gain").is_none_or(Value::is_i64);
-        let pan = self.rides.level(id, "pan", t["pan"].as_f64().unwrap_or(0.));
-        [pan, -pan].map(|toward| {
-            if toward > 0. {
-                (gain * (1. - toward), integer && t["pan"].is_i64())
-            } else {
-                (gain, integer)
-            }
-        })
+        let pan = self
+            .rides
+            .level("tracks", id, "pan", t["pan"].as_f64().unwrap_or(0.));
+        let sides = self.pan_law.balance(pan);
+        let tri_int = self.pan_law == crate::mixer::PanLaw::Triangular && t["pan"].is_i64();
+        sides.map(|side| (gain * side, integer && (side == 1.0 || tri_int)))
     }
     pub fn track_ids(&self) -> BTreeSet<&str> {
         let mut ids = BTreeSet::from(["backing"]);
@@ -423,6 +564,36 @@ impl Score {
     pub fn levels(&self, id: &str) -> [f32; 2] {
         self.balance(id).map(|(value, _)| value as f32)
     }
+    /// A channel's level after its instrument or Sampler: volume and pan
+    /// with the track law, silent when muted or when another channel is
+    /// soloed, as FL's channel light works.
+    pub fn channel_balance(&self, id: &str) -> [f64; 2] {
+        let c = &self.raw["playlist"]["channels"][id];
+        let muted = c["mute"] == true || (self.channel_solos > 0 && solo(c) == 0);
+        let gain = if muted {
+            0.
+        } else {
+            self.rides
+                .level("channels", id, "volume", c["volume"].as_f64().unwrap_or(1.))
+        };
+        let pan = self
+            .rides
+            .level("channels", id, "pan", c["pan"].as_f64().unwrap_or(0.));
+        let [l, r] = self.pan_law.channel(pan);
+        let sign = if self.raw["playlist"]["samplers"][id]["invert_phase"] == true {
+            -1.0
+        } else {
+            1.0
+        };
+        [gain * l * sign, gain * r * sign]
+    }
+    pub fn channel_levels(&self, id: &str) -> [f32; 2] {
+        self.channel_balance(id).map(|value| value as f32)
+    }
+    /// Whether a score instrument or Sampler is a Channel rack channel.
+    pub(crate) fn channel(&self, id: &str) -> bool {
+        self.raw["playlist"]["channels"].get(id).is_some()
+    }
 
     /// Verified snapshots may contain expanded Playlist edits outside
     /// the small leaf-edit vocabulary. Diff only when the complete routing,
@@ -430,6 +601,7 @@ impl Score {
     pub(crate) fn event_changes(&self, next: &Self) -> Option<Keys> {
         // Prepared audio reaches the horizon, so a moved end keeps it.
         if self.rate != next.rate
+            || self.pan_law != next.pan_law
             || self.files != next.files
             || self.backing != next.backing
             || self.output != next.output
@@ -456,7 +628,10 @@ impl Score {
             }
         }
         let mut keys = Keys::new();
-        if self.track_ids() != next.track_ids() {
+        if self.track_ids() != next.track_ids()
+            || crate::mixer::has_custom_sends(&self.raw)
+                != crate::mixer::has_custom_sends(&next.raw)
+        {
             return None;
         }
         for track in self.track_ids() {
@@ -465,15 +640,50 @@ impl Score {
             if old["instruments"] != new["instruments"] {
                 return None;
             }
+            if old["sends"] != new["sends"] {
+                let a = crate::mixer::insert_sends(&self.raw, track);
+                let b = crate::mixer::insert_sends(&next.raw, track);
+                if a.len() != b.len() || a.keys().ne(b.keys()) {
+                    return None;
+                }
+                keys.insert(("sends".into(), track.into()));
+            }
+            if [
+                "eq",
+                "stereo_sep",
+                "swap_stereo",
+                "invert_phase",
+                "delay_samples",
+            ]
+            .iter()
+            .any(|f| old.get(*f) != new.get(*f))
+            {
+                keys.insert(("dsp".into(), track.into()));
+            }
             if old != new {
                 keys.insert(("tracks".into(), track.into()));
             }
-            let rack_changed = old["effects"] != new["effects"]
+            let fx_toggle = old["fx_enabled"] != new["fx_enabled"];
+            let rack_changed = fx_toggle
+                || old["effects"] != new["effects"]
                 || new["effects"].as_array().into_iter().flatten().any(|key| {
                     let id = key.as_str().unwrap();
                     self.raw["effects"][id] != next.raw["effects"][id]
                 });
             if rack_changed {
+                if fx_toggle {
+                    let all_patch = |score: &Value, row: &Value| {
+                        row["effects"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .all(|id| score["effects"][id]["op"] == "patch")
+                    };
+                    if !all_patch(&self.raw, old) || !all_patch(&next.raw, new) {
+                        return None;
+                    }
+                }
                 keys.insert(("rack".into(), track.into()));
             }
         }
@@ -502,9 +712,63 @@ impl Score {
                 }
             }
         }
+        // A Playlist track's mute silences or restores its audio clips.
+        for id in self.muted_clips.symmetric_difference(&next.muted_clips) {
+            keys.insert(("clips".into(), id.clone()));
+        }
+        // Rack knobs and lights play live. A new channel or a Sampler on
+        // another insert needs new buses.
+        let (old, new) = (&self.raw["playlist"], &next.raw["playlist"]);
+        let ids = |list: &Value, kind: &str| {
+            list[kind]
+                .as_object()
+                .map(|m| m.keys().cloned().collect::<BTreeSet<_>>())
+                .unwrap_or_default()
+        };
+        if ids(old, "channels") != ids(new, "channels")
+            || ids(old, "samplers") != ids(new, "samplers")
+            || ids(old, "samplers").iter().any(|id| {
+                old["samplers"][id]["track"] != new["samplers"][id]["track"]
+                    || old["samplers"][id]["swap_stereo"] != new["samplers"][id]["swap_stereo"]
+            })
+        {
+            return None;
+        }
+        for id in ids(old, "samplers") {
+            if old["samplers"][&id]["invert_phase"] != new["samplers"][&id]["invert_phase"] {
+                keys.insert(("channels".into(), id));
+            }
+        }
+        for id in ids(old, "fx").union(&ids(new, "fx")) {
+            if old["fx"][id]["mix"] != new["fx"][id]["mix"] {
+                keys.insert(("fx_mix".into(), id.clone()));
+            }
+        }
+        for id in ids(old, "channels") {
+            let (a, b) = (&old["channels"][&id], &new["channels"][&id]);
+            if ["volume", "pan", "mute", "solo"]
+                .iter()
+                .any(|field| a[field] != b[field])
+            {
+                keys.insert(("channels".into(), id));
+            }
+        }
         Some(keys)
     }
     pub(crate) fn validate(&self, kind: &str, id: &str) -> Result<()> {
+        if kind == "channels" {
+            let c = &self.raw["playlist"]["channels"][id];
+            let number = |field: &str| c[field].as_f64().filter(|x| x.is_finite());
+            ensure!(
+                number("volume").is_some_and(|v| (0.0..=crate::playlist::MAX_VOLUME).contains(&v))
+                    && number("pan").is_some_and(|v| v.abs() <= 1.)
+                    && c["mute"].is_boolean()
+                    && c["solo"].is_boolean(),
+                "Channel {id} needs a volume from 0 to {}, a pan from -1 to 1 and on or off lights",
+                crate::playlist::MAX_VOLUME
+            );
+            return Ok(());
+        }
         let Some(v) = self.raw[kind].get(id) else {
             ensure!(
                 kind != "clips" || self.clip_inputs.get(id).is_none(),
@@ -526,6 +790,7 @@ impl Score {
                     && number(v.get("pan"), 0.)?.abs() <= 1.,
                 "invalid gain or pan"
             );
+            crate::mixer::validate_track_dsp(&self.raw, id, v)?;
             return Ok(());
         }
         if matches!(kind, "instruments" | "effects") {
@@ -550,6 +815,7 @@ impl Score {
                         | "pan"
                         | "release"
                         | "pitch"
+                        | "fine_pitch"
                         | "channel"
                         | "midi_track"
                 )),
@@ -565,6 +831,7 @@ impl Score {
             );
             ensure!(
                 number(v.get("pan"), 0.)?.abs() <= 1.
+                    && number(v.get("fine_pitch"), 0.)?.abs() <= 1200.
                     && integer(v.get("pitch"), 128)? <= 127
                     && (1..=127).contains(&integer(v.get("velocity"), 0)?)
                     && integer(v.get("release"), 0)? <= 127
@@ -573,6 +840,11 @@ impl Score {
                 "invalid MIDI note"
             );
         } else {
+            // Only a Sampler note plays through its channel.
+            ensure!(
+                v.get("channel").is_none() || crate::playlist::generated(id),
+                "An audio clip plays through its insert, not a channel"
+            );
             Self::validate_clip(&self.raw, &self.clock, v)?;
         }
         Ok(())
@@ -585,7 +857,11 @@ impl Score {
             row.keys().all(|k| matches!(
                 k.as_str(),
                 "take" | "span" | "pan" | "gain" | "speed" | "offset" | "fade_in" | "fade_out"
-            ) || (k == "track" && raw["tracks"].is_object())),
+            ) || (k == "track" && raw["tracks"].is_object())
+                || (matches!(
+                    k.as_str(),
+                    "lane" | "channel" | "mute" | "group" | "color" | "reverse"
+                ) && raw["playlist"].is_object())),
             "unknown clip field"
         );
         let take = v["take"].as_str().context("take")?;
@@ -594,6 +870,41 @@ impl Score {
             ensure!(
                 track == "backing" || raw["tracks"][track.as_str().context("track")?].is_object(),
                 "unknown track"
+            );
+        }
+        // An audio clip shows on a Playlist track. Its insert routes it.
+        if let Some(lane) = v.get("lane") {
+            ensure!(
+                lane.as_u64()
+                    .is_some_and(|n| (1..=u64::from(crate::playlist::TRACKS)).contains(&n)),
+                "Choose a Playlist track from 1 to {}",
+                crate::playlist::TRACKS
+            );
+        }
+        if let Some(channel) = v.get("channel") {
+            let sampler = &raw["playlist"]["samplers"][channel.as_str().context("channel")?];
+            ensure!(
+                sampler.is_object()
+                    && sampler["track"] == *v.get("track").unwrap_or(&json!("backing")),
+                "A Sampler note plays through its Sampler's insert"
+            );
+        }
+        if let Some(mute) = v.get("mute") {
+            ensure!(mute.is_boolean(), "clip mute must be boolean");
+        }
+        if let Some(rev) = v.get("reverse") {
+            ensure!(rev.is_boolean(), "clip reverse must be boolean");
+        }
+        if let Some(group) = v.get("group") {
+            ensure!(
+                group.as_str().is_some_and(|s| !s.trim().is_empty()),
+                "clip group must be nonempty"
+            );
+        }
+        if let Some(color) = v.get("color") {
+            ensure!(
+                color.as_str().is_some_and(crate::mixer::valid_color),
+                "clip color must be #RRGGBB"
             );
         }
         ensure!(
@@ -643,12 +954,6 @@ impl Score {
             );
         }
         if matches!(kind, "instruments" | "effects") {
-            for (track, render) in crate::arrange::rows(&self.raw["playlist"], "renders")? {
-                ensure!(
-                    !crate::arrange::names(render, kind)?.any(|k| k == id),
-                    "Restore live playback on {track} before editing {kind}/{id}"
-                );
-            }
             ensure!(
                 live_parameters(kind, &self.raw[kind][id]),
                 "Live controls require a processor or stock instrument with params"
@@ -678,15 +983,31 @@ impl Score {
         } else {
             Some(parent.remove(key).context("cannot remove missing key")?)
         };
-        if kind == "tracks" && p.len() == 2 {
+        let channel = channel_field(edit);
+        let lit = |v: Option<&Value>| usize::from(v.is_some_and(|v| v == true));
+        if kind == "tracks" && id != "backing" && p.len() == 2 {
             self.solos -= old.as_ref().map_or(0, solo);
             self.solos += solo(&edit["value"]);
-        } else if kind == "tracks" && key == "solo" {
-            self.solos -= usize::from(old.as_ref().is_some_and(|v| v == true));
-            self.solos += usize::from(edit["value"] == true);
+        } else if kind == "tracks" && id != "backing" && key == "solo" {
+            self.solos -= lit(old.as_ref());
+            self.solos += lit(edit.get("value"));
+        } else if channel.is_some() && key == "solo" {
+            self.channel_solos -= lit(old.as_ref());
+            self.channel_solos += lit(edit.get("value"));
         }
         if routed {
             self.layout.change(previous, &self.raw[kind][id]);
+        }
+        if kind == "clips" && self.raw.get("playlist").is_some() {
+            let row = &self.raw[kind][id];
+            let lane = row["lane"].as_u64().unwrap_or(1).to_string();
+            if row.is_object()
+                && (row["mute"] == true || self.raw["playlist"]["tracks"][lane]["mute"] == true)
+            {
+                self.muted_clips.insert(id.into());
+            } else {
+                self.muted_clips.remove(id);
+            }
         }
         if kind == "notes" && !self.scheduled_notes.is_empty() {
             if let Some(inst) = old_instrument {
@@ -708,6 +1029,11 @@ impl Score {
             if kind == "tracks" {
                 keys.insert(("rack".into(), id.into()));
             }
+        } else if let Some(channel) = channel {
+            keys.insert(("channels".into(), channel.into()));
+        } else if kind == "tracks" && key == "stereo_sep" {
+            keys.insert(("tracks".into(), id.into()));
+            keys.insert(("dsp".into(), id.into()));
         } else if !visual(edit) {
             keys.insert((kind.into(), id.into()));
         }
@@ -750,17 +1076,13 @@ impl Score {
             if timed {
                 self.fit_length()?;
             }
-            // A live row edit can invalidate a render or sampler even
-            // if the clip itself still validates. Check the final transaction.
+            // A live row edit can invalidate a channel's route or a Sampler's
+            // insert even if the row itself validates. Check the transaction.
             if check_playlist && self.raw.get("playlist").is_some() {
-                crate::playlist::Playlist::read(&self.raw)?.validate(
-                    &self.raw,
-                    &self.clock,
-                    self.frames,
-                )?;
+                crate::playlist::Playlist::read(&self.raw)?.validate(&self.raw)?;
             }
             for (kind, id) in keys.iter() {
-                if kind == "rack" {
+                if matches!(kind.as_str(), "rack" | "dsp" | "sends" | "fx_mix") {
                     continue;
                 }
                 self.validate(
@@ -817,11 +1139,6 @@ pub(crate) struct Clip<'a> {
     pub offset: u64,
     pub gain: Value,
     pub balance: [f32; 2],
-}
-
-pub(crate) fn pan(row: &Value) -> [f32; 2] {
-    let p = row["pan"].as_f64().unwrap_or_default() as f32;
-    [1. - p.max(0.), 1. + p.min(0.)]
 }
 
 #[cfg(test)]

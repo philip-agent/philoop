@@ -15,6 +15,12 @@ fn report(name: &str, values: &mut [Duration]) {
     );
 }
 
+/// The gain the classic fader gave a place along it, which these
+/// measurements keep: 0.25 is 0.125 and 0.6 is 0.72.
+fn level(x: f32) -> f64 {
+    2. * f64::from(x).powi(2)
+}
+
 impl Desktop {
     fn lock(&self) -> thread::JoinHandle<()> {
         let path = self.dir.path().join("test.sqlite");
@@ -54,19 +60,20 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     d.space();
     d.pull(128);
     let lock = d.lock();
-    let p = d.level(0.5);
-    let q = d.level(0.25);
-    d.button(p, true);
-    d.motion(q);
-    d.button(q, false);
+    // Master's fader to 0.125. Its save waits for the other writer.
+    d.grab();
+    d.ride("backing", 0.5);
+    d.ride("backing", 0.125);
+    d.let_go("backing", 0.125);
     d.pull(128);
-    assert_eq!(d.status()["pending"], 1);
-    d.button(p, true);
+    assert!(d.app.pending());
+    // The next adjustment is heard at once all the same.
+    d.grab();
+    d.ride("backing", 0.5);
     let sample = d.pull(128)[127];
     assert!((sample[0] - (0.25 + 383. / 96000.) * 0.5).abs() < 1e-6);
-    d.button(p, false);
+    d.let_go("backing", 0.5);
     d.key(Key::Z, Modifiers::COMMAND);
-    assert_eq!(d.status()["pending"], 3);
     assert!(d.app.pending());
     let start = Instant::now();
     d.space();
@@ -76,7 +83,7 @@ fn stalled_writer_does_not_delay_next_adjustment_stop_or_pending_undo() {
     lock.join().unwrap();
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
-    assert!(d.app.song.as_ref().unwrap().redo);
+    assert!(d.app.pages.can_reverse(false));
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
 }
 
@@ -95,17 +102,17 @@ fn paced_desktop() {
         eprintln!("Play to PCM {:?}", play.elapsed());
         let mut lock = Some(d.lock());
         let press = Instant::now();
-        let p = d.level(0.25);
-        let q = d.level(0.6);
-        d.button(p, true);
+        let (p, q) = (level(0.25), level(0.6));
+        d.grab();
+        d.ride("backing", p);
         d.until_audio(|a| a[0] < 0.05);
         eprintln!("first press to PCM {:?}", press.elapsed());
         let motion = Instant::now();
-        d.motion(q);
+        d.ride("backing", q);
         d.until_audio(|a| a[0] > 0.14);
         eprintln!("first motion to PCM {:?}", motion.elapsed());
         let release = Instant::now();
-        d.button(q, false);
+        d.let_go("backing", q);
         let mut drags = vec![];
         let mut next = vec![];
         let mut stops = vec![];
@@ -113,20 +120,21 @@ fn paced_desktop() {
         let mut ui = vec![];
         for i in 0..24 {
             let start = Instant::now();
-            d.button(p, true);
+            d.grab();
+            d.ride("backing", p);
             d.until_audio(|a| a[0] < 0.05);
             next.push(start.elapsed());
             for j in 0..6 {
                 let high = j % 2 == 0;
                 let start = Instant::now();
-                d.motion(if high { q } else { p });
+                d.ride("backing", if high { q } else { p });
                 d.until_audio(|a| if high { a[0] > 0.14 } else { a[0] < 0.05 });
                 drags.push(start.elapsed());
                 thread::sleep(Duration::from_micros(16667).saturating_sub(start.elapsed()));
             }
-            let end = d.level(0.55 + i as f32 / 1000.);
+            let end = level(0.55 + i as f32 / 1000.);
             let up = Instant::now();
-            d.button(end, false);
+            d.let_go("backing", end);
             d.until_audio(|a| a[0] > 0.14);
             if let Some(lock) = lock.take() {
                 assert!(!lock.is_finished());
@@ -171,9 +179,9 @@ fn paced_desktop() {
 }
 
 #[test]
-#[ignore = "full Night Bloom duration, two CPU loads, no device"]
-fn paced_night_bloom() {
-    let mut d = Desktop::open("demo", Output::Paced);
+#[ignore = "full After Hours duration, two CPU loads, no device"]
+fn paced_after_hours() {
+    let mut d = pages::open_with(Output::Paced);
     let duration = Duration::from_secs_f64(d.app.song.as_ref().unwrap().frames as f64 / 48000.);
     let started = Instant::now();
     d.space();
@@ -190,7 +198,7 @@ fn paced_night_bloom() {
         assert!(started.elapsed() < Duration::from_secs(10));
         thread::sleep(Duration::from_micros(200));
     }
-    eprintln!("Night Bloom Play to PCM {:?}", started.elapsed());
+    eprintln!("After Hours Play to PCM {:?}", started.elapsed());
     let load = Instant::now();
     thread::scope(|scope| {
         for _ in 0..2 {
@@ -199,14 +207,15 @@ fn paced_night_bloom() {
         let mut i = 0;
         let mut frames = 0;
         let mut peak = 0f32;
-        let mut latest = d.level(0.5);
-        d.button(latest, true);
+        let mut latest = level(0.5);
+        d.grab();
+        d.ride("backing", latest);
         let mut cost = vec![];
         let mut drain = vec![];
         while load.elapsed() < duration - Duration::from_secs(1) {
             let start = Instant::now();
-            latest = d.level(0.5 + 0.3 * (i as f32 / 12.).sin());
-            d.motion(latest);
+            latest = level(0.5 + 0.3 * (i as f32 / 12.).sin());
+            d.ride("backing", latest);
             cost.push(start.elapsed());
             i += 1;
             let before_capture = Instant::now();
@@ -223,7 +232,7 @@ fn paced_night_bloom() {
             d.check();
             thread::sleep(Duration::from_micros(16667).saturating_sub(start.elapsed()));
         }
-        d.button(latest, false);
+        d.let_go("backing", latest);
         d.saved();
         d.wait(|a| !a.playing);
         pcm.extend(d.inspect(|s| s.capture()));
@@ -233,7 +242,7 @@ fn paced_night_bloom() {
         eprintln!("{frames} captured during drag, peak {peak}");
         let state = d.status();
         let timing = d.inspect(|s| s.timing());
-        eprintln!("Night Bloom timing {}", json!(timing));
+        eprintln!("After Hours timing {}", json!(timing));
         let lead = state["started_at"].as_u64().unwrap() as usize;
         let length = d.app.song.as_ref().unwrap().frames as usize;
         let rendered = &pcm[lead..lead + length];
@@ -255,8 +264,8 @@ fn paced_night_bloom() {
         );
         assert_eq!(silent, 0);
         assert!(rendered.iter().flatten().all(|v| v.is_finite()));
-        eprintln!("Night Bloom final {state}");
-        assert!(frames > 1500000 && peak > 0.1);
+        eprintln!("After Hours final {state}");
+        assert!(frames > length * 9 / 10 && peak > 0.1);
         assert_eq!(state["capture_dropped"], 0);
         assert_eq!(state["gaps"], 0);
     });
@@ -277,14 +286,18 @@ fn paced_night_bloom() {
 
 /// Cross the same 48 kHz / 128-frame sink with and without UI movement and
 /// with the same two arithmetic loads. All reference comparisons are *after*
-/// output ends. Positive pan of the centered Keys leaves the right channel
+/// output ends. A positive pan of Master leaves the right channel
 /// unchanged, so it serves as a continuous independent reference.
 #[test]
 #[ignore = "controlled comparison, run alone in a quiet window"]
 fn deadline_matrix() {
     for loaded in [false, true] {
         for (song, drag) in [("basic", false), ("demo", false), ("demo", true)] {
-            let mut d = Desktop::open(song, Output::Paced);
+            let mut d = if song == "demo" {
+                pages::open_with(Output::Paced)
+            } else {
+                Desktop::open(song, Output::Paced)
+            };
             let mut reference = d.reference();
             if song == "basic" {
                 d.app.order = vec!["all".into(); 3];
@@ -311,20 +324,18 @@ fn deadline_matrix() {
                 while d.app.playing {
                     assert!(start.elapsed() < duration + Duration::from_secs(10));
                     let t = Instant::now();
-                    let pt = d
-                        .app
-                        .probes
-                        .pan
-                        .lerp_inside(vec2(0.74 + 0.18 * (count as f32 / 12.).sin(), 0.5));
+                    let pan = 0.48 + 0.36 * (count as f64 / 12.).sin();
+                    let path = ["tracks", "backing", "pan"];
                     if drag && t.duration_since(start) < duration - Duration::from_millis(300) {
-                        if held {
-                            d.motion(pt)
-                        } else {
-                            d.button(pt, true);
+                        if !held {
+                            d.grab();
                             held = true
                         }
+                        d.app.fl_ride(&path, pan);
+                        d.frame(vec![])
                     } else if held {
-                        d.button(pt, false);
+                        d.app.fl_ride_commit(&path, pan);
+                        d.button(HOLD, false);
                         held = false
                     } else {
                         d.frame(vec![])

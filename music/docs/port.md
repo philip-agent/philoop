@@ -5,6 +5,7 @@ Run these tests from the shared workspace with synthetic media and file-only pla
 | Musical capability | Rust surface | Tests and examples |
 | --- | --- | --- |
 | Arrangement, time, regeneration, graph edits, tempo, layout and mixer | arrange, time, score, workspace/layout, project with arrange, route, span, beat_frame, retime, apply_edits | tests/musical exact tempo and ownership, tests/production invalid routes, tests/project identity and exact digits |
+| FL Studio's Channel rack, Playlist and Mixer | playlist, Session audition_note, prepare_pattern and ride | tests/studio channels, inserts and Master live and rendered, Sampler repitch, muted Playlist tracks and live knobs, tests/session clicked notes and pattern mode, tests/length pattern clips and markers |
 | Notes, timed MIDI and actual file conversion | midi, note_events, import_notes, import_midi, export_midi | tests/musical boundary retrigger, round trip, ambiguous pairs, non-note events |
 | Calibration, rehearsal, pass evidence and punch | alignment, takes, capture, backing_slices, performance_project, monitor_project | tests/musical fractional inversion, failure cases, seeks, gaps, input glitches, partial capture and replay of the recorded monitor |
 | Revision verification, session export, branch, diff, arbitrary graph inputs, playback assets | workspace/revision and handoff, save_revision, verify, inspect_json, branch, diff, export_session, open_session, checkout, bundle | tests/production portable takes, re-open after deleting originals, mutated pins, tests/project checkout |

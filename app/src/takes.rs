@@ -8,6 +8,16 @@ fn at<'a>(score: &'a Value, path: &Value) -> Option<&'a Value> {
         .try_fold(score, |v, k| v.get(k.as_str()?))
 }
 
+/// Whether a value names a file anywhere inside it.
+fn mentions(v: &Value, file: &str) -> bool {
+    match v {
+        Value::String(s) => s == file,
+        Value::Array(items) => items.iter().any(|v| mentions(v, file)),
+        Value::Object(map) => map.values().any(|v| mentions(v, file)),
+        _ => false,
+    }
+}
+
 impl Desk {
     pub(crate) fn branch(&self, token: &str, out: &Path) -> Result<Value> {
         let path = self.path()?;
@@ -70,12 +80,6 @@ impl Desk {
                 choice["conflict"] == false || cmd["resolve"] == "take",
                 "Conflict. Review both settings and choose which to keep."
             );
-            ensure!(
-                choice["blocked"].is_null(),
-                "Cannot combine this assignment: {}",
-                choice["blocked"]
-            );
-            edits.extend(choice["also"].as_array().into_iter().flatten().cloned());
             let edit = &choice["edit"];
             if edit["value"]["op"] == "processor"
                 && matches!(edit["path"][0].as_str(), Some("instruments" | "effects"))
@@ -90,7 +94,7 @@ impl Desk {
             for required in choices[*index]["requires"].as_array().into_iter().flatten() {
                 ensure!(
                     seen.contains(&(required.as_u64().unwrap() as usize)),
-                    "Select the whole MIDI clip and its copy together, or the print with its graph and media"
+                    "Select the choices that go together, as requires lists them: a pattern with its clips, a channel with its sound, routing and notes, a sample with its length, an effect with its slot or a tempo with the audio it moved"
                 );
             }
         }
@@ -104,113 +108,46 @@ impl Desk {
             (path, token, view)
         };
         let mut req = json!({"op":"edit","approved_comp":actor=="musician","actor":actor,"expected":token,"edits":edits,"playable":true,"files":{}});
+        // Pin each file the chosen changes use that this take does not pin
+        // yet, such as a new sample or the Starter.rs of a new voice.
+        let uses = |file: &str| {
+            edits
+                .iter()
+                .map(|e| &e["value"])
+                .chain(candidates.iter().map(|c| &c["node"]))
+                .any(|v| mentions(v, file))
+        };
         for (file, hash) in source["files"].as_object().into_iter().flatten() {
-            if view["files"].get(file).is_none()
-                && edits
-                    .iter()
-                    .any(|e| e["path"][0] == "takes" && e["value"] == *file)
-            {
+            if view["files"].get(file).is_none() && uses(file) {
                 req["files"][file] = hash.clone();
             }
         }
         if !candidates.is_empty() {
             req["op"] = json!("check");
             req["candidates"] = json!(candidates);
-            let checked = music::project_with_prints(
-                path,
-                req.clone(),
-                self.grants.registry(),
-                &source["score"]["playlist"]["recipes"],
-            )?;
+            let checked = music::project_with_approval(path, req.clone(), self.grants.registry())?;
             req["op"] = json!("adopt");
             req["checked"] = checked["digest"].clone();
         }
         snapshot(&other, Some(revision))?;
-        music::project_with_prints(
-            path,
-            req,
-            self.grants.registry(),
-            &source["score"]["playlist"]["recipes"],
-        )
+        music::project_with_approval(path, req, self.grants.registry())
     }
 }
 
-// A placement copy is not a replacement for its sibling's entire pattern.
-// Project just the fork-relative decisions onto the target's current hits.
-fn merge_copy(
-    base: &Value,
-    current: &Value,
-    incoming: &Value,
-    conflicts: &mut Vec<Value>,
-) -> Result<Value> {
-    let wrap = |pattern: &Value| json!({"playlist":{"patterns":{"part":pattern}}});
-    let mut merged = wrap(current);
-    let original = wrap(base);
-    let mut local: BTreeSet<String> =
-        serde_json::from_value(incoming["local_events"].clone()).unwrap_or_default();
-    if current["variation_of"] == incoming["variation_of"] {
-        local.extend(
-            current["local_events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned),
-        );
-    }
-    for edit in music::difference(&original, &wrap(incoming)) {
-        let p = &edit["path"];
-        if p[3] == "events" {
-            if let Some(id) = p[4].as_str() {
-                local.insert(id.to_owned());
-            }
-        }
-        if p[3] == "local_events" {
-            continue;
-        }
-        let prior = at(&original, p);
-        let now = at(&merged, p);
-        if now == edit.get("value") {
-            continue;
-        }
-        if prior != now && p[3] != "variation_of" && p[3] != "name" {
-            conflicts.push(p.clone());
-        }
-        if p[3] == "name" && prior != now {
-            continue;
-        }
-        merged = music::apply_edits(&merged, &[edit])
-            .context("An event was removed. Review the current placement before combining")?;
-    }
-    merged["playlist"]["patterns"]["part"]["local_events"] = json!(local);
-    Ok(merged["playlist"]["patterns"]["part"].take())
-}
-
+/// The changes a take made since the fork, each a choice. Like FL Studio,
+/// every clip of a pattern plays its notes, so a choice applies as it is.
+/// The channels each take routed to an insert combine, as in one shared
+/// mixer. Choices that only work together require each other: a new or
+/// deleted pattern with the clips that play it, a new or deleted channel
+/// with its instrument or Sampler, routing, sample, panel and notes, a
+/// Sampler's sample with its length and insert, an effect with its slot, a
+/// bypass with the slot it keeps, a channel leaving one insert with joining
+/// another, and a new tempo with the audio clips it moved to their beats.
 fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value>> {
+    let length = |p: &Value| p.as_array().map_or(0, Vec::len);
+    let ids = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+    let routing = |p: &Value| length(p) == 3 && p[0] == "tracks" && p[2] == "instruments";
     let mut choices = vec![];
-    let patterns = |id: &str| json!(["playlist", "patterns", id]);
-    let start = &base["playlist"];
-    let now = &target["playlist"];
-    let source = &incoming["playlist"];
-    // Independently generated IDs do not make two variations of the same
-    // placement different musical decisions. Merge each against the actual
-    // pattern at that placement. Never infer ancestry from event IDs alone.
-    let siblings = |key: &str| {
-        let Some(parent) = start["placements"][key]["pattern"].as_str() else {
-            return false;
-        };
-        let compatible = |score: &Value| {
-            let Some(id) = score["placements"][key]["pattern"].as_str() else {
-                return false;
-            };
-            let copy = &score["patterns"][id];
-            start["patterns"].get(id).is_none()
-                && copy["variation_of"] == parent
-                && copy["instrument"] == start["patterns"][parent]["instrument"]
-                && copy["length"] == start["patterns"][parent]["length"]
-        };
-        compatible(now) && compatible(source)
-    };
     for mut edit in music::difference(base, incoming) {
         let path = edit["path"].clone();
         // An empty panel map is a storage detail, never a choice that
@@ -218,196 +155,211 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
         if path[0] == "playlist" && path[1] == "panels" && path[2].is_null() {
             continue;
         }
-        let old = at(base, &path);
-        let current = at(target, &path);
-        let mut conflicts = Vec::new();
-        let mut also = vec![];
-        let mut blocked = None;
-        let mut conflict = old != current && current != edit.get("value");
-        if path[0] == "playlist"
-            && path[1] == "placements"
-            && path[3] == "pattern"
-            && path[2].as_str().is_some_and(siblings)
-        {
-            // The linked pattern choice carries the actual field conflicts.
+        let old = at(base, &path).cloned();
+        let current = at(target, &path).cloned();
+        let mut conflict = old != current;
+        if routing(&path) {
+            // Keep this take's channels and the other take's own.
+            let before = ids(old.as_ref());
+            let theirs = ids(edit.get("value"));
+            let mut merged: Vec<Value> = ids(current.as_ref())
+                .into_iter()
+                .filter(|id| theirs.contains(id) || !before.contains(id))
+                .collect();
+            for id in theirs {
+                if !before.contains(&id) && !merged.contains(&id) {
+                    merged.push(id);
+                }
+            }
+            edit["value"] = json!(merged);
             conflict = false;
-        }
-        if path[0] == "playlist" && path[1] == "patterns" {
-            let id = path[2].as_str().context("Pattern ID")?;
-            if path.as_array().unwrap().len() == 3 && old.is_none() {
-                let mut merged_from = None;
-                let placements = source["placements"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, p)| p["pattern"] == id);
-                for (key, _) in placements {
-                    let Some(parent) = start["placements"][key]["pattern"].as_str() else {
-                        continue;
-                    };
-                    let previously = &start["patterns"][parent];
-                    let assigned = now["placements"][key]["pattern"]
-                        .as_str()
-                        .unwrap_or_default();
-                    if assigned != parent && assigned != id && !siblings(key) {
-                        blocked =
-                            Some("This copy changed independently. Review its current MIDI clip.");
-                        continue;
-                    }
-                    let live = &now["patterns"][assigned];
-                    if edit["value"]["variation_of"] == parent && live.is_object() {
-                        if current.is_some() && assigned != id {
-                            blocked = Some("MIDI clip ID already in use.");
-                            continue;
-                        }
-                        if merged_from
-                            .replace(assigned)
-                            .is_some_and(|prior| prior != assigned)
-                        {
-                            blocked=Some("The proposed MIDI clip combines distinct local variations. Compare them separately.");
-                            continue;
-                        }
-                        edit["value"] =
-                            merge_copy(previously, live, &source["patterns"][id], &mut conflicts)?;
-                        conflict = !conflicts.is_empty();
-                    } else if live != previously {
-                        blocked = Some(
-                            "The shared MIDI clip was edited. Review this independent replacement.",
-                        );
-                    }
-                }
-            } else if path[3] == "events" {
-                let mut visited = BTreeSet::new();
-                for (key, p) in start["placements"].as_object().into_iter().flatten() {
-                    if p["pattern"] != id || source["placements"][key]["pattern"] != id {
-                        continue;
-                    }
-                    let Some(other) = now["placements"][key]["pattern"].as_str() else {
-                        continue;
-                    };
-                    if other == id || !visited.insert(other) {
-                        continue;
-                    }
-                    if now["patterns"][other]["variation_of"] != id
-                        || at(base, &patterns(other)).is_some()
-                    {
-                        conflicts.push(json!(["playlist", "placements", key, "pattern"]));
-                        continue;
-                    }
-                    let mut propagated = edit.clone();
-                    propagated["path"][2] = json!(other);
-                    let existing = at(target, &propagated["path"]);
-                    if existing == edit.get("value") {
-                        continue;
-                    }
-                    if existing != old {
-                        conflicts.push(propagated["path"].clone());
-                    }
-                    also.push(propagated);
-                }
-            }
-        }
-        if current == edit.get("value") && also.is_empty() && blocked.is_none() {
-            continue;
-        }
-        conflict |= !conflicts.is_empty() || blocked.is_some();
-        choices.push(json!({"edit":edit,"base":old,"current":current,"conflict":conflict,"conflicts":conflicts,"blocked":blocked,"also":also}));
-    }
-    // Never leave a newly copied row unattached by accepting only one
-    // half of a decision. All required indices refer to this exact pair
-    // of verified revisions and are recomputed again during adoption.
-    for i in 0..choices.len() {
-        let path = &choices[i]["edit"]["path"];
-        if path[0] != "playlist"
-            || path[1] != "patterns"
-            || path.as_array().unwrap().len() != 3
-            || !choices[i]["base"].is_null()
-        {
-            continue;
-        }
-        let id = path[2].clone();
-        let mut group = vec![i];
-        for (j, row) in choices.iter().enumerate() {
-            let p = &row["edit"]["path"];
-            let v = &row["edit"]["value"];
-            if p[0] == "playlist"
-                && p[1] == "placements"
-                && ((p[3] == "pattern" && *v == id) || v["pattern"] == id)
+        } else if length(&path) == 2 && path[0] == "tracks" && old.is_none() {
+            // Both takes made this insert, such as Master for their first
+            // channels. Its channels combine, and other settings conflict
+            // only where they differ.
+            let proposed = edit.get("value").cloned();
+            if let (Some(Value::Object(mine)), Some(Value::Object(theirs))) =
+                (current.as_ref(), proposed.as_ref())
             {
-                group.push(j);
+                let mut merged = mine.clone();
+                conflict = false;
+                for (key, value) in theirs {
+                    if key == "instruments" {
+                        let mut list = ids(mine.get(key));
+                        for id in ids(Some(value)) {
+                            if !list.contains(&id) {
+                                list.push(id);
+                            }
+                        }
+                        merged.insert(key.clone(), json!(list));
+                    } else {
+                        conflict |= mine.get(key).is_some_and(|v| v != value);
+                        merged.insert(key.clone(), value.clone());
+                    }
+                }
+                edit["value"] = Value::Object(merged);
             }
+        }
+        if current.as_ref() == edit.get("value") {
+            continue;
+        }
+        choices.push(json!({"edit":edit,"base":old,"current":current,"conflict":conflict}));
+    }
+    let rows: Vec<(&Value, &Value, &Value)> = choices
+        .iter()
+        .map(|c| (&c["edit"]["path"], &c["edit"]["value"], &c["base"]))
+        .collect();
+    let whole = |p: &Value, kind: &str| length(p) == 3 && p[0] == "playlist" && p[1] == kind;
+    let has = |list: &Value, id: &Value| list.as_array().is_some_and(|ids| ids.contains(id));
+    // The channels this take moved into or out of an insert.
+    let moved = |p: &Value| {
+        let (before, theirs) = (ids(at(base, p)), ids(at(incoming, p)));
+        let mut changed: Vec<Value> = before
+            .iter()
+            .filter(|id| !theirs.contains(id))
+            .cloned()
+            .collect();
+        changed.extend(theirs.into_iter().filter(|id| !before.contains(id)));
+        changed
+    };
+    let mut groups: Vec<BTreeSet<usize>> = vec![];
+    for (i, (path, value, old)) in rows.iter().enumerate() {
+        let id = &path[2];
+        let mut group = BTreeSet::from([i]);
+        let mut join = |test: &dyn Fn(&Value, &Value, &Value) -> bool| {
+            for (j, (p, v, o)) in rows.iter().enumerate() {
+                if test(p, v, o) {
+                    group.insert(j);
+                }
+            }
+        };
+        if whole(path, "patterns") {
+            // The clips that play a new pattern, or played a deleted one.
+            join(&|p, value, old| {
+                p[0] == "playlist"
+                    && p[1] == "placements"
+                    && match length(p) {
+                        3 => value["pattern"] == *id || old["pattern"] == *id,
+                        4 => p[3] == "pattern" && (value == id || old == id),
+                        _ => false,
+                    }
+            });
+        } else if whole(path, "channels") {
+            let channel = id.as_str().unwrap_or_default();
+            let named = |list: &Value| {
+                list.as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == channel))
+            };
+            let used = [incoming, base].map(|score| &score["playlist"]["samplers"][channel]);
+            join(&|p, value, old| {
+                let own = (p[0] == "instruments" && p[1] == *id)
+                    || (p[0] == "playlist"
+                        && matches!(p[1].as_str(), Some("samplers" | "panels"))
+                        && p[2] == *id);
+                // Its routing, the insert made for it and its sample.
+                let routed = p[0] == "tracks"
+                    && match length(p) {
+                        2 => {
+                            named(&value["instruments"])
+                                || named(&old["instruments"])
+                                || used.iter().any(|s| s["track"] == p[1])
+                        }
+                        3 => p[2] == "instruments" && named(value) != named(old),
+                        _ => false,
+                    };
+                let sample = p[0] == "takes" && used.iter().any(|s| s["take"] == p[1]);
+                // Its notes: in a pattern of their own, one by one, or
+                // notes moved to it from another channel.
+                let notes = p[0] == "playlist"
+                    && p[1] == "patterns"
+                    && match length(p) {
+                        3 => [value, old].iter().any(|pattern| {
+                            pattern["events"]
+                                .as_object()
+                                .is_some_and(|events| events.values().any(|n| n["channel"] == *id))
+                        }),
+                        5 => p[3] == "events" && (value["channel"] == *id || old["channel"] == *id),
+                        6 => p[3] == "events" && p[5] == "channel" && (value == id || old == id),
+                        _ => false,
+                    };
+                own || routed || sample || notes
+            });
+        } else if length(path) >= 3 && path[0] == "playlist" && path[1] == "samplers" {
+            // A Sampler's sample comes with its take, its length and the
+            // insert made for it.
+            let field = |v: &Value, key: &str| match length(path) {
+                3 => v[key].clone(),
+                _ if path[3] == key => v.clone(),
+                _ => Value::Null,
+            };
+            let takes = [field(value, "take"), field(old, "take")];
+            let insert = field(value, "track");
+            join(&|p, _, old| {
+                (length(p) >= 3 && p[0] == "playlist" && p[1] == "samplers" && p[2] == *id)
+                    || (length(p) == 2 && p[0] == "takes" && takes.contains(&p[1]))
+                    || (length(p) == 2 && p[0] == "tracks" && p[1] == insert && old.is_null())
+            });
+        } else if length(path) == 2 && path[0] == "effects" {
+            // An effect with the slot it takes or leaves.
+            let effect = &path[1];
+            join(&|p, value, old| {
+                p[0] == "tracks"
+                    && match length(p) {
+                        2 => has(&value["effects"], effect) || has(&old["effects"], effect),
+                        3 => p[2] == "effects" && has(value, effect) != has(old, effect),
+                        _ => false,
+                    }
+            });
+        } else if length(path) >= 2 && path[0] == "playlist" && path[1] == "bypassed" {
+            // A bypassed effect leaves its insert's chain and keeps its slot.
+            let keys = |v: &Value| {
+                v.as_object()
+                    .map(|m| m.keys().map(|k| json!(k)).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            };
+            let effects = match length(path) {
+                2 => [keys(value), keys(old)].concat(),
+                _ => vec![path[2].clone()],
+            };
+            join(&|p, value, old| {
+                length(p) == 3
+                    && p[0] == "tracks"
+                    && p[2] == "effects"
+                    && effects.iter().any(|e| has(value, e) != has(old, e))
+            });
+        } else if routing(path) {
+            // A channel leaves one insert as it joins another, which may
+            // be new.
+            let channels = moved(path);
+            join(&|p, value, old| {
+                (routing(p) && moved(p).iter().any(|c| channels.contains(c)))
+                    || (length(p) == 2
+                        && p[0] == "tracks"
+                        && channels
+                            .iter()
+                            .any(|c| has(&value["instruments"], c) || has(&old["instruments"], c)))
+            });
+        } else if path[0] == "tempo" {
+            // A new tempo keeps audio clips on their beats by moving them.
+            join(&|p, _, _| length(p) >= 3 && p[0] == "clips" && p[2] == "span");
         }
         if group.len() > 1 {
-            for &index in &group {
-                choices[index]["requires"] = json!(group);
-            }
+            groups.push(group);
         }
     }
-    // An event may be edited on the last linked occurrence after its
-    // companions were detached. Applying that field to the original pattern
-    // alone would also edit the companions. Require the detachments in this
-    // direction only. Selecting a detached copy alone stays meaningful.
-    let mut detachments = std::collections::BTreeMap::<String, BTreeSet<usize>>::new();
-    for (i, row) in choices.iter().enumerate() {
-        let p = &row["edit"]["path"];
-        if p[0] != "playlist" || p[1] != "placements" || !(p[3].is_null() || p[3] == "pattern") {
-            continue;
-        }
-        let key = p[2].as_str().context("Placement ID")?;
-        if let Some(id) = now["placements"][key]["pattern"].as_str() {
-            if source["placements"][key]["pattern"] != id {
-                let group = detachments.entry(id.to_owned()).or_default();
-                group.insert(i);
-                group.extend(
-                    row["requires"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_u64)
-                        .map(|n| n as usize),
-                );
+    // Join overlapping groups, so a choice requires all it travels with.
+    let mut joined: Vec<BTreeSet<usize>> = vec![];
+    for mut group in groups {
+        joined.retain(|other| {
+            if other.is_disjoint(&group) {
+                return true;
             }
-        }
+            group.extend(other);
+            false
+        });
+        joined.push(group);
     }
-    for row in &mut choices {
-        let p = &row["edit"]["path"];
-        if p[0] == "playlist" && p[1] == "patterns" && !p[3].is_null() {
-            if let Some(indices) = p[2].as_str().and_then(|id| detachments.get(id)) {
-                row["requires"] = json!(indices);
-                row["scope_warning"]=json!("Select the indicated placement changes too, to keep this edit off the other repeats.");
-            }
-        }
-    }
-    // Treat the recipe, media, editable track and any newly introduced
-    // inputs as one decision. Nested prints may depend on each other.
-    for (id, recipe) in incoming["playlist"]["recipes"]
-        .as_object()
-        .into_iter()
-        .flatten()
-    {
-        if base["playlist"]["recipes"].get(id).is_some() {
-            continue;
-        }
-        let mut group = BTreeSet::new();
-        for (j, row) in choices.iter().enumerate() {
-            let p = &row["edit"]["path"];
-            let input = p[0] == "takes"
-                && row["edit"]["value"]
-                    .as_str()
-                    .is_some_and(|name| recipe["inputs"].get(name).is_some());
-            let media = matches!(p[0].as_str(), Some("takes" | "clips" | "tracks")) && p[1] == *id;
-            let detail = p[0] == "playlist" && p[1] == "recipes" && (p[2].is_null() || p[2] == *id);
-            if media || detail || input {
-                group.insert(j);
-                group.extend(
-                    row["requires"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_u64().map(|n| n as usize)),
-                );
-            }
-        }
+    for group in joined {
         for &index in &group {
             choices[index]["requires"] = json!(group);
         }
@@ -415,8 +367,9 @@ fn decisions(base: &Value, target: &Value, incoming: &Value) -> Result<Vec<Value
     Ok(choices)
 }
 
-// Listening prompts only. Compare changed pitched parts, excluding pads and
-// unchanged common accompaniment. Bound work even for dense unison stacks.
+// Listening prompts only. Compare changed notes of pitched channels,
+// excluding Samplers and unchanged common accompaniment. Bound work even
+// for dense unison stacks.
 fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> {
     use music::playlist::Playlist;
     if !base["playlist"].is_object() {
@@ -428,19 +381,18 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
         let list = Playlist::read(score)?;
         let mut notes = vec![];
         for (id, place) in &list.placements {
-            let pattern = &list.patterns[&place.pattern];
-            // The track's sampler or instrument plays the clip.
-            if list.samplers.values().any(|s| s.track == pattern.track) {
+            let Some(pattern) = list.patterns.get(&place.pattern) else {
                 continue;
-            }
+            };
             let prior = original
                 .placements
                 .get(id)
                 .filter(|p| p.tick == place.tick)
-                .and_then(|p| original.patterns.get(&p.pattern))
-                .filter(|p| p.track == pattern.track);
+                .and_then(|p| original.patterns.get(&p.pattern));
             for (key, n) in &pattern.events {
-                if prior.is_some_and(|p| p.events.get(key) == Some(n)) {
+                if list.samplers.contains_key(&n.channel)
+                    || prior.is_some_and(|p| p.events.get(key) == Some(n))
+                {
                     continue;
                 }
                 let at = place.tick.saturating_add(n.tick);
@@ -448,7 +400,7 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
                     at,
                     at.saturating_add(n.duration),
                     n.pitch,
-                    pattern.track.clone(),
+                    n.channel.clone(),
                     format!("{id}/{key}"),
                 ));
             }
@@ -461,7 +413,7 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
     let mut hints = vec![];
     let mut budget = 100_000;
     let mut first = 0;
-    for (a, b, p, inst, key) in left {
+    for (a, b, p, channel, key) in left {
         while first < right.len() && right[first].1 <= a {
             first += 1
         }
@@ -474,7 +426,7 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
                 return Ok(hints);
             }
             budget -= 1;
-            if *d > a && inst != *other && matches!(p.abs_diff(*q) % 12, 1 | 6 | 11) {
+            if *d > a && channel != *other && matches!(p.abs_diff(*q) % 12, 1 | 6 | 11) {
                 hints.push(format!(
                     "Tick {} · {key} ({p}) against {name} ({q}) · listen for tension",
                     a.max(*c)
@@ -483,4 +435,101 @@ fn listen_for(base: &Value, here: &Value, there: &Value) -> Result<Vec<String>> 
         }
     }
     Ok(hints)
+}
+
+#[test]
+fn choices_that_only_work_together_require_each_other() -> Result<()> {
+    let base = json!({
+        "tempo":[[0,120]],
+        "takes":{"Kick":"kick.wav"},
+        "clips":{"vox":{"take":"Kick","span":[0,48000]}},
+        "instruments":{"keys":{"op":"native"}},
+        "effects":{"echo":{"op":"patch"}},
+        "tracks":{"backing":{"instruments":["keys"]},"2":{"name":"Two"},"3":{"effects":["echo"]}},
+        "playlist":{
+            "channels":{"keys":{"name":"Keys"},"kick":{"name":"Kick"}},
+            "samplers":{"kick":{"track":"backing","take":"Kick","frames":100}},
+            "patterns":{"p":{"name":"P","events":{"a":{"channel":"keys","tick":0}}}}
+        }
+    });
+    // Meanwhile the musician adds a bass on Master.
+    let mut target = base.clone();
+    target["tracks"]["backing"]["instruments"] = json!(["keys", "bass"]);
+    target["instruments"]["bass"] = json!({"op":"native"});
+    target["playlist"]["channels"]["bass"] = json!({"name":"Bass"});
+    // Both takes make insert 7 for channels of their own.
+    target["tracks"]["7"] = json!({"instruments":["pad"],"gain":0.5});
+    let mut incoming = base.clone();
+    // A new sample for the Kick Sampler.
+    incoming["takes"]["Snare"] = json!("snare.wav");
+    incoming["playlist"]["samplers"]["kick"]["take"] = json!("Snare");
+    incoming["playlist"]["samplers"]["kick"]["frames"] = json!(200);
+    // Keys leaves Master for insert 2, which gets an effect.
+    incoming["tracks"]["backing"]["instruments"] = json!([]);
+    incoming["tracks"]["2"]["instruments"] = json!(["keys"]);
+    incoming["effects"]["gain"] = json!({"op":"patch"});
+    incoming["tracks"]["2"]["effects"] = json!(["gain"]);
+    // An effect on an insert that never changed.
+    incoming["effects"]["lowpass"] = json!({"op":"patch"});
+    incoming["tracks"]["5"] = json!({"effects":["lowpass"]});
+    // A bypass keeps the effect's slot.
+    incoming["tracks"]["3"]["effects"] = json!([]);
+    incoming["playlist"]["bypassed"] = json!({"echo":["3", 0]});
+    // A new tempo moves the audio clip to its beat.
+    incoming["tempo"] = json!([[0, 140]]);
+    incoming["clips"]["vox"]["span"] = json!([0, 41143]);
+    // A note moves to a new channel on a new insert.
+    incoming["playlist"]["channels"]["lead"] = json!({"name":"Lead"});
+    incoming["instruments"]["lead"] = json!({"op":"native"});
+    incoming["tracks"]["6"] = json!({"instruments":["lead"]});
+    incoming["playlist"]["patterns"]["p"]["events"]["a"]["channel"] = json!("lead");
+    incoming["tracks"]["7"] = json!({"instruments":["pluck"]});
+    let choices = decisions(&base, &target, &incoming)?;
+    let find = |path: &Value| {
+        choices
+            .iter()
+            .position(|c| c["edit"]["path"] == *path)
+            .with_context(|| format!("No choice for {path}"))
+    };
+    // Master keeps the musician's bass and loses the keys this take moved.
+    let master = &choices[find(&json!(["tracks", "backing", "instruments"]))?];
+    assert_eq!(master["edit"]["value"], json!(["bass"]));
+    assert_eq!(master["conflict"], false);
+    let seven = &choices[find(&json!(["tracks", "7"]))?];
+    assert_eq!(
+        seven["edit"]["value"],
+        json!({"instruments":["pad", "pluck"],"gain":0.5})
+    );
+    assert_eq!(seven["conflict"], false);
+    for together in [
+        json!([
+            ["playlist", "samplers", "kick", "take"],
+            ["playlist", "samplers", "kick", "frames"],
+            ["takes", "Snare"]
+        ]),
+        json!([
+            ["tracks", "2", "instruments"],
+            ["tracks", "backing", "instruments"]
+        ]),
+        json!([["effects", "gain"], ["tracks", "2", "effects"]]),
+        json!([["effects", "lowpass"], ["tracks", "5"]]),
+        json!([["playlist", "bypassed"], ["tracks", "3", "effects"]]),
+        json!([["tempo"], ["clips", "vox", "span"]]),
+        json!([
+            ["playlist", "channels", "lead"],
+            ["instruments", "lead"],
+            ["tracks", "6"],
+            ["playlist", "patterns", "p", "events", "a", "channel"]
+        ]),
+    ] {
+        let mut expected: Vec<usize> = vec![];
+        for path in together.as_array().unwrap() {
+            expected.push(find(path)?);
+        }
+        expected.sort();
+        for &i in &expected {
+            assert_eq!(choices[i]["requires"], json!(expected), "{together}");
+        }
+    }
+    Ok(())
 }

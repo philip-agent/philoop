@@ -77,12 +77,15 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
     const ROOT: &str = "PHILOOP_TEST_CLOSE_ROOT";
     if let Some(parent) = std::env::var_os(ROOT) {
         let mut d = Desktop::open_in("0", Output::Manual, tempfile::tempdir_in(parent).unwrap());
-        let p = d.level(0.4);
-        d.button(d.level(0.25), true);
-        d.motion(p);
+        // Master's fader, held, moves to 0.32 and lets go just as the
+        // window is closed.
+        d.grab();
+        d.ride("backing", 0.125);
+        d.ride("backing", 0.32);
         let resume = d.pause_control();
+        d.app.fl_ride_commit(&["tracks", "backing", "gain"], 0.32);
         assert!(
-            d.close_and_release(p),
+            d.close_and_release(HOLD),
             "window accepted Close before delivery"
         );
         assert!(d.app.pending());
@@ -123,7 +126,7 @@ fn accepted_export_and_section_survive_process_exit() {
         let path = dir.path().join("song.sqlite");
         let app = Studio::start(
             &Context::default(),
-            json!({"op":"new","playlist":false,"bpm":120,"path":path}),
+            json!({"op":"new","bpm":120,"path":path}),
             Output::Manual,
         )
         .unwrap();

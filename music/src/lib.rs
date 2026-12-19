@@ -7,6 +7,7 @@ pub mod alignment;
 pub mod length;
 pub mod listening;
 pub mod midi;
+pub mod mixer;
 pub mod playlist;
 pub mod starter;
 pub mod takes;
@@ -22,8 +23,8 @@ pub use time::Clock;
 pub use workspace::{
     advance_history, apply_edits, diff, difference, edit_history, export_session, graph_drafts,
     insert_channels, link_take, mix_graph, open_session, pair_takes, project, project_edits,
-    project_with_prints, project_with_registry, render, save_graph_draft, show_workspace,
-    take_base, take_links, vacant_workspace, write_stem, Playback,
+    project_with_approval, project_with_registry, rename_link, render, save_graph_draft,
+    show_workspace, take_base, take_links, vacant_workspace, write_stem, Playback,
 };
 mod audio;
 mod evidence;
@@ -36,7 +37,7 @@ mod time;
 
 use anyhow::{bail, ensure, Context, Result};
 use audio::Audio;
-pub use audio::{Processor, Registry};
+pub use audio::{Levels, Processor, Registry};
 pub use philoop_engine::session::{Delay, Effect, Output, Stop, Timing, Voice};
 use score::{Keys, Score};
 use serde_json::{json, Value};
@@ -62,7 +63,7 @@ struct Preview {
     edits: Vec<Value>,
 }
 /// FL Studio's pattern mode. The prepared audio plays the song holding
-/// only this MIDI clip, which loops on its own through its track.
+/// only this pattern, which loops through the normal mixer.
 struct Loop {
     pattern: String,
     score: Score,
@@ -158,9 +159,10 @@ impl Session {
         )?);
         Ok(())
     }
-    /// Prepare FL Studio's pattern mode. Play then loops one MIDI clip on
-    /// its own through its track's instrument, inserts and fader, with every
-    /// other track silent. Edits to the song reach the loop as they arrive.
+    /// Prepare FL Studio's pattern mode. Play then loops one pattern on its
+    /// own through the normal mixer: its channels, their inserts and Master,
+    /// with every mute and solo as it is. No audio clip, raw note or backing
+    /// plays. Edits to the song reach the loop as they arrive.
     pub fn prepare_pattern(
         &mut self,
         pattern: &str,
@@ -187,18 +189,18 @@ impl Session {
         });
         Ok(())
     }
-    /// The MIDI clip that pattern mode is prepared to loop, if any.
+    /// The pattern that pattern mode is prepared to loop, if any.
     pub fn looping(&self) -> Option<&str> {
         self.looped.as_ref().map(|l| l.pattern.as_str())
     }
-    /// Let go of prepared playback, so the song or another clip can be
+    /// Let go of prepared playback, so the song or another pattern can be
     /// prepared. Stop it first.
     pub fn release(&mut self) {
         self.audio = None;
         self.looped = None;
     }
     /// Keep prepared playback in step with the song. In pattern mode the
-    /// audio holds only the looped clip, so it follows that clip instead.
+    /// audio holds only the looped pattern, so it follows that instead.
     fn follow(&mut self, keys: &Keys, solo_changed: bool, version: u64) -> Result<()> {
         let Some(audio) = self.audio.as_mut() else {
             return Ok(());
@@ -211,7 +213,7 @@ impl Session {
             .score
             .event_changes(&next)
             .filter(|keys| audio.fits(&next, keys))
-            .context("The MIDI clip's sound changed. Press Space to hear it again.")?;
+            .context("The pattern's sound changed. Press Space to hear it again.")?;
         audio.update(&next, &keys, false, version)?;
         looped.score = next;
         looped.span = span;
@@ -244,22 +246,21 @@ impl Session {
             duration,
         )
     }
-    /// Hear one note through a track's instrument or sampler pad in place of
-    /// the route, as a Piano Roll plays a key or note you click. Call
-    /// `prepare_audition` or `prepare` first. Only that instrument or pad
-    /// loads. The track's level and pan apply but its effects do not.
-    /// `note.tick` places the note in the song, which sets its length in
-    /// frames. False means nothing on the track sounds that pitch, like an
-    /// empty drum pad.
+    /// Hear one note through its channel in place of the route, as a Piano
+    /// Roll plays a key or note you click. Call `prepare_audition` or
+    /// `prepare` first. Only that instrument or sample loads. The channel's
+    /// volume and pan and the faders of its insert and Master apply, but no
+    /// effects. A Sampler plays its sample repitched from C5. `note.tick`
+    /// places an instrument's note in the song, which sets its length in
+    /// frames. False means an empty Sampler, which is silent.
     pub fn audition_note(
         &mut self,
         epoch: u64,
-        track: &str,
         note: &playlist::Note,
         registry: &Registry,
     ) -> Result<bool> {
         let audio = self.audio.as_mut().context("prepare_audition first")?;
-        audio.note(epoch, &self.score, registry, track, note)
+        audio.note(epoch, &self.score, registry, note)
     }
     pub fn span(&self, v: &Value) -> Result<[u64; 2]> {
         self.score.span(v)
@@ -286,6 +287,43 @@ impl Session {
         let mut state = self.status();
         state["score"] = self.score.authored();
         state
+    }
+    /// The loudest sample on each side that each mixer insert and Channel
+    /// rack channel played since the last call, as linear gain: FL Studio's
+    /// Mixer meters and channel lights. Master is `backing`. Every insert
+    /// and channel of the song has a key, even before playback. Stopped,
+    /// all read zero at once. Poll it each frame while playing and hold the
+    /// peaks on screen. Device output reports what the device has played.
+    pub fn levels(&mut self) -> Levels {
+        let zero = |id: &str| (id.to_owned(), [0.; 2]);
+        let channels = self.score.raw["playlist"]["channels"].as_object();
+        let mut levels = Levels {
+            inserts: self.score.track_ids().into_iter().map(zero).collect(),
+            channels: channels
+                .into_iter()
+                .flatten()
+                .map(|(id, _)| zero(id))
+                .collect(),
+        };
+        if let Some(audio) = self.audio.as_mut() {
+            let state = audio.engine.status();
+            // Reading also starts the meters over, so the next Play
+            // begins from silence.
+            let heard = audio.levels();
+            if state.playing && state.epoch == self.stop.epoch() {
+                for (all, measured) in [
+                    (&mut levels.inserts, heard.inserts),
+                    (&mut levels.channels, heard.channels),
+                ] {
+                    for (id, peak) in measured {
+                        if let Some(level) = all.get_mut(&id) {
+                            *level = peak;
+                        }
+                    }
+                }
+            }
+        }
+        levels
     }
     /// Cumulative block counts and nanoseconds from the independent paced sink.
     pub fn timing(&self) -> Timing {

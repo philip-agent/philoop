@@ -80,8 +80,32 @@ fn replay_last_pair_through_renderer() -> Result<()> {
     capture(Path::new(&std::env::var("PHILOOP_OUTPUT")?), &plan)?;
     let mut wav = hound::WavReader::open(output)?;
     assert_eq!(wav.duration(), 128);
+    // The soloed last insert, [0.25, 0.5], joins Master's own stem, 1/256,
+    // and Master's half-left pan scales the sum, as FL's Master does.
     for (i, x) in wav.samples::<f32>().enumerate() {
-        assert_eq!(x?, [0.25, 0.5][i % 2]);
+        assert_eq!(x?, [65. / 512., 129. / 256.][i % 2]);
     }
+    Ok(())
+}
+
+#[test]
+fn master_scales_the_sum_of_the_inserts() -> Result<()> {
+    let row = |gain: f64| json!({"gain":gain,"pan":0,"mute":false,"solo":false});
+    let graph = mix_graph(&json!({"a":row(0.5),"b":row(1.),"backing":row(0.25)}))?;
+    let nodes = &graph["nodes"];
+    // The inserts at their faders sum first. Master's own stem joins them
+    // and its fader scales the whole mix.
+    let left = &nodes[graph["outputs"][0].as_str().unwrap()];
+    assert_eq!(left["op"], "mul");
+    assert_eq!(
+        nodes[left["b"].as_str().unwrap()]["value"].as_f64(),
+        Some(0.25)
+    );
+    let sum = &nodes[left["a"].as_str().unwrap()];
+    assert_eq!(
+        (sum["op"].clone(), sum["b"].clone()),
+        (json!("add"), json!("s4"))
+    );
+    assert_eq!(nodes[sum["a"].as_str().unwrap()]["op"], "add");
     Ok(())
 }

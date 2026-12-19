@@ -1,10 +1,10 @@
-//! A page inspection can wait for a save, then for the authoring worker.
+//! A sound inspection can wait for a save, then for the authoring worker.
 //! Keep its destination through both waits and through the delivery frame.
 use super::*;
+use uuid::Uuid;
 
 pub(super) struct Inspection {
     workspace: PathBuf,
-    page: Page,
     track: String,
     read: Option<Read>,
 }
@@ -23,8 +23,7 @@ impl Studio {
         }
         self.pages.inspection = Some(Inspection {
             workspace: song.workspace.clone(),
-            page: self.pages.page,
-            track: song.tracks[self.track].id.clone(),
+            track: song.tracks[self.track(song)].id.clone(),
             read: None,
         });
     }
@@ -60,21 +59,21 @@ impl Studio {
         });
     }
 
-    // Input is processed after worker replies. A page switch, a held
+    // Input is processed after worker replies. A track switch, a held
     // gesture or Close in that very frame must win over opening a panel.
     pub(crate) fn finish_inspection(&mut self, ctx: &Context) {
         let paused = self.editing_paused();
         let pending = self.pending();
+        let strip = self.song.as_ref().map(|s| self.track(s));
         let Some(request) = &mut self.pages.inspection else {
             return;
         };
-        let Some(song) = &self.song else {
+        let (Some(song), Some(strip)) = (&self.song, strip) else {
             self.cancel_inspection();
             return;
         };
-        if request.page != self.pages.page
-            || request.workspace != song.workspace
-            || request.track != song.tracks[self.track].id
+        if request.workspace != song.workspace
+            || request.track != song.tracks[strip].id
             || request.read.as_ref().is_some_and(|r| r.token != song.token)
             || paused
             || self.reloading
@@ -109,7 +108,7 @@ impl Studio {
         self.pages.inspection = None;
         match reply {
             Ok(data) => {
-                self.bench.receive(data, &song.tracks[self.track]);
+                self.bench.receive(data, &song.tracks[strip]);
                 self.dialog = Dialog::Sources;
             }
             Err(error) => {

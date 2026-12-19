@@ -10,7 +10,7 @@ pub fn desktop() -> Result<()> {
         bail!("Supply a workspace or --demo")
     };
     let open = if workspace == "--demo" {
-        json!({"op":"demo","playlist":false})
+        json!({"op":"demo","playlist":true})
     } else {
         let path = PathBuf::from(workspace);
         ensure!(

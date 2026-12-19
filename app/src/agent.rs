@@ -3,7 +3,6 @@ use bridge::{Catalog, Provider};
 #[cfg(not(test))]
 use rfd::FileDialog;
 use std::{path::Path, time::Instant};
-use timeline::time;
 
 mod context;
 mod markdown;
@@ -14,6 +13,12 @@ use context::Scope;
 pub use recorder::{AudioNote, Input};
 pub use thread::Finished;
 use thread::Turn;
+
+/// A time as minutes, seconds and milliseconds, as "01:02.500".
+fn time(frame: u64, rate: u64) -> String {
+    let t = frame.saturating_mul(1000) / rate.max(1);
+    format!("{:02}:{:02}.{:03}", t / 60000, (t / 1000) % 60, t % 1000)
+}
 
 fn interval_label([a, b]: [u64; 2], rate: u64) -> String {
     if b.saturating_sub(a).saturating_mul(1000) < rate {
@@ -64,12 +69,12 @@ struct TakeSession {
 
 #[derive(Default)]
 pub struct Agent {
-    pub open: bool,
     pub running: bool,
     // Send was clicked and the harness is checking the message. It runs as
     // soon as the check succeeds.
     pub sending: bool,
-    changes: bool,
+    // The Agent window shows this take's changes in place of the conversation.
+    pub(crate) changes: bool,
     history: Vec<String>,
     request: String,
     // Recorded attachments in order. They go with Send or Save file, never alone.
@@ -91,10 +96,7 @@ pub struct Agent {
 
 impl Agent {
     pub fn new() -> Self {
-        Self {
-            open: true,
-            ..Default::default()
-        }
+        Self::default()
     }
 
     /// Stop any recording and wait for it. Empty takes leave no note.
@@ -111,6 +113,14 @@ impl Agent {
 
     pub fn recording(&self) -> bool {
         self.notes.iter().any(AudioNote::recording)
+    }
+
+    /// Takes that moved keep their conversations.
+    pub fn relocate(&mut self, to: impl Fn(&Path) -> Option<PathBuf>) {
+        self.sessions = std::mem::take(&mut self.sessions)
+            .into_iter()
+            .map(|(path, session)| (to(&path).unwrap_or(path), session))
+            .collect();
     }
 
     /// The draft follows each take like its text. A recording in progress
@@ -316,18 +326,6 @@ impl Agent {
 
 impl Studio {
     fn request(&mut self, s: &Song, scope: &Scope, offline: bool) {
-        if self.pages.replaced {
-            self.dialog = Dialog::Error(
-                "The MIDI clip changed. Select it again before requesting an edit.".into(),
-            );
-            return;
-        }
-        if matches!(scope,Scope::Sound(track) if self.pages.stale_selection(s,track)) {
-            self.dialog = Dialog::Error(
-                "The selected hit changed. Select a hit or choose the whole song.".into(),
-            );
-            return;
-        }
         if self.agent.recording() {
             self.dialog = Dialog::Error("Stop recording the audio note first.".into());
             return;
@@ -433,7 +431,7 @@ impl Studio {
             && !self.agent.turns.is_empty()
             && tool(
                 ui,
-                pos2(r.right() - 56., y),
+                pos2(r.right() - 22., y),
                 ph::NOTE_PENCIL,
                 "New conversation. The agent no longer sees the earlier messages.",
                 false,
@@ -443,13 +441,6 @@ impl Studio {
                 self.send(json!({"op":"stop"}));
             }
             self.agent.clear();
-        }
-        if tool(ui, pos2(r.right() - 22., y), ph::X, "Hide pane", false) {
-            self.agent.open = false;
-            // Keep the microphone in view. Finished notes stay attached.
-            if let Some(e) = self.agent.finish_recording() {
-                self.dialog = Dialog::Error(e);
-            }
         }
         p.rule(pos2(r.left(), y + 24.), pos2(r.right(), y + 24.), LINE);
         let top = y + 46.;
@@ -491,13 +482,7 @@ impl Studio {
             15.,
             WHITE,
         );
-        let t = &s.tracks[self.track];
-        let mut selected = Scope::selection(&self.canvas, t, self.range, &self.order);
-        if matches!(selected, Scope::Sound(_)) {
-            if let Some(hit) = self.pages.selection(s, &t.id) {
-                selected = Scope::Hit(t.id.clone(), hit);
-            }
-        }
+        let selected = Scope::selection(&self.fl.focus, s.pages.as_ref(), self.range, &self.order);
         let can_toggle = selected != Scope::Song;
         let mut swap = false;
         if can_toggle {
@@ -528,14 +513,11 @@ impl Studio {
         let card = rect(x, top + 25., w, 89.);
         p.block(card, 8, BG);
         p.outline(card, 8, LINE);
-        let (title, glyph, tint) = if scope.uses_sound() {
-            (
-                &t.name,
-                icon(self.track, t.instrument.is_some()),
-                COLORS[self.track % COLORS.len()],
-            )
+        let title = scope.title(s);
+        let (glyph, tint) = if scope.uses_sound() {
+            (ph::PIANO_KEYS, COLORS[0])
         } else {
-            (&s.title, ph::WAVEFORM, WHITE)
+            (ph::WAVEFORM, WHITE)
         };
         let p_card = p.with_clip_rect(card.shrink(4.));
         p_card.label(
@@ -548,7 +530,7 @@ impl Studio {
         p_card.bold(
             pos2(x + 41., card.top() + 21.),
             Align2::LEFT_CENTER,
-            title,
+            &title,
             14.,
             WHITE,
         );
@@ -694,7 +676,7 @@ impl Studio {
                 ui,
                 corner(52.),
                 ph::PAPERCLIP,
-                "Attach audio files. You can also drop them on this pane.",
+                "Attach audio files. You can also drop them on this window.",
                 false,
             ) {
                 self.pick_audio();
@@ -770,7 +752,7 @@ impl Studio {
 
     /// Copy audio files into the message as notes, in order. The originals
     /// are only read.
-    fn attach(&mut self, files: Vec<PathBuf>) {
+    pub(crate) fn attach(&mut self, files: Vec<PathBuf>) {
         let mut problems = vec![];
         for path in files {
             if self.agent.notes.len() >= philoop::note::MOST {
@@ -790,18 +772,17 @@ impl Studio {
         }
     }
 
-    /// Files dropped on the pane join the message. A drop with no known
-    /// position also lands here, since attaching changes nothing in the song.
+    /// While files are dragged over the Agent window, it shows that they
+    /// will join the message. The workspace hands it what is dropped, and
+    /// a drop with no known position, since attaching changes nothing in
+    /// the song.
     fn agent_drop(&mut self, ui: &Ui, r: Rect) {
-        let (hovering, dropped) = ui.input(|i| {
-            let files = i.raw.dropped_files.iter().filter_map(|f| f.path.clone());
-            (!i.raw.hovered_files.is_empty(), files.collect::<Vec<_>>())
-        });
-        if !hovering && dropped.is_empty() || !ui.is_enabled() {
+        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if !hovering || !ui.is_enabled() {
             return;
         }
         let here = drop_point(ui.ctx()).is_none_or(|at| r.contains(at));
-        if hovering {
+        {
             // Follow the cursor while the system drags files over the window.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
@@ -827,10 +808,6 @@ impl Studio {
                     WHITE,
                 );
             }
-        }
-        if here && !dropped.is_empty() {
-            self.agent.changes = false;
-            self.attach(dropped);
         }
     }
 

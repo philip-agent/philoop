@@ -69,27 +69,6 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
     }
     let mut v = json!({"rate":p["rate"],"frames":p["frames"],"score":p["metadata"]["arrangement"].get("score").cloned().unwrap_or(json!({})),
     "authorizations":identities,"external_nodes":external_nodes,"digest":digest(&review)?,"files":files,"timing":timing});
-    let score = &v["score"];
-    for (take, recipe) in rows(&score["playlist"], "recipes")? {
-        let output = string(&score["takes"], take)?;
-        ensure!(
-            valid_hash(&recipe["renderer"]) && valid_hash(&recipe["digest"]),
-            "Invalid print identity"
-        );
-        {
-            let hash = &recipe["output_sha256"];
-            ensure!(
-                valid_hash(hash) && files[output] == *hash,
-                "Printed output changed: {take}"
-            );
-        }
-        for (name, pin) in rows(recipe, "inputs")? {
-            ensure!(
-                valid_hash(pin) && files[name] == *pin,
-                "Printed input changed: {name}"
-            );
-        }
-    }
     v["file_names"] = json!(graph::files(&p));
     v["project_sha256"] = if v["timing"].is_null() {
         json!(digest(&p)?)

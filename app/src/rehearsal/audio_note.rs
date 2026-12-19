@@ -234,30 +234,8 @@ fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
     assert!(matches!(d.app.dialog, Dialog::None));
 }
 
-// One frame with files dragged over or dropped on the window. A position of
-// None means the system reported no pointer, as Windows does during a drag.
 fn files(d: &mut Desktop, at: Option<Pos2>, paths: &[PathBuf], dropped: bool) -> FullOutput {
-    let ctx = d.app.ctx.clone();
-    let mut raw = RawInput {
-        screen_rect: Some(rect(0., 0., 1536., 960.)),
-        events: vec![at.map_or(Input::PointerGone, Input::PointerMoved)],
-        ..Default::default()
-    };
-    for path in paths {
-        if dropped {
-            raw.dropped_files.push(DroppedFile {
-                path: Some(path.clone()),
-                ..Default::default()
-            });
-        } else {
-            raw.hovered_files.push(HoveredFile {
-                path: Some(path.clone()),
-                ..Default::default()
-            });
-        }
-    }
-    eframe::App::raw_input_hook(&mut d.app, &ctx, &mut raw);
-    ctx.run(raw, |ctx| d.app.draw(ctx))
+    d.files(at, paths, dropped)
 }
 
 fn shows(output: &FullOutput, s: &str) -> bool {
@@ -275,6 +253,7 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     let tail = root.join("Tail.wav");
     hum(&groove);
     hum(&tail);
+    // The Agent window on the right, and the Piano roll in the middle.
     let pane = pos2(1380., 300.);
     let playlist = pos2(700., 420.);
     let names = |d: &Desktop| -> Vec<Option<String>> {
@@ -294,7 +273,7 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
         &files(&mut d, Some(playlist), std::slice::from_ref(&tail), false),
         hint
     ));
-    // A drop over the Playlist stays with the Playlist.
+    // A drop on another window is not an audio note.
     files(&mut d, Some(playlist), std::slice::from_ref(&tail), true);
     assert_eq!(d.app.agent.notes.len(), 1);
     saved(&mut d);

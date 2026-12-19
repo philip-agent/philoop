@@ -17,7 +17,8 @@ fn width(n: &Value) -> usize {
     }
 }
 /// Input width for a new final insert, before the stereo stem. Use the
-/// compiled sources so sampler hits and clips outside the playhead count too.
+/// compiled sources so Sampler notes and clips outside the playhead count
+/// too. Channel stages and Master's sum of the inserts are stereo.
 pub fn insert_channels(
     view: &Value,
     track: &str,
@@ -34,10 +35,12 @@ pub fn insert_channels(
     let nodes = &view["project"]["nodes"];
     let source = &nodes[format!("score/source/{track}")];
     Ok(rows(source, "inputs")?
-        .filter_map(|(_, id)| id.as_str())
-        .map(|id| {
+        .map(|(port, id)| {
+            let id = id.as_str().unwrap_or_default();
             let n = &nodes[id];
-            if n["op"] == "sample" {
+            if port == "inserts" {
+                2
+            } else if n["op"] == "sample" {
                 n["files"]["audio"].as_str().map_or(0, &mut sample_channels)
             } else {
                 width(n)
@@ -81,13 +84,31 @@ fn layout(v: &Value, root: &Path) -> Result<Value> {
             width(n)
         }
     };
-    for id in std::iter::once("backing").chain(object(&s["tracks"])?.keys().map(String::as_str)) {
+    let tracks = object(&s["tracks"])?;
+    for id in std::iter::once("backing").chain(tracks.keys().map(String::as_str)) {
         let t = &s["tracks"][id];
+        // A channel stage is stereo, whatever its instrument or sample.
+        let channel = |k: &str| s["playlist"]["channels"].get(k).is_some();
         let mut fixed = names(t, "instruments")?
-            .map(|k| source(&s["instruments"][k]))
+            .map(|k| {
+                if channel(k) {
+                    2
+                } else {
+                    source(&s["instruments"][k])
+                }
+            })
             .collect::<Vec<_>>();
+        for (_, sampler) in rows(&s["playlist"], "samplers")? {
+            if sampler["track"] == id {
+                fixed.push(2);
+            }
+        }
         if id == "backing" {
             fixed.push(source(&v["backing"]));
+            // Master sums every insert's stereo output.
+            if tracks.keys().any(|k| k != "backing") {
+                fixed.push(2);
+            }
         }
         let mut errors = json!({});
         'next: for &w in widths.iter().chain(&fixed) {
@@ -153,38 +174,12 @@ pub(super) fn import(v: &mut Value, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Printed WAVs mask the widths of the original sources. Check the same
-/// restoration that the editor would perform, including expanded pad hits.
-/// Tracks feed independent insert chains, so one pass checks all of them.
-pub(super) fn checked(
-    v: &Value,
-    root: &Path,
-    registry: Option<&crate::Registry>,
-) -> Result<crate::score::Score> {
-    use crate::{playlist::Playlist, score::Score};
+/// Load the score with its channel layout and check it. Inserts feed
+/// independent effect chains, so one pass checks all of them.
+pub(super) fn checked(v: &Value, root: &Path) -> Result<crate::score::Score> {
     let mut data = v.clone();
     import(&mut data, root)?;
-    let score = Score::load(data)?;
+    let score = crate::score::Score::load(data)?;
     score.validate_layout()?;
-    if v["score"]["playlist"]["renders"]
-        .as_object()
-        .is_some_and(|r| !r.is_empty())
-    {
-        let mut list = Playlist::read(&v["score"])?;
-        let mut restored = v.clone();
-        while let Some(track) = list.renders.keys().next().cloned() {
-            super::apply(&mut restored["score"], &list.restore(&track)?)?;
-        }
-        restored["score"]["playlist"] = serde_json::to_value(list)?;
-        import(&mut restored, root)?;
-        let original = Score::load(restored)?;
-        original
-            .validate_layout()
-            .context("Cannot restore live playback after this edit")?;
-        if let Some(registry) = registry {
-            super::playback::prepare(&original, root, registry.clone())
-                .context("Cannot restore live playback after this edit")?;
-        }
-    }
     Ok(score)
 }

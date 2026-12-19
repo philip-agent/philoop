@@ -16,7 +16,9 @@ pub struct Song {
     pub rate: u64,
     /// The end of the song, on the bar line after its last note or clip.
     pub frames: u64,
-    /// The song and eight empty bars after it, as Fit shows them.
+    /// The song and eight empty bars after it, as Fit shows them. For the
+    /// Playlist window.
+    #[allow(dead_code)]
     pub room: u64,
     /// The last frame the timeline, playhead and ranges can reach.
     pub horizon: u64,
@@ -36,13 +38,27 @@ pub struct Song {
 }
 
 /// Sixteenth-note grid lines at exact frames anywhere on the timeline,
-/// including the empty bars after the end.
-pub struct Grid(philoop_music::Clock);
+/// including the empty bars after the end, and the tempo map they follow.
+pub struct Grid(philoop_music::Clock, Value);
+// The sixteenth grid is for the Playlist and Piano roll windows.
+#[allow(dead_code)]
 impl Grid {
     #[cfg(test)]
     pub fn new(rate: u32, tempo: &Value) -> anyhow::Result<Self> {
         let timing = serde_json::json!({"tempo":tempo});
-        Ok(Self(philoop_music::Clock::new(rate, u64::MAX, &timing)?))
+        Ok(Self(
+            philoop_music::Clock::new(rate, u64::MAX, &timing)?,
+            tempo.clone(),
+        ))
+    }
+    /// The score's tempo map.
+    pub fn tempo(&self) -> &Value {
+        &self.1
+    }
+    /// The frame at the same beat on another grid, so a position stays on
+    /// its bar when the tempo changes.
+    pub fn follow(&self, frame: u64, next: &Grid) -> u64 {
+        self.0.follow(frame, &next.0).unwrap_or(frame)
     }
     /// The frame of sixteenth `i`.
     pub fn frame(&self, i: u64) -> u64 {
@@ -79,26 +95,39 @@ impl Grid {
 }
 
 fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
-    playlist_clock(input).map(Grid)
+    let (rate, frames, tempo): (u32, u64, Value) = Deserialize::deserialize(input)?;
+    let mut timing = serde_json::json!({});
+    if !tempo.is_null() {
+        timing["tempo"] = tempo.clone();
+    }
+    philoop_music::Clock::new(rate, frames, &timing)
+        .map(|clock| Grid(clock, tempo))
+        .map_err(serde::de::Error::custom)
 }
 
+/// A Playlist song as FL Studio's windows show it. `view` holds the Channel
+/// rack in order, the patterns with their automatic lengths, the pattern
+/// clips on their Playlist tracks, the named or muted Playlist tracks, the
+/// mixer (Master, then the inserts), the markers in ticks and the audio
+/// clips on their Playlist tracks, with each pattern clip's frames and
+/// miniature. The song's `tracks` are its mixer strips, with the waveforms.
 #[derive(Deserialize)]
 #[serde(try_from = "PageProjection")]
 pub struct Pages {
     pub playlist: philoop_music::playlist::Playlist,
     pub clock: philoop_music::Clock,
+    /// The partial score the desktop previews an edit on.
     pub score: Value,
-    pub bounds: std::collections::HashMap<String, [u64; 2]>,
-    pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
+    pub view: philoop::PlaylistView,
 }
 
 #[derive(Deserialize)]
 struct PageProjection {
     #[serde(deserialize_with = "playlist_clock")]
     pub clock: philoop_music::Clock,
-    pub bounds: std::collections::HashMap<String, [u64; 2]>,
-    pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
     score: Value,
+    #[serde(flatten)]
+    view: philoop::PlaylistView,
 }
 impl TryFrom<PageProjection> for Pages {
     type Error = anyhow::Error;
@@ -107,8 +136,7 @@ impl TryFrom<PageProjection> for Pages {
             playlist: philoop_music::playlist::Playlist::read(&data.score)?,
             score: data.score,
             clock: data.clock,
-            bounds: data.bounds,
-            miniatures: data.miniatures,
+            view: data.view,
         })
     }
 }
@@ -131,19 +159,18 @@ pub struct Region {
     pub end: u64,
 }
 
+/// A mixer strip of a Playlist song: Master, then the inserts by number,
+/// with the notes and audio clips that play through it.
 #[derive(Deserialize)]
 pub struct Track {
     pub id: String,
     pub name: String,
-    #[serde(default)]
-    pub mono_insert: bool,
     pub instrument: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub instruments: Vec<String>,
     #[serde(default)]
     pub processors: Vec<String>,
-    #[serde(skip)]
-    pub index: crate::model::Index,
     pub gain: f32,
     pub pan: f32,
     pub mute: bool,
@@ -161,15 +188,15 @@ pub struct Note {
     pub velocity: i32,
 }
 
+/// An audio clip as the Playlist window draws it, with its waveform.
 #[derive(Deserialize)]
+#[allow(dead_code)]
 pub struct Clip {
     pub id: String,
     pub name: String,
     pub start: u64,
     pub end: u64,
     pub wave: Vec<f32>,
-    #[serde(default)]
-    pub source_rate: u64,
     #[serde(default)]
     pub offset: u64,
     #[serde(default = "unit_speed")]
@@ -257,6 +284,8 @@ pub struct Event {
     pub setup_failed: bool,
     pub setup_finished: bool,
     pub path: PathBuf,
+    /// The files an untitled song's first save moved, from and to.
+    pub moved: Option<Vec<(PathBuf, PathBuf)>>,
 }
 
 #[cfg(test)]
@@ -372,7 +401,7 @@ impl Bridge {
     pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
         let load = matches!(
             message["op"].as_str(),
-            Some("new" | "open" | "demo" | "fork")
+            Some("new" | "open" | "demo" | "fork" | "save_untitled")
         );
         if load {
             message["load_id"] = Value::from(self.requested + 1);
@@ -409,13 +438,10 @@ fn author(
     ctx: Context,
 ) {
     let emit = |data: Value, command: Option<&Value>| {
-        let mut event = serde_json::from_value(data).unwrap_or_else(|e| Event {
+        let mut event: Event = serde_json::from_value(data).unwrap_or_else(|e| Event {
             error: Some(format!("Invalid authoring response. {e}")),
             ..Default::default()
         });
-        if let Some(s) = &mut event.song {
-            s.reindex()
-        }
         event.completed = command.is_some();
         event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
         event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");

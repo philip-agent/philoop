@@ -22,6 +22,72 @@ pub(crate) fn sample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::E
     Ok(value)
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum EqKind {
+    LowShelf,
+    Peak,
+    HighShelf,
+}
+
+/// Robert Bristow-Johnson biquad coefficients normalized by `a0`, returning
+/// `[b0, b1, b2, a1, a2]`. Zero gain yields the exact identity pass-through.
+fn biquad_coeff(kind: EqKind, rate: f64, hz: f64, db: f64, q: f64) -> [f64; 5] {
+    if !hz.is_finite() || !db.is_finite() || !q.is_finite() || db == 0.0 {
+        return [1.0, 0.0, 0.0, 0.0, 0.0];
+    }
+    let fc = hz.clamp(10.0, (rate * 0.49).max(10.0));
+    let db = db.clamp(-36.0, 36.0);
+    let q = q.clamp(0.1, 20.0);
+    let a = 10.0_f64.powf(db / 40.0);
+    let w0 = TAU * fc / rate;
+    let (sin, cos) = w0.sin_cos();
+    let (b0, b1, b2, a0, a1, a2) = match kind {
+        EqKind::Peak => {
+            let alpha = sin / (2.0 * q);
+            (
+                1.0 + alpha * a,
+                -2.0 * cos,
+                1.0 - alpha * a,
+                1.0 + alpha / a,
+                -2.0 * cos,
+                1.0 - alpha / a,
+            )
+        }
+        EqKind::LowShelf => {
+            let slope = q.clamp(0.1, 1.5);
+            let alpha = (sin / 2.0) * ((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0).max(0.0).sqrt();
+            let k = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) - (a - 1.0) * cos + k),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - k),
+                (a + 1.0) + (a - 1.0) * cos + k,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - k,
+            )
+        }
+        EqKind::HighShelf => {
+            let slope = q.clamp(0.1, 1.5);
+            let alpha = (sin / 2.0) * ((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0).max(0.0).sqrt();
+            let k = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) + (a - 1.0) * cos + k),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                a * ((a + 1.0) + (a - 1.0) * cos - k),
+                (a + 1.0) - (a - 1.0) * cos + k,
+                2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                (a + 1.0) - (a - 1.0) * cos - k,
+            )
+        }
+    };
+    if a0 == 0.0 || !a0.is_finite() {
+        return [1.0, 0.0, 0.0, 0.0, 0.0];
+    }
+    let inv = 1.0 / a0;
+    [b0 * inv, b1 * inv, b2 * inv, a1 * inv, a2 * inv]
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Node {
@@ -64,6 +130,13 @@ enum Node {
     Lowpass {
         input: String,
         hz: String,
+    },
+    Biquad {
+        input: String,
+        kind: EqKind,
+        hz: String,
+        db: String,
+        q: String,
     },
     Delay {
         input: String,
@@ -193,6 +266,17 @@ enum Op {
         hz: usize,
         state: f64,
     },
+    Biquad {
+        input: usize,
+        kind: EqKind,
+        hz: usize,
+        db: usize,
+        q: usize,
+        cached: [f32; 3],
+        coeff: [f64; 5],
+        z1: f64,
+        z2: f64,
+    },
     Delay {
         input: usize,
         ring: Vec<f32>,
@@ -311,6 +395,23 @@ impl Graph {
                     hz: edge(&hz)?,
                     state: 0.0,
                 },
+                Node::Biquad {
+                    input,
+                    kind,
+                    hz,
+                    db,
+                    q,
+                } => Op::Biquad {
+                    input: edge(&input)?,
+                    kind,
+                    hz: edge(&hz)?,
+                    db: edge(&db)?,
+                    q: edge(&q)?,
+                    cached: [f32::NAN; 3],
+                    coeff: [1.0, 0.0, 0.0, 0.0, 0.0],
+                    z1: 0.0,
+                    z2: 0.0,
+                },
                 Node::Delay {
                     input,
                     frames,
@@ -422,6 +523,18 @@ impl Graph {
                     *phase = *before
                 }
                 (
+                    Op::Biquad { kind, z1, z2, .. },
+                    Op::Biquad {
+                        kind: prev_kind,
+                        z1: p1,
+                        z2: p2,
+                        ..
+                    },
+                ) if kind == prev_kind => {
+                    *z1 = *p1;
+                    *z2 = *p2;
+                }
+                (
                     Op::Delay {
                         ring,
                         cursor,
@@ -456,6 +569,10 @@ impl Graph {
                 (Op::Sine { phase, .. }, Op::Sine { phase: old, .. })
                 | (Op::Lowpass { state: phase, .. }, Op::Lowpass { state: old, .. }) => {
                     *phase = *old
+                }
+                (Op::Biquad { z1, z2, .. }, Op::Biquad { z1: p1, z2: p2, .. }) => {
+                    *z1 = *p1;
+                    *z2 = *p2;
                 }
                 (
                     Op::Delay {
@@ -500,6 +617,10 @@ impl Graph {
             match op {
                 Op::Sine { phase, .. } => *phase = 0.0,
                 Op::Lowpass { state, .. } => *state = 0.0,
+                Op::Biquad { z1, z2, .. } => {
+                    *z1 = 0.0;
+                    *z2 = 0.0;
+                }
                 Op::Delay { cursor, filled, .. } => {
                     *cursor = 0;
                     *filled = 0;
@@ -545,6 +666,44 @@ impl Graph {
                     let alpha = -(-TAU * cutoff / self.rate).exp_m1();
                     *state += alpha * (f64::from(v[*input]) - *state);
                     *state as f32
+                }
+                Op::Biquad {
+                    input,
+                    kind,
+                    hz,
+                    db,
+                    q,
+                    cached,
+                    coeff,
+                    z1,
+                    z2,
+                } => {
+                    let params = [v[*hz], v[*db], v[*q]];
+                    if params[0].to_bits() != cached[0].to_bits()
+                        || params[1].to_bits() != cached[1].to_bits()
+                        || params[2].to_bits() != cached[2].to_bits()
+                    {
+                        *cached = params;
+                        *coeff = biquad_coeff(
+                            *kind,
+                            self.rate,
+                            f64::from(params[0]),
+                            f64::from(params[1]),
+                            f64::from(params[2]),
+                        );
+                    }
+                    let x = f64::from(v[*input]);
+                    let [b0, b1, b2, a1, a2] = *coeff;
+                    let y = b0 * x + *z1;
+                    *z1 = b1 * x - a1 * y + *z2;
+                    *z2 = b2 * x - a2 * y;
+                    if !y.is_finite() {
+                        *z1 = 0.0;
+                        *z2 = 0.0;
+                        f32::NAN
+                    } else {
+                        y as f32
+                    }
                 }
                 Op::Delay {
                     input,
@@ -767,6 +926,41 @@ mod tests {
         assert_eq!(out, [0.25, 0.]);
         assert!(graph.tick(4, &[0.], &[], &mut out));
         assert_eq!(out, [0., 0.5]);
+    }
+
+    #[test]
+    fn biquad_is_identity_at_zero_db_and_shapes_bands() {
+        for kind in ["low_shelf", "peak", "high_shelf"] {
+            let mut g = Graph::compile(
+                json!({
+                    "nodes": {
+                        "x": {"op": "input", "channel": 0},
+                        "hz": {"op": "control", "value": 1000.0},
+                        "db": {"op": "control", "value": 0.0},
+                        "q": {"op": "control", "value": 1.0},
+                        "eq": {"op": "biquad", "input": "x", "kind": kind, "hz": "hz", "db": "db", "q": "q"}
+                    },
+                    "outputs": ["eq"]
+                }),
+                48000,
+                1,
+                0,
+                1,
+                16,
+            )
+            .unwrap();
+            for i in 0..8u64 {
+                let s = (i as f32) * 0.1 - 0.3;
+                let mut out = [0.0];
+                assert!(g.tick(i, &[s], &[], &mut out));
+                assert_eq!(out[0], s, "{kind}");
+            }
+            let db = g.control("db").unwrap();
+            g.set(db, 12.0, 0);
+            let mut out = [0.0];
+            assert!(g.tick(8, &[1.0], &[], &mut out));
+            assert!(out[0] > 1.0, "{kind} boosted sample: {}", out[0]);
+        }
     }
 
     #[test]

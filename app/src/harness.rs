@@ -79,22 +79,14 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         t["frames"] = json!(span(v, interval)?)
     }
     if let Some(selection) = cmd.get("selection") {
-        let track = field(cmd, "track")?;
         let pattern = field(selection, "pattern")?;
         let events = super::selected_events(selection)?;
         let list = music::playlist::Playlist::read(&v["score"])?;
         let p = list.patterns.get(pattern).context("Missing pattern")?;
-        // The MIDI clip plays on the track, through the selected copy or,
-        // for a shared edit, any copy.
-        let copy = selection["placement"].as_str();
+        // The notes are in the pattern, and every clip of it plays them.
         ensure!(
-            events.iter().all(|id| p.events.contains_key(*id))
-                && p.track == track
-                && list
-                    .placements
-                    .iter()
-                    .any(|(id, a)| a.pattern == pattern && copy.is_none_or(|c| c == id)),
-            "Selected hit or track changed"
+            events.iter().all(|id| p.events.contains_key(*id)),
+            "Selected notes changed"
         );
         if let Some(place) = selection.get("placement") {
             ensure!(
@@ -824,7 +816,10 @@ impl Harness {
         }
         ensure!(
             self.active.is_none()
-                || !matches!(op, "new" | "demo" | "fork" | "review" | "run_harness"),
+                || !matches!(
+                    op,
+                    "new" | "demo" | "fork" | "review" | "run_harness" | "save_untitled"
+                ),
             "Stop the active harness first"
         );
         match op {
@@ -951,9 +946,7 @@ impl Harness {
                             let left = &a["patterns"][id];
                             let right = &b["patterns"][id];
                             ensure!(
-                                left["instrument"] == right["instrument"]
-                                    && left["length"] == right["length"]
-                                    && super::selected_events(scope)?.iter().all(|&k| left["events"][k] == right["events"][k])
+                                super::selected_events(scope)?.iter().all(|&k| left["events"][k] == right["events"][k])
                                     && scope["placement"].as_str().is_none_or(|k| a["placements"][k] == b["placements"][k]),
                                 "Selected music differs. Open the agent take and select the intended notes there."
                             );
@@ -1055,28 +1048,10 @@ impl Harness {
                     self.review = None;
                     self.catalog = Value::Null
                 }
-                if matches!(
-                    op,
-                    "print_graph"
-                        | "route_effect"
-                        | "adopt_take"
-                        | "set_hit"
-                        | "set_pattern_hit"
-                        | "arrange"
-                        | "edit_patch"
-                        | "clone_pattern"
-                        | "move_placement"
-                        | "move_pattern"
-                        | "clone_to_track"
-                        | "delete_pattern"
-                        | "load_pad"
-                        | "render_track"
-                        | "restore_track"
-                        | "reverse_edit"
-                        | "undo"
-                        | "redo"
-                        | "import"
-                ) && result["score"].get("playlist").is_some()
+                if (crate::PLANNED.contains(&op)
+                    || crate::FILED.contains(&op)
+                    || matches!(op, "adopt_take" | "undo" | "redo" | "import"))
+                    && result["score"].get("playlist").is_some()
                 {
                     let (op, target) = if matches!(op, "undo" | "redo") {
                         ("reverse_edit", &result["target"])

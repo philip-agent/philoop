@@ -64,7 +64,7 @@ jobs:
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cargo test -p philoop --locked --release --test playlist_agent printed_graph -- --ignored
+          cargo test -p philoop --locked --release --test playlist_agent typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |
