@@ -62,7 +62,7 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 | `clone_channel` | `channel` and optional `id`. Clones a Sampler or instrument channel with its settings right after the original. |
 | `reorder_channels` | `channels` (ordered list of all channel IDs). |
 | `delete_channel` | `channel`. Deletes it with its instrument or Sampler and its notes in every pattern. Its samples stay in the song. |
-| `load_sample` | `channel`, a Sampler, and `file`, a mono or stereo WAV or AIFF at any valid sample rate (preserved natively and resampled live during playback). |
+| `load_sample` | `channel`, a Sampler, and `file`, a mono or stereo WAV or AIFF at any valid sample rate (preserved natively and resampled live during playback). Like `add_channel` and `import`, it copies the sound once into the song's `Samples` folder under its own name, as an FL Studio project folder keeps samples. A sound the song already has reuses its copy, and another sound with a taken name gets `_2`, `_3` and so on. |
 | `sampler` | `channel` (a Sampler) and any of `start`, `length`, `pitch_cents`, `pitch_range`, `reverse`, `normalize`, `swap_stereo`, `invert_phase`. |
 | `new_pattern` | Optional `name`, else the first free Pattern N, and `id`. A pattern on no Playlist track. |
 | `rename_pattern` | `pattern` and `name`. |

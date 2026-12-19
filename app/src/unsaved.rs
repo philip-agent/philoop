@@ -55,6 +55,22 @@ impl Studio {
         self.dispatch(json!({"op":"new","playlist":true,"untitled":true}));
     }
 
+    /// Like FL Studio's FILE › Revert to last backup: the open song's newest
+    /// backup takes its place, keeping its title and file, with its changes
+    /// unsaved. Unsaved changes of the open song ask to be saved first.
+    pub(crate) fn revert(&mut self, backup: PathBuf) {
+        if self.playing {
+            self.dialog = Dialog::Error("Stop playback before changing songs.".into());
+            return;
+        }
+        let title = self
+            .song
+            .as_ref()
+            .map_or(philoop::untitled::NAME, |s| s.title.as_str());
+        let song = json!({"title":title,"saved_path":self.saved_path});
+        self.send(json!({"op":"open","path":backup,"revert":song}));
+    }
+
     /// Before another song replaces a song with unsaved changes, ask whether
     /// to save it. Returns whether the request waits for that answer.
     pub(crate) fn ask_to_save(&mut self, cmd: &Value) -> bool {
@@ -115,10 +131,21 @@ impl Studio {
         }
     }
 
+    /// Like FL Studio, a song's first save starts in the Projects folder and
+    /// gives the song a folder of its own. Later saves as a copy start in
+    /// the song's folder and go where the musician chooses.
     fn pick_save_path(&mut self, song: &Song, copy: bool) -> Option<PathBuf> {
+        let first = self.saved_path.is_none();
         #[cfg(not(test))]
         let picked = {
-            let mut dialog = match self.saved_path.as_deref().and_then(Path::parent) {
+            let start = match self.saved_path.as_deref() {
+                Some(saved) => saved.parent().map(Path::to_owned),
+                None => self
+                    .projects
+                    .clone()
+                    .filter(|projects| std::fs::create_dir_all(projects).is_ok()),
+            };
+            let mut dialog = match start {
                 Some(dir) => rfd::FileDialog::new().set_directory(dir),
                 None => rfd::FileDialog::new(),
             };
@@ -141,7 +168,11 @@ impl Studio {
         {
             path.as_mut_os_string().push(".sqlite");
         }
-        Some(path)
+        Some(if first {
+            philoop::untitled::song_path(&path)
+        } else {
+            path
+        })
     }
 
     fn save_now(&mut self, then: Option<Next>, force_prompt: bool) {

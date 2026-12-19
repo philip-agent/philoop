@@ -1541,6 +1541,8 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     let take_file = added["score"]["takes"][take_key].as_str().unwrap();
     assert_eq!(added["files"][take_file], wav44_hash);
     assert_eq!(std::fs::read(dir.path().join(take_file))?, wav44_before);
+    // Like an FL Studio project folder, the sample keeps its name in Samples.
+    assert_eq!(take_file, "Samples/Bright Pop Key (@pack).wav");
 
     // Playing C5 on that Sampler renders 440 Hz for 12000 song frames (0.25 s) at 48 kHz.
     let noted = act(
@@ -1596,6 +1598,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         .unwrap();
     let file96 = loaded["score"]["takes"][take96].as_str().unwrap();
     assert_eq!(loaded["files"][file96], wav96_hash);
+    assert_eq!(file96, "Samples/HiRate.wav");
 
     // 3. Playlist audio clip import with 44.1 kHz WAV preserves original bytes and computes song-frame span.
     let imported = act(
@@ -1613,6 +1616,8 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         .unwrap();
     let clip_file = imported["score"]["takes"][clip_take].as_str().unwrap();
     assert_eq!(imported["files"][clip_file], wav44_hash);
+    // The same sound in a Sampler and on the Playlist is one file.
+    assert_eq!(clip_file, take_file);
 
     // 4. AIFF at 44.1 kHz imports losslessly at native 44.1 kHz into both Channel rack (with `at`) and Playlist.
     let inserted = act(
@@ -1646,6 +1651,26 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     assert_eq!(
         aiff_clip["score"]["clips"][&aiff_clip_id]["span"],
         json!([24_000, 28_800])
+    );
+
+    // The AIFF becomes one WAV under its own name, for the Sampler and the
+    // Playlist alike.
+    let aiff_take = &aiff_clip["score"]["clips"][&aiff_clip_id]["take"];
+    let aiff_file = aiff_clip["score"]["takes"][aiff_take.as_str().unwrap()].clone();
+    assert_eq!(aiff_file, "Samples/WarmPad.wav");
+    let sampled = &aiff_clip["score"]["playlist"]["samplers"][&aiff_ch]["take"];
+    assert_eq!(
+        aiff_clip["score"]["takes"][sampled.as_str().unwrap()],
+        aiff_file
+    );
+    // So the song's folder holds each sound once, in Samples.
+    let mut samples: Vec<_> = std::fs::read_dir(dir.path().join("Samples"))?
+        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<_>>()?;
+    samples.sort();
+    assert_eq!(
+        samples,
+        ["Bright Pop Key (@pack).wav", "HiRate.wav", "WarmPad.wav"]
     );
 
     // Original source files stay untouched.
