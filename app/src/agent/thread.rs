@@ -71,8 +71,17 @@ impl Reply {
     fn details(&self) -> Vec<(&'static str, Cow<'_, str>)> {
         let sent = &self.sent;
         let listening = &sent["listening"];
-        let settings = (!listening["settings"].is_null())
-            .then(|| format!("{}\n{}", listening["environment"], listening["settings"]).into());
+        let settings: Vec<String> = [
+            listening.get("environment"),
+            listening.get("mcp_config"),
+            listening.get("settings"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|v| !v.is_null())
+        .map(ToString::to_string)
+        .collect();
+        let settings = (!settings.is_empty()).then(|| settings.join("\n").into());
         let log = Some(Cow::from(self.log.as_str())).filter(|l| !l.is_empty());
         [
             (

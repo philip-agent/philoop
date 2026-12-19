@@ -220,17 +220,141 @@ fn omitted_clip_speed_is_distinct_from_a_hold() {
     assert_eq!(serde_json::from_value::<Clip>(row).unwrap().speed, 0.);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
     pub model: String,
     pub model_name: String,
-    pub install_note: Option<String>,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub custom_model: bool,
+    #[serde(default)]
+    pub models: Vec<ModelOption>,
+    #[serde(default)]
+    pub custom_efforts: Vec<String>,
+    #[serde(default)]
+    pub install_url: Option<String>,
     pub package: String,
     pub entry: Option<String>,
     pub managed: bool,
     pub occupied: bool,
+}
+
+pub fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
+pub fn effort_label(effort: &str) -> &'static str {
+    match effort {
+        "" => "Default",
+        "none" => "None",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        _ => "Custom",
+    }
+}
+
+impl Provider {
+    pub fn supports(&self, model: &str) -> Option<ModelOption> {
+        if self.models.is_empty() {
+            (self.model == model).then(|| ModelOption {
+                id: self.model.clone(),
+                name: self.model_name.clone(),
+                efforts: vec![],
+                default_effort: String::new(),
+            })
+        } else {
+            self.models.iter().find(|m| m.id == model).cloned()
+        }
+    }
+
+    pub fn available_efforts(&self) -> &[String] {
+        if self.custom_model {
+            &self.custom_efforts
+        } else if let Some(opt) = self.models.iter().find(|m| m.id == self.model) {
+            &opt.efforts
+        } else {
+            &[]
+        }
+    }
+
+    pub fn display_model(&self) -> String {
+        if self.effort.is_empty() {
+            self.model_name.clone()
+        } else {
+            format!("{} ({})", self.model_name, effort_label(&self.effort))
+        }
+    }
+
+    pub fn select_model(&mut self, model: &str) -> bool {
+        let Some(opt) = self.supports(model) else {
+            return false;
+        };
+        let keep = opt.efforts.iter().any(|e| e == &self.effort);
+        self.model = opt.id;
+        self.model_name = opt.name;
+        self.custom_model = false;
+        if !keep {
+            self.effort = opt.default_effort;
+        }
+        true
+    }
+
+    pub fn select_custom_model(&mut self, model: &str) -> bool {
+        let id = model.trim();
+        if !valid_model_id(id) {
+            return false;
+        }
+        if self.select_model(id) {
+            return true;
+        }
+        let keep = self.custom_efforts.iter().any(|e| e == &self.effort);
+        self.model = id.to_owned();
+        self.model_name = id.to_owned();
+        self.custom_model = true;
+        if !keep {
+            self.effort.clear();
+        }
+        true
+    }
+
+    pub fn select_effort(&mut self, effort: &str) -> bool {
+        let allowed = self.available_efforts();
+        if allowed.is_empty() {
+            if effort.is_empty() {
+                self.effort.clear();
+                return true;
+            }
+            return false;
+        }
+        if allowed.iter().any(|e| e == effort) {
+            self.effort = effort.to_owned();
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Deserialize, Default)]

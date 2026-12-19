@@ -73,6 +73,34 @@ fn audio(v: &[u8]) -> Value {
     json!({"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(v)})
 }
 
+/// Optional per-run audio staging directory (used by harnesses such as
+/// Antigravity that read WAV files directly instead of inline MCP audio).
+/// Must always live inside the active lease's private staging folder.
+fn audio_dir(scope: &Value, permission: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(raw) = scope.get("audio_dir") else {
+        return Ok(None);
+    };
+    let dir = PathBuf::from(raw.as_str().context("Invalid audio folder")?);
+    let root = permission
+        .and_then(Path::parent)
+        .context("Audio staging requires an active lease")?;
+    ensure!(
+        dir.is_absolute() && dir.starts_with(root),
+        "Audio folder outside lease"
+    );
+    Ok(Some(dir))
+}
+
+fn stage_wav(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let target = dir.join(name);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&target).map_err(|e| e.error)?;
+    Ok(target)
+}
+
 fn check_owner(scope: &Path) -> Result<()> {
     let owner = fs::File::open(scope.with_file_name("owner.lock")).context("Listening ended")?;
     ensure!(
@@ -160,7 +188,17 @@ impl Listener {
             "Audio note {n} changed after it was sent"
         );
         self.permitted(Some(permission))?;
-        let info = json!({"number":n,"of":notes.len(),"seconds":entry["seconds"],"audio":["note"]});
+        let mut info =
+            json!({"number":n,"of":notes.len(),"seconds":entry["seconds"],"audio":["note"]});
+        if let Some(dir) = audio_dir(&self.scope, Some(permission))? {
+            let file = stage_wav(&dir, &note_file(n), &bytes)?;
+            if let Err(e) = self.permitted(Some(permission)) {
+                let _ = fs::remove_file(&file);
+                return Err(e);
+            }
+            info["file"] = json!(file);
+            return Ok((json!({"content":[text(&info)]}), n));
+        }
         Ok((json!({"content":[text(&info), audio(&bytes)]}), n))
     }
     pub fn call(
@@ -321,7 +359,8 @@ impl Listener {
             info["frames"] = json!(bounds);
             plan.push((key, bounds, info));
         }
-        let mut content = vec![];
+        let stage_dir = audio_dir(&self.scope, permission)?;
+        let mut rendered = vec![];
         let mut originals = Vec::new();
         let mut pairs = 0;
         let mut n = 0;
@@ -329,7 +368,7 @@ impl Listener {
             let Some([a, b]) = bounds else {
                 info["missing"] = json!(true);
                 info["audio"] = json!([]);
-                content.push(text(&info));
+                rendered.push((info, vec![]));
                 continue;
             };
             let samples = render(&self.path, token, a, b, self.grants.registry())?;
@@ -337,31 +376,63 @@ impl Listener {
             let bytes = wav(rate as u32, &samples, true)?;
             n += 1;
             let cached = self.cache.iter().find(|c| !original && c.key == key);
+            let mut clips = vec![];
             if let Some(previous) = cached {
                 pairs += 1;
                 info["original_frames"] = json!(previous.frames);
                 info["audio"] = json!(["original", "current"]);
-                content.push(text(&info));
-                content.push(audio(&previous.bytes));
+                clips.push(("original", previous.bytes.clone()));
+                clips.push(("current", bytes));
             } else {
-                info["audio"] = if original {
-                    json!(["original"])
-                } else {
-                    json!(["current"])
-                };
-                content.push(text(&info));
+                let role = if original { "original" } else { "current" };
+                info["audio"] = json!([role]);
+                if original {
+                    originals.push(Original {
+                        key,
+                        frames: [a, b],
+                        bytes: bytes.clone(),
+                    });
+                }
+                clips.push((role, bytes));
             }
-            content.push(audio(&bytes));
-            if original {
-                originals.push(Original {
-                    key,
-                    frames: [a, b],
-                    bytes,
-                });
-            }
+            rendered.push((info, clips));
         }
         snapshot(&self.path, Some(token))?;
         self.permitted(permission)?;
+        let mut content = vec![];
+        if let Some(dir) = stage_dir {
+            let call = self.count + 1;
+            let mut staged = vec![];
+            let stage_all = || -> Result<()> {
+                for (i, (mut info, clips)) in rendered.into_iter().enumerate() {
+                    if !clips.is_empty() {
+                        let mut files = vec![];
+                        for (role, bytes) in clips {
+                            let name = format!("listen-{call}-{}-{role}.wav", i + 1);
+                            let path = stage_wav(&dir, &name, &bytes)?;
+                            staged.push(path.clone());
+                            files.push(json!({"role":role,"path":path}));
+                        }
+                        info["files"] = json!(files);
+                    }
+                    content.push(text(&info));
+                }
+                self.permitted(permission)
+            };
+            if let Err(e) = stage_all() {
+                for path in staged {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(e);
+            }
+        } else {
+            for (info, clips) in rendered {
+                content.push(text(&info));
+                for (_, bytes) in clips {
+                    content.push(audio(&bytes));
+                }
+            }
+        }
         // Commit the whole batch together. Failed, stale or revoked calls
         // must neither add unheard originals nor evict previously heard ones.
         for entry in originals {
@@ -506,6 +577,85 @@ fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
     fs::write(dir.path().join(note_file(2)), &notes[1])?;
     drop(owner);
     assert!(listener.note(&file, &json!({})).is_err());
+    Ok(())
+}
+
+#[test]
+fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_revocation(
+) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.sqlite");
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
+    let view = desk.request(
+        &json!({"op":"edit","token":v["token"],"edits":[
+            {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
+        ]}),
+        false,
+    )?;
+    let staged_dir = dir.path().join("mcp/audio");
+    let hum = note::Note {
+        rate: 24000,
+        samples: vec![0, 4096, -4096, 32767],
+    };
+    let hum_bytes = hum.wav()?;
+    let mut listener = Listener::new(&path, &view, json!([[555, 795]]), Default::default());
+    let file = dir.path().join("scope.json");
+    let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
+    owner.try_lock()?;
+    listener.scope["harness_pid"] = json!(std::process::id());
+    listener.scope["audio_dir"] = json!(&staged_dir);
+    listener.scope["audio_notes"] = json!([note::describe(&hum, &hum_bytes)]);
+    fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
+    fs::write(dir.path().join(note_file(1)), &hum_bytes)?;
+    // Unrequested notes are never pre-staged into audio_dir.
+    assert!(!staged_dir.exists());
+    // Calling audio_note stages only the verified note and returns its path.
+    let (heard_note, n) = listener.note(&file, &json!({"number":1}))?;
+    assert_eq!(n, 1);
+    assert_eq!(heard_note["content"].as_array().unwrap().len(), 1);
+    let note_info: Value =
+        serde_json::from_str(heard_note["content"][0]["text"].as_str().unwrap())?;
+    let note_path = PathBuf::from(note_info["file"].as_str().unwrap());
+    assert!(note_path.starts_with(&staged_dir));
+    assert_eq!(fs::read(&note_path)?, hum_bytes);
+    // Repeated note calls overwrite cleanly.
+    let (again, _) = listener.note(&file, &json!({"number":1}))?;
+    assert_eq!(again, heard_note);
+    // Calling listen stages the rendered WAV and pairs originals after edits.
+    let (heard, _) = listener.call(&json!({}), Some(&file), None)?;
+    assert_eq!(heard["content"].as_array().unwrap().len(), 1);
+    let info: Value = serde_json::from_str(heard["content"][0]["text"].as_str().unwrap())?;
+    let expected = wav(
+        48000,
+        &desk.preview(field(&view, "token")?, &json!([555, 795]))?,
+        true,
+    )?;
+    let orig_path = PathBuf::from(info["files"][0]["path"].as_str().unwrap());
+    assert_eq!(info["files"][0]["role"], "original");
+    assert_eq!(fs::read(&orig_path)?, expected);
+    // A revoked batch writes no new WAV files to audio_dir.
+    let before: usize = fs::read_dir(&staged_dir)?.count();
+    let err = listener
+        .call_with(
+            &json!({"windows":[{"start":556,"stop":700},{"start":710,"stop":794}]}),
+            Some(&file),
+            None,
+            |p, t, a, b, registry| {
+                let samples = music::render(p, t, a, b, registry)?;
+                if a == 710 {
+                    fs::remove_file(&file)?;
+                }
+                Ok(samples)
+            },
+        )
+        .unwrap_err();
+    assert!(err.downcast_ref::<std::io::Error>().is_some());
+    assert_eq!(fs::read_dir(&staged_dir)?.count(), before);
+    // An audio_dir outside the lease folder is rejected.
+    listener.scope["audio_dir"] = json!(dir.path().parent().unwrap());
+    fs::write(&file, serde_json::to_vec(&listener.scope)?)?;
+    assert!(listener.call(&json!({}), Some(&file), None).is_err());
     Ok(())
 }
 
