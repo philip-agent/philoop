@@ -3,20 +3,36 @@ use philoop_music::{capture, mix_graph, project};
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// Each insert plays one take of full-scale DC through a clip at its own gain.
 fn bank(root: &Path, count: usize, frames: u64) -> Result<Value> {
-    let mut score = json!({"tracks":{},"instruments":{},"notes":{}});
+    let take = root.join("dc.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(&take, spec)?;
+    for _ in 0..frames.min(4096) {
+        w.write_sample(1f32)?;
+    }
+    w.finalize()?;
+    let mut score = json!({"tracks":{},"takes":{"dc":"dc.wav"},"clips":{}});
     for i in (0..count).rev() {
         let id = if i == 0 {
             "backing".to_string()
         } else {
             format!("t{i:03}")
         };
-        score["tracks"][&id] = json!({"instruments":[id],"solo":i+1==count,"pan":0.5});
-        score["instruments"][&id] = json!({"op":"stock","params":{"wave":"square","attack":0,"release":0,"gain":(i+1) as f64/256.}});
-        score["notes"][&id] = json!({"instrument":id,"pitch":0,"velocity":127,"span":[0,frames]});
+        score["tracks"][&id] = json!({"solo":i+1==count,"pan":0.5});
+        score["clips"][format!("c{i:03}")] =
+            json!({"take":"dc","track":id,"span":[0,frames],"gain":(i+1) as f64/256.});
     }
     let db = root.join("song.sqlite");
-    let v = project(&db, json!({"op":"create","score":score}))?;
+    let v = project(
+        &db,
+        json!({"op":"create","files":{"dc.wav":philoop_engine::batch::sha(&take)?},"score":score}),
+    )?;
     let out = root.join("packed.wav");
     project(
         &db,

@@ -13,7 +13,7 @@ pub fn describe() -> Value {
         "ids":"add_channel, clone_channel, new_pattern, clone_pattern, make_unique, place, slice_clip, merge_clips, split_pattern, add_effect, replace_effect and import return the new ID as id."
     });
     let ops = [
-        ("add_channel", "kind sampler or instrument, optional voice, name, file (mono or stereo WAV or AIFF at any valid sample rate, preserved natively), at (0-based rack index, else appended) and group (existing filter group name). Plays into Master at FL's default 78% (-5.2 dB) volume, centred."),
+        ("add_channel", "A Sampler: optional file (mono or stereo WAV or AIFF at any valid sample rate, preserved natively; else an empty Sampler), name (else the file's name or Sampler), id, at (0-based rack index, else appended) and group (existing filter group name). Plays into Master at FL's default 78% (-5.2 dB) volume, centred. Philoop has no built-in instruments."),
         ("channel", "channel and any of name, volume, pan, mute, solo, locked, color, cut_self, cut_by, swing_mix, group (filter group name or null for Unsorted) and insert (\"master\" or 1 to 500). One edit."),
         ("clone_channel", "channel and optional id. Duplicates a Sampler or instrument right after the original with its settings and insert, without notes."),
         ("reorder_channels", "channels: ordered list of every channel ID."),
@@ -79,10 +79,10 @@ pub fn describe() -> Value {
     }
     json!({
         "formats":{"workspace":"philoop.workspace/1","graph":"philoop.graph/1"},
-        "session":"New starts a Playlist song at path like FL Studio's empty project: 140 BPM, one empty Sampler named Sampler on Master, an empty Pattern 1 and nothing on the Playlist. Supply bpm (10 to 522, up to three decimals) for another tempo. demo opens After Hours. Use playlist:false for the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
+        "session":"New starts a Playlist song at path like FL Studio's empty project: 140 BPM, one empty Sampler named Sampler on Master, an empty Pattern 1 and nothing on the Playlist. Supply bpm (10 to 522, up to three decimals) for another tempo. Use playlist:false for an empty plain score with the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "length":"A song has no length setting. frames is the first bar line after the end of its last pattern clip, audio clip, note, region, marker or automation point. A Sampler's sample, releases and echoes ring on past it, like a tail. Edits past the end lengthen it and removals shorten it, up to 24 hours. listen, preview and export ranges can reach past the end into the tail and the silence after it. export of the whole song or of regions takes tail keep (default: render after the end until the output stays below -90 dBFS for 2 s, at most 30 s, like Leave remainder in FL Studio; after a passage nothing new starts while its releases and echoes finish), cut (stop exactly at the end) or wrap (one pass as Repeat plays it, so the echoes from the end sound over the start, for loops). Repeat keeps reverb, echoes and releases ringing into the next pass, like FL Studio. WAVs past 4 GiB are RF64.",
         "operations":[
-            "describe","new","open","demo","inspect","changes","source","digest","typed_template","read_python","propose","adopt","authorize","edit",
+            "describe","new","open","inspect","changes","source","digest","typed_template","read_python","propose","adopt","authorize","edit",
             "add_channel","channel","delete_channel","clone_channel","reorder_channels","solo_channel","add_filter_group","rename_filter_group","delete_filter_group","group_channels","load_sample","sampler",
             "new_pattern","rename_pattern","pattern","clone_pattern","delete_pattern","split_pattern","notes",
             "place","move_clip","trim_clip","slice_clip","mute_clip","slip_clip","group_clips","merge_clips","delete_clip","make_unique",

@@ -6,19 +6,6 @@ use egui_phosphor::regular as ph;
 
 const MENUS: [&str; 7] = ["FILE", "EDIT", "ADD", "PATTERNS", "VIEW", "OPTIONS", "HELP"];
 
-/// The voices of ADD › Channel, as `add_channel` takes them: Philoop's
-/// empty Sampler, the four Starter instruments and the synthetic drums.
-pub(super) const VOICES: [(&str, &str, Option<&str>); 8] = [
-    ("Sampler", "sampler", None),
-    ("Glass Keys", "instrument", Some("Glass Keys")),
-    ("Velvet Pad", "instrument", Some("Velvet Pad")),
-    ("Sub Bass", "instrument", Some("Sub Bass")),
-    ("Ripple Arp", "instrument", Some("Ripple Arp")),
-    ("Kick", "sampler", Some("Kick")),
-    ("Snare", "sampler", Some("Snare")),
-    ("Hat", "sampler", Some("Hat")),
-];
-
 /// The windows the toolbar's buttons and VIEW toggle, with their keys.
 const WINDOWS: [(Win, &str, &str, &str); 5] = [
     (Win::Playlist, "Playlist", ph::ROWS, "F5"),
@@ -461,16 +448,6 @@ impl Studio {
                 if item(ui, &mut self.pages, "open", "Open…", &keys("O")) {
                     self.open();
                 }
-                if item(ui, &mut self.pages, "demo", "Open demo song", "") {
-                    let demo = json!({"op":"demo","playlist":true});
-                    // Rehearsals make the demo in their own folder, never in
-                    // Philoop's home.
-                    #[cfg(test)]
-                    let demo = self.probes.demo_path.take().map_or(demo, |path| {
-                        json!({"op":"new","demo":true,"playlist":true,"bpm":120,"path":path})
-                    });
-                    self.send(demo);
-                }
                 ui.separator();
                 if item(ui, &mut self.pages, "save", "Save", &keys("S")) {
                     self.save_song(None);
@@ -510,21 +487,15 @@ impl Studio {
                 }
             }
             "ADD" => {
-                let mut chosen = None;
+                // Philoop has no built-in instruments, so a channel is a Sampler.
+                let mut sampler = false;
                 let channel = ui.menu_button("Channel", |ui| {
-                    for (name, kind, voice) in VOICES {
-                        if item(ui, &mut self.pages, &format!("channel-{name}"), name, "") {
-                            chosen = Some((kind, voice));
-                        }
-                    }
+                    sampler = item(ui, &mut self.pages, "channel-Sampler", "Sampler", "");
                 });
                 self.pages
                     .probe("item-channel", channel.response.rect.center());
-                if let Some((kind, voice)) = chosen {
-                    let mut cmd = json!({"op":"add_channel","kind":kind});
-                    if let Some(voice) = voice {
-                        cmd["voice"] = json!(voice);
-                    }
+                if sampler {
+                    let mut cmd = json!({"op":"add_channel"});
                     if let Some(group) = self.fl.rack.filter.custom_group() {
                         cmd["group"] = json!(group);
                     }

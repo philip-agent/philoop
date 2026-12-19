@@ -189,7 +189,7 @@ impl Studio {
     pub(crate) fn dispatch(&mut self, mut cmd: Value) {
         let op = cmd["op"].as_str().unwrap_or_default().to_owned();
         let op = op.as_str();
-        let load = matches!(op, "new" | "open" | "demo");
+        let load = matches!(op, "new" | "open");
         if load {
             self.cancel_inspection();
             if cmd.get("work_root").is_none() {
@@ -235,7 +235,6 @@ impl Studio {
                     op,
                     "new"
                         | "open"
-                        | "demo"
                         | "section"
                         | "import"
                         | "controls"

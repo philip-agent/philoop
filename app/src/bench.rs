@@ -43,8 +43,6 @@ pub struct Bench {
     #[cfg(test)]
     pub python_instrument: Option<Rect>,
     #[cfg(test)]
-    pub bass: Option<Rect>,
-    #[cfg(test)]
     pub python_insert: Option<Rect>,
     #[cfg(test)]
     pub slider: Option<Rect>,
@@ -503,7 +501,6 @@ impl Bench {
                 command = Some(json!({"op":"authorize","identity":hash,"token":song.token}));
             }
         }
-        let (kind, key) = (self.item["kind"].clone(), self.item["id"].clone());
         let node = &mut self.item["node"];
         if node["op"] == "processor" {
             if self.insert_template.is_some() {
@@ -593,55 +590,6 @@ impl Bench {
                     node["voices"], node["release"]
                 ));
             }
-        } else if node["op"] == "native"
-            && node["text"]
-                .as_str()
-                .unwrap_or_default()
-                .replace("\r\n", "\n")
-                == philoop::starter::SOURCE.replace("\r\n", "\n")
-        {
-            ui.label(
-                "Built-in Rust instrument. Review its source below or start a new draft above.",
-            );
-            ui.add_enabled_ui(current || waiting, |ui| {
-                ui.horizontal(|ui| {
-                    for voice in ["Keys", "Pad", "Bass", "Pluck"] {
-                        let _choice =
-                            ui.selectable_value(&mut node["params"]["voice"], json!(voice), voice);
-                        #[cfg(test)]
-                        if voice == "Bass" {
-                            self.bass = Some(_choice.rect);
-                        }
-                    }
-                });
-                if node["params"]["voice"] != "Bass" {
-                    let mut delay = node["params"]["delay"].as_u64().unwrap_or_default();
-                    let slider = Slider::new(&mut delay, 0..=song.rate * 2)
-                        .text("Echo spacing (frames)")
-                        .clamping(SliderClamping::Never);
-                    if ui.add(slider).changed() {
-                        node["params"]["delay"] = json!(delay);
-                    }
-                }
-                let save = ui.add_enabled(
-                    current && !waiting && node["params"] != stored["params"],
-                    Button::new("Check and save controls only"),
-                ).on_disabled_hover_text(if waiting {
-                    "Checking the previous submission. You can keep editing and submit again when it finishes."
-                } else {
-                    "Change the controls to save a new setting."
-                });
-                #[cfg(test)]
-                {
-                    self.save_controls = Some((save.rect, save.enabled()));
-                }
-                if save.clicked() {
-                    command = Some(json!({
-                        "op": "controls", "kind": kind, "id": key,
-                        "params": node["params"], "token": song.token
-                    }));
-                }
-            });
         } else {
             ui.label("Score declaration. Review the saved definition below.");
         }
@@ -770,7 +718,7 @@ fn replacement_and_insert_have_independent_picker_controls_and_reset() {
                 {"kind":"effects","id":"01","node":{"spec":{"source":"effect"},"params":{"drive":0.61}}},
                 {"kind":"instruments","id":"01","node":{"spec":{"source":"instrument"},"params":{"edge":0.49}}}
             ],
-            "tracks":{"backing":{"name":"Glass Keys","effects":["01"]}}
+            "tracks":{"backing":{"name":"Keys","effects":["01"]}}
         }),
         ..Default::default()
     };

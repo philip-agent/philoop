@@ -179,8 +179,8 @@ fn paced_desktop() {
 }
 
 #[test]
-#[ignore = "full After Hours duration, two CPU loads, no device"]
-fn paced_after_hours() {
+#[ignore = "full fixture song duration, two CPU loads, no device"]
+fn paced_fixture_song() {
     let mut d = pages::open_with(Output::Paced);
     let duration = Duration::from_secs_f64(d.app.song.as_ref().unwrap().frames as f64 / 48000.);
     let started = Instant::now();
@@ -198,7 +198,7 @@ fn paced_after_hours() {
         assert!(started.elapsed() < Duration::from_secs(10));
         thread::sleep(Duration::from_micros(200));
     }
-    eprintln!("After Hours Play to PCM {:?}", started.elapsed());
+    eprintln!("Fixture song Play to PCM {:?}", started.elapsed());
     let load = Instant::now();
     thread::scope(|scope| {
         for _ in 0..2 {
@@ -242,7 +242,7 @@ fn paced_after_hours() {
         eprintln!("{frames} captured during drag, peak {peak}");
         let state = d.status();
         let timing = d.inspect(|s| s.timing());
-        eprintln!("After Hours timing {}", json!(timing));
+        eprintln!("Fixture song timing {}", json!(timing));
         let lead = state["started_at"].as_u64().unwrap() as usize;
         let length = d.app.song.as_ref().unwrap().frames as usize;
         let rendered = &pcm[lead..lead + length];
@@ -264,7 +264,7 @@ fn paced_after_hours() {
         );
         assert_eq!(silent, 0);
         assert!(rendered.iter().flatten().all(|v| v.is_finite()));
-        eprintln!("After Hours final {state}");
+        eprintln!("Fixture song final {state}");
         assert!(frames > length * 9 / 10 && peak > 0.1);
         assert_eq!(state["capture_dropped"], 0);
         assert_eq!(state["gaps"], 0);
@@ -293,8 +293,8 @@ fn paced_after_hours() {
 #[ignore = "controlled comparison, run alone in a quiet window"]
 fn deadline_matrix() {
     for loaded in [false, true] {
-        for (song, drag) in [("basic", false), ("demo", false), ("demo", true)] {
-            let mut d = if song == "demo" {
+        for (song, drag) in [("basic", false), ("fixture", false), ("fixture", true)] {
+            let mut d = if song == "fixture" {
                 pages::open_with(Output::Paced)
             } else {
                 Desktop::open(song, Output::Paced)

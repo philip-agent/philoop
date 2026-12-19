@@ -228,8 +228,8 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec
         if matches!(kind, "instruments" | "effects") {
             let node = &score.raw[kind][id];
             ensure!(
-                crate::score::live_parameters(kind, node),
-                "Live controls require a processor or stock instrument with params. Use preview with edits."
+                crate::score::live_parameters(node),
+                "Live controls require a processor with params. Use preview with edits."
             );
             before[kind][id] = json!({"op":node["op"],"params":node["params"]});
         } else if let Some(row) = score.raw[kind].get(id) {
@@ -272,8 +272,8 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
                 1 => true,
                 2 => {
                     !processor
-                        || (matches!(old[key]["op"].as_str(), Some("native" | "stock"))
-                            && old[key]["op"] == new[key]["op"]
+                        || (old[key]["op"] == "native"
+                            && new[key]["op"] == "native"
                             && old[key]["source"] == new[key]["source"])
                         || (old[key]["op"] == "processor"
                             && old[key]["identity"] == new[key]["identity"])
@@ -979,16 +979,13 @@ pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> R
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
                         "abi":1,"typed_python":"PHILOOP_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
-                    "starter":{"op":"native","version":crate::starter::VERSION,
-                        "voices":["Keys","Pad","Bass","Pluck"],"delay":"frames",
-                        "sha256":&*crate::starter::DIGEST},
                     "transport":{"context":["play","seek"],"requires":["epoch","version"],"history":"refresh at discontinuity"},
                     "modes":["--session","--follow","--pcm"],
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
                     "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"]},
-                    "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},
-                    "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
+                    "score_example":{"tracks":{"lead":{"instruments":["loop"]}},"instruments":{"loop":{"op":"sample","files":{"audio":"loop.wav"},"params":{"gain":1}}}},
+                    "cas":"expected","edit":{"path":["instruments","loop","params","gain"],"value":0.5},"manual_block":128}),
             )
         }
         "calibrate"

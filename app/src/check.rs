@@ -7,21 +7,17 @@ use std::time::{Duration, Instant};
 pub fn desktop() -> Result<()> {
     let mut args = std::env::args_os().skip(2);
     let Some(workspace) = args.next() else {
-        bail!("Supply a workspace or --demo")
+        bail!("Supply a workspace")
     };
-    let open = if workspace == "--demo" {
-        json!({"op":"demo","playlist":true})
-    } else {
-        let path = PathBuf::from(workspace);
-        ensure!(
-            path.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("sqlite")),
-            "Supply a workspace"
-        );
-        json!({"op":"open","path":path})
-    };
+    let path = PathBuf::from(workspace);
+    ensure!(
+        path.is_file()
+            && path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("sqlite")),
+        "Supply a workspace"
+    );
+    let open = json!({"op":"open","path":path});
     let ctx = Context::default();
     let mut app = Studio::start(&ctx, open, philoop_music::Output::Manual)?;
     let mut play = false;

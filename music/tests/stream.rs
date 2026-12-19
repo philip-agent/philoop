@@ -1,5 +1,5 @@
 use anyhow::Result;
-use philoop_music::{project, render, starter, Effect, Playback, Processor, Registry, Voice};
+use philoop_music::{project, render, Effect, Playback, Processor, Registry, Voice};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -84,19 +84,40 @@ fn startup_and_misses_do_not_consume_the_rest_of_the_song() -> Result<()> {
 }
 
 #[test]
-fn contextual_seek_and_loop_preserve_preceding_starter_echoes() -> Result<()> {
+fn contextual_seek_and_loop_preserve_preceding_echoes() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.sqlite");
-    let source = d.path().join("Starter.rs");
-    fs::write(&source, starter::SOURCE)?;
+    let take = d.path().join("take.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(&take, spec)?;
+    for i in 0..880 {
+        w.write_sample((i + 1) as f32 / 880.)?;
+    }
+    w.finalize()?;
+    // The clip ends at 880. Its echo on the insert, 1200 frames later, is
+    // all that plays in the loop and after the seek.
     let v = project(
         &db,
-        json!({"op":"create","files":{"Starter.rs":philoop_engine::batch::sha(&source)?},
-        "score":{"tracks":{"part":{"instruments":["key"]}},"instruments":{"key":{"op":"native","source":"Starter.rs","params":{"voice":"Pluck","delay":1200}}},
-        "notes":{"n":{"instrument":"key","span":[0,880],"velocity":96,"pitch":60}}}}),
+        json!({"op":"create","files":{"take.wav":philoop_engine::batch::sha(&take)?},
+        "score":{"tracks":{"part":{"effects":["echo"]}},
+        "effects":{"echo":{"op":"patch","graph":{"nodes":{
+            "dry":{"op":"input","channel":0},
+            "later":{"op":"delay","input":"dry","frames":1200},
+            "half":{"op":"control","value":0.5},
+            "wet":{"op":"mul","a":"later","b":"half"},
+            "echo":{"op":"add","a":"dry","b":"wet"}
+        },"outputs":["echo","echo"]}}},
+        "takes":{"t":"take.wav"},
+        "clips":{"n":{"take":"t","track":"part","span":[0,880]}}}}),
     )?;
     let token = v["token"].as_str().unwrap();
     let full = render(&db, token, 0, 48000, Registry::default())?;
+    assert!(full[1210..1600].iter().all(|x| x[0] > 0. && x[0] == x[1]));
     let mut p = Playback::open_bounded(&db, token, [1210, 1600], 16, 8, Registry::default(), 61)?;
     p.play(true);
     assert_eq!(p.read(780), full[1210..1600].repeat(2));

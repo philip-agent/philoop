@@ -2,8 +2,8 @@
 //! and a native Close, without relying on export or disk speed.
 use super::*;
 
-/// A new song with Glass Keys playing into Master, which Sound source and
-/// controls shows.
+/// A new song with a lowpass on Master, which Sound source and controls
+/// shows.
 fn new_song() -> Desktop {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Desk::default();
@@ -13,9 +13,31 @@ fn new_song() -> Desktop {
     );
     request(
         &mut agent,
-        json!({"op":"add_channel","token":new["token"],"kind":"instrument","voice":"Glass Keys"}),
+        json!({"op":"add_effect","token":new["token"],"insert":"master","kind":"lowpass"}),
     );
     desktop(dir)
+}
+
+/// Clicks each label in turn where the next frame paints it, as a hand
+/// opens a menu and picks an item.
+fn click_texts(d: &mut Desktop, labels: &[&str]) {
+    for label in labels {
+        for _ in 0..4 {
+            d.frame(vec![]);
+        }
+        let at = d
+            .frame_output(vec![], false)
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                Shape::Text(t) if t.galley.text().starts_with(label) => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        d.click(at);
+    }
 }
 
 fn batch(d: &mut Desktop, n: usize) {
@@ -147,26 +169,13 @@ fn close_during_failed_save_or_multiple_reply_batches() {
     }
 }
 
+/// A C++ insert draft on Master, its build released as the window closes.
 fn failed_draft_on_close(text: &str) {
     let mut d = new_song();
     let token = d.app.song.as_ref().unwrap().token.clone();
     d.app.send(json!({"op":"source"}));
     d.saved();
-    for _ in 0..4 {
-        d.frame(vec![]);
-    }
-    let replacement = d
-        .frame_output(vec![], false)
-        .shapes
-        .into_iter()
-        .find_map(|s| match s.shape {
-            Shape::Text(t) if t.galley.text().starts_with("Draft C replacement") => {
-                Some(t.pos + t.galley.size() * 0.5)
-            }
-            _ => None,
-        })
-        .unwrap();
-    d.click(replacement);
+    click_texts(&mut d, &["More insert drafts", "Lift (C++)"]);
     d.app.bench.source = text.into();
     for _ in 0..4 {
         d.frame(vec![]);
@@ -202,9 +211,9 @@ fn close_on_empty_draft_release_clears_the_wait() {
 }
 
 #[test]
-#[ignore = "compile a deliberately malformed C fixture with approved tools"]
+#[ignore = "compile a deliberately malformed C++ fixture with approved tools"]
 fn close_on_failed_compile_release_clears_the_wait() {
-    failed_draft_on_close("this is a malformed C draft");
+    failed_draft_on_close("this is a malformed C++ draft");
 }
 
 #[test]
@@ -250,7 +259,7 @@ fn failed_save_and_draft_cannot_be_dismissed_by_prior_input() {
     for _ in 0..4 {
         d.frame(vec![]);
     }
-    d.click(d.app.bench.python_instrument.unwrap().center());
+    d.click(d.app.bench.python_insert.unwrap().center());
     d.app.bench.source.clear();
     for _ in 0..4 {
         d.frame(vec![]);

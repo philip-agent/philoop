@@ -2,8 +2,7 @@
 //! Stop bypasses both queues, including during cold open and output admission.
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
-use philoop::starter;
-use philoop_music::{Output, Session, Stop};
+use philoop_music::{Output, Session, Stop, Voice};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -505,7 +504,7 @@ impl Worker {
         if self.stop.epoch() == epoch {
             self.session.audition_voice(
                 epoch,
-                Arc::new(starter::Reference(pitch, rate)),
+                Arc::new(Reference(pitch, rate)),
                 rate * 18 / 100,
             )?;
         }
@@ -760,5 +759,16 @@ impl Worker {
             _ => bail!("Unknown edit"),
         }
         Ok(edits)
+    }
+}
+
+/// A short sine at a MIDI pitch, played on its own to preview a pitch.
+struct Reference(f64, u64);
+impl Voice for Reference {
+    fn sample(&self, age: u64) -> [f32; 2] {
+        let t = age as f64 / self.1 as f64;
+        let envelope = (t * 200.).min(1.).min(((0.18 - t) * 100.).max(0.));
+        let hz = 440. * 2f64.powf((self.0 - 69.) / 12.);
+        [(0.08 * envelope * (std::f64::consts::TAU * hz * t).sin()) as f32; 2]
     }
 }

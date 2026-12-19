@@ -225,9 +225,8 @@ pub(crate) fn visual(e: &Value) -> bool {
     }
 }
 
-pub(crate) fn live_parameters(kind: &str, node: &Value) -> bool {
-    (node["op"] == "processor" || (kind == "instruments" && node["op"] == "stock"))
-        && node["params"].is_object()
+pub(crate) fn live_parameters(node: &Value) -> bool {
+    node["op"] == "processor" && node["params"].is_object()
 }
 
 pub(crate) fn routing(e: &Value) -> bool {
@@ -794,9 +793,6 @@ impl Score {
             return Ok(());
         }
         if matches!(kind, "instruments" | "effects") {
-            if kind == "instruments" && v["op"] == "stock" {
-                return crate::stock::validate(v);
-            }
             ensure!(
                 v["op"] == "processor",
                 "incremental controls require an isolated processor"
@@ -825,7 +821,7 @@ impl Score {
             ensure!(
                 matches!(
                     self.raw["instruments"][inst]["op"].as_str(),
-                    Some("native" | "stock" | "processor")
+                    Some("native" | "processor")
                 ),
                 "unknown note instrument {inst}"
             );
@@ -955,8 +951,8 @@ impl Score {
         }
         if matches!(kind, "instruments" | "effects") {
             ensure!(
-                live_parameters(kind, &self.raw[kind][id]),
-                "Live controls require a processor or stock instrument with params"
+                live_parameters(&self.raw[kind][id]),
+                "Live controls require a processor with params"
             );
         }
         let routed = kind == "clips" && (p.len() == 2 || p[2] == "track" || p[2] == "take");

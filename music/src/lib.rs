@@ -9,7 +9,6 @@ pub mod listening;
 pub mod midi;
 pub mod mixer;
 pub mod playlist;
-pub mod starter;
 pub mod takes;
 pub use alignment::calibrate;
 pub use listening::{analyze, compare_phrases};
@@ -30,7 +29,6 @@ mod evidence;
 mod meter;
 mod rides;
 mod score;
-mod stock;
 mod store;
 mod time;
 

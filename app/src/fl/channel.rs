@@ -968,14 +968,6 @@ impl Studio {
                 self.pages
                     .probe(&format!("param-{id}-{key}"), response.rect.center());
                 released(&response, number).map(Value::from)
-            } else if key == "wave" && spec["op"] == "stock" {
-                let mut next = None;
-                for wave in ["sine", "triangle", "saw", "square", "noise"] {
-                    if ui.selectable_label(value == wave, wave).clicked() {
-                        next = Some(json!(wave))
-                    }
-                }
-                next
             } else {
                 ui.monospace(value.to_string());
                 None

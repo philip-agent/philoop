@@ -1218,7 +1218,6 @@ fn gallery(g: &mut Gallery, ui: &mut Ui) {
                 "FILE" => &[
                     ("New", "Ctrl+N"),
                     ("Open…", "Ctrl+O"),
-                    ("Open demo song", ""),
                     ("Save", "Ctrl+S"),
                     ("Save as…", ""),
                     ("Export WAV…", "Ctrl+E"),

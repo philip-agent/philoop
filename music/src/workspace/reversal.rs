@@ -57,7 +57,7 @@ pub(super) fn controls(edits: &[Value], score: &Value) -> bool {
             && p[2] == "params"
             && matches!(
                 score[p[0].as_str().unwrap()][p[1].as_str().unwrap()]["op"].as_str(),
-                Some("processor" | "native" | "stock")
+                Some("processor" | "native")
             )
     })
 }

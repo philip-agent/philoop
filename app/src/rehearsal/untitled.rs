@@ -246,8 +246,10 @@ fn closing_asks_before_an_edited_untitled_song_goes() {
 fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_songs() {
     let mut d = launch();
     // A Kick Sampler, a kick in Pattern 1 and its clip on the Playlist.
+    let kick = d.dir.path().join("Kick.wav");
+    fixture::write_sound(&kick, "Kick").unwrap();
     for cmd in [
-        json!({"op":"add_channel","kind":"sampler","voice":"Kick"}),
+        json!({"op":"add_channel","file":kick}),
         json!({"op":"notes","pattern":"pattern-1","set":{"one":
             {"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":110}}}),
         json!({"op":"place","pattern":"pattern-1","track":1,"tick":0}),
@@ -296,7 +298,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
         v["token"].as_str().unwrap(),
         0,
         9600,
-        philoop::starter::registry(),
+        philoop_music::Registry::default(),
     )
     .unwrap();
     assert!(reference.iter().any(|f| f[0].abs() > 0.01));

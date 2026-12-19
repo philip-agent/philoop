@@ -857,7 +857,7 @@ fn the_playlist_view_follows_the_tempo_map_and_fl_studios_model() -> Result<()> 
             "2":{"mute":true,"gain":0.5}
         },
         "effects":{"warm":{"op":"patch","graph":{"nodes":{},"outputs":[]}}},
-        "instruments":{"keys":{"op":"stock"}},
+        "instruments":{"keys":{"op":"native","source":"Keys.rs"}},
         "takes":{"Kick":"kick.wav"},
         "clips":{"loop":{"take":"Kick","span":[0,24000],"lane":3,"track":"2"}},
         "playlist":{

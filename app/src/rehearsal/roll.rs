@@ -10,7 +10,7 @@ use crate::windows::Win;
 use philoop_music::playlist::{Note, STEP};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// After Hours' Glass on Glass Keys, in a Piano roll filling the
+/// The fixture song's Glass on Keys, in a Piano roll filling the
 /// workspace, as a musician would make it for room.
 fn glass() -> Desktop {
     roll("glass", "keys")
@@ -33,7 +33,7 @@ fn events<'a>(d: &'a Desktop, pattern: &str) -> &'a BTreeMap<String, Note> {
 fn note(d: &Desktop, key: &str) -> Option<Note> {
     events(d, "glass").get(key).cloned()
 }
-/// The one note of Glass that After Hours did not have.
+/// The one note of Glass that the fixture song did not have.
 fn added(d: &Desktop) -> Note {
     let mut new = events(d, "glass")
         .iter()
@@ -118,8 +118,8 @@ fn texts(d: &mut Desktop) -> Vec<String> {
         .collect()
 }
 
-/// What Glass Keys plays for a pitch you press, as the Piano roll plays a
-/// key or a note, heard through a separate session.
+/// What the Keys Sampler plays for a pitch you press, as the Piano roll
+/// plays a key or a note, heard through a separate session.
 fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
     let path = d.workspace();
     let mut s = Session::open_native(&path, "check", philoop_music::Stop::default()).unwrap();
@@ -134,7 +134,7 @@ fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
         ..Default::default()
     };
     assert!(s
-        .audition_note(0, &note, &philoop::starter::registry())
+        .audition_note(0, &note, &philoop_music::Registry::default())
         .unwrap());
     let audio = s.pull(frames).unwrap();
     assert!(audio.iter().any(|x| x[0].abs() > 0.01));
@@ -165,7 +165,7 @@ fn the_piano_roll_shows_the_selected_channel_in_the_current_pattern() {
     d.app.select_pattern("glass");
     d.app.select_channel("keys");
     let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t == "Piano roll - Glass Keys"));
+    assert!(shown.iter().any(|t| t == "Piano roll - Keys"));
     assert!(shown.iter().any(|t| t == "C5"));
     assert!(at(&d, "hit-key1").y > at(&d, "hit-key2").y);
 }
@@ -493,7 +493,7 @@ fn a_note_or_key_you_press_plays_and_lights_up() {
     d.button(key, false);
     d.frame(vec![]);
     assert_eq!(d.app.roll_held(), None);
-    // The note rings out its length and release, then stops.
+    // The Sampler plays its tone to the end, then stops.
     d.pull(48000);
     // Ctrl+click selects that key's notes in silence.
     press(
@@ -713,8 +713,8 @@ fn space_loops_the_pattern_on_its_own_in_pat() {
     let x = at(&d, "roll-cursor").x;
     let half = at(&d, "roll-bar-1").x + 8. * cell(&d);
     assert!((x - half).abs() < 0.5, "{x} {half}");
-    // A note removed while it loops is gone from the next pass. As in FL
-    // Studio, the pass before rings on into it, like a loop's second pass.
+    // A note removed while it loops is gone from the next pass, which plays
+    // as a loop's second pass does.
     let t = token(&d);
     let key4 = at(&d, "hit-key4");
     right_click(&mut d, key4);
@@ -944,7 +944,7 @@ fn ghost_notes_show_other_channels_and_a_double_right_click_swaps_to_one() {
 #[test]
 fn the_channel_menu_ticks_channels_with_notes_and_switches_the_roll() {
     let mut d = glass();
-    // Sub Bass joins Glass.
+    // Bass joins Glass.
     let t = token(&d);
     d.app
         .fl_edit(json!({"op":"notes","pattern":"glass","set":{"low":
@@ -973,12 +973,12 @@ fn the_channel_menu_ticks_channels_with_notes_and_switches_the_roll() {
         .filter_map(|k| k.strip_prefix("roll-tick-"))
         .collect();
     assert_eq!(ticked, BTreeSet::from(["bass", "keys"]));
-    // Choosing Sub Bass shows its notes, with Glass Keys' as ghosts, and
-    // selects its insert, as FL Studio does.
+    // Choosing Bass shows its notes, with Keys' as ghosts, and selects its
+    // insert, as FL Studio does.
     click(&mut d, "roll-channel-bass");
     assert_eq!(d.app.fl.channel, "bass");
     assert_eq!(d.app.fl.insert, "6");
-    assert!(texts(&mut d).iter().any(|t| t == "Piano roll - Sub Bass"));
+    assert!(texts(&mut d).iter().any(|t| t == "Piano roll - Bass"));
     let probes = &d.app.pages.probes;
     assert!(probes.contains_key("hit-low") && probes.contains_key("ghost-key0"));
 }
@@ -1295,9 +1295,9 @@ fn scope_shared() {
 
 #[test]
 fn film_the_piano_roll() {
-    // After Hours' Glass on Glass Keys with a Sub Bass line as ghost notes
-    // and the answer selected, in the default workspace and filling it,
-    // with PHILOOP_TRACE_DIR set.
+    // The fixture song's Glass on Keys with a Bass line as ghost notes and
+    // the answer selected, in the default workspace and filling it, with
+    // PHILOOP_TRACE_DIR set.
     let mut d = pages::open();
     let t = token(&d);
     d.app.fl_edit(json!({"op":"notes","pattern":"glass","set":{

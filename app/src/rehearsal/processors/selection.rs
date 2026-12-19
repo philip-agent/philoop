@@ -359,9 +359,11 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
     let first = request(&mut agent, json!({"op":"new","bpm":120,"path":path}));
+    let keys = dir.path().join("Keys.wav");
+    super::super::fixture::write_sound(&keys, "Keys").unwrap();
     let first = request(
         &mut agent,
-        json!({"op":"add_channel","token":first["token"],"kind":"instrument","voice":"Glass Keys"}),
+        json!({"op":"add_channel","token":first["token"],"file":keys}),
     );
     let wav = dir.path().join("pulse.wav");
     fs::write(
@@ -382,11 +384,16 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         .clone();
     // Binary64 rounds this to 0.0088125, across the half-frame boundary.
     let beat: Value = serde_json::from_str("0.0088124999999999992").unwrap();
+    // At 120 BPM a tick is 25 frames, so tick 60 starts at frame 1500,
+    // past the clip's [211, 500] span and inside [1400, 3000].
     let saved = request(
         &mut agent,
         json!({"op":"edit","token":imported["token"],"edits":[
             {"path":["clips",id,"span"],"value":[{"beat":beat},500]},
-            {"path":["notes","later"],"value":{"instrument":"glass-keys","span":[1400,3000],"velocity":86,"pitch":64}}
+            {"path":["playlist","patterns","pattern-1","events","later"],
+             "value":{"channel":"keys","tick":60,"duration":240,"velocity":86,"pitch":64}},
+            {"path":["playlist","placements","pattern-1.1"],
+             "value":{"pattern":"pattern-1","tick":0,"track":2}}
         ]}),
     );
     let mut d = desktop(dir);
@@ -396,7 +403,10 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let neutral = json!({"path":["clips",id,"span"],"value":[{"beat":0.0088125},500]});
     let mixed = request(
         &mut agent,
-        json!({"op":"edit","token":saved["token"],"edits":[neutral,{"path":["notes","later","pitch"],"value":69}]}),
+        json!({"op":"edit","token":saved["token"],"edits":[
+            neutral,
+            {"path":["playlist","patterns","pattern-1","events","later","pitch"],"value":69}
+        ]}),
     );
     d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == mixed["token"]);
     let after = hear(&mut d);

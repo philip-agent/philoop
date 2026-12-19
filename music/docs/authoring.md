@@ -277,5 +277,4 @@ and approve its identity explicitly.
 
 Use `play_graph` with the approved identities to expand each compiled instrument
 lane and effect into a Philoop stage. See [offline tools](listening.md) for the
-engine version requirement. Stock voices and host kernels require the native
-session.
+engine version requirement. Host kernels require the native session.

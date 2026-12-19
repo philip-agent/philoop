@@ -1,6 +1,5 @@
 //! FL Studio's Channel rack, Playlist and Mixer: what plays live sounds
-//! exactly as a fresh render. Synthetic stock voices and WAVs only; no
-//! device or compiler.
+//! exactly as a fresh render. Synthetic WAVs only; no device or compiler.
 use anyhow::{ensure, Result};
 use philoop_music::{
     apply_edits, playlist::Playlist, project, render, Levels, Output, Registry, Session, Stop,
@@ -36,9 +35,26 @@ fn channel(name: &str, position: u64, volume: f64, pan: f64) -> Value {
     json!({"name":name,"position":position,"volume":volume,"pan":pan,"mute":false,"solo":false})
 }
 
-/// Glass on insert 1 and the Kick Sampler on insert 2. The Hat Sampler and
-/// the Bass play straight into Master, whose effect halves the whole mix.
-/// Pocket plays twice on Playlist track 1, Glass once on track 2.
+/// The Glass and Bass takes: a second of a fading 800 Hz square at C5, and
+/// a quarter second of a fading 200 Hz square that its C3 note slows to a
+/// second.
+fn tones(dir: &Path) -> Result<(String, String)> {
+    let glass = wav(
+        dir,
+        "glass.wav",
+        (0..48000).map(|i| 0.3 * (1. - i as f32 / 48000.) * if i % 60 < 30 { 1. } else { -1. }),
+    )?;
+    let bass = wav(
+        dir,
+        "bass.wav",
+        (0..12000).map(|i| 0.25 * (1. - i as f32 / 12000.) * if i % 240 < 120 { 1. } else { -1. }),
+    )?;
+    Ok((glass, bass))
+}
+
+/// The Glass Sampler on insert 1 and the Kick Sampler on insert 2. The Hat
+/// and Bass Samplers play straight into Master, whose effect halves the
+/// whole mix. Pocket plays twice on Playlist track 1, Glass once on track 2.
 fn studio(dir: &Path) -> Result<Value> {
     let kick = wav(
         dir,
@@ -50,25 +66,22 @@ fn studio(dir: &Path) -> Result<Value> {
         "hat.wav",
         (0..2400).map(|i| 0.3 * (1. - i as f32 / 2400.) * if i % 6 < 3 { 1. } else { -1. }),
     )?;
+    let (glass, bass) = tones(dir)?;
     Ok(json!({
-        "files":{"kick.wav":kick,"hat.wav":hat},
+        "files":{"kick.wav":kick,"hat.wav":hat,"glass.wav":glass,"bass.wav":bass},
         "score":{
             "tempo":[[0,120]],
             "tracks":{
-                "1":{"name":"Glass","instruments":["glass"],"gain":0.8,"pan":-0.25},
+                "1":{"name":"Glass","gain":0.8,"pan":-0.25},
                 "2":{"name":"Drums","gain":0.9},
-                "backing":{"instruments":["bass"],"gain":0.75,"effects":["half"]}
-            },
-            "instruments":{
-                "glass":{"op":"stock","params":{"wave":"triangle","release":0.05}},
-                "bass":{"op":"stock","params":{"wave":"square","gain":0.1,"release":0.02}}
+                "backing":{"gain":0.75,"effects":["half"]}
             },
             "effects":{"half":{"op":"patch","graph":{"nodes":{
                 "l":{"op":"input","channel":0},"r":{"op":"input","channel":1},
                 "g":{"op":"control","value":0.5},
                 "a":{"op":"mul","a":"l","b":"g"},"b":{"op":"mul","a":"r","b":"g"}
             },"outputs":["a","b"]}}},
-            "takes":{"Kick":"kick.wav","Hat":"hat.wav"},
+            "takes":{"Kick":"kick.wav","Hat":"hat.wav","Glass":"glass.wav","Bass":"bass.wav"},
             "playlist":{
                 "channels":{
                     "kick":channel("Kick", 0, 1.1, 0.),
@@ -78,7 +91,9 @@ fn studio(dir: &Path) -> Result<Value> {
                 },
                 "samplers":{
                     "kick":{"track":"2","take":"Kick","frames":4800},
-                    "hat":{"track":"backing","take":"Hat","frames":2400}
+                    "hat":{"track":"backing","take":"Hat","frames":2400},
+                    "glass":{"track":"1","take":"Glass","frames":48000},
+                    "bass":{"track":"backing","take":"Bass","frames":12000}
                 },
                 "patterns":{
                     // The kick on C5 and C6, the hat on C4 and C5.
@@ -245,7 +260,20 @@ fn channels_inserts_and_master_play_live_as_rendered() -> Result<()> {
 fn the_graph_mirrors_the_channel_stage_and_master() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.sqlite");
-    let v = create(&db, &studio(dir.path())?)?;
+    // Glass is an instrument that plays notes here, a caller's native
+    // processor. Building the graph runs no processor.
+    let mut song = studio(dir.path())?;
+    let source = dir.path().join("glass.rs");
+    std::fs::write(&source, "caller-supplied test instrument")?;
+    song["files"]["glass.rs"] = json!(philoop_engine::batch::sha(&source)?);
+    let score = &mut song["score"];
+    score["playlist"]["samplers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("glass");
+    score["instruments"] = json!({"glass":{"op":"native","source":"glass.rs"}});
+    score["tracks"]["1"]["instruments"] = json!(["glass"]);
+    let v = create(&db, &song)?;
     let nodes = &v["project"]["nodes"];
     // Each channel sums its sound in stereo, then applies volume and pan.
     let glass = &nodes["score/channel/glass"];
@@ -458,7 +486,7 @@ fn a_channel_knob_turned_during_playback_is_heard_without_a_rebuild() -> Result<
     )?;
     assert!(s.prepared() && s.status()["playing"] == true);
     heard.extend(s.pull(28000)?);
-    // Solo the kick: Glass's release and the hat stop.
+    // Solo the kick: the rest of Glass and the Bass stop.
     commit(&mut s, "solo", json!([knob("kick", "solo", json!(true))]))?;
     heard.extend(s.pull(30000)?);
     // Holding the kick's pan knob is heard before it is saved, on the
@@ -509,16 +537,17 @@ fn a_channel_knob_turned_during_playback_is_heard_without_a_rebuild() -> Result<
     Ok(())
 }
 
-/// Glass on insert 1, the Kick Sampler on insert 2 and the Bass straight
-/// into Master, with no effects. Each channel plays alone through its
-/// insert, so the insert's stem before its fader is the channel. All three
-/// play in the first beat of each of five bars.
+/// The Glass Sampler on insert 1, the Kick Sampler on insert 2 and the Bass
+/// Sampler straight into Master, with no effects. Each channel plays alone
+/// through its insert, so the insert's stem before its fader is the
+/// channel. All three play in the first beat of each of five bars.
 fn trio(dir: &Path) -> Result<Value> {
     let kick = wav(
         dir,
         "kick.wav",
         (0..4800).map(|i| 0.8 * (1. - i as f32 / 4800.) * if i % 40 < 20 { 1. } else { -1. }),
     )?;
+    let (glass, bass) = tones(dir)?;
     let bars = |pattern: &'static str, track: u64| {
         (0..5u64).map(move |bar| {
             (
@@ -530,26 +559,26 @@ fn trio(dir: &Path) -> Result<Value> {
     let placements: serde_json::Map<String, Value> =
         bars("pocket", 1).chain(bars("glass", 2)).collect();
     Ok(json!({
-        "files":{"kick.wav":kick},
+        "files":{"kick.wav":kick,"glass.wav":glass,"bass.wav":bass},
         "score":{
             "tempo":[[0,120]],
             "tracks":{
-                "1":{"name":"Glass","instruments":["glass"],"gain":0.8,"pan":-0.25},
+                "1":{"name":"Glass","gain":0.8,"pan":-0.25},
                 "2":{"name":"Drums","gain":0.9,"pan":0.5},
-                "backing":{"instruments":["bass"],"gain":0.75,"pan":0.1}
+                "backing":{"gain":0.75,"pan":0.1}
             },
-            "instruments":{
-                "glass":{"op":"stock","params":{"wave":"triangle","release":0.05}},
-                "bass":{"op":"stock","params":{"wave":"square","gain":0.1,"release":0.02}}
-            },
-            "takes":{"Kick":"kick.wav"},
+            "takes":{"Kick":"kick.wav","Glass":"glass.wav","Bass":"bass.wav"},
             "playlist":{
                 "channels":{
                     "kick":channel("Kick", 0, 1.1, 0.),
                     "glass":channel("Glass", 1, 0.9, 0.3),
                     "bass":channel("Bass", 2, 0.6, -0.5)
                 },
-                "samplers":{"kick":{"track":"2","take":"Kick","frames":4800}},
+                "samplers":{
+                    "kick":{"track":"2","take":"Kick","frames":4800},
+                    "glass":{"track":"1","take":"Glass","frames":48000},
+                    "bass":{"track":"backing","take":"Bass","frames":12000}
+                },
                 "patterns":{
                     "pocket":{"name":"Pocket","events":{
                         "k1":{"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":127},
@@ -847,7 +876,7 @@ fn songs_with_an_earlier_playlist_are_refused_untouched() -> Result<()> {
     let error = create(
         &db,
         &json!({"score":{"tracks":{"keys":{"instruments":["piano"]}},
-            "instruments":{"piano":{"op":"stock"}},
+            "instruments":{"piano":{"op":"native","source":"piano.rs"}},
             "playlist":{"patterns":{"riff":{"name":"Riff","track":"keys","length":3840,"events":{}}},
                 "placements":{"one":{"pattern":"riff","tick":0}},"samplers":{},"markers":{},"renders":{}}}}),
     )
@@ -1147,7 +1176,7 @@ fn solo_by_muting_slots_inserts_and_clone_channel() -> Result<()> {
             "4": {"locked": true, "mute": false},
             "backing": {}
         },
-        "instruments": {"lead": {"op": "stock", "params": {"wave": "saw"}}},
+        "instruments": {"lead": {"op": "native", "source": "lead.rs"}},
         "playlist": {
             "channels": {
                 "lead": json!(philoop_music::playlist::Channel::new("Lead", 0)),

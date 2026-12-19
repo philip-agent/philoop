@@ -38,25 +38,39 @@ fn typed_python_panel() {
     let path = dir.path().join("test.sqlite");
     let mut agent = Desk::default();
     let new = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
+    let original = include_str!("../../templates/flare.py");
+    let mut initial_spec = philoop::typed::template("instrument").unwrap();
+    initial_spec["source"] = json!(original.replace("0.54", "0.18"));
+    let reviewed = request(
+        &mut agent,
+        json!({"op":"digest","spec":initial_spec,"dependencies":{}}),
+    );
     let new = request(
         &mut agent,
-        json!({"op":"add_channel","token":new["token"],"kind":"instrument","voice":"Glass Keys","id":"01"}),
+        json!({"op":"change","token":new["token"],"processors":[
+            {"id":"01","spec":initial_spec,"authorized_digest":reviewed["digest"],"voices":8,"release":1400,"params":{"edge":0.3}}
+        ],"edits":[
+            {"path":["tracks","backing"],"value":{"instruments":["01"]}},
+            {"path":["playlist","channels","01"],"value":{"name":"01","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}}
+        ]}),
     );
     let mut d = desktop(dir);
     request(&mut agent, json!({"op":"open","path":d.workspace()}));
-    let old_source = field_text(&new["score"]["instruments"]["01"]["source"]);
-    let starter_file = path.parent().unwrap().join(&old_source);
-    let old_bytes = fs::read(&starter_file).unwrap();
+    for id in new["identities"].as_array().unwrap() {
+        d.app.send(json!({"op":"authorize","identity":id}));
+        d.saved();
+    }
+    let initial_file = std::path::PathBuf::from(field_text(&new["source_files"][0]));
+    let old_bytes = fs::read(&initial_file).unwrap();
     let note = request(
         &mut agent,
         json!({"op":"edit","token":new["token"],"edits":[{"path":["notes","attack"],"value":{"pitch":58,"instrument":"01","span":[2400,24000],"velocity":104}}]}),
     );
     d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == note["token"]);
-    let starter = hear(&mut d);
+    let initial = hear(&mut d);
     panel(&mut d);
     assert_eq!(d.app.bench.source.as_bytes(), old_bytes);
     d.click(d.app.bench.python_instrument.unwrap().center());
-    let original = include_str!("../../templates/flare.py");
     assert_eq!(d.app.bench.source, original);
     let file = d.dir.path().join("original.py");
     fs::write(&file, original).unwrap();
@@ -70,7 +84,7 @@ fn typed_python_panel() {
         original
     );
     let voice = hear(&mut d);
-    assert_ne!(voice, starter);
+    assert_ne!(voice, initial);
     assert!(voice[..2400].iter().all(|s| *s == [0.; 2]));
     panel(&mut d);
     let invalid = "# test only\nimport numpy as np\n";
@@ -186,7 +200,7 @@ fn typed_python_panel() {
     d.wait(|a| !a.playing);
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     assert_eq!(d.status()["playing"], false);
-    assert_eq!(fs::read(starter_file).unwrap(), old_bytes);
+    assert_eq!(fs::read(initial_file).unwrap(), old_bytes);
     assert_eq!(fs::read(file).unwrap(), original.as_bytes());
     let texts: Vec<_> = fs::read_dir(d.workspace().parent().unwrap())
         .unwrap()
@@ -202,52 +216,12 @@ fn typed_python_panel() {
 }
 
 #[test]
-fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
-    let mut agent = Desk::default();
-    let first = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
-    let first = request(
-        &mut agent,
-        json!({"op":"add_channel","token":first["token"],"kind":"instrument","voice":"Glass Keys","id":"01"}),
-    );
-    let original = request(
-        &mut agent,
-        json!({"op":"edit","token":first["token"],"edits":[
-            {"path":["notes","n"],"value":{"pitch":57,"velocity":96,"instrument":"01","span":[128,8000]}}
-        ]}),
-    );
-    let mut d = desktop(dir);
-    request(&mut agent, json!({"op":"open","path":d.workspace()}));
-    let keys = hear(&mut d);
-    panel(&mut d);
-    assert_eq!(d.app.bench.source, philoop::starter::SOURCE);
-    d.click(d.app.bench.bass.unwrap().center());
-    d.frame(vec![]);
-    let (rect, enabled) = d.app.bench.save_controls.unwrap();
-    assert!(enabled);
-    d.click(rect.center());
-    let changed = follow(&mut d, &mut agent);
-    assert_eq!(
-        changed["score"]["instruments"]["01"]["params"]["voice"],
-        "Bass"
-    );
-    assert_eq!(changed["files"], original["files"]);
-    assert_ne!(keys, hear(&mut d));
-    let undo = d.app.bench.undo.clone().unwrap();
-    d.app.send(json!({"op":"processor_undo","target":undo}));
-    let restored = follow(&mut d, &mut agent);
-    assert_eq!(restored["score"], original["score"]);
-    assert_eq!(keys, hear(&mut d));
-}
-
-#[test]
 fn long_diagnostics_never_move_the_source_text() {
     use super::super::pages::open;
     let mut d = open();
     d.app.select_channel("keys");
     panel(&mut d);
-    d.click(d.app.bench.python_instrument.unwrap().center());
+    d.click(d.app.bench.python_insert.unwrap().center());
     for _ in 0..4 {
         d.frame(vec![]);
     }
@@ -287,16 +261,20 @@ fn typed_python_build_keeps_new_input_on_success_and_failure() {
     for _ in 0..4 {
         d.frame(vec![]);
     }
-    d.click(d.app.bench.python_instrument.unwrap().center());
+    d.click(d.app.bench.python_insert.unwrap().center());
     for _ in 0..4 {
         d.frame(vec![]);
     }
+    // Save the insert once so both iterations rebuild an existing processor.
+    d.click(d.app.bench.save.unwrap().center());
+    saved(&mut d);
+    assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
     for invalid in [true, false] {
         let old = token(&d);
         d.app.bench.source = if invalid {
             "import numpy".into()
         } else {
-            include_str!("../../templates/flare.py").into()
+            include_str!("../../templates/veil.py").replace("0.06", "0.08")
         };
         let original = d.app.bench.source.clone();
         for _ in 0..4 {
@@ -334,10 +312,11 @@ fn typed_python_build_keeps_new_input_on_success_and_failure() {
             assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
             assert_ne!(token(&d), old);
             let view = philoop::snapshot(&d.workspace(), None).unwrap();
-            assert_eq!(
-                view["score"]["instruments"]["keys"]["spec"]["source"],
-                original
-            );
+            assert!(view["score"]["effects"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["spec"]["source"] == original));
         }
     }
 }

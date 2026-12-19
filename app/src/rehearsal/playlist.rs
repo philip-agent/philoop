@@ -6,7 +6,7 @@ use super::*;
 use crate::fl::{Focus, Mode};
 use crate::windows::Win;
 
-/// A bar of After Hours at 120 BPM, in frames, and a bar in ticks.
+/// A bar of the fixture song at 120 BPM, in frames, and a bar in ticks.
 const BAR: u64 = 96000;
 const TICKS: f64 = 3840.;
 
@@ -14,7 +14,7 @@ fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
-/// After Hours with the Playlist in front.
+/// The fixture song with the Playlist in front.
 fn open() -> Desktop {
     let mut d = pages::open();
     front(&mut d);
@@ -387,8 +387,8 @@ fn double_click_opens_the_pattern_in_the_piano_roll_or_the_channel_rack() {
     assert_eq!(d.app.fl.pattern, "pocket");
     assert_eq!(d.app.fl.channel, "kick");
     assert_eq!(d.app.fl.windows.focused(), Some(&Win::PianoRoll));
-    // Glass's clip: Glass Keys has its notes, so the Piano roll shows it,
-    // with its insert.
+    // Glass's clip: Keys has its notes, so the Piano roll shows it, with
+    // its insert.
     front(&mut d);
     d.pause();
     let glass = spot(&d, 2, 1.5 * TICKS);
@@ -847,6 +847,22 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
 #[test]
 fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     let mut d = open();
+    // An echo after Colour on Keys' insert. A Sampler stops at the loop
+    // point, but its echoes ring on.
+    let echo = json!({"op":"patch","graph":{"nodes":{
+        "left":{"op":"input","channel":0},
+        "right":{"op":"input","channel":1},
+        "wet_l":{"op":"delay","input":"left","frames":18000,"feedback":0.5},
+        "wet_r":{"op":"delay","input":"right","frames":18000,"feedback":0.5},
+        "Left":{"op":"add","a":"left","b":"wet_l"},
+        "Right":{"op":"add","a":"right","b":"wet_r"}
+    },"outputs":["Left","Right"]}});
+    let t = token(&d);
+    d.app.fl_edit(json!({"op":"arrange","edits":[
+        {"path":["effects","echo"],"value":echo},
+        {"path":["tracks","4","effects"],"value":["colour","echo"]}
+    ]}));
+    settle(&mut d, &t);
     let t = token(&d);
     d.app
         .fl_edit(json!({"op":"delete_clip","placement":"glass.8"}));
@@ -975,8 +991,9 @@ fn a_new_song_grows_while_it_plays_and_the_timeline_runs_on() {
     assert!(d.app.repeat);
     d.app.repeat = false;
     // A Kick Sampler with a kick on the last sixteenth of Pattern 1.
-    d.app
-        .fl_edit_later(json!({"op":"add_channel","kind":"sampler","voice":"Kick"}));
+    let kick = d.dir.path().join("Kick.wav");
+    fixture::write_sound(&kick, "Kick").unwrap();
+    d.app.fl_edit_later(json!({"op":"add_channel","file":kick}));
     d.saved();
     d.app
         .fl_edit(json!({"op":"notes","pattern":"pattern-1","set":{"last":
@@ -1379,7 +1396,7 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
 
 #[test]
 fn film_the_playlist() {
-    // Stills of the Playlist with After Hours for review, with
+    // Stills of the Playlist with the fixture song for review, with
     // PHILOOP_TRACE_DIR: as it opens, and with a clip on its way.
     let mut d = open();
     d.frame(vec![Input::PointerGone]);

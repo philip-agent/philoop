@@ -94,7 +94,6 @@ impl Registry {
             .0
             .get(digest)
             .cloned()
-            .or_else(|| crate::starter::resolve(digest))
             .with_context(|| format!("no native processor registered for {name} ({digest})"))?;
         processor.admit(spec, &score.files)?;
         Ok(processor)
@@ -636,10 +635,6 @@ impl Audio {
                     id: dest,
                     effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
                 }),
-                Some("stock") => {
-                    self.instruments
-                        .insert(key.into(), (dest, Arc::new(crate::stock::Stock)));
-                }
                 Some("native") => {
                     ensure!(
                         spec.get("events")
@@ -734,7 +729,7 @@ impl Audio {
         self.scheduled.insert((kind.into(), key.into()), ids);
         Ok(())
     }
-    // Only routed native and stock instruments create individual hits.
+    // Only routed native instruments create individual hits.
     // Compiled instruments use their schedules. A disconnected alternative
     // stays in the score and has no destination, even on a live note edit.
     fn direct_voice(&self, score: &Score, key: &str) -> Result<bool> {
@@ -1047,22 +1042,6 @@ impl Audio {
                 }
             }
         }
-        // Stock voices are stateless functions of note age. Replace the
-        // affected hits at their original spans, including active releases.
-        // The control thread builds the replacement once per affected hit.
-        for (kind, inst) in keys {
-            if kind == "instruments"
-                && score.raw[kind][inst]["op"] == "stock"
-                && self.instruments.contains_key(inst)
-            {
-                for (note, row) in crate::arrange::rows(&score.raw, "notes")? {
-                    if row["instrument"] == *inst && !keys.contains(&("notes".into(), note.clone()))
-                    {
-                        edits.push(Edit::Put(self.hit(score, "notes", note)?));
-                    }
-                }
-            }
-        }
         for (kind, key) in keys {
             if matches!(
                 kind.as_str(),
@@ -1236,7 +1215,6 @@ impl Audio {
         ensure!(start < stop, "That note is shorter than a frame");
         let spec = &score.raw["instruments"][&n.channel];
         let p: Arc<dyn Processor> = match spec["op"].as_str() {
-            Some("stock") => Arc::new(crate::stock::Stock),
             Some("native") => registry
                 .find(score, spec)
                 .with_context(|| format!("instrument {}", n.channel))?,

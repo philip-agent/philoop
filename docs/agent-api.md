@@ -8,11 +8,11 @@ Read the executable path from `listening.philoop_agent` in a live harness reques
 
 ## Live audition and tailored controls
 
-For temporary sound changes use live `audition` with mixer faders, a channel's volume, pan, mute and solo, or existing stock and processor parameter maps. Try `{"op":"audition","token":"T","gesture":"try-wave","edits":[{"path":["instruments","low","params","wave"],"value":"square"}]}`, pull audio, then cancel or commit the gesture. For a note or a structural change use `preview` with proposed `edits`, `token`, `start` and `stop`. This computes a separate mix without changing the workspace or interrupting a monitor. Discard it or save with `arrange` and the checked token. Restart a monitor after external edits. For an existing patch, audition a single change to the insert's `effects` list. Reconnect it at the original slot. The running visit keeps its live tail and the next visit uses fresh history. A committed change still requires the agent to verify the latest head before another pull.
+For temporary sound changes use live `audition` with mixer faders, a channel's volume, pan, mute and solo, or an existing processor's parameters. Try `{"op":"audition","token":"T","gesture":"try-edge","edits":[{"path":["instruments","low","params","edge"],"value":0.6}]}`, pull audio, then cancel or commit the gesture. For a note or a structural change use `preview` with proposed `edits`, `token`, `start` and `stop`. This computes a separate mix without changing the workspace or interrupting a monitor. Discard it or save with `arrange` and the checked token. Restart a monitor after external edits. For an existing patch, audition a single change to the insert's `effects` list. Reconnect it at the original slot. The running visit keeps its live tail and the next visit uses fresh history. A committed change still requires the agent to verify the latest head before another pull.
 
 ### Tailor an instrument
 
-Set `playlist.panels.low` to `{"name":"Bass Synth","pins":["attack","release"]}` with `arrange`. The panel exposes real parameters and stock or declared defaults. Pinning alone leaves the signal unchanged. Extend the instrument through its source and approved build when a desired control does not yet exist. Group actual patch nodes into stages with paths such as `Input/Gain` and `Color/Shape/Drive/curve`, within the node ID size limit. Shared source tracing remains deferred.
+Set `playlist.panels.low` to `{"name":"Bass Synth","pins":["edge"]}` with `arrange`. The panel exposes the processor's real parameters and their declared defaults. Pinning alone leaves the signal unchanged. Extend the instrument through its source and approved build when a desired control does not yet exist. Group actual patch nodes into stages with paths such as `Input/Gain` and `Color/Shape/Drive/curve`, within the node ID size limit. Shared source tracing remains deferred.
 
 ## Playlist operations
 
@@ -20,15 +20,15 @@ Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MC
 
 Start with a new file in a writable directory. Replace T after every write with the latest returned token. Both interfaces can open the same database, including while the desktop is open. The desktop follows committed changes. On conflict inspect again and reconsider the edit.
 
-A Playlist song follows FL Studio 2026. Its Channel rack holds channels, each an instrument or a Sampler (default 78% / `-5.2 dB` channel volume and Circular panning law). Patterns hold notes for any channels. A pattern clip places a pattern on one of the Playlist's 500 tracks, and every clip of a pattern plays its notes (with optional trim offset/length, mute and clip groups). Each channel plays through one of the mixer's 500 inserts or straight into Master, and inserts can route to Master or to any acyclic send graph, with 25 fixed FX slots, per-slot wet/dry mix, stereo separation, polarity/swap/delay and a 3-band Track EQ. A new song is FL Studio's empty project: 140 BPM, one empty Sampler named Sampler on Master and an empty Pattern 1. The After Hours demo shows a whole song this way.
+A Playlist song follows FL Studio 2026. Its Channel rack holds channels, each an instrument or a Sampler (default 78% / `-5.2 dB` channel volume and Circular panning law). Patterns hold notes for any channels. A pattern clip places a pattern on one of the Playlist's 500 tracks, and every clip of a pattern plays its notes (with optional trim offset/length, mute and clip groups). Each channel plays through one of the mixer's 500 inserts or straight into Master, and inserts can route to Master or to any acyclic send graph, with 25 fixed FX slots, per-slot wet/dry mix, stereo separation, polarity/swap/delay and a 3-band Track EQ. A new song is FL Studio's empty project: 140 BPM, one empty Sampler named Sampler on Master and an empty Pattern 1. Philoop has no built-in instruments, so `add_channel` makes a Sampler, empty or playing your WAV or AIFF.
 
 ```jsonl
 {"op":"describe"}
 {"op":"new","path":"Beat.sqlite"}
-{"op":"add_channel","token":"T","kind":"sampler","voice":"Kick"}
-{"op":"add_channel","token":"T","kind":"instrument","voice":"Sub Bass"}
-{"op":"channel","token":"T","channel":"sub-bass","insert":2,"volume":0.8}
-{"op":"notes","token":"T","pattern":"pattern-1","set":{"one":{"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":110},"low":{"channel":"sub-bass","tick":960,"duration":960,"pitch":36,"velocity":100}}}
+{"op":"add_channel","token":"T","file":"kick.wav"}
+{"op":"add_channel","token":"T","file":"bass.wav"}
+{"op":"channel","token":"T","channel":"bass","insert":2,"volume":0.8}
+{"op":"notes","token":"T","pattern":"pattern-1","set":{"one":{"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":110},"low":{"channel":"bass","tick":960,"duration":960,"pitch":60,"velocity":100}}}
 {"op":"place","token":"T","pattern":"pattern-1","track":1,"tick":0}
 {"op":"place","token":"T","pattern":"pattern-1","track":1,"tick":3840}
 {"op":"make_unique","token":"T","placement":"pattern-1.2"}
@@ -36,7 +36,7 @@ A Playlist song follows FL Studio 2026. Its Channel rack holds channels, each an
 {"op":"listen","token":"T","arguments":{"start":0,"stop":192000}}
 ```
 
-These lines add a Kick Sampler and the Sub Bass voice, send the bass to insert 2, write a kick and a bass note into Pattern 1 and place it twice. Make unique gives the second clip its own copy, Pattern 1 #2, and its bass note goes, so only the first bar has bass. Each operation that makes something returns its ID as `id`. A Sampler plays its whole sample for each note, from C5 (pitch 60) at the sample's own speed, an octave up twice as fast, as FL Studio's Sampler does in Resample mode. Velocity sets its level and the note's length does not cut it.
+These lines add Samplers playing kick.wav and bass.wav, named kick and bass after their files, send the bass to insert 2, write a kick and a bass note into Pattern 1 and place it twice. Make unique gives the second clip its own copy, Pattern 1 #2, and its bass note goes, so only the first bar has bass. Each operation that makes something returns its ID as `id`. A Sampler plays its whole sample for each note, from C5 (pitch 60) at the sample's own speed, an octave up twice as fast, as FL Studio's Sampler does in Resample mode. Velocity sets its level and the note's length does not cut it.
 
 In the score, `playlist.channels` is the rack, with each channel's name, position, volume (`0` to `1.90328`, FL Studio's `+5.6 dB` taper with 78% / `~0.551` default), pan (`-1` to `1`), mute, solo, mute-lock, color, cut group (`cut_self`/`cut_by`), `swing_mix` and optional `group` (custom Channel rack filter group listed in `playlist.filter_groups`, or omitted for Unsorted). An instrument channel is `instruments/<id>`, routed by the insert whose `tracks/<n>/instruments` lists it. A Sampler is `playlist.samplers/<id>` with its insert as `track`, optional `take`, and Sampler controls (`start`, `length`, `pitch_cents`, `pitch_range`, `reverse`, `normalize`, `swap_stereo`, `invert_phase`). `tracks/backing` is Master; inserts `1..=500` carry `gain`, `pan`, `mute`, `solo`, `locked`, `color`, `dock`, `separator`, `fx_enabled`, `stereo_sep`, `swap_stereo`, `invert_phase`, `delay_samples`, 3-band `eq`, `sends`, and `effects`, while `playlist.fx/<id>` stores fixed slot (`0..=24`) and `mix` (`0..=1`). `playlist.patterns/<id>` has `name`, optional `color` and `length_steps` (`1..=512`), and `events` (each note has `channel`, `tick`, `duration`, `pitch`, `velocity`, `pan`, `mute`, `fine_pitch`, `release` and `color` `0..=15`). `playlist.placements/<id>` is a pattern clip with `pattern`, `tick`, Playlist `track`, and optional `offset`, `length`, `mute` and `group`. `playlist.tracks/<n>` names, mutes, locks, colors or locks-to-content a Playlist track. `playlist.swing`, `playlist.pan_law` and `playlist.inserts` store project main swing, panning law (`circular` or `triangular`) and visible insert count (`16..=500`). Markers count ticks. An audio clip is `clips/<id>` with its Playlist track as `lane` and its insert as `track`.
 
@@ -52,7 +52,7 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 
 | Command | Fields and result |
 | --- | --- |
-| `add_channel` | `kind` `sampler` or `instrument`, optional `voice`, `name`, `file`, `id`, `at` (0-based rack index, else appended) and `group` (existing filter group name). Plays into Master at FL's 78% default volume, centred. An instrument takes Glass Keys, Velvet Pad, Sub Bass or Ripple Arp; a Sampler takes Kick, Snare, Hat, a mono or stereo WAV or AIFF `file` at any valid sample rate (preserved natively and resampled live during playback, like FL Studio), or nothing for an empty Sampler. |
+| `add_channel` | A Sampler: optional `file`, a mono or stereo WAV or AIFF at any valid sample rate (preserved natively and resampled live during playback, like FL Studio), else an empty Sampler, and optional `name` (else the file's name or Sampler), `id`, `at` (0-based rack index, else appended) and `group` (existing filter group name). Plays into Master at FL's 78% default volume, centred. Philoop has no built-in instruments. |
 | `channel` | `channel` and any of `name`, `volume` (`0..=1.90328`), `pan`, `mute`, `solo`, `locked`, `color`, `cut_self`, `cut_by`, `swing_mix`, `group` (filter group name or `null` for Unsorted) and `insert` (`"master"` or `1..=500`). |
 | `solo_channel` | `channel`. FL Studio solo-by-muting (mutes other unlocked channels and restores the prior mute mask on toggle). |
 | `add_filter_group` | `name`. Creates a custom Channel rack filter group (sorted alphabetically; rejects `"All"` and `"Unsorted"`). |
@@ -128,7 +128,7 @@ A channel's knobs ride the same way, with paths like `["playlist","channels","ki
 {"op":"edit_history","token":"T"}
 ```
 
-Like FL Studio, every clip of a pattern plays its notes. To change one clip alone, make it unique first, as above for the last Pocket of After Hours. Its copy keeps the notes it had, so a later change to Pocket leaves it as it is. A listening window names a clip and one of its events, or a note or audio clip of the score.
+Like FL Studio, every clip of a pattern plays its notes. To change one clip alone, make it unique first, as above for the second clip of Pattern 1. Its copy keeps the notes it had, so a later change to Pattern 1 leaves it as it is. A listening window names a clip and one of its events, or a note or audio clip of the score.
 
 Use `sequence` with an operations array and one outer token. Check `outcomes` for each result, with any new `id`, and `failed_index` and `stopped` for a partial failure. Only new edits appear in `receipts`. The current `token` also identifies an unchanged score. Use `edit_token` for a new edit and check `changed` before claiming it. Read the two `edit_history` arrays for Undo and Redo targets in stack order. Desktop shortcuts (`Ctrl+Z`/`Ctrl+Y`) follow the musician's history. Use `route_effect` with `track`, `effect` and `connected` to park and restore an effect at its place in the chain.
 
@@ -137,14 +137,12 @@ For a warmed stereo WAV use render with out, token, start, stop and one target s
 ## Try a change
 
 1. Add notes with `notes` through the agent interface. Press **Space** to hear them and stop.
-2. Select a channel in the Channel rack, which selects its insert, or an insert in the Mixer. Choose **OPTIONS → Sound source and controls…**. The original starter source is readable here. **Draft C replacement** targets the selected instrument ID, preserving its notes. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool. **Reset draft** restores the saved processor at the displayed ID. For an unsaved insert, Reset restores its template and keeps its new ID and track assignment.
+2. Select a channel in the Channel rack, which selects its insert, or an insert in the Mixer. Choose **OPTIONS → Sound source and controls…**. For an instrument channel, **Draft C replacement** targets the selected instrument ID, preserving its notes. Philoop has no built-in instruments, so a Sampler offers effect drafts only. **Draft Faust insert** adds a new effect at the end of the selected track. Both buttons load text for review. Neither runs a tool. **Reset draft** restores the saved processor at the displayed ID. For an unsaved insert, Reset restores its template and keeps its new ID and track assignment.
 3. Review the target ID and track assignments. Inspect the code, saved controls and inline dependencies. You can edit these sources, the voice count, release length and the level multiplier for note velocity. For trusted code only, choose **Trust source, build, check and save**. This lets local compilers read your files. Philoop constructs the proposed score and runs it through the Manual session in 128-frame blocks until the end. Adoption requires the same checked digest and workspace token, and repeats admission before the transaction. Any error keeps the current state. Build attempts retain a unique `philoop-*.draft.json` beside the workspace.
 4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in **OPTIONS**. These buttons remember this window's latest sound change. Later note edits survive. If another writer changed that same sound, review the new version before continuing.
 5. After reopening, review each processor and approve its exact saved build for this session. The identity covers source and compiled archive. Only trust builds with known provenance. An offline hash is not evidence that a compiler produced a particular binary from the displayed text. Ctrl+Z continues to target this editor's gestures.
 
-**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. The desktop and score CLI share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Philoop. Arbitrary native source requires a host with its own explicit registration.
-
-Philoop’s separate `stock` instruments show their **Score declaration**. The panel has no wave sliders for them. Use a checked score edit for stock parameters. After another writer changes a sound choose **Reload current source** to refresh the open panel before editing. For a new algorithm, draft a replacement. For effects try **More insert drafts**, with [Dusk](../app/src/templates/dusk.json) in Rust, [Lift](../app/src/templates/lift.json) in C++ and [Cross](../app/src/templates/cross.json) in Cmajor.
+After another writer changes a sound choose **Reload current source** to refresh the open panel before editing. For a new algorithm, draft a replacement. For effects try **More insert drafts**, with [Dusk](../app/src/templates/dusk.json) in Rust, [Lift](../app/src/templates/lift.json) in C++ and [Cross](../app/src/templates/cross.json) in Cmajor.
 
 ## Write a sound in Python (typed)
 
@@ -165,13 +163,13 @@ Use `philoop::Desk` for the same operations as the standalone agent. Supply path
 ```rust
 use philoop::{Desk, field};
 use serde_json::json;
-fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
+fn sketch(path: &std::path::Path, wav: &std::path::Path) -> anyhow::Result<()> {
     let mut desk = Desk::default();
     let first = desk.request(&json!({"op":"new","path":path}), false)?;
     let keys = desk.request(&json!({"op":"add_channel","token":first["token"],
-        "kind":"instrument","voice":"Glass Keys"}), false)?;
+        "file":wav,"name":"Keys"}), false)?;
     let notes = desk.request(&json!({"op":"notes","token":keys["token"],"pattern":"pattern-1",
-        "set":{"answer":{"channel":"glass-keys","tick":0,"duration":960,"pitch":69,"velocity":88}}}), false)?;
+        "set":{"answer":{"channel":keys["id"],"tick":0,"duration":960,"pitch":69,"velocity":88}}}), false)?;
     let placed = desk.request(&json!({"op":"place","token":notes["token"],
         "pattern":"pattern-1","track":1,"tick":0}), false)?;
     let pcm = desk.preview(field(&placed,"token")?, &json!([15000,19000]))?;
@@ -191,7 +189,7 @@ Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line.
 {"op":"inspect"}
 ```
 
-`new` always takes a path, so an agent's song is never untitled. Without `bpm` a Playlist song starts at 140 BPM, like an empty FL Studio project. The After Hours demo keeps its 120 BPM and `playlist:false` starts at 108. `bpm` takes 10 to 522 with up to three decimals.
+`new` always takes a path, so an agent's song is never untitled. Without `bpm` a Playlist song starts at 140 BPM, like an empty FL Studio project, and an empty `playlist:false` score at 108. `bpm` takes 10 to 522 with up to three decimals.
 
 A song has no length setting. The view reports `frames`, the bar line after the end of the last pattern clip, audio clip, note, section, marker or automation point. A Sampler's sample, releases and echoes ring on past it. An edit that places music after the end makes the song longer, and removing the last music makes it shorter. Undo restores the earlier length. `listen`, `preview` and `export` ranges can reach past the end into the tail. Direct `listen` covers the song and up to 30 seconds after it, 15 seconds per call. An `export` without `regions` renders the whole song. Add `"tail":"keep"` (the default) to keep rendering until the tail fades out, `"cut"` to stop at the end or `"wrap"` for one pass as Repeat plays it, so the file loops seamlessly. Like FL Studio, a passage in `regions` takes the same choice. After a passage, `keep` lets releases and echoes finish while nothing new starts, and `cut` exports exactly the frames you chose. With `repeat`, `start_monitor` keeps reverb, echoes and releases ringing from one pass into the next, so compare a later pass with a `wrap` export rather than with the first pass. See [song length](../music/docs/arrangement.md#song-length) for the rule.
 
@@ -235,7 +233,7 @@ Inspect the returned `checked` digest, identities and retained draft. Send `{"op
 
 For typed Python use `{"op":"typed_template","kind":"instrument"}` or `{"op":"typed_template","kind":"effect"}` to get a complete editable Spec. `{"op":"read_python","path":"Flare.py"}` reads up to 262144 bytes of UTF-8 and returns `source` and `sha256` without running it. Put the reviewed text into `spec.source`, keep `spec.language` equal to `python`, and review the complete Spec and dependencies before authorizing a build. The file hash alone cannot authorize a build. Successful proposals and changes return `source_files` for the preserved drafts. Read the actual saved text from the source response in `sources[].node.spec.source`.
 
-Use `source` with both `kind` and `id`. For a built-in starter read `sources[0].node.text` and `params`. Its `source` is the project-relative filename. For a compiled processor inspect `sources[0].review` for the full Philoop review, including source digest and compiler provenance. On replacement, include `previous` with the exact reviewed processor identity. Use null to require a vacant ID. Omit for a built-in starter replacement.
+Use `source` with both `kind` and `id`. For a compiled processor inspect `sources[0].review` for the full Philoop review, including source digest and compiler provenance. On replacement, include `previous` with the exact reviewed processor identity. Use null to require a vacant ID.
 
 The optional `checked` on `adopt` must match the staged digest exactly. The ticket always binds that digest, even if a JSON client changes how it writes numbers.
 

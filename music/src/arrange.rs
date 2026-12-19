@@ -44,7 +44,7 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
         ensure!(
             matches!(
                 node["op"].as_str(),
-                Some("sample" | "mix" | "patch" | "plugin" | "processor" | "stock" | "native")
+                Some("sample" | "mix" | "patch" | "plugin" | "processor" | "native")
             ),
             "unsupported graph operation {}",
             node["op"]
@@ -52,7 +52,7 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
     }
     let target = graph["output"].as_str().context("output")?.to_string();
     project::validate_nodes(graph, &[target], |id, n| {
-        let owned = matches!(n["op"].as_str(), Some("processor" | "native" | "stock"));
+        let owned = matches!(n["op"].as_str(), Some("processor" | "native"));
         ensure!(
             !owned || id.starts_with("score/instrument/") || id.starts_with("score/effect/"),
             "processor outside arrangement"
@@ -475,9 +475,6 @@ fn compile_tracks(
                 }
                 spec["files"]["kernel"] = json!(source);
             }
-            if op == "stock" {
-                crate::stock::validate(node)?;
-            }
             if op == "processor" {
                 crate::program::verify(node, kind)?;
                 let voices = crate::program::schedules(score, kind, id, score.frames)?;
@@ -501,7 +498,7 @@ fn compile_tracks(
                 spec["inputs"] = json!({port:inserts.get(id).map_or(zero,String::as_str)});
             } else {
                 ensure!(
-                    matches!(op, "native" | "stock" | "sample" | "patch" | "processor"),
+                    matches!(op, "native" | "sample" | "patch" | "processor"),
                     "invalid instrument"
                 );
                 if let Some(mut events) = midi.remove(id.as_str()) {

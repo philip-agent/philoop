@@ -458,11 +458,21 @@ impl Listener {
 fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
+    let take = dir.path().join("tone.wav");
+    fs::write(&take, wav(48000, &vec![[0.5, 0.5]; 12000], false)?)?;
     let mut desk = Desk::default();
     let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
-    let view = desk.request(&json!({"op":"edit","token":v["token"],"edits":[
-        {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
-    ]}),false)?;
+    let view = desk.request(
+        &json!({"op":"import","token":v["token"],"path":take,"start":0}),
+        false,
+    )?;
+    let clip = view["score"]["clips"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
     let mut listener = Listener::new(&path, &view, json!([[555, 795]]), Default::default());
     let file = dir.path().join("scope.json");
     let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
@@ -491,7 +501,7 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
                         music::project(
                             p,
                             json!({"op":"edit","expected":t,"actor":"peer",
-                        "edits":[{"path":["notes","n","pitch"],"value":64}]}),
+                        "edits":[{"path":["clips",&clip,"gain"],"value":0.25}]}),
                         )?;
                     }
                 }
@@ -585,12 +595,12 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
 ) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
+    let take = dir.path().join("tone.wav");
+    fs::write(&take, wav(48000, &vec![[0.5, 0.5]; 12000], false)?)?;
     let mut desk = Desk::default();
     let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let view = desk.request(
-        &json!({"op":"edit","token":v["token"],"edits":[
-            {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
-        ]}),
+        &json!({"op":"import","token":v["token"],"path":take,"start":0}),
         false,
     )?;
     let staged_dir = dir.path().join("mcp/audio");

@@ -23,6 +23,18 @@ fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
+/// Where the next frame paints `text`, as a hand finds a button by its label.
+fn text_at(d: &mut Desktop, text: &str) -> Pos2 {
+    d.frame_output(vec![], false)
+        .shapes
+        .into_iter()
+        .find_map(|s| match s.shape {
+            Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing {text}"))
+}
+
 /// A short stereo WAV at the song's rate.
 fn wav(path: &std::path::Path, frames: usize) {
     std::fs::write(
@@ -96,7 +108,7 @@ fn film_the_fl_workspace() {
     pages::motion::Film("fl-skeleton", 0).snap(&mut d, "");
     let mut d = pages::open();
     d.frame(vec![Input::PointerGone]);
-    pages::motion::Film("fl-skeleton-after-hours", 0).snap(&mut d, "");
+    pages::motion::Film("fl-skeleton-song", 0).snap(&mut d, "");
 }
 
 #[test]
@@ -114,7 +126,7 @@ fn the_file_menu_reaches_its_actions() {
     philoop::Desk::default()
         .request(&json!({"op":"new","path":path}), false)
         .unwrap();
-    d.app.probes.open_path = Some(path);
+    d.app.probes.open_path = Some(path.clone());
     menu(&mut d, "FILE", "open");
     assert!(matches!(d.app.dialog, Dialog::Open(..)));
     d.key(Key::Escape, Modifiers::NONE);
@@ -126,14 +138,17 @@ fn the_file_menu_reaches_its_actions() {
     // Copy song path.
     menu(&mut d, "FILE", "copy-path");
     assert_eq!(d.app.status, "Copied song path");
-    // Takes submenu no longer exists in FILE.
+    // Takes submenu no longer exists in FILE, nor does a demo song.
     assert!(!d.app.pages.probes.contains_key("item-takes"));
-    // Open demo song opens After Hours, here in the rehearsal's folder.
-    let demo = d.dir.path().join("After Hours.sqlite");
-    d.app.probes.demo_path = Some(demo.clone());
-    menu(&mut d, "FILE", "demo");
-    d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "After Hours");
-    // Edit, then FILE › Save writes directly to After Hours.sqlite with no picker.
+    assert!(!d.app.pages.probes.contains_key("item-demo"));
+    // Trust and open opens the song Open… chose.
+    d.app.probes.open_path = Some(path.clone());
+    menu(&mut d, "FILE", "open");
+    (0..3).for_each(|_| d.frame(vec![]));
+    let trust = text_at(&mut d, "Trust and open");
+    d.click(trust);
+    d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "Other");
+    // Edit, then FILE › Save writes directly to Other.sqlite with no picker.
     let t = token(&d);
     d.app.page_write(json!({"op":"tempo","bpm":115}));
     settle(&mut d, &t);
@@ -141,11 +156,11 @@ fn the_file_menu_reaches_its_actions() {
     menu(&mut d, "FILE", "save");
     d.wait(|a| !a.saving && !a.bridge.unsettled() && !a.dirty());
     assert_eq!(
-        philoop::snapshot(&demo, None).unwrap()["score"]["tempo"],
+        philoop::snapshot(&path, None).unwrap()["score"]["tempo"],
         json!([[0, 115]])
     );
     // Save as… saves a standalone copy under the new name and keeps editing it.
-    let copy = demo.with_file_name("Copy.sqlite");
+    let copy = path.with_file_name("Copy.sqlite");
     d.app.probes.save_path = Some(copy.clone());
     menu(&mut d, "FILE", "save-as");
     d.wait(|a| !a.saving && !a.bridge.unsettled() && a.song.as_ref().unwrap().title == "Copy");
@@ -175,22 +190,26 @@ fn the_file_menu_reaches_its_actions() {
 #[test]
 fn the_edit_add_and_patterns_menus_make_one_edit_each() {
     let mut d = super::untitled::launch();
-    // ADD › Channel › Kick adds the synthetic kick as a Sampler.
+    // ADD › Channel › Sampler adds an empty Sampler at the end of the rack,
+    // on Master. Philoop has no built-in instruments.
     click(&mut d, "menu-ADD");
     d.frame(vec![]);
     d.frame(vec![]);
     click(&mut d, "item-channel");
     d.frame(vec![]);
     d.frame(vec![]);
-    click(&mut d, "item-channel-Kick");
+    click(&mut d, "item-channel-Sampler");
     d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 2);
-    let kick = data(&d)
-        .view
-        .rack
-        .iter()
-        .find(|c| c.name == "Kick")
-        .unwrap();
-    assert!(kick.sampler && kick.sample.is_some());
+    let added = &data(&d).view.rack[1];
+    assert_eq!(
+        (
+            added.id.as_str(),
+            added.sampler,
+            added.sample.as_deref(),
+            added.insert.as_str()
+        ),
+        ("sampler-2", true, None, "backing")
+    );
     // ADD › Pattern makes the next empty pattern current.
     let t = token(&d);
     menu(&mut d, "ADD", "add-pattern");
@@ -392,7 +411,7 @@ fn the_layout_survives_a_restart_through_settings_json() {
 fn pat_loops_the_current_pattern_and_song_plays_the_song() {
     let mut d = pages::open();
     let song = d.reference();
-    // After Hours has clips on the Playlist, so it opens in SONG. L switches
+    // The fixture song has clips on the Playlist, so it opens in SONG. L switches
     // to PAT, and Space loops the current pattern on its own through the
     // mixer, as a render of the pattern alone does.
     assert_eq!(d.app.fl.mode, Mode::Song);
@@ -639,7 +658,7 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
 }
 
 #[test]
-fn meters_move_while_after_hours_plays_and_fall_to_zero_after_stop() {
+fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
     let mut d = pages::open();
     assert_eq!(d.app.fl_level_insert("backing"), [0.; 2]);
     d.space();

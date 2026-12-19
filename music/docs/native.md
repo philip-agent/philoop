@@ -241,8 +241,8 @@ The recovered bytes must match the recorded SHA-256.
 ## Playback eligibility
 
 Native sessions require a score/mix output and supported routing. Simple sample
-and patch backing, stock voices, registered native kernels, approved isolated
-processors, static mix inserts and supported patches run directly. Explicit
+and patch backing, registered native kernels, approved isolated processors,
+static mix inserts and supported patches run directly. Explicit
 patch routing, graph edits, sliced or automated sample instruments, external
 plugins and downstream masters can require [Batch](listening.md). Verify
 all declared files and approved identities. Use a new preparation for

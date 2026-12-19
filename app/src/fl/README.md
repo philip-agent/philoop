@@ -120,7 +120,7 @@ row), audio clips on the target Playlist track, and a Sampler's sample.
 Name controls for tests with `.probe("key")` and other spots with
 `self.pages.probe("key", pos)`. In a rehearsal, `pages::at(&d, "key")` finds
 either, and `pages::click(&mut d, "key")` clicks it. `pages::open()` opens
-After Hours, `untitled::launch()` a new song, and `Desktop::open(mode)` a
+the fixture song, `untitled::launch()` a new song, and `Desktop::open(mode)` a
 fixture from `rehearsal/fixtures.rs`. `d.files(at, paths, true)` drops
 files, `d.space()` and `d.key(...)` type, `d.pull(n)` hears the next frames
 of Manual output, and `compare` checks them against `d.reference()`,
@@ -217,7 +217,6 @@ applies to FL Studio's model, in your window's rehearsal file.
   now saves through the page edit queue, so check its receipt across a
   reopen instead.
 - Channel settings: `continued_control_input_during_a_checked_save_is_retained`,
-  `stock_default_release_pin_and_drag`,
   `typed_flare_default_control_on_real_panel`, and `inspection::`
   `a_held_fader_finishes_before_opening_the_updated_sound`,
   `a_peer_advance_invalidates_the_original_read`,

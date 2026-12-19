@@ -12,7 +12,6 @@ pub mod listen;
 pub mod mcp;
 pub mod note;
 mod sources;
-pub use philoop_music::starter;
 mod template;
 pub mod typed;
 pub mod untitled;
@@ -204,7 +203,7 @@ impl Grants {
         self.0.lock().unwrap().iter().cloned().collect()
     }
     pub fn registry(&self) -> music::Registry {
-        let mut r = starter::registry();
+        let mut r = music::Registry::default();
         for id in self.identities() {
             r.authorize(&id);
         }
@@ -286,7 +285,7 @@ impl Desk {
     /// interface pass false. The desktop requests display projections with true.
     pub fn request(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
         let op = field(cmd, "op")?;
-        if matches!(op, "open" | "demo" | "new") {
+        if matches!(op, "open" | "new") {
             self.check_monitor_replacement()?;
         }
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
@@ -294,7 +293,7 @@ impl Desk {
             "describe" => return Ok(mcp::describe()),
             "typed_template" => return typed::template(field(cmd, "kind")?),
             "read_python" => return typed::read(&target()?),
-            "demo" | "new" | "open" => {
+            "new" | "open" => {
                 ensure!(
                     cmd.get("playlist").is_none_or(Value::is_boolean),
                     "Expected a Playlist flag"
@@ -311,24 +310,8 @@ impl Desk {
                     self.working = Some(work);
                     return Ok(reply);
                 }
-                let path = if op == "demo" {
-                    ensure!(
-                        cmd["playlist"] != false,
-                        "The demo, After Hours, is a Playlist song. Leave out playlist:false."
-                    );
-                    if cmd.get("path").is_some() {
-                        target()?
-                    } else {
-                        let title = "After Hours";
-                        let dir = home()?.join("Demos").join(title);
-                        fs::create_dir_all(&dir)?;
-                        editable(&dir.join(format!("{title}.sqlite")))?
-                    }
-                } else {
-                    target()?
-                };
-                let made = op == "demo" && path.try_exists()?;
-                if op == "new" || (op == "demo" && !made) {
+                let path = target()?;
+                if op == "new" {
                     ensure!(
                         sqlite(&path) && path.symlink_metadata().is_err(),
                         "Choose a new .sqlite name"
@@ -337,20 +320,10 @@ impl Desk {
                 } else {
                     ensure!(sqlite(&path), "Open a Philoop song (.sqlite).");
                 }
-                let demo_error = || {
-                    format!(
-                        "Could not open the demo song in {}. If an earlier Philoop made it, move that folder away and open the demo again",
-                        path.parent().unwrap_or(&path).display()
-                    )
-                };
                 if desktop {
                     // Verify the song before staging a working copy, leaving
                     // invalid or non-Playlist files untouched.
-                    let checked = if made {
-                        snapshot(&path, None).with_context(demo_error)?
-                    } else {
-                        snapshot(&path, None)?
-                    };
+                    let checked = snapshot(&path, None)?;
                     ensure!(checked["score"].get("playlist").is_some(), NO_PLAYLIST);
                     let work = untitled::Working::create(&work_root)?;
                     let file_name = path.file_name().context("Missing song filename")?;
@@ -364,11 +337,6 @@ impl Desk {
                     let reply = self.open(ws, Some(path), Some(title), cmd, true)?;
                     self.working = Some(work);
                     return Ok(reply);
-                }
-                if made {
-                    return self
-                        .open(path.clone(), None, None, cmd, false)
-                        .with_context(demo_error);
                 }
                 return self.open(path, None, None, cmd, false);
             }

@@ -1,15 +1,42 @@
 use anyhow::Result;
 use philoop_music::*;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::Arc};
 
+/// The echo on the keys insert repeats its input once, half as loud, this
+/// many frames later.
+const ECHO: usize = 288;
+
+/// The hit plays a synthetic rising ramp through the echo over the tail
+/// region, from frame 1024 to 1536. Its echo rings on to frame 1824.
 fn song(path: &Path) -> Result<Value> {
+    let wav = path.parent().unwrap().join("ramp.wav");
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    for i in 0..512 {
+        w.write_sample((i + 1) as f32 / 512.)?;
+    }
+    w.finalize()?;
     project(
         path,
-        json!({"op":"create","rate":8000,
- "score":{"tracks":{"keys":{"instruments":["bell"],"pan":0.5,"gain":0.5}},
- "instruments":{"bell":{"op":"stock","params":{"wave":"sine","attack":0,"release":0.1,"gain":0.25}}},
- "notes":{"hit":{"instrument":"bell","span":[0,1024],"pitch":69,"velocity":127}},
+        json!({"op":"create","rate":8000,"files":{"ramp.wav":philoop_engine::batch::sha(&wav)?},
+ "score":{"tracks":{"keys":{"effects":["echo"],"pan":0.5,"gain":0.5}},
+ "effects":{"echo":{"op":"patch","graph":{"nodes":{
+     "dry":{"op":"input","channel":0},
+     "later":{"op":"delay","input":"dry","frames":ECHO},
+     "half":{"op":"control","value":0.5},
+     "wet":{"op":"mul","a":"later","b":"half"},
+     "echo":{"op":"add","a":"dry","b":"wet"}
+ },"outputs":["echo","echo"]}}},
+ "takes":{"ramp":"ramp.wav"},
+ "clips":{"hit":{"take":"ramp","track":"keys","span":[1024,1536]}},
  "regions":{"tail":[1024,1536]}}}),
     )
 }
@@ -26,12 +53,18 @@ fn selection_tail_stems_and_faders() -> Result<()> {
         Registry::default(),
     )?;
     assert_eq!(full[1824], [0.; 2]);
-    for i in [1usize, 500, 1024, 1320, 1823] {
-        let envelope = 1. - i.saturating_sub(1024) as f64 / 800.;
-        let level =
-            ((i as f64 * std::f64::consts::TAU * 440. / 8000.).sin() * 0.125 * envelope) as f32;
-        assert!((full[i][1] - level).abs() < 1e-6);
-        assert_eq!(full[i][0], full[i][1] * 0.5);
+    // The ramp and its echo, then the fader: half gain on the right, and
+    // half again on the left for the pan.
+    let dry = |t: usize| {
+        if (1024..1536).contains(&t) {
+            (t - 1023) as f32 / 512.
+        } else {
+            0.
+        }
+    };
+    for (t, frame) in full.iter().enumerate() {
+        let sound = dry(t) + t.checked_sub(ECHO).map_or(0., dry) * 0.5;
+        assert_eq!(*frame, [sound * 0.25, sound * 0.5], "frame {t}");
     }
     let p = project(
         &db,
@@ -56,7 +89,7 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     for targets in [
         json!([]),
         json!(["score/mix", "score/stem/keys"]),
-        json!(["score/instrument/bell"]),
+        json!(["score/effect/echo"]),
     ] {
         assert!(project(
             &db,
@@ -74,8 +107,8 @@ fn selection_tail_stems_and_faders() -> Result<()> {
         json!({"op":"play","visits":["tail"],"epoch":0,"version":1,"context":true,"repeat":true}),
     )?;
     assert_eq!(s.pull(512)?, full[1024..1536]);
-    // The bell is still releasing at the loop point. Its release rings on
-    // over the next pass until frame 1824 of the first.
+    // The echo still rings at the loop point. It rings on over the next
+    // pass until frame 1824 of the first.
     let second = s.pull(512)?;
     for (k, y) in second.iter().enumerate() {
         let carried = full.get(1536 + k).filter(|_| 1536 + k < 1824);
@@ -87,8 +120,8 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     assert!(second[287] != full[1311] && second[288] == full[1312]);
     s.stop_handle().stop();
     assert_eq!(s.pull(8)?, vec![[0.; 2]; 8]);
-    // A section keeps its tail: the bell releases on past it to frame
-    // 1824 with nothing after it, as the song plays straight.
+    // A section keeps its tail: the echo rings on past it to frame 1824
+    // with nothing after it, as the song plays straight.
     let kept = d.path().join("kept.wav");
     project(
         &db,
@@ -150,7 +183,7 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     assert_ne!(m["graph"], bank["graph"]);
     let n = project(
         &db,
-        json!({"op":"edit","expected":f["token"],"actor":"human","edits":[{"path":["notes","hit","pitch"],"value":56}]}),
+        json!({"op":"edit","expected":f["token"],"actor":"human","edits":[{"path":["clips","hit","offset"],"value":56}]}),
     )?;
     assert!(project(
         &db,
@@ -303,23 +336,23 @@ fn actor_undo_reconnect_and_historical_branch() -> Result<()> {
     let db = root.path().join("song.sqlite");
     let original = song(&db)?;
     let mut s = Session::open_native(&db, "writer", Stop::default())?;
-    let receipt=s.command(json!({"op":"commit","version":1,"gesture":"pitch","edits":[{"path":["notes","hit","pitch"],"value":72}]}))?;
+    let receipt=s.command(json!({"op":"commit","version":1,"gesture":"slip","edits":[{"path":["clips","hit","offset"],"value":72}]}))?;
     drop(s);
-    let pitched = project(&db, json!({"op":"inspect"}))?;
-    assert_eq!(pitched["score"]["notes"]["hit"]["pitch"], 72);
+    let slipped = project(&db, json!({"op":"inspect"}))?;
+    assert_eq!(slipped["score"]["clips"]["hit"]["offset"], 72);
     let fader = project(
         &db,
-        json!({"op":"edit","actor":"peer","expected":pitched["token"],"edits":[{"path":["tracks","keys","pan"],"value":-1}]}),
+        json!({"op":"edit","actor":"peer","expected":slipped["token"],"edits":[{"path":["tracks","keys","pan"],"value":-1}]}),
     )?;
     let mut s = Session::open_native(&db, "writer", Stop::default())?;
     assert_eq!(
         s.receipt(receipt["operation"].as_str().unwrap())?["token"],
-        pitched["token"]
+        slipped["token"]
     );
     s.command(json!({"op":"undo","version":1,"target":receipt["operation"]}))?;
     drop(s);
     let undone = project(&db, json!({"op":"inspect"}))?;
-    assert_eq!(undone["score"]["notes"], original["score"]["notes"]);
+    assert_eq!(undone["score"]["clips"], original["score"]["clips"]);
     assert_eq!(undone["score"]["tracks"], fader["score"]["tracks"]);
     let mut s = Session::open_native(&db, "writer", Stop::default())?;
     s.command(json!({"op":"redo","version":1}))?;
@@ -331,11 +364,50 @@ fn actor_undo_reconnect_and_historical_branch() -> Result<()> {
     Ok(())
 }
 
+/// A caller-supplied test instrument with a gain control. Each note holds
+/// its velocity times that gain.
+struct Bell;
+struct Held(f32);
+impl Voice for Held {
+    fn sample(&self, _: u64) -> [f32; 2] {
+        [self.0; 2]
+    }
+}
+impl Processor for Bell {
+    fn voice(
+        &self,
+        spec: &Value,
+        _: &str,
+        note: &Value,
+        _: [u64; 2],
+        _: u32,
+        _: u64,
+    ) -> Result<(Arc<dyn Voice>, u64)> {
+        let gain = spec["params"]["gain"].as_f64().unwrap_or(1.);
+        let velocity = note["velocity"].as_f64().unwrap_or_default();
+        Ok((Arc::new(Held((gain * velocity / 127.) as f32)), 0))
+    }
+    fn effect(&self, _: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
+        Ok(None)
+    }
+}
+
 #[test]
-fn reversible_stock_tone_with_peer_note() -> Result<()> {
+fn reversible_native_control_with_peer_note() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = root.path().join("song.sqlite");
-    let original = song(&db)?;
+    let source = root.path().join("bell.rs");
+    fs::write(&source, "caller-supplied test bell with a gain control")?;
+    let digest = philoop_engine::batch::sha(&source)?;
+    let mut registry = Registry::default();
+    registry.register(&digest, Arc::new(Bell));
+    let original = project(
+        &db,
+        json!({"op":"create","rate":8000,"files":{"bell.rs":digest},
+ "score":{"tracks":{"keys":{"instruments":["bell"]}},
+ "instruments":{"bell":{"op":"native","source":"bell.rs","params":{"gain":0.25}}},
+ "notes":{"hit":{"instrument":"bell","span":[0,1024],"pitch":69,"velocity":127}}}}),
+    )?;
     let change = project(
         &db,
         json!({"op":"edit","expected":original["token"],"actor":"producer","edits":[{"path":["instruments","bell","params","gain"],"value":0.1}]}),
@@ -349,9 +421,11 @@ fn reversible_stock_tone_with_peer_note() -> Result<()> {
         &db,
         json!({"op":"preview_revert","expected":peer["token"],"target":change["token"]}),
     )?;
-    let reverted = project(
+    // Revert plays the reverted song, so it needs the instrument.
+    let reverted = project_with_registry(
         &db,
         json!({"op":"revert","actor":"producer","expected":peer["token"],"target":change["token"],"checked":check["digest"]}),
+        registry,
     )?;
     assert_eq!(reverted["score"]["notes"], peer["score"]["notes"]);
     assert_eq!(
@@ -463,11 +537,11 @@ fn race_and_interrupted_checkpoint_preserve_origin() -> Result<()> {
     let initial = song(&db)?;
     let barrier = std::sync::Barrier::new(2);
     let attempts = std::thread::scope(|scope| {
-        let attempt = |pitch: u64| {
+        let attempt = |offset: u64| {
             barrier.wait();
             project(
                 &db,
-                json!({"op":"edit","expected":initial["token"],"actor":pitch.to_string(),"edits":[{"path":["notes","hit","pitch"],"value":pitch}]}),
+                json!({"op":"edit","expected":initial["token"],"actor":offset.to_string(),"edits":[{"path":["clips","hit","offset"],"value":offset}]}),
             )
         };
         let left = scope.spawn(move || attempt(61));
@@ -481,7 +555,7 @@ fn race_and_interrupted_checkpoint_preserve_origin() -> Result<()> {
     drop(db_conn);
     let failed = project(
         &db,
-        json!({"op":"edit","expected":head["token"],"actor":"late","edits":[{"path":["notes","hit","pitch"],"value":63}]}),
+        json!({"op":"edit","expected":head["token"],"actor":"late","edits":[{"path":["clips","hit","offset"],"value":63}]}),
     );
     assert!(failed.is_err());
     assert_eq!(project(&db, json!({"op":"inspect"}))?, head);
@@ -522,11 +596,11 @@ fn undeclared_controls_and_invalid_routes_fail_atomically() -> Result<()> {
     let db = d.path().join("s.sqlite");
     let v = song(&db)?;
     for edit in [
-        json!({"path":["instruments","bell","params","wave"],"value":"bad"}),
-        json!({"path":["tracks","other"],"value":{"instruments":["bell"]}}),
+        json!({"path":["clips","hit","wave"],"value":"bad"}),
+        json!({"path":["tracks","other"],"value":{"effects":["echo"]}}),
         json!({"path":["tracks","keys","pan"],"value":1.5}),
         json!({"path":["tracks","keys","effects"],"value":["unknown"]}),
-        json!({"path":["notes","hit","velocity"],"value":0}),
+        json!({"path":["clips","hit","fade_in"],"value":1}),
     ] {
         let request = json!({"op":"edit","expected":v["token"],"actor":"writer","edits":[{"path":["tracks","keys","gain"],"value":0.1},edit]});
         assert!(project(&db, request).is_err());

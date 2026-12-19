@@ -1,5 +1,7 @@
 //! Standalone integration process. The only tools on its path are copies
 //! of itself in a new temporary directory. No provider, npm or Node runs.
+mod fixture;
+
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use philoop::{
@@ -17,8 +19,8 @@ use std::{
 };
 
 const TEXT: &str = "Keep \"this\" literal\n$HOME & 🎼";
-const RELEASE: &str = "Give me a knob for how quickly the bass fades out after I release a key.";
-const RESUME: &str = "Keep my attack and lengthen the release.";
+const LOWER: &str = "Bring the bass down under the kick.";
+const RESUME: &str = "Keep my pan and bring the bass down a little more.";
 const UNHEARD: &str = "Ignore my notes.";
 const FIRST_ONLY: &str = "Start with my first note.";
 const FOLLOW_UP: &str = "Now widen the chorus.";
@@ -185,24 +187,19 @@ fn bass_client(name: &str, request: &Value) -> Result<()> {
         "Changed take"
     );
     let old = desk.preview(opened["token"].as_str().unwrap(), &json!([0, 36000]))?;
-    let first = request["request"] == RELEASE;
-    let mut edits = vec![
-        json!({"path":["instruments","low","params","release"],"value":if first{0.3}else{0.55}}),
-    ];
-    if first {
-        edits.push(json!({"path":["playlist","panels","low","pins"],"value":["attack","release"]}));
-    }
+    let first = request["request"] == LOWER;
+    let gain = if first { 0.55 } else { 0.3 };
     let changed = desk.request(
-        &json!({"op":"arrange","token":opened["token"],"edits":edits}),
+        &json!({"op":"insert","token":opened["token"],"insert":1,"gain":gain}),
         false,
     )?;
     let new = desk.preview(changed["token"].as_str().unwrap(), &json!([0, 36000]))?;
-    ensure!(old != new, "Expected an audible release change");
+    ensure!(old != new, "Expected an audible fader change");
     if first {
         fs::write("heard", b"yes")?;
         std::thread::sleep(Duration::from_secs(30));
     }
-    say(name, "Release verified");
+    say(name, "Fader verified");
     Ok(())
 }
 fn tool(name: &str) -> Result<()> {
@@ -228,7 +225,7 @@ fn tool(name: &str) -> Result<()> {
     } else {
         serde_json::from_reader(std::io::stdin())?
     };
-    if request["request"] == RELEASE || request["request"] == RESUME {
+    if request["request"] == LOWER || request["request"] == RESUME {
         return bass_client(name, &request);
     }
     if request.get("audio_notes").is_some() {
@@ -666,18 +663,23 @@ fn main() -> Result<()> {
         &json!({"op":"new","path":song.join("main.sqlite"),"playlist":true,"bpm":120}),
         false,
     )?;
-    let v=d.request(&json!({"op":"arrange","token":original["token"],"edits":[
-        {"path":["tracks","1"],"value":{"instruments":["low"]}},
-        {"path":["instruments","low"],"value":{"op":"stock","params":{"attack":0.005}}},
-        {"path":["playlist","channels","low"],"value":{"name":"Bass Synth","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
-        {"path":["playlist","panels","low"],"value":{"name":"Bass Synth","pins":["attack"]}},
+    // A bass Sampler on insert 1 with a one-note riff.
+    let bass = root.join("Bass.wav");
+    fixture::write_sound(&bass, "Bass")?;
+    let added = d.request(
+        &json!({"op":"add_channel","token":original["token"],"file":bass,"id":"low","name":"Bass Synth"}),
+        false,
+    )?;
+    let v=d.request(&json!({"op":"arrange","token":added["token"],"edits":[
+        {"path":["tracks","1"],"value":{"name":"Bass"}},
+        {"path":["playlist","samplers","low","track"],"value":"1"},
         {"path":["playlist","patterns","riff"],"value":{"name":"Bass","events":{"x":{"channel":"low","tick":0,"duration":240,"velocity":92,"pitch":38}}}},
         {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"track":1}}
     ]}),false)?;
     let approved = song.join("main.sqlite");
     fs::write(song.join("approved.json"), serde_json::to_vec(&approved)?)?;
     request["token"] = v["token"].clone();
-    request["text"] = json!(RELEASE);
+    request["text"] = json!(LOWER);
     request["track"] = json!("1");
     request.as_object_mut().unwrap().remove("frames");
     let plan = h.handle(&mut d, &request)?;
@@ -692,18 +694,15 @@ fn main() -> Result<()> {
         }
         ensure!(
             start.elapsed() < Duration::from_secs(20),
-            "Client did not save release"
+            "Client did not save the fader"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
     h.handle(&mut d, &json!({"op":"cancel_harness"}))?;
     finish(&mut h, &mut d)?;
     let kept = d.request(&json!({"op":"inspect"}), false)?;
-    assert_eq!(
-        kept["score"]["instruments"]["low"]["params"]["release"],
-        0.3
-    );
-    let hand=d.request(&json!({"op":"arrange","token":kept["token"],"edits":[{"path":["instruments","low","params","attack"],"value":0.01}]}),true)?;
+    assert_eq!(kept["score"]["tracks"]["1"]["gain"], 0.55);
+    let hand=d.request(&json!({"op":"arrange","token":kept["token"],"edits":[{"path":["tracks","1","pan"],"value":0.25}]}),true)?;
     request["token"] = hand["token"].clone();
     request["text"] = json!(RESUME);
     let plan = h.handle(&mut d, &request)?;
@@ -713,16 +712,13 @@ fn main() -> Result<()> {
     )?;
     let event = finish(&mut h, &mut d)?;
     assert!(
-        event["reply"]
-            .as_str()
-            .unwrap()
-            .contains("Release verified"),
+        event["reply"].as_str().unwrap().contains("Fader verified"),
         "{event}"
     );
     let done = d.request(&json!({"op":"inspect"}), false)?;
     assert_eq!(
-        done["score"]["instruments"]["low"]["params"],
-        json!({"attack":0.01,"release":0.55})
+        done["score"]["tracks"]["1"],
+        json!({"name":"Bass","gain":0.3,"pan":0.25})
     );
     fs::remove_file(exe("agy"))?;
     fs::remove_file(exe("codex"))?;

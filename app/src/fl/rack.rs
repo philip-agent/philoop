@@ -2071,26 +2071,22 @@ impl Studio {
         }
     }
 
-    /// The channels FL Studio's Add menu makes, at the end of the rack. A
+    /// The channels FL Studio's Add menu makes, at the end of the rack.
+    /// Philoop has no built-in instruments, so it offers an empty Sampler. A
     /// new channel is selected once it arrives.
     pub(super) fn add_items(&mut self, ui: &mut Ui, d: &Pages, prefix: &str) {
-        for (name, kind, voice) in toolbar::VOICES {
-            let item = ui.button(name);
-            self.pages
-                .probe(&format!("{prefix}-{name}"), item.rect.center());
-            if item.clicked() {
-                let id = channel_id(d, name, &self.fl.rack.arriving);
-                let mut cmd = json!({"op":"add_channel","kind":kind,"id":id});
-                if let Some(voice) = voice {
-                    cmd["voice"] = json!(voice);
-                }
-                if let Some(group) = self.fl.rack.filter.custom_group() {
-                    cmd["group"] = json!(group);
-                }
-                self.fl_edit_later(cmd);
-                self.fl.rack.arriving.push(id);
-                ui.close_menu();
+        let item = ui.button("Sampler");
+        self.pages
+            .probe(&format!("{prefix}-Sampler"), item.rect.center());
+        if item.clicked() {
+            let id = channel_id(d, "Sampler", &self.fl.rack.arriving);
+            let mut cmd = json!({"op":"add_channel","id":id});
+            if let Some(group) = self.fl.rack.filter.custom_group() {
+                cmd["group"] = json!(group);
             }
+            self.fl_edit_later(cmd);
+            self.fl.rack.arriving.push(id);
+            ui.close_menu();
         }
     }
 
@@ -2598,7 +2594,7 @@ impl Studio {
                 .file_stem()
                 .map_or_else(|| "Sampler".into(), |n| n.to_string_lossy().into_owned());
             let id = channel_id(d, &name, &self.fl.rack.arriving);
-            let mut cmd = json!({"op":"add_channel","kind":"sampler","file":file,"id":id});
+            let mut cmd = json!({"op":"add_channel","file":file,"id":id});
             if !append {
                 cmd["at"] = json!(insert_start + offset);
             }

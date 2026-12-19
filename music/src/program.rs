@@ -189,13 +189,11 @@ pub fn source(v: &Value, r: &Value, root: &std::path::Path) -> Result<Value> {
             format!("{:x}", Sha256::digest(&bytes)) == hash,
             "native source changed"
         );
-        let builtin = (crate::starter::DIGEST.as_str() == hash)
-            .then(|| json!({"name":"starter","version":crate::starter::VERSION}));
         return Ok(json!({
             "kind":kind,"id":id,"token":v["token"],"digest":v["digest"],
             "offset":v.get("offset").unwrap_or(&json!(0)),
             "op":"native","source":name,"source_digest":hash,"text":String::from_utf8(bytes)?,
-            "params":node["params"],"builtin":builtin
+            "params":node["params"]
         }));
     }
     ensure!(
@@ -517,10 +515,7 @@ pub(crate) fn stages(
     }
     for name in reachable {
         let node = &nodes[name];
-        ensure!(
-            !matches!(node["op"].as_str(), Some("native" | "stock")),
-            "{name} requires the native session"
-        );
+        ensure!(node["op"] != "native", "{name} requires the native session");
         if node["op"] != "processor" {
             continue;
         }

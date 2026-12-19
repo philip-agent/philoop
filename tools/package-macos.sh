@@ -98,9 +98,6 @@ export PHILOOP_PYTHON_COMPILER="$helpers_copy/philoop-python"
             (.commands | contains(["play", "rehearse"]))' > /dev/null
     if message=$("$helpers_copy/philoop-output" philoop-output-v1 2>&1); then exit 1; fi
     [[ $message == "missing device mapping" ]]
-    "$copy/Contents/MacOS/philoop" --check-desktop --demo --play |
-        jq -e '.silent_open and .silent_stop and .peak > 0.1 and .captured_frames == 768000 and
-            all(.helpers[]; .)'
 )
 cargo test -p philoop --release --locked --test native -- --include-ignored \
     --skip native_proof_standalone --skip six_language_project

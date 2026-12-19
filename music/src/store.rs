@@ -359,7 +359,7 @@ impl Db {
         self.live_parameters.clear();
         for kind in ["instruments", "effects"] {
             for (id, n) in crate::arrange::rows(&data["score"], kind)? {
-                if crate::score::live_parameters(kind, n) {
+                if crate::score::live_parameters(n) {
                     self.live_parameters.insert((kind.into(), id.clone()));
                 }
             }

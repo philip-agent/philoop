@@ -2,11 +2,11 @@
 //! strips and track inspector, live rides that save one edit on release,
 //! effect slots and their bypass, each heard sample for sample against
 //! fresh renders.
-use super::pages::{self, at, click, menu, motion::Film, saved, settle, token};
+use super::pages::{self, at, click, motion::Film, saved, settle, token};
 use super::*;
 use crate::windows::Win;
 
-/// After Hours with the Mixer in front, as F9 brings it. By default it
+/// The fixture song with the Mixer in front, as F9 brings it. By default it
 /// sits behind the Playlist and the Agent.
 fn open() -> Desktop {
     let mut d = pages::open();
@@ -177,10 +177,11 @@ fn an_insert_in_the_mixer_is_selected_and_names_the_window() {
     let mut d = open();
     click(&mut d, "mixer-4");
     assert_eq!(d.app.fl.insert, "4");
-    assert!(shows(&mut d, "Mixer - Glass Keys (4)"));
+    assert!(shows(&mut d, "Mixer - Keys (4)"));
     // Sound source and controls shows the selected insert's sound.
     let s = d.app.song.as_ref().unwrap();
-    assert_eq!(s.tracks[d.app.track(s)].instrument.as_deref(), Some("keys"));
+    let strip = &s.tracks[d.app.track(s)];
+    assert_eq!((strip.id.as_str(), strip.name.as_str()), ("4", "Keys"));
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn the_mixer_shows_master_sixteen_inserts_and_the_selected_inspector() {
     let t = token(&d);
     let shown = texts(&mut d);
     // Master, then Insert 1 to 16: the song's names, else FL Studio's.
-    let mut want = vec!["Mixer - Master", "M", "Master", "Kick", "Ripple Arp"];
+    let mut want = vec!["Mixer - Master", "M", "Master", "Kick", "Pluck"];
     let numbers: Vec<String> = (1..=16).map(|n| n.to_string()).collect();
     let unused: Vec<String> = (8..=16).map(|n| format!("Insert {n}")).collect();
     want.extend(numbers.iter().map(String::as_str));
@@ -203,25 +204,19 @@ fn the_mixer_shows_master_sixteen_inserts_and_the_selected_inspector() {
         assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
     }
     assert!(!shown.iter().any(|t| t == "17" || t == "Insert 17"));
-    // A click selects Glass Keys' insert, and the inspector shows its
-    // channel, its Colour filter in slot 1 and its route to Master.
+    // A click selects Keys' insert, and the inspector shows its channel,
+    // its Colour filter in slot 1 and its route to Master.
     click(&mut d, "mixer-4");
     let shown = texts(&mut d);
-    for text in [
-        "Mixer - Glass Keys (4)",
-        "Glass Keys",
-        "colour",
-        "Slot 2",
-        "→ Master",
-    ] {
+    for text in ["Mixer - Keys (4)", "Keys", "colour", "Slot 2", "→ Master"] {
         assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
     }
     assert!(!shown.iter().any(|t| t == "Slot 1"));
     // The hint bar names what the pointer is on.
     d.motion(at(&d, "mixer-fader-4"));
-    assert!(shows(&mut d, "Glass Keys (4) - Volume -0.9 dB"));
+    assert!(shows(&mut d, "Keys (4) - Volume -0.9 dB"));
     d.motion(at(&d, "mixer-route-4"));
-    assert!(shows(&mut d, "Glass Keys (4) → Master"));
+    assert!(shows(&mut d, "Keys (4) → Master"));
     // Like FL Studio's Auto select linked modules, selecting a channel
     // selects its insert.
     d.app.select_channel("kick");
@@ -595,7 +590,7 @@ fn escape_cancels_ride_in_actual_selected_loop() {
             &path,
             json!({"op":"preview","expected":token(&d),"start":672000,"stop":676096,
                 "targets":["score/stem/1","score/stem/backing"]}),
-            philoop::starter::registry(),
+            philoop_music::Registry::default(),
         )
         .unwrap();
         // The Kick's insert before its fader.
@@ -606,8 +601,8 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         d.app.repeat = true;
         d.space();
         d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
-        // The kick sounds the same in every pass. Once the echoes of the
-        // Glass keys settle, the rest of the mix repeats as well.
+        // The kick sounds the same in every pass. Once the Colour filter
+        // on Keys' insert settles, the rest of the mix repeats as well.
         settle_loop(&mut d, 4096);
         let settled = d.pull(4096);
         let gain = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap() as f32;
@@ -666,7 +661,7 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     drag(&mut d, "mixer-fader-backing", vec2(0., 16.));
     let gain = score(&d)["tracks"]["backing"]["gain"].clone();
     assert!(gain.as_f64().unwrap() < 1.);
-    // Glass Keys' pan turns live, and stays held while the saves land.
+    // Keys' pan turns live, and stays held while the saves land.
     let a = at(&d, "mixer-pan-4");
     d.motion(a);
     d.button(a, true);
@@ -738,50 +733,6 @@ fn data_of(a: &Studio) -> &bridge::Pages {
 }
 
 #[test]
-fn continued_control_input_during_a_checked_save_is_retained() {
-    let mut d = open();
-    // Glass Keys' insert in the Mixer, then its sound.
-    click(&mut d, "mixer-4");
-    menu(&mut d, "OPTIONS", "sound-source");
-    d.wait(|a| a.dialog == Dialog::Sources && a.bench.bass.is_some());
-    for _ in 0..5 {
-        d.frame(vec![]);
-    }
-    let bass = d.app.bench.bass.unwrap().center();
-    d.click(bass);
-    d.frame(vec![]);
-    let lock = lock_writer(&d);
-    let top = d.app.bench.text.unwrap().min;
-    d.click(d.app.bench.save_controls.unwrap().0.center());
-    assert!(d.app.bench.busy);
-    d.frame(vec![]);
-    assert_eq!(top, d.app.bench.text.unwrap().min);
-    let next = d
-        .frame_output(vec![], false)
-        .shapes
-        .into_iter()
-        .find_map(|s| match s.shape {
-            Shape::Text(t) if t.galley.text() == "Pad" => Some(t.pos + t.galley.size() * 0.5),
-            _ => None,
-        })
-        .unwrap();
-    d.click(next);
-    d.frame(vec![]);
-    let (save, enabled) = d.app.bench.save_controls.unwrap();
-    assert!(!enabled);
-    d.click(save.center());
-    assert!(d.app.bench.busy);
-    drop(lock);
-    saved(&mut d);
-    assert!(d.app.dialog == Dialog::Sources);
-    assert!(d.app.bench.save_controls.unwrap().1);
-    assert_eq!(score(&d)["instruments"]["keys"]["params"]["voice"], "Bass");
-    d.click(d.app.bench.save_controls.unwrap().0.center());
-    saved(&mut d);
-    assert_eq!(score(&d)["instruments"]["keys"]["params"]["voice"], "Pad");
-}
-
-#[test]
 fn gain_stage_matches_the_channels_at_the_insert() {
     let mut d = open();
     // A mono recording alone on insert 9.
@@ -805,14 +756,11 @@ fn gain_stage_matches_the_channels_at_the_insert() {
         .fl_edit_later(json!({"op":"import","path":path,"start":0,"track":3,"insert":9}));
     settle(&mut d, &t);
     let original = d.reference();
-    // A gain stage on the stereo Glass Keys is stereo, and on the mono
-    // recording's insert mono, the second as well.
+    // A gain stage on the stereo Keys Sampler's insert is stereo, and on
+    // the mono recording's insert mono, the second as well.
     for (insert, slot, width) in [("4", 2, 2), ("9", 1, 1), ("9", 2, 1)] {
         click(&mut d, &format!("mixer-{insert}"));
-        assert!(shows(
-            &mut d,
-            if insert == "9" { "Mono" } else { "Glass Keys" }
-        ));
+        assert!(shows(&mut d, if insert == "9" { "Mono" } else { "Keys" }));
         let t = token(&d);
         slot_menu(&mut d, slot, "gain");
         settle(&mut d, &t);
@@ -834,7 +782,7 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     let epoch = d.status()["epoch"].clone();
     let first = d.reference();
     compare(&d.pull(256), &first[..256]);
-    // A gain stage at unity joins Glass Keys' chain while it plays.
+    // A gain stage at unity joins Keys' chain while it plays.
     let previous = token(&d);
     slot_menu(&mut d, 2, "gain");
     settle(&mut d, &previous);
@@ -1352,8 +1300,8 @@ fn reviewer_double() {
 
 #[test]
 fn film_the_mixer() {
-    // A still of the Mixer in front with After Hours playing, its meters
-    // up, for review with PHILOOP_TRACE_DIR.
+    // A still of the Mixer in front with the fixture song playing, its
+    // meters up, for review with PHILOOP_TRACE_DIR.
     let mut d = open();
     click(&mut d, "mixer-4");
     d.space();
@@ -1387,9 +1335,7 @@ fn current_column_shows_3db_scale_and_follows_selected_insert() {
     click(&mut d, "mixer-4");
     d.motion(at(&d, "mixer-meter-current"));
     let shown = texts(&mut d);
-    assert!(shown
-        .iter()
-        .any(|t| t.starts_with("Current (Glass Keys (4)) - ")));
+    assert!(shown.iter().any(|t| t.starts_with("Current (Keys (4)) - ")));
     // Live audio drives the currently selected insert's meter.
     d.space();
     d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
@@ -1410,7 +1356,7 @@ fn persistent_insert_count_insert_delete_reorder_and_trim_up_to_500() {
     assert_eq!(score(&d)["playlist"]["inserts"], 17);
     assert_eq!(d.app.fl.insert, "3");
     assert_eq!(score(&d)["tracks"]["4"]["name"], "Hat");
-    assert_eq!(score(&d)["tracks"]["5"]["name"], "Glass Keys");
+    assert_eq!(score(&d)["tracks"]["5"]["name"], "Keys");
     // Alt+Right reorders the selected insert right; Alt+Left moves it back.
     click(&mut d, "mixer-4");
     let t = token(&d);
@@ -1418,7 +1364,7 @@ fn persistent_insert_count_insert_delete_reorder_and_trim_up_to_500() {
     settle(&mut d, &t);
     assert_eq!(d.app.fl.insert, "5");
     assert_eq!(score(&d)["tracks"]["5"]["name"], "Hat");
-    assert_eq!(score(&d)["tracks"]["4"]["name"], "Glass Keys");
+    assert_eq!(score(&d)["tracks"]["4"]["name"], "Keys");
     let t = token(&d);
     d.key(Key::ArrowLeft, Modifiers::ALT);
     settle(&mut d, &t);
@@ -1431,7 +1377,7 @@ fn persistent_insert_count_insert_delete_reorder_and_trim_up_to_500() {
     settle(&mut d, &t);
     assert!(score(&d)["playlist"].get("inserts").is_none());
     assert_eq!(score(&d)["tracks"]["3"]["name"], "Hat");
-    assert_eq!(score(&d)["tracks"]["4"]["name"], "Glass Keys");
+    assert_eq!(score(&d)["tracks"]["4"]["name"], "Keys");
     // Trim unused tracks shrinks persistent inserts from 16 down to 7 (highest used).
     right_click(&mut d, "mixer-4");
     d.frame(vec![]);

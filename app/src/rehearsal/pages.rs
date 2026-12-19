@@ -2,21 +2,21 @@ use super::*;
 
 pub(super) mod motion;
 
-/// After Hours, the Playlist demo, at its 120 BPM: a bar is 96,000 frames.
+/// The fixture song, `test.sqlite`, laid out as the After Hours demo was,
+/// with a Sampler on every channel. At its 120 BPM a bar is 96,000 frames.
 pub(super) fn open() -> Desktop {
     open_with(Output::Manual)
 }
 pub(super) fn open_with(output: Output) -> Desktop {
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    fixture::create(&path).unwrap();
     let ctx = Context::default();
     let app = Studio::start(
         &ctx,
         json!({
-            "op": "new",
-            "demo": true,
-            "playlist": true,
-            "bpm": 120,
-            "path": dir.path().join("test.sqlite"),
+            "op": "open",
+            "path": path,
             "work_root": dir.path().join("Working"),
         }),
         output,
@@ -107,8 +107,8 @@ fn pause(d: &mut Desktop) {
 fn a_playlist_song_shows_its_channels_patterns_and_clips() {
     let mut d = open();
     let view = &data(&d).view;
-    // After Hours in FL Studio's model: three drum Samplers and the four
-    // Starter voices, each on an insert named after it.
+    // The fixture song in FL Studio's model: seven Samplers, the drums and
+    // the tones, each on an insert named after it.
     let rack: Vec<_> = view
         .rack
         .iter()
@@ -120,10 +120,10 @@ fn a_playlist_song_shows_its_channels_patterns_and_clips() {
             ("kick", "Kick", true, "1"),
             ("snare", "Snare", true, "2"),
             ("hat", "Hat", true, "3"),
-            ("keys", "Glass Keys", false, "4"),
-            ("pad", "Velvet Pad", false, "5"),
-            ("bass", "Sub Bass", false, "6"),
-            ("pluck", "Ripple Arp", false, "7"),
+            ("keys", "Keys", true, "4"),
+            ("pad", "Pad", true, "5"),
+            ("bass", "Bass", true, "6"),
+            ("pluck", "Pluck", true, "7"),
         ]
     );
     let mixer: Vec<_> = view
@@ -138,10 +138,10 @@ fn a_playlist_song_shows_its_channels_patterns_and_clips() {
             ("1", "Kick"),
             ("2", "Snare"),
             ("3", "Hat"),
-            ("4", "Glass Keys"),
-            ("5", "Velvet Pad"),
-            ("6", "Sub Bass"),
-            ("7", "Ripple Arp"),
+            ("4", "Keys"),
+            ("5", "Pad"),
+            ("6", "Bass"),
+            ("7", "Pluck"),
         ]
     );
     assert_eq!(view.mixer[4].effects, [("colour".into(), "patch".into())]);
@@ -159,14 +159,15 @@ fn a_playlist_song_shows_its_channels_patterns_and_clips() {
     let s = d.app.song.as_ref().unwrap();
     let strips: Vec<_> = s.tracks.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(strips, ["backing", "1", "2", "3", "4", "5", "6", "7"]);
-    motion::Film("summary", 0).snap(&mut d, "After Hours · channels, patterns and clips");
-    // Selecting a channel picks its insert for Sound source and controls.
+    motion::Film("summary", 0).snap(&mut d, "Fixture song · channels, patterns and clips");
+    // Selecting a channel picks its insert for Sound source and controls:
+    // Keys' insert, with no instrument on it, since Keys is a Sampler.
     d.app.select_channel("keys");
     d.frame(vec![]);
     let s = d.app.song.as_ref().unwrap();
-    let strip = d.app.track(s);
-    assert_eq!(s.tracks[strip].id, "4");
-    assert_eq!(s.tracks[strip].instrument.as_deref(), Some("keys"));
+    let strip = &s.tracks[d.app.track(s)];
+    assert_eq!((strip.id.as_str(), strip.name.as_str()), ("4", "Keys"));
+    assert_eq!(strip.instrument, None);
     // A song with clips on the Playlist opens in SONG, and Space plays it
     // as a fresh render does.
     assert_eq!(d.app.fl.mode, crate::fl::Mode::Song);
@@ -272,7 +273,7 @@ fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
         philoop_music::beat_frame(&json!({"tempo":[[0, bpm]]}), 48000, &json!(beats)).unwrap()
     };
     let bpm = |d: &Desktop| d.app.song.as_ref().unwrap().bpm.clone();
-    // A recording on bar 3, and After Hours' Turn marker on bar 5.
+    // A recording on bar 3, and the fixture song's Turn marker on bar 5.
     let wav = d.dir.path().join("hit.wav");
     std::fs::write(
         &wav,
@@ -406,17 +407,32 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     .unwrap();
     let mut d = Desktop { app, dir };
     d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
-    // A note of Glass Keys on the last sixteenth echoes past the End of the
-    // one-bar song.
+    // A hat on the last sixteenth plays through an echo on its insert, which
+    // rings past the End of the one-bar song. The hat ends before the End.
+    // Echoes three quarters of a beat apart come back to the same place in
+    // the bar only every sixteenth echo.
+    let hat = d.dir.path().join("Hat.wav");
+    fixture::write_sound(&hat, "Hat").unwrap();
+    let echo = json!({"op":"patch","graph":{"nodes":{
+        "left":{"op":"input","channel":0},
+        "right":{"op":"input","channel":1},
+        "wet_l":{"op":"delay","input":"left","frames":18000,"feedback":0.5},
+        "wet_r":{"op":"delay","input":"right","frames":18000,"feedback":0.5},
+        "Left":{"op":"add","a":"left","b":"wet_l"},
+        "Right":{"op":"add","a":"right","b":"wet_r"}
+    },"outputs":["Left","Right"]}});
     let mut peer = philoop::Desk::default();
     let mut call = |cmd: Value| peer.request(&cmd, false).unwrap();
     let v = call(json!({"op":"open","path":d.workspace()}));
-    let v = call(
-        json!({"op":"add_channel","token":v["token"],"kind":"instrument","voice":"Glass Keys"}),
-    );
+    let v = call(json!({"op":"add_channel","token":v["token"],"file":hat}));
+    let v = call(json!({"op":"channel","token":v["token"],"channel":"hat","insert":1}));
+    let v = call(json!({"op":"edit","token":v["token"],"edits":[
+        {"path":["effects","echo"],"value":echo},
+        {"path":["tracks","1"],"value":{"effects":["echo"]}}
+    ]}));
     let v = call(
         json!({"op":"notes","token":v["token"],"pattern":"pattern-1","set":{"last":
-        {"channel":"glass-keys","tick":3600,"duration":240,"pitch":72,"velocity":110}}}),
+        {"channel":"hat","tick":3600,"duration":240,"pitch":60,"velocity":110}}}),
     );
     let v = call(json!({"op":"place","token":v["token"],"pattern":"pattern-1","track":1,"tick":0}));
     follow(&mut d, &v["token"]);

@@ -110,7 +110,7 @@ pub(super) fn base_view(raw_project: &str, raw_files: &str) -> Result<Value> {
         ensure!(
             !object(&p["nodes"])?
                 .values()
-                .any(|n| matches!(n["op"].as_str(), Some("processor" | "native" | "stock"))),
+                .any(|n| matches!(n["op"].as_str(), Some("processor" | "native"))),
             "processor requires arrangement"
         );
     }

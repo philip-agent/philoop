@@ -1040,10 +1040,7 @@ impl Harness {
         }
         ensure!(
             self.active.is_none()
-                || !matches!(
-                    op,
-                    "new" | "demo" | "open" | "review" | "run_harness" | "save_song"
-                ),
+                || !matches!(op, "new" | "open" | "review" | "run_harness" | "save_song"),
             "Stop the active harness first"
         );
         match op {
