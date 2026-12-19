@@ -26,7 +26,7 @@ const FIRST: &str = "I'll listen to the chorus first.";
 const ANSWER: &str = "The chorus is wider now.";
 
 // Say something as the named harness does on its event stream. Codex sends
-// whole messages. Gemini sends chunks for the reader to join.
+// whole messages. Antigravity streams text_delta chunks for the reader to join.
 fn say(name: &str, text: &str) {
     if name == "codex" {
         let item = json!({"id":"item_0","type":"agent_message","text":text});
@@ -37,10 +37,10 @@ fn say(name: &str, text: &str) {
         .rev()
         .find(|&i| text.is_char_boundary(i));
     let (a, b) = text.split_at(half.unwrap_or_default());
-    for chunk in [a, b] {
+    for (state, chunk) in [("ACTIVE", a), ("DONE", b)] {
         println!(
             "{}",
-            json!({"type":"message","role":"assistant","content":chunk,"delta":true})
+            json!({"event":"step_update","step_update":{"step_index":1,"state":state,"step_type":"agent_response","text_delta":chunk}})
         );
     }
 }
@@ -60,13 +60,24 @@ fn listening(name: &str, server: &str, done: bool) {
             json!({"type":kind,"item":item})
         }
         (_, false) => {
-            json!({"type":"tool_use","tool_name":format!("{server}__listen"),"tool_id":"l1","parameters":{}})
+            let tool = format!("mcp_{server}_listen");
+            json!({"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":tool,"tool_info":{"name":tool,"parameters":{}}}})
         }
         (_, true) => {
-            json!({"type":"tool_result","tool_id":"l1","status":"success","output":"Heard"})
+            let tool = format!("mcp_{server}_listen");
+            json!({"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":tool,"tool_info":{"name":tool,"output":"Heard"}}})
         }
     };
     println!("{event}");
+}
+
+fn flag_value<'a>(args: &'a [String], flag: &str) -> &'a str {
+    let i = args.iter().position(|a| a == flag).unwrap();
+    &args[i + 1]
+}
+fn opt_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).map(String::as_str)
 }
 
 // Fetch the note as a harness would: start the reviewed MCP server and call
@@ -76,11 +87,21 @@ fn note_client(name: &str, request: &Value, args: &[String]) -> Result<()> {
     assert_eq!(request["audio_notes"]["tool"], "audio_note");
     let count = request["audio_notes"]["seconds"].as_array().unwrap().len();
     let server = request["listening"]["server"].as_str().unwrap();
-    let launch: Vec<String> = if name == "gemini" {
-        let path = env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH").unwrap();
-        let settings: Value = serde_json::from_slice(&fs::read(path)?)?;
-        let entry = &settings["mcpServers"][server];
-        assert_eq!(entry["includeTools"], json!(["listen", "audio_note"]));
+    let mut agy_audio_dir = None;
+    let launch: Vec<String> = if name == "agy" {
+        let mcp_dir = PathBuf::from(flag_value(args, "--add-dir"));
+        let audio_dir = mcp_dir.join("audio");
+        assert!(
+            !audio_dir.exists(),
+            "notes must not be staged before calling audio_note"
+        );
+        agy_audio_dir = Some(audio_dir);
+        let cfg: Value =
+            serde_json::from_slice(&fs::read(mcp_dir.join(".agents/mcp_config.json"))?)?;
+        let entry = &cfg["mcpServers"][server];
+        assert_eq!(entry["enabledTools"], json!(["listen", "audio_note"]));
+        assert_eq!(entry["tools"]["listen"]["eager"], true);
+        assert_eq!(entry["tools"]["audio_note"]["eager"], true);
         serde_json::from_value(entry["args"].clone())?
     } else {
         let config = args.iter().find(|a| a.starts_with("mcp_servers.")).unwrap();
@@ -128,9 +149,18 @@ fn note_client(name: &str, request: &Value, args: &[String]) -> Result<()> {
             "tools/call",
             json!({"name":"audio_note","arguments":{"number":number}}),
         )?;
-        let audio = &note["result"]["content"][1];
-        assert_eq!(audio["mimeType"], "audio/wav", "{note}");
-        let bytes = STANDARD.decode(audio["data"].as_str().unwrap())?;
+        let bytes = if let Some(audio_dir) = &agy_audio_dir {
+            assert_eq!(note["result"]["content"].as_array().unwrap().len(), 1);
+            let info: Value =
+                serde_json::from_str(note["result"]["content"][0]["text"].as_str().unwrap())?;
+            let staged = PathBuf::from(info["file"].as_str().unwrap());
+            assert!(staged.starts_with(audio_dir), "{staged:?}");
+            fs::read(&staged)?
+        } else {
+            let audio = &note["result"]["content"][1];
+            assert_eq!(audio["mimeType"], "audio/wav", "{note}");
+            STANDARD.decode(audio["data"].as_str().unwrap())?
+        };
         say(
             name,
             &format!("heard {number} {:x}\n", Sha256::digest(&bytes)),
@@ -181,13 +211,23 @@ fn tool(name: &str) -> Result<()> {
         assert!(args[0].ends_with("npm-cli.js"));
         assert_eq!(&args[1..3], ["install", "--prefix"]);
         assert!(args.contains(&"--no-global".into()));
-        assert_eq!(args.last().unwrap(), "@google/gemini-cli@latest");
-        let dir = Path::new(&args[3]).join("node_modules/@google/gemini-cli/dist");
+        assert_eq!(args.last().unwrap(), "@openai/codex@latest");
+        let dir = Path::new(&args[3]).join("node_modules/@openai/codex/bin");
         fs::create_dir_all(&dir)?;
-        fs::write(dir.join("index.js"), "fixture")?;
+        fs::write(dir.join("codex.js"), "fixture")?;
         return Ok(());
     }
-    let request: Value = serde_json::from_reader(std::io::stdin())?;
+    let request: Value = if name == "agy" {
+        let envelope: Value = serde_json::from_reader(std::io::stdin())?;
+        assert_eq!(envelope["event"], "user");
+        let content = envelope["message"]["content"].as_str().unwrap();
+        let body = content
+            .strip_prefix("Follow the Philoop JSON request.\n\n")
+            .unwrap();
+        serde_json::from_str(body)?
+    } else {
+        serde_json::from_reader(std::io::stdin())?
+    };
     if request["request"] == RELEASE || request["request"] == RESUME {
         return bass_client(name, &request);
     }
@@ -231,38 +271,66 @@ fn tool(name: &str) -> Result<()> {
     assert_eq!(host.file_stem().unwrap(), "philoop-agent");
     let server = request["listening"]["server"].as_str().unwrap();
     assert!(server.starts_with("philoop_"));
-    if name == "gemini" {
-        let path = env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH").unwrap();
-        let settings: Value = serde_json::from_slice(&fs::read(path)?)?;
-        assert_eq!(
-            settings["mcpServers"][server]["includeTools"],
-            json!(["listen"])
+    if name == "agy" {
+        assert_eq!(args[0], "--no-server");
+        let mcp_dir = PathBuf::from(flag_value(&args, "--add-dir"));
+        let settings_path = PathBuf::from(flag_value(&args, "--settings"));
+        let model = flag_value(&args, "--model");
+        let effort = opt_flag_value(&args, "--effort").unwrap_or_default();
+        assert!(
+            matches!(
+                model,
+                "gemini-helium"
+                    | "gemini-4-neon"
+                    | "gemini-pro-orchestrator-neon"
+                    | "custom-gemini-test"
+            ),
+            "unexpected model {model}"
         );
-        assert_eq!(
-            &args[..4],
-            [
-                "--model",
-                "gemini-3.8-flash",
-                "--output-format",
-                "stream-json"
-            ]
+        assert!(args.contains(&"--disable-slash-commands".into()));
+        assert_eq!(flag_value(&args, "--input-format"), "stream-json");
+        assert_eq!(flag_value(&args, "--output-format"), "stream-json");
+        let cfg: Value =
+            serde_json::from_slice(&fs::read(mcp_dir.join(".agents/mcp_config.json"))?)?;
+        assert_eq!(cfg["mcpServers"][server]["enabledTools"], json!(["listen"]));
+        assert_eq!(cfg["mcpServers"][server]["timeoutSeconds"], 150);
+        assert_eq!(cfg["mcpServers"][server]["tools"]["listen"]["eager"], true);
+        let settings: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
+        let allow = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(allow.contains(&json!(format!("mcp({server}/*)"))));
+        assert!(allow.contains(&json!(format!("read_file({})", mcp_dir.display()))));
+        assert!(settings["trustedWorkspaces"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(mcp_dir)));
+        say(
+            name,
+            &format!("literal request verified ({model}:{effort})"),
         );
+        Ok(())
     } else {
-        assert_eq!(
-            &args[..6],
-            [
-                "exec",
-                "--json",
-                "--model",
-                "gpt-6.3-astra",
-                "--sandbox",
-                "workspace-write"
-            ]
+        assert_eq!(&args[..3], ["exec", "--json", "--model"]);
+        let model = args[3].as_str();
+        assert!(
+            matches!(
+                model,
+                "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.3-astra-fast"
+            ),
+            "unexpected model {model}"
         );
+        assert_eq!(&args[4..6], ["--sandbox", "workspace-write"]);
         assert!(args.iter().any(|a| a.contains("--listen")));
+        let effort = args
+            .iter()
+            .find_map(|a| a.strip_prefix("model_reasoning_effort="))
+            .map(|v| v.trim_matches('"'))
+            .unwrap_or_default();
+        say(
+            name,
+            &format!("literal request verified ({model}:{effort})"),
+        );
+        Ok(())
     }
-    say(name, "literal request verified");
-    Ok(())
 }
 fn wait(h: &mut Harness, d: &mut Desk) -> Result<Value> {
     let start = Instant::now();
@@ -289,7 +357,7 @@ fn finish(h: &mut Harness, d: &mut Desk) -> Result<Value> {
 fn main() -> Result<()> {
     let me = env::current_exe()?;
     let name = me.file_stem().unwrap().to_str().unwrap();
-    if matches!(name, "node" | "gemini" | "codex" | "custom") {
+    if matches!(name, "node" | "agy" | "codex" | "custom") {
         return tool(name);
     }
     let dir = tempfile::tempdir()?;
@@ -331,8 +399,6 @@ fn main() -> Result<()> {
         env::set_var(key, root);
     }
     env::set_var("PATH", &bin);
-    let defaults = root.join("defaults.json");
-    env::set_var("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", &defaults);
     copy("codex")?;
     copy("custom")?;
     let mut d = Desk::default();
@@ -354,7 +420,7 @@ fn main() -> Result<()> {
         json!({"op":"review","listen":true,"token":v["token"],"text":TEXT,"frames":[100,900]});
     harness::ask(&d, &request, &exe("custom"), &["explicit".into()])?;
     assert!(harness::ask(&d, &request, Path::new("custom"), &[]).is_err());
-    copy("gemini")?;
+    copy("agy")?;
     for p in h.handle(&mut d, &scan)?["catalog"]["items"]
         .as_array()
         .unwrap()
@@ -371,12 +437,6 @@ fn main() -> Result<()> {
         let mut injected = request.clone();
         injected["argv"] = json!(["unexpected"]);
         assert!(h.handle(&mut d, &injected).is_err());
-        if p["id"] == "gemini" {
-            fs::write(&defaults, b"unchanged")?;
-            assert!(h.handle(&mut d, &request).is_err());
-            assert_eq!(fs::read(&defaults)?, b"unchanged");
-            fs::remove_file(&defaults)?;
-        }
         let plan = h.handle(&mut d, &request)?;
         let run =
             json!({"op":"run_harness","token":v["token"],"id":plan["review"]["id"],"listen":true});
@@ -391,10 +451,89 @@ fn main() -> Result<()> {
         );
         assert!(event["listening"].as_str().unwrap().contains("no mix"));
         assert!(h.handle(&mut d, &run).is_err());
-        assert_eq!(
-            env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH").unwrap(),
-            defaults
+        let (alt_id, alt_effort, alt_display, custom_id, custom_effort, custom_display) =
+            if p["id"] == "agy" {
+                (
+                    "gemini-4-neon",
+                    "xhigh",
+                    "Gemini Neon (XHigh)",
+                    "custom-gemini-test",
+                    "low",
+                    "custom-gemini-test (Low)",
+                )
+            } else {
+                (
+                    "gpt-6.2-sol",
+                    "high",
+                    "GPT-6.2 Sol (High)",
+                    "gpt-6.3-astra-fast",
+                    "xhigh",
+                    "gpt-6.3-astra-fast (XHigh)",
+                )
+            };
+        let models = p["models"].as_array().unwrap();
+        assert!(models.iter().any(|m| m["id"] == alt_id));
+        // Selecting another preset model and explicit reasoning effort works on every harness.
+        request["model"] = json!(alt_id);
+        request["effort"] = json!(alt_effort);
+        let plan = h.handle(&mut d, &request)?;
+        assert_eq!(plan["review"]["model"], alt_display);
+        let run =
+            json!({"op":"run_harness","token":v["token"],"id":plan["review"]["id"],"listen":true});
+        h.handle(&mut d, &run)?;
+        let event = finish(&mut h, &mut d)?;
+        assert!(
+            event["reply"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("literal request verified ({alt_id}:{alt_effort})")),
+            "{event}"
         );
+        // Unsupported reasoning effort is rejected.
+        request["effort"] = json!("turbo");
+        assert!(h.handle(&mut d, &request).is_err());
+        if p["id"] == "agy" {
+            // Fixed-reasoning models omit --effort and reject explicit effort overrides.
+            request["model"] = json!("gemini-pro-orchestrator-neon");
+            request["effort"] = json!("high");
+            assert!(h.handle(&mut d, &request).is_err());
+            request["effort"] = json!("");
+            let plan = h.handle(&mut d, &request)?;
+            assert_eq!(plan["review"]["model"], "Orchestrator (Neon)");
+            let run = json!({"op":"run_harness","token":v["token"],"id":plan["review"]["id"],"listen":true});
+            h.handle(&mut d, &run)?;
+            let event = finish(&mut h, &mut d)?;
+            assert!(
+                event["reply"]
+                    .as_str()
+                    .unwrap()
+                    .contains("literal request verified (gemini-pro-orchestrator-neon:)"),
+                "{event}"
+            );
+        }
+        // Selecting a valid custom model ID + effort works on every harness, while invalid IDs fail.
+        request["model"] = json!(custom_id);
+        request["custom_model"] = json!(true);
+        request["effort"] = json!(custom_effort);
+        let plan = h.handle(&mut d, &request)?;
+        assert_eq!(plan["review"]["model"], custom_display);
+        let run =
+            json!({"op":"run_harness","token":v["token"],"id":plan["review"]["id"],"listen":true});
+        h.handle(&mut d, &run)?;
+        let event = finish(&mut h, &mut d)?;
+        assert!(
+            event["reply"].as_str().unwrap().contains(&format!(
+                "literal request verified ({custom_id}:{custom_effort})"
+            )),
+            "{event}"
+        );
+        for bad in ["--sandbox", "bad model", ""] {
+            request["model"] = json!(bad);
+            assert!(h.handle(&mut d, &request).is_err(), "{bad}");
+        }
+        request.as_object_mut().unwrap().remove("custom_model");
+        request.as_object_mut().unwrap().remove("effort");
+        request["model"] = p["model"].clone();
     }
     // A stereo 96 kHz hum and a mono tap reach the agent as reviewed mono
     // notes at 48 kHz, in order, only through the run's own listening tool.
@@ -585,23 +724,27 @@ fn main() -> Result<()> {
         done["score"]["instruments"]["low"]["params"],
         json!({"attack":0.01,"release":0.55})
     );
-    fs::remove_file(exe("gemini"))?;
+    fs::remove_file(exe("agy"))?;
+    fs::remove_file(exe("codex"))?;
     copy("node")?;
     let npm = bin.join("node_modules/npm/bin/npm-cli.js");
     fs::create_dir_all(npm.parent().unwrap())?;
     fs::write(&npm, "one")?;
-    let install = |cat: Value| json!({"op":"install_harness","provider":"gemini","ticket":cat["catalog"]["ticket"]});
+    let install = |cat: &Value, id: &str| json!({"op":"install_harness","provider":id,"ticket":cat["catalog"]["ticket"]});
     let tools = h.handle(&mut d, &scan)?;
     assert_eq!(tools["catalog"]["node"], json!(exe("node").canonicalize()?));
     assert_eq!(tools["catalog"]["npm"], json!(npm.canonicalize()?));
-    let stale = install(tools);
+    // Antigravity is a native binary, not an npm package.
+    assert!(h.handle(&mut d, &install(&tools, "agy")).is_err());
+    let tools = h.handle(&mut d, &scan)?;
+    let stale = install(&tools, "codex");
     fs::write(&npm, "two")?;
     assert!(h.handle(&mut d, &stale).is_err());
-    let fresh = install(h.handle(&mut d, &scan)?);
+    let fresh = install(&h.handle(&mut d, &scan)?, "codex");
     h.handle(&mut d, &fresh)?;
     let event = wait(&mut h, &mut d)?;
     assert_eq!(event["setup_failed"], false, "{event}");
-    assert_eq!(event["catalog"]["items"][1]["managed"], true);
+    assert_eq!(event["catalog"]["items"][0]["managed"], true);
     assert!(h.handle(&mut d, &fresh).is_err());
     println!("Synthetic providers, installation, review and literal requests passed.");
     Ok(())

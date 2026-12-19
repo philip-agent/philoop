@@ -79,6 +79,10 @@ pub struct Agent {
     playing: Option<(PathBuf, Instant)>,
     catalog: Catalog,
     selected: Option<Provider>,
+    models: std::collections::HashMap<String, String>,
+    efforts: std::collections::HashMap<String, String>,
+    custom_models: std::collections::HashMap<String, String>,
+    custom_open: std::collections::HashMap<String, bool>,
     scanning: bool,
     installing: Option<String>,
     notice: Option<(bool, String)>,
@@ -156,6 +160,12 @@ impl Agent {
         cmd["provider"] = json!(item.id);
         cmd["entry"] = json!(item.entry);
         cmd["model"] = json!(item.model);
+        if item.custom_model {
+            cmd["custom_model"] = json!(true);
+        }
+        if !item.effort.is_empty() {
+            cmd["effort"] = json!(item.effort);
+        }
         cmd["listen"] = json!(true);
         if let Some(earlier) = self.conversation() {
             cmd["conversation"] = earlier;
@@ -256,7 +266,7 @@ impl Agent {
             return format!("Installing {name}…");
         }
         if let Some(item) = &self.selected {
-            return format!("{}   ·   {}", item.name, item.model_name);
+            return format!("{}   ·   {}", item.name, item.display_model());
         }
         let count = self
             .catalog
@@ -494,7 +504,9 @@ impl Studio {
         let bottom = r.bottom() - 56.;
         // Up to three note rows show at once. More scroll.
         let strip = self.agent.notes.len().min(3) as f32 * 46.;
-        let composer = bottom - input_h - 51. - strip;
+        let show_controls = self.agent.installing.is_none() && self.agent.selected.is_some();
+        let edit_top = bottom - input_h - 12. - strip;
+        let composer = edit_top - if show_controls { 64. } else { 39. };
         let body = rect(x, card.bottom() + 23., w, composer - card.bottom() - 39.);
         ui.scope_builder(UiBuilder::new().max_rect(body),|ui|{
             ScrollArea::vertical().id_salt("thread").stick_to_bottom(true).show(ui,|ui|{
@@ -513,35 +525,143 @@ impl Studio {
             pos2(r.right(), composer - 14.),
             LINE,
         );
-        let config = rect(x, composer, w, 29.);
-        let settings = target(ui, config, "harness_config")
-            .on_hover_text("Find, install or choose a local agent harness");
-        p.label(
-            pos2(x, composer + 14.),
-            Align2::LEFT_CENTER,
-            ph::GEAR_SIX,
-            17.,
-            QUIET,
-        );
-        p.with_clip_rect(config.shrink2(vec2(20., 0.))).bold(
-            pos2(x + 24., composer + 13.),
-            Align2::LEFT_CENTER,
-            &self.agent.program_name(),
-            14.,
-            if settings.hovered() { ACCENT } else { WHITE },
-        );
-        p.label(
-            pos2(x + w - 10., composer + 15.),
-            Align2::CENTER_CENTER,
-            ph::CARET_RIGHT,
-            14.,
-            QUIET,
-        );
-        if settings.clicked() {
-            self.scan_harnesses();
-            self.dialog = Dialog::Harness;
+        if show_controls {
+            let selected = self.agent.selected.as_ref().unwrap().clone();
+            let header = rect(x, composer, w, 26.);
+            let settings = target(ui, header, "harness_config")
+                .on_hover_text("Find, install or choose a local agent harness");
+            p.label(
+                pos2(x, composer + 13.),
+                Align2::LEFT_CENTER,
+                ph::GEAR_SIX,
+                17.,
+                QUIET,
+            );
+            p.with_clip_rect(header.shrink2(vec2(20., 0.))).bold(
+                pos2(x + 24., composer + 12.),
+                Align2::LEFT_CENTER,
+                &selected.name,
+                14.,
+                if settings.hovered() { ACCENT } else { WHITE },
+            );
+            p.label(
+                pos2(x + w - 10., composer + 13.),
+                Align2::CENTER_CENTER,
+                ph::CARET_RIGHT,
+                14.,
+                QUIET,
+            );
+            if settings.clicked() {
+                self.scan_harnesses();
+                self.dialog = Dialog::Harness;
+            }
+            let row_y = composer + 30.;
+            let locked = self.agent.running || self.agent.sending;
+            let efforts = selected.available_efforts();
+            let (model_w, effort_rect) = if !efforts.is_empty() {
+                let effort_w = (w * 0.36).clamp(84., 112.);
+                let model_w = (w - effort_w - 6.).max(90.);
+                (model_w, Some(rect(x + model_w + 6., row_y, effort_w, 24.)))
+            } else {
+                (w, None)
+            };
+            let model_rect = rect(x, row_y, model_w, 24.);
+            let mut next_model = None;
+            let mut next_effort = None;
+            let mut open_custom = false;
+            ui.scope_builder(UiBuilder::new().max_rect(model_rect), |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    ComboBox::from_id_salt("agent-model")
+                        .width(model_rect.width())
+                        .selected_text(&selected.model_name)
+                        .show_ui(ui, |ui| {
+                            for opt in &selected.models {
+                                if ui
+                                    .selectable_label(
+                                        !selected.custom_model && selected.model == opt.id,
+                                        &opt.name,
+                                    )
+                                    .clicked()
+                                {
+                                    next_model = Some(opt.id.clone());
+                                }
+                            }
+                            if !selected.models.is_empty() {
+                                ui.separator();
+                            }
+                            if ui
+                                .selectable_label(selected.custom_model, "Custom…")
+                                .clicked()
+                            {
+                                open_custom = true;
+                            }
+                        });
+                });
+            });
+            if let Some(effort_rect) = effort_rect {
+                ui.scope_builder(UiBuilder::new().max_rect(effort_rect), |ui| {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        ComboBox::from_id_salt("agent-effort")
+                            .width(effort_rect.width())
+                            .selected_text(bridge::effort_label(&selected.effort))
+                            .show_ui(ui, |ui| {
+                                for level in efforts {
+                                    if ui
+                                        .selectable_label(
+                                            selected.effort == *level,
+                                            bridge::effort_label(level),
+                                        )
+                                        .clicked()
+                                    {
+                                        next_effort = Some(level.clone());
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("Reasoning effort");
+                    });
+                });
+            }
+            if let Some(model_id) = next_model {
+                self.agent.set_model(&selected.id, &model_id);
+            } else if let Some(level) = next_effort {
+                self.agent.set_effort(&selected.id, &level);
+            } else if open_custom {
+                self.agent.open_custom_model(&selected.id);
+                self.scan_harnesses();
+                self.dialog = Dialog::Harness;
+            }
+        } else {
+            let config = rect(x, composer, w, 29.);
+            let settings = target(ui, config, "harness_config")
+                .on_hover_text("Find, install or choose a local agent harness");
+            p.label(
+                pos2(x, composer + 14.),
+                Align2::LEFT_CENTER,
+                ph::GEAR_SIX,
+                17.,
+                QUIET,
+            );
+            p.with_clip_rect(config.shrink2(vec2(20., 0.))).bold(
+                pos2(x + 24., composer + 13.),
+                Align2::LEFT_CENTER,
+                &self.agent.program_name(),
+                14.,
+                if settings.hovered() { ACCENT } else { WHITE },
+            );
+            p.label(
+                pos2(x + w - 10., composer + 15.),
+                Align2::CENTER_CENTER,
+                ph::CARET_RIGHT,
+                14.,
+                QUIET,
+            );
+            if settings.clicked() {
+                self.scan_harnesses();
+                self.dialog = Dialog::Harness;
+            }
         }
-        let edit = rect(x, composer + 39., w, input_h);
+        let edit = rect(x, edit_top, w, input_h);
         ui.scope_builder(UiBuilder::new().max_rect(edit), |ui| {
             ui.set_clip_rect(edit);
             ScrollArea::vertical()
