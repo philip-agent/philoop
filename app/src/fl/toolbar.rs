@@ -196,7 +196,12 @@ impl Studio {
             QUIET,
         );
         self.pages.probe("clock", face.center());
-        // The song's name, as FL Studio shows its project's.
+        // The song's name, as FL Studio shows its project's (with * when unsaved).
+        let title = if self.dirty() {
+            format!("{}*", s.title)
+        } else {
+            s.title.clone()
+        };
         p.with_clip_rect(rect(
             face.right() + 16.,
             one.top(),
@@ -206,7 +211,7 @@ impl Studio {
         .bold(
             pos2(r.right() - 12., one.center().y),
             Align2::RIGHT_CENTER,
-            &s.title,
+            &title,
             14.,
             QUIET,
         );
@@ -468,7 +473,7 @@ impl Studio {
                 }
                 ui.separator();
                 if item(ui, &mut self.pages, "save", "Save", &keys("S")) {
-                    self.publish(s);
+                    self.save_song(None);
                 }
                 if item(ui, &mut self.pages, "save-as", "Save as…", &keys("Shift+S")) {
                     self.save_as(s);
@@ -490,9 +495,6 @@ impl Studio {
                 {
                     self.dialog = Dialog::Recovery;
                 }
-                ui.separator();
-                let takes = ui.menu_button("Takes", |ui| self.takes_menu(ui, s));
-                self.pages.probe("item-takes", takes.response.rect.center());
                 ui.separator();
                 if item(ui, &mut self.pages, "close", "Close", "") {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -663,77 +665,6 @@ impl Studio {
         }
     }
 
-    /// FILE › Takes: today's take actions, and Follow Agent in an agent's
-    /// take.
-    fn takes_menu(&mut self, ui: &mut Ui, s: &Song) {
-        ui.set_min_width(260.);
-        ui.strong(&s.title);
-        if item(ui, &mut self.pages, "new-take", "New take…", "") {
-            self.new_take(s);
-        }
-        let links = s.links.as_array().into_iter().flatten();
-        if !links.clone().any(|l| l["role"] == "main")
-            && item(
-                ui,
-                &mut self.pages,
-                "paired",
-                "Protect main + start paired takes",
-                "",
-            )
-        {
-            if self.playing {
-                self.stop();
-            }
-            self.send(json!({"op":"fork","paired":true}));
-        }
-        if fl::agent_workspace(s) {
-            let mut on = self.fl.following;
-            let follow = ui
-                .checkbox(&mut on, "Follow Agent")
-                .on_hover_text("Follow the window and playhead the agent shares. A click in the workspace pauses it. Space plays the confirmed take.");
-            self.pages.probe("item-follow", follow.rect.center());
-            if follow.clicked() {
-                self.fl.following = on;
-                ui.close_menu();
-            }
-        }
-        for link in s.links.as_array().into_iter().flatten() {
-            let Some(name) = link["name"].as_str() else {
-                continue;
-            };
-            let label = if link["role"] == "main" {
-                "Review main"
-            } else if link["child"] == true {
-                "Listen / edit"
-            } else {
-                "Return to parent"
-            };
-            if item(
-                ui,
-                &mut self.pages,
-                &format!("take-{name}"),
-                &format!("{label} · {name}"),
-                "",
-            ) {
-                if self.playing {
-                    self.stop();
-                }
-                self.send(json!({"op":"open","take":true,"path":s.workspace.with_file_name(name),"identity":link["identity"]}));
-            }
-            if link["child"] == true
-                && item(
-                    ui,
-                    &mut self.pages,
-                    &format!("compare-{name}"),
-                    &format!("Compare · {name}"),
-                    "",
-                )
-            {
-                self.send(json!({"op":"compare_take","name":name,"identity":link["identity"]}));
-            }
-        }
-    }
-
     /// PATTERNS › Rename and F2: the current pattern's name in a dialog.
     pub(crate) fn rename_pattern(&mut self, d: &Pages) {
         if self.current_pattern().is_none() {
@@ -745,19 +676,13 @@ impl Studio {
     }
 
     /// The hint bar: what is under the mouse, else the status.
-    pub(super) fn hint_bar(&mut self, ui: &mut Ui, s: &Song) {
+    pub(super) fn hint_bar(&mut self, ui: &mut Ui) {
         let r = rect(14., 34., 352., 28.);
-        let following = self
-            .fl
-            .agent_frame
-            .filter(|_| self.fl.following)
-            .map(|f| format!("Following the agent   {}", fl::clock(f, s.rate)));
         let failed = !self.pages.failed.is_empty();
         let text = self
             .fl
             .hint
             .clone()
-            .or(following)
             .unwrap_or_else(|| self.display_status().to_owned());
         ui.painter().with_clip_rect(r).text(
             pos2(r.left(), r.center().y),

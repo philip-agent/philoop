@@ -13,7 +13,6 @@ pub mod mcp;
 pub mod note;
 mod sources;
 pub use philoop_music::starter;
-mod takes;
 mod template;
 pub mod typed;
 pub mod untitled;
@@ -129,12 +128,6 @@ fn song_file(dir: &Path) -> Result<tempfile::NamedTempFile> {
     Ok(tempfile::NamedTempFile::new_in(dir)?)
 }
 
-fn publish_song(path: &Path, token: &str, out: &Path) -> Result<Value> {
-    music::project(
-        path,
-        json!({"op":"publish","expected":token,"out":out,"shared":true}),
-    )
-}
 fn editable(path: &Path) -> Result<PathBuf> {
     let p = if path.exists() {
         path.canonicalize()?
@@ -226,33 +219,41 @@ pub struct Desk {
     pub grants: Grants,
     pending: Option<sources::Proposal>,
     listener: Option<listen::Listener>,
+    working: Option<untitled::Working>,
 }
 
 impl Desk {
     pub fn path(&self) -> Result<&Path> {
         self.path.as_deref().context("Open a workspace first.")
     }
+    pub fn take_working(&mut self) -> Option<untitled::Working> {
+        self.working.take()
+    }
     pub fn view(&self, cmd: &Value) -> Result<Value> {
         snapshot(self.path()?, Some(field(cmd, "token")?))
     }
-    fn open(&mut self, path: PathBuf, cmd: &Value, desktop: bool) -> Result<Value> {
+    fn open(
+        &mut self,
+        path: PathBuf,
+        saved_path: Option<PathBuf>,
+        title: Option<String>,
+        cmd: &Value,
+        desktop: bool,
+    ) -> Result<Value> {
         let mut view = snapshot(&path, None)?;
         ensure!(
             !desktop || view["score"].get("playlist").is_some(),
             NO_PLAYLIST
         );
-        if let Some(identity) = cmd.get("identity") {
-            ensure!(
-                identity.as_str().is_some()
-                    && identity.as_str() == field(&view, "token")?.split_once('.').map(|p| p.0),
-                "The selected take was replaced"
-            );
-        }
         view["workspace"] = json!(path);
-        view["links"] = music::take_links(&path)?;
         let mut response = if desktop {
             let mut song = display::song(&path, &view)?;
-            song["links"] = view["links"].clone();
+            if let Some(title) = title {
+                song["title"] = json!(title);
+            }
+            if let Some(saved) = saved_path {
+                song["saved_path"] = json!(saved);
+            }
             if view["score"].get("playlist").is_some() {
                 song["history"] = json!(music::edit_history(
                     &path,
@@ -260,7 +261,7 @@ impl Desk {
                     Some("musician")
                 )?);
             }
-            json!({"song":song,"opened":true,"take":cmd["take"]==true || cmd["op"]=="fork","load_id":cmd["load_id"],"status":"Song saved"})
+            json!({"song":song,"opened":true,"load_id":cmd["load_id"],"status":"Song opened"})
         } else {
             view
         };
@@ -285,7 +286,7 @@ impl Desk {
     /// interface pass false. The desktop requests display projections with true.
     pub fn request(&mut self, cmd: &Value, desktop: bool) -> Result<Value> {
         let op = field(cmd, "op")?;
-        if matches!(op, "open" | "demo" | "new" | "fork" | "save_untitled") {
+        if matches!(op, "open" | "demo" | "new") {
             self.check_monitor_replacement()?;
         }
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
@@ -293,129 +294,108 @@ impl Desk {
             "describe" => return Ok(mcp::describe()),
             "typed_template" => return typed::template(field(cmd, "kind")?),
             "read_python" => return typed::read(&target()?),
-            "inspect" if cmd.get("path").is_some() => {
-                let path = target()?;
-                let mut report = music::project(&path, json!({"op":"inspect_json"}))?;
-                let mut executable =
-                    json!({"processors":report["authorizations"],"native":[],"plugin":[]});
-                for (id, node) in report["project"]["nodes"].as_object().into_iter().flatten() {
-                    if let Some(op @ ("native" | "plugin")) = node["op"].as_str() {
-                        executable[op].as_array_mut().unwrap().push(json!(id));
-                    }
-                }
-                report["executable"] = executable;
-                report["files"] = report["file_names"].clone();
-                ensure!(
-                    !desktop
-                        || report["project"]["metadata"]["arrangement"]["score"]
-                            .get("playlist")
-                            .is_some(),
-                    NO_PLAYLIST
-                );
-                return Ok(json!({"report":report,"path":path}));
-            }
             "demo" | "new" | "open" => {
                 ensure!(
                     cmd.get("playlist").is_none_or(Value::is_boolean),
                     "Expected a Playlist flag"
                 );
-                let mut path = if op == "demo" {
+                let work_root = cmd["work_root"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(untitled::fallback_root);
+                if desktop && op == "new" && cmd["untitled"] == true {
+                    let work = untitled::Working::create(&work_root)?;
+                    let ws = untitled::workspace(work.dir());
+                    template::create(&ws, cmd)?;
+                    let reply = self.open(ws, None, Some(untitled::NAME.into()), cmd, true)?;
+                    self.working = Some(work);
+                    return Ok(reply);
+                }
+                let path = if op == "demo" {
                     ensure!(
                         cmd["playlist"] != false,
                         "The demo, After Hours, is a Playlist song. Leave out playlist:false."
                     );
-                    let title = "After Hours";
-                    let dir = home()?.join("Demos").join(title);
-                    fs::create_dir_all(&dir)?;
-                    editable(&dir.join(format!("{title}.sqlite")))?
+                    if cmd.get("path").is_some() {
+                        target()?
+                    } else {
+                        let title = "After Hours";
+                        let dir = home()?.join("Demos").join(title);
+                        fs::create_dir_all(&dir)?;
+                        editable(&dir.join(format!("{title}.sqlite")))?
+                    }
                 } else {
                     target()?
                 };
                 let made = op == "demo" && path.try_exists()?;
-                if made {
-                    // A demo an earlier Philoop made stays as it is.
-                    return self.open(path.clone(), cmd, desktop).with_context(|| {
-                        format!(
-                            "Could not open the demo song in {}. If an earlier Philoop made it, move that folder away and open the demo again",
-                            path.parent().unwrap_or(&path).display()
-                        )
-                    });
-                }
-                if op == "new" || op == "demo" {
+                if op == "new" || (op == "demo" && !made) {
                     ensure!(
                         sqlite(&path) && path.symlink_metadata().is_err(),
                         "Choose a new .sqlite name"
                     );
                     template::create(&path, cmd)?;
-                } else if !sqlite(&path) {
-                    let report = music::project(&path, json!({"op":"inspect_json"}))?;
-                    let out = path.with_extension(format!("{}.sqlite", Uuid::new_v4()));
-                    ensure!(
-                        field(cmd, "digest")? == field(&report, "project_sha256")?,
-                        "Project changed. Review this JSON before opening"
-                    );
-                    ensure!(
-                        report["project"]["metadata"]["arrangement"]["score"].is_object(),
-                        "Open a Philoop song. Render a raw graph with philoop-render and import the WAV."
-                    );
-                    ensure!(
-                        !desktop
-                            || report["project"]["metadata"]["arrangement"]["score"]
-                                .get("playlist")
-                                .is_some(),
-                        NO_PLAYLIST
-                    );
-                    let expected = if report["id"].is_string() {
-                        &report["id"]
-                    } else {
-                        &report["digest"]
-                    };
-                    let verified =
-                        music::project(&path, json!({"op":"verify_json","expected":expected}))?;
-                    if desktop {
-                        display::song(&path, &verified)?;
-                    }
-                    music::project(
-                        &path,
-                        json!({"op":"checkout","expected":expected,"files":verified["files"],"out":out,"shared":true}),
-                    )?;
-                    path = out;
+                } else {
+                    ensure!(sqlite(&path), "Open a Philoop song (.sqlite).");
                 }
-                return self.open(path, cmd, desktop);
-            }
-            // The first Save of an untitled song, as in FL Studio. The desktop
-            // closes the song's session first. The song opens again where it
-            // ends up, or where it was if the save fails.
-            "save_untitled" if desktop => {
-                let workspace = PathBuf::from(field(cmd, "workspace")?);
-                let dest = Path::new(field(cmd, "path")?);
-                let saved = untitled::save(Path::new(field(cmd, "folder")?), &workspace, dest);
-                let mut again = cmd.clone();
-                again["take"] = json!(true);
-                return match saved {
-                    Ok(saved) => {
-                        let mut reply = self.open(saved.workspace, &again, desktop)?;
-                        reply["moved"] = json!(saved.moved);
-                        reply["status"] = json!(format!("Saved {}", dest.display()));
-                        Ok(reply)
-                    }
-                    Err(e) => match self.open(workspace, &again, desktop) {
-                        Ok(mut reply) => {
-                            reply["error"] = json!(format!("Could not save the song. {e:#}"));
-                            reply["status"] = json!("Song not saved");
-                            Ok(reply)
-                        }
-                        Err(reopen) => Err(e.context(format!(
-                            "Could not save the song, and it could not open again. {reopen:#}"
-                        ))),
-                    },
+                let demo_error = || {
+                    format!(
+                        "Could not open the demo song in {}. If an earlier Philoop made it, move that folder away and open the demo again",
+                        path.parent().unwrap_or(&path).display()
+                    )
                 };
+                if desktop {
+                    // Verify the song before staging a working copy, leaving
+                    // invalid or non-Playlist files untouched.
+                    let checked = if made {
+                        snapshot(&path, None).with_context(demo_error)?
+                    } else {
+                        snapshot(&path, None)?
+                    };
+                    ensure!(checked["score"].get("playlist").is_some(), NO_PLAYLIST);
+                    let work = untitled::Working::create(&work_root)?;
+                    let file_name = path.file_name().context("Missing song filename")?;
+                    let title = path
+                        .file_stem()
+                        .context("Missing song name")?
+                        .to_string_lossy()
+                        .into_owned();
+                    let ws = work.dir().join(file_name);
+                    music::save_workspace(&path, &ws, false, false)?;
+                    let reply = self.open(ws, Some(path), Some(title), cmd, true)?;
+                    self.working = Some(work);
+                    return Ok(reply);
+                }
+                if made {
+                    return self
+                        .open(path.clone(), None, None, cmd, false)
+                        .with_context(demo_error);
+                }
+                return self.open(path, None, None, cmd, false);
             }
-            "inspect" if cmd.get("offset").is_some() => {
-                return music::project(
-                    self.path()?,
-                    json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
-                )
+            "save_song" if desktop => {
+                let dest = target()?;
+                let overwrite = cmd["overwrite"] == true;
+                if let Some(expected) = cmd["digest"].as_str() {
+                    let current = snapshot(self.path()?, None)?;
+                    ensure!(
+                        current["digest"] == expected,
+                        "The workspace changed. Review the latest edit and try again."
+                    );
+                } else {
+                    let _ = self.view(cmd)?;
+                }
+                let saved = untitled::save(self.path()?, &dest, overwrite)?;
+                let title = dest
+                    .file_stem()
+                    .context("Missing song name")?
+                    .to_string_lossy()
+                    .into_owned();
+                return Ok(json!({
+                    "saved_song": dest,
+                    "saved_digest": saved["digest"],
+                    "title": title,
+                    "status": format!("Saved {}", dest.display()),
+                }));
             }
             "start_monitor" | "audition" | "release" | "monitor_status" | "cancel" | "pull"
             | "commit" | "stop_monitor"
@@ -495,17 +475,11 @@ impl Desk {
             "undo" | "redo" if desktop && cmd["direct"] == true => {
                 &["op", "token", "direct", "checked"]
             }
-            "undo" | "redo" | "workspace_undo" | "workspace_redo" => &["op", "token", "checked"],
+            "undo" | "redo" => &["op", "token", "checked", "global"],
             "processor_undo" | "processor_redo" | "preview_revert" => &["op", "token", "target"],
             "revert" => &["op", "token", "target", "checked"],
             "tempo" => &["op", "token", "bpm", "direct"],
-            "authorize" => {
-                ensure!(
-                    cmd.get("offset").is_none() || cmd.get("target").is_none(),
-                    "Review one destination at a time"
-                );
-                &["op", "token", "identity", "target", "offset"]
-            }
+            "authorize" => &["op", "token", "identity", "target"],
             _ => &[],
         };
         if !keys.is_empty() {
@@ -528,11 +502,6 @@ impl Desk {
             music::project(
                 &path,
                 json!({"op":"preview_revert","expected":field(cmd,"token")?,"target":field(cmd,"target")?}),
-            )?
-        } else if matches!(op, "source" | "authorize") && cmd.get("offset").is_some() {
-            music::project(
-                &path,
-                json!({"op":"inspect","expected":field(cmd,"token")?,"offset":cmd["offset"]}),
             )?
         } else {
             self.view(cmd)?
@@ -569,7 +538,6 @@ impl Desk {
                 );
                 run(request)
             }
-            "bundle" => run(json!({"op":"bundle","out":target()?})),
             "source" => sources::read(&view, &path, cmd),
             "authorize" => {
                 let id = field(cmd, "identity")?;
@@ -590,25 +558,22 @@ impl Desk {
                     .last()
                     .context("No matching edit to reverse")?;
                 let preview = run(json!({"op":"preview_revert","target":target}))?;
-                music::project_with_approval(
-                    &path,
-                    json!({"op":op,"expected":token,"actor":actor,"checked":preview["digest"],"approved_comp":true}),
-                    self.grants.registry(),
-                )
+                run(json!({"op":op,"checked":preview["digest"]}))
             }
             "undo" | "redo" => {
-                run(json!({"op":op,"playable":true,"checked":field(cmd,"checked")?}))
+                let mut req = json!({"op":op,"playable":true});
+                if let Some(checked) = cmd.get("checked") {
+                    req["checked"] = checked.clone();
+                }
+                if let Some(global) = cmd.get("global") {
+                    req["global"] = global.clone();
+                }
+                run(req)
             }
-            "processor_undo" | "processor_redo" | "workspace_undo" | "workspace_redo"
-            | "controls"
-                if desktop =>
-            {
+            "processor_undo" | "processor_redo" | "controls" if desktop => {
                 let result = match op {
                     "controls" => run(
                         json!({"op":"edit","edits":[{"path":[cmd["kind"],cmd["id"],"params"],"value":cmd["params"]}],"playable":true}),
-                    )?,
-                    "workspace_undo" | "workspace_redo" => run(
-                        json!({"op":op.trim_start_matches("workspace_"), "playable":true,"checked":field(cmd,"checked")?}),
                     )?,
                     _ => {
                         // Reverse our exact change only. Philoop verifies
@@ -624,91 +589,15 @@ impl Desk {
                     }
                 };
                 Ok(
-                    json!({"token":result["token"],"action":op,"changed":result["token"]!=token,"reversible":result["reversible"],"status":"Saved checked revision"}),
+                    json!({"token":result["token"],"digest":result["digest"],"action":op,"changed":result["token"]!=token,"reversible":result["reversible"],"status":"Saved checked revision"}),
                 )
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
-            "take_links" => music::take_links(&path),
-            "show_workspace" if !desktop => {
-                let page = cmd["page"].as_u64().context("Choose page 1 to 4")?;
-                let frame = cmd["frame"]
-                    .as_u64()
-                    .filter(|f| Some(*f) < view["frames"].as_u64())
-                    .context("Choose a frame inside the song")?;
-                let track = cmd["track"].as_str();
-                let place = cmd["placement"].as_str();
-                ensure!(
-                    track.is_none_or(|id| view["score"]["tracks"][id].is_object())
-                        && place.is_none_or(
-                            |id| view["score"]["playlist"]["placements"][id].is_object()
-                        ),
-                    "Unknown view target"
-                );
-                music::show_workspace(&path, token, page, frame, track, place)?;
-                Ok(json!({"token":token,"frame":frame,"page":page}))
-            }
-            "compare_take" | "adopt_take" => self.compare_into(&view, cmd, actor, None),
-            "branch_take" => self.branch(token, &target()?),
-            "fork" if cmd["comp"] == true => {
-                let out = path.with_file_name(format!("Comp-{}.sqlite", Uuid::new_v4().simple()));
-                let draft = self.compare_into(&view, cmd, actor, Some(&out))?;
-                let mut open = cmd.clone();
-                open["identity"] = json!(
-                    field(&draft, "token")?
-                        .split_once('.')
-                        .context("Comp identity")?
-                        .0
-                );
-                self.open(out, &open, desktop)
-            }
-            "fork" if cmd["paired"] == true => {
-                ensure!(
-                    view["score"]["playlist"].is_object(),
-                    "Select a Playlist project"
-                );
-                let id = Uuid::new_v4().simple().to_string();
-                let player = path.with_file_name(format!("Musician-{}.sqlite", &id[..12]));
-                let agent = path.with_file_name(format!("Agent-{}.sqlite", &id[..12]));
-                music::vacant_workspace(&player)?;
-                music::vacant_workspace(&agent)?;
-                let a = self.branch(token, &player)?;
-                let b = self.branch(token, &agent)?;
-                music::pair_takes(
-                    &path,
-                    token,
-                    [
-                        (&player, field(&a, "token")?),
-                        (&agent, field(&b, "token")?),
-                    ],
-                )?;
-                self.open(player, cmd, desktop)
-            }
-            "fork" => {
-                let out = target()?;
-                ensure!(
-                    sqlite(&out) && out.parent() == Some(root) && out.symlink_metadata().is_err(),
-                    "Choose a new .sqlite beside the song"
-                );
-                self.branch(token, &out)?;
-                self.open(out, cmd, desktop)
-            }
-            "publish" => {
-                let out = target()?;
-                let result = publish_song(&path, token, &out)?;
-                Ok(
-                    json!({"saved":out,"status":format!("Saved {}",out.display()),"id":result["id"]}),
-                )
-            }
             "handoff" => {
                 let out = target()?;
-                ensure!(
-                    out.parent() == Some(root) && out.symlink_metadata().is_err(),
-                    "Choose a new request beside the song"
-                );
+                ensure!(out.symlink_metadata().is_err(), "Choose a new request path");
                 let mut task = harness::task(&path, &view, cmd)?;
-                let version = out.with_extension("song.json");
-                ensure!(version != out, "Choose a distinct request name");
-                // Check the note before publishing anything. It never enters the song.
+                // Check the note before writing anything. It never enters the song.
                 let notes = harness::audio_notes(cmd)?;
                 let files: Vec<PathBuf> = (1..=notes.len())
                     .map(|n| out.with_extension(format!("note-{n}.wav")))
@@ -719,14 +608,6 @@ impl Desk {
                         .all(|f| *f != out && f.symlink_metadata().is_err()),
                     "Choose a new request name"
                 );
-                let saved = run(json!({"op":"publish","out":version}))?;
-                let data = task.as_object_mut().unwrap();
-                data.remove("workspace");
-                data.remove("digest");
-                data.remove("expected_token");
-                task["project"] = json!(version.file_name().unwrap().to_string_lossy());
-                task["revision"] = saved["id"].clone();
-                task["project_sha256"] = saved["project_sha256"].clone();
                 if !notes.is_empty() {
                     let mut entries = vec![];
                     for ((recorded, bytes), file) in notes.iter().zip(&files) {
@@ -738,7 +619,7 @@ impl Desk {
                     task["audio_notes"] = json!(entries);
                 }
                 fresh(&out, &serde_json::to_vec_pretty(&task)?)?;
-                Ok(json!({"saved":out,"status":"Saved local request and version"}))
+                Ok(json!({"saved":out,"status":"Saved local request"}))
             }
             "export" => {
                 let out = target()?;

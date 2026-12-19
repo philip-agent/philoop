@@ -55,8 +55,6 @@ pub(super) fn rack(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pag
 - `self.song_position(frame)` moves the song position as a click on the
   Playlist ruler does, switching to SONG as FL does. `set_range` sets or
   clears the range.
-- `self.fl.agent_frame` is the agent's shared playhead while Follow Agent is
-  on; draw it on the Playlist.
 
 ## Edits
 
@@ -211,7 +209,6 @@ applies to FL Studio's model, in your window's rehearsal file.
   `drag_filter_and_draw_automation` (automation clips come later),
   `inserts::lab_automate`, `lab_bypass`, `lab_echo`,
   `late_selection_refreshes_after_bypass`,
-  `musician_can_reverse_a_private_route_after_takeover`,
   `private_loop_bypass_cancel_and_commit`,
   `rack_bypass_wrap_does_not_capture_the_dry_hit`, and from the classic
   timeline's level control `failed_independent_audition_preserves_a_held_fader`
@@ -250,8 +247,6 @@ deletes `timeline::erase::tests`
 `hit_follows_the_visible_note_even_when_ids_sort_in_reverse` and
 `selection_box_cannot_reach_notes_outside_the_roll`.
 
-`the_editor_has_three_depth_levels_with_a_docked_sequencer` stays gone, and
-`paired_follow_pause_and_resume` is now
-`rehearsal::fl::follow_agent_shows_the_window_and_playhead_the_agent_shares`.
+`the_editor_has_three_depth_levels_with_a_docked_sequencer` stays gone.
 `git show 323c55c:app/src/rehearsal/pages.rs`, `app/src/timeline.rs` and the
 files beside them hold the originals.

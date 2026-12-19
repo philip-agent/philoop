@@ -91,13 +91,14 @@ fn finish_after_close(d: &mut Desktop, count: usize, close: impl FnOnce(&mut Des
 }
 
 #[test]
-fn close_during_read_only_source_preserves_completed_version_path() {
+fn close_during_read_only_source_preserves_completed_save_path() {
     let mut d = new_song();
-    let path = d.dir.path().join("version.json");
-    d.app.send(json!({"op":"publish","path":path}));
+    let path = d.dir.path().join("copy.sqlite");
+    d.app
+        .send(json!({"op":"save_song","path":path,"overwrite":false}));
     finish_after_close(&mut d, 1, |d| d.draw_frame(vec![], true));
     let saved = footer(&mut d);
-    assert!(path.exists() && saved.contains("version.json"), "{saved}");
+    assert!(path.exists() && saved.contains("copy.sqlite"), "{saved}");
     d.app.send(json!({"op":"source"}));
     finish_after_close(&mut d, 1, |d| d.draw_frame(vec![], true));
     assert!(d.app.dialog == Dialog::Sources);
@@ -107,16 +108,17 @@ fn close_during_read_only_source_preserves_completed_version_path() {
 }
 
 #[test]
-fn close_during_failed_publish_or_multiple_reply_batches() {
+fn close_during_failed_save_or_multiple_reply_batches() {
     for count in [1, 11] {
         let mut d = new_song();
-        let path = d.dir.path().join("occupied.json");
+        let path = d.dir.path().join("occupied.sqlite");
         fs::write(&path, b"original").unwrap();
         let mut expected = Vec::new();
         for i in 0..count {
             if count == 1 || i % 2 == 1 {
-                d.app.send(json!({"op":"publish","path":path}));
-                expected.push("Save version failed");
+                d.app
+                    .send(json!({"op":"save_song","path":path,"overwrite":false}));
+                expected.push("Save song failed");
             } else {
                 d.app
                     .send(json!({"op":"section","name":"missing","remove":true}));
@@ -212,33 +214,35 @@ fn failed_export_survives_source_and_another_failure_in_one_frame() {
     fs::write(&path, b"original").unwrap();
     d.export_wav(path.clone());
     assert!(d.app.exporting);
-    let version = d.dir.path().join("occupied.json");
-    fs::write(&version, b"previous version").unwrap();
-    d.app.send(json!({"op":"publish","path":version}));
+    let occupied = d.dir.path().join("occupied.sqlite");
+    fs::write(&occupied, b"previous song").unwrap();
+    d.app
+        .send(json!({"op":"save_song","path":occupied,"overwrite":false}));
     d.app.send(json!({"op":"source"}));
     batch(&mut d, 3);
     assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("WAV export failed")));
     assert!(!d.app.status.contains("Exporting"));
     assert!(d.draw_frame(vec![], true));
     d.frame(escape());
-    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Save version failed")));
+    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Save song failed")));
     assert!(d.draw_frame(escape(), true));
-    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Save version failed")));
+    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Save song failed")));
     d.frame(escape());
     assert!(d.app.dialog == Dialog::Sources);
     assert!(!d.app.bench.source.is_empty());
     assert_eq!(fs::read(path).unwrap(), b"original");
-    assert_eq!(fs::read(version).unwrap(), b"previous version");
+    assert_eq!(fs::read(occupied).unwrap(), b"previous song");
 }
 
 #[test]
 fn failed_save_and_draft_cannot_be_dismissed_by_prior_input() {
     let mut d = new_song();
-    let path = d.dir.path().join("occupied.json");
+    let path = d.dir.path().join("occupied.sqlite");
     fs::write(&path, b"original").unwrap();
-    d.app.send(json!({"op":"publish","path":path}));
+    d.app
+        .send(json!({"op":"save_song","path":path,"overwrite":false}));
     batch(&mut d, 1);
-    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Save version failed")));
+    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Save song failed")));
     assert_eq!(fs::read(path).unwrap(), b"original");
     d.frame(escape());
     d.app.send(json!({"op":"source"}));

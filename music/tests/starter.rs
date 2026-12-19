@@ -189,12 +189,6 @@ fn voice_and_delay_revert_around_a_peer_note() -> Result<()> {
     let undo = revert(&peer["token"], &edit["token"])?;
     assert_eq!(undo["score"]["instruments"], v["score"]["instruments"]);
     assert_eq!(undo["score"]["notes"], peer["score"]["notes"]);
-    let prior = project(
-        &path,
-        json!({"op":"source","kind":"instruments","id":"01","expected":undo["token"],"offset":-1}),
-    )?;
-    assert_eq!(prior["params"]["voice"], "Pluck");
-    assert_eq!(prior["text"], text);
     let redo = revert(&undo["token"], &undo["token"])?;
     assert_eq!(redo["score"], peer["score"]);
     let audio = compare(&path, &redo, &d.path().join("redo.wav"))?;

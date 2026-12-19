@@ -1,6 +1,6 @@
 # Score and arrangement
 
-Call `arrange(project, score)` or send `{"op":"arrange","project":...,"score":...}` to compile a new graph. Load a sealed parent through verify first. The backing stays in the project. Recompilation protects the digest of generated score/ nodes and preserves downstream routing. All takes remain declared, including unused alternatives.
+Call `arrange(project, score)` or send `{"op":"arrange","project":...,"score":...}` to compile a new graph. The backing stays in the project. Recompilation protects the digest of generated score/ nodes and preserves downstream routing. All takes remain declared, including unused alternatives.
 
 ## Playlist
 
@@ -43,7 +43,7 @@ FL Studio's pattern mode plays one pattern on its own: `prepare_pattern` prepare
 
 ## Song length
 
-A song ends on the first bar line of its `meter` after the last thing in it: a note, audio clip, pattern clip, region, marker or automation point. A pattern clip ends with its pattern, even when a sample rings on. Muted clips count too. Every compilation recomputes the end, so an edit after the end makes the song longer and removing the last music makes it shorter. Undo and checkout restore the earlier end from the score. An empty song is one bar long. A song built on an original project that makes sound keeps at least that project's length, also after publish, checkout, fork or branch. Once arranged, the project's `frames` follow the score, so `metadata.arrangement` keeps the original length as `backing_frames` next to the `backing` node ID. Philoop no longer opens songs saved without it. There is no length to set, so `create` takes no `frames`. A song can be up to 24 hours long.
+A song ends on the first bar line of its `meter` after the last thing in it: a note, audio clip, pattern clip, region, marker or automation point. A pattern clip ends with its pattern, even when a sample rings on. Muted clips count too. Every compilation recomputes the end, so an edit after the end makes the song longer and removing the last music makes it shorter. Undo restores the earlier end from the score. An empty song is one bar long. A song built on an original project that makes sound keeps at least that project's length, including in saved copies. Once arranged, the project's `frames` follow the score, so `metadata.arrangement` keeps the original length as `backing_frames` next to the `backing` node ID. Philoop no longer opens songs saved without it. There is no length to set, so `create` takes no `frames`. A song can be up to 24 hours long.
 
 Releases and echoes are not part of the song. Prepared playback reaches the horizon, 24 hours and 30 seconds, so the end can move while a song plays. Without a selection Play runs on through the tail and the empty bars after the end, or starts over at the end with Repeat. Like FL Studio, Repeat keeps effects ringing into the next pass, lets notes that ended release over it and ends a held note at the loop point. Listening, render and export ranges can reach past the end.
 

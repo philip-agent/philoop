@@ -262,7 +262,7 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         Value::Null
     };
     Ok(
-        json!({"pages":pages,"token":view["token"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
+        json!({"pages":pages,"token":view["token"],"digest":view["digest"],"workspace":path,"title":path.file_stem().unwrap().to_string_lossy(),
         "undo":false,"redo":false,"frames":frames,"room":room,"horizon":horizon,"rate":rate,"bpm":bpm,"meter":meter,"grid":[rate, horizon, score["tempo"]],"tracks":tracks,"regions":regions}),
     )
 }

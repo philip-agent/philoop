@@ -1,6 +1,6 @@
 //! Native workspace and exact playback/export proof. No device or Python.
 use anyhow::{ensure, Result};
-use philoop_music::{project, render, Output, Registry, Session, Stop};
+use philoop_music::{project, render, save_workspace, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
 use std::{io::Write, path::Path, process::Stdio, time::Instant};
 
@@ -30,7 +30,7 @@ fn cli(path: &Path, request: Value) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 #[test]
-fn two_writers_and_revision_checkout() -> Result<()> {
+fn two_writers_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.sqlite");
     let v = cli(&db, json!({"op":"create"}))?;
@@ -45,27 +45,16 @@ fn two_writers_and_revision_checkout() -> Result<()> {
         human.poll();
     }
     assert_eq!(human.span(&json!("a"))?, [0, 1024]);
-    let path = d.path().join("branch.json");
-    let rev = project(
-        &db,
-        json!({"op":"publish","expected":next["token"],"out":path}),
-    )?;
     let copy = d.path().join("copy.sqlite");
     assert_eq!(
-        cli(
-            &path,
-            json!({"op":"checkout","expected":rev["id"],"out":copy})
-        )?["digest"],
+        save_workspace(&db, &copy, false, false)?["digest"],
         next["digest"]
     );
-    assert_eq!(
-        project(
-            &db,
-            json!({"op":"inspect","offset":-1,"expected":next["token"]})
-        )?["digest"],
-        v["digest"]
-    );
-    assert!(project(&db, json!({"op":"inspect","offset":-1})).is_err());
+    assert!(project(
+        &db,
+        json!({"op":"inspect","offset":-1,"expected":next["token"]})
+    )
+    .is_err());
     for req in [
         json!({"op":"undo","expected":next["token"],"actor":"producer","global":false}),
         json!({"op":"undo","expected":next["token"],"actor":"producer","target":next["token"]}),
@@ -91,10 +80,6 @@ fn two_writers_and_revision_checkout() -> Result<()> {
         json!({"op":"redo","expected":undo["token"],"actor":"producer","checked":next["digest"]}),
     )?;
     assert_eq!(redo["digest"], next["digest"]);
-    let mut data: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-    data["frames"] = json!(12345);
-    std::fs::write(&path, data.to_string())?;
-    assert!(project(&copy, json!({"op":"inspect"})).is_err());
     Ok(())
 }
 #[test]
@@ -307,15 +292,9 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
 #[test]
 fn plain_score_projection_agrees_with_preflight() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let draft = d.path().join("plain.json");
     let db = d.path().join("plain.db");
     let graph = json!({"format":"philoop.graph/1","frames":512,"rate":48000,"output":"quiet","nodes":{"quiet":{"op":"patch","graph":{"nodes":{"zero":{"op":"control","value":0}},"outputs":["zero","zero"]}}}});
-    std::fs::write(&draft, graph.to_string())?;
-    let expected = project(&draft, json!({"op":"inspect_json"}))?;
-    let plain = project(
-        &draft,
-        json!({"op":"checkout","expected":expected["digest"],"out":db}),
-    )?;
+    let plain = project(&db, json!({"op":"create","project":graph,"score":null}))?;
     let one = project(
         &db,
         json!({"op":"edit","expected":plain["token"],"actor":"a","edits":[{"path":["tracks"],"value":{}}]}),
@@ -368,15 +347,6 @@ fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
     )?;
     assert_eq!(audio[0], [0.125; 2]);
     assert_eq!(audio[508], [0.; 2]);
-    let bundle = d.path().join("with-media");
-    let result = project(
-        &db,
-        json!({"op":"bundle","expected":next["token"],"out":bundle}),
-    )?;
-    project(
-        &bundle.join("play.json"),
-        json!({"op":"verify","expected":result["play"]}),
-    )?;
     let prior = project(
         &db,
         json!({"op":"undo","actor":"a","expected":next["token"]}),
@@ -665,17 +635,9 @@ fn native_proof() -> Result<()> {
         .samples::<f32>()
         .collect::<Result<Vec<_>, _>>()?;
     assert!(heard.iter().flatten().copied().eq(samples));
-    let bundle = d.path().join("handoff");
-    let result = cli(
-        &db,
-        json!({"op":"bundle","expected":t,"out":bundle,"authorized":ids}),
-    )?;
-    let rev = bundle.join("edit/revision.json");
-    let copy = bundle.join("edit/local.sqlite");
-    let fresh = cli(
-        &rev,
-        json!({"op":"checkout","out":copy,"expected":result["revision"]}),
-    )?;
+    let copy_dir = tempfile::tempdir()?;
+    let copy = copy_dir.path().join("local.sqlite");
+    let fresh = save_workspace(&db, &copy, false, false)?;
     assert_eq!(
         render(
             &copy,
@@ -686,11 +648,6 @@ fn native_proof() -> Result<()> {
         )?,
         heard
     );
-    let frozen = cli(
-        &bundle.join("play.json"),
-        json!({"op":"verify","expected":result["play"]}),
-    )?;
-    philoop_engine::batch::project::validate(&frozen["project"], &["master".into()])?;
     assert!(human.command(json!({"op":"commit","version":1,"gesture":"third","edits":[{"path":["notes","third"],"value":{"instrument":"reed","pitch":72,"velocity":80,"span":[6010,7000]}}]})).is_err());
     assert!(human.command(json!({"op":"commit","version":1,"gesture":"bad-param","edits":[{"path":["effects","fold","params","drive"],"value":3.0}]})).is_err());
     human.command(json!({"op":"audition","version":1,"gesture":"temporary","edits":[{"path":["effects","fold","params"],"value":{"drive":0.0}}]}))?;
@@ -874,19 +831,13 @@ fn reverse(db: &Path, head: &Value, target: &Value) -> Result<Value> {
 }
 
 #[test]
-fn session_cli_and_editable_drafts() -> Result<()> {
+fn session_cli_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.sqlite");
     let v = cli(&db, json!({"op":"create"}))?;
-    let draft = d.path().join("proposal.json");
-    std::fs::write(&draft, v["project"].to_string())?;
-    let info = cli(&draft, json!({"op":"inspect_json"}))?;
     let copy = d.path().join("copy.sqlite");
-    let checkout = cli(
-        &draft,
-        json!({"op":"checkout","expected":info["digest"],"out":copy}),
-    )?;
-    assert_eq!(checkout["digest"], v["digest"]);
+    let saved = save_workspace(&db, &copy, false, false)?;
+    assert_eq!(saved["digest"], v["digest"]);
     let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
         .arg(&db)
         .arg("--session")
@@ -1335,7 +1286,7 @@ fn contextual_release_and_edit_invalidation() -> Result<()> {
 }
 
 #[test]
-fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
+fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.sqlite");
     let first = project(&path, json!({"op":"create"}))?;
@@ -1343,11 +1294,11 @@ fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
         &path,
         json!({"op":"edit","actor":"player","expected":first["token"],"edits":[{"path":["tracks","new"],"value":{"gain":0.9}}]}),
     )?;
-    let out = dir.path().join("branch.sqlite");
+    let out = dir.path().join("copy.sqlite");
     for sql in [
-        "DROP TABLE graph_drafts",
-        "DROP TABLE take_roles",
-        "UPDATE workspace SET revision=lower(hex(randomblob(32)))",
+        "DROP TABLE playlist_reversals",
+        "UPDATE workspace SET base='{}'",
+        "UPDATE workspace SET base_files='{\"missing\":\"0000000000000000000000000000000000000000000000000000000000000000\"}'",
         "UPDATE history SET score='{}' WHERE position=0",
         "UPDATE history SET score=json_set(score,'$.tracks.backing.gain',0.1) WHERE position=0",
         "UPDATE history SET score=json_set(score,'$.tracks.new.gain',0.1) WHERE position=1",
@@ -1367,18 +1318,12 @@ fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
             Ok(files)
         };
         let before = snapshot()?;
-        for op in [
-            "inspect",
-            "token",
-            "changes",
-            "historical",
-            "fork",
-            "edit",
-            "recover",
-        ] {
+        for op in ["inspect", "token", "changes", "edit", "recover"] {
             assert!(project(&copy,json!({"op":op,"out":out,"actor":"player","expected":later["token"],"since":first["token"],"name":"missing","edits":[{"path":["tracks","new","pan"],"value":0.8}]})).is_err(),"{sql} {op}");
             assert_eq!(snapshot()?, before);
         }
+        assert!(save_workspace(&copy, &out, false, false).is_err(), "{sql}");
+        assert_eq!(snapshot()?, before);
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         if suffix != "-journal" {
@@ -1390,14 +1335,10 @@ fn sealed_origin_and_every_checkpoint_must_agree_before_access() -> Result<()> {
             assert_eq!(std::fs::read(&extra)?, b"unexpected");
             std::fs::remove_file(extra)?;
         }
-        let file = dir.path().join(format!("branch.sqlite{suffix}"));
+        let file = dir.path().join(format!("copy.sqlite{suffix}"));
         std::fs::write(&file, b"occupied")?;
         let count = std::fs::read_dir(dir.path())?.count();
-        assert!(project(
-            &path,
-            json!({"op":"fork","expected":later["token"],"out":out})
-        )
-        .is_err());
+        assert!(save_workspace(&path, &out, false, false).is_err());
         assert_eq!(std::fs::read(&file)?, b"occupied");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), count);
         std::fs::remove_file(file)?;

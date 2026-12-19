@@ -49,7 +49,7 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
                 if cmd["id"] == *id && cmd["kind"] == kind {
                     let review = music::project(
                         path,
-                        json!({"op":"source","expected":cmd["token"],"kind":kind,"id":id,"offset":cmd.get("offset").cloned().unwrap_or(json!(0))}),
+                        json!({"op":"source","expected":cmd["token"],"kind":kind,"id":id}),
                     )?;
                     ensure!(
                         review["digest"] == view["digest"]
@@ -66,87 +66,8 @@ pub fn read(view: &Value, path: &Path, cmd: &Value) -> Result<Value> {
         cmd.get("id").is_none() || !items.is_empty(),
         "Unknown source"
     );
-    let mut differences = vec![];
-    if cmd["offset"].as_i64().is_some_and(|n| n != 0) {
-        let current = snapshot(path, Some(field(cmd, "token")?))?;
-        for edit in music::difference(&current["score"], &view["score"]) {
-            let p = &edit["path"];
-            if p[0] != "playlist" {
-                continue;
-            }
-            let parts = p
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|s| s.as_str().unwrap())
-                .collect::<Vec<_>>();
-            let old = parts.iter().fold(&current["score"], |v, k| &v[*k]);
-            let mut repeats = BTreeSet::new();
-            if p[1] == "patterns" {
-                for score in [&current["score"], &view["score"]] {
-                    for (id, row) in score["playlist"]["placements"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                    {
-                        if row["pattern"] == p[2] {
-                            repeats.insert(id);
-                        }
-                    }
-                }
-            }
-            differences.push(format!(
-                "{}   {old} → {}   {repeats:?}",
-                parts.join("/"),
-                edit["value"]
-            ));
-        }
-        for kind in [
-            "instruments",
-            "effects",
-            "tracks",
-            "notes",
-            "clips",
-            "regions",
-            "takes",
-            "tempo",
-            "meter",
-        ] {
-            let (a, b) = (&current["score"][kind], &view["score"][kind]);
-            if a == b {
-                continue;
-            }
-            let keys = [a, b]
-                .into_iter()
-                .flat_map(|v| v.as_object().into_iter().flat_map(|m| m.keys()))
-                .collect::<BTreeSet<_>>();
-            if keys.is_empty() {
-                differences.push(format!("{kind}   {a} → {b}"))
-            }
-            for id in keys {
-                if a[id] == b[id] {
-                    continue;
-                }
-                let summary = |v: &Value| {
-                    if v["op"] == "processor" {
-                        format!(
-                            "{}   {}   voices {}   release {}",
-                            v["identity"], v["params"], v["voices"], v["release"]
-                        )
-                    } else {
-                        v.to_string()
-                    }
-                };
-                differences.push(format!(
-                    "{kind}/{id}   {} → {}",
-                    summary(&a[id]),
-                    summary(&b[id])
-                ));
-            }
-        }
-    }
     Ok(
-        json!({"sources":items,"differences":differences,"offset":view["offset"],"digest":view["digest"],"can_inspect_previous":view["can_inspect_previous"],"can_inspect_next":view["can_inspect_next"],"token":view["token"],"tracks":view["score"]["tracks"],"authorizations":view["authorizations"]}),
+        json!({"sources":items,"digest":view["digest"],"token":view["token"],"tracks":view["score"]["tracks"],"authorizations":view["authorizations"]}),
     )
 }
 impl Desk {
@@ -261,12 +182,6 @@ impl Desk {
         for id in &proposal.identities {
             registry.authorize(id);
         }
-        // Save an immutable comparison before any redo branch can be replaced.
-        let previous = proposal.draft.with_extension("revision.json");
-        music::project(
-            self.path()?,
-            json!({"op":"publish","expected":cmd["token"],"out":previous}),
-        )?;
         proposal.request["op"] = json!("adopt");
         let saved = music::project_with_registry(self.path()?, proposal.request, registry)
             .with_context(|| format!("Draft retained at {}", proposal.draft.display()))?;
@@ -274,7 +189,7 @@ impl Desk {
             self.grants.allow(id)?
         }
         Ok(
-            json!({"token":saved["token"],"changed":saved["token"]!=cmd["token"],"reversible":saved["reversible"],"checked":saved["digest"],"previous":previous,"identities":proposal.identities,"draft":proposal.draft,"source_files":proposal.source_files,"status":"Saved checked processor revision"}),
+            json!({"token":saved["token"],"digest":saved["digest"],"changed":saved["token"]!=cmd["token"],"reversible":saved["reversible"],"checked":saved["digest"],"identities":proposal.identities,"draft":proposal.draft,"source_files":proposal.source_files,"status":"Saved checked processor revision"}),
         )
     }
 }

@@ -40,7 +40,7 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 }
 ~~~
 
-* `create` writes a sibling origin JSON and a Philoop SQLite workspace.
+* `create` writes a Philoop SQLite workspace with its base graph embedded.
   Supply optional `score`, editable base `project` and `files` mapping
   project-relative paths to approved SHA-256 hashes. The default is a
   stereo silent backing and empty track score. A song has no fixed
@@ -52,11 +52,10 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
   The database retains the first bytes for each hash. Names cannot be
   rebound to other content, including after Undo.
 * `inspect` returns the verified editable `project`, `score`, `files`,
-  `frames`, `rate`, `origin`, `schema`, `token`, `digest` of project and
+  `frames`, `rate`, `schema`, `token`, `digest` of project and
   active pins, `project_sha256`, required processor identities in
   `authorizations` and `external_nodes`. Treat identities as claims.
-  Keep approvals outside the project. For a previous or next view
-  include `offset` of -1 or 1 and `expected` with the current token.
+  Keep approvals outside the project.
 * Supply `expected` for every workspace change, build, listen and export.
   On conflict inspect the new head and reconsider. `changes` takes
   `since` with an earlier token and returns up to 100 ordered changes.
@@ -64,22 +63,17 @@ fn first_phrase(db: &Path) -> anyhow::Result<Vec<[f32; 2]>> {
 * `edit` accepts an `actor` and an atomic list of `edits`. Each has an
   object-key `path` and a `value`. Omit value to remove a key.
   Consecutive cold writes from the same actor with the same nonempty
-  `gesture` form one timeline cursor step. Every changed sample has a distinct
-  token in `changes` and can be reconstructed with `historical`. Use a
+  `gesture` form one timeline cursor step. Use a
   fresh gesture for each drag. An intervening peer write ends the group.
   Edits log net changes. A no-op checks the token and keeps both history
   branches intact. Reintroduce a previously unavailable recording by
   supplying its original pin explicitly so Philoop can archive its bytes.
   For a Playlist, inspect with your actor. `can_undo` and `can_redo` describe
-  the current take. Use `preview_revert` on the corresponding `undo_target`
+  the current workspace. Use `preview_revert` on the corresponding `undo_target`
   or `redo_target`, then pass its digest as `checked` with your actor and
-  expected token. A reversal appends a receipt. Both editors share the
-  history on a linked take. Use offsets for inspection only.
-  On a score without a Playlist, `undo` and `redo` move the global cursor. Inspect
-  offset -1 for Undo or +1 for Redo and pass its digest as `checked`.
-  Immediate Undo of your own edit or immediate Redo after your own
-  global Undo can omit this. Pass `global:true` only to deliberately move
-  the cursor without a preview, potentially over a peer's work. Both
+  expected token. A reversal appends a receipt.
+  On a score without a Playlist, `undo` and `redo` move the global cursor
+  (with optional `checked` digest verification). Both
   operations reject `global:false` and any `target`. To reverse a sound
   by receipt use `preview_revert` then `revert` instead. Supply
   `playable:true` and execution approvals to test a full render before
@@ -114,11 +108,9 @@ pitch edits each count as changes even if the second restores the first.
 
 JavaScript Number cannot preserve arbitrary graphs. A parse/stringify
 cycle may turn `1.0` into `1`, lose a negative zero or round a large
-integer. For an exact copy use `fork` or `publish` and `checkout` with
-the verified ID. Keep a sealed JSON file byte-for-byte and use
-`inspect_json` and `verify_json` directly on that file. For editing,
+integer. For an exact standalone copy use Rust `save_workspace`. For editing,
 send narrow leaf edits or use a lossless JSON library retaining original
-number tokens. Philoop never rewrites a seal to fit converted data.
+number tokens.
 
 ## Change a processor
 
@@ -168,7 +160,7 @@ number tokens. Philoop never rewrites a seal to fit converted data.
 Save the resulting `token` when an adoption or a cold `edit` of only
 processor parameters returns `reversible:true`. A receipt covers the
 whole accepted transaction, including accompanying edits.
-Playlist Undo and Redo follow checked take receipts across reopening.
+Playlist Undo and Redo follow checked receipts across reopening.
 
 1. Send `{"op":"preview_revert","expected":"CURRENT","target":"RECEIPT"}`.
    Inspect the restored score and source. This runs no project code.
@@ -208,7 +200,7 @@ from the same reviewed checkout as the host, outside song directories.
 Set `PHILOOP_PYTHON_COMPILER` to the resulting absolute executable path
 (`philoop-python.exe` on Windows). The following opt-in test compiles
 the reviewed synthetic sources and compares fresh CLI Play and export
-after edits, build failures, Undo, Redo and revision checkout.
+after edits, build failures, Undo and Redo.
 
 ~~~sh
 cargo build -p philoop-python --release --locked
@@ -235,8 +227,7 @@ To use a compiler correction, review the source, build a new candidate
 and approve its identity explicitly.
 
 1. To read an existing build use `source` with `expected`, `kind`
-   (`instruments` or `effects`), `id` and optional history `offset`
-   (-1, 0, 1). It returns original source via `spec`, controls, channels,
+   (`instruments` or `effects`) and `id`. It returns original source via `spec`, controls, channels,
    settings, dependency texts and SHA-256 hashes, source and artifact
    digests, execution identity and compiler recipe. The recipe for typed
    Python identifies the Waspy compiler executable, its embedded lockfile
@@ -278,25 +269,13 @@ and approve its identity explicitly.
   Compatible insert edits can keep playing across a loop. A structural
   change that the current session cannot accept requires a new preparation.
   See [in-context playback](native.md#in-context-playback).
-* `publish` creates a sealed sibling revision at `out`, optionally with a
-  `decision` object. `fork` creates a separate sibling database.
-  `recover` extracts retained input `name` to a new file at `out`.
-* With a JSON pathname, `inspect_json` checks declarations without opening
-  referenced files. `verify` checks the seal and inputs, optionally against
-  an expected revision ID. `checkout` takes the expected revision ID and a
-  new sibling database path in `out`. For an unsealed graph review the
-  declaration, use `verify_json` with its digest in `expected`, then supply
-  that digest and the verified files map to checkout.
-* `bundle` creates a new directory at `out` with `play.json` for independent
-  Philoop playback, `mix.wav` and `edit/revision.json` with the
-  declared inputs. This freezes the mix for Philoop. Reopen the editable
-  revision in Philoop for changes. Review all alternatives before sharing.
-  External plugin binaries are excluded by rejecting such bundles.
+* `recover` extracts retained input `name` to a new file at `out`.
+  In Rust, `save_workspace` snapshots a workspace and its pinned files
+  atomically to a new `.sqlite` path.
 
 ## Independent playback
 
 Use `play_graph` with the approved identities to expand each compiled instrument
-lane and effect into a Philoop stage. Keep the original editable revision.
-See [offline tools](listening.md) for the engine version requirement. Stock
-voices and host kernels require the native session. A portable listening
-bundle also carries the full editable graph and its inputs.
+lane and effect into a Philoop stage. See [offline tools](listening.md) for the
+engine version requirement. Stock voices and host kernels require the native
+session.

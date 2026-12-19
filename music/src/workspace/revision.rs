@@ -1,5 +1,5 @@
-//! Seal and verify the editable graph. Declaration-only inspection never reads assets.
-use super::{root, string};
+//! Verify the editable graph and pinned workspace files.
+use super::string;
 use crate::{
     arrange::{arrange, digest, object, rows, validate},
     evidence,
@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use philoop_engine::batch::project as graph;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, io::Write, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn valid_hash(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
@@ -42,6 +42,7 @@ pub(super) fn check_files(p: &Value, root: &Path, pins: &Value) -> Result<Value>
     }
     Ok(active)
 }
+
 fn timing(p: &Value) -> Result<Value> {
     let extra = crate::time::timing_extension(&p["metadata"]["arrangement"]["score"]);
     Ok(if extra.is_null() {
@@ -78,51 +79,27 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
     v["project"] = p;
     Ok(v)
 }
-pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> Result<Value> {
-    let mut p: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-    let original = digest(&p)?;
-    let r = p["metadata"]["philoop"].clone();
-    let sealed = p["format"] == "philoop.revision/1";
+
+/// Validate the base `philoop.graph/1` JSON and its initial file pins stored
+/// inside a workspace database.
+pub(super) fn base_view(raw_project: &str, raw_files: &str) -> Result<Value> {
+    let p: Value = serde_json::from_str(raw_project)?;
+    let files: Value = serde_json::from_str(raw_files)?;
     ensure!(
-        sealed == p["metadata"].get("philoop").is_some(),
-        "missing or misplaced revision seal"
+        p["format"] == "philoop.graph/1"
+            && p.get("metadata").is_none_or(Value::is_object)
+            && p["metadata"].get("philoop").is_none(),
+        "expected editable base graph"
     );
-    if sealed {
-        let exact = timing(&p)?;
-        ensure!(
-            r["format"] == "philoop.revision/1"
-                && object(&r)?.len() == 6
-                && r.get("timing") == Some(&exact),
-            "invalid revision or exact beat timing"
-        );
-        ensure!(
-            r["decision"].is_object()
-                && (r.get("parent") == Some(&Value::Null) || valid_hash(&r["parent"]))
-                && valid_hash(&r["id"]),
-            "invalid revision"
-        );
-        ensure!(
-            object(&r["files"])?.values().all(valid_hash)
-                && object(&r["files"])?
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<BTreeSet<_>>()
-                    == graph::files(&p),
-            "incomplete revision pins"
-        );
-        p["metadata"]["philoop"]
-            .as_object_mut()
-            .unwrap()
-            .remove("id");
-        ensure!(
-            r["id"] == digest(&p)? && expected.is_none_or(|id| id == &r["id"]),
-            "unexpected revision id or revision contents changed"
-        );
-        p["metadata"].as_object_mut().unwrap().remove("philoop");
-        p["format"] = json!("philoop.graph/1");
-    } else {
-        ensure!(inspect, "expected a sealed Philoop revision");
-    }
+    ensure!(
+        object(&files)?.values().all(valid_hash)
+            && object(&files)?
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+                == graph::files(&p),
+        "incomplete base file pins"
+    );
     validate(&p)?;
     if let Some(a) = p["metadata"].get("arrangement") {
         ensure!(
@@ -137,42 +114,5 @@ pub(super) fn revision(path: &Path, expected: Option<&Value>, inspect: bool) -> 
             "processor requires arrangement"
         );
     }
-    if !inspect {
-        check_files(&p, &root(path)?, &r["files"])?;
-    }
-    let mut v = view(p, r["files"].clone())?;
-    if sealed {
-        v["project_sha256"] = json!(original);
-    }
-    for k in ["id", "parent", "decision"] {
-        v[k] = r[k].clone();
-    }
-    Ok(v)
-}
-pub(super) fn publish(path: &Path, v: &Value, parent: &Value, decision: &Value) -> Result<Value> {
-    publish_access(path, v, parent, decision, false)
-}
-pub(super) fn publish_access(
-    path: &Path,
-    v: &Value,
-    parent: &Value,
-    decision: &Value,
-    shared: bool,
-) -> Result<Value> {
-    graph::editable(path)?;
-    ensure!(decision.is_object(), "decision must be an object");
-    let mut p = v["project"].clone();
-    ensure!(
-        p.get("metadata").is_none_or(Value::is_object) && p["metadata"].get("philoop").is_none(),
-        "expected editable project"
-    );
-    p["format"] = json!("philoop.revision/1");
-    p["metadata"]["philoop"] = json!({"format":"philoop.revision/1","parent":parent,"decision":decision,"files":v["files"],"timing":timing(&p)?});
-    p["metadata"]["philoop"]["id"] = json!(digest(&p)?);
-    let mut file = super::staged_file(&root(path)?, shared)?;
-    serde_json::to_writer(&mut file, &p)?;
-    file.flush()?;
-    let verified = revision(file.path(), Some(&p["metadata"]["philoop"]["id"]), false)?;
-    file.persist_noclobber(path)?;
-    Ok(verified)
+    view(p, files)
 }

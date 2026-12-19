@@ -102,11 +102,13 @@ fn film_the_fl_workspace() {
 #[test]
 fn the_file_menu_reaches_its_actions() {
     let mut d = super::untitled::launch();
-    let first = d.app.untitled.clone().unwrap();
+    let first = d.app.working.as_ref().unwrap().dir().to_owned();
     // New replaces an untitled song without edits at once.
     menu(&mut d, "FILE", "new");
-    d.wait(|a| !a.opening() && !a.reloading && a.untitled.as_ref().is_some_and(|f| *f != first));
-    // Open… asks the picker, here the probe, and asks to trust a workspace.
+    d.wait(|a| {
+        !a.opening() && !a.reloading && a.working.as_ref().is_some_and(|w| w.dir() != first)
+    });
+    // Open… asks the picker, here the probe, and asks to trust a song.
     let other = tempfile::tempdir().unwrap();
     let path = other.path().join("Other.sqlite");
     philoop::Desk::default()
@@ -123,34 +125,31 @@ fn the_file_menu_reaches_its_actions() {
     d.key(Key::Escape, Modifiers::NONE);
     // Copy song path.
     menu(&mut d, "FILE", "copy-path");
-    assert_eq!(d.app.status, "Copied workspace path");
+    assert_eq!(d.app.status, "Copied song path");
+    // Takes submenu no longer exists in FILE.
+    assert!(!d.app.pages.probes.contains_key("item-takes"));
     // Open demo song opens After Hours, here in the rehearsal's folder.
     let demo = d.dir.path().join("After Hours.sqlite");
     d.app.probes.demo_path = Some(demo.clone());
     menu(&mut d, "FILE", "demo");
     d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "After Hours");
-    // Save adds a version beside a saved song.
-    let version = d.dir.path().join("After Hours - version.json");
-    d.app.probes.save_path = Some(version.clone());
+    // Edit, then FILE › Save writes directly to After Hours.sqlite with no picker.
+    let t = token(&d);
+    d.app.page_write(json!({"op":"tempo","bpm":115}));
+    settle(&mut d, &t);
+    assert!(d.app.dirty());
     menu(&mut d, "FILE", "save");
-    d.wait(|a| a.status.contains("version.json"));
-    assert!(version.is_file());
-    // Save as… goes on in a copy under the new name.
+    d.wait(|a| !a.saving && !a.bridge.unsettled() && !a.dirty());
+    assert_eq!(
+        philoop::snapshot(&demo, None).unwrap()["score"]["tempo"],
+        json!([[0, 115]])
+    );
+    // Save as… saves a standalone copy under the new name and keeps editing it.
     let copy = demo.with_file_name("Copy.sqlite");
     d.app.probes.save_path = Some(copy.clone());
     menu(&mut d, "FILE", "save-as");
-    d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "Copy");
-    // Takes › New take… makes a take beside it.
-    let take = demo.with_file_name("Copy - Take 2.sqlite");
-    d.app.probes.save_path = Some(take);
-    click(&mut d, "menu-FILE");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    click(&mut d, "item-takes");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    click(&mut d, "item-new-take");
-    d.wait(|a| !a.opening() && !a.reloading && a.song.as_ref().unwrap().title == "Copy - Take 2");
+    d.wait(|a| !a.saving && !a.bridge.unsettled() && a.song.as_ref().unwrap().title == "Copy");
+    assert!(copy.is_file());
     // Close closes the window, as the OS's close button does.
     click(&mut d, "menu-FILE");
     d.frame(vec![]);
@@ -479,17 +478,18 @@ fn a_song_without_a_playlist_is_refused_and_left_as_it_was() {
             .filter(|n| !n.ends_with("-wal") && !n.ends_with("-shm"))
             .collect()
     };
-    let files = listing(&d);
     d.app.send(json!({"op":"open","path":plain}));
     let error = d.wait_for_error();
     assert!(error.contains("This song has no Playlist"), "{error}");
     d.app.dialog = Dialog::None;
     d.wait(|a| !a.opening() && !a.bridge.unsettled());
-    // The project JSON beside it is refused before any copy is made.
-    let original = d.dir.path().join("Plain - original.json");
-    d.app.send(json!({"op":"inspect","path":original}));
+    // A non-sqlite JSON file is refused without touching its directory.
+    let bogus = d.dir.path().join("Plain.json");
+    std::fs::write(&bogus, b"{}").unwrap();
+    let files = listing(&d);
+    d.app.send(json!({"op":"open","path":bogus}));
     let error = d.wait_for_error();
-    assert!(error.contains("This song has no Playlist"), "{error}");
+    assert!(error.contains(".sqlite"), "{error}");
     d.app.dialog = Dialog::None;
     d.wait(|a| !a.opening() && !a.bridge.unsettled());
     assert_eq!(std::fs::read(&plain).unwrap(), before);
@@ -636,74 +636,6 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
     for win in &gone {
         assert!(!d.app.fl.windows.is_detached(win), "{win:?}");
     }
-}
-
-#[test]
-fn follow_agent_shows_the_window_and_playhead_the_agent_shares() {
-    let mut d = pages::open();
-    // Protect main and start paired takes, then enter the agent's take.
-    d.app.send(json!({"op":"fork","paired":true}));
-    d.wait(|s| !s.opening() && !s.reloading && !s.bridge.unsettled());
-    let player = d.app.song.as_ref().unwrap().workspace.clone();
-    let links = philoop_music::take_links(&player).unwrap();
-    let peer = links
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap()
-        .clone();
-    let path = player.with_file_name(peer["name"].as_str().unwrap());
-    let mut client = philoop::Desk::default();
-    let mut agent = |cmd: Value| client.request(&cmd, false).unwrap();
-    let opened = agent(json!({"op":"open","path":path,"identity":peer["identity"]}));
-    let t = opened["token"].clone();
-    let clip = data(&d)
-        .playlist
-        .placements
-        .iter()
-        .find(|(_, p)| p.pattern == "glass")
-        .map(|(id, _)| id.clone())
-        .unwrap();
-    agent(json!({"op":"start_monitor","token":t,"visits":[[0,48000]],"repeat":true}));
-    // The agent shares the Mixer, page 4, at Glass Keys' insert.
-    agent(
-        json!({"op":"show_workspace","token":t,"frame":4096,"page":4,"track":"4","placement":clip}),
-    );
-    d.app.send(json!({"op":"open","take":true,"path":path}));
-    d.wait(|s| s.fl.following && s.fl.agent_frame == Some(4096) && !s.opening());
-    assert_eq!(d.app.fl.windows.focused(), Some(&Win::Mixer));
-    assert_eq!(d.app.fl.insert, "4");
-    assert_eq!(d.app.fl.pattern, "glass");
-    // A click in the workspace pauses following.
-    let playlist = d.app.fl.windows.rect(&Win::Playlist).unwrap();
-    d.click(playlist.left_top() + vec2(40., 120.));
-    assert!(!d.app.fl.following);
-    // The agent moves on and shares the Playlist, page 1.
-    let pulled = agent(json!({"op":"pull","token":t,"frames":8192,"share_page":1}));
-    assert_eq!(pulled["shared_frame"], 8192);
-    d.wait(|a| {
-        a.song
-            .as_ref()
-            .unwrap()
-            .links
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l["view"]["frame"] == 8192)
-    });
-    assert_eq!(d.app.fl.agent_frame, Some(4096));
-    // FILE › Takes › Follow Agent picks it up again.
-    click(&mut d, "menu-FILE");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    click(&mut d, "item-takes");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    click(&mut d, "item-follow");
-    d.wait(|s| s.fl.following && s.fl.agent_frame == Some(8192));
-    assert_eq!(d.app.fl.windows.focused(), Some(&Win::Playlist));
-    agent(json!({"op":"stop_monitor","token":t}));
 }
 
 #[test]

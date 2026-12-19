@@ -121,7 +121,7 @@ fn texts(d: &mut Desktop) -> Vec<String> {
 /// What Glass Keys plays for a pitch you press, as the Piano roll plays a
 /// key or a note, heard through a separate session.
 fn played(d: &Desktop, pitch: u8, frames: usize) -> Vec<[f32; 2]> {
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let mut s = Session::open_native(&path, "check", philoop_music::Stop::default()).unwrap();
     s.prepare_audition(128, Output::Manual).unwrap();
     let note = Note {
@@ -1121,7 +1121,7 @@ fn esc_cancels_every_drag_in_the_piano_roll() {
 #[test]
 fn a_peer_edit_during_a_drag_ends_the_drag_and_keeps_the_peers_notes() {
     let mut d = glass();
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let step = cell(&d);
     let mut peer = philoop::Desk::default();
     let old = peer
@@ -1214,8 +1214,9 @@ fn scope(control: &str, shared: bool) {
     d.frame(vec![]);
     d.frame(vec![]);
     let path = d.dir.path().join("test.sqlite");
+    let ws = d.workspace();
     let original = d.reference();
-    let before = philoop::snapshot(&path, None).unwrap();
+    let before = philoop::snapshot(&ws, None).unwrap();
     let step = (at(&d, "end-snare-4").x - at(&d, "start-snare-4").x + 5.) / 1.;
     let (a, delta) = if control == "velocity" {
         (at(&d, "stem-snare-4"), vec2(0., 40.))
@@ -1241,7 +1242,7 @@ fn scope(control: &str, shared: bool) {
     d.button(a + delta, false);
     settle(&mut d, before["token"].as_str().unwrap());
     let now = d.reference();
-    let after = philoop::snapshot(&path, None).unwrap();
+    let after = philoop::snapshot(&ws, None).unwrap();
     let counts: Vec<_> = original
         .chunks(96000)
         .zip(now.chunks(96000))
@@ -1262,7 +1263,8 @@ fn scope(control: &str, shared: bool) {
         );
         assert_eq!(hit.tick != 960, control != "velocity" && (shared || i == 7));
     }
-    // One gesture is one edit, which Undo and Redo reverse after reopening.
+    // One gesture is one edit, which Undo and Redo reverse after saving and reopening.
+    d.save_song();
     for (key, view, expected) in [(Key::Z, &before, &original), (Key::Y, &after, &now)] {
         let t = token(&d);
         d.app.send(json!({"op":"open","path":path}));
@@ -1270,6 +1272,7 @@ fn scope(control: &str, shared: bool) {
         d.frame(vec![]);
         d.key(key, Modifiers::COMMAND);
         settle(&mut d, &t);
+        d.save_song();
         assert_eq!(
             philoop::snapshot(&path, None).unwrap()["score"],
             view["score"]

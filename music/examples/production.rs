@@ -1,6 +1,6 @@
-//! Does the answer sit better one semitone higher? Save both decisions.
+//! Does the answer sit better one semitone higher? Compare both versions.
 use anyhow::{ensure, Context, Result};
-use philoop_music::{compare_phrases, export_session, open_session, project};
+use philoop_music::{compare_phrases, project, save_workspace};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
@@ -25,38 +25,30 @@ fn main() -> Result<()> {
         }
     }
     let start = project(&db, json!({"op":"create","rate":16000,"score":score}))?;
-    let mut items = vec![];
     let mut head = start;
-    for (name, pitch) in [("first", 64), ("second", 65)] {
-        if pitch != 64 {
+    let mut phrases = vec![];
+    let mut first = Vec::new();
+    let mut saved = vec![];
+    for (i, (name, pitch)) in [("first", 64), ("second", 65)].iter().enumerate() {
+        if *pitch != 64 {
             head = project(
                 &db,
                 json!({"op":"edit","expected":head["token"],"actor":"arranger","edits":[
                 {"path":["notes","n5","pitch"],"value":pitch}]}),
             )?;
         }
-        let rev = dir.join(format!("{name}.json"));
-        let v = project(
-            &db,
-            json!({"op":"publish","expected":head["token"],"out":rev,
-            "decision":{"listen":"answer","pitch":pitch,"question":"Does the repeated F work better than E?"}}),
-        )?;
-        items.push(json!({"path":rev,"id":v["id"]}));
-    }
-    let out = dir.join("handoff");
-    export_session(&items, &out)?;
-    let saved = open_session(&out)?;
-    let mut phrases = vec![];
-    let mut first = Vec::new();
-    for (i, name) in ["first", "second"].iter().enumerate() {
-        let path = out.join(format!("{name}.json"));
-        let id = &saved[i]["id"];
+        let copy = dir.join(format!("{name}.sqlite"));
+        let snap = save_workspace(&db, &copy, false, false)?;
+        saved.push(json!({"path":copy,"token":snap["token"]}));
         let mut preview = project(
-            &path,
-            json!({"op":"preview","expected":id,"region":"answer","targets":["score/mix","score/stem/lead","score/stem/bass"]}),
+            &copy,
+            json!({"op":"preview","expected":snap["token"],"region":"answer","targets":["score/mix","score/stem/lead","score/stem/bass"]}),
         )?;
         let wav = dir.join(format!("{name}.wav"));
-        project(&path, json!({"op":"render","expected":id,"out":wav}))?;
+        project(
+            &copy,
+            json!({"op":"render","expected":snap["token"],"out":wav}),
+        )?;
         let raw = hound::WavReader::open(wav)?
             .samples::<f32>()
             .collect::<Result<Vec<_>, _>>()?;
@@ -82,7 +74,7 @@ fn main() -> Result<()> {
         bass["report"]["versions"]["second"]["difference"]["equal"] == true,
         "bass changed"
     );
-    let report: Value = json!({"mix":mix["report"],"bass":bass["report"],"versions":items});
+    let report: Value = json!({"mix":mix["report"],"bass":bass["report"],"copies":saved});
     serde_json::to_writer_pretty(fs::File::create_new(dir.join("comparison.json"))?, &report)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

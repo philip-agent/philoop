@@ -34,16 +34,16 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
     for fail in [false, true] {
         let mut d = Desktop::open("0", Output::Manual);
         for name in ["B.sqlite", "C.sqlite"] {
-            d.app
-                .send(json!({"op":"fork","path":d.dir.path().join(name)}));
-            d.wait(|a| !a.opening());
-            d.frame(vec![]);
+            philoop::untitled::save(&d.workspace(), &d.dir.path().join(name), false).unwrap();
         }
-        assert_eq!(d.app.takes.len(), 3);
+        d.app
+            .send(json!({"op":"open","path":d.dir.path().join("C.sqlite")}));
+        d.wait(|a| !a.opening());
+        d.frame(vec![]);
         let last = if fail { "absent.sqlite" } else { "B.sqlite" };
         for name in ["test.sqlite", last] {
             d.app
-                .send(json!({"op":"open","path":d.dir.path().join(name),"take":true}));
+                .send(json!({"op":"open","path":d.dir.path().join(name)}));
         }
         // Both replies come through the real pipe. Deliver on separate
         // frames and move Master's fader in the interval between replies.
@@ -79,13 +79,18 @@ fn multiple_loads_gate_input_until_the_last_result_including_failure() {
         d.master(0.125);
         assert!(d.app.pending());
         d.app
-            .send(json!({"op":"open","path":d.dir.path().join("C.sqlite")}));
+            .dispatch(json!({"op":"open","path":d.dir.path().join("C.sqlite")}));
         assert!(matches!(d.app.dialog, Dialog::Error(_)));
         assert!(!d.app.opening());
         d.app.dialog = Dialog::None;
         resume.send(()).unwrap();
         d.saved();
         assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
+        // Before saving, all saved song files on disk remain untouched.
+        for file in ["test", "B", "C"] {
+            d.verify_take(&format!("{file}.sqlite"), "1", "0");
+        }
+        d.save_song();
         for file in ["test", "B", "C"] {
             let (gain, seq) = if file == title {
                 ("0.125", "1")
@@ -141,7 +146,7 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     d.export_wav(exported);
     assert!(d.app.probes.wav_path.is_none());
     d.wait(|a| !a.exporting);
-    fixtures::verify_double(d.dir.path()).unwrap();
+    fixtures::verify_double(&d.workspace(), d.dir.path()).unwrap();
     d.app.set_range(None);
     // The Playlist's Delete takes the clip out, and the others play on.
     d.app

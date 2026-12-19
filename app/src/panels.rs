@@ -3,14 +3,13 @@ use philoop_music::length::Tail;
 #[cfg(not(test))]
 use rfd::FileDialog;
 
-/// File dialogs start in the song's folder. An untitled song's folder is
-/// Philoop's own, so they start where the system chooses.
+/// File dialogs start in the song's saved folder, or where the system
+/// chooses for an untitled song.
 #[cfg(not(test))]
-fn dialog(s: &Song, untitled: bool) -> FileDialog {
-    if untitled {
-        FileDialog::new()
-    } else {
-        FileDialog::new().set_directory(s.workspace.parent().unwrap())
+fn dialog(saved: Option<&std::path::Path>) -> FileDialog {
+    match saved.and_then(std::path::Path::parent) {
+        Some(dir) => FileDialog::new().set_directory(dir),
+        None => FileDialog::new(),
     }
 }
 
@@ -23,70 +22,28 @@ impl Studio {
         // Rehearsals choose the file themselves, never through a system picker.
         #[cfg(not(test))]
         let picked = FileDialog::new()
-            .add_filter("Philoop workspace or project", &["sqlite", "json"])
+            .add_filter("Philoop song", &["sqlite"])
             .pick_file();
         #[cfg(test)]
         let picked = self.probes.open_path.take();
         if let Some(p) = picked {
-            if p.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite"))
-            {
-                self.dialog=Dialog::Open(p,String::new(),"This opens a shared Philoop workspace. All writers can change its processors and files.".into());
-            } else {
-                self.send(json!({"op":"inspect","path":p}));
-            }
+            self.dialog = Dialog::Open(
+                p,
+                "This opens a Philoop song. Review external processor identities before allowing playback or export.".into(),
+            );
         }
     }
 
     pub fn copy_path(&mut self, ctx: &Context, s: &Song) {
-        ctx.copy_text(s.workspace.to_string_lossy().into_owned());
-        self.status = "Copied workspace path".into();
+        let path = self.saved_path.as_deref().unwrap_or(&s.workspace);
+        ctx.copy_text(path.to_string_lossy().into_owned());
+        self.status = "Copied song path".into();
     }
 
-    /// Save. Like FL Studio, the first Save of an untitled song chooses its
-    /// name and folder. A saved song keeps every edit already, so Save adds
-    /// a separate, verified version beside it.
-    pub fn publish(&mut self, s: &Song) {
-        if self.untitled.is_some() {
-            return self.save_untitled(None);
-        }
-        #[cfg(not(test))]
-        let path = dialog(s, false)
-            .set_title("Save a new version beside this workspace")
-            .set_file_name(format!("{} - version.json", s.title))
-            .add_filter("Philoop project", &["json"])
-            .save_file();
-        #[cfg(test)]
-        let (_, path) = (s, self.probes.save_path.take());
-        if let Some(path) = path {
-            self.send(json!({"op":"publish","path":path}));
-        }
-    }
-
-    /// FILE › Save as…: like FL Studio, go on in a copy under a new name.
-    /// The first save of an untitled song chooses its name and folder, as
-    /// Save does. A saved song's copy is a new take beside it, which opens.
-    pub fn save_as(&mut self, s: &Song) {
-        if self.untitled.is_some() {
-            return self.save_untitled(None);
-        }
-        if self.playing || self.agent.running {
-            self.dialog = Dialog::Error(
-                "Stop playback and finish the agent request before saving a copy.".into(),
-            );
-            return;
-        }
-        #[cfg(not(test))]
-        let path = dialog(s, false)
-            .set_title("Save the song as")
-            .set_file_name(format!("{} copy.sqlite", s.title))
-            .add_filter("Philoop song", &["sqlite"])
-            .save_file();
-        #[cfg(test)]
-        let (_, path) = (s, self.probes.save_path.take());
-        if let Some(path) = path {
-            self.send(json!({"op":"fork","path":path}));
-        }
+    /// FILE › Save as…: like FL Studio, save a standalone copy under a new
+    /// name and continue editing as that song.
+    pub fn save_as(&mut self, _: &Song) {
+        self.save_song_as(None);
     }
 
     /// Choose what happens after the end, then the file, like a DAW's
@@ -110,7 +67,7 @@ impl Studio {
             self.order.first().map_or("Full song", String::as_str)
         };
         #[cfg(not(test))]
-        let path = dialog(s, self.untitled.is_some())
+        let path = dialog(self.saved_path.as_deref())
             .set_file_name(format!("{} - {scope}.wav", s.title))
             .set_title("Export a new WAV")
             .add_filter("WAV audio", &["wav"])
@@ -124,30 +81,6 @@ impl Studio {
             self.send(
                 json!({"op":"export","regions":self.visits(),"path":path,"tail":self.tail.name()}),
             );
-        }
-    }
-
-    pub fn new_take(&mut self, s: &Song) {
-        if self.playing || self.agent.running {
-            self.dialog = Dialog::Error(
-                "Stop playback and finish the agent request before changing takes.".into(),
-            );
-            return;
-        }
-        #[cfg(not(test))]
-        let path = dialog(s, false)
-            .set_title("Create a new take beside this song")
-            .set_file_name(format!(
-                "{} - Take {}.sqlite",
-                s.title,
-                self.takes.len() + 1
-            ))
-            .add_filter("Philoop song", &["sqlite"])
-            .save_file();
-        #[cfg(test)]
-        let (_, path) = (s, self.probes.save_path.take());
-        if let Some(path) = path {
-            self.send(json!({"op":"fork","path":path}));
         }
     }
 
@@ -358,10 +291,8 @@ impl Studio {
                 }
             }
             Dialog::Unsaved(next) => {
-                ui.label(
-                    RichText::new(format!("Save changes to {}?", philoop::untitled::NAME))
-                        .size(16.),
-                );
+                let title = song.map_or(philoop::untitled::NAME, |s| s.title.as_str());
+                ui.label(RichText::new(format!("Save changes to {title}?")).size(16.));
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     let mut choice = None;
@@ -419,18 +350,15 @@ impl Studio {
                     }
                 }
             }
-            Dialog::Open(path, digest, details) => {
+            Dialog::Open(path, details) => {
                 ui.label(path.display().to_string());
                 ScrollArea::vertical().max_height(172.).show(ui, |ui| {
                     ui.label(details);
                 });
                 ui.separator();
                 ui.label("Open only if you trust the files and all writers. Review external processor identities before allowing playback or export.");
-                if !digest.is_empty() {
-                    ui.label("Philoop keeps the original and creates a new workspace beside it. Anyone who can read the new database can access copies of the project's audio and processor files.");
-                }
                 if ui.button("Trust and open").clicked() {
-                    self.send(json!({"op":"open","path":path,"digest":digest}));
+                    self.send(json!({"op":"open","path":path}));
                     stay = false;
                 }
             }

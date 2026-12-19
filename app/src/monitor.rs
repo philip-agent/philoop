@@ -190,19 +190,7 @@ impl Desk {
                     "private":m.gesture.is_some() || !m.pending.is_empty(),"gesture":m.gesture.as_ref().map(|g|&g.0),
                     "operations":m.pending.iter().map(|r|&r["operation"]).collect::<Vec<_>>()});
                 let state = m.response();
-                let mut answer = json!({"audio":audio,"heard":heard,"state":state});
-                // Publishing is optional and never discards a completed pull.
-                if let Some(page) = cmd["share_page"]
-                    .as_u64()
-                    .filter(|_| heard["private"] == false)
-                {
-                    let frame = state["frame"].as_u64().unwrap_or_default();
-                    match music::show_workspace(&path, token, page, frame, None, None) {
-                        Ok(()) => answer["shared_frame"] = json!(frame),
-                        Err(e) => answer["view_error"] = json!(e.to_string()),
-                    }
-                }
-                return Ok(answer);
+                return Ok(json!({"audio":audio,"heard":heard,"state":state}));
             }
             "audition" => {
                 let edits = cmd["edits"].as_array().context("Expected edits")?;

@@ -269,13 +269,6 @@ pub(crate) fn stacks(
     last: u64,
     actor: Option<&str>,
 ) -> Result<[Vec<String>; 2]> {
-    // A linked take has one history even when its editor changes hands.
-    let child = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM take_links WHERE child=0)",
-        [],
-        |r| r.get::<_, bool>(0),
-    )?;
-    let actor = actor.filter(|_| !child);
     let mut undo = Vec::new();
     let mut redo = Vec::new();
     {
@@ -338,11 +331,10 @@ pub(super) fn describe(
         return Ok(None);
     }
     let (id, last) = store::head(tx)?;
-    let locked = super::protected(tx)?;
     let actions = stacks(tx, &id, last, actor)?.map(|mut stack| {
         stack
             .pop()
-            .filter(|target| !locked && resolve(tx, &id, last, target, score).is_ok())
+            .filter(|target| resolve(tx, &id, last, target, score).is_ok())
     });
     Ok(Some(actions))
 }
@@ -371,9 +363,6 @@ pub(crate) fn groups(
     h.seen = q
         .query_map(params![actor, last], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    if super::protected(tx)? {
-        return Ok(h);
-    }
     let mut query = tx.prepare(
         "SELECT edits,inverse FROM changes JOIN sound_inverses USING(sequence) WHERE sequence=?",
     )?;

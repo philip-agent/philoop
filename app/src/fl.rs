@@ -171,10 +171,6 @@ pub(crate) struct Fl {
     /// Currently selected Playlist track (1-based) for context-aware F2.
     pub(crate) track: u16,
     pub(crate) focus: Focus,
-    /// Follow Agent: the windows follow the view the agent shares.
-    pub(crate) following: bool,
-    /// Where the agent's shared view has its playhead.
-    pub(crate) agent_frame: Option<u64>,
     /// The hint bar's text for this frame, from what is under the mouse.
     hint: Option<String>,
     /// Shared clipboard across windows and controls.
@@ -224,8 +220,6 @@ impl Default for Fl {
             insert: "backing".into(),
             track: 1,
             focus: Focus::None,
-            following: false,
-            agent_frame: None,
             hint: None,
             clipboard: Clipboard::default(),
             rename: RenameColor::default(),
@@ -250,10 +244,6 @@ impl Default for Fl {
         }
     }
 }
-
-/// FL Studio's windows an agent can share with `show_workspace`, page 1
-/// first, in F-key order.
-const PAGES: [Win; 4] = [Win::Playlist, Win::ChannelRack, Win::PianoRoll, Win::Mixer];
 
 /// A pattern's name, or the pattern's ID if the song lost it.
 pub(crate) fn pattern_name<'a>(d: &'a Pages, id: &'a str) -> &'a str {
@@ -1051,7 +1041,10 @@ impl Studio {
     /// Each selection falls back when the song loses what it names: the
     /// first pattern, the first channel, Master.
     pub(crate) fn fl_follow(&mut self) {
-        let Some(d) = self.song.as_ref().and_then(|s| s.pages.as_ref()) else {
+        let Some(song) = self.song.as_ref() else {
+            return;
+        };
+        let Some(d) = song.pages.as_ref() else {
             return;
         };
         let view = &d.view;
@@ -1067,7 +1060,9 @@ impl Studio {
         }
         // Like FL's mixer, any insert can be selected before it holds
         // anything. Its first change makes it.
-        if philoop_music::playlist::insert_key(&self.fl.insert).is_err() {
+        if philoop_music::playlist::insert_key(&self.fl.insert).is_err()
+            && !song.tracks.iter().any(|t| t.id == self.fl.insert)
+        {
             self.fl.insert = "backing".into();
         }
         let gone: Vec<Win> = self
@@ -1103,8 +1098,6 @@ impl Studio {
     /// Philoop's songs do not.
     pub(crate) fn fl_opened(&mut self, s: &Song) {
         self.fl.focus = Focus::None;
-        self.fl.following = false;
-        self.fl.agent_frame = None;
         self.fl.later.clear();
         self.fl.pattern.clear();
         self.fl.channel.clear();
@@ -1123,59 +1116,6 @@ impl Studio {
         for win in channels {
             self.window_do(Act::Forget, win);
         }
-    }
-
-    /// Follow Agent, in an agent's take: each window the agent shares comes
-    /// to the front, with its pattern clip's pattern and its insert, and
-    /// the agent's playhead. A click or a turn of the wheel in the
-    /// workspace pauses following.
-    fn follow_agent(&mut self, ctx: &Context, s: &Song, d: &Pages) {
-        if !agent_workspace(s) {
-            self.fl.following = false;
-            return;
-        }
-        if self.fl.following
-            && ctx.input(|i| {
-                i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| p.y > TOP)
-                    || i.raw_scroll_delta != Vec2::ZERO
-            })
-        {
-            self.fl.following = false;
-        }
-        if !self.fl.following || self.pending() || self.reloading {
-            return;
-        }
-        let Some(v) = s
-            .links
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|l| &l["view"])
-            .find(|v| v["token"] == s.token)
-            .cloned()
-        else {
-            return;
-        };
-        if let Some(win) = v["page"]
-            .as_u64()
-            .and_then(|n| PAGES.get(n.saturating_sub(1) as usize))
-        {
-            if self.fl.windows.focused() != Some(win) {
-                self.open_window(win.clone());
-            }
-        }
-        if let Some(p) = v["placement"]
-            .as_str()
-            .and_then(|id| d.playlist.placements.get(id))
-        {
-            self.fl.pattern = p.pattern.clone();
-        }
-        if let Some(track) = v["track"].as_str() {
-            if d.view.mixer.iter().any(|m| m.key == track) {
-                self.select_insert(track);
-            }
-        }
-        self.fl.agent_frame = v["frame"].as_u64().filter(|f| *f < s.horizon);
     }
 
     /// The toolbar and the workspace with its windows.
@@ -1197,14 +1137,13 @@ impl Studio {
             }
         }
         self.show_fl_popups(ui.ctx());
-        self.hint_bar(ui, s);
+        self.hint_bar(ui);
     }
 
     /// The windows in the workspace and on other monitors. Keys typed into
     /// a detached window and files dropped on any window go where they
     /// would from the main window.
     fn workspace(&mut self, ctx: &Context, s: &Song, d: &Pages, space: Rect) {
-        self.follow_agent(ctx, s, d);
         self.apply_queue();
         let mut windows = std::mem::take(&mut self.fl.windows);
         windows.paused = self.editing_paused();
@@ -1447,18 +1386,6 @@ fn ride_op(path: &[&str], value: f64) -> Option<Value> {
         }
         _ => None,
     }
-}
-
-/// An agent's take of a paired main, which the agent can share a view of.
-pub(crate) fn agent_workspace(s: &Song) -> bool {
-    let has = |role: &str| {
-        s.links
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|l| l["role"] == role)
-    };
-    has("main") && has("musician")
 }
 
 #[cfg(test)]

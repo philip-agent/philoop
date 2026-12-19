@@ -321,13 +321,10 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let handoff = root.join("edit.philoop.json");
     cli.call(json!({"op":"handoff","path":handoff,"text":"Lift the second half","token":edited["token"],"frames":[0,1200]}))?;
     let task: Value = serde_json::from_slice(&fs::read(handoff)?)?;
-    let approved = root.join("edit.philoop.song.json");
-    philoop::harness::verify_request(&approved, &task)?;
-    assert!(philoop::harness::verify_request(&path, &task).is_err());
+    assert!(!root.join("edit.philoop.song.json").exists());
+    philoop::harness::verify_request(&path, &task)?;
     assert_eq!(task["frames"], json!([0, 1200]));
-    let revision =
-        philoop_music::project(&root.join("edit.philoop.song.json"), json!({"op":"verify"}))?;
-    assert_eq!(task["project_sha256"], revision["project_sha256"]);
+    assert_eq!(task["project_sha256"], edited["project_sha256"]);
     // Notes recorded elsewhere can carry the whole request. Each is saved as
     // a checked WAV beside the request, in order, never into the song.
     let hum = root.join("hum.wav");
@@ -366,7 +363,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
             json!({"file":name,"sha256":philoop::hash(&saved)?,"seconds":seconds})
         );
     }
-    philoop::harness::verify_request(&root.join("hum.philoop.song.json"), &task)?;
+    philoop::harness::verify_request(&path, &task)?;
     for (key, value) in [
         ("file", json!("../hum.wav")),
         ("sha256", json!("A".repeat(64))),
@@ -374,15 +371,11 @@ fn standalone_agent_and_mcp() -> Result<()> {
     ] {
         let mut forged = task.clone();
         forged["audio_notes"][1][key] = value;
-        assert!(
-            philoop::harness::verify_request(&root.join("hum.philoop.song.json"), &forged).is_err()
-        );
+        assert!(philoop::harness::verify_request(&path, &forged).is_err());
     }
     let mut silent = task.clone();
     silent.as_object_mut().unwrap().remove("audio_notes");
-    assert!(
-        philoop::harness::verify_request(&root.join("hum.philoop.song.json"), &silent).is_err()
-    );
+    assert!(philoop::harness::verify_request(&path, &silent).is_err());
     let scope =
         philoop::listen::Listener::new(&path, &edited, json!([[0, 1200]]), Default::default());
     let file = root.join("scope.json");
@@ -644,24 +637,19 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     let heard = cli.call(json!({"op":"listen","token":saved["token"]}))?;
     verify_listen(&heard, &saved["token"], &wav)?;
     verify_mix(root, &path, &ids, &wav)?;
-    let version = root.join("editable.json");
-    cli.call(json!({"op":"publish","token":saved["token"],"path":version}))?;
     drop(cli);
     let mut fresh = Client::new(app(root, "philoop-agent"))?;
-    let report = fresh.call(json!({"op":"inspect","path":version}))?;
-    let copy = fresh
-        .call(json!({"op":"open","path":version,"digest":report["report"]["project_sha256"]}))?;
-    let checkout = Path::new(copy["workspace"].as_str().unwrap());
+    let copy = fresh.call(json!({"op":"open","path":path}))?;
     assert_eq!(copy["score"], saved["score"]);
     for id in &ids {
         fresh.call(json!({"op":"authorize","token":copy["token"],"identity":id}))?;
     }
     let mut peer = Client::new(app(root, "philoop-agent"))?;
-    let peer_view = peer.call(json!({"op":"open","path":checkout}))?;
+    let peer_view = peer.call(json!({"op":"open","path":path}))?;
     assert!(peer
         .call(json!({"op":"listen","token":peer_view["token"]}))
         .is_err());
-    let before = desktop(root, checkout, &ids, true)?;
+    let before = desktop(root, &path, &ids, true)?;
     let initial = fresh.call(json!({"op":"listen","token":copy["token"]}))?;
     verify_listen(&initial, &copy["token"], &wav)?;
     let edited=fresh.call(json!({"op":"edit","token":copy["token"],"edits":[
@@ -680,24 +668,22 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     let first = peer.call(json!({"op":"listen","token":reviewed["token"]}))?;
     assert_eq!(first["content"].as_array().unwrap().len(), 2);
     drop(peer);
-    let after = desktop(root, checkout, &ids, true)?;
+    let after = desktop(root, &path, &ids, true)?;
     assert_eq!(after["token"], edited["token"]);
     assert_ne!(after["pcm_sha256"], before["pcm_sha256"]);
     let edited_wav = root.join("edited.wav");
     fresh.call(json!({"op":"export","token":edited["token"],"path":edited_wav}))?;
     verify_listen(&first, &edited["token"], &edited_wav)?;
-    verify_mix(root, checkout, &ids, &edited_wav)?;
+    verify_mix(root, &path, &ids, &edited_wav)?;
     let paired = fresh.call(json!({"op":"listen","token":edited["token"]}))?;
     assert_eq!(paired["content"][1], initial["content"][1]);
     verify_listen(&paired, &edited["token"], &edited_wav)?;
-    eprintln!("Checked-out editable revision after note and drive edits on isolated PATH: {after}");
-    let previous = fresh.call(json!({"op":"inspect","token":edited["token"],"offset":-1}))?;
-    fresh.call(json!({"op":"undo","token":edited["token"],"checked":previous["digest"]}))?;
+    eprintln!("Workspace after note and drive edits on isolated PATH: {after}");
+    fresh.call(json!({"op":"undo","token":edited["token"],"checked":saved["digest"]}))?;
     assert_eq!(
-        desktop(root, checkout, &ids, true)?["pcm_sha256"],
+        desktop(root, &path, &ids, true)?["pcm_sha256"],
         before["pcm_sha256"]
     );
-    let bundle = root.join("bundle");
     let current = fresh.call(json!({"op":"inspect"}))?;
     let neutral=fresh.call(json!({"op":"edit","token":current["token"],"edits":[{"path":["effects","bloom","params","drive"],"value":0.4}]}))?;
     assert_eq!(neutral["token"], current["token"]);
@@ -707,13 +693,9 @@ fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
         assert_eq!(write["token"], current["token"]);
         assert_ne!(write["reversible"], true);
     }
-    assert_eq!(
-        fresh.call(json!({"op":"inspect","token":neutral["token"],"offset":1}))?["digest"],
-        edited["digest"]
-    );
-    fresh.call(json!({"op":"bundle","token":current["token"],"path":bundle}))?;
-    assert!(bundle.join("play.json").is_file() && bundle.join("edit/revision.json").is_file());
-    assert_eq!(fs::read(&wav)?, fs::read(bundle.join("mix.wav"))?);
+    let redone =
+        fresh.call(json!({"op":"redo","token":neutral["token"],"checked":edited["digest"]}))?;
+    assert_eq!(redone["digest"], edited["digest"]);
     Ok(())
 }
 
@@ -763,7 +745,7 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
     }
     let task = root.join("bad.json");
     assert!(cli.call(json!({"op":"handoff","token":original["token"],"text":"Change pitch","path":task,"notes":["bare"],"frames":[1000,12800]})).is_err());
-    assert!(!task.exists() && !root.join("bad.song.json").exists());
+    assert!(!task.exists());
     let removed =
         cli.call(json!({"op":"section","token":original["token"],"name":" Turn ","remove":true}))?;
     assert_eq!(removed["score"]["regions"], json!({"Turn":[1000,12800]}));
@@ -771,14 +753,11 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
     assert_eq!(removed["score"]["notes"]["second"]["span"], section);
     assert_eq!(removed["score"]["clips"][clip]["span"], section);
     let mut head = removed.clone();
-    for (op, offset, expected) in [("undo", -1, &original), ("redo", 1, &removed)] {
-        let reviewed = cli.call(json!({"op":"inspect","token":head["token"],"offset":offset}))?;
-        assert_eq!(reviewed["digest"], expected["digest"]);
+    for (op, expected) in [("undo", &original), ("redo", &removed)] {
         for extra in [
-            json!({}),
             json!({"checked":"wrong"}),
-            json!({"checked":reviewed["digest"],"target":original["token"]}),
-            json!({"checked":reviewed["digest"],"global":false}),
+            json!({"checked":expected["digest"],"target":original["token"]}),
+            json!({"checked":expected["digest"],"global":false}),
         ] {
             let mut cmd = json!({"op":op,"token":head["token"]});
             cmd.as_object_mut()
@@ -786,7 +765,7 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
                 .extend(extra.as_object().unwrap().clone());
             assert!(cli.call(cmd).is_err());
         }
-        head = cli.call(json!({"op":op,"token":head["token"],"checked":reviewed["digest"]}))?;
+        head = cli.call(json!({"op":op,"token":head["token"],"checked":expected["digest"]}))?;
         assert_eq!(head["score"], expected["score"]);
     }
     Ok(())

@@ -609,7 +609,7 @@ fn cli_and_mcp_refuse_the_earlier_playlist_operations() -> Result<()> {
     let v = cli.call(json!({"op":"new","path":path,"demo":true,"bpm":120}))?;
     mcp.call(json!({"op":"open","path":path}))?;
     let described = mcp.call(json!({"op":"describe"}))?;
-    // FL Studio has no per-copy edits, track freeze or drum pads.
+    // FL Studio has no per-copy edits, track freeze, drum pads, takes or VCS.
     for op in [
         "set_hit",
         "set_pattern_hit",
@@ -623,6 +623,14 @@ fn cli_and_mcp_refuse_the_earlier_playlist_operations() -> Result<()> {
         "graph_digest",
         "graph_drafts",
         "save_graph_draft",
+        "fork",
+        "branch_take",
+        "take_links",
+        "compare_take",
+        "adopt_take",
+        "show_workspace",
+        "publish",
+        "bundle",
     ] {
         assert!(
             described["operations"]
@@ -1092,7 +1100,7 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
         let mut c = Caller::start(mcp)?;
         let v = c.call(json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}))?;
         let mut desk = philoop::Desk::default();
-        desk.request(&json!({"op":"open","path":path}), true)?;
+        desk.request(&json!({"op":"open","path":path}), false)?;
         let mut snare = v["score"]["playlist"]["patterns"]["pocket"]["events"]["snare-4"].clone();
         snare["velocity"] = json!(75);
         let before = desk.request(
@@ -1294,276 +1302,6 @@ fn typed_python_chord_balance() -> Result<()> {
 }
 
 #[test]
-fn delegated_comp_keeps_kick_and_adapts_bass_without_touching_the_pair() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("main.sqlite");
-    let mut musician = Caller::start(false)?;
-    let mut agent = Caller::start(true)?;
-    let base =
-        musician.call(json!({"op":"new","path":path,"playlist":true,"demo":true,"bpm":120}))?;
-    let own = musician.call(json!({"op":"fork","paired":true,"token":base["token"]}))?;
-    let peer = own["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap();
-    let alt = agent.call(json!({"op":"open","path":path.with_file_name(peer["name"].as_str().unwrap()),"identity":peer["identity"]}))?;
-    let other = alt["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "musician")
-        .unwrap();
-    let chord = musician.call(json!({"op":"arrange","token":own["token"],"edits":[
-        {"path":["playlist","patterns","glass","events","key0","pitch"],"value":49},
-        {"path":["playlist","patterns","pocket","events","kick-0","tick"],"value":120}
-    ]}))?;
-    // The agent moves the kick too and adds a Sub Bass line on track 3.
-    let line = agent.call(json!({"op":"arrange","token":alt["token"],"edits":[
-        {"path":["playlist","patterns","pocket","events","kick-0","tick"],"value":240},
-        {"path":["playlist","patterns","bass"],"value":{"name":"Bass","events":{"a":{"channel":"bass","pitch":36,"velocity":90,"tick":240,"duration":720}}}},
-        {"path":["playlist","placements","line"],"value":{"pattern":"bass","tick":0,"track":3}}
-    ]}))?;
-    let t = &line["token"];
-    // The pages are FL Studio's four windows, in F-key order.
-    for gone in [0, 5] {
-        let page = agent.call(json!({"op":"show_workspace","page":gone,"frame":6000,"token":t}));
-        assert!(page.unwrap_err().to_string().contains("page 1–4"));
-    }
-    agent.call(json!({"op":"show_workspace","page":1,"frame":6000,"placement":"line","track":"6","token":t}))?;
-    let view = agent.call(json!({"op":"take_links","token":t}))?;
-    assert!(view
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|l| l["view"]["frame"] == 6000));
-    let report = agent.call(
-        json!({"op":"compare_take","token":t,"name":other["name"],"identity":other["identity"]}),
-    )?;
-    let r = &report["comparison"];
-    let choices = r["choices"].as_array().unwrap();
-    assert!(choices
-        .iter()
-        .any(|row| row["conflict"] == true && row["edit"]["path"][4] == "kick-0"));
-    assert!(r["listen_for"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|h| h.as_str().unwrap().contains("line/a")));
-    // The delegated client keeps its own kick. It tries both pitches against
-    // the musician's new voicing before proposing the octave below its root.
-    let selected = choices
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| (c["conflict"] == false).then_some(i))
-        .collect::<Vec<_>>();
-    let comp=agent.call(json!({"op":"fork","comp":true,"token":t,"name":other["name"],"identity":other["identity"],"source":chord["token"],"choices":selected}))?;
-    let pitch = comp["score"]["playlist"]["patterns"]["glass"]["events"]["key0"]["pitch"]
-        .as_u64()
-        .unwrap()
-        - 12;
-    let edits = json!([{"path":["playlist","patterns","bass","events","a","pitch"],"value":pitch}]);
-    let preview = |c: &mut Caller, t: &Value, edits: Value| -> Result<Vec<[f32; 2]>> {
-        let v = c.call(json!({"op":"preview","token":t,"edits":edits,"start":0,"stop":12288}))?;
-        Ok(serde_json::from_value(
-            v["targets"][v["target"].as_str().unwrap()].clone(),
-        )?)
-    };
-    let together = preview(&mut agent, &comp["token"], json!([]))?;
-    let adapted = preview(&mut agent, &comp["token"], edits.clone())?;
-    assert!(together[..6000] == adapted[..6000] && together[6000..] != adapted[6000..]);
-    assert_eq!(agent.call(json!({"op":"inspect"}))?["token"], comp["token"]);
-    let changed = agent.call(json!({"op":"arrange","token":comp["token"],"edits":edits}))?;
-    assert_eq!(
-        changed["score"]["playlist"]["patterns"]["pocket"]["events"]["kick-0"]["tick"],
-        240
-    );
-    let reopened = musician.call(json!({"op":"open","path":comp["workspace"]}))?;
-    assert!(preview(&mut musician, &reopened["token"], json!([]))? == adapted);
-    for original in [&line, &chord, &base] {
-        let file = if original["token"] == *t {
-            &alt["workspace"]
-        } else if original["token"] == chord["token"] {
-            &own["workspace"]
-        } else {
-            &base["workspace"]
-        };
-        assert_eq!(
-            philoop::snapshot(std::path::Path::new(file.as_str().unwrap()), None)?["score"],
-            original["score"]
-        );
-    }
-    eprintln!("Two proposed kick times, revoicing and bass clash. Adapted pitch {pitch}, first 6000 frames identical, entire 12288-frame proposal verified on reopen.");
-    Ok(())
-}
-
-fn kick_ticks(v: &Value) -> [u64; 2] {
-    let p = &v["score"]["playlist"];
-    ["beat0", "beat1"].map(|key| {
-        p["patterns"][p["placements"][key]["pattern"].as_str().unwrap()]["events"]["kick"]["tick"]
-            .as_u64()
-            .unwrap()
-    })
-}
-
-/// A paired take changes a clip of its own with FL Studio's Make unique, or
-/// the shared pattern. The musician compares, tries and keeps the choices,
-/// and each one replays exactly after reopening.
-#[test]
-fn paired_unique_clips_and_conflicts_replay() -> Result<()> {
-    for flip in [false, true] {
-        for mode in ["unique", "same", "different"] {
-            let dir = tempfile::tempdir()?;
-            let path = dir.path().join("main.sqlite");
-            let mut player = Caller::start(flip)?;
-            let mut agent = Caller::start(!flip)?;
-            let draft = player.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
-            let base = player.call(json!({"op":"sequence","token":draft["token"],"operations":[
-                {"op":"add_channel","kind":"sampler","voice":"Kick"},
-                {"op":"add_channel","kind":"sampler","voice":"Hat"},
-                {"op":"notes","pattern":"pattern-1","set":{
-                    "kick":{"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":100},
-                    "hat":{"channel":"hat","tick":2880,"duration":240,"pitch":60,"velocity":88}}},
-                {"op":"place","pattern":"pattern-1","track":1,"tick":0,"id":"beat0"},
-                {"op":"place","pattern":"pattern-1","track":1,"tick":3840,"id":"beat1"}
-            ]}))?;
-            assert_eq!(base["receipts"].as_array().unwrap().len(), 5);
-            let base = player.call(json!({"op":"inspect"}))?;
-            let own = player.call(json!({"op":"fork","token":base["token"],"paired":true}))?;
-            let peer = own["links"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|l| l["role"] == "agent")
-                .unwrap();
-            let alt=agent.call(json!({"op":"open","path":path.with_file_name(peer["name"].as_str().unwrap()),"identity":peer["identity"]}))?;
-            let [first, last] = if flip {
-                ["beat1", "beat0"]
-            } else {
-                ["beat0", "beat1"]
-            };
-            let kick = |pattern: &str, tick: u64| {
-                json!({"op":"notes","pattern":pattern,"set":{
-                "kick":{"channel":"kick","tick":tick,"duration":240,"pitch":60,"velocity":100}}})
-            };
-            let mut here = own.clone();
-            if mode == "different" {
-                let mut hat =
-                    base["score"]["playlist"]["patterns"]["pattern-1"]["events"]["hat"].clone();
-                hat["velocity"] = json!(23);
-                let mut cmd = json!({"op":"notes","pattern":"pattern-1","set":{"hat":hat}});
-                cmd["token"] = here["token"].clone();
-                here = player.call(cmd)?;
-            } else if mode == "same" {
-                let mut cmd = kick("pattern-1", 480);
-                cmd["token"] = here["token"].clone();
-                here = player.call(cmd)?;
-            }
-            // The agent gives one clip its own pattern and moves its kick, or
-            // moves the kick in the shared pattern.
-            let proposal = if mode == "unique" {
-                let done =
-                    agent.call(json!({"op":"sequence","token":alt["token"],"operations":[
-                        {"op":"make_unique","placement":first,"id":"own"},
-                        kick("own", 960)
-                    ]}))?;
-                assert_eq!(done["receipts"].as_array().unwrap().len(), 2);
-                agent.call(json!({"op":"inspect"}))?
-            } else {
-                let mut cmd = kick("pattern-1", 960);
-                cmd["token"] = alt["token"].clone();
-                agent.call(cmd)?
-            };
-            let q = json!({"op":"compare_take","token":here["token"],"name":peer["name"],"identity":peer["identity"]});
-            let mut plan = player.call(q)?["comparison"].take();
-            let rows = plan["choices"].as_array().unwrap().clone();
-            assert_eq!(rows.iter().any(|r| r["conflict"] == true), mode == "same");
-            plan["choices"] = json!((0..rows.len()).rev().collect::<Vec<_>>());
-            plan["op"] = json!("fork");
-            plan["comp"] = json!(true);
-            if matches!(mode, "unique" | "same") {
-                let mut partial = plan.clone();
-                if mode == "unique" {
-                    // The new pattern and the clip that plays it go together.
-                    assert_eq!(rows.len(), 2);
-                    assert!(rows.iter().all(|r| r["requires"] == json!([0, 1])));
-                    partial["choices"] = json!([0]);
-                }
-                let links = player.call(json!({"op":"take_links","token":here["token"]}))?;
-                assert!(player.call(partial.clone()).is_err());
-                partial["op"] = json!("adopt_take");
-                assert!(player.call(partial).is_err());
-                assert_eq!(
-                    player.call(json!({"op":"inspect"}))?["token"],
-                    here["token"]
-                );
-                assert_eq!(
-                    player.call(json!({"op":"take_links","token":here["token"]}))?,
-                    links
-                );
-                plan["resolve"] = json!("take");
-            }
-            let comp = player.call(plan.clone())?;
-            let mut expected = match mode {
-                "unique" => [960, 0],
-                _ => [960, 960],
-            };
-            if flip {
-                expected.reverse();
-            }
-            assert_eq!(kick_ticks(&comp), expected);
-            let pl = &comp["score"]["playlist"];
-            let target = pl["placements"][first]["pattern"].as_str().unwrap();
-            assert_eq!(
-                pl["patterns"][target]["events"]["hat"]["velocity"],
-                if mode == "different" { 23 } else { 88 }
-            );
-            assert_eq!(pl["placements"][last]["pattern"], "pattern-1", "{mode}");
-            let audio = render(
-                std::path::Path::new(comp["workspace"].as_str().unwrap()),
-                &comp,
-                192000,
-            )?;
-            for (i, tick) in expected.iter().enumerate() {
-                let start = i * 96000;
-                let at = start + *tick as usize * 25;
-                assert!(audio[start..at].iter().all(|v| *v == [0.; 2]));
-                assert!(audio[at..at + 2048].iter().any(|v| v[0].abs() > 0.01));
-            }
-            player.call(json!({"op":"open","path":own["workspace"]}))?;
-            plan["op"] = json!("adopt_take");
-            let adopted = player.call(plan)?;
-            assert_eq!(adopted["score"], comp["score"]);
-            let mut t = adopted["token"].clone();
-            for expected in [&here, &comp] {
-                let mut reopened = Caller::start(!flip)?;
-                let v = reopened.call(json!({"op":"open","path":own["workspace"]}))?;
-                assert_eq!(v["token"], t);
-                let reverted = reopened.call(json!({"op":"reverse_edit","token":t,"target":t}))?;
-                assert_eq!(reverted["score"], expected["score"]);
-                t = reverted["token"].clone();
-            }
-            let redo = player.call(json!({"op":"open","path":own["workspace"]}))?;
-            assert!(
-                render(
-                    std::path::Path::new(own["workspace"].as_str().unwrap()),
-                    &redo,
-                    192000
-                )? == audio
-            );
-            assert_eq!(
-                agent.call(json!({"op":"inspect"}))?["score"],
-                proposal["score"]
-            );
-            assert_eq!(philoop::snapshot(&path, None)?["score"], base["score"]);
-            eprintln!("{mode} {first}: {expected:?}, 192000 stereo frames on reopen after adoption, Undo and Redo");
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn checked_playlist_history_across_clients() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("main.sqlite");
@@ -1571,18 +1309,16 @@ fn checked_playlist_history_across_clients() -> Result<()> {
     let mut mcp = Caller::start(true)?;
     let main = cli.call(json!({"op":"new","path":path}))?;
     assert!(main["score"]["playlist"].is_object());
-    let take = cli.call(json!({"op":"fork","token":main["token"],"paired":true}))?;
-    let branch = &take["workspace"];
-    let gain=cli.call(json!({"op":"arrange","token":take["token"],"edits":[{"path":["tracks","backing","gain"],"value":0.45}]}))?;
-    mcp.call(json!({"op":"open","path":branch}))?;
+    let gain=cli.call(json!({"op":"arrange","token":main["token"],"edits":[{"path":["tracks","backing","gain"],"value":0.45}]}))?;
+    mcp.call(json!({"op":"open","path":path}))?;
     let pan=mcp.call(json!({"op":"arrange","token":gain["token"],"edits":[{"path":["tracks","backing","pan"],"value":0.75}]}))?;
     let mut head = pan["token"].clone();
     assert!(cli
-        .call(json!({"op":"undo","token":gain["token"],"checked":take["digest"]}))
+        .call(json!({"op":"undo","token":gain["token"],"checked":main["digest"]}))
         .is_err());
     for (i, (op, want, counts)) in [
         ("undo", &gain, [1, 1]),
-        ("undo", &take, [0, 2]),
+        ("undo", &main, [0, 2]),
         ("redo", &gain, [1, 1]),
         ("redo", &pan, [2, 0]),
     ]
@@ -1590,30 +1326,24 @@ fn checked_playlist_history_across_clients() -> Result<()> {
     .enumerate()
     {
         let client = if i % 2 == 0 { &mut cli } else { &mut mcp };
-        client.call(json!({"op":"open","path":branch}))?;
+        client.call(json!({"op":"open","path":path}))?;
         let v = client.call(json!({"op":op,"token":head,"checked":want["digest"]}))?;
         assert_eq!(v["score"], want["score"]);
         head = v["token"].clone();
-        let reopened = client.call(json!({"op":"open","path":branch}))?;
-        let file = std::path::Path::new(branch.as_str().unwrap());
+        let reopened = client.call(json!({"op":"open","path":path}))?;
         let status =
-            philoop_music::Session::open_native(file, "agent", philoop_music::Stop::default())?
+            philoop_music::Session::open_native(&path, "agent", philoop_music::Stop::default())?
                 .status();
         for response in [&v, &reopened, &status] {
             assert_eq!(response["can_undo"], counts[0] > 0);
             assert_eq!(response["can_redo"], counts[1] > 0);
         }
-        assert_eq!(
-            philoop_music::project(file, json!({"op":"historical","expected":head}))?["score"],
-            v["score"]
-        );
         let history = client.call(json!({"op":"edit_history","token":head}))?;
         assert_eq!(
             [0, 1].map(|k| history["history"][k].as_array().unwrap().len()),
             counts
         );
     }
-    assert_eq!(philoop::snapshot(&path, None)?["digest"], main["digest"]);
     Ok(())
 }
 
@@ -1626,19 +1356,17 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
         // After Hours, where Glass Keys plays through insert 4 and its Colour
         // lowpass from the first beat.
         let main = writer.call(json!({"op":"new","path":path,"demo":true,"bpm":120}))?;
-        let take = writer.call(json!({"op":"fork","token":main["token"],"paired":true}))?;
-        let file = std::path::Path::new(take["workspace"].as_str().unwrap());
-        let open = json!({"op":"open","path":file});
+        let open = json!({"op":"open","path":path});
         let hear = |v: &Value| {
             philoop_music::render(
-                file,
+                &path,
                 v["token"].as_str().unwrap(),
                 4096,
                 8192,
                 philoop::starter::registry(),
             )
         };
-        let wet = hear(&take)?;
+        let wet = hear(&main)?;
         let mut both = vec![
             json!({"path":["tracks","4","gain"],"value":0.6}),
             json!({"path":["tracks","4","pan"],"value":0.8}),
@@ -1664,7 +1392,7 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
             let preview = json!({"op":"audition","token":token,"gesture":gesture,"edits":edits});
             writer.call(preview.clone())?;
             writer.call(json!({"op":"cancel","token":token,"gesture":gesture}))?;
-            assert_eq!(philoop::snapshot(file, None)?["token"], *token);
+            assert_eq!(philoop::snapshot(&path, None)?["token"], *token);
             writer.call(preview)?;
             let after = writer.call(json!({"op":"commit","token":token,"gesture":gesture}))?;
             let changed = hear(&after)?;
@@ -1687,7 +1415,7 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
             assert!(peer
                 .call(json!({"op":"undo","token":end,"checked":after["digest"]}))
                 .is_err());
-            assert_eq!(philoop::snapshot(file, None)?["token"], *end);
+            assert_eq!(philoop::snapshot(&path, None)?["token"], *end);
             let undo = peer.call(json!({"op":"undo","token":end,"checked":before["digest"]}))?;
             assert_eq!(undo["score"], before["score"]);
             assert_eq!(hear(&undo)?, original);
@@ -1699,9 +1427,6 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
             assert_eq!(redo["score"], after["score"]);
             assert_eq!(hear(&redo)?, changed);
         }
-        let protected = writer.call(json!({"op":"open","path":path}))?;
-        assert_eq!(protected["digest"], main["digest"]);
-        assert_eq!(protected["can_undo"], false);
     }
     Ok(())
 }
@@ -1714,8 +1439,7 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     // After Hours, where the Kick insert has a fader and no pan yet.
-    let created = cli.call(json!({"op":"new","path":main,"demo":true,"bpm":120}))?;
-    let first = cli.call(json!({"op":"fork","token":created["token"],"paired":true}))?;
+    let first = cli.call(json!({"op":"new","path":main,"demo":true,"bpm":120}))?;
     let changed = cli.call(json!({"op":"arrange","token":first["token"],"edits":[
         {"path":["tracks","1","gain"],"value":0.6},
         {"path":["tracks","1","pan"],"value":0.8}
@@ -1733,7 +1457,7 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
             "UPDATE changes SET edits=json_array(json_extract(edits,'$[1]'),json_extract(edits,'$[0]'))",
             "DELETE FROM sound_inverses",
         ] {
-            std::fs::copy(first["workspace"].as_str().unwrap(), &copy)?;
+            std::fs::copy(&main, &copy)?;
             let db=rusqlite::Connection::open(&copy)?;
             assert_eq!(db.execute(&format!("{alter} WHERE sequence=?"),[seq])?,1);
             drop(db);

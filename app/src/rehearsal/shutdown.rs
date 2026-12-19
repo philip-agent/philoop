@@ -92,6 +92,12 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         assert!(d.draw_frame(vec![], true));
         resume.send(()).unwrap();
         d.saved();
+        // Now the gesture is settled in the working copy, so Close asks to save.
+        assert!(d.draw_frame(vec![], true));
+        assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
+        (0..3).for_each(|_| d.frame(vec![]));
+        pages::click(&mut d, "unsaved-save");
+        d.wait(|a| !a.saving && !a.bridge.unsettled() && !a.dirty());
         assert!(!d.draw_frame(vec![], true));
         let _ = d.dir.keep();
         return;
@@ -126,7 +132,12 @@ fn accepted_export_and_section_survive_process_exit() {
         let path = dir.path().join("song.sqlite");
         let app = Studio::start(
             &Context::default(),
-            json!({"op":"new","bpm":120,"path":path}),
+            json!({
+                "op": "new",
+                "bpm": 120,
+                "path": path,
+                "work_root": dir.path().join("Working"),
+            }),
             Output::Manual,
         )
         .unwrap();
@@ -140,6 +151,15 @@ fn accepted_export_and_section_survive_process_exit() {
         d.app
             .send(json!({"op":"section","span":[123,456],"name":"Return"}));
         assert!(d.draw_frame(vec![], true) || !d.app.bridge.unsettled());
+        d.wait(|a| !a.exporting && !a.pending() && !a.reloading && !a.bridge.unsettled());
+        if d.app.dialog == Dialog::None {
+            assert!(d.draw_frame(vec![], true));
+        }
+        assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
+        (0..3).for_each(|_| d.frame(vec![]));
+        pages::click(&mut d, "unsaved-save");
+        d.wait(|a| !a.saving && !a.bridge.unsettled() && !a.dirty());
+        assert!(!d.draw_frame(vec![], true));
         d.check();
         let _ = d.dir.keep();
         return;

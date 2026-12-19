@@ -21,10 +21,9 @@ pub use arrange::{arrange, beat_frame, span};
 pub use meter::Meter;
 pub use time::Clock;
 pub use workspace::{
-    advance_history, apply_edits, diff, difference, edit_history, export_session, graph_drafts,
-    insert_channels, link_take, mix_graph, open_session, pair_takes, project, project_edits,
-    project_with_approval, project_with_registry, rename_link, render, save_graph_draft,
-    show_workspace, take_base, take_links, vacant_workspace, write_stem, Playback,
+    advance_history, apply_edits, difference, edit_history, insert_channels, mix_graph, project,
+    project_edits, project_with_registry, render, save_workspace, vacant_workspace, write_stem,
+    Playback,
 };
 mod audio;
 mod evidence;
@@ -75,7 +74,6 @@ pub struct Session {
     root: PathBuf,
     actor: String,
     store: Store,
-    changed_links: Option<Value>,
     history: History,
     eligible: (bool, bool),
     pending: VecDeque<Pending>,
@@ -111,7 +109,6 @@ impl Session {
                 .into(),
             actor: actor.into(),
             store,
-            changed_links: None,
             eligible: history.availability(),
             history,
             pending: VecDeque::new(),
@@ -758,15 +755,10 @@ impl Session {
         );
         reply
     }
-    pub fn changed_links(&mut self) -> Option<Value> {
-        self.changed_links.take()
-    }
-
     pub fn poll(&mut self) -> Vec<Value> {
         let mut out = vec![];
         while let Ok(e) = self.store.rx.try_recv() {
             match e {
-                Event::Links(v) => self.changed_links = Some(v),
                 Event::Saved(id, seq) => {
                     let Some(p) = self.pending.pop_front() else {
                         out.push(self.failed("unexpected receipt".into()));

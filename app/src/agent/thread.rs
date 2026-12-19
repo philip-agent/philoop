@@ -169,15 +169,12 @@ impl Agent {
         self.running = true;
     }
 
-    // At most one run is active. It can belong to a take that is not open.
+    // At most one run is active.
     fn current(&mut self) -> Option<&mut Reply> {
-        self.turns
-            .iter_mut()
-            .chain(self.sessions.values_mut().flat_map(|s| s.turns.iter_mut()))
-            .find_map(|turn| match turn {
-                Turn::Agent(r) if r.outcome.is_none() => Some(r),
-                _ => None,
-            })
+        self.turns.iter_mut().find_map(|turn| match turn {
+            Turn::Agent(r) if r.outcome.is_none() => Some(r),
+            _ => None,
+        })
     }
 
     pub fn started(&mut self) {

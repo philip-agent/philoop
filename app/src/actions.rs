@@ -172,13 +172,14 @@ impl Studio {
     /// gesture or playback is in progress, or a request is on its way.
     pub(crate) fn switch_blocked(&self) -> bool {
         self.pending()
+            || self.saving
             || self.gesture.is_some()
             || self.playing
             || (self.bridge.blocks_switch() && !self.bridge.opening())
     }
 
-    /// Before another song replaces an edited untitled song, ask whether to
-    /// save it, as FL Studio does.
+    /// Before another song replaces a song with unsaved changes, ask whether
+    /// to save it, as FL Studio does.
     pub fn send(&mut self, cmd: Value) {
         if !self.ask_to_save(&cmd) {
             self.dispatch(cmd);
@@ -186,10 +187,16 @@ impl Studio {
     }
 
     pub(crate) fn dispatch(&mut self, mut cmd: Value) {
-        let op = cmd["op"].as_str().unwrap_or_default();
-        let load = matches!(op, "new" | "open" | "demo" | "fork" | "save_untitled");
+        let op = cmd["op"].as_str().unwrap_or_default().to_owned();
+        let op = op.as_str();
+        let load = matches!(op, "new" | "open" | "demo");
         if load {
             self.cancel_inspection();
+            if cmd.get("work_root").is_none() {
+                if let Some(home) = &self.home {
+                    cmd["work_root"] = json!(philoop::untitled::root(home));
+                }
+            }
         }
         match op {
             "stop" => return self.stop(),
@@ -222,21 +229,17 @@ impl Studio {
                 }
                 return self.native(cmd);
             }
-            "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" | "inspect" => {
-            }
+            "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" => {}
             _ => {
                 if matches!(
                     op,
                     "new"
                         | "open"
                         | "demo"
-                        | "fork"
                         | "section"
                         | "import"
                         | "controls"
                         | "change"
-                        | "workspace_undo"
-                        | "workspace_redo"
                         | "processor_undo"
                         | "processor_redo"
                 ) && self.control.as_ref().is_some_and(Control::preparing)
@@ -246,16 +249,14 @@ impl Studio {
                 if (load && self.switch_blocked())
                     || (!load && (self.pending() || self.gesture.is_some()))
                 {
-                    if load {
-                        // The untitled song stays as it was.
-                        self.discard = None;
-                        if let Some(folder) = self.creating.take() {
-                            self.remove_untitled(&folder);
-                        }
-                    }
                     if op == "export" {
                         self.exporting = false;
                         self.status = "WAV export cancelled".into();
+                    }
+                    if op == "save_song" {
+                        self.saving = false;
+                        self.after_save = None;
+                        self.status = "Save cancelled".into();
                     }
                     let message = "Finish the edit and wait for it to save. Stop playback before switching songs.";
                     if op == "run_harness" {
@@ -276,12 +277,7 @@ impl Studio {
         if load {
             self.projection_token.clear();
             self.reloading = true;
-            self.status = if op == "save_untitled" {
-                "Saving song…"
-            } else {
-                "Opening song…"
-            }
-            .into();
+            self.status = "Opening song…".into();
         }
         if matches!(
             op,
@@ -291,13 +287,12 @@ impl Studio {
                 | "processor_undo"
                 | "processor_redo"
                 | "authorize"
-                | "workspace_undo"
                 | "read_python"
-                | "workspace_redo"
         ) {
             self.bench.begin();
         }
         let export = op == "export";
+        let save = op == "save_song";
         let run = op == "run_harness";
         let check = op == "review";
         if let Some(song) = &self.song {
@@ -310,6 +305,11 @@ impl Studio {
                 self.exporting = false;
                 self.status = "WAV export failed".into();
             }
+            if save {
+                self.saving = false;
+                self.after_save = None;
+                self.status = "Save song failed".into();
+            }
             self.bench.busy = false;
             self.reloading = false;
             if run {
@@ -320,13 +320,6 @@ impl Studio {
             }
             if check {
                 self.agent.sending = false;
-            }
-            if load {
-                self.discard = None;
-                self.after_save = None;
-                if let Some(folder) = self.creating.take() {
-                    self.remove_untitled(&folder);
-                }
             }
             self.dialog = Dialog::Error(e.to_string());
         }
@@ -427,9 +420,6 @@ impl Studio {
         let Some(song) = self.song.as_mut().and_then(Arc::get_mut) else {
             unreachable!("updates are applied between frames")
         };
-        if let Some(links) = update.links {
-            song.links = links;
-        }
         if !update.confirmed.is_empty() {
             self.journals[&song.workspace].confirm(update.confirmed);
         }

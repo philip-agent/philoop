@@ -49,6 +49,7 @@ fn start(long: bool) -> (Desktop, Desk, Value) {
         ]}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     for approved in built["identities"].as_array().unwrap() {
         d.app.send(json!({"op":"authorize","identity":approved}));
         d.saved();
@@ -165,7 +166,7 @@ fn compare_visits(queued: bool) {
     assert_eq!(d.status()["epoch"], epoch);
     let view = request(&mut agent, json!({"op":"inspect"}));
     let changed = philoop_music::render(
-        &d.dir.path().join("test.sqlite"),
+        &d.workspace(),
         &field_text(&view["token"]),
         15472,
         16720,
@@ -214,7 +215,7 @@ fn selection_late_and_superseded() {
     // An independent editor commits during pre-roll. The explicit checked
     // agent batch performs its own full-song admission, so exercise the
     // ordinary native edit here to control the timing of the collision.
-    let peer = philoop_music::project(&d.dir.path().join("test.sqlite"),
+    let peer = philoop_music::project(&d.workspace(),
         json!({"op":"edit","expected":token,"actor":"peer","edits":[{"path":["notes","bright","pitch"],"value":66}]}),
     ).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -238,7 +239,7 @@ fn selection_late_and_superseded() {
     stop(&mut d);
     let view = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(view["score"]["notes"]["one"]["pitch"], 62);
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let expected = philoop_music::render(
         &path,
         &field_text(&view["token"]),
@@ -389,6 +390,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         ]}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     let original = hear(&mut d);
     assert_eq!(original.iter().position(|s| s[0] != 0.), Some(211));
     let neutral = json!({"path":["clips",id,"span"],"value":[{"beat":0.0088125},500]});
@@ -421,8 +423,11 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         request(&mut agent, json!({"op":"inspect"}))["can_redo"],
         true
     );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == undone["token"]);
+    d.save_song();
     drop(d.app);
     let mut reopened = desktop(d.dir);
+    request(&mut agent, json!({"op":"open","path":reopened.workspace()}));
     assert!(hear(&mut reopened) == original);
     let redone = request(
         &mut agent,
