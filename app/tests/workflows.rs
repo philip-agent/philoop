@@ -65,7 +65,7 @@ fn rejects_wrong_destination_and_keeps_the_open_workspace() -> Result<()> {
 }
 
 #[test]
-fn take_is_independent_and_preserves_starter_pins() -> Result<()> {
+fn save_workspace_is_independent_and_preserves_starter_pins() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let (mut d, v) = song(root, 2)?;
@@ -87,17 +87,17 @@ fn take_is_independent_and_preserves_starter_pins() -> Result<()> {
         &json!({"op":"section","token":a["token"],"name":"Early","span":[0,17000]}),
         false,
     )?;
-    let fork = d.request(
-        &json!({"op":"fork","path":root.join("alternate.sqlite"),"token":b["token"]}),
-        false,
-    )?;
-    assert_eq!(fork["score"], b["score"]);
-    assert_eq!(fork["files"], v["files"]);
-    d.request(&json!({"op":"edit","token":fork["token"],"edits":[{"path":["tracks","backing","pan"],"value":0.9}]}),false)?;
+    let dest = tempfile::tempdir()?;
+    let alt_path = dest.path().join("alternate.sqlite");
+    philoop::untitled::save(&original, &alt_path, false)?;
+    let alt = d.request(&json!({"op":"open","path":alt_path}), false)?;
+    assert_eq!(alt["score"], b["score"]);
+    assert_eq!(alt["files"], v["files"]);
+    d.request(&json!({"op":"edit","token":alt["token"],"edits":[{"path":["tracks","backing","pan"],"value":0.9}]}),false)?;
     assert_eq!(philoop::snapshot(&original, None)?["score"], b["score"]);
     assert!(d
         .request(
-            &json!({"op":"section","token":fork["token"],"name":"Early","remove":true}),
+            &json!({"op":"section","token":alt["token"],"name":"Early","remove":true}),
             false
         )
         .is_err());
@@ -158,45 +158,28 @@ fn handoff_is_literal_checked_and_non_overwriting() -> Result<()> {
     let mut task: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(task["request"], cmd["text"]);
     assert!(task.get("listening").is_none());
-    let approved = root.join("suggestion.song.json");
-    let before = fs::read(&approved)?;
+    let approved = d.path()?.to_owned();
+    assert!(!root.join("suggestion.song.json").exists());
     harness::verify_request(&approved, &task)?;
     assert_eq!(task["spans"], json!([[200, 900], [200, 900]]));
     task["spans"][0][0] = json!(0);
     assert!(harness::verify_request(&approved, &task).is_err());
     assert!(d.request(&cmd, false).is_err());
     assert_eq!(bytes, fs::read(out)?);
-    assert_eq!(before, fs::read(approved)?);
     Ok(())
 }
 
 #[test]
-fn checkout_and_free_preview_preserve_original_and_match_export() -> Result<()> {
+fn free_preview_matches_export_and_never_overwrites() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let (mut d, _) = song(root, 1)?;
-    let original = root.join("song - original.json");
-    let bytes = fs::read(&original)?;
-    let report = d.request(&json!({"op":"inspect","path":original}), false)?;
-    assert!(!report["report"]["executable"]["native"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    assert!(d
-        .request(
-            &json!({"op":"open","path":original,"digest":"unreviewed"}),
-            false
-        )
-        .is_err());
-    let copy = d.request(
-        &json!({"op":"open","path":original,"digest":report["report"]["project_sha256"]}),
-        false,
-    )?;
-    let changed=d.request(&json!({"op":"edit","token":copy["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":62,"velocity":73,"span":[0,2400]}}]}),false)?;
+    let (mut d, v) = song(root, 1)?;
+    assert!(!root.join("song - original.json").exists());
+    let changed=d.request(&json!({"op":"edit","token":v["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":62,"velocity":73,"span":[0,2400]}}]}),false)?;
     let span = json!([2489, 7201]);
     let preview = d.preview(changed["token"].as_str().unwrap(), &span)?;
     assert!(preview.iter().flatten().any(|v| v.abs() > 0.05));
-    assert!(d.preview(copy["token"].as_str().unwrap(), &span).is_err());
+    assert!(d.preview(v["token"].as_str().unwrap(), &span).is_err());
     let out = root.join("portion.wav");
     let cmd =
         json!({"op":"export","regions":[span],"path":out,"token":changed["token"],"tail":"cut"});
@@ -211,7 +194,6 @@ fn checkout_and_free_preview_preserve_original_and_match_export() -> Result<()> 
     );
     assert!(d.request(&cmd, false).is_err());
     assert_eq!(fs::read(out)?, saved);
-    assert_eq!(fs::read(original)?, bytes);
     Ok(())
 }
 
@@ -350,47 +332,26 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let input = tempfile::NamedTempFile::new_in(root)?;
     fs::write(input.path(), listen::wav(48000, &[[0.125; 2]; 500], false)?)?;
     let before = input.as_file().metadata()?.permissions();
-    let v = d.request(
+    let _v = d.request(
         &json!({"op":"import","path":input.path(),"token":created["token"],"start":240}),
         false,
     )?;
     assert_eq!(input.as_file().metadata()?.permissions(), before);
     drop(input);
-    let version = root.join("edited.json");
-    d.request(
-        &json!({"op":"publish","path":version,"token":v["token"]}),
-        false,
-    )?;
-    d.request(
-        &json!({"op":"fork","path":root.join("take.sqlite"),"token":v["token"]}),
-        false,
-    )?;
-    let draft = root.join("draft.json");
-    fs::write(&draft, serde_json::to_vec(&v["project"])?)?;
-    let mut paths = vec![root.join("song.sqlite"), root.join("take.sqlite")];
-    for original in [root.join("song - original.json"), version, draft] {
-        let before = fs::read(&original)?;
-        let rights = fs::metadata(&original)?.permissions();
-        let reviewed = d.request(&json!({"op":"inspect","path":original}), false)?;
-        d.request(
-            &json!({"op":"open","path":original,"digest":reviewed["report"]["project_sha256"]}),
-            false,
-        )?;
-        assert_eq!(fs::read(&original)?, before);
-        assert_eq!(fs::metadata(&original)?.permissions(), rights);
-        paths.push(d.path()?.to_owned());
-    }
-    for path in paths {
+    let copy_dir = tempfile::tempdir()?;
+    fs::write(copy_dir.path().join("sibling.txt"), b"")?;
+    let copy = copy_dir.path().join("copy.sqlite");
+    philoop::untitled::save(&root.join("song.sqlite"), &copy, false)?;
+    for (folder, path) in [(root, root.join("song.sqlite")), (copy_dir.path(), copy)] {
         let current = philoop::snapshot(&path, None)?;
         let db = rusqlite::Connection::open(&path)?;
-        let origin: String = db.query_row("SELECT origin FROM workspace", [], |r| r.get(0))?;
-        let mut files = vec![path.clone(), root.join(origin)];
+        let mut files = vec![path.clone()];
         files.extend(
             current["files"]
                 .as_object()
                 .unwrap()
                 .keys()
-                .map(|s| root.join(s)),
+                .map(|s| folder.join(s)),
         );
         // Exercise creation of the SQLite journal, then a separate writer.
         db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE journal_probe(x);")?;
@@ -420,9 +381,9 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
             philoop::snapshot(&path, None)?["score"]["tracks"]["backing"]["gain"],
             0.37
         );
+        #[cfg(windows)]
+        check_windows_acl(folder)?;
     }
-    #[cfg(windows)]
-    check_windows_acl(root)?;
     Ok(())
 }
 
@@ -432,7 +393,7 @@ fn check_windows_acl(root: &Path) -> Result<()> {
         .join(r"System32\WindowsPowerShell\v1.0");
     let script = r#"$ErrorActionPreference='Stop'
         $acl=(Get-Acl -LiteralPath sibling.txt).GetSecurityDescriptorSddlForm('Access')
-        if (@(Get-ChildItem -Filter *.sqlite).Count -ne 5) { throw 'missing song' }
+        if (@(Get-ChildItem -Filter *.sqlite).Count -ne 1) { throw 'missing song' }
         foreach ($song in (Get-ChildItem -Recurse -File)) {
             if ((Get-Acl -LiteralPath $song.FullName).GetSecurityDescriptorSddlForm('Access') -ne $acl) { throw $song.Name }
         }"#;
@@ -470,13 +431,6 @@ fn foreign_workspace_and_graph_leave_song_and_sidecars_intact() -> Result<()> {
         fs::write(root.join(format!("unknown.sqlite{suffix}")), b"keep")?;
     }
     assert!(d.request(&open, false).is_err());
-    assert!(philoop_music::link_take(
-        d.path()?,
-        v["token"].as_str().unwrap(),
-        &path,
-        v["token"].as_str().unwrap()
-    )
-    .is_err());
     for suffix in ["-journal", "-wal", "-shm"] {
         assert_eq!(
             fs::read(root.join(format!("unknown.sqlite{suffix}")))?,
@@ -491,12 +445,8 @@ fn foreign_workspace_and_graph_leave_song_and_sidecars_intact() -> Result<()> {
     ] {
         fs::write(&path, graph.to_string())?;
         let before = fs::read_dir(root)?.count();
-        assert!(d
-            .request(&json!({"op":"inspect","path":path}), false)
-            .is_err());
-        assert!(d
-            .request(&json!({"op":"open","path":path,"digest":"bad"}), true)
-            .is_err());
+        assert!(d.request(&json!({"op":"open","path":path}), false).is_err());
+        assert!(d.request(&json!({"op":"open","path":path}), true).is_err());
         assert_eq!(fs::read_dir(root)?.count(), before);
         assert_eq!(fs::read_to_string(&path)?, graph.to_string());
     }
@@ -516,13 +466,18 @@ fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
         let file = dir.path().join(format!("new.sqlite{suffix}"));
         fs::write(&file, b"retain")?;
         let count = fs::read_dir(dir.path())?.count();
-        for op in ["new", "fork", "branch_take"] {
-            assert!(d
-                .request(&json!({"op":op,"path":path,"token":v["token"]}), false)
-                .is_err());
-            assert_eq!(count, fs::read_dir(dir.path())?.count());
-            assert_eq!(fs::read(&file)?, b"retain");
-        }
+        assert!(d
+            .request(&json!({"op":"new","path":path,"token":v["token"]}), false)
+            .is_err());
+        assert_eq!(count, fs::read_dir(dir.path())?.count());
+        assert_eq!(fs::read(&file)?, b"retain");
+        let dest = tempfile::tempdir()?;
+        let copy = dest.path().join("new.sqlite");
+        let sidecar = dest.path().join(format!("new.sqlite{suffix}"));
+        fs::write(&sidecar, b"retain")?;
+        assert!(philoop::untitled::save(d.path()?, &copy, false).is_err());
+        assert_eq!(fs::read(&sidecar)?, b"retain");
+        assert!(!copy.exists());
         fs::remove_file(file)?;
     }
     d.request(&json!({"op":"new","playlist":false,"path":path}), false)?;

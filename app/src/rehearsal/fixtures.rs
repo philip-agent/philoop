@@ -41,8 +41,8 @@ fn double(root: &Path) -> Result<()> {
     out.write_all(&0.125f64.to_le_bytes().repeat(12000))?;
     Ok(())
 }
-pub fn verify_double(root: &Path) -> Result<()> {
-    let v = philoop::snapshot(&root.join("test.sqlite"), None)?;
+pub fn verify_double(ws: &Path, root: &Path) -> Result<()> {
+    let v = philoop::snapshot(ws, None)?;
     let file = v["score"]["takes"]
         .as_object()
         .unwrap()
@@ -51,7 +51,7 @@ pub fn verify_double(root: &Path) -> Result<()> {
         .find(|s| s.starts_with("philoop-"))
         .unwrap();
     assert_eq!(
-        fs::read(root.join(file))?,
+        fs::read(ws.parent().unwrap().join(file))?,
         fs::read(root.join("double.wav"))?
     );
     let mut w = philoop_engine::Wave::open(&root.join("bounce.wav"))?;
@@ -72,17 +72,16 @@ pub fn verify_gain(path: &Path, gain: f64, sequence: &str) {
         .unwrap_or(1.);
     assert!((saved - gain).abs() < 1e-6);
 }
-pub fn edit(root: &Path, edits: Value) -> Result<Value> {
-    let path = root.join("test.sqlite");
-    let v = philoop::snapshot(&path, None)?;
+pub fn edit(path: &Path, edits: Value) -> Result<Value> {
+    let v = philoop::snapshot(path, None)?;
     project(
-        &path,
+        path,
         json!({"op":"edit","actor":"arranger","expected":v["token"],"edits":edits}),
     )
 }
-pub fn gain(root: &Path, track: &str, gain: &str) {
+pub fn gain(path: &Path, track: &str, gain: &str) {
     edit(
-        root,
+        path,
         json!([{"path":["tracks",track,"gain"],"value":gain.parse::<f64>().unwrap()}]),
     )
     .unwrap();
@@ -231,10 +230,6 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
     {
         files[file] = json!(philoop::hash(&root.join(file))?);
     }
-    let view = project(&path, json!({"op":"create","score":score,"files":files}))?;
-    project(
-        &path,
-        json!({"op":"publish","expected":view["token"],"out":root.join("original.json")}),
-    )?;
+    project(&path, json!({"op":"create","score":score,"files":files}))?;
     Ok(())
 }

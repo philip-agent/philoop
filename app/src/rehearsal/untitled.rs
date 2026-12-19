@@ -1,5 +1,6 @@
-//! Philoop starts like FL Studio, with an untitled song that needs no file
-//! until its first save. Each desktop uses its own home, never the real one.
+//! Philoop starts like FL Studio, with an untitled song and explicit Save /
+//! Save as…. Every open desktop song edits an isolated working copy so saved
+//! files on disk stay untouched until the musician saves.
 use super::*;
 use pages::{click, token};
 use std::path::Path;
@@ -23,20 +24,25 @@ pub(super) fn launch() -> Desktop {
 }
 
 fn folder(d: &Desktop) -> PathBuf {
-    d.app.untitled.clone().expect("an untitled song")
+    d.app
+        .working
+        .as_ref()
+        .expect("an isolated working copy")
+        .dir()
+        .to_owned()
 }
 
-/// Wait until another untitled song than `old` is open.
+/// Wait until a new working copy than `old` is open.
 fn renewed(d: &mut Desktop, old: &Path) {
-    d.wait(|a| !a.opening() && !a.reloading && a.untitled.as_deref().is_some_and(|f| f != old));
+    d.wait(|a| !a.opening() && !a.reloading && a.working.as_ref().is_some_and(|w| w.dir() != old));
     d.frame(vec![]);
     d.check();
 }
 
 /// One committed edit, a new tempo.
-fn edit(d: &mut Desktop) {
+fn edit_bpm(d: &mut Desktop, bpm: u32) {
     let t = token(d);
-    d.app.page_write(json!({"op":"tempo","bpm":90}));
+    d.app.page_write(json!({"op":"tempo","bpm":bpm}));
     pages::settle(d, &t);
 }
 
@@ -76,13 +82,20 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     let song = d.app.song.as_ref().unwrap();
     // Like FL Studio, no question and no file first.
     assert!(d.app.dialog == Dialog::None);
+    assert!(d.app.saved_path.is_none());
+    assert!(!d.app.dirty());
     assert_eq!(song.title, "Untitled");
     assert_eq!(song.bpm, "140");
     assert_eq!(song.meter, philoop_music::Meter::default());
     let unsaved = d.dir.path().join("Unsaved").canonicalize().unwrap();
     assert_eq!(folder.parent(), Some(unsaved.as_path()));
     assert_eq!(song.workspace, folder.join("Untitled.sqlite"));
-    assert!(folder.join("Untitled - original.json").is_file());
+    // No loose revision or origin JSON files.
+    assert!(std::fs::read_dir(&folder).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".json")));
     // FL Studio's empty project: one empty Sampler playing into Master and
     // an empty Pattern 1, with nothing on the Playlist.
     let pages = song.pages.as_ref().unwrap();
@@ -115,24 +128,20 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     // The tempo shows in the top bar.
     let tempo = d.app.pages.probes["tempo"];
     assert!(tempo.y < 66.);
-    // Each launch starts a song of its own.
-    let other = Studio::launch(
-        &Context::default(),
-        None,
-        Some(d.dir.path().to_owned()),
-        Output::Manual,
-    )
-    .unwrap();
-    assert!(other.creating.as_ref().is_some_and(|f| *f != folder));
-    // A song named on the command line opens instead.
-    let named = Studio::launch(
-        &Context::default(),
-        Some(folder.join("Untitled.sqlite").into_os_string()),
-        Some(d.dir.path().to_owned()),
-        Output::Manual,
-    )
-    .unwrap();
-    assert!(named.creating.is_none());
+    // Each launch starts its own working folder.
+    let mut other = Desktop {
+        app: Studio::launch(
+            &Context::default(),
+            None,
+            Some(d.dir.path().to_owned()),
+            Output::Manual,
+        )
+        .unwrap(),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    other.wait(|a| !a.opening() && a.song.is_some());
+    assert_ne!(other.app.working.as_ref().unwrap().dir(), folder.as_path());
+    drop(other);
     d.space();
     d.wait(|a| a.playing && !a.pending());
     d.space();
@@ -143,7 +152,7 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
 fn an_untitled_song_without_edits_leaves_nothing_behind() {
     let mut d = launch();
     let first = folder(&d);
-    // New replaces it at once, and its folder goes once the new song opens.
+    // New replaces it at once, and its working folder goes once the new song opens.
     d.key(Key::N, Modifiers::COMMAND);
     renewed(&mut d, &first);
     assert!(d.app.dialog == Dialog::None);
@@ -154,7 +163,7 @@ fn an_untitled_song_without_edits_leaves_nothing_behind() {
     pages::menu(&mut d, "FILE", "new");
     renewed(&mut d, &second);
     assert!(!second.exists());
-    // Closing the window takes the last one with it.
+    // Closing the window takes the last working folder with it.
     let last = folder(&d);
     d.wait(|a| !a.close_pending());
     assert!(!d.draw_frame(vec![], true), "the window refused to close");
@@ -171,13 +180,23 @@ fn an_untitled_song_without_edits_leaves_nothing_behind() {
 fn new_asks_before_an_edited_untitled_song_goes() {
     let mut d = launch();
     let first = folder(&d);
-    edit(&mut d);
+    edit_bpm(&mut d, 90);
+    assert!(d.app.dirty());
+    // Undoing back to the saved digest makes it clean again.
+    let t = token(&d);
+    d.key(Key::Z, Modifiers::COMMAND);
+    pages::settle(&mut d, &t);
+    assert!(!d.app.dirty());
+    let t = token(&d);
+    d.key(Key::Y, Modifiers::COMMAND);
+    pages::settle(&mut d, &t);
+    assert!(d.app.dirty());
     // Ask like FL Studio. Cancel keeps the song as it was.
     d.key(Key::N, Modifiers::COMMAND);
     assert!(d.app.dialog == Dialog::Unsaved(Next::New));
     press(&mut d, "unsaved-cancel");
     assert!(d.app.dialog == Dialog::None);
-    assert_eq!(d.app.untitled.as_ref(), Some(&first));
+    assert_eq!(folder(&d), first);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "90");
     // Esc is Cancel too.
     d.key(Key::N, Modifiers::COMMAND);
@@ -190,9 +209,10 @@ fn new_asks_before_an_edited_untitled_song_goes() {
     renewed(&mut d, &first);
     assert!(!first.exists());
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "140");
+    assert!(!d.app.dirty());
     // Opening another song asks the same question.
     let second = folder(&d);
-    edit(&mut d);
+    edit_bpm(&mut d, 90);
     let saved = tempfile::tempdir().unwrap();
     let other = saved.path().join("Other.sqlite");
     philoop::Desk::default()
@@ -201,8 +221,9 @@ fn new_asks_before_an_edited_untitled_song_goes() {
     d.app.send(json!({"op":"open","path":other}));
     assert!(matches!(d.app.dialog, Dialog::Unsaved(Next::Send(_))));
     press(&mut d, "unsaved-discard");
-    d.wait(|a| !a.opening() && !a.reloading && a.untitled.is_none());
+    d.wait(|a| !a.opening() && !a.reloading && a.saved_path.is_some());
     assert!(!second.exists());
+    assert!(!d.app.dirty());
     let song = d.app.song.as_ref().unwrap();
     assert_eq!((song.title.as_str(), song.bpm.as_str()), ("Other", "100"));
 }
@@ -211,7 +232,7 @@ fn new_asks_before_an_edited_untitled_song_goes() {
 fn closing_asks_before_an_edited_untitled_song_goes() {
     let mut d = launch();
     let song = folder(&d);
-    edit(&mut d);
+    edit_bpm(&mut d, 90);
     assert!(d.draw_frame(vec![], true), "closed without asking");
     assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
     press(&mut d, "unsaved-cancel");
@@ -222,11 +243,9 @@ fn closing_asks_before_an_edited_untitled_song_goes() {
 }
 
 #[test]
-fn save_moves_an_untitled_song_and_it_plays_in_its_new_place() {
+fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_songs() {
     let mut d = launch();
-    let folder = folder(&d);
-    // A Kick Sampler, a kick in Pattern 1 and its clip on the Playlist, and
-    // a take an agent made beside the song.
+    // A Kick Sampler, a kick in Pattern 1 and its clip on the Playlist.
     for cmd in [
         json!({"op":"add_channel","kind":"sampler","voice":"Kick"}),
         json!({"op":"notes","pattern":"pattern-1","set":{"one":
@@ -237,62 +256,43 @@ fn save_moves_an_untitled_song_and_it_plays_in_its_new_place() {
         d.app.page_write(cmd);
         pages::settle(&mut d, &t);
     }
-    let mut agent = philoop::Desk::default();
-    let take = folder.join("Untitled - Agent.sqlite");
-    agent
-        .request(
-            &json!({"op":"open","path":folder.join("Untitled.sqlite")}),
-            false,
-        )
-        .unwrap();
-    agent
-        .request(
-            &json!({"op":"branch_take","path":take,"token":token(&d)}),
-            false,
-        )
-        .unwrap();
-    // A name that is taken refuses the save and moves nothing.
+    assert!(d.app.dirty());
+    // A name that is already taken refuses first Save without clobbering it.
     let dest = tempfile::tempdir().unwrap();
-    std::fs::write(dest.path().join("Groove - original.json"), b"taken").unwrap();
-    d.app.probes.save_path = Some(dest.path().join("Groove.sqlite"));
+    let taken = dest.path().join("Groove.sqlite");
+    std::fs::write(&taken, b"taken").unwrap();
+    d.app.probes.save_path = Some(taken.clone());
     d.key(Key::S, Modifiers::COMMAND);
     let error = d.wait_for_error();
-    assert!(error.contains("already exists"), "{error}");
+    assert!(error.contains("Save song failed"), "{error}");
     d.app.dialog = Dialog::None;
-    d.wait(|a| !a.opening() && !a.reloading && a.control.as_ref().is_some_and(|c| c.ready));
-    assert_eq!(d.app.untitled.as_ref(), Some(&folder));
-    assert!(folder.join("Untitled.sqlite").is_file());
-    assert_eq!(
-        std::fs::read(dest.path().join("Groove - original.json")).unwrap(),
-        b"taken"
-    );
-    // Like FL Studio's first save: choose a name and the song moves there.
-    std::fs::remove_file(dest.path().join("Groove - original.json")).unwrap();
+    d.wait(|a| !a.saving && !a.bridge.unsettled());
+    assert!(d.app.saved_path.is_none());
+    assert!(d.app.dirty());
+    assert_eq!(std::fs::read(&taken).unwrap(), b"taken");
+    std::fs::remove_file(&taken).unwrap();
+
+    // First Save chooses a name and writes a standalone song with no JSON sidecars.
     d.app.probes.save_path = Some(dest.path().join("Groove"));
     d.key(Key::S, Modifiers::COMMAND);
-    let dest = dest.path().canonicalize().unwrap();
-    let path = dest.join("Groove.sqlite");
-    d.wait(|a| {
-        !a.opening()
-            && !a.reloading
-            && a.song.as_ref().is_some_and(|s| s.workspace == path)
-            && a.control.as_ref().is_some_and(|c| c.ready)
-    });
+    d.wait(|a| !a.saving && !a.bridge.unsettled() && a.saved_path.is_some());
     d.frame(vec![]);
     d.check();
-    assert!(d.app.untitled.is_none());
-    assert!(!folder.exists());
-    let song = d.app.song.as_ref().unwrap();
-    assert_eq!(song.title, "Groove");
-    assert!(dest.join("Groove - original.json").is_file());
-    assert!(!dest.join("Untitled - original.json").exists());
-    // The agent's take still finds the song under its new name.
-    let links = philoop_music::take_links(&dest.join("Untitled - Agent.sqlite")).unwrap();
-    assert_eq!(links[0]["name"], "Groove.sqlite");
-    // It plays there as a fresh render does, and keeps its history.
-    let v = philoop::snapshot(&path, None).unwrap();
+    let dest_dir = dest.path().canonicalize().unwrap();
+    let groove = dest_dir.join("Groove.sqlite");
+    assert_eq!(d.app.saved_path.as_ref(), Some(&groove));
+    assert!(!d.app.dirty());
+    assert_eq!(d.app.song.as_ref().unwrap().title, "Groove");
+    assert!(groove.is_file());
+    assert!(std::fs::read_dir(&dest_dir).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".json")));
+    // It plays identically to a fresh render of the saved song and keeps Undo history.
+    let v = philoop::snapshot(&groove, None).unwrap();
     let reference = philoop_music::render(
-        &path,
+        &groove,
         v["token"].as_str().unwrap(),
         0,
         9600,
@@ -305,28 +305,73 @@ fn save_moves_an_untitled_song_and_it_plays_in_its_new_place() {
     compare(&d.pull(9600), &reference);
     d.space();
     assert!(d.app.pages.can_reverse(true));
-    // Saving again keeps today's Save: a separate version beside the song.
-    let version = dest.join("Groove - version.json");
-    d.app.probes.save_path = Some(version.clone());
-    d.key(Key::S, Modifiers::COMMAND);
-    d.wait(|a| a.status.contains("Groove - version.json"));
-    assert!(version.is_file());
-    // A saved song closes without a question.
-    assert!(!d.draw_frame(vec![], true));
-    assert!(path.is_file());
+
+    // Editing a named song leaves Groove.sqlite on disk untouched until Ctrl+S.
+    edit_bpm(&mut d, 95);
+    assert!(d.app.dirty());
+    assert_eq!(
+        philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
+        json!([[0, 140]])
+    );
+    // Closing a dirty named song asks "Save changes to Groove?".
+    assert!(d.draw_frame(vec![], true), "closed dirty named song");
+    assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
+    press(&mut d, "unsaved-cancel");
+    assert!(d.app.dialog == Dialog::None);
+
+    // Ctrl+S on a named song overwrites Groove.sqlite with no file dialog.
+    assert!(d.app.probes.save_path.is_none());
+    d.save_song();
+    assert!(!d.app.dirty());
+    assert_eq!(
+        philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
+        json!([[0, 95]])
+    );
+
+    // Edit again and Save as… writes a standalone copy without changing Groove.sqlite.
+    edit_bpm(&mut d, 110);
+    let remix = dest_dir.join("Remix.sqlite");
+    d.app.probes.save_path = Some(remix.clone());
+    d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+    d.wait(|a| !a.saving && !a.bridge.unsettled() && a.saved_path.as_ref() == Some(&remix));
+    d.frame(vec![]);
+    d.check();
+    assert!(!d.app.dirty());
+    assert_eq!(d.app.song.as_ref().unwrap().title, "Remix");
+    assert_eq!(
+        philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
+        json!([[0, 95]])
+    );
+    assert_eq!(
+        philoop::snapshot(&remix, None).unwrap()["score"]["tempo"],
+        json!([[0, 110]])
+    );
+
+    // Unsaved edits to Remix followed by Close -> Don't save leave Remix.sqlite untouched.
+    let work = folder(&d);
+    edit_bpm(&mut d, 125);
+    assert!(d.app.dirty());
+    assert!(d.draw_frame(vec![], true));
+    assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
+    assert!(click_closes(&mut d, "unsaved-discard"));
+    assert!(!work.exists());
+    assert_eq!(
+        philoop::snapshot(&remix, None).unwrap()["score"]["tempo"],
+        json!([[0, 110]])
+    );
 }
 
 #[test]
 fn save_from_the_close_question_saves_then_closes() {
     let mut d = launch();
-    let folder = folder(&d);
-    edit(&mut d);
+    let work = folder(&d);
+    edit_bpm(&mut d, 90);
     let dest = tempfile::tempdir().unwrap();
     let path = dest.path().canonicalize().unwrap().join("Kept.sqlite");
     d.app.probes.save_path = Some(path.clone());
     assert!(d.draw_frame(vec![], true));
     press(&mut d, "unsaved-save");
-    // The window closes once the song is safe in its new place.
+    // The window closes once the song is safe on disk.
     let start = Instant::now();
     loop {
         let output = d.frame_output(vec![], false);
@@ -345,7 +390,7 @@ fn save_from_the_close_question_saves_then_closes() {
         );
         thread::sleep(Duration::from_millis(1));
     }
-    assert!(!folder.exists());
+    assert!(!work.exists());
     assert_eq!(
         philoop::snapshot(&path, None).unwrap()["score"]["tempo"],
         json!([[0, 90]])

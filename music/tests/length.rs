@@ -405,12 +405,9 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
         json!([{"path":["notes","n"],"value":note(119., 120.)}]),
     )?;
     assert_eq!(longer["frames"], 30 * BAR);
-    let fork = dir.path().join("fork.sqlite");
-    let forked = project(
-        &short,
-        json!({"op":"fork","expected":longer["token"],"out":fork}),
-    )?;
-    for (db, v) in [(&short, &longer), (&fork, &forked)] {
+    let copy = dir.path().join("copy.sqlite");
+    let copied = philoop_music::save_workspace(&short, &copy, false, false)?;
+    for (db, v) in [(&short, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(edit(db, v, cut.clone())?["frames"], 5 * BAR, "{name}");
         assert_eq!(lengths(db)?, [5 * BAR; 3], "{name}");
@@ -419,7 +416,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
 }
 
 #[test]
-fn a_checkout_fork_or_branch_shrinks_back_to_the_recording_under_it() -> Result<()> {
+fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
     // Four bars of a recording play under the song.
     let (bed, files) = recording(dir.path(), 4 * BAR)?;
@@ -441,36 +438,17 @@ fn a_checkout_fork_or_branch_shrinks_back_to_the_recording_under_it() -> Result<
         json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800,"track":1}}]),
     )?;
     assert_eq!(longer["frames"], 21 * BAR);
-    let saved = dir.path().join("saved.json");
-    let published = project(
-        &db,
-        json!({"op":"publish","expected":longer["token"],"out":saved}),
-    )?;
     let copy = dir.path().join("copy.sqlite");
-    let checkout = project(
-        &saved,
-        json!({"op":"checkout","expected":published["id"],"out":copy}),
-    )?;
-    let fork = dir.path().join("fork.sqlite");
-    let forked = project(
-        &db,
-        json!({"op":"fork","expected":longer["token"],"out":fork}),
-    )?;
-    // Removing the copy shrinks each back to the recording. So does a
-    // branch without it.
-    for (db, v) in [(&db, &longer), (&copy, &checkout), (&fork, &forked)] {
+    let copied = philoop_music::save_workspace(&db, &copy, false, false)?;
+    // Removing the clip shrinks each back to the recording.
+    for (db, v) in [(&db, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(v["frames"], 21 * BAR, "{name}");
         let shorter = edit(db, v, json!([{"path":["playlist","placements","p"]}]))?;
         assert_eq!(shorter["frames"], 4 * BAR, "{name}");
         assert_eq!(lengths(db)?, [4 * BAR; 3], "{name}");
     }
-    let branched = project(
-        &saved,
-        json!({"op":"branch","expected":published["id"],"out":dir.path().join("branch.json"),"score":score}),
-    )?;
-    assert_eq!(branched["frames"], 4 * BAR);
-    // A live edit in the checkout keeps the recording's length too.
+    // A live edit in the saved copy keeps the recording's length too.
     let mut s = Session::open_native(&copy, "musician", Stop::default())?;
     s.command(
         json!({"op":"commit","version":s.status()["version"],"gesture":"tap",
@@ -502,35 +480,14 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
         &db,
         json!({"op":"create","project":bed,"files":files,"score":song(json!({}))}),
     )?;
-    let saved = dir.path().join("saved.json");
-    project(
-        &db,
-        json!({"op":"publish","expected":v["token"],"out":saved}),
-    )?;
     // Earlier builds kept the score, backing and digest of an arrangement,
-    // but not the length of the project under it. Reseal a revision the
-    // way they saved it.
-    let earlier = |path: &Path| -> Result<String> {
-        let mut old: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        let arrangement = old["metadata"]["arrangement"].as_object_mut().unwrap();
-        assert!(arrangement.remove("backing_frames").is_some());
-        old["metadata"]["philoop"]
-            .as_object_mut()
-            .unwrap()
-            .remove("id");
-        let id = philoop_engine::batch::digest(&old)?;
-        old["metadata"]["philoop"]["id"] = json!(id);
-        std::fs::write(path, old.to_string())?;
-        Ok(id)
-    };
-    let id = earlier(&saved)?;
-    // The workspace's own origin, as an earlier build saved it.
+    // but not the length of the project under it.
     let sql = rusqlite::Connection::open(&db)?;
-    let origin: String = sql.query_row("SELECT origin FROM workspace", [], |r| r.get(0))?;
-    sql.execute(
-        "UPDATE workspace SET revision=?",
-        [earlier(&dir.path().join(origin))?],
-    )?;
+    let raw: String = sql.query_row("SELECT base FROM workspace", [], |r| r.get(0))?;
+    let mut old: Value = serde_json::from_str(&raw)?;
+    let arrangement = old["metadata"]["arrangement"].as_object_mut().unwrap();
+    assert!(arrangement.remove("backing_frames").is_some());
+    sql.execute("UPDATE workspace SET base=?", [old.to_string()])?;
     drop(sql);
     let before = folder(dir.path())?;
     let rejected = |error: anyhow::Error| {
@@ -538,21 +495,16 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
         assert!(error.contains("earlier build"), "{error}");
     };
     for request in [
-        json!({"op":"inspect_json"}),
-        json!({"op":"verify","expected":id}),
-        json!({"op":"checkout","expected":id,"out":dir.path().join("copy.sqlite")}),
-        json!({"op":"branch","expected":id,"out":dir.path().join("branch.json"),"score":song(json!({}))}),
-    ] {
-        rejected(project(&saved, request).unwrap_err());
-    }
-    for request in [
         json!({"op":"inspect"}),
         json!({"op":"edit","expected":v["token"],"actor":"agent",
             "edits":[{"path":["notes","a"],"value":note(0., 1.)}]}),
-        json!({"op":"fork","expected":v["token"],"out":dir.path().join("fork.sqlite")}),
     ] {
         rejected(project(&db, request).unwrap_err());
     }
+    rejected(
+        philoop_music::save_workspace(&db, &dir.path().join("copy.sqlite"), false, false)
+            .unwrap_err(),
+    );
     rejected(
         Session::open_native(&db, "musician", Stop::default())
             .err()

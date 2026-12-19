@@ -535,25 +535,17 @@ fn main() -> Result<()> {
         {"path":["playlist","patterns","riff"],"value":{"name":"Bass","events":{"x":{"channel":"low","tick":0,"duration":240,"velocity":92,"pitch":38}}}},
         {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"track":1}}
     ]}),false)?;
-    let player = d.request(
-        &json!({"op":"fork","paired":true,"token":v["token"]}),
-        false,
-    )?;
-    let peer = player["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap();
-    let approved = song.join(peer["name"].as_str().unwrap());
+    let approved = song.join("main.sqlite");
     fs::write(song.join("approved.json"), serde_json::to_vec(&approved)?)?;
-    request["paired_agent"] = peer["identity"].clone();
-    request["token"] = player["token"].clone();
+    request["token"] = v["token"].clone();
     request["text"] = json!(RELEASE);
     request["track"] = json!("1");
     request.as_object_mut().unwrap().remove("frames");
     let plan = h.handle(&mut d, &request)?;
-    h.handle(&mut d,&json!({"op":"run_harness","listen":true,"token":player["token"],"id":plan["review"]["id"]}))?;
+    h.handle(
+        &mut d,
+        &json!({"op":"run_harness","listen":true,"token":v["token"],"id":plan["review"]["id"]}),
+    )?;
     let start = Instant::now();
     while !song.join("heard").exists() {
         if let Some(v) = h.poll(&mut d)? {
@@ -567,24 +559,7 @@ fn main() -> Result<()> {
     }
     h.handle(&mut d, &json!({"op":"cancel_harness"}))?;
     finish(&mut h, &mut d)?;
-    let shifted = d.request(
-        &json!({"op":"arrange","token":player["token"],"edits":[
-            {"path":["playlist","patterns","riff","events","x","tick"],"value":60}
-        ]}),
-        true,
-    )?;
-    let mut redirected = request.clone();
-    redirected["token"] = shifted["token"].clone();
-    redirected["selection"] = json!({"pattern":"riff","placement":"p","event":"x"});
-    assert!(h
-        .handle(&mut d, &redirected)
-        .unwrap_err()
-        .to_string()
-        .contains("Selected music differs"));
-    let kept = d.request(
-        &json!({"op":"open","path":approved,"identity":peer["identity"]}),
-        false,
-    )?;
+    let kept = d.request(&json!({"op":"inspect"}), false)?;
     assert_eq!(
         kept["score"]["instruments"]["low"]["params"]["release"],
         0.3
@@ -592,7 +567,6 @@ fn main() -> Result<()> {
     let hand=d.request(&json!({"op":"arrange","token":kept["token"],"edits":[{"path":["instruments","low","params","attack"],"value":0.01}]}),true)?;
     request["token"] = hand["token"].clone();
     request["text"] = json!(RESUME);
-    request.as_object_mut().unwrap().remove("paired_agent");
     let plan = h.handle(&mut d, &request)?;
     h.handle(
         &mut d,
@@ -610,10 +584,6 @@ fn main() -> Result<()> {
     assert_eq!(
         done["score"]["instruments"]["low"]["params"],
         json!({"attack":0.01,"release":0.55})
-    );
-    assert_eq!(
-        philoop::snapshot(&song.join("main.sqlite"), None)?["score"],
-        v["score"]
     );
     fs::remove_file(exe("gemini"))?;
     copy("node")?;

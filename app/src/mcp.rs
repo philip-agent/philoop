@@ -67,20 +67,18 @@ pub fn describe() -> Value {
         ("arrange", "One transaction of edits [{path:[...],value:...}]. Omit value to remove an existing entry."),
         ("tempo", "bpm, 10 to 522 with up to three decimals, as in FL Studio. Everything stays on its bar."),
         ("time", "960 ticks per beat, 240 per sixteenth. Notes, pattern clips and markers use ticks. Audio uses frames. Optional score meter [beats, unit], default [4,4]."),
-        ("history", "Use can_undo and can_redo on this take. For undo_target or redo_target, call preview_revert with token and target."),
+        ("history", "Use can_undo and can_redo on this song. For undo_target or redo_target, call preview_revert with token and target."),
         ("sequence", "token and operations, each without a token, run in order."),
         ("reverse_edit", "target (the token returned by the edit), token (current). Reverses only that operation if no later edit overlaps it."),
         ("private_preview", "Use preview with token, start, stop and proposed edits to hear the full mix with unsaved changes."),
-        ("show_workspace", "Explicitly share a page, frame, optional insert as track and pattern clip as placement with a paired take."),
         ("instrument_panels", "arrange playlist/panels/<instrument> as {name,pins:[parameter names]}."),
-        ("paired_takes", "fork with paired:true protects the open Playlist main and enters a musician take."),
     ];
     let map = playlist.as_object_mut().unwrap();
     for (k, v) in ops {
         map.insert(k.into(), json!(v));
     }
     json!({
-        "formats":{"workspace":"philoop.workspace/1","revision":"philoop.revision/1","graph":"philoop.graph/1"},
+        "formats":{"workspace":"philoop.workspace/1","graph":"philoop.graph/1"},
         "session":"New starts a Playlist song at path like FL Studio's empty project: 140 BPM, one empty Sampler named Sampler on Master, an empty Pattern 1 and nothing on the Playlist. Supply bpm (10 to 522, up to three decimals) for another tempo. demo opens After Hours. Use playlist:false for the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
         "length":"A song has no length setting. frames is the first bar line after the end of its last pattern clip, audio clip, note, region, marker or automation point. A Sampler's sample, releases and echoes ring on past it, like a tail. Edits past the end lengthen it and removals shorten it, up to 24 hours. listen, preview and export ranges can reach past the end into the tail and the silence after it. export of the whole song or of regions takes tail keep (default: render after the end until the output stays below -90 dBFS for 2 s, at most 30 s, like Leave remainder in FL Studio; after a passage nothing new starts while its releases and echoes finish), cut (stop exactly at the end) or wrap (one pass as Repeat plays it, so the echoes from the end sound over the start, for loops). Repeat keeps reverb, echoes and releases ringing into the next pass, like FL Studio. WAVs past 4 GiB are RF64.",
         "operations":[
@@ -94,10 +92,10 @@ pub fn describe() -> Value {
             "swing","pan_law","arrange","tempo","import","section",
             "sequence","reverse_edit","edit_history","undo","redo","preview_revert","revert",
             "start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","listen",
-            "show_workspace","take_links","compare_take","adopt_take","branch_take","fork","publish","export","bundle","handoff"
+            "export","handoff"
         ],
         "monitor":"start_monitor with token, visits and optional repeat, or with pattern instead of visits to loop one pattern from its start through the normal mixer, as FL Studio's pattern mode (PAT) does. audition with gesture and edits, pull with frames, commit or cancel with gesture. For repeated gestures use release with a unique gesture to enqueue a write and monitor_status for receipts. All monitor requests require token. Each response carries levels: the loudest sample on each side of Master (backing), each insert and each channel since the last response, as linear gain, as FL Studio's Mixer meters show them. Manual output only.",
-        "handoff":"token, path (new sibling request JSON), text and optional focus: frames or regions, a selection {pattern,event,events?,placement?} of notes, or track (insert) with notes or clips. Optional audio_notes lists 1 to 16 WAV paths in order. Philoop saves each beside the request as <name>.note-1.wav, <name>.note-2.wav and so on, mono 16-bit at 48 kHz or less and up to 2 minutes each, and records each file, sha256 and seconds. With notes, text may be empty. Writes a separate revision. Never runs a harness.",
+        "handoff":"token, path (new request JSON), text and optional focus: frames or regions, a selection {pattern,event,events?,placement?} of notes, or track (insert) with notes or clips. Optional audio_notes lists 1 to 16 WAV paths in order. Philoop saves each beside the request as <name>.note-1.wav, <name>.note-2.wav and so on, mono 16-bit at 48 kHz or less and up to 2 minutes each, and records each file, sha256 and seconds. With notes, text may be empty. References the open workspace directly. Never runs a harness.",
         "playlist": playlist
     })
 }

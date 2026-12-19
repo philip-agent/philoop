@@ -103,7 +103,7 @@ fn menu_item(d: &mut Desktop, channel: &str, item: &str) {
 }
 
 pub(super) fn lock_writer(d: &Desktop) -> rusqlite::Connection {
-    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     db
 }
@@ -140,7 +140,7 @@ fn pocket() -> Desktop {
 
 /// What a channel's C5 sounds like on its own, through a separate session.
 fn auditioned(d: &Desktop, channel: &str, frames: usize) -> Vec<[f32; 2]> {
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let mut s = Session::open_native(&path, "check", philoop_music::Stop::default()).unwrap();
     s.prepare_audition(128, Output::Manual).unwrap();
     let note = Note {
@@ -392,11 +392,8 @@ fn a_peer_hit_survives_a_step_click_started_on_an_empty_cell() {
     let cell = at(&d, "steps-kick-8");
     let old = token(&d);
     let mut peer = philoop::Desk::default();
-    peer.request(
-        &json!({"op":"open","path":d.dir.path().join("test.sqlite")}),
-        false,
-    )
-    .unwrap();
+    peer.request(&json!({"op":"open","path":d.workspace()}), false)
+        .unwrap();
     d.motion(cell);
     d.button(cell, true);
     let written = peer
@@ -428,7 +425,7 @@ fn a_peer_between_receipts_cannot_receive_our_queued_tail() {
     }
     let first = original.recv_timeout(Duration::from_secs(10)).unwrap();
     let token = first.receipt.as_ref().unwrap()["token"].clone();
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let mut peer = philoop::Desk::default();
     peer.request(&json!({"op":"open","path":path}), false)
         .unwrap();

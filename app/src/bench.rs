@@ -173,7 +173,7 @@ impl Bench {
         }
     }
     fn park(&mut self) {
-        if self.item.is_null() || self.view["offset"].as_i64().unwrap_or(0) != 0 {
+        if self.item.is_null() {
             return;
         }
         if self.source != self.original
@@ -202,15 +202,13 @@ impl Bench {
     }
     fn select(&mut self, i: usize) {
         let row = &self.view["sources"][i];
-        if self.view["offset"].as_i64().unwrap_or(0) == 0 {
-            if let Some(index) = self.drafts.iter().rposition(|d| {
-                d.item["kind"] == row["kind"]
-                    && d.item["id"] == row["id"]
-                    && d.token == self.view["token"]
-            }) {
-                self.resume(index);
-                return;
-            }
+        if let Some(index) = self.drafts.iter().rposition(|d| {
+            d.item["kind"] == row["kind"]
+                && d.item["id"] == row["id"]
+                && d.token == self.view["token"]
+        }) {
+            self.resume(index);
+            return;
         }
         self.park();
         self.load(i);
@@ -340,50 +338,6 @@ impl Bench {
         if reload {
             command = Some(json!({"op":"source"}));
         }
-        let offset = self.view["offset"].as_i64().unwrap_or(0);
-        if current || waiting {
-            ui.horizontal(|ui| {
-                if offset == 0 {
-                    for (key, delta, title) in [
-                        ("can_inspect_previous", -1, "Inspect previous revision"),
-                        ("can_inspect_next", 1, "Inspect next revision"),
-                    ] {
-                        if ui
-                            .add_enabled(!waiting && self.view[key] == true, Button::new(title))
-                            .clicked()
-                        {
-                            command =
-                                Some(json!({"op":"source","offset":delta,"token":song.token}));
-                        }
-                    }
-                } else {
-                    if ui.button("Return to current").clicked() {
-                        command = Some(json!({"op":"source"}))
-                    }
-                    let (op, label) = if offset < 0 {
-                        ("workspace_undo", "Undo entire last workspace edit")
-                    } else {
-                        ("workspace_redo", "Redo entire workspace edit")
-                    };
-                    if ui.button(label).clicked() {
-                        command =
-                            Some(json!({"op":op,"token":song.token,"checked":self.view["digest"]}));
-                    }
-                }
-            });
-            if offset != 0 {
-                ui.colored_label(ACCENT,"History preview. Restoring changes the whole score, including other writers’ edits.");
-                ui.label("Current → proposed");
-                ScrollArea::vertical()
-                    .id_salt("differences")
-                    .max_height(95.)
-                    .show(ui, |ui| {
-                        for line in self.view["differences"].as_array().into_iter().flatten() {
-                            ui.monospace(line.as_str().unwrap_or_default());
-                        }
-                    });
-            }
-        }
         ui.add_enabled_ui(!waiting, |ui| {
             ui.horizontal(|ui| {
                 let current = self.selected();
@@ -414,7 +368,7 @@ impl Bench {
                             ui.horizontal(|ui|{
                                 ui.label(label(&d.item));
                                 if ui.button("Copy draft").clicked(){ui.ctx().copy_text(json!({"node":d.item,"source":d.text,"edits":d.edits,"base":d.token}).to_string());}
-                                if ui.add_enabled(self.view["token"]==song.token && offset==0 && d.token==self.view["token"],Button::new("Resume")).clicked(){
+                                if ui.add_enabled(self.view["token"]==song.token && d.token==self.view["token"],Button::new("Resume")).clicked(){
                                     restore=Some(index);
                                     ui.close_menu();
                                 }
@@ -430,54 +384,52 @@ impl Bench {
                     ui.ctx().copy_text(self.source.clone())
                 }
             });
-            if offset == 0 {
-                ui.horizontal(|ui| {
-                    if let Some(id) = &track.instrument {
-                        if ui.button(format!("Draft C replacement for {id}")).clicked() {
-                            self.instrument(id, false)
-                        }
+            ui.horizontal(|ui| {
+                if let Some(id) = &track.instrument {
+                    if ui.button(format!("Draft C replacement for {id}")).clicked() {
+                        self.instrument(id, false)
                     }
-                    if ui
-                        .button(format!("Draft Faust insert on {}", track.name))
-                        .clicked()
-                    {
-                        self.effect(&track.id, false)
+                }
+                if ui
+                    .button(format!("Draft Faust insert on {}", track.name))
+                    .clicked()
+                {
+                    self.effect(&track.id, false)
+                }
+            });
+            ui.menu_button("More insert drafts", |ui| {
+                for (name, language, source) in [
+                    ("Dusk", "Rust", include_str!("templates/dusk.json")),
+                    ("Lift", "C++", include_str!("templates/lift.json")),
+                    ("Cross", "Cmajor", include_str!("templates/cross.json")),
+                ] {
+                    if ui.button(format!("{name} ({language})")).clicked() {
+                        self.insert(&track.id, name, serde_json::from_str(source).unwrap());
+                        ui.close_menu();
                     }
-                });
-                ui.menu_button("More insert drafts", |ui| {
-                    for (name, language, source) in [
-                        ("Dusk", "Rust", include_str!("templates/dusk.json")),
-                        ("Lift", "C++", include_str!("templates/lift.json")),
-                        ("Cross", "Cmajor", include_str!("templates/cross.json")),
-                    ] {
-                        if ui.button(format!("{name} ({language})")).clicked() {
-                            self.insert(&track.id, name, serde_json::from_str(source).unwrap());
-                            ui.close_menu();
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.strong("Python (typed)");
-                    if let Some(id) = &track.instrument {
-                        let button = ui.button(format!("Draft replacement for {id}"));
-                        #[cfg(test)]
-                        {
-                            self.python_instrument = Some(button.rect);
-                        }
-                        if button.clicked() {
-                            self.instrument(id, true)
-                        }
-                    }
-                    let button = ui.button(format!("Draft insert on {}", track.name));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.strong("Python (typed)");
+                if let Some(id) = &track.instrument {
+                    let button = ui.button(format!("Draft replacement for {id}"));
                     #[cfg(test)]
                     {
-                        self.python_insert = Some(button.rect);
+                        self.python_instrument = Some(button.rect);
                     }
                     if button.clicked() {
-                        self.effect(&track.id, true)
+                        self.instrument(id, true)
                     }
-                });
-            }
+                }
+                let button = ui.button(format!("Draft insert on {}", track.name));
+                #[cfg(test)]
+                {
+                    self.python_insert = Some(button.rect);
+                }
+                if button.clicked() {
+                    self.effect(&track.id, true)
+                }
+            });
         });
         if self.item.is_null() {
             ui.label("No sound on this track. Choose a source or draft an insert.");
@@ -525,7 +477,7 @@ impl Bench {
                 .all(|k| n[k] == stored[k])
         };
         let node = &self.item["node"];
-        let editable = node["op"] == "processor" && offset == 0;
+        let editable = node["op"] == "processor";
         let id = node["identity"].as_str().map(str::to_owned);
         if editable || id.is_some() {
             let hash = id.as_deref().unwrap_or("New build");
@@ -548,9 +500,7 @@ impl Bench {
                     )
                     .clicked()
             {
-                command = Some(
-                    json!({"op":"authorize","identity":hash,"token":song.token,"offset":offset}),
-                );
+                command = Some(json!({"op":"authorize","identity":hash,"token":song.token}));
             }
         }
         let (kind, key) = (self.item["kind"].clone(), self.item["id"].clone());
@@ -653,7 +603,7 @@ impl Bench {
             ui.label(
                 "Built-in Rust instrument. Review its source below or start a new draft above.",
             );
-            ui.add_enabled_ui((current || waiting) && offset == 0, |ui| {
+            ui.add_enabled_ui(current || waiting, |ui| {
                 ui.horizontal(|ui| {
                     for voice in ["Keys", "Pad", "Bass", "Pluck"] {
                         let _choice =
@@ -873,7 +823,7 @@ fn switching_sources_retains_text_and_controls() {
 fn reload_uses_new_controls_and_preserves_only_real_drafts_at_their_base() {
     let t:bridge::Track=serde_json::from_value(json!({"id":"backing","instrument":"a","name":"Test","gain":1.0,"pan":0.0,"mute":false,"solo":false,"notes":[],"clips":[]})).unwrap();
     let mut b = Bench::default();
-    let view = |token: &str, level: f64| json!({"token":token,"offset":0,"sources":[{"kind":"instruments","id":"a","node":{"text":"a","params":{"gain":level}}},{"kind":"effects","id":"b","node":{"text":"b"}}]});
+    let view = |token: &str, level: f64| json!({"token":token,"sources":[{"kind":"instruments","id":"a","node":{"text":"a","params":{"gain":level}}},{"kind":"effects","id":"b","node":{"text":"b"}}]});
     b.receive(view("s.0", 0.4), &t);
     b.begin();
     b.receive(view("s.1", 0.9), &t);

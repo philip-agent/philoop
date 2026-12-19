@@ -178,23 +178,18 @@ pub fn ask(
     Ok(status)
 }
 
-/// Authenticate a request against a path supplied independently by the musician.
-/// Reconstruct all focus fields through Philoop. Never follow a path in a request.
+/// Authenticate a request against a workspace path supplied independently by
+/// the musician. Reconstruct all focus fields through Philoop. Never follow a
+/// path in a request.
 pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
     let path = editable(approved)?;
-    let workspace = sqlite(&path);
-    let view = if workspace {
-        snapshot(&path, Some(field(data, "expected_token")?))?
-    } else {
-        music::project(
-            &path,
-            json!({"op":"verify","expected":field(data,"revision")?}),
-        )?
-    };
+    ensure!(sqlite(&path), "Expected an approved Philoop song (.sqlite)");
+    let view = snapshot(&path, Some(field(data, "expected_token")?))?;
     let mut cmd = json!({"text":data["request"].as_str().context("Missing request")?});
+    let saved = data.get("listening").is_none();
     let notes = data.get("audio_notes");
     if let Some(entries) = notes {
-        audio_note_entries(entries, !workspace)?;
+        audio_note_entries(entries, saved)?;
         cmd["audio_notes"] = json!(true);
     }
     for k in ["track", "notes", "clips", "selection"] {
@@ -214,20 +209,13 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
         expected["audio_notes"] = entries.clone();
     }
     let mut received = data.clone();
-    if workspace {
+    if !saved {
         // A live run's tools and earlier messages are context, not scope.
         let fields = received.as_object_mut().context("Expected a request")?;
         fields.remove("listening");
         if let Some(earlier) = fields.remove("conversation") {
             conversation(earlier["earlier"].clone())?;
         }
-    } else {
-        let fields = expected.as_object_mut().unwrap();
-        fields.remove("expected_token");
-        fields.remove("digest");
-        let name = fields.remove("workspace").unwrap();
-        expected["project"] = name;
-        expected["revision"] = view["id"].clone();
     }
     ensure!(
         received == expected,
@@ -623,7 +611,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
     }
     if let Some(earlier) = earlier {
         data["conversation"] = json!({"earlier":earlier,
-            "about":"Earlier messages between the musician and you in this take, oldest first. Each run starts you fresh, so read them before acting on the new request. Only the newest message's audio notes can be played."});
+            "about":"Earlier messages between the musician and you in this song, oldest first. Each run starts you fresh, so read them before acting on the new request. Only the newest message's audio notes can be played."});
     }
     if !notes.is_empty() {
         let seconds: Vec<Value> = described.iter().map(|d| d["seconds"].clone()).collect();
@@ -818,7 +806,7 @@ impl Harness {
             self.active.is_none()
                 || !matches!(
                     op,
-                    "new" | "demo" | "fork" | "review" | "run_harness" | "save_untitled"
+                    "new" | "demo" | "open" | "review" | "run_harness" | "save_song"
                 ),
             "Stop the active harness first"
         );
@@ -912,67 +900,9 @@ impl Harness {
                     .remove("conversation")
                     .map(conversation)
                     .transpose()?;
-                let cmd = &stripped;
-                let mut plan = if cmd["private_take"] == true || cmd["paired_agent"].is_string() {
-                    let mut input = cmd.clone();
-                    input.as_object_mut().unwrap().remove("private_take");
-                    let peer = input.as_object_mut().unwrap().remove("paired_agent");
-                    let v = desk.view(&input)?;
-                    task(desk.path()?, &v, &input)?;
-                    let (out, child) = if let Some(id) = peer {
-                        let links = music::take_links(desk.path()?)?;
-                        let link = links
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .find(|l| l["identity"] == id && l["role"] == "agent")
-                            .context("Select the paired take again")?;
-                        let out = desk.path()?.with_file_name(field(link, "name")?);
-                        ensure!(
-                            out.canonicalize()? == out && !out.is_symlink(),
-                            "Expected a real sibling"
-                        );
-                        let child = snapshot(&out, None)?;
-                        ensure!(
-                            field(&child, "token")?.split_once('.').map(|p| p.0) == id.as_str(),
-                            "Agent take changed"
-                        );
-                        if let Some(scope) = input.get("selection") {
-                            // Local event IDs can coincide in unrelated parts on the two takes.
-                            // Only hand off the requested notes if their musical context survived.
-                            let id = field(scope, "pattern")?;
-                            let a = &v["score"]["playlist"];
-                            let b = &child["score"]["playlist"];
-                            let left = &a["patterns"][id];
-                            let right = &b["patterns"][id];
-                            ensure!(
-                                super::selected_events(scope)?.iter().all(|&k| left["events"][k] == right["events"][k])
-                                    && scope["placement"].as_str().is_none_or(|k| a["placements"][k] == b["placements"][k]),
-                                "Selected music differs. Open the agent take and select the intended notes there."
-                            );
-                        }
-                        (out, child)
-                    } else {
-                        let out = desk
-                            .path()?
-                            .with_file_name(format!("Alternative-{}.sqlite", &nonce()[..12]));
-                        let child = desk.branch(field(&v, "token")?, &out)?;
-                        (out, child)
-                    };
-                    let mut alternate = Desk {
-                        grants: desk.grants.clone(),
-                        ..Default::default()
-                    };
-                    alternate.open(out, &json!({}), false)?;
-                    input["token"] = child["token"].clone();
-                    let mut plan = review(&alternate, &input, earlier, self.path_only)?;
-                    plan.parent_token = v["token"].clone();
-                    plan
-                } else {
-                    review(desk, cmd, earlier, self.path_only)?
-                };
+                let mut plan = review(desk, &stripped, earlier, self.path_only)?;
                 plan.epoch = self.fence.0.lock().unwrap().epoch;
-                let result = json!({"review":plan.info,"links":music::take_links(desk.path()?)?});
+                let result = json!({"review":plan.info});
                 self.review = Some(plan);
                 Ok(result)
             }
@@ -1050,7 +980,7 @@ impl Harness {
                 }
                 if (crate::PLANNED.contains(&op)
                     || crate::FILED.contains(&op)
-                    || matches!(op, "adopt_take" | "undo" | "redo" | "import"))
+                    || matches!(op, "undo" | "redo" | "import"))
                     && result["score"].get("playlist").is_some()
                 {
                     let (op, target) = if matches!(op, "undo" | "redo") {
@@ -1061,7 +991,7 @@ impl Harness {
                     let mut reply = json!({"receipt":{
                         "op":op,"base":cmd["token"],"token":result["token"],"target":target,
                         "reversible":result["reversible"],"path":desk.path()?
-                    }});
+                    },"digest":result["digest"]});
                     if cmd["direct"] == true {
                         // The transaction has already committed. Keep the receipt
                         // even if building its display projection fails.
@@ -1078,7 +1008,7 @@ impl Harness {
                     return Ok(reply);
                 }
                 if matches!(op, "section" | "import") {
-                    result = json!({"status":"Song saved"})
+                    result = json!({"status":"Song saved","digest":result["digest"]})
                 }
                 Ok(result)
             }
@@ -1146,17 +1076,17 @@ impl Harness {
             }
             let progress = preview_report(&j.stage).unwrap_or(j.progress);
             drop(j.cleanup);
-            let summary = final_preview(
-                self.listening_path
-                    .take()
-                    .as_deref()
-                    .context("Missing listening workspace")?,
-                &progress,
-                std::mem::take(&mut self.notes),
-            );
+            let ws = self
+                .listening_path
+                .take()
+                .context("Missing listening workspace")?;
+            let digest = snapshot(&ws, None)
+                .ok()
+                .and_then(|v| v["digest"].as_str().map(str::to_owned));
+            let summary = final_preview(&ws, &progress, std::mem::take(&mut self.notes));
             return Ok(Some(
                 json!({"finished":true,"reply":reply,"log":log,"success":status.success(),
-                    "status":format!("Harness exited with {status}"),"listening":summary}),
+                    "digest":digest,"status":format!("Harness exited with {status}"),"listening":summary}),
             ));
         }
         Ok(None)

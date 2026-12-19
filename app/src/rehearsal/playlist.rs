@@ -153,7 +153,7 @@ fn texts(d: &mut Desktop) -> Vec<String> {
 }
 
 fn lock_writer(d: &Desktop) -> rusqlite::Connection {
-    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     db
 }
@@ -1219,13 +1219,18 @@ fn audio_moves_close_and_reopen() {
     assert!(before.x > first.x);
     drop(lock);
     d.saved();
-    assert!(!d.draw_frame(vec![], true));
     let expected = d.reference();
+    // Explicit Save: Close prompts for unsaved changes; Save writes test.sqlite.
+    assert!(d.draw_frame(vec![], true));
+    assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
+    (0..3).for_each(|_| d.frame(vec![]));
+    click(&mut d, "unsaved-save");
+    d.wait(|a| !a.saving && !a.bridge.unsettled() && !a.dirty());
     let Desktop { app, dir } = d;
     drop(app);
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"open","path":path}),
+        json!({"op":"open","path":path,"work_root":dir.path().join("Working")}),
         Output::Manual,
     )
     .unwrap();
@@ -1279,7 +1284,7 @@ fn delayed_writes_keep_each_gesture_and_undo_in_order() {
     assert!(!d.app.playing);
     assert!(!d.inspect(|s| s.prepared()));
     assert_eq!(d.status()["token"], token(&d));
-    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(d.workspace()).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM changes", [], |r| r.get::<_, i32>(0))
             .unwrap(),
@@ -1370,70 +1375,6 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     playing(&mut d);
     compare(&d.pull(9600), &moved[3 * BAR as usize..][..9600]);
     d.space();
-}
-
-#[test]
-fn follow_agent_draws_the_agents_playhead_on_the_playlist() {
-    let mut d = open();
-    // Protect main and start paired takes, then the agent shares the
-    // Playlist, page 1, at bar 2.
-    d.app.send(json!({"op":"fork","paired":true}));
-    d.wait(|s| !s.opening() && !s.reloading && !s.bridge.unsettled());
-    let player = d.app.song.as_ref().unwrap().workspace.clone();
-    let links = philoop_music::take_links(&player).unwrap();
-    let peer = links
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap()
-        .clone();
-    let path = player.with_file_name(peer["name"].as_str().unwrap());
-    let mut client = philoop::Desk::default();
-    let mut agent = |cmd: Value| client.request(&cmd, false).unwrap();
-    let opened = agent(json!({"op":"open","path":path,"identity":peer["identity"]}));
-    let t = opened["token"].clone();
-    agent(json!({"op":"show_workspace","token":t,"frame":BAR,"page":1}));
-    // In the agent's take Follow Agent brings the Playlist to the front
-    // with the agent's playhead on bar 2.
-    d.app.fl.windows.raise(&Win::Mixer);
-    d.app.send(json!({"op":"open","take":true,"path":path}));
-    d.wait(|s| s.fl.following && s.fl.agent_frame == Some(BAR) && !s.opening());
-    d.frame(vec![]);
-    d.frame(vec![]);
-    assert_eq!(d.app.fl.windows.focused(), Some(&Win::Playlist));
-    assert!((at(&d, "agent-playhead").x - ruler(&d, TICKS).x).abs() < 0.01);
-    // A click on the ruler pauses following and moves the musician's own
-    // song position. The agent's playhead goes.
-    d.tap(ruler(&d, 2. * TICKS));
-    assert!(!d.app.fl.following);
-    assert_eq!(d.app.position, 2 * BAR);
-    d.app.pages.probes.remove("agent-playhead");
-    d.frame(vec![]);
-    assert!(!d.app.pages.probes.contains_key("agent-playhead"));
-    // The agent moves on to bar 3. Follow Agent picks it up again.
-    agent(json!({"op":"show_workspace","token":t,"frame":2 * BAR,"page":1}));
-    d.wait(|a| {
-        a.song
-            .as_ref()
-            .unwrap()
-            .links
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l["view"]["frame"] == 2 * BAR)
-    });
-    assert_eq!(d.app.fl.agent_frame, Some(BAR));
-    click(&mut d, "menu-FILE");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    click(&mut d, "item-takes");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    click(&mut d, "item-follow");
-    d.wait(|s| s.fl.following && s.fl.agent_frame == Some(2 * BAR));
-    d.frame(vec![]);
-    assert!((at(&d, "agent-playhead").x - ruler(&d, 2. * TICKS).x).abs() < 0.01);
 }
 
 #[test]

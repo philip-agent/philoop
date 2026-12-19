@@ -67,8 +67,9 @@ fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
             d.wait(|app| !app.opening() && app.control.is_some());
             assert_eq!(d.status()["blocked"], false);
         }
+        let ws = d.workspace();
         let token = d.status()["token"].clone();
-        std::fs::rename(path, &moved).unwrap();
+        std::fs::rename(&ws, &moved).unwrap();
         let failure = d.wait_for_error();
         assert!(!failure.is_empty());
         assert_eq!(d.status()["blocked"], true);
@@ -80,9 +81,9 @@ fn unavailable_workspace_reports_once_until_verified_reopen_or_switch() {
             d.check();
             assert!(d.app.failures.waiting.is_empty());
         }
-        assert!(!path.exists());
-        std::fs::rename(&moved, path).unwrap();
-        assert_eq!(philoop::snapshot(path, None).unwrap()["token"], token);
+        assert!(!ws.exists());
+        std::fs::rename(&moved, &ws).unwrap();
+        assert_eq!(philoop::snapshot(&ws, None).unwrap()["token"], token);
     }
 }
 
@@ -92,7 +93,7 @@ fn structural_reset_replaces_the_complete_display_before_replay() {
     d.space();
     assert_eq!(d.pull(128)[0], [1., 0.75]);
     fixtures::edit(
-        d.dir.path(),
+        &d.workspace(),
         json!([
          {"path":["tracks","1","gain"],"value":0.3},
          {"path":["tracks","1","name"],"value":"Swapped"},
@@ -129,13 +130,12 @@ fn invalid_peer_layout_cannot_partially_commit_gain() {
     d.space();
     assert_eq!(d.pull(128)[0], [1., 0.75]);
     let gain = json!({"path":["tracks","1","gain"],"value":0.3});
-    let root = d.dir.path();
-    let path = root.join("test.sqlite");
+    let path = d.workspace();
     let before = philoop::snapshot(&path, None).unwrap();
-    let error = fixtures::edit(root, json!([gain,{"path":["clips","stereo"]}])).unwrap_err();
+    let error = fixtures::edit(&path, json!([gain,{"path":["clips","stereo"]}])).unwrap_err();
     assert!(format!("{error:#}").contains("channel"), "{error:#}");
     assert_eq!(philoop::snapshot(&path, None).unwrap(), before);
-    fixtures::edit(root, json!([gain])).unwrap();
+    fixtures::edit(&path, json!([gain])).unwrap();
     d.wait_for_layout(1);
     d.followed(1, true);
     assert!((d.pull(128)[127][0] - 0.3).abs() < 1e-6);

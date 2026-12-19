@@ -1,7 +1,7 @@
 //! Range audition over verified views. Keep raw stems separate from fader settings.
 use super::{
-    apply_edits, check_files, exact, object, playback::listen_route, project_score, read, revision,
-    root, string, view, Registry,
+    apply_edits, check_files, exact, object, playback::listen_route, project_score, read, root,
+    string, view, Registry,
 };
 use crate::{arrange::digest, score::Score, span};
 use anyhow::{ensure, Context, Result};
@@ -219,13 +219,8 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
 
 pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Value> {
     let path = &path.canonicalize()?;
-    let mut v = if super::valid_hash(&r["expected"]) {
-        revision(path, Some(&r["expected"]), false)?
-    } else {
-        let v = read(path, 0)?.0;
-        exact(&v, r)?;
-        v
-    };
+    let mut v = read(path, 0)?.0;
+    exact(&v, r)?;
     if let Some(edits) = r.get("edits") {
         let score = apply_edits(&v["score"], edits.as_array().context("edits")?)?;
         let p = project_score(&v, &score)?;

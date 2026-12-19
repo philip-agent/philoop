@@ -672,11 +672,6 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
         false,
     )?;
     assert_eq!(reopened["score"]["meter"], json!([3, 4]));
-    let prior = desk.request(
-        &json!({"op":"source","token":waltz["token"],"offset":-1}),
-        false,
-    )?;
-    assert!(prior["differences"].to_string().contains("meter"));
     let undo = reverse(&mut desk, &waltz, &waltz)?;
     assert!(undo["score"].get("meter").is_none());
     assert_eq!(before, hear(&desk, &undo)?);
@@ -750,11 +745,6 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
     )?;
     let receipts = done["receipts"].as_array().unwrap().clone();
     assert_eq!(receipts.len(), 2);
-    let unique = desk.request(
-        &json!({"op":"source","token":done["token"],"offset":-1}),
-        false,
-    )?;
-    assert!(unique["differences"].to_string().contains("ending"));
     let change = desk.request(&json!({"op":"inspect"}), false)?;
     let changed = hear(&desk, &change)?;
     assert!(old[..696000] == changed[..696000]);
@@ -804,182 +794,6 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
     for bar in 0..7 {
         let start = bar * BAR + 24000;
         assert!(all[start..start + 512] != old[start..start + 512]);
-    }
-    Ok(())
-}
-
-#[test]
-fn take_comparison_keeps_conflicts_and_unrelated_choices() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut main, v) = song(dir.path())?;
-    let other = dir.path().join("alternate.sqlite");
-    let alt = main.request(
-        &json!({"op":"branch_take","token":v["token"],"path":other}),
-        false,
-    )?;
-    let mut agent = Desk::default();
-    let opened = agent.request(&json!({"op":"open","path":other}), false)?;
-    assert_eq!(opened["token"], alt["token"]);
-    assert_eq!(opened["links"][0]["child"], false);
-    // The Kick insert's fader.
-    let ride = |x: f64| json!({"op":"insert","insert":1,"gain":x});
-    let soft = note(&v, "pocket", "snare-4", json!({"velocity":45}));
-    let done = agent.request(
-        &json!({"op":"sequence","token":alt["token"],"operations":[
-            ride(0.25),
-            {"op":"notes","pattern":"pocket","set":{"snare-4":soft}}
-        ]}),
-        false,
-    )?;
-    assert_eq!(done["receipts"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        main.request(&json!({"op":"inspect"}), false)?["score"],
-        v["score"]
-    );
-    let mut human = ride(0.9);
-    human["token"] = v["token"].clone();
-    let current = main.request(&human, false)?;
-    let path = main.path()?.to_owned();
-    main = Desk::default();
-    let reopened = main.request(&json!({"op":"open","path":path}), false)?;
-    let link = &reopened["links"][0];
-    let mut request = json!({"op":"compare_take","token":current["token"],"name":link["name"],"identity":link["identity"]});
-    let diff = main.request(&request, false)?;
-    let choices = diff["comparison"]["choices"].as_array().unwrap();
-    assert_eq!(choices.len(), 2);
-    let conflict = choices.iter().position(|v| v["conflict"] == true).unwrap();
-    assert_eq!(
-        choices[conflict]["edit"]["path"],
-        json!(["tracks", "1", "gain"])
-    );
-    request["op"] = json!("adopt_take");
-    request["choices"] = json!([conflict]);
-    request["source"] = done["token"].clone();
-    assert!(main.request(&request, false).is_err());
-    request["choices"] = json!((0..choices.len())
-        .filter(|&i| i != conflict)
-        .collect::<Vec<_>>());
-    let result = main.request(&request, false)?;
-    assert_eq!(result["score"]["tracks"]["1"]["gain"], 0.9);
-    let original = agent.request(&json!({"op":"inspect"}), false)?;
-    assert_eq!(result["score"]["playlist"], original["score"]["playlist"]);
-    assert_eq!(original["score"]["tracks"]["1"]["gain"], 0.25);
-    assert!(main.request(&request, false).is_err());
-    Ok(())
-}
-
-/// A take that gives one clip its own pattern and another that changes the
-/// shared pattern merge in either order. Like FL Studio, the unique clip
-/// keeps the notes it had when it was made.
-#[test]
-fn a_unique_clip_and_a_shared_change_merge_both_ways() -> Result<()> {
-    for unique_first in [false, true] {
-        let dir = tempfile::tempdir()?;
-        let (mut parent, base) = song(dir.path())?;
-        let path = parent.path()?.to_owned();
-        let kick = |v: &Value, velocity: u8| json!({"op":"notes","pattern":"pocket","set":{"kick-0":note(v, "pocket", "kick-0", json!({"velocity":velocity}))}});
-        let snare = note(&base, "pocket", "snare-4", json!({"velocity":41}));
-        let mut children = vec![];
-        for (name, operations) in [
-            ("shared", json!([kick(&base, 18)])),
-            (
-                "unique",
-                json!([
-                    {"op":"make_unique","placement":"pocket.8","id":"ending"},
-                    {"op":"notes","pattern":"ending","set":{"snare-4":snare}}
-                ]),
-            ),
-            ("overlap", json!([kick(&base, 22)])),
-        ] {
-            let file = dir.path().join(format!("{name}.sqlite"));
-            parent.request(
-                &json!({"op":"branch_take","token":base["token"],"path":file}),
-                false,
-            )?;
-            let mut child = Desk::default();
-            let v = child.request(&json!({"op":"open","path":file}), false)?;
-            child.request(
-                &json!({"op":"sequence","token":v["token"],"operations":operations}),
-                false,
-            )?;
-            let after = child.request(&json!({"op":"inspect"}), false)?;
-            children.push((format!("{name}.sqlite"), file, after));
-        }
-        let compare = |c: &mut Desk, head: &Value, i: usize| -> Result<Value> {
-            let (name, _, source) = &children[i];
-            let identity = source["token"].as_str().unwrap().split_once('.').unwrap().0;
-            let mut r = c.request(
-                &json!({"op":"compare_take","token":head["token"],"name":name,"identity":identity}),
-                false,
-            )?["comparison"]
-                .clone();
-            r["op"] = json!("adopt_take");
-            r["choices"] = json!((0..r["choices"].as_array().unwrap().len()).collect::<Vec<_>>());
-            Ok(r)
-        };
-        let first = usize::from(unique_first);
-        let mut head = base.clone();
-        let mut adoptions = vec![];
-        for index in [first, 1 - first] {
-            let all = compare(&mut parent, &head, index)?;
-            if index == 1 {
-                // The new pattern and the clip that plays it go together.
-                for i in [0, 1] {
-                    let mut part = all.clone();
-                    part["choices"] = json!([i]);
-                    assert!(parent.request(&part, false).is_err());
-                    assert_eq!(philoop::snapshot(&path, None)?["score"], head["score"]);
-                }
-            }
-            head = parent.request(&all, false)?;
-            adoptions.push(head.clone());
-            assert!(parent.request(&all, false).is_err());
-        }
-        // Bars 1 to 7 play Pocket with the softer kick. Bar 8 plays its own
-        // copy, made before that change, with its softer snare.
-        let p = &head["score"]["playlist"];
-        assert_eq!(p["patterns"]["pocket"]["events"]["kick-0"]["velocity"], 18);
-        assert_eq!(
-            p["patterns"]["pocket"]["events"]["snare-4"]["velocity"],
-            105
-        );
-        assert_eq!(p["placements"]["pocket.8"]["pattern"], "ending");
-        assert_eq!(p["patterns"]["ending"]["events"]["kick-0"]["velocity"], 105);
-        assert_eq!(p["patterns"]["ending"]["events"]["snare-4"]["velocity"], 41);
-        let audio = hear(&parent, &head)?;
-        let shared = philoop_music::render(
-            &children[0].1,
-            children[0].2["token"].as_str().unwrap(),
-            0,
-            768000,
-            philoop::starter::registry(),
-        )?;
-        let unique = philoop_music::render(
-            &children[1].1,
-            children[1].2["token"].as_str().unwrap(),
-            0,
-            768000,
-            philoop::starter::registry(),
-        )?;
-        assert_eq!(audio[..7 * BAR], shared[..7 * BAR]);
-        assert_eq!(audio[7 * BAR..], unique[7 * BAR..]);
-        // The overlapping kick conflicts with the one kept.
-        let conflict = compare(&mut parent, &head, 2)?;
-        assert!(parent.request(&conflict, false).is_err());
-        assert_eq!(philoop::snapshot(&path, None)?["token"], head["token"]);
-        for (name, file, child) in &children {
-            let after = philoop::snapshot(file, None)?;
-            assert_eq!(child["token"], after["token"], "{name}");
-            assert_eq!(child["score"], after["score"]);
-        }
-        // Each adoption reverses on its own after reopening.
-        let mut fresh = Desk::default();
-        let mut undo = fresh.request(&json!({"op":"open","path":path}), false)?;
-        for adopted in adoptions.iter().rev() {
-            undo = reverse(&mut fresh, &undo, adopted)?;
-        }
-        assert_eq!(undo["score"], base["score"]);
-        eprintln!("Unique first {unique_first}: 768000 frames match both takes after adoption");
     }
     Ok(())
 }
@@ -1123,231 +937,6 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
         let a = i * 384000;
         assert!(old[a..a + 24000] != all[a..a + 24000]);
     }
-    Ok(())
-}
-
-#[test]
-fn paired_main_requires_musician_and_keeps_both_mixes() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut main, base) = song(dir.path())?;
-    let mut musician = Desk::default();
-    musician.request(&json!({"op":"open","path":main.path()?}), false)?;
-    let player = musician.request(
-        &json!({"op":"fork","paired":true,"token":base["token"]}),
-        false,
-    )?;
-    let peer = player["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap();
-    let mut agent = Desk::default();
-    let alt=agent.request(&json!({"op":"open","path":main.path()?.with_file_name(peer["name"].as_str().unwrap()),"identity":peer["identity"]}),false)?;
-    let ride = |v: &Value, g: f64| json!({"op":"arrange","token":v["token"],"edits":[{"path":["tracks","1","gain"],"value":g}]});
-    assert!(main.request(&ride(&base, 0.9), false).is_err());
-    assert!(main.request(&ride(&base, 0.9), true).is_err());
-    let a = musician.request(&ride(&player, 0.1), true)?;
-    let b = agent.request(&ride(&alt, 0.8), false)?;
-    let mut cmd = json!({"op":"compare_take","name":peer["name"],"identity":peer["identity"],"token":a["token"]});
-    let c = musician.request(&cmd, false)?;
-    assert_eq!(c["comparison"]["choices"][0]["conflict"], true);
-    cmd["choices"] = json!([0]);
-    cmd["op"] = json!("adopt_take");
-    cmd["source"] = b["token"].clone();
-    assert!(musician.request(&cmd, true).is_err());
-    cmd["token"] = base["token"].clone();
-    assert!(main.request(&cmd, false).is_err());
-    assert_eq!(
-        main.request(&json!({"op":"inspect"}), false)?["score"],
-        base["score"]
-    );
-    let approved = main.request(&cmd, true)?;
-    assert_eq!(approved["score"], b["score"]);
-    let undone = main.request(
-        &json!({"op":"reverse_edit","target":approved["edit_token"],"token":approved["token"]}),
-        true,
-    )?;
-    assert_eq!(undone["score"], base["score"]);
-    assert_eq!(
-        musician.request(&json!({"op":"inspect"}), false)?["score"],
-        a["score"]
-    );
-    assert_eq!(
-        agent.request(&json!({"op":"inspect"}), false)?["score"],
-        b["score"]
-    );
-    Ok(())
-}
-
-#[test]
-fn compare_new_bass_against_revoiced_chord_in_a_third_take() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut player, v) = song(dir.path())?;
-    let pair = player.request(
-        &json!({"op":"fork","token":v["token"],"paired":true}),
-        false,
-    )?;
-    let link = pair["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap();
-    let path = player.path()?.to_owned();
-    let mut agent = Desk::default();
-    let alt = agent.request(
-        &json!({"op":"open","path":path.with_file_name(link["name"].as_str().unwrap())}),
-        false,
-    )?;
-    let marked=player.request(&json!({"op":"arrange","token":pair["token"],"edits":[{"path":["playlist","markers","Pair"],"value":0}]}),true)?;
-    assert!(hear(&player, &marked)? == hear(&agent, &alt)?);
-    // The agent writes a Sub Bass line and places it on track 3.
-    let b=agent.request(&json!({"op":"arrange","token":alt["token"],"edits":[
- {"path":["playlist","patterns","bass"],"value":{"name":"Bass","events":{"n":{"channel":"bass","pitch":36,"duration":960,"tick":0,"velocity":90}}}},
- {"path":["playlist","placements","answer"],"value":{"pattern":"bass","tick":0,"track":3}}]}),false)?;
-    let mut cmd = json!({"op":"compare_take","token":marked["token"],"name":link["name"],"identity":link["identity"]});
-    let report = player.request(&cmd, false)?;
-    assert_eq!(report["comparison"]["listen_for"], json!([]));
-    // The new pattern and its clip are one choice.
-    let rows = report["comparison"]["choices"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|r| r["requires"] == json!([0, 1])));
-    let a=player.request(&json!({"op":"arrange","token":marked["token"],"edits":[{"path":["playlist","patterns","glass","events","key0","pitch"],"value":49}]}),true)?;
-    cmd["token"] = a["token"].clone();
-    let report = player.request(&cmd, false)?;
-    let comparison = &report["comparison"];
-    assert!(comparison["listen_for"][0]
-        .as_str()
-        .unwrap()
-        .contains("answer/n"));
-    let before = hear(&player, &a)?;
-    let bass = hear(&agent, &b)?;
-    cmd["op"] = json!("fork");
-    cmd["comp"] = json!(true);
-    cmd["choices"] = json!([0, 1]);
-    cmd["source"] = b["token"].clone();
-    let together = player.request(&cmd, false)?;
-    let mix = hear(&player, &together)?;
-    assert!(mix[..24000] != before[..24000] && mix[..24000] != bass[..24000]);
-    assert_eq!(philoop::snapshot(&path, None)?["score"], a["score"]);
-    assert_eq!(
-        agent.request(&json!({"op":"inspect"}), false)?["score"],
-        b["score"]
-    );
-    Ok(())
-}
-
-/// A new channel travels whole: its instrument, routing, notes and clip.
-#[test]
-fn take_comparison_keeps_a_new_channel_whole() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut main, v) = song(dir.path())?;
-    let other = dir.path().join("lead.sqlite");
-    main.request(
-        &json!({"op":"branch_take","token":v["token"],"path":other}),
-        false,
-    )?;
-    let mut agent = Desk::default();
-    let opened = agent.request(&json!({"op":"open","path":other}), false)?;
-    let done = agent.request(
-        &json!({"op":"sequence","token":opened["token"],"operations":[
-            {"op":"add_channel","kind":"instrument","voice":"Glass Keys","id":"lead"},
-            {"op":"channel","channel":"lead","insert":8},
-            {"op":"new_pattern","name":"Lead","id":"line"},
-            {"op":"notes","pattern":"line","set":{"n":{"channel":"lead","tick":0,"duration":960,"pitch":76,"velocity":96}}},
-            {"op":"place","pattern":"line","track":3,"tick":0}
-        ]}),
-        false,
-    )?;
-    assert_eq!(done["receipts"].as_array().unwrap().len(), 5);
-    let incoming = agent.request(&json!({"op":"inspect"}), false)?;
-    let link = main.request(&json!({"op":"take_links","token":v["token"]}), false)?[0].clone();
-    let mut request = json!({"op":"compare_take","token":v["token"],"name":link["name"],"identity":link["identity"]});
-    let report = main.request(&request, false)?;
-    let rows = report["comparison"]["choices"].as_array().unwrap().clone();
-    let paths: Vec<_> = rows.iter().map(|r| r["edit"]["path"].clone()).collect();
-    let required = |path: Value| {
-        let i = paths.iter().position(|p| *p == path).unwrap();
-        rows[i]["requires"].as_array().cloned().unwrap_or_default()
-    };
-    // The channel, its instrument, its insert, its pattern and its clip.
-    let group = required(json!(["playlist", "channels", "lead"]));
-    assert_eq!(group.len(), 5);
-    for path in [
-        json!(["instruments", "lead"]),
-        json!(["tracks", "8"]),
-        json!(["playlist", "patterns", "line"]),
-        json!(["playlist", "placements", "line.1"]),
-    ] {
-        assert_eq!(required(path), group);
-    }
-    request["op"] = json!("adopt_take");
-    request["source"] = incoming["token"].clone();
-    request["choices"] = json!([group[0]]);
-    assert!(main.request(&request, false).is_err());
-    request["choices"] = json!((0..rows.len()).collect::<Vec<_>>());
-    let kept = main.request(&request, false)?;
-    assert_eq!(kept["score"]["playlist"], incoming["score"]["playlist"]);
-    assert_eq!(hear(&main, &kept)?, hear(&agent, &incoming)?);
-    Ok(())
-}
-
-#[test]
-fn a_voice_from_a_take_joins_a_new_song_beside_the_musicians_own() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut main = Desk::default();
-    let v = main.request(
-        &json!({"op":"new","path":dir.path().join("song.sqlite")}),
-        false,
-    )?;
-    let other = dir.path().join("keys.sqlite");
-    main.request(
-        &json!({"op":"branch_take","token":v["token"],"path":other}),
-        false,
-    )?;
-    let mut agent = Desk::default();
-    let opened = agent.request(&json!({"op":"open","path":other}), false)?;
-    agent.request(
-        &json!({"op":"sequence","token":opened["token"],"operations":[
-            {"op":"add_channel","kind":"instrument","voice":"Glass Keys"},
-            {"op":"notes","pattern":"pattern-1","set":{"n":{"channel":"glass-keys","tick":0,"duration":960,"pitch":72,"velocity":96}}},
-            {"op":"place","pattern":"pattern-1","track":1,"tick":0}
-        ]}),
-        false,
-    )?;
-    let incoming = agent.request(&json!({"op":"inspect"}), false)?;
-    // Meanwhile the musician adds a Sub Bass of their own, also on Master.
-    let mine = act(
-        &mut main,
-        json!({"op":"add_channel","kind":"instrument","voice":"Sub Bass"}),
-        &v,
-    )?;
-    let link = main.request(&json!({"op":"take_links","token":mine["token"]}), false)?[0].clone();
-    let mut request = json!({"op":"compare_take","token":mine["token"],"name":link["name"],"identity":link["identity"]});
-    let report = main.request(&request, false)?;
-    let rows = report["comparison"]["choices"].as_array().unwrap().clone();
-    // Both new channels play into Master, so the lists combine.
-    assert!(rows.iter().all(|row| row["conflict"] == false), "{rows:#?}");
-    request["op"] = json!("adopt_take");
-    request["source"] = incoming["token"].clone();
-    request["choices"] = json!((0..rows.len()).collect::<Vec<_>>());
-    let kept = main.request(&request, false)?;
-    assert_eq!(
-        kept["score"]["tracks"]["backing"]["instruments"],
-        json!(["sub-bass", "glass-keys"])
-    );
-    // The new voice plays the take's own Starter.rs, pinned here too.
-    let source = incoming["score"]["instruments"]["glass-keys"]["source"]
-        .as_str()
-        .unwrap();
-    let pins = &main.request(&json!({"op":"inspect"}), false)?["files"];
-    assert_eq!(pins[source], incoming["files"][source]);
-    assert_eq!(
-        kept["score"]["playlist"]["patterns"],
-        incoming["score"]["playlist"]["patterns"]
-    );
-    assert_eq!(hear(&main, &kept)?, hear(&agent, &incoming)?);
     Ok(())
 }
 
@@ -1698,98 +1287,15 @@ fn the_built_in_voices_and_samplers_play_like_fl_studio() -> Result<()> {
 }
 
 #[test]
-fn independent_panel_pins_merge_at_instrument_scope() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut player, base) = song(dir.path())?;
-    let own = player.request(
-        &json!({"op":"fork","paired":true,"token":base["token"]}),
-        false,
-    )?;
-    let link = own["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["role"] == "agent")
-        .unwrap();
-    let mut agent = Desk::default();
-    let alt = agent.request(
-        &json!({"op":"open","path":dir.path().join(link["name"].as_str().unwrap())}),
-        false,
-    )?;
-    let pin = |v: &Value, id: &str, name: &str| json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","panels",id],"value":{"name":name,"pins":["delay"]}}]});
-    let a = player.request(&pin(&own, "keys", "Keys"), true)?;
-    let b = agent.request(&pin(&alt, "bass", "Bass"), false)?;
-    let mut plan = json!({"op":"compare_take","token":a["token"],"name":link["name"],"identity":link["identity"]});
-    let report = player.request(&plan, false)?;
-    let row = &report["comparison"]["choices"][0];
-    assert_eq!(row["edit"]["path"], json!(["playlist", "panels", "bass"]));
-    assert_eq!(row["conflict"], false);
-    plan["op"] = json!("fork");
-    plan["comp"] = json!(true);
-    plan["choices"] = json!([0]);
-    plan["source"] = b["token"].clone();
-    let draft = player.request(&plan, false)?;
-    let panels = &draft["score"]["playlist"]["panels"];
-    assert_eq!(panels["keys"], a["score"]["playlist"]["panels"]["keys"]);
-    assert_eq!(panels["bass"], b["score"]["playlist"]["panels"]["bass"]);
-    player.request(&json!({"op":"open","path":own["workspace"]}), false)?;
-    plan["op"] = json!("adopt_take");
-    let keep = player.request(&plan, true)?;
-    assert_eq!(keep["score"], draft["score"]);
-    for want in [&a, &draft] {
-        let loaded = player.request(&json!({"op":"open","path":own["workspace"]}), false)?;
-        let next = player.request(
-            &json!({"op":"reverse_edit","token":loaded["token"],"target":loaded["token"]}),
-            true,
-        )?;
-        assert_eq!(next["score"], want["score"]);
-        plan["token"] = next["token"].clone();
-    }
-    let both = agent.request(&pin(&b, "keys", "Bright echo"), false)?;
-    plan["op"] = json!("compare_take");
-    plan["source"] = both["token"].clone();
-    assert_eq!(
-        player.request(&plan, false)?["comparison"]["choices"][0]["conflict"],
-        true
-    );
-    plan["op"] = json!("adopt_take");
-    assert!(player.request(&plan, true).is_err());
-    assert_eq!(
-        philoop::snapshot(player.path()?, None)?["score"],
-        draft["score"]
-    );
-    Ok(())
-}
-
-#[test]
 fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
     for (local, incoming) in [("keys", "bass"), ("bass", "keys")] {
         let dir = tempfile::tempdir()?;
         let (mut player, base) = song(dir.path())?;
-        let own = player.request(
-            &json!({"op":"fork","paired":true,"token":base["token"]}),
-            false,
-        )?;
-        assert!(own["score"]["playlist"].get("panels").is_none());
-        let link = own["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|l| l["role"] == "agent")
-            .unwrap();
-        let mut agent = Desk::default();
-        let alt = agent.request(
-            &json!({"op":"open","path":dir.path().join(link["name"].as_str().unwrap())}),
-            false,
-        )?;
+        let path = player.path()?.to_owned();
+        assert!(base["score"]["playlist"].get("panels").is_none());
         let pin = |v: &Value, id: &str, name: &str| json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","panels",id],"value":{"name":name,"pins":["delay"]}}]});
-        let first = player.request(&pin(&own, local, "Local"), true)?;
-        let other = agent.request(&pin(&alt, incoming, "Agent"), false)?;
-        let second = player.request(
-            &json!({"op":"adopt_take","token":first["token"],"name":link["name"],
-                "identity":link["identity"],"source":other["token"],"choices":[0]}),
-            true,
-        )?;
+        let first = player.request(&pin(&base, local, "Local"), true)?;
+        let second = player.request(&pin(&first, incoming, "Agent"), true)?;
         let changed = player.request(
             &json!({"op":"arrange","token":second["token"],"edits":[
                 {"path":["playlist","patterns","pocket","events","kick-0","velocity"],"value":77}
@@ -1801,13 +1307,13 @@ fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
         let audio = frames(&player, &changed)?;
         let reverse = |receipt: &Value, expected: &Value| -> Result<Value> {
             let mut d = Desk::default();
-            let opened = d.request(&json!({"op":"open","path":own["workspace"]}), false)?;
+            let opened = d.request(&json!({"op":"open","path":path}), false)?;
             let result = d.request(
                 &json!({"op":"reverse_edit","token":opened["token"],"target":receipt["edit_token"]}),
                 true,
             )?;
             let mut fresh = Desk::default();
-            let read = fresh.request(&json!({"op":"open","path":own["workspace"]}), false)?;
+            let read = fresh.request(&json!({"op":"open","path":path}), false)?;
             assert_eq!(read["score"], *expected);
             assert_eq!(frames(&fresh, &read)?, audio);
             Ok(result)
@@ -1815,7 +1321,7 @@ fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
         let mut only_local = changed["score"].clone();
         only_local["playlist"]["panels"] = first["score"]["playlist"]["panels"].clone();
         let mut only_agent = changed["score"].clone();
-        only_agent["playlist"]["panels"] = other["score"]["playlist"]["panels"].clone();
+        only_agent["playlist"]["panels"] = json!({incoming: {"name": "Agent", "pins": ["delay"]}});
         let mut neither = base["score"].clone();
         neither["playlist"]["patterns"]["pocket"]["events"]["kick-0"]["velocity"] = json!(77);
         let undo_first = reverse(&first, &only_agent)?;
@@ -1836,13 +1342,6 @@ fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
             philoop::snapshot(player.path()?, None)?["score"],
             amended["score"]
         );
-        assert_eq!(
-            philoop::snapshot(agent.path()?, None)?["score"],
-            other["score"]
-        );
-        let main = philoop::snapshot(&dir.path().join("song.sqlite"), None)?;
-        assert_eq!(main["score"], base["score"]);
-        assert_eq!(main["token"], base["token"]);
         eprintln!("{local} + {incoming} reversed and restored in both orders, 2048 frames unchanged per reopen");
     }
     Ok(())

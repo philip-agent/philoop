@@ -23,7 +23,7 @@ fn level(x: f32) -> f64 {
 
 impl Desktop {
     fn lock(&self) -> thread::JoinHandle<()> {
-        let path = self.dir.path().join("test.sqlite");
+        let path = self.workspace();
         let (tx, rx) = std::sync::mpsc::channel();
         let lock = thread::spawn(move || {
             let db = rusqlite::Connection::open(path).unwrap();
@@ -275,7 +275,8 @@ fn paced_after_hours() {
     drop(d.app.control.take());
     worker.join().unwrap();
     let native = shutdown.elapsed();
-    d.app.bridge.shutdown();
+    d.app.bridge.close();
+    d.app.working.take();
     let bridge = shutdown.elapsed() - native;
     d.dir.close().unwrap();
     eprintln!(

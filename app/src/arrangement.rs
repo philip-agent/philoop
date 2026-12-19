@@ -2037,13 +2037,6 @@ impl Desk {
             "reverse_edit" => {
                 let target = field(cmd, "target")?;
                 let proposal = run(json!({"op":"preview_revert","target":target}))?;
-                if actor == "musician" {
-                    return music::project_with_approval(
-                        path,
-                        json!({"op":"revert","target":target,"expected":token,"actor":actor,"checked":proposal["digest"],"approved_comp":true}),
-                        self.grants.registry(),
-                    );
-                }
                 run(json!({"op":"revert","target":target,"checked":proposal["digest"]}))
             }
             // A channel at the end of the Channel rack, playing into Master,

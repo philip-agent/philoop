@@ -1,6 +1,6 @@
 # Philoop
 
-Philoop is a Rust desktop music editor. You and an agent can work on separate takes of the same song. Keep a part you like, change individual notes or open an instrument to see how it makes sound.
+Philoop is a Rust desktop music editor. Edit songs in FL Studio's workspace alongside a local agent, keep the parts you like, change individual notes or open an instrument to see how it makes sound.
 
 ## Build and open
 
@@ -23,7 +23,7 @@ Open `target/release/philoop` (`philoop.exe` on Windows). To build a Windows por
 
 The script builds and checks the folder with synthetic music. You can play and edit songs without installing a DSP compiler. The optional typed Python compiler is written in Rust. No Python interpreter is required.
 
-Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to play and edit. It no longer opens **After Hours** at launch. An untitled song waits in `Philoop/Unsaved` until you save it, and **FILE → Open demo song** creates or reopens After Hours in `Philoop/Demos/After Hours`. Philoop's home is under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `~/.local/share` on Linux. Set `PHILOOP_HOME` to choose a different home. Playback and agent tools wait for you to start them.
+Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to play and edit. It no longer opens **After Hours** at launch. Open desktop songs edit an isolated working copy in `Philoop/Unsaved` so saved songs on disk stay untouched until you choose **FILE → Save** (**Ctrl+S**) or **Save as…** (**Ctrl+Shift+S**), and **FILE → Open demo song** creates or reopens After Hours in `Philoop/Demos/After Hours`. Philoop's home is under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `~/.local/share` on Linux. Set `PHILOOP_HOME` to choose a different home. Playback and agent tools wait for you to start them.
 
 ## Try one change
 
@@ -35,14 +35,14 @@ Edit by hand in FL Studio's Playlist, Channel rack, Piano roll, Mixer and channe
 
 ## Work with an agent
 
-Start [paired takes](docs/editor.md#work-on-two-takes) to try ideas separately. Open the other take from **Takes**, listen to confirmed edits and choose what to bring back to the song. Type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean. **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
+Open the **Agent** window on the right, pick a passage or leave **Whole song** active, type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean, and click **Send**. The agent edits the open working copy directly (your saved `.sqlite` file on disk stays untouched until you choose **Save**). **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
 
 ## Reference
 
 | Goal | Guide |
 | --- | --- |
 | Edit or listen through the CLI, MCP or Rust | [Agent API and philoop-agent](docs/agent-api.md) |
-| Work with notes, arrangements and revisions | [Music library and philoop-score](music/README.md) |
+| Work with notes, arrangements and workspaces | [Music library and philoop-score](music/README.md) |
 | Build processors, run graphs or render audio | [Audio engine and philoop-render](audio/README.md) |
 | Test a change or verify a portable build | [Build and test guide](docs/testing.md) |
 | Contribute to Philoop | [Working on Philoop](AGENTS.md) |

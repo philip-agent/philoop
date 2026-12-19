@@ -13,6 +13,10 @@ pub struct Song {
     pub title: String,
     pub workspace: PathBuf,
     pub token: String,
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    pub saved_path: Option<PathBuf>,
     pub rate: u64,
     /// The end of the song, on the bar line after its last note or clip.
     pub frames: u64,
@@ -25,8 +29,6 @@ pub struct Song {
     pub bpm: String,
     #[serde(default)]
     pub meter: philoop_music::Meter,
-    #[serde(default)]
-    pub links: Value,
     pub history: Option<[Vec<String>; 2]>,
     pub undo: bool,
     pub redo: bool,
@@ -252,9 +254,7 @@ pub struct Event {
     pub error: Option<String>,
     pub exported: bool,
     pub opened: bool,
-    pub take: bool,
     pub created: Vec<String>,
-    pub report: Option<Value>,
     pub studio: Option<Value>,
     pub receipt: Option<Value>,
     #[serde(skip)]
@@ -262,14 +262,14 @@ pub struct Event {
     #[serde(skip)]
     pub refresh: bool,
     #[serde(skip)]
+    pub save_finished: bool,
+    #[serde(skip)]
     pub inspection_id: Option<String>,
     pub studio_error: Option<String>,
     // The answer to a message check, prepared or refused.
     #[serde(skip)]
     pub reviewed: bool,
     pub review: Option<Value>,
-    pub comparison: Option<Value>,
-    pub links: Option<Value>,
     pub reply: Option<String>,
     // The harness's activity and standard error, kept apart from its reply.
     pub log: Option<String>,
@@ -283,9 +283,12 @@ pub struct Event {
     pub setup_message: Option<String>,
     pub setup_failed: bool,
     pub setup_finished: bool,
-    pub path: PathBuf,
-    /// The files an untitled song's first save moved, from and to.
-    pub moved: Option<Vec<(PathBuf, PathBuf)>>,
+    pub saved_song: Option<PathBuf>,
+    pub saved_digest: Option<String>,
+    pub digest: Option<String>,
+    pub title: Option<String>,
+    #[serde(skip)]
+    pub working: Option<philoop::untitled::Working>,
 }
 
 #[cfg(test)]
@@ -308,18 +311,17 @@ pub struct Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Bridge {
+    pub fn close(&mut self) {
         self.fence.revoke();
         self.commands.take();
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
-    }
-}
-
-impl Bridge {
-    #[cfg(test)]
-    pub fn shutdown(self) {
-        drop(self)
     }
     pub fn unsettled(&self) -> bool {
         self.pending > 0
@@ -399,10 +401,7 @@ impl Bridge {
     }
 
     pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
-        let load = matches!(
-            message["op"].as_str(),
-            Some("new" | "open" | "demo" | "fork" | "save_untitled")
-        );
+        let load = matches!(message["op"].as_str(), Some("new" | "open" | "demo"));
         if load {
             message["load_id"] = Value::from(self.requested + 1);
         }
@@ -437,20 +436,23 @@ fn author(
     tx: std::sync::mpsc::Sender<Event>,
     ctx: Context,
 ) {
-    let emit = |data: Value, command: Option<&Value>| {
-        let mut event: Event = serde_json::from_value(data).unwrap_or_else(|e| Event {
-            error: Some(format!("Invalid authoring response. {e}")),
-            ..Default::default()
-        });
-        event.completed = command.is_some();
-        event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
-        event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
-        event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
-        event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
-        let sent = tx.send(event).is_ok();
-        ctx.request_repaint();
-        sent
-    };
+    let emit =
+        |data: Value, command: Option<&Value>, working: Option<philoop::untitled::Working>| {
+            let mut event: Event = serde_json::from_value(data).unwrap_or_else(|e| Event {
+                error: Some(format!("Invalid authoring response. {e}")),
+                ..Default::default()
+            });
+            event.completed = command.is_some();
+            event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
+            event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
+            event.save_finished = command.is_some_and(|cmd| cmd["op"] == "save_song");
+            event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
+            event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
+            event.working = working;
+            let sent = tx.send(event).is_ok();
+            ctx.request_repaint();
+            sent
+        };
     loop {
         // Check a running harness often enough for its reply to read as live.
         let wait = if harness.running() { 50 } else { 160 };
@@ -460,9 +462,7 @@ fn author(
                 let source = matches!(
                     op,
                     "source"
-                        | "workspace_undo"
                         | "read_python"
-                        | "workspace_redo"
                         | "change"
                         | "authorize"
                         | "processor_undo"
@@ -470,6 +470,11 @@ fn author(
                         | "controls"
                 );
                 let response = harness.handle(&mut desk, &cmd);
+                let working = if response.is_ok() {
+                    desk.take_working()
+                } else {
+                    None
+                };
                 let result = match response {
                     Ok(mut v) if source => {
                         v["base"] = cmd["token"].clone();
@@ -507,7 +512,7 @@ fn author(
                     Err(e) => {
                         let title = match op {
                             "export" => Some("WAV export failed"),
-                            "publish" => Some("Save version failed"),
+                            "save_song" => Some("Save song failed"),
                             _ => None,
                         };
                         let message = match title {
@@ -523,7 +528,7 @@ fn author(
                         })
                     }
                 };
-                if !emit(result, Some(&cmd)) {
+                if !emit(result, Some(&cmd), working) {
                     return;
                 }
             }
@@ -535,7 +540,7 @@ fn author(
             Err(e) => serde_json::json!({"error":format!("{e:#}"),"finished":true}),
             Ok(None) => continue,
         };
-        if !emit(progress, None) {
+        if !emit(progress, None, None) {
             return;
         }
     }

@@ -229,18 +229,6 @@ impl AudioNote {
         })
     }
 
-    /// An independent copy of a finished note for another take's draft.
-    pub fn duplicate(&self) -> std::io::Result<Self> {
-        let mut copy = Self::new()?;
-        if matches!(self.state, State::Idle) && !self.note.samples.is_empty() {
-            fs::copy(&self.file, &copy.file)?;
-            copy.note = self.note.clone();
-            copy.name = self.name.clone();
-            copy.peaks = self.peaks.clone();
-        }
-        Ok(copy)
-    }
-
     /// Attach a copy of an audio file, mixed and limited like a recording.
     /// Only reads the original.
     pub fn from_file(path: &Path) -> Result<Self, String> {
@@ -461,17 +449,15 @@ mod tests {
         let path = dir.path().join("Reference Groove.WAV");
         write(&path, 96000, 2, 9600);
         let before = std::fs::read(&path).unwrap();
-        let note = AudioNote::from_file(&path).unwrap();
+        let mut note = AudioNote::from_file(&path).unwrap();
         assert_eq!(note.name.as_deref(), Some("Reference Groove.WAV"));
         assert_eq!(note.note, Note::read(&path).unwrap());
         assert_eq!((note.note.rate, note.note.samples.len()), (48000, 4800));
         assert_eq!(std::fs::read(&note.file).unwrap(), note.note.wav().unwrap());
         assert!(!note.bars().is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        // A copy for another take keeps the name. Attached audio never records.
-        let mut copy = note.duplicate().unwrap();
-        assert_eq!(copy.name, note.name);
-        assert!(copy.record(Input::Microphone).is_err() && !copy.recording());
+        // Attached audio never records.
+        assert!(note.record(Input::Microphone).is_err() && !note.recording());
     }
 
     fn refused(path: &Path) -> String {

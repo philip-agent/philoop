@@ -53,7 +53,7 @@ while the control owner is unavailable. Older Play, Seek and audition
 requests cannot start against a newer epoch. Explicitly cancel a held edit
 on aborted gestures. Stop preserves released writes.
 
-Rust verifies workspace origins, revision IDs, file pins, compiled nodes and
+Rust verifies the embedded base graph, file pins, compiled nodes and
 history on cold open and structural reload. Rust owns the indexed score,
 exact tempo integration, hit and bus identities, transient changes, engine
 submission, transport, observation and SQLite writer.
@@ -82,8 +82,8 @@ receipt lookup, session destruction or polling inside an audio callback.
   backing track creates the row. Undo removes it again. Change individual fields of a note or
   clip, supply a complete object at its ID to create or replace it, or omit
   the value there to delete it. Use existing instruments and takes. Use
-  the cold `edit` operation for arbitrary score changes and revision branches for
-  graph changes. Never replace a workspace with an old session snapshot.
+  the cold `edit` operation for arbitrary score changes. Never replace a
+  workspace with an old session snapshot.
 * `object(kind, id)` returns the current value and resolved span, or null
   after removal. Pass `"notes"`, `"clips"`, `"tracks"` or `"regions"`.
   `retime(old_span, [start, stop])` keeps frame and beat units, converting
@@ -231,7 +231,7 @@ for overlapping notes, releases, cache timing, peer edits and cancellation.
 
 ## Recovery
 
-Open a current workspace with its sealed origin beside it. A supported
+Open a current `.sqlite` workspace. A supported
 interrupted journal is verified on a temporary copy before SQLite rolls
 back the original. A corrupt checkpoint or unsupported format fails
 without a write. For missing media, check the head with `token`, then

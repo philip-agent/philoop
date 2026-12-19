@@ -21,10 +21,8 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
         )
     };
     let mut last = v.clone();
-    let mut log = vec![];
     for gain in [0.8, 0.6, 0.4] {
         last = drag(&last["token"], "artist", gain)?;
-        log.push(last.clone());
     }
     let changes = project(&path, json!({"op":"changes","since":v["token"]}))?;
     assert_eq!(changes["changes"].as_array().unwrap().len(), 3);
@@ -43,10 +41,6 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
     assert_eq!(restored["score"], last["score"]);
     let peer = drag(&restored["token"], "peer", 0.2)?;
     assert_eq!(undo(&peer, "peer")?["score"], last["score"]);
-    for entry in log {
-        let history = project(&path, json!({"op":"historical","expected":entry["token"]}))?;
-        assert_eq!(history["score"], entry["score"]);
-    }
     Ok(())
 }
 

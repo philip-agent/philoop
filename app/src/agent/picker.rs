@@ -345,41 +345,16 @@ mod tests {
     }
 
     #[test]
-    fn each_take_keeps_its_own_audio_notes_like_its_draft_text() {
-        let song = |name: &str| -> Song {
-            serde_json::from_value(
-                json!({"title":"Song","workspace":name,"token":"t","rate":8000,
-                "frames":8000,"room":8000,"horizon":16000,"bpm":"120","undo":false,"redo":false,
-                "regions":[],"tracks":[],"grid":[8000,16000,null]}),
-            )
-            .unwrap()
-        };
-        let (a, b, other) = (song("a.sqlite"), song("b.sqlite"), song("other.sqlite"));
+    fn switching_songs_clears_the_draft_and_audio_notes() {
         let mut agent = Agent::new();
-        agent.switch(None, &a, false);
         agent.request = "Like this".into();
         agent.notes = vec![recorded(vec![5; 80]), recorded(vec![6; 40])];
-        // A new take inherits the draft. The first take keeps its own copies.
-        assert!(agent.switch(Some(&a), &b, true).is_none());
-        assert_eq!(agent.request, "Like this");
-        let carried: Vec<_> = agent.notes.iter().map(|n| n.file.clone()).collect();
-        agent.notes.clear();
-        agent.switch(Some(&b), &a, true);
-        assert_eq!(agent.notes.len(), 2);
-        for (kept, (old, samples)) in agent
-            .notes
-            .iter()
-            .zip(carried.iter().zip([vec![5; 80], vec![6; 40]]))
-        {
-            assert_eq!(kept.note.samples, samples);
-            assert_ne!(&kept.file, old);
-            assert!(!old.exists());
-            assert_eq!(std::fs::read(&kept.file).unwrap(), kept.note.wav().unwrap());
-        }
-        agent.switch(Some(&a), &b, true);
-        assert!(agent.notes.is_empty());
-        agent.switch(Some(&b), &other, false);
+        let old: Vec<_> = agent.notes.iter().map(|n| n.file.clone()).collect();
+        assert!(agent.switch().is_none());
         assert!(agent.notes.is_empty() && agent.request.is_empty());
+        for path in old {
+            assert!(!path.exists());
+        }
     }
 
     #[test]

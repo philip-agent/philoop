@@ -87,7 +87,6 @@ pub struct Change {
 
 #[derive(Default)]
 pub struct Update {
-    pub links: Option<Value>,
     pub generation: u64,
     pub serial: u64,
     pub status: Value,
@@ -309,6 +308,20 @@ impl Worker {
         }
     }
 
+    fn release_stopped_loop(&mut self, status: &Value) {
+        let stopped = (status["starting"] != true && status["playing"] != true)
+            || self.route.is_some_and(|epoch| epoch != self.stop.epoch());
+        if self.route.is_some() && stopped {
+            self.route = None;
+        }
+        // A pattern that looped on its own lets go of its audio once it
+        // stops, so an edit made while stopped never has to fit the
+        // loop. The next Space in PAT prepares it again.
+        if self.route.is_none() && self.session.looping().is_some() {
+            self.session.release();
+        }
+    }
+
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
         let mut update = Update::default();
         match self.journal.recover(&self.session) {
@@ -326,16 +339,7 @@ impl Worker {
             update.serial = self.serial;
             update.status = self.session.status();
             update.transport = self.route;
-            let stopped = update.status["starting"] != true && update.status["playing"] != true;
-            if self.route.is_some() && stopped {
-                self.route = None;
-            }
-            // A pattern that looped on its own lets go of its audio once it
-            // stops, so an edit made while stopped never has to fit the
-            // loop. The next Space in PAT prepares it again.
-            if self.route.is_none() && stopped && self.session.looping().is_some() {
-                self.session.release();
-            }
+            self.release_stopped_loop(&update.status);
             let active = self.route.is_some();
             if active {
                 update.levels = Some(self.session.levels());
@@ -413,6 +417,10 @@ impl Worker {
                 let mut changed = update.queued != Duration::ZERO;
                 if tick.elapsed() >= Duration::from_millis(5) || !changed {
                     tick = Instant::now();
+                    if self.session.looping().is_some() {
+                        let status = self.session.status();
+                        self.release_stopped_loop(&status);
+                    }
                     for receipt in self.session.poll() {
                         changed = true;
                         match receipt["kind"].as_str() {
@@ -441,10 +449,6 @@ impl Worker {
                             }
                             _ => {}
                         }
-                    }
-                    if let Some(links) = self.session.changed_links() {
-                        update.links = Some(links);
-                        changed = true;
                     }
                 }
                 if changed || active {

@@ -141,7 +141,7 @@ try {
             'music/docs/arrangement.md','music/docs/authoring.md','music/docs/listening.md',
             'music/docs/live.md','music/docs/mixer.md','music/docs/native.md',
             'music/docs/notes.md','music/docs/output.md','music/docs/playback.md',
-            'music/docs/port.md','music/docs/revisions.md','music/docs/session.md',
+            'music/docs/port.md','music/docs/session.md',
             'music/docs/workspace.md'
         )
         $Actual = @(Get-ChildItem -LiteralPath $Package -Force -Recurse | ForEach-Object {

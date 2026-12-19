@@ -9,7 +9,19 @@ pub(super) fn open() -> Desktop {
 pub(super) fn open_with(output: Output) -> Desktop {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Context::default();
-    let app=Studio::start(&ctx,json!({"op":"new","demo":true,"playlist":true,"bpm":120,"path":dir.path().join("test.sqlite")}),output).unwrap();
+    let app = Studio::start(
+        &ctx,
+        json!({
+            "op": "new",
+            "demo": true,
+            "playlist": true,
+            "bpm": 120,
+            "path": dir.path().join("test.sqlite"),
+            "work_root": dir.path().join("Working"),
+        }),
+        output,
+    )
+    .unwrap();
     let mut d = Desktop { app, dir };
     d.wait(|app| !app.opening() && app.song.is_some() && !app.reloading);
     d.frame(vec![]);
@@ -169,7 +181,7 @@ fn a_playlist_song_shows_its_channels_patterns_and_clips() {
 #[test]
 fn project_settings_regroup_bars_until_undo() {
     let mut d = open();
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let original = d.reference();
     // Like FL Studio, the End sits on a bar line of the meter. One beat
     // lasts 24,000 frames at 120 BPM.
@@ -254,7 +266,7 @@ fn a_new_meter_keeps_playback_running() {
 #[test]
 fn the_tempo_drags_scrolls_and_types_like_fl_studio() {
     let mut d = open();
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let score = || philoop::snapshot(&path, None).unwrap()["score"].clone();
     let beat = |bpm: Value, beats: u64| {
         philoop_music::beat_frame(&json!({"tempo":[[0, bpm]]}), 48000, &json!(beats)).unwrap()
@@ -382,7 +394,13 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     let path = dir.path().join("test.sqlite");
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"new","playlist":true,"bpm":120,"path":path}),
+        json!({
+            "op": "new",
+            "playlist": true,
+            "bpm": 120,
+            "path": path,
+            "work_root": dir.path().join("Working"),
+        }),
         Output::Manual,
     )
     .unwrap();
@@ -392,7 +410,7 @@ fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     // one-bar song.
     let mut peer = philoop::Desk::default();
     let mut call = |cmd: Value| peer.request(&cmd, false).unwrap();
-    let v = call(json!({"op":"open","path":path}));
+    let v = call(json!({"op":"open","path":d.workspace()}));
     let v = call(
         json!({"op":"add_channel","token":v["token"],"kind":"instrument","voice":"Glass Keys"}),
     );
@@ -491,128 +509,4 @@ fn marker_leaves_running_loop_unchanged() {
     assert_eq!(last.map(|m| m.frame), Some(672000));
     compare(&d.pull(3072), &reference[673024..676096]);
     compare(&d.pull(4096), &d.looped([672000, 676096], 8192)[4096..]);
-}
-
-#[test]
-fn musician_shortcuts_follow_agent_take_and_leave_parent_intact() {
-    let mut d = open();
-    let parent = d.dir.path().join("test.sqlite");
-    let child = d.dir.path().join("idea.sqlite");
-    let prior = philoop::snapshot(&parent, None).unwrap();
-    let mut agent = philoop::Desk::default();
-    let mut call = |cmd: Value| agent.request(&cmd, false).unwrap();
-    let original = call(json!({"op":"open","path":parent}));
-    call(json!({"op":"branch_take","token":original["token"],"path":child}));
-    let idea = call(json!({"op":"open","path":child}));
-    let head = &idea["token"];
-    // The agent rides the Kick insert's fader.
-    call(json!({"op":"start_monitor","token":head,"visits":[[672000,676096]],"repeat":true}));
-    call(
-        json!({"op":"audition","token":head,"gesture":"one","edits":[{"path":["tracks","1","gain"],"value":0.29}]}),
-    );
-    call(json!({"op":"pull","frames":4096,"token":head}));
-    let done = call(json!({"op":"commit","token":head,"gesture":"one"}));
-    for (key, expected) in [(Key::Z, &idea["score"]), (Key::Y, &done["score"])] {
-        d.app.send(json!({"op":"open","take":true,"path":child}));
-        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
-        d.frame(vec![]);
-        let current = token(&d);
-        assert_eq!(d.app.pages.history(key == Key::Z), Some(current.clone()));
-        d.key(key, Modifiers::COMMAND);
-        settle(&mut d, &current);
-        let changed = philoop::snapshot(&child, None).unwrap();
-        assert_eq!(&changed["score"], expected);
-        let stable = philoop::snapshot(&parent, None).unwrap();
-        assert_eq!(stable["token"], prior["token"]);
-        assert_eq!(stable["score"], prior["score"]);
-        eprintln!(
-            "Agent take {key:?} {} kick {}, unchanged parent {}",
-            token(&d),
-            expected["tracks"]["1"]["gain"],
-            prior["token"]
-        );
-    }
-}
-
-#[test]
-fn proof_discovery_keeps_playback() {
-    let mut d = open();
-    d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    let epoch = d.status()["epoch"].clone();
-    let first = d.reference();
-    compare(&d.pull(256), &first[..256]);
-    let old = token(&d);
-    let mut peer = philoop::Desk::default();
-    peer.request(
-        &json!({"op":"open","path":d.dir.path().join("test.sqlite")}),
-        false,
-    )
-    .unwrap();
-    peer.request(
-        &json!({"op":"branch_take","path":d.dir.path().join("NewIdea.sqlite"),"token":old}),
-        false,
-    )
-    .unwrap();
-    d.wait(|s| {
-        s.song
-            .as_ref()
-            .is_some_and(|song| song.links[0]["name"] == "NewIdea.sqlite")
-    });
-    assert_eq!(token(&d), old);
-    assert_eq!(epoch, d.status()["epoch"]);
-    compare(&d.pull(2048), &first[256..2304]);
-}
-
-#[test]
-fn paired_eq_undo_after_reopening() {
-    let mut d = open();
-    let parent = d.dir.path().join("test.sqlite");
-    let mut client = philoop::Desk::default();
-    let mut call = |cmd: Value| client.request(&cmd, false).unwrap();
-    let base = call(json!({"op":"open","path":parent}));
-    let pair = call(json!({"op":"fork","paired":true,"token":base["token"]}));
-    let player = std::path::PathBuf::from(pair["workspace"].as_str().unwrap());
-    let peer = pair["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["role"] == "agent")
-        .unwrap();
-    let agent = parent.with_file_name(peer["name"].as_str().unwrap());
-    let own = call(json!({"op":"insert","token":pair["token"],"insert":1,"gain":0.33}));
-    let idea = call(json!({"op":"open","path":agent}));
-    // The agent turns down the Colour lowpass on Glass Keys three times.
-    let eq = |hz: u64| json!({"op":"arrange","edits":[{"path":["effects","colour","graph","nodes","Brightness","value"],"value":hz}]});
-    let done = call(
-        json!({"op":"sequence","token":idea["token"],"operations":[eq(2000),eq(800),eq(400)]}),
-    );
-    assert_eq!(done["receipts"].as_array().unwrap().len(), 3);
-    let mut film = motion::Film("eq", 0);
-    for (key, hz) in [(Key::Z, 800), (Key::Z, 2000), (Key::Y, 800), (Key::Y, 400)] {
-        d.app.send(json!({"op":"open","take":true,"path":agent}));
-        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
-        d.frame(vec![]);
-        let prior = token(&d);
-        d.key(key, Modifiers::COMMAND);
-        settle(&mut d, &prior);
-        let saved = philoop::snapshot(&agent, None).unwrap();
-        assert_eq!(
-            saved["score"]["effects"]["colour"]["graph"]["nodes"]["Brightness"]["value"],
-            hz
-        );
-        assert_eq!(
-            philoop::snapshot(&parent, None).unwrap()["score"],
-            base["score"]
-        );
-        assert_eq!(
-            philoop::snapshot(&player, None).unwrap()["score"],
-            own["score"]
-        );
-        eprintln!("eq frame {} Ctrl+{key:?} {hz} Hz", film.1);
-        film.snap(
-            &mut d,
-            &format!("Reopened agent take · Ctrl+{key:?} · {hz} Hz · player and main unchanged"),
-        );
-    }
 }

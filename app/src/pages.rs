@@ -1,22 +1,12 @@
-//! A Playlist song's editor state: the edit queue, the Undo history, take
-//! comparisons and sound inspections. FL Studio's windows show the song
-//! and make its edits. Philoop remains the only owner of the music.
+//! A Playlist song's editor state: the edit queue, the Undo history, and
+//! sound inspections. FL Studio's windows show the song and make its edits.
+//! Philoop remains the only owner of the music.
 use super::*;
-mod alternatives;
 mod inspection;
 mod saves;
 
-/// Where the musician was in a take, kept while another take is open.
-pub(super) struct Navigation {
-    token: String,
-    range: Option<[u64; 2]>,
-    position: u64,
-    order: Vec<String>,
-}
-
 #[derive(Default)]
 pub struct Editor {
-    comp: Option<alternatives::Comparison>,
     pub(crate) saves: saves::Saves,
     pub(crate) failed: String,
     pub(crate) needs_refresh: bool,
@@ -94,46 +84,5 @@ impl Studio {
             return;
         }
         self.queue_page(cmd);
-    }
-    pub(super) fn remember_navigation(&mut self) {
-        let Some(s) = self.song.as_ref().filter(|s| s.pages.is_some()) else {
-            return;
-        };
-        self.navigation.insert(
-            s.workspace.clone(),
-            Navigation {
-                token: s.token.clone(),
-                range: self.range,
-                position: self.position,
-                order: self.order.clone(),
-            },
-        );
-    }
-
-    pub(super) fn restore_navigation(&mut self, s: &Song) {
-        if s.pages.is_none() {
-            return;
-        }
-        let Some(nav) = self
-            .navigation
-            .remove(&s.workspace)
-            .filter(|n| n.token == s.token)
-        else {
-            if fl::agent_workspace(s)
-                || s.links
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|l| l["role"] == "main")
-            {
-                self.range = None;
-                self.position = 0;
-                self.order.clear();
-            }
-            return;
-        };
-        self.position = nav.position;
-        self.range = nav.range;
-        self.order = nav.order;
     }
 }

@@ -51,7 +51,7 @@ fn shows(d: &mut Desktop, text: &str) -> bool {
 
 /// Holds SQLite's writer lock, so saves wait.
 fn lock_writer(d: &Desktop) -> rusqlite::Connection {
-    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     db
 }
@@ -365,7 +365,7 @@ fn a_strip_mutes_solos_pans_and_renames_with_one_edit_each() {
 #[test]
 fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
     let mut d = open();
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let saved_score = || philoop::snapshot(&path, None).unwrap()["score"].clone();
     let before = saved_score();
     let original = d.reference();
@@ -512,7 +512,8 @@ fn late_ride_under_writer_lock() {
     assert_eq!(token(&d).rsplit('.').next(), Some("1"));
     let after = d.reference();
     assert!(original != after);
-    // Its one edit undoes and redoes across a reopen.
+    // Its one edit undoes and redoes across a reopen after saving.
+    d.save_song();
     for (op, expected) in [("undo", &original), ("redo", &after)] {
         let current = token(&d);
         d.app
@@ -521,6 +522,7 @@ fn late_ride_under_writer_lock() {
         d.app.send(json!({"op":op}));
         settle(&mut d, &current);
         assert!(&d.reference() == expected);
+        d.save_song();
     }
 }
 
@@ -567,7 +569,7 @@ fn pending_rides_rejected_while_held() {
     d.wait(|s| !s.control.as_ref().unwrap().preparing());
     settle_loop(&mut d, 4096);
     let reference = d.pull(4096);
-    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'synthetic rejection'); END; BEGIN IMMEDIATE").unwrap();
     drag(&mut d, "mixer-fader-1", vec2(0., 30.));
     let a = at(&d, "mixer-fader-1");
@@ -588,7 +590,7 @@ fn pending_rides_rejected_while_held() {
 fn escape_cancels_ride_in_actual_selected_loop() {
     for pending in [false, true] {
         let mut d = open();
-        let path = d.dir.path().join("test.sqlite");
+        let path = d.workspace();
         let v = philoop_music::project_with_registry(
             &path,
             json!({"op":"preview","expected":token(&d),"start":672000,"stop":676096,
@@ -1105,7 +1107,7 @@ fn rack_bypass_wrap_does_not_capture_the_dry_hit() {
 fn private_loop_bypass_cancel_and_commit() {
     let (mut d, x) = signal(true);
     rack(&mut d);
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let mut desk = philoop::Desk::default();
     let opened = desk
         .request(&json!({"op":"open","path":path}), false)
@@ -1332,7 +1334,8 @@ fn reviewer_double() {
     let second = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap();
     assert!(second > first);
     assert!(token(&d).ends_with(".2"));
-    // Each is its own edit, undone in turn after a reopen.
+    // Each is its own edit, undone in turn after saving and reopening.
+    d.save_song();
     for expected in [first, 0.76] {
         let old = token(&d);
         d.app
@@ -1343,66 +1346,7 @@ fn reviewer_double() {
         let actual = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap();
         eprintln!("reopened undo gain {actual}");
         assert_eq!(actual, expected);
-    }
-}
-
-#[test]
-fn musician_can_reverse_a_private_route_after_takeover() {
-    let mut d = open();
-    let path = d.dir.path().join("test.sqlite");
-    let base = philoop::snapshot(&path, None).unwrap();
-    let mut client = philoop::Desk::default();
-    let mut call = |q: Value| client.request(&q, false).unwrap();
-    call(json!({"op":"open","path":path}));
-    let pair = call(json!({"op":"fork","paired":true,"token":base["token"]}));
-    let peer = pair["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["role"] == "agent")
-        .unwrap();
-    let agent = path.with_file_name(peer["name"].as_str().unwrap());
-    let before = call(json!({"op":"open","path":agent}));
-    let head = &before["token"];
-    // The agent takes Glass Keys' Colour filter out, privately, and keeps
-    // it: a bypass in its slot.
-    call(json!({"op":"start_monitor","token":head,"visits":[[4096,8192]],"repeat":true}));
-    call(
-        json!({"op":"audition","token":head,"gesture":"dry","edits":[{"path":["tracks","4","effects"],"value":[]}]}),
-    );
-    let dry = call(json!({"op":"commit","token":head,"gesture":"dry"}));
-    call(json!({"op":"stop_monitor","token":dry["token"]}));
-    assert_ne!(dry["digest"], before["digest"]);
-    for (key, want) in [(Key::Z, &before), (Key::Y, &dry)] {
-        d.app.send(json!({"op":"open","take":true,"path":agent}));
-        d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
-        d.frame(vec![]);
-        if key == Key::Z {
-            // The musician sees it in the Mixer, Colour bypassed in slot 1.
-            front(&mut d);
-            click(&mut d, "mixer-4");
-            assert_eq!(effects(&d, "4"), json!([]));
-            assert!(shows(&mut d, "colour"));
-        }
-        let prior = token(&d);
-        d.key(key, Modifiers::COMMAND);
-        settle(&mut d, &prior);
-        assert_eq!(
-            philoop::snapshot(&agent, None).unwrap()["digest"],
-            want["digest"]
-        );
-        assert_eq!(
-            philoop::snapshot(&path, None).unwrap()["digest"],
-            base["digest"]
-        );
-        assert_eq!(
-            philoop::snapshot(
-                std::path::Path::new(pair["workspace"].as_str().unwrap()),
-                None
-            )
-            .unwrap()["digest"],
-            pair["digest"]
-        );
+        d.save_song();
     }
 }
 

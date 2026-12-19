@@ -1630,16 +1630,9 @@ impl Studio {
         for menu in menus {
             self.apply_clip_menu(d, menu);
         }
-        // The song position, as FL Studio's Playlist shows it in PAT too,
-        // and the agent's while following.
+        // The song position, as FL Studio's Playlist shows it in PAT too.
         let x = v.x(tick_of(d, self.position));
         p.rule(pos2(x, v.grid.top()), pos2(x, v.grid.bottom()), ACCENT);
-        if let Some(frame) = self.fl.agent_frame.filter(|_| self.fl.following) {
-            let x = v.x(tick_of(d, frame));
-            p.rule(pos2(x, v.grid.top()), pos2(x, v.grid.bottom()), COLORS[2]);
-            self.pages
-                .probe("agent-playhead", pos2(x, v.grid.top() + 8.));
-        }
     }
 
     fn apply_clip_menu(&mut self, d: &Pages, menu: Menu) {

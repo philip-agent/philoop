@@ -55,7 +55,11 @@ impl Desktop {
         let ctx = Context::default();
         let app = Studio::start(
             &ctx,
-            json!({"op":"open","path":dir.path().join("test.sqlite")}),
+            json!({
+                "op": "open",
+                "path": dir.path().join("test.sqlite"),
+                "work_root": dir.path().join("Working"),
+            }),
             output,
         )
         .unwrap();
@@ -65,6 +69,15 @@ impl Desktop {
         d.frame(vec![]);
         d.check();
         d
+    }
+    pub(super) fn workspace(&self) -> PathBuf {
+        self.app.song.as_ref().unwrap().workspace.clone()
+    }
+    pub(super) fn save_song(&mut self) {
+        self.key(Key::S, Modifiers::COMMAND);
+        self.wait(|a| !a.saving && !a.bridge.unsettled());
+        self.frame(vec![]);
+        self.check();
     }
     fn check(&self) {
         if let Dialog::Error(ref message) = self.app.dialog {
@@ -195,7 +208,7 @@ impl Desktop {
     }
     fn peer(&mut self, track: &str, gain: &str) {
         let token = self.app.song.as_ref().unwrap().token.clone();
-        fixtures::gain(self.dir.path(), track, gain);
+        fixtures::gain(&self.workspace(), track, gain);
         let observed = Instant::now();
         self.wait(|a| a.song.as_ref().unwrap().token != token && !a.reloading);
         eprintln!(
@@ -208,7 +221,7 @@ impl Desktop {
         self.check();
     }
     fn reference(&self) -> Vec<[f32; 2]> {
-        let path = self.dir.path().join("test.sqlite");
+        let path = self.workspace();
         let v = philoop::snapshot(&path, None).unwrap();
         self.render(v["frames"].as_u64().unwrap())
     }
@@ -251,7 +264,7 @@ impl Desktop {
     }
     /// A fresh render from zero, which can run past the end of the song.
     fn render(&self, stop: u64) -> Vec<[f32; 2]> {
-        let path = self.dir.path().join("test.sqlite");
+        let path = self.workspace();
         let v = philoop::snapshot(&path, None).unwrap();
         philoop_music::render(
             &path,
@@ -508,12 +521,14 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     );
     assert_eq!(d.status()["token"], token);
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 1.);
-    let version = d.dir.path().join("copy.json");
+    let copy = d.dir.path().join("copy.sqlite");
     let source = std::fs::read(d.dir.path().join("sound.rs")).unwrap();
-    d.app.send(json!({"op":"publish","path":version}));
-    d.wait(|app| app.status.contains("copy.json"));
-    let published: Value = serde_json::from_slice(&std::fs::read(&version).unwrap()).unwrap();
-    let score = &published["metadata"]["arrangement"]["score"];
+    d.app.probes.save_path = Some(copy.clone());
+    d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+    d.wait(|app| !app.saving && !app.bridge.unsettled());
+    d.check();
+    let saved = philoop::snapshot(&copy, None).unwrap();
+    let score = &saved["score"];
     assert_eq!(score["instruments"]["p"]["params"]["depth"], 0.05);
     assert_eq!(score["instruments"]["p"]["source"], "sound.rs");
     assert_eq!(

@@ -43,6 +43,7 @@ fn typed_python_panel() {
         json!({"op":"add_channel","token":new["token"],"kind":"instrument","voice":"Glass Keys","id":"01"}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     let old_source = field_text(&new["score"]["instruments"]["01"]["source"]);
     let starter_file = path.parent().unwrap().join(&old_source);
     let old_bytes = fs::read(&starter_file).unwrap();
@@ -187,7 +188,7 @@ fn typed_python_panel() {
     assert_eq!(d.status()["playing"], false);
     assert_eq!(fs::read(starter_file).unwrap(), old_bytes);
     assert_eq!(fs::read(file).unwrap(), original.as_bytes());
-    let texts: Vec<_> = fs::read_dir(d.dir.path())
+    let texts: Vec<_> = fs::read_dir(d.workspace().parent().unwrap())
         .unwrap()
         .flatten()
         .map(|p| p.path())
@@ -217,6 +218,7 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
         ]}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     let keys = hear(&mut d);
     panel(&mut d);
     assert_eq!(d.app.bench.source, philoop::starter::SOURCE);
@@ -331,7 +333,7 @@ fn typed_python_build_keeps_new_input_on_success_and_failure() {
         } else {
             assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
             assert_ne!(token(&d), old);
-            let view = philoop::snapshot(&d.dir.path().join("test.sqlite"), None).unwrap();
+            let view = philoop::snapshot(&d.workspace(), None).unwrap();
             assert_eq!(
                 view["score"]["instruments"]["keys"]["spec"]["source"],
                 original

@@ -228,7 +228,8 @@ fn stock_default_release_pin_and_drag() {
     ]}));
     settle(&mut d, &prior);
     let path = d.dir.path().join("test.sqlite");
-    let base = philoop::snapshot(&path, None).unwrap();
+    let ws = d.workspace();
+    let base = philoop::snapshot(&ws, None).unwrap();
     let original = d.reference();
     let mut film = motion::Film("panel", 0);
     // Its channel button opens its window, and selects it with its insert.
@@ -249,7 +250,7 @@ fn stock_default_release_pin_and_drag() {
     film.snap(&mut d, "More parameters · defaults shown without edits");
     click(&mut d, "pin-release");
     settle(&mut d, &t);
-    let pinned = philoop::snapshot(&path, None).unwrap();
+    let pinned = philoop::snapshot(&ws, None).unwrap();
     assert_eq!(
         pinned["score"]["playlist"]["panels"]["low"]["pins"],
         json!(["attack", "release"])
@@ -267,6 +268,7 @@ fn stock_default_release_pin_and_drag() {
         &mut d,
         "Release lengthened · new tail audible after frame 10800",
     );
+    d.save_song();
     for (key, want) in [(Key::Z, &original), (Key::Y, &changed), (Key::Z, &original)] {
         d.app.send(json!({"op":"open","path":path}));
         d.wait(|a| !a.opening() && !a.reloading && !a.bridge.unsettled());
@@ -282,6 +284,7 @@ fn stock_default_release_pin_and_drag() {
         d.key(key, Modifiers::COMMAND);
         settle(&mut d, &before);
         assert!(d.reference() == *want);
+        d.save_song();
     }
     assert_eq!(
         philoop::snapshot(&path, None).unwrap()["score"],
@@ -319,7 +322,7 @@ fn typed_flare_default_control_on_real_panel() {
     let opened = call(json!({"op":"inspect"}));
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"open","path":path}),
+        json!({"op":"open","path":path,"work_root":dir.path().join("Working")}),
         Output::Manual,
     )
     .unwrap();
@@ -421,6 +424,7 @@ fn typed_flare_default_control_on_real_panel() {
         serde_json::from_value(render["targets"][render["target"].as_str().unwrap()].clone())
             .unwrap();
     compare(&changed, &expected);
+    d.save_song();
     for (key, want) in [(Key::Z, &original), (Key::Y, &changed)] {
         d.app.send(json!({"op":"open","path":path}));
         enter(&mut d);
@@ -430,6 +434,7 @@ fn typed_flare_default_control_on_real_panel() {
         let shown = view(&d, "low");
         assert!((shown - if key == Key::Z { 0.3 } else { edge }).abs() < 1e-6);
         compare(&hear(&mut d), want);
+        d.save_song();
         film.snap(
             &mut d,
             &format!("Reopened · Ctrl+{key:?} · edge {shown:.3} · 8192 reference frames match"),
@@ -477,7 +482,7 @@ fn a_real_slow_read_does_not_block_the_next_hit() {
     click(&mut d, "steps-kick-2");
     saved(&mut d);
     assert_eq!(hits(&d), 14);
-    let db = rusqlite::Connection::open(d.dir.path().join("test.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("BEGIN EXCLUSIVE").unwrap();
     click(&mut d, "inspect-sound");
     assert!(d.app.bench.busy);
@@ -624,17 +629,20 @@ fn switching_project_allows_a_new_inspection_with_the_same_track_id() {
     let (tx, rx) = hold(&mut d);
     let old = inspect(&mut d, &rx);
     let path = d.dir.path().join("another.sqlite");
-    d.app
-        .send(json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}));
+    d.app.send(json!({
+        "op": "new",
+        "playlist": true,
+        "demo": true,
+        "bpm": 120,
+        "path": path,
+        "work_root": d.dir.path().join("Working"),
+    }));
     d.check();
     let opened = next(&rx);
     assert!(opened.opened);
     tx.send(opened).unwrap();
     d.wait(|s| !s.opening() && !s.reloading);
-    assert_eq!(
-        d.app.song.as_ref().unwrap().workspace,
-        path.canonicalize().unwrap()
-    );
+    assert_eq!(d.app.saved_path, Some(path.canonicalize().unwrap()));
     // The new song's Glass Keys has the same ID and insert.
     open_window(&mut d, "keys");
     let new = inspect(&mut d, &rx);
@@ -690,7 +698,7 @@ fn a_peer_advance_invalidates_the_original_read() {
     let mut d = controls();
     let (tx, rx) = hold(&mut d);
     let read = inspect(&mut d, &rx);
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let mut peer = philoop::Desk::default();
     peer.request(&json!({"op":"open","path":path}), false)
         .unwrap();

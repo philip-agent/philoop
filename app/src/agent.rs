@@ -60,27 +60,19 @@ fn bars(p: &Painter, wave: Rect, peaks: &[f32], recording: bool, played: Option<
 }
 
 #[derive(Default)]
-struct TakeSession {
-    request: String,
-    notes: Vec<AudioNote>,
-    turns: Vec<Turn>,
-    history: Vec<String>,
-}
-
-#[derive(Default)]
 pub struct Agent {
     pub running: bool,
     // Send was clicked and the harness is checking the message. It runs as
     // soon as the check succeeds.
     pub sending: bool,
-    // The Agent window shows this take's changes in place of the conversation.
+    // The Agent window shows this song's changes in place of the conversation.
     pub(crate) changes: bool,
     history: Vec<String>,
     request: String,
     // Recorded attachments in order. They go with Send or Save file, never alone.
     pub notes: Vec<AudioNote>,
     pub input: Input,
-    // This take's conversation, and the context of the message being sent.
+    // This song's conversation, and the context of the message being sent.
     turns: Vec<Turn>,
     context: Option<String>,
     // The audio note file playing on the output, and since when.
@@ -91,7 +83,6 @@ pub struct Agent {
     installing: Option<String>,
     notice: Option<(bool, String)>,
     whole_for: Option<Scope>,
-    sessions: std::collections::HashMap<PathBuf, TakeSession>,
 }
 
 impl Agent {
@@ -115,60 +106,17 @@ impl Agent {
         self.notes.iter().any(AudioNote::recording)
     }
 
-    /// Takes that moved keep their conversations.
-    pub fn relocate(&mut self, to: impl Fn(&Path) -> Option<PathBuf>) {
-        self.sessions = std::mem::take(&mut self.sessions)
-            .into_iter()
-            .map(|(path, session)| (to(&path).unwrap_or(path), session))
-            .collect();
-    }
-
-    /// The draft follows each take like its text. A recording in progress
-    /// stops first, so the microphone never stays open out of view.
-    pub fn switch(
-        &mut self,
-        previous: Option<&Song>,
-        song: &Song,
-        same_song: bool,
-    ) -> Option<String> {
+    /// Clear the draft and conversation when another song opens. A recording
+    /// in progress stops first, so the microphone never stays open out of view.
+    pub fn switch(&mut self) -> Option<String> {
         let error = self.finish_recording();
         self.playing = None;
         self.context = None;
-        if same_song {
-            if let Some(old) = previous {
-                self.sessions.insert(
-                    old.workspace.clone(),
-                    TakeSession {
-                        request: self.request.clone(),
-                        notes: self
-                            .notes
-                            .iter()
-                            .filter_map(|n| n.duplicate().ok())
-                            .collect(),
-                        turns: std::mem::take(&mut self.turns),
-                        history: std::mem::take(&mut self.history),
-                    },
-                );
-            }
-        } else {
-            self.sessions.clear();
-            self.request.clear();
-            self.notes.clear();
-            self.turns.clear();
-        }
         self.whole_for = None;
-        let state = self
-            .sessions
-            .remove(&song.workspace)
-            .unwrap_or_else(|| TakeSession {
-                request: self.request.clone(),
-                notes: std::mem::take(&mut self.notes),
-                ..Default::default()
-            });
-        self.request = state.request;
-        self.notes = state.notes;
-        self.history = state.history;
-        self.turns = state.turns;
+        self.request.clear();
+        self.notes.clear();
+        self.turns.clear();
+        self.history.clear();
         error
     }
 
@@ -338,37 +286,30 @@ impl Studio {
             #[cfg(test)]
             let path = s.workspace.with_file_name("request.json");
             #[cfg(not(test))]
-            let Some(path) = FileDialog::new()
-                .set_directory(s.workspace.parent().unwrap())
-                .set_file_name("Idea.philoop.json")
-                .set_title("Save request beside the song")
-                .add_filter("JSON", &["json"])
-                .save_file()
-            else {
+            let Some(path) = ({
+                let mut dialog = match self.saved_path.as_deref().and_then(Path::parent) {
+                    Some(dir) => FileDialog::new().set_directory(dir),
+                    None => FileDialog::new(),
+                };
+                dialog = dialog
+                    .set_file_name("Idea.philoop.json")
+                    .set_title("Save request")
+                    .add_filter("JSON", &["json"]);
+                dialog.save_file()
+            }) else {
                 return;
             };
             let mut cmd = self.agent.compose(scope);
             cmd["op"] = json!("handoff");
             cmd["path"] = json!(path);
             self.send(cmd);
-        } else if let Some(mut cmd) = self.agent.review_request(scope) {
+        } else if let Some(cmd) = self.agent.review_request(scope) {
             if self.agent.sending {
                 return;
             }
             if self.exporting {
                 self.dialog = Dialog::Error("Let the WAV export finish first.".into());
                 return;
-            }
-            if s.pages.is_some() {
-                let links = s.links.as_array().into_iter().flatten();
-                if links.clone().any(|l| l["role"] == "main") {
-                    if let Some(peer) = links.clone().find(|l| l["role"] == "agent") {
-                        cmd["paired_agent"] = peer["identity"].clone();
-                    }
-                    // In the agent workspace, a message resumes the current take.
-                } else {
-                    cmd["private_take"] = json!(true);
-                }
             }
             // Label the message with what it was about once it is sent.
             let (detail, span) = scope.detail(s);
@@ -456,7 +397,7 @@ impl Studio {
                 p.label(
                     pos2(x, top + 34.),
                     Align2::LEFT_CENTER,
-                    "Edits to this take will appear here.",
+                    "Edits to this song will appear here.",
                     13.,
                     QUIET,
                 );
@@ -564,12 +505,6 @@ impl Studio {
                     ui.label(RichText::new("Start a conversation").size(16.).strong().color(WHITE));
                     ui.add_space(3.);
                     ui.label(RichText::new("Describe a change or record an audio note, then send it. Replies appear here, and each new message reaches the agent with the conversation so far.").size(14.).color(QUIET));
-                    ui.add_space(14.);
-                    ui.label(RichText::new("Try another take").size(16.).strong().color(WHITE));
-                    ui.add_space(3.);
-                    ui.label(RichText::new("A new take keeps this version intact and inherits the song folder’s permissions. Anyone who can read the new database can access its copies of current audio and processor files.").size(14.).color(QUIET));
-                    ui.add_space(8.);
-                    if ui.button(format!("{}   New take",ph::PLUS)).clicked(){self.new_take(s);}
                 }
             });
         });

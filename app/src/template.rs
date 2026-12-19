@@ -35,14 +35,6 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
     );
     let mut score = json!({"tempo":tempo["tempo"],"tracks":{},"takes":{},"clips":{},"regions":{},"instruments":{},"effects":{},"notes":{}});
     let root = path.parent().unwrap();
-    let original = path.with_file_name(format!(
-        "{} - original.json",
-        path.file_stem().unwrap().to_string_lossy()
-    ));
-    ensure!(
-        original.symlink_metadata().is_err(),
-        "Original already exists. Choose another name."
-    );
     let media = format!("philoop-{}", Uuid::new_v4().simple());
     let dir = root.join(&media);
     fs::create_dir(&dir)?;
@@ -77,10 +69,9 @@ pub fn create(path: &Path, cmd: &Value) -> Result<()> {
             score["instruments"][id] = json!({"op":"native","source":format!("{media}/Starter.rs"),"params":{"voice":voice,"delay":beat(0.75)?}});
         }
     }
-    let view = music::project(
+    music::project(
         path,
         json!({"op":"create","rate":RATE,"score":score,"files":files,"shared":true}),
     )?;
-    publish_song(path, field(&view, "token")?, &original)?;
     Ok(())
 }

@@ -63,8 +63,8 @@ fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::R
     })
 }
 
-/// What follows once the musician has saved an untitled song or chosen not
-/// to, as after FL Studio's "Save changes?".
+/// What follows once the musician has saved changes or chosen not to, as
+/// after FL Studio's "Save changes?".
 #[derive(PartialEq, Clone, Debug)]
 enum Next {
     Close,
@@ -78,8 +78,8 @@ enum Dialog {
     None,
     Settings,
     Sources,
-    Open(PathBuf, String, String),
-    /// Save changes to the untitled song before what follows?
+    Open(PathBuf, String),
+    /// Save changes to the open song before what follows?
     Unsaved(Next),
     Export,
     /// PATTERNS › Rename: the current pattern's new name.
@@ -100,10 +100,8 @@ struct Failures {
 
 struct Studio {
     pages: pages::Editor,
-    navigation: std::collections::HashMap<PathBuf, pages::Navigation>,
     bridge: Bridge,
     bench: bench::Bench,
-    benches: std::collections::HashMap<PathBuf, bench::Bench>,
     song: Option<Arc<Song>>,
     playing: bool,
     // The session's dropout count when this playback began.
@@ -135,24 +133,27 @@ struct Studio {
     /// FL Studio's workspace: its windows and what they share.
     fl: fl::Fl,
     tempo: tempo::Tempo,
-    /// Philoop's home, where untitled songs wait for their first save.
+    /// Philoop's home, where desktop working folders live while a song is open.
     home: Option<PathBuf>,
-    /// The folder of the open song while it is untitled.
-    untitled: Option<PathBuf>,
-    /// The folder of a new untitled song that is opening.
-    creating: Option<PathBuf>,
-    /// An untitled song to delete once another song has opened.
-    discard: Option<PathBuf>,
-    /// A first save asked for in this frame, and what follows it.
-    save_request: Option<Option<Next>>,
-    /// What follows once the untitled song has been saved.
+    /// The isolated working folder for the open song. Deleted on song switch or close.
+    working: Option<philoop::untitled::Working>,
+    /// The saved `.sqlite` path on disk, or `None` while the song is untitled.
+    saved_path: Option<PathBuf>,
+    /// The score digest that was last opened or saved to disk (for dirty detection).
+    saved_digest: Option<String>,
+    /// True while a `save_song` snapshot is being written to disk.
+    saving: bool,
+    /// Set once the musician explicitly confirmed closing without saving.
+    force_close: bool,
+    /// A Save or Save as… requested in this frame: `(after_save, force_prompt)`.
+    save_request: Option<(Option<Next>, bool)>,
+    /// What follows once Save finishes.
     after_save: Option<Next>,
     /// What Export does after the end. Like FL Studio's export settings,
     /// the last choice is remembered for the next launch.
     tail: philoop_music::length::Tail,
     /// Where that choice is kept. Tests and checks keep none.
     settings: Option<PathBuf>,
-    takes: Vec<PathBuf>,
     agent: agent::Agent,
     #[cfg(test)]
     probes: rehearsal::Probes,
@@ -170,27 +171,22 @@ struct Studio {
     projection_token: String,
 }
 
-/// Open the song or project named on the command line.
+impl Drop for Studio {
+    fn drop(&mut self) {
+        if let Some(control) = self.control.take() {
+            control.close();
+        }
+        self.bridge.close();
+        self.working.take();
+    }
+}
+
+/// Open the song named on the command line.
 fn startup(path: std::ffi::OsString) -> std::io::Result<Value> {
     let path = path
         .to_str()
         .ok_or_else(|| std::io::Error::other("Invalid project path"))?;
-    let op = if std::path::Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
-    {
-        "open"
-    } else {
-        "inspect"
-    };
-    Ok(json!({"op":op,"path":path}))
-}
-
-/// A new untitled Playlist song in its own folder under `home`.
-fn new_untitled(home: &std::path::Path) -> anyhow::Result<(PathBuf, Value)> {
-    let folder = philoop::untitled::folder(home)?;
-    let path = philoop::untitled::workspace(&folder);
-    Ok((folder, json!({"op":"new","playlist":true,"path":path})))
+    Ok(json!({"op":"open","path":path}))
 }
 /// What Philoop kept for the next launch, if anything.
 fn saved_settings(settings: &std::path::Path) -> Option<Value> {
@@ -242,9 +238,13 @@ impl Studio {
 }
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        // Recordings that a crash left behind go before any new ones.
+        // Recordings and working folders that a crash left behind go first.
         philoop::note::reclaim(&std::env::temp_dir());
+        philoop::untitled::reclaim(&philoop::untitled::fallback_root());
         let home = philoop::home().ok();
+        if let Some(home) = &home {
+            philoop::untitled::reclaim(&philoop::untitled::root(home));
+        }
         let mut studio = Self::launch(
             ctx,
             std::env::args_os().nth(1),
@@ -264,25 +264,15 @@ impl Studio {
         home: Option<PathBuf>,
         output: philoop_music::Output,
     ) -> std::io::Result<Self> {
-        let (open, creating, failed) = match (path, home.as_deref()) {
-            (Some(path), _) => (startup(path)?, None, None),
-            (None, Some(home)) => match new_untitled(home) {
-                Ok((folder, open)) => (open, Some(folder), None),
-                Err(e) => (Value::Null, None, Some(format!("{e:#}"))),
-            },
-            (None, None) => (
-                Value::Null,
-                None,
-                Some("Set PHILOOP_HOME to a writable folder for new songs.".into()),
-            ),
+        let mut open = match path {
+            Some(path) => startup(path)?,
+            None => json!({"op":"new","playlist":true,"untitled":true}),
         };
+        if let Some(home) = home.as_deref() {
+            open["work_root"] = json!(philoop::untitled::root(home));
+        }
         let mut studio = Self::start(ctx, open, output)?;
         studio.home = home;
-        studio.creating = creating;
-        if let Some(e) = failed {
-            studio.status = "Create a new song or open an existing project.".into();
-            studio.dialog = Dialog::Error(format!("Could not start a new song. {e}"));
-        }
         Ok(studio)
     }
     fn start(ctx: &Context, open: Value, output: philoop_music::Output) -> std::io::Result<Self> {
@@ -295,7 +285,6 @@ impl Studio {
             pages: Default::default(),
             bridge,
             bench: Default::default(),
-            benches: Default::default(),
             song: None,
             playing: false,
             dropouts_before: None,
@@ -323,15 +312,15 @@ impl Studio {
             fl: Default::default(),
             tempo: Default::default(),
             home: None,
-            untitled: None,
-            creating: None,
-            discard: None,
+            working: None,
+            saved_path: None,
+            saved_digest: None,
+            saving: false,
+            force_close: false,
             save_request: None,
             after_save: None,
             tail: Default::default(),
             settings: None,
-            navigation: Default::default(),
-            takes: vec![],
             agent: agent::Agent::new(),
             #[cfg(test)]
             probes: Default::default(),
@@ -354,18 +343,17 @@ impl Studio {
         let Some(mut ev) = self.bridge.settle(ev) else {
             return;
         };
-        if let Some(report) = ev.comparison.take() {
-            if self
-                .song
-                .as_ref()
-                .is_some_and(|s| s.token == report["token"])
-            {
-                self.pages.compare(report);
-            }
+        if ev.save_finished {
+            self.saving = false;
         }
-        if let Some(links) = ev.links.take() {
+        if let Some(saved_path) = ev.saved_song.take() {
+            self.saved_path = Some(saved_path.clone());
+            self.saved_digest = ev.saved_digest.take();
             if let Some(s) = self.song.as_mut().and_then(Arc::get_mut) {
-                s.links = links;
+                if let Some(title) = ev.title.take() {
+                    s.title = title;
+                }
+                s.saved_path = Some(saved_path);
             }
         }
         if ev.inspection_id.is_some() {
@@ -417,22 +405,19 @@ impl Studio {
             self.reloading = false;
             self.pages.needs_refresh = false;
             if ev.opened {
-                // A saved untitled song is the same song in its new place.
-                if let Some(moved) = ev.moved.take() {
-                    self.relocate(&moved);
-                }
                 self.tempo = Default::default();
-                if let Some(old) = &self.song {
-                    self.bench.cancel_read();
-                    self.bench.retired = None;
-                    self.benches
-                        .insert(old.workspace.clone(), std::mem::take(&mut self.bench));
-                }
-                self.bench = self.benches.remove(&s.workspace).unwrap_or_default();
+                self.bench = Default::default();
                 self.stop();
                 self.cancel_preview();
                 self.reference_epoch = None;
-                self.follow_untitled(&s.workspace);
+                // Release the previous session before dropping its working copy.
+                if let Some(control) = self.control.take() {
+                    control.close();
+                }
+                self.working = ev.working.take();
+                self.saved_path = s.saved_path.clone();
+                self.saved_digest = Some(s.digest.clone());
+                self.force_close = false;
                 self.control = Some(session::Control::open(
                     self.ctx.clone(),
                     &s.workspace,
@@ -450,7 +435,8 @@ impl Studio {
                 s.redo = false;
                 self.visit = 0;
             } else if let Some(old) = &self.song {
-                s.links = old.links.clone();
+                s.title = old.title.clone();
+                s.saved_path = old.saved_path.clone();
                 if ev.refresh {
                     if let Some([undo, redo]) = s.history.take() {
                         self.pages.restore_history(undo, redo);
@@ -479,36 +465,17 @@ impl Studio {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
             if ev.opened {
-                // History and in-flight drags belong to one workspace even
-                // when a take shares the original timeline.
-                if ev.take {
-                    self.remember_navigation();
-                } else {
-                    self.navigation.clear();
-                }
                 self.pages = Default::default();
                 if let Some([undo, redo]) = s.history.take() {
                     self.pages.restore_history(undo, redo);
                 }
-                let same_song = ev.take && self.song.as_ref().is_some_and(|old| old.rate == s.rate);
-                if !same_song {
-                    self.takes.clear();
-                    self.position = 0;
-                    self.range = None;
-                    self.order.clear();
-                    self.fl_opened(&s);
-                }
-                if same_song {
-                    self.restore_navigation(&s);
-                }
-                if let Some(e) = self.agent.switch(self.song.as_deref(), &s, same_song) {
+                self.position = 0;
+                self.range = None;
+                self.order.clear();
+                self.fl_opened(&s);
+                if let Some(e) = self.agent.switch() {
                     self.dialog = Dialog::Error(e);
                 }
-                if !self.takes.contains(&s.workspace) {
-                    self.takes.push(s.workspace.clone());
-                }
-                // Follow Agent starts in an agent's take.
-                self.fl.following = fl::agent_workspace(&s);
             } else if let Some(previous) = &self.song {
                 self.agent.record(previous, &s, ev.status.as_deref());
             }
@@ -518,6 +485,12 @@ impl Studio {
             if stop_order {
                 self.send(json!({"op":"stop"}));
             }
+        } else if !ev.save_finished {
+            if let Some(digest) = ev.digest.take() {
+                if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
+                    song.digest = digest;
+                }
+            }
         }
         if let Some(error) = ev.studio_error {
             self.bench.busy = false;
@@ -526,9 +499,13 @@ impl Studio {
             self.dialog = Dialog::Sources;
         }
         if let Some(data) = ev.studio {
+            let mut studio_digest = None;
             if let Some(song) = self.song.as_ref() {
                 let loading = data["sources"].is_array();
                 let saved = data["token"].is_string() && !loading;
+                if saved {
+                    studio_digest = data["digest"].as_str().map(str::to_owned);
+                }
                 if saved && data["changed"] == true && data["base"] == song.token {
                     self.bench.retired = Some(song.token.clone());
                 }
@@ -542,6 +519,11 @@ impl Studio {
                     self.dialog = Dialog::Sources
                 } else if saved {
                     self.dialog = Dialog::None
+                }
+            }
+            if let Some(digest) = studio_digest {
+                if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
+                    song.digest = digest;
                 }
             }
         }
@@ -588,15 +570,8 @@ impl Studio {
             self.exporting = false;
         }
         if let Some(e) = ev.error {
-            if ev.load_id.is_some() {
-                // The song that was open stays, untitled or not.
+            if ev.load_id.is_some() || ev.save_finished {
                 self.after_save = None;
-                if !ev.opened {
-                    self.discard = None;
-                    if let Some(folder) = self.creating.take() {
-                        self.remove_untitled(&folder);
-                    }
-                }
             }
             if ev.refresh && self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
                 self.pages.needs_refresh = true;
@@ -613,17 +588,6 @@ impl Studio {
                 self.failures.resume = Some(Dialog::Sources);
             }
             self.dialog = Dialog::Error(e);
-        }
-        if let Some(report) = ev.report {
-            let digest = report["project_sha256"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let details = format!(
-                "{} Hz    •    {} frames\nFiles    {}\nExecutable nodes    {}",
-                report["rate"], report["frames"], report["files"], report["executable"]
-            );
-            self.dialog = Dialog::Open(ev.path, digest, details);
         }
     }
 
@@ -843,7 +807,7 @@ impl Studio {
                     Key::Z => self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}})),
                     Key::Y => self.send(json!({"op":"redo"})),
                     Key::S if modifiers.shift => self.save_as(s),
-                    Key::S => self.publish(s),
+                    Key::S => self.save_song(None),
                     Key::O => self.open(),
                     Key::N => self.new_song(),
                     Key::E | Key::R if !modifiers.shift && !modifiers.alt => self.export(s),
@@ -918,6 +882,7 @@ impl Studio {
     fn close_pending(&self) -> bool {
         self.opening()
             || self.pending()
+            || self.saving
             || self.bridge.unsettled()
             || self.agent.running
             || self.exporting
@@ -945,6 +910,8 @@ impl Studio {
         }
         if self.agent.running {
             "Listening revoked. Waiting for the harness to exit."
+        } else if self.saving {
+            "Waiting for the song to save. Close again when it finishes."
         } else if self.exporting {
             "Waiting for WAV export. Close again when it finishes."
         } else if self.opening() {
@@ -965,9 +932,8 @@ impl Studio {
         if !self.close_pending() {
             self.closing = false;
         }
-        // Once the untitled song is saved and open again, go on with what
-        // asked for the save.
-        if self.untitled.is_none() && !self.close_pending() {
+        // Once Save finishes, go on with what waited for it (Close, New, Open).
+        if !self.saving && !self.close_pending() {
             if let Some(next) = self.after_save.take() {
                 self.proceed(next);
             }
@@ -1028,9 +994,6 @@ impl Studio {
                     }
                 }
             });
-        if let Some(s) = &song {
-            self.take_comparison(ctx, s);
-        }
         self.dialogs(ctx, song.as_deref());
         self.finish_inspection(ctx);
         controls::finish_frame(ctx);
@@ -1056,15 +1019,13 @@ impl Studio {
             } else if !self.unconfirmed.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Dialog::Recovery;
-            } else if let Some(folder) = self.untitled.clone() {
-                // Like FL Studio, ask before an edited untitled song goes.
-                // One without edits goes with its folder.
-                if philoop::untitled::edited(&folder) {
-                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                    self.dialog = Dialog::Unsaved(Next::Close);
-                } else {
-                    self.discard_now(&folder);
-                }
+            } else if !self.force_close && self.dirty() {
+                // Like FL Studio, ask before unsaved changes go.
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.dialog = Dialog::Unsaved(Next::Close);
+            } else {
+                self.cleanup_working();
+                self.force_close = true;
             }
         }
     }
@@ -1109,10 +1070,6 @@ mod tests {
 
     #[test]
     fn a_named_song_opens_in_place_of_a_new_one() {
-        assert_eq!(
-            startup("song.json".into()).unwrap(),
-            json!({"op":"inspect","path":"song.json"})
-        );
         assert_eq!(
             startup("missing.sqlite".into()).unwrap(),
             json!({"op":"open","path":"missing.sqlite"})
