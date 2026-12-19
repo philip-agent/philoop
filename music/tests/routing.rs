@@ -6,7 +6,7 @@ use std::fs;
 #[test]
 fn disconnected_choices_stay_editable_and_require_approval_when_routed() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("song.sqlite");
+    let db = d.path().join("song.phlp");
     let v = project(
         &db,
         json!({"op":"create","score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","pitch":64,"velocity":100,"span":[0,512]}}}}),

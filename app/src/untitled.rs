@@ -86,7 +86,7 @@ impl Drop for Working {
 
 /// The song's workspace file inside a working folder.
 pub fn workspace(folder: &Path) -> PathBuf {
-    folder.join(format!("{NAME}.sqlite"))
+    folder.join(format!("{NAME}.{EXTENSION}"))
 }
 
 /// Remove working folders that checks left in the fallback root, never
@@ -176,7 +176,7 @@ fn leftover(
     let mut songs = vec![];
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
-        if sqlite(&path) && path.is_file() {
+        if is_song_path(&path) && path.is_file() {
             songs.push(path);
         }
     }
@@ -276,7 +276,7 @@ fn keep(song: &Path, backups: &Path, title: &str, at: SystemTime) -> Result<Path
             Err(e) => return Err(e.into()),
         }
     };
-    let backup = folder.join(format!("{title}.sqlite"));
+    let backup = folder.join(format!("{title}.{EXTENSION}"));
     if let Err(e) = music::save_workspace(song, &backup, false, true) {
         let _ = fs::remove_dir_all(&folder);
         return Err(e);
@@ -330,7 +330,7 @@ pub fn last_backup(backups: &Path, title: &str) -> Option<PathBuf> {
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let (of, at, n) = backup(&name)?;
-            let song = entry.path().join(format!("{title}.sqlite"));
+            let song = entry.path().join(format!("{title}.{EXTENSION}"));
             (of == title && song.is_file()).then_some(((at, n), song))
         })
         .max_by_key(|(when, _)| *when)
@@ -368,8 +368,8 @@ pub fn save(working: &Path, dest: &Path, overwrite: bool) -> Result<Value> {
     let name = dest
         .file_stem()
         .and_then(|s| s.to_str())
-        .filter(|s| sqlite(dest) && !s.trim().is_empty())
-        .context("Choose a .sqlite name for the song")?;
+        .filter(|s| is_song_path(dest) && !s.trim().is_empty())
+        .context("Choose a .phlp name for the song")?;
     let target_dir = match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -379,7 +379,7 @@ pub fn save(working: &Path, dest: &Path, overwrite: bool) -> Result<Value> {
         !target_dir.starts_with(work_dir),
         "Choose a folder outside Philoop's working directory"
     );
-    let dest = target_dir.join(format!("{name}.sqlite"));
+    let dest = target_dir.join(format!("{name}.{EXTENSION}"));
     music::save_workspace(&working, &dest, overwrite, true)
 }
 
@@ -519,11 +519,11 @@ mod tests {
         let projects = home.path().join("Projects");
         let own = projects.join("Groove");
         fs::create_dir_all(&own)?;
-        let groove = own.join("Groove.sqlite");
+        let groove = own.join("Groove.phlp");
         let saved = Desk::default().request(&json!({"op":"new","path":groove}), false)?;
         // Its working copy changed after the save, then Philoop crashed.
         let mut work = Working::create(&base)?;
-        let path = work.dir().join("Groove.sqlite");
+        let path = work.dir().join("Groove.phlp");
         music::save_workspace(&groove, &path, false, false)?;
         let mut desk = Desk::default();
         let opened = desk.request(&json!({"op":"open","path":path}), false)?;
@@ -547,7 +547,7 @@ mod tests {
             Some(own.join("Backup"))
         );
         assert_eq!(backups_for(Some(&projects), None), shared);
-        let loose = projects.join("Loose.sqlite");
+        let loose = projects.join("Loose.phlp");
         assert_eq!(backups_for(Some(&projects), Some(&loose)), shared);
         assert_eq!(backups_for(None, None), None);
         Ok(())
@@ -556,13 +556,13 @@ mod tests {
     #[test]
     fn a_first_save_gives_a_song_a_folder_of_its_own() -> Result<()> {
         let dir = Path::new("Projects");
-        let own = dir.join("Groove").join("Groove.sqlite");
-        assert_eq!(song_path(&dir.join("Groove.sqlite")), own);
+        let own = dir.join("Groove").join("Groove.phlp");
+        assert_eq!(song_path(&dir.join("Groove.phlp")), own);
         // Saving inside the song's own folder doesn't nest another.
         assert_eq!(song_path(&own), own);
         // Windows drops trailing dots from folder names, so the folder does.
-        let big = dir.join("B.I.G").join("B.I.G..sqlite");
-        assert_eq!(song_path(&dir.join("B.I.G..sqlite")), big);
+        let big = dir.join("B.I.G").join("B.I.G..phlp");
+        assert_eq!(song_path(&dir.join("B.I.G..phlp")), big);
 
         let home = tempfile::tempdir()?;
         let mut desk = Desk::default();
@@ -571,22 +571,22 @@ mod tests {
         let work = desk.take_working().context("a working folder")?;
         let save = |path: &Path| json!({"op":"save_song","path":path,"overwrite":false,"digest":opened["song"]["digest"]});
         // A save that fails takes back the folder it made.
-        let inside = song_path(&work.dir().join("Inside.sqlite"));
+        let inside = song_path(&work.dir().join("Inside.phlp"));
         assert!(desk.request(&save(&inside), true).is_err());
         assert!(!work.dir().join("Inside").exists());
         // Only a folder with somewhere to go is made.
-        let nowhere = home.path().join("No").join("Groove").join("Groove.sqlite");
+        let nowhere = home.path().join("No").join("Groove").join("Groove.phlp");
         assert!(make_folder(&nowhere).is_none());
         assert!(!home.path().join("No").exists());
         // The first save makes the song's folder and saves into it.
         let projects = home.path().join("Projects");
         fs::create_dir(&projects)?;
-        let groove = song_path(&projects.join("Groove.sqlite"));
+        let groove = song_path(&projects.join("Groove.phlp"));
         let saved = desk.request(&save(&groove), true)?;
         assert_eq!(saved["title"], "Groove");
         assert!(groove.is_file());
         assert_eq!(own_folder(&groove), groove.parent());
-        assert_eq!(own_folder(&projects.join("Loose.sqlite")), None);
+        assert_eq!(own_folder(&projects.join("Loose.phlp")), None);
         drop(desk);
         drop(work);
         Ok(())
@@ -596,7 +596,7 @@ mod tests {
     fn backups_from_one_minute_are_numbered_and_the_oldest_go() -> Result<()> {
         let home = tempfile::tempdir()?;
         let backups = home.path().join("Backup");
-        let song = home.path().join("Song.sqlite");
+        let song = home.path().join("Song.phlp");
         Desk::default().request(&json!({"op":"new","path":song}), false)?;
         let at = SystemTime::now();
         let first = keep(&song, &backups, "Song", at)?;
@@ -644,7 +644,7 @@ mod tests {
         let ws = workspace(work.dir());
         let first = desk.request(&json!({"op":"new","path":ws}), false)?;
         let dest = tempfile::tempdir()?;
-        let song = dest.path().join("My Song.sqlite");
+        let song = dest.path().join("My Song.phlp");
         let saved = save(&ws, &song, false)?;
         assert_eq!(saved["digest"], first["digest"]);
         // No loose origin or original.json files beside the saved song.
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(updated["digest"], edited["digest"]);
         assert_eq!(snapshot(&song, None)?["score"]["tempo"], json!([[0, 95]]));
         // Refuses saving inside the working directory.
-        assert!(save(&ws, &work.dir().join("Inside.sqlite"), false).is_err());
+        assert!(save(&ws, &work.dir().join("Inside.phlp"), false).is_err());
         Ok(())
     }
 }

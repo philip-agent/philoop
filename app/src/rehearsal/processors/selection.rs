@@ -5,7 +5,7 @@ use base64::Engine;
 
 fn start(long: bool) -> (Desktop, Desk, Value) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
     let first = request(&mut agent, json!({"op":"new","path":path,"bpm":153}));
     let mut voice = processor(
@@ -283,7 +283,7 @@ fn selection_late_and_superseded() {
     // Switching projects also invalidates a still-queued selection.
     let resume = d.pause_control();
     d.space();
-    let fresh = d.dir.path().join("next.sqlite");
+    let fresh = d.dir.path().join("next.phlp");
     d.app.send(json!({"op":"new","path":fresh}));
     assert!(!d.app.playing);
     resume.send(()).unwrap();
@@ -356,7 +356,7 @@ fn review_route_level_and_edit_a_dependency() {
 #[test]
 fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
     let first = request(&mut agent, json!({"op":"new","bpm":120,"path":path}));
     let first = request(

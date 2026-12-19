@@ -281,9 +281,13 @@ fn editable(path: &Path) -> Result<PathBuf> {
     philoop_engine::batch::project::editable(&p)?;
     Ok(p)
 }
-fn sqlite(path: &Path) -> bool {
+/// The file extension for Philoop song workspaces.
+pub const EXTENSION: &str = "phlp";
+
+/// Whether `path` ends with Philoop's `.phlp` song extension.
+pub fn is_song_path(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
 /// The last frame a range can reach, past the end of the song.
 fn horizon(view: &Value) -> Result<u64> {
@@ -475,7 +479,7 @@ impl Desk {
                         let title = "After Hours";
                         let dir = home()?.join("Demos").join(title);
                         fs::create_dir_all(&dir)?;
-                        editable(&dir.join(format!("{title}.sqlite")))?
+                        editable(&dir.join(format!("{title}.{EXTENSION}")))?
                     }
                 } else {
                     target()?
@@ -483,12 +487,12 @@ impl Desk {
                 let made = op == "demo" && path.try_exists()?;
                 if op == "new" || (op == "demo" && !made) {
                     ensure!(
-                        sqlite(&path) && path.symlink_metadata().is_err(),
-                        "Choose a new .sqlite name"
+                        is_song_path(&path) && path.symlink_metadata().is_err(),
+                        "Choose a new .{EXTENSION} name"
                     );
                     template::create(&path, cmd)?;
                 } else {
-                    ensure!(sqlite(&path), "Open a Philoop song (.sqlite).");
+                    ensure!(is_song_path(&path), "Open a Philoop song (.{EXTENSION}).");
                 }
                 let demo_error = || {
                     format!(
@@ -1001,7 +1005,7 @@ fn finish_import(
 fn rejected_import_removes_only_its_own_unchanged_copy() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let path = root.join("song.sqlite");
+    let path = root.join("song.phlp");
     let mut peer = Desk::default();
     let original = peer.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let dst = root.join("test.wav");
@@ -1042,7 +1046,7 @@ fn a_new_sound_takes_a_name_no_other_sound_has() -> Result<()> {
         shared.join("Samples").join("Kick.wav"),
         b"another song's kick",
     )?;
-    let song = shared.join("Song.sqlite");
+    let song = shared.join("Song.phlp");
     Desk::default().request(&json!({"op":"new","playlist":true,"path":song}), false)?;
     let wav = |name: &str, level: f32| -> Result<PathBuf> {
         let folder = dir.path().join(format!("{level}"));

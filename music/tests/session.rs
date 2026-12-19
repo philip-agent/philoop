@@ -44,7 +44,7 @@ fn fixture(root: &Path, n: usize) -> Result<()> {
         notes[i.to_string()] = json!({"instrument":"tone","pitch":50,"channel":7,"release":9,"velocity":64,"span":[512*i,512*i+128]});
     }
     philoop_music::project(
-        &root.join("w.sqlite"),
+        &root.join("w.phlp"),
         json!({"op":"create","files":{"tone.txt":format!("{:x}",Sha256::digest(PROCESSOR))},
         "score":{"tracks":{"tone":{"instruments":["tone"]},"other":{"gain":1}},"instruments":{"tone":{"op":"native","source":"tone.txt"}},"notes":notes}}),
     )?;
@@ -88,7 +88,7 @@ fn open(root: &Path, output: Output) -> Result<Session> {
         Arc::new(Kernel),
     );
     let stop = Stop::default();
-    let mut s = Session::open_native(&root.join("w.sqlite"), "test", stop)?;
+    let mut s = Session::open_native(&root.join("w.phlp"), "test", stop)?;
     s.prepare(128, output, registry)?;
     Ok(s)
 }
@@ -150,7 +150,7 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     std::fs::write(root.join("quarter.txt"), QUARTER)?;
     let spec = json!({"op":"native","source":"dual.txt"});
     philoop_music::project(
-        &root.join("w.sqlite"),
+        &root.join("w.phlp"),
         json!({"op":"create",
         "files":{"dual.txt":format!("{:x}",Sha256::digest(DUAL)),"quarter.txt":format!("{:x}",Sha256::digest(QUARTER))},
         "score":{"tracks":{"lead":{"instruments":["tone"],"effects":["half","quarter"]}},
@@ -160,7 +160,7 @@ fn identical_declarations_dispatch_by_role_and_chain_an_insert() -> Result<()> {
     let mut registry = Registry::default();
     registry.register(&format!("{:x}", Sha256::digest(DUAL)), Arc::new(Dual));
     registry.register(&format!("{:x}", Sha256::digest(QUARTER)), Arc::new(Quarter));
-    let mut s = Session::open_native(&root.join("w.sqlite"), "test", Stop::default())?;
+    let mut s = Session::open_native(&root.join("w.phlp"), "test", Stop::default())?;
     s.prepare(128, Output::Manual, registry)?;
     compare_render(&mut s, root)
 }
@@ -189,7 +189,7 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
 fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fixture(dir.path(), 2)?;
-    let mut s = Session::open_native(&dir.path().join("w.sqlite"), "editor", Stop::default())?;
+    let mut s = Session::open_native(&dir.path().join("w.phlp"), "editor", Stop::default())?;
     assert!(s.prepare(128, Output::Manual, Registry::default()).is_err());
     s.prepare_audition(128, Output::Manual)?;
     assert!(!s.prepared());
@@ -208,7 +208,7 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let release = s.command(cmd)?;
     assert!(release["operation"].is_string());
     drop(s);
-    let s = Session::open_native(&dir.path().join("w.sqlite"), "editor", Stop::default())?;
+    let s = Session::open_native(&dir.path().join("w.phlp"), "editor", Stop::default())?;
     assert_eq!(s.object("notes", "2")["value"]["pitch"], 61);
     Ok(())
 }
@@ -235,7 +235,7 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
         "{:x}",
         Sha256::digest(std::fs::read(root.join("kick.wav"))?)
     );
-    let path = root.join("w.sqlite");
+    let path = root.join("w.phlp");
     let channel = |name: &str, position: u64, volume: f64, pan: f64| json!({"name":name,"position":position,"volume":volume,"pan":pan,"mute":false,"solo":false});
     // At 120 BPM a bar lasts 96000 frames. The riff's note lasts a quarter
     // second, and the kick lands an octave up on the second bar.
@@ -438,7 +438,7 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     // The song has the riff on muted Playlist track 1 in bars 2 and 3,
     // and a line in bars 1 and 2.
     let song = create(
-        "song.sqlite",
+        "song.phlp",
         score(
             json!({"r1":{"pattern":"riff","tick":3840,"track":1},"r2":{"pattern":"riff","tick":7680,"track":1},
                 "l1":{"pattern":"line","tick":0,"track":2},"l2":{"pattern":"line","tick":3840,"track":2}}),
@@ -447,7 +447,7 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
             json!({"1":{"mute":true}}),
         ),
     )?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let mut s = Session::open_native(&path, "editor", Stop::default())?;
     assert!(s
         .prepare_pattern("nothing", 128, Output::Manual, Registry::default())
@@ -456,7 +456,7 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     assert_eq!(s.looping(), Some("riff"));
     s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
     // Every pass is the riff alone, without the line or its other clip.
-    let riff = alone("riff.sqlite", 64, 0.9)?;
+    let riff = alone("riff.phlp", 64, 0.9)?;
     same(&s.pull(96000)?, &riff);
     same(&s.pull(96000)?, &riff);
     // A peer's edit while it loops is heard on the next pass.
@@ -475,7 +475,7 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
         s.poll();
     }
     assert_eq!(s.looping(), Some("riff"));
-    same(&s.pull(96000)?, &alone("lower.sqlite", 60, 0.9)?);
+    same(&s.pull(96000)?, &alone("lower.phlp", 60, 0.9)?);
     // Turning the Piano channel down while it loops ramps like a fader.
     s.command(
         json!({"op":"commit","version":s.status()["version"],"gesture":"knob",
@@ -483,7 +483,7 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     )?;
     assert_eq!(s.looping(), Some("riff"));
     let quieter = s.pull(96000)?;
-    same(&quieter[64..], &alone("quieter.sqlite", 60, 0.45)?[64..]);
+    same(&quieter[64..], &alone("quieter.phlp", 60, 0.45)?[64..]);
     let start = Instant::now();
     while s.status()["pending"] != 0 {
         ensure!(start.elapsed() < Duration::from_secs(4), "save timed out");
@@ -496,7 +496,7 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     assert_eq!(s.looping(), None);
     s.command(json!({"op":"play","epoch":0}))?;
     let token = s.status()["token"].clone();
-    same(&s.pull(96000)?, &render("song.sqlite", &token)?);
+    same(&s.pull(96000)?, &render("song.phlp", &token)?);
     Ok(())
 }
 
@@ -527,7 +527,7 @@ fn stop_fences_an_in_flight_prepare() -> Result<()> {
     let hold = Arc::new(Held(entered, std::sync::Barrier::new(2)));
     let mut registry = Registry::default();
     registry.register(&format!("{:x}", Sha256::digest(PROCESSOR)), hold.clone());
-    let mut s = Session::open_native(&dir.path().join("w.sqlite"), "held", Stop::default())?;
+    let mut s = Session::open_native(&dir.path().join("w.phlp"), "held", Stop::default())?;
     let stop = s.stop_handle();
     let epoch = stop.epoch();
     let owner = std::thread::spawn(move || -> Result<()> {

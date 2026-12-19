@@ -213,7 +213,7 @@ fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let mut agent = Client::new(app(root, "philoop-agent"))?;
-    let new = agent.call(json!({"op":"new","playlist":false,"path":root.join("song.sqlite")}))?;
+    let new = agent.call(json!({"op":"new","playlist":false,"path":root.join("song.phlp")}))?;
     let listen = |v: &Value| {
         json!({"op":"listen","token":v["token"],
         "arguments":{"windows":[{"note":"tomorrow","after":128}]}})
@@ -276,7 +276,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
     // FL Studio's model, Master wrapping the inserts.
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     assert_eq!(demo["pcm_sha256"], AFTER_HOURS_SHA256);
-    let path = root.join("test.sqlite");
+    let path = root.join("test.phlp");
     let mut cli = Client::new(app(root, "philoop-agent"))?;
     // A Playlist song with Glass Keys as instrument 01 on Master and a note
     // an agent wrote for it.
@@ -423,10 +423,10 @@ fn standalone_agent_and_mcp() -> Result<()> {
     // A workspace switch is not an edit, even with the same path and rate.
     drop(cli);
     let mut second = Client::new(app(root, "philoop-agent"))?;
-    let replacement = root.join("second.sqlite");
+    let replacement = root.join("second.phlp");
     second.call(json!({"op":"new","playlist":false,"path":replacement}))?;
     drop(second);
-    fs::rename(&path, root.join("previous.sqlite"))?;
+    fs::rename(&path, root.join("previous.phlp"))?;
     fs::rename(&replacement, &path)?;
     let denial = mcp.call(call(json!({})))?;
     assert_eq!(denial["result"]["isError"], true);
@@ -435,7 +435,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
         .unwrap()
         .contains("different workspace"));
     fs::rename(&path, replacement)?;
-    fs::rename(root.join("previous.sqlite"), &path)?;
+    fs::rename(root.join("previous.phlp"), &path)?;
     assert_eq!(
         mcp.call(call(json!({})))?["result"]["content"][2]["type"],
         "audio"
@@ -490,7 +490,7 @@ fn checked_build(typed: bool) -> Result<()> {
 fn processor_build(typed: bool, via_mcp: bool) -> Result<()> {
     let dir = package()?;
     let root = dir.path();
-    let path = root.join("test.sqlite");
+    let path = root.join("test.phlp");
     let mut cmd = app(root, "philoop-agent");
     if typed {
         let compiler = std::env::var_os("PHILOOP_PYTHON_COMPILER")
@@ -704,7 +704,7 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let mut cli = Client::new(app(root, "philoop-agent"))?;
-    let path = root.join("agent.sqlite");
+    let path = root.join("agent.phlp");
     let sound = cli.call(json!({"op":"new","playlist":false,"path":path,"bpm":120}))?;
     let wav = root.join("tone.wav");
     cli.call(json!({"op":"export","token":sound["token"],"path":wav}))?;
@@ -776,7 +776,7 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
 fn six_language_project() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
-    let path = root.join("six.sqlite");
+    let path = root.join("six.phlp");
     let mut cmd = app(root, "philoop-agent");
     for (key, v) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("PHILOOP_") {
@@ -841,7 +841,7 @@ fn first_launch_ignores_unrelated_environment() -> Result<()> {
     let dir = package()?;
     let root = dir.path();
     let old = root.join("unrelated");
-    let demo = Path::new("Demos/After Hours").join("After Hours.sqlite");
+    let demo = Path::new("Demos/After Hours").join("After Hours.phlp");
     fs::create_dir_all(old.join(demo.parent().unwrap()))?;
     fs::write(old.join(&demo), b"existing song")?;
 
@@ -867,7 +867,7 @@ fn the_demo_song_waits_in_home_with_its_own_tempo() -> Result<()> {
     // New songs start at 140 BPM, but After Hours keeps its 120.
     let demo = agent.call(json!({"op":"demo","playlist":true}))?;
     let expected = root
-        .join("data/Demos/After Hours/After Hours.sqlite")
+        .join("data/Demos/After Hours/After Hours.phlp")
         .canonicalize()?;
     assert_eq!(Path::new(demo["workspace"].as_str().unwrap()), expected);
     assert_eq!(demo["score"]["tempo"], json!([[0, 120]]));
@@ -885,7 +885,7 @@ fn a_demo_song_this_philoop_cannot_open_stays_as_it_is() -> Result<()> {
     // does not open.
     let folder = root.join("data/Demos/After Hours");
     fs::create_dir_all(&folder)?;
-    let earlier = folder.join("After Hours.sqlite");
+    let earlier = folder.join("After Hours.phlp");
     fs::write(&earlier, b"an earlier song")?;
     let mut agent = Client::new(app(root, "philoop-agent"))?;
     let error = agent
@@ -908,7 +908,7 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
     fs::write(&occupied, b"untouched")?;
     let mut agent = Client::new(app(root, "philoop-agent"))?;
     assert!(agent.call(json!({"op":"demo"})).is_err());
-    let path = root.join("first.sqlite");
+    let path = root.join("first.phlp");
     let new = agent.call(json!({"op":"new","playlist":false,"path":path}))?;
     drop(agent.0.stdin.take());
     assert!(agent.0.wait()?.success());
@@ -921,7 +921,7 @@ fn failed_demo_allows_new_song_and_clean_pipe_shutdown() -> Result<()> {
 fn workstation_monitor_cli_and_mcp() -> Result<()> {
     for mcp in [false, true] {
         let root = package()?;
-        let path = root.path().join("session.sqlite");
+        let path = root.path().join("session.phlp");
         let mut command = app(root.path(), "philoop-agent");
         if mcp {
             command.arg("--mcp");

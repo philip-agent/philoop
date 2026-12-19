@@ -11,7 +11,7 @@ use std::path::Path;
 const BAR: usize = 96000;
 
 fn song(dir: &Path) -> Result<(Desk, Value)> {
-    let path = dir.join("song.sqlite");
+    let path = dir.join("song.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}),
@@ -155,7 +155,7 @@ fn delete_a_pattern_with_every_clip() -> Result<()> {
 fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let refused = desk.request(
         &json!({"op":"start_monitor","token":v["token"],"pattern":"glass","visits":[[0,4096]]}),
         false,
@@ -333,7 +333,7 @@ fn a_shared_pattern_and_a_unique_ending_survive_reopen() -> Result<()> {
     assert_ne!(shared[720000..], last[720000..]);
     let mut other = Desk::default();
     let reopened = other.request(
-        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        &json!({"op":"open","path":dir.path().join("song.phlp")}),
         false,
     )?;
     assert_eq!(last, hear(&other, &reopened)?);
@@ -361,7 +361,7 @@ fn undo_keeps_a_peers_other_hit_in_a_shared_pattern() -> Result<()> {
     let (mut first, start) = song(dir.path())?;
     let mut peer = Desk::default();
     peer.request(
-        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        &json!({"op":"open","path":dir.path().join("song.phlp")}),
         false,
     )?;
     let edit = |v: &Value, key: &str, velocity: u8| {
@@ -668,7 +668,7 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
     assert_eq!(waltz["score"]["playlist"], v["score"]["playlist"]);
     assert_eq!(before, hear(&desk, &waltz)?);
     let reopened = Desk::default().request(
-        &json!({"op":"open","path":dir.path().join("song.sqlite")}),
+        &json!({"op":"open","path":dir.path().join("song.phlp")}),
         false,
     )?;
     assert_eq!(reopened["score"]["meter"], json!([3, 4]));
@@ -677,7 +677,7 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
     assert_eq!(before, hear(&desk, &undo)?);
     // A score without a Playlist accepts the same setting through edit.
     let classic = desk.request(
-        &json!({"op":"new","playlist":false,"bpm":90,"path":dir.path().join("classic.sqlite")}),
+        &json!({"op":"new","playlist":false,"bpm":90,"path":dir.path().join("classic.phlp")}),
         false,
     )?;
     let compound = desk.request(
@@ -691,7 +691,7 @@ fn meter_regroups_bars_without_moving_sound() -> Result<()> {
 #[test]
 fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","playlist":true,"bpm":120,"path":path}),
@@ -855,7 +855,7 @@ fn selective_undo_keeps_a_unique_clips_own_notes() -> Result<()> {
 #[test]
 fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("song.sqlite");
+    let path = dir.path().join("song.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
@@ -947,7 +947,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
         ("sampler", "Kick", "1", 60),
     ] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("song.sqlite");
+        let path = dir.path().join("song.phlp");
         let mut d = Desk::default();
         let new = d.request(
             &json!({"op":"new","playlist":true,"path":path,"bpm":120}),
@@ -1194,7 +1194,7 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
 #[test]
 fn the_built_in_voices_and_samplers_play_like_fl_studio() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("voices.sqlite");
+    let path = dir.path().join("voices.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
@@ -1478,7 +1478,7 @@ fn synthetic_wav_with_junk_and_id3(rate: u32, stereo: &[[i16; 2]]) -> Vec<u8> {
 #[test]
 fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let song_path = dir.path().join("native_rate.sqlite");
+    let song_path = dir.path().join("native_rate.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":song_path,"playlist":true,"bpm":120}),

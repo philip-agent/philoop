@@ -83,7 +83,7 @@ fn opt_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 // Fetch the note as a harness would: start the reviewed MCP server and call
 // its tool. Report the staging folder and the digest of the audio heard.
 fn note_client(name: &str, request: &Value, args: &[String]) -> Result<()> {
-    harness::verify_request(&env::current_dir()?.join("song.sqlite"), request)?;
+    harness::verify_request(&env::current_dir()?.join("song.phlp"), request)?;
     assert_eq!(request["audio_notes"]["tool"], "audio_note");
     let count = request["audio_notes"]["seconds"].as_array().unwrap().len();
     let server = request["listening"]["server"].as_str().unwrap();
@@ -237,7 +237,7 @@ fn tool(name: &str) -> Result<()> {
     if request["request"] == FOLLOW_UP {
         // A fresh run still sees the earlier exchange. Messages and tool calls
         // are events on standard output, other activity goes to standard error.
-        harness::verify_request(&env::current_dir()?.join("song.sqlite"), &request)?;
+        harness::verify_request(&env::current_dir()?.join("song.phlp"), &request)?;
         let earlier = &request["conversation"]["earlier"];
         assert_eq!(
             earlier[1],
@@ -256,7 +256,7 @@ fn tool(name: &str) -> Result<()> {
         say(name, ANSWER);
         return Ok(());
     }
-    let approved = env::current_dir()?.join("song.sqlite");
+    let approved = env::current_dir()?.join("song.phlp");
     harness::verify_request(&approved, &request)?;
     assert_eq!(request["request"], TEXT);
     assert_eq!(request["frames"], json!([100, 900]));
@@ -403,7 +403,7 @@ fn main() -> Result<()> {
     copy("custom")?;
     let mut d = Desk::default();
     let v = d.request(
-        &json!({"op":"new","playlist":false,"path":song.join("song.sqlite")}),
+        &json!({"op":"new","playlist":false,"path":song.join("song.phlp")}),
         false,
     )?;
     // System Node and provider installations must never enter this rehearsal.
@@ -663,7 +663,7 @@ fn main() -> Result<()> {
     )?;
     assert!(h.handle(&mut d, &run).is_err());
     let original = d.request(
-        &json!({"op":"new","path":song.join("main.sqlite"),"playlist":true,"bpm":120}),
+        &json!({"op":"new","path":song.join("main.phlp"),"playlist":true,"bpm":120}),
         false,
     )?;
     let v=d.request(&json!({"op":"arrange","token":original["token"],"edits":[
@@ -674,7 +674,7 @@ fn main() -> Result<()> {
         {"path":["playlist","patterns","riff"],"value":{"name":"Bass","events":{"x":{"channel":"low","tick":0,"duration":240,"velocity":92,"pitch":38}}}},
         {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"track":1}}
     ]}),false)?;
-    let approved = song.join("main.sqlite");
+    let approved = song.join("main.phlp");
     fs::write(song.join("approved.json"), serde_json::to_vec(&approved)?)?;
     request["token"] = v["token"].clone();
     request["text"] = json!(RELEASE);

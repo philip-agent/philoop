@@ -21,7 +21,7 @@ fn desktop(dir: TempDir) -> Desktop {
         &Context::default(),
         json!({
             "op": "open",
-            "path": dir.path().join("test.sqlite"),
+            "path": dir.path().join("test.phlp"),
             "work_root": dir.path().join("Working"),
         }),
         Output::Manual,
@@ -70,7 +70,7 @@ fn typed_python_proof() {
 
 fn simultaneous_build(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
     request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
     let mut d = desktop(dir);

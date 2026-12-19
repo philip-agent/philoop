@@ -104,7 +104,7 @@ fn channel(name: &str, position: u64) -> Value {
 /// and "wide" have short clips on insert 1, and "varispeed" a half-speed
 /// clip on Master.
 pub fn create(root: &Path, mode: &str) -> Result<()> {
-    let path = root.join("test.sqlite");
+    let path = root.join("test.phlp");
     let count = mode.parse::<usize>().unwrap_or_default();
     let mut score = json!({"tempo":[[0,120]],"tracks":{"backing":{}},"instruments":{},"notes":{},"regions":{},"takes":{},"clips":{},"effects":{},
         "playlist":{"channels":{},"samplers":{},"patterns":{"pattern-1":{"name":"Pattern 1","events":{}}},"placements":{},"markers":{}}});

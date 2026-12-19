@@ -89,7 +89,7 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
     assert_eq!(song.meter, philoop_music::Meter::default());
     let unsaved = d.dir.path().join("Unsaved").canonicalize().unwrap();
     assert_eq!(folder.parent(), Some(unsaved.as_path()));
-    assert_eq!(song.workspace, folder.join("Untitled.sqlite"));
+    assert_eq!(song.workspace, folder.join("Untitled.phlp"));
     // No loose revision or origin JSON files.
     assert!(std::fs::read_dir(&folder).unwrap().all(|e| !e
         .unwrap()
@@ -158,7 +158,7 @@ fn an_untitled_song_without_edits_leaves_nothing_behind() {
     assert!(d.app.dialog == Dialog::None);
     assert!(!first.exists());
     let second = folder(&d);
-    assert!(second.join("Untitled.sqlite").is_file());
+    assert!(second.join("Untitled.phlp").is_file());
     // So does FILE › New.
     pages::menu(&mut d, "FILE", "new");
     renewed(&mut d, &second);
@@ -202,7 +202,7 @@ fn new_asks_before_an_edited_untitled_song_goes() {
     d.key(Key::N, Modifiers::COMMAND);
     d.key(Key::Escape, Modifiers::NONE);
     assert!(d.app.dialog == Dialog::None);
-    assert!(first.join("Untitled.sqlite").is_file());
+    assert!(first.join("Untitled.phlp").is_file());
     // Don't save starts the new song and lets the edited one go.
     d.key(Key::N, Modifiers::COMMAND);
     press(&mut d, "unsaved-discard");
@@ -214,7 +214,7 @@ fn new_asks_before_an_edited_untitled_song_goes() {
     let second = folder(&d);
     edit_bpm(&mut d, 90);
     let saved = tempfile::tempdir().unwrap();
-    let other = saved.path().join("Other.sqlite");
+    let other = saved.path().join("Other.phlp");
     philoop::Desk::default()
         .request(&json!({"op":"new","path":other,"bpm":100}), false)
         .unwrap();
@@ -236,7 +236,7 @@ fn closing_asks_before_an_edited_untitled_song_goes() {
     assert!(d.draw_frame(vec![], true), "closed without asking");
     assert!(d.app.dialog == Dialog::Unsaved(Next::Close));
     press(&mut d, "unsaved-cancel");
-    assert!(song.join("Untitled.sqlite").is_file());
+    assert!(song.join("Untitled.phlp").is_file());
     assert!(d.draw_frame(vec![], true), "closed without asking");
     assert!(click_closes(&mut d, "unsaved-discard"));
     assert!(!song.exists());
@@ -260,10 +260,10 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     // Like FL Studio, a first Save gives the song a folder of its own. A
     // name already taken there refuses it without clobbering anything.
     let dest = tempfile::tempdir().unwrap();
-    let taken = dest.path().join("Groove").join("Groove.sqlite");
+    let taken = dest.path().join("Groove").join("Groove.phlp");
     std::fs::create_dir(taken.parent().unwrap()).unwrap();
     std::fs::write(&taken, b"taken").unwrap();
-    d.app.probes.save_path = Some(dest.path().join("Groove.sqlite"));
+    d.app.probes.save_path = Some(dest.path().join("Groove.phlp"));
     d.key(Key::S, Modifiers::COMMAND);
     let error = d.wait_for_error();
     assert!(error.contains("Save song failed"), "{error}");
@@ -283,7 +283,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     d.frame(vec![]);
     d.check();
     let dest_dir = dest.path().canonicalize().unwrap();
-    let groove = dest_dir.join("Groove").join("Groove.sqlite");
+    let groove = dest_dir.join("Groove").join("Groove.phlp");
     assert_eq!(d.app.saved_path.as_ref(), Some(&groove));
     assert!(!d.app.dirty());
     assert_eq!(d.app.song.as_ref().unwrap().title, "Groove");
@@ -308,7 +308,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     d.space();
     assert!(d.app.pages.can_reverse(true));
 
-    // Editing a named song leaves Groove.sqlite on disk untouched until Ctrl+S.
+    // Editing a named song leaves Groove.phlp on disk untouched until Ctrl+S.
     edit_bpm(&mut d, 95);
     assert!(d.app.dirty());
     assert_eq!(
@@ -321,7 +321,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
     press(&mut d, "unsaved-cancel");
     assert!(d.app.dialog == Dialog::None);
 
-    // Ctrl+S on a named song overwrites Groove.sqlite with no file dialog.
+    // Ctrl+S on a named song overwrites Groove.phlp with no file dialog.
     assert!(d.app.probes.save_path.is_none());
     d.save_song();
     assert!(!d.app.dirty());
@@ -330,9 +330,9 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
         json!([[0, 95]])
     );
 
-    // Edit again and Save as… writes a standalone copy without changing Groove.sqlite.
+    // Edit again and Save as… writes a standalone copy without changing Groove.phlp.
     edit_bpm(&mut d, 110);
-    let remix = dest_dir.join("Remix.sqlite");
+    let remix = dest_dir.join("Remix.phlp");
     d.app.probes.save_path = Some(remix.clone());
     d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
     d.wait(|a| !a.saving && !a.bridge.unsettled() && a.saved_path.as_ref() == Some(&remix));
@@ -349,7 +349,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
         json!([[0, 110]])
     );
 
-    // Unsaved edits to Remix followed by Close -> Don't save leave Remix.sqlite untouched.
+    // Unsaved edits to Remix followed by Close -> Don't save leave Remix.phlp untouched.
     let work = folder(&d);
     edit_bpm(&mut d, 125);
     assert!(d.app.dirty());
@@ -370,7 +370,7 @@ fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_song
 fn leave_crash(home: &Path, title: &str, saved: Option<&Path>, bpm: u32) {
     let dir = philoop::untitled::root(home).join("crashed");
     std::fs::create_dir_all(&dir).unwrap();
-    let song = dir.join(format!("{title}.sqlite"));
+    let song = dir.join(format!("{title}.phlp"));
     let mut desk = philoop::Desk::default();
     let opened = match saved {
         Some(saved) => {
@@ -426,10 +426,10 @@ fn revert_to_last_backup_brings_back_an_untitled_song_after_a_crash() {
     // Save asks for a name, as for any untitled song, and gives the song a
     // folder of its own.
     let dest = tempfile::tempdir().unwrap();
-    let picked = dest.path().canonicalize().unwrap().join("Kept.sqlite");
+    let picked = dest.path().canonicalize().unwrap().join("Kept.phlp");
     d.app.probes.save_path = Some(picked.clone());
     d.save_song();
-    let kept = picked.with_file_name("Kept").join("Kept.sqlite");
+    let kept = picked.with_file_name("Kept").join("Kept.phlp");
     assert_eq!(d.app.saved_path.as_ref(), Some(&kept));
     assert!(!d.app.dirty());
     assert_eq!(
@@ -447,7 +447,7 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
     let dest = tempfile::tempdir().unwrap();
     let own = dest.path().canonicalize().unwrap().join("Groove");
     std::fs::create_dir(&own).unwrap();
-    let groove = own.join("Groove.sqlite");
+    let groove = own.join("Groove.phlp");
     philoop::Desk::default()
         .request(&json!({"op":"new","path":groove,"bpm":100}), false)
         .unwrap();
@@ -481,7 +481,7 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
         philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
         json!([[0, 100]])
     );
-    // Save writes it to Groove.sqlite with no file dialog.
+    // Save writes it to Groove.phlp with no file dialog.
     d.save_song();
     assert!(!d.app.dirty());
     assert_eq!(
@@ -525,9 +525,9 @@ fn save_from_the_close_question_saves_then_closes() {
     let work = folder(&d);
     edit_bpm(&mut d, 90);
     let dest = tempfile::tempdir().unwrap();
-    let picked = dest.path().canonicalize().unwrap().join("Kept.sqlite");
+    let picked = dest.path().canonicalize().unwrap().join("Kept.phlp");
     d.app.probes.save_path = Some(picked.clone());
-    let path = picked.with_file_name("Kept").join("Kept.sqlite");
+    let path = picked.with_file_name("Kept").join("Kept.phlp");
     assert!(d.draw_frame(vec![], true));
     press(&mut d, "unsaved-save");
     // The window closes once the song is safe on disk.

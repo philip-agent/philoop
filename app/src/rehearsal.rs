@@ -57,7 +57,7 @@ impl Desktop {
             &ctx,
             json!({
                 "op": "open",
-                "path": dir.path().join("test.sqlite"),
+                "path": dir.path().join("test.phlp"),
                 "work_root": dir.path().join("Working"),
             }),
             output,
@@ -521,7 +521,7 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     );
     assert_eq!(d.status()["token"], token);
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 1.);
-    let copy = d.dir.path().join("copy.sqlite");
+    let copy = d.dir.path().join("copy.phlp");
     let source = std::fs::read(d.dir.path().join("sound.rs")).unwrap();
     d.app.probes.save_path = Some(copy.clone());
     d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
@@ -635,7 +635,7 @@ fn a_clip_after_the_end_extends_a_growing_song() {
     let dir = tempfile::tempdir().unwrap();
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"new","bpm":120,"path":dir.path().join("test.sqlite")}),
+        json!({"op":"new","bpm":120,"path":dir.path().join("test.phlp")}),
         Output::Manual,
     )
     .unwrap();
