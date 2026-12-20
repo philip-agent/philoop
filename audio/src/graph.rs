@@ -481,34 +481,6 @@ impl Graph {
         }
     }
 
-    // Snapshot only mutable history. Avoid retaining old automation arrays
-    // and names after the insert has been replaced on the renderer.
-    pub(crate) fn history(&self) -> Self {
-        let mut saved = self.clone();
-        saved.names = Default::default();
-        for op in &mut saved.ops {
-            if let Op::Control(control) = op {
-                control.events = Default::default();
-            }
-        }
-        saved
-    }
-
-    pub(crate) fn history_bytes(&self) -> usize {
-        std::mem::size_of_val(&self.ops[..])
-            + std::mem::size_of_val(&self.values[..])
-            + std::mem::size_of_val(&self.order[..])
-            + std::mem::size_of_val(&self.outputs[..])
-            + self
-                .ops
-                .iter()
-                .map(|op| match op {
-                    Op::Delay { ring, .. } => std::mem::size_of_val(&ring[..]),
-                    _ => 0,
-                })
-                .sum::<usize>()
-    }
-
     /// Transfer mutable DSP state for named nodes that kept their kind.
     /// Swap delay storage in constant time. No samples are replayed and
     /// the outgoing graph is reclaimed by the writer.
@@ -549,46 +521,6 @@ impl Graph {
                     },
                 ) if ring.len() == previous.len() => {
                     std::mem::swap(ring, previous);
-                    *cursor = *at;
-                    *filled = *count;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Source and destination are instances of the same insert generation.
-    // Leave immutable wiring, event arrays and pending live controls alone.
-    pub(crate) fn resume(&mut self, snapshot: &Self) {
-        for (op, saved) in self.ops.iter_mut().zip(&snapshot.ops) {
-            match (op, saved) {
-                (Op::Control(a), Op::Control(b)) => {
-                    a.active = b.active;
-                    a.next = b.next;
-                }
-                (Op::Sine { phase, .. }, Op::Sine { phase: old, .. })
-                | (Op::Lowpass { state: phase, .. }, Op::Lowpass { state: old, .. }) => {
-                    *phase = *old
-                }
-                (Op::Biquad { z1, z2, .. }, Op::Biquad { z1: p1, z2: p2, .. }) => {
-                    *z1 = *p1;
-                    *z2 = *p2;
-                }
-                (
-                    Op::Delay {
-                        ring,
-                        cursor,
-                        filled,
-                        ..
-                    },
-                    Op::Delay {
-                        ring: prev,
-                        cursor: at,
-                        filled: count,
-                        ..
-                    },
-                ) => {
-                    ring.copy_from_slice(prev);
                     *cursor = *at;
                     *filled = *count;
                 }

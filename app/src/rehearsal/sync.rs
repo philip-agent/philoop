@@ -28,21 +28,22 @@ impl Desktop {
         self.wait(|app| !app.reloading && app.song.as_ref().unwrap().token.ends_with(&suffix));
     }
 
-    fn play_repaired(&mut self, mono_end: usize) {
-        assert!(!self.app.playing && !self.inspect(|s| s.prepared()));
-        self.space();
-        let heard = self.pull(512);
-        assert!(self.inspect(|s| s.prepared()));
+    /// Like FL Studio, the song plays on through the peer's change, from
+    /// `from` where it was, as the repaired song.
+    fn plays_on_repaired(&mut self, from: usize, mono_end: usize) {
+        assert!(self.app.playing && self.inspect(|s| s.prepared()));
+        let heard = self.pull(512 - from);
         for (i, [left, right]) in heard.into_iter().enumerate() {
+            let frame = from + i;
             // Swap the mixed channels, then apply the externally saved gain.
-            let expected = if i < mono_end {
+            let expected = if frame < mono_end {
                 [0.3, 0.225]
             } else {
                 [0.225, 0.15]
             };
             assert!(
                 (left - expected[0]).abs() < 1e-6 && (right - expected[1]).abs() < 1e-6,
-                "frame {i} gave [{left}, {right}]"
+                "frame {frame} gave [{left}, {right}]"
             );
         }
     }
@@ -121,7 +122,8 @@ fn structural_reset_replaces_the_complete_display_before_replay() {
     assert_eq!(song.regions.len(), 1);
     let region = &song.regions[0];
     assert_eq!((&*region.name, region.start, region.end), ("intro", 0, 256));
-    d.play_repaired(256);
+    d.caught_up();
+    d.plays_on_repaired(128, 256);
 }
 
 #[test]

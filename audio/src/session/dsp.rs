@@ -56,7 +56,6 @@ impl Change {
                 std::mem::swap(&mut buses[*i].sends, sends);
             }
             Self::Insert(i, effect, _) => {
-                buses[*i].contextual = false;
                 std::mem::swap(&mut buses[*i].effect, effect);
             }
             Self::Control(i, index, value, ramp) => {
@@ -85,7 +84,6 @@ pub(super) struct Bus {
     wet_elapsed: u32,
     wet_length: u32,
     pub(super) effect: Option<Box<dyn Effect>>,
-    pub(super) contextual: bool,
     /// Measure the output for the session's meters.
     pub(super) meter: bool,
     /// The loudest output sample on each side since the renderer last
@@ -110,24 +108,17 @@ impl Bus {
             wet_elapsed: 0,
             wet_length: 0,
             effect: None,
-            contextual: false,
             meter: false,
             peak: [0.; 2],
             sum: [0.; 2],
         }
     }
+    /// Take the level and mix a ramp is heading for at once.
     pub fn settle_level(&mut self) {
         self.current = self.target;
         self.elapsed = self.length;
         self.wet = self.wet_target;
         self.wet_elapsed = self.wet_length;
-    }
-    pub(super) fn set_wet(&mut self, wet: f32) {
-        self.wet = wet;
-        self.wet_from = wet;
-        self.wet_target = wet;
-        self.wet_elapsed = 0;
-        self.wet_length = 0;
     }
     pub fn add(&mut self, x: Stereo) {
         self.sum[0] += x[0] as f64;
@@ -138,6 +129,12 @@ impl Bus {
         if let Some(e) = &mut self.effect {
             e.reset();
         }
+    }
+    /// Start fresh at `pos`, as Play does: the insert clears its history
+    /// and an instrument strikes the notes that sound there.
+    pub fn restart(&mut self, pos: u64) {
+        self.reset();
+        self.relocate(pos);
     }
     pub fn relocate(&mut self, pos: u64) {
         if let Some(e) = &mut self.effect {
@@ -204,14 +201,6 @@ pub struct Delay {
     fade: u64,
 }
 impl Delay {
-    pub(super) fn settings(&self) -> (Vec<(usize, Stereo)>, u64, u64) {
-        (self.taps.clone(), self.end, self.fade)
-    }
-    pub(super) fn resume(&mut self, state: &Self) {
-        self.cursor = state.cursor;
-        self.filled = state.filled;
-        self.ring.copy_from_slice(&state.ring);
-    }
     pub fn new(taps: Vec<(usize, Stereo)>, end: u64, fade: u64) -> Result<Self> {
         ensure!(
             taps.len() <= 64

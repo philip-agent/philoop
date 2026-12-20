@@ -292,13 +292,10 @@ impl ArrangementEdit {
                 });
                 // A meter only regroups bars. It cannot make the song unplayable.
                 let meter = changes.iter().all(|e| e["path"] == json!(["meter"]));
-                let check = !mixer
-                    && !meter
-                    && (custom_voice(score)
-                        || changes
-                            .iter()
-                            .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips"))));
-                Ok(Self::edit(changes, check))
+                // Like every Playlist edit, it checks that the mix builds
+                // without rendering the whole song first. Only a custom
+                // voice needs the song rendered to check it.
+                Ok(Self::edit(changes, !mixer && !meter && custom_voice(score)))
             }
             // Like FL Studio, a new tempo keeps everything on its bar.
             // Pattern clips and markers count ticks and follow by
@@ -1918,7 +1915,7 @@ impl Desk {
                     let (rel, pin) = (staged.rel_path, staged.pin);
                     let mut result = finish_import(path, &rel, &pin, staged.copy, || {
                         run(
-                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}),
+                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":custom_voice(score)}),
                         )
                     })?;
                     result["id"] = json!(id);
@@ -2098,7 +2095,7 @@ impl Desk {
                     let (rel, pin) = (staged.rel_path, staged.pin);
                     let mut result = finish_import(path, &rel, &pin, staged.copy, || {
                         run(
-                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}),
+                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":custom_voice(score)}),
                         )
                     })?;
                     result["id"] = json!(id);
@@ -2126,7 +2123,8 @@ impl Desk {
                         edits.push(json!({"path":["playlist","inserts"],"value":n}));
                     }
                 }
-                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                let mut result =
+                    run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["id"] = json!(id);
                 Ok(result)
             }
@@ -2165,7 +2163,7 @@ impl Desk {
                     let (rel, pin) = (staged.rel_path, staged.pin);
                     let mut result = finish_import(path, &rel, &pin, staged.copy, || {
                         run(
-                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}),
+                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":custom_voice(score)}),
                         )
                     })?;
                     result["id"] = json!(id);
@@ -2187,7 +2185,8 @@ impl Desk {
                     score["effects"].get(k).is_some() || list.fx.contains_key(k)
                 });
                 let edits = list.replace_effect_edits(score, &insert, slot, &id, patch)?;
-                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                let mut result =
+                    run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["id"] = json!(id);
                 Ok(result)
             }
@@ -2196,11 +2195,12 @@ impl Desk {
                 if edits.is_empty() {
                     return unchanged();
                 }
-                run(json!({"op":"edit","edits":edits,"playable":true}))
+                run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))
             }
             "plugin_tool" => {
                 let (reply, next_state, edits) = crate::pact::tool_edits(root, view, cmd)?;
-                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                let mut result =
+                    run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["reply"] = reply;
                 result["state"] = next_state;
                 Ok(result)

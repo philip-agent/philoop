@@ -191,29 +191,17 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         );
     }
 
-    // 3. Contextual nonzero seek (e.g., clicking mid-song at frame 600 while a chord is ringing!)
-    // must prepare history cleanly and match the exact offline Batch frames bit-for-bit!
-    let seek_at = 600usize;
-    let seek_len = 800usize;
-    session.play_context_from(epoch, vec![[0, frames as u64]], false, 0, seek_at as u64)?;
-    let mut sought = Vec::with_capacity(seek_len);
-    while sought.len() < seek_len {
-        let want = (seek_len - sought.len()).min(128);
-        sought.extend(session.pull(want)?);
-    }
-    for (i, pair) in sought.iter().enumerate() {
-        let f = seek_at + i;
-        assert_eq!(
-            pair[0].to_bits(),
-            batch_audio.row(0)[f].to_bits(),
-            "contextual seek left mismatch at frame {f}"
-        );
-        assert_eq!(
-            pair[1].to_bits(),
-            batch_audio.row(1)[f].to_bits(),
-            "contextual seek right mismatch at frame {f}"
-        );
-    }
+    // 3. Play from frame 600, in the middle of the chord, starts at once.
+    // Like FL Studio's Play truncated notes, the synth strikes both notes
+    // that sound there.
+    session.play_from(epoch, vec![[0, frames as u64]], false, 0, 600)?;
+    let struck = session.pull(512)?;
+    let peak = struck
+        .iter()
+        .flatten()
+        .map(|s| s.abs())
+        .fold(0.0f32, f32::max);
+    assert!(peak > 0.1, "the chord sounding at frame 600 stayed silent");
 
     // 4. Live `Controls` parameter ride changes audio cleanly without rebuilding Session!
     session.submit(
@@ -232,6 +220,71 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         driven[100][0].to_bits(),
         session_frames[100][0].to_bits(),
         "live Control ride must change PACT output"
+    );
+    Ok(())
+}
+
+/// Moved while it plays, an instrument ends the notes it holds, as a
+/// note-off does, and like FL Studio's Play truncated notes on transport it
+/// strikes the notes that sound where it lands.
+#[test]
+fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Result<()> {
+    let synth = pact_lang::compile(TEST_SYNTH).expect("compile synth");
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("parity-synth.pact");
+    fs::write(&path, serde_json::to_vec(&synth.bundle)?)?;
+    let bundle = pact::load_bundle(&path)?;
+    let rate = 48_000u32;
+    // One note from 32 to 900 and another from 160 to 1100.
+    let events = json!([
+        {"frame": 32,  "midi": [144, 48, 110], "note_id": "n1"},
+        {"frame": 160, "midi": [144, 55, 95],  "note_id": "n2"},
+        {"frame": 900, "midi": [128, 48, 0],   "note_id": "n1"},
+        {"frame": 1100,"midi": [128, 55, 0],   "note_id": "n2"}
+    ]);
+    let open = || -> Result<(Session, u64)> {
+        let stop = Stop::default();
+        let epoch = stop.epoch();
+        let mut s = Session::with_stop(rate, 128, Output::Manual, stop)?;
+        let timeline = pact::parse_midi_events(&events)?;
+        let inst = pact::PactInstrument::open(&bundle, rate, timeline, None, None, 120.0)?;
+        s.submit(
+            0,
+            1,
+            vec![
+                Edit::Bus {
+                    id: 1,
+                    parent: None,
+                    level: [1.0, 1.0],
+                },
+                Edit::Insert {
+                    id: 1,
+                    effect: Box::new(inst),
+                },
+            ],
+        )?;
+        Ok((s, epoch))
+    };
+    let loudest = |pcm: Vec<[f32; 2]>| pcm.iter().flatten().fold(0f32, |m, x| m.max(x.abs()));
+    let route = vec![[0, 96000]];
+    // From inside both notes to after their ends: they release rather than
+    // hang, though the cursor passed their note-offs.
+    let (mut s, epoch) = open()?;
+    s.play(epoch, route.clone(), false)?;
+    assert!(loudest(s.pull(400)?) > 0.1);
+    s.jump_from(epoch, route.clone(), false, 0, 1200)?;
+    s.pull(4800)?;
+    let after = loudest(s.pull(1024)?);
+    assert!(after < 1e-3, "a held note hangs: {after}");
+    // From before the notes to inside them: both strike where it lands.
+    let (mut s, epoch) = open()?;
+    s.play(epoch, route.clone(), false)?;
+    assert_eq!(loudest(s.pull(16)?), 0.);
+    s.jump_from(epoch, route, false, 0, 500)?;
+    let struck = loudest(s.pull(512)?);
+    assert!(
+        struck > 0.1,
+        "a note crossing the new position stays silent: {struck}"
     );
     Ok(())
 }
