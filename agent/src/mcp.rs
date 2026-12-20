@@ -14,7 +14,7 @@ pub fn describe() -> Value {
         "ids":"add_channel, clone_channel, new_pattern, clone_pattern, make_unique, place, slice_clip, merge_clips, split_pattern, add_effect, replace_effect and import return the new ID as id."
     });
     let ops = [
-        ("add_channel", "A Sampler: optional file (mono or stereo WAV or AIFF at any valid sample rate, preserved natively; else an empty Sampler), name (else the file's name or Sampler), id, at (0-based rack index, else appended) and group (existing filter group name). Plays into Master at FL's default 78% (-5.2 dB) volume, centred. Philoop has no built-in instruments."),
+        ("add_channel", "A Sampler (optional file WAV/AIFF; else empty Sampler) OR a portable PACT instrument (pact_source compiled with zero external compilers, or pact_file path to a .pact bundle; optional params/state). Optional name, id, at (0-based rack index) and group. Plays into Master at FL's default 78% (-5.2 dB) volume, centred."),
         ("channel", "channel and any of name, volume, pan, mute, solo, locked, color, cut_self, cut_by, swing_mix, group (filter group name or null for Unsorted) and insert (\"master\" or 1 to 500). One edit."),
         ("clone_channel", "channel and optional id. Duplicates a Sampler or instrument right after the original with its settings and insert, without notes."),
         ("reorder_channels", "channels: ordered list of every channel ID."),
@@ -55,8 +55,13 @@ pub fn describe() -> Value {
         ("reorder_inserts", "inserts array and delta (-1 or 1). Moves mixer tracks left or right."),
         ("trim_inserts", "Trims trailing unused mixer inserts."),
         ("set_inserts", "count (1..500). Sets persistent visible mixer insert count."),
-        ("add_effect", "insert, kind (gain or lowpass) and optional slot (1 to 25). Adds the effect in that fixed slot or the next free one."),
-        ("replace_effect", "insert, slot (1 to 25) and kind. Replaces the slot's effect in one undoable edit."),
+        ("add_effect", "insert, either kind (gain or lowpass) OR pact_source/pact_file (portable PACT effect, with optional params/state), and optional slot (1 to 25). Adds the effect in that fixed slot or the next free one."),
+        ("replace_effect", "insert, slot (1 to 25), and either kind (gain or lowpass) OR pact_source/pact_file. Replaces the slot's effect in one undoable edit."),
+        ("pact_compile", "source (PACT DSP source text). Compiles directly to a sandboxed PACT v1 .wasm bundle in milliseconds with zero installed compilers, returning ok:true with manifest/views/bundle or ok:false with structured line/col diagnostics."),
+        ("plugin_inspect", "channel or effect (for PACT cores in the open song), or plugin_path (optional index) for local CLAP/VST3 plugins. Returns unified OAC manifest, current param values, structured JSON state, bundled views, active_view, stock_ui flag, and auto_view."),
+        ("plugin_set", "channel or effect, plus params {key: value} and/or state JSON object. Validates against the OAC manifest and updates parameters/state in one atomic undoable edit."),
+        ("plugin_tool", "channel or effect, tool (semantic tool name), and optional arguments object. Runs the sandboxed PACT tool and commits the resulting state in one atomic undoable edit."),
+        ("plugin_view", "channel or effect, plus stock:true (Host Stock UI), view_id (bundled view), or view (custom just-in-time OAC ViewSpec validated against the manifest). One undoable edit."),
         ("move_effect", "insert, from (1 to 25) and to (1 to 25). Moves or swaps fixed FX slots."),
         ("effect_mix", "effect (ID) and mix (0 to 1 wet/dry blend)."),
         ("remove_effect", "insert and slot (1 to 25). Deletes the effect in that slot from the insert and the song."),
@@ -90,6 +95,7 @@ pub fn describe() -> Value {
             "track","solo_track","reorder_tracks",
             "insert","solo_insert","route_insert","insert_eq","insert_mixer_tracks","delete_mixer_tracks","reorder_inserts","trim_inserts","set_inserts",
             "add_effect","replace_effect","move_effect","effect_mix","remove_effect","route_effect","edit_patch",
+            "pact_compile","plugin_inspect","plugin_set","plugin_tool","plugin_view",
             "swing","pan_law","arrange","tempo","import","section",
             "sequence","reverse_edit","edit_history","undo","redo","preview_revert","revert",
             "start_monitor","release","monitor_status","audition","pull","cancel","commit","stop_monitor","preview","render","play_graph","listen",

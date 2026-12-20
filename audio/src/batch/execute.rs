@@ -40,6 +40,15 @@ impl Processor<'_> {
                     .and_then(Value::as_str)
                     .map(|src| &inputs[src]),
             )?,
+            "pact" => pact::process(
+                j,
+                n,
+                self.source,
+                n["inputs"]
+                    .get("audio")
+                    .and_then(Value::as_str)
+                    .map(|src| &inputs[src]),
+            )?,
             "kernel" => self.kernel(inputs, host)?,
             _ => bail!("unknown node"),
         };

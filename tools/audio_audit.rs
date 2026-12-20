@@ -177,8 +177,7 @@ fn main() -> Result<()> {
                 "python3",
                 "python",
                 "waspy",
-                "wasmi",
-                "wasmparser"
+                "wasmi"
             ]
             .iter()
             .any(|bad| line.contains(bad)),

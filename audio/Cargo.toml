@@ -41,6 +41,10 @@ preserve-order = ["serde_json/preserve_order"]
 devices = ["dep:cpal", "dep:audio_thread_priority"]
 
 [dependencies]
+oac-spec.workspace = true
+pact-spec.workspace = true
+pact-host.workspace = true
+pact-lang.workspace = true
 base64 = "0.22"
 anyhow = "1"
 bytemuck = "1"

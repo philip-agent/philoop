@@ -44,7 +44,7 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
         ensure!(
             matches!(
                 node["op"].as_str(),
-                Some("sample" | "mix" | "patch" | "plugin" | "native")
+                Some("sample" | "mix" | "patch" | "plugin" | "native" | "pact")
             ),
             "unsupported graph operation {}",
             node["op"]
@@ -454,13 +454,13 @@ fn compile_tracks(
                 "explicit processor inputs"
             );
             let mut spec = node.clone();
+            let relative = |p: &str| {
+                !p.is_empty()
+                    && !p.contains(['\\', ':'])
+                    && p.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            };
             if op == "native" {
                 let source = node["source"].as_str().context("native source")?;
-                let relative = |p: &str| {
-                    !p.is_empty()
-                        && !p.contains(['\\', ':'])
-                        && p.split('/').all(|part| !matches!(part, "" | "." | ".."))
-                };
                 ensure!(relative(source), "invalid source");
                 if let Some(files) = node.get("files") {
                     let files = object(files)?;
@@ -472,9 +472,15 @@ fn compile_tracks(
                 }
                 spec["files"]["kernel"] = json!(source);
             }
+            if op == "pact" {
+                let bundle = node["files"]["bundle"]
+                    .as_str()
+                    .context("pact bundle file")?;
+                ensure!(relative(bundle), "invalid pact bundle path");
+            }
             if kind == "effects" {
                 ensure!(
-                    matches!(op, "native" | "plugin" | "patch" | "mix"),
+                    matches!(op, "native" | "plugin" | "patch" | "mix" | "pact"),
                     "invalid insert"
                 );
                 if op == "plugin" {
@@ -487,7 +493,7 @@ fn compile_tracks(
                 spec["inputs"] = json!({port:inserts.get(id).map_or(zero,String::as_str)});
             } else {
                 ensure!(
-                    matches!(op, "native" | "sample" | "patch"),
+                    matches!(op, "native" | "sample" | "patch" | "pact"),
                     "invalid instrument"
                 );
                 if let Some(mut events) = midi.remove(id.as_str()) {

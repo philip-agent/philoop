@@ -24,6 +24,7 @@ pub mod media;
 pub mod network;
 pub use audio::{write_wave, Signal};
 pub use store::read_npy;
+mod pact;
 mod planning;
 mod plugin;
 pub mod project;

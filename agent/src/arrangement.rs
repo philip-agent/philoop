@@ -1354,6 +1354,9 @@ pub const FILED: &[&str] = &[
     "add_effect",
     "replace_effect",
     "reverse_edit",
+    "plugin_set",
+    "plugin_tool",
+    "plugin_view",
 ];
 
 /// The fields each FL Studio operation takes, besides op, token and the
@@ -1383,7 +1386,17 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
         "rename_filter_group" => &["from", "to"],
         "delete_filter_group" => &["name"],
         "group_channels" => &["channels", "group"],
-        "add_channel" => &["name", "file", "id", "at", "group"],
+        "add_channel" => &[
+            "name",
+            "file",
+            "pact_source",
+            "pact_file",
+            "params",
+            "state",
+            "id",
+            "at",
+            "group",
+        ],
         "load_sample" => &["channel", "file"],
         "sampler" => &[
             "channel",
@@ -1450,8 +1463,27 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
         "reorder_inserts" => &["inserts", "delta"],
         "trim_inserts" => &[],
         "set_inserts" => &["count"],
-        "add_effect" => &["insert", "kind", "slot"],
-        "replace_effect" => &["insert", "slot", "kind"],
+        "add_effect" => &[
+            "insert",
+            "kind",
+            "pact_source",
+            "pact_file",
+            "params",
+            "state",
+            "slot",
+        ],
+        "replace_effect" => &[
+            "insert",
+            "slot",
+            "kind",
+            "pact_source",
+            "pact_file",
+            "params",
+            "state",
+        ],
+        "plugin_set" => &["channel", "effect", "params", "state"],
+        "plugin_tool" => &["channel", "effect", "tool", "arguments"],
+        "plugin_view" => &["channel", "effect", "stock", "view_id", "view"],
         "move_effect" => &["insert", "from", "to"],
         "effect_mix" => &["effect", "mix"],
         "remove_effect" => &["insert", "slot"],
@@ -1835,11 +1867,12 @@ impl Desk {
                 let proposal = run(json!({"op":"preview_revert","target":target}))?;
                 run(json!({"op":"revert","target":target,"checked":proposal["digest"]}))
             }
-            // A Sampler at the end of the Channel rack, playing into Master,
-            // as FL Studio's Add menu makes one: empty, or with a WAV or AIFF.
+            // A Sampler or PACT instrument in the Channel rack, playing into Master.
             "add_channel" => {
                 let list = list()?;
                 let file = opt::<PathBuf>(cmd, "file")?;
+                let pact_source = opt::<String>(cmd, "pact_source")?;
+                let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
                 let named = opt::<String>(cmd, "name")?;
                 let at = opt::<usize>(cmd, "at")?;
                 let group = opt::<String>(cmd, "group")?;
@@ -1849,6 +1882,45 @@ impl Desk {
                         None => key(name, "channel", |k| channel_taken(&list, score, k)),
                     })
                 };
+                if pact_source.is_some() || pact_file.is_some() {
+                    ensure!(
+                        file.is_none(),
+                        "Provide either file (Sampler) or pact_source/pact_file"
+                    );
+                    let staged = crate::pact::stage_bundle(
+                        root,
+                        &view["files"],
+                        &self.folders(root),
+                        pact_source.as_deref(),
+                        pact_file.as_deref(),
+                    )?;
+                    crate::pact::ensure_instrument(&staged.bundle)?;
+                    let name = named.unwrap_or_else(|| staged.bundle.manifest.name.clone());
+                    let id = new_id(&name)?;
+                    let spec = crate::pact::node_spec(
+                        &staged.rel_path,
+                        &staged.bundle,
+                        cmd.get("params"),
+                        cmd.get("state"),
+                    )?;
+                    let edits = list.add_channel_edits_at_group(
+                        score,
+                        &id,
+                        &name,
+                        NewChannel::Instrument(spec),
+                        at,
+                        group.as_deref(),
+                    )?;
+                    let (rel, pin) = (staged.rel_path, staged.pin);
+                    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
+                        run(
+                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}),
+                        )
+                    })?;
+                    result["id"] = json!(id);
+                    result["manifest"] = serde_json::to_value(&staged.bundle.manifest)?;
+                    return Ok(result);
+                }
                 let Some(src) = file else {
                     // FL Studio's empty Sampler.
                     let name = named.unwrap_or_else(|| "Sampler".into());
@@ -1985,13 +2057,50 @@ impl Desk {
             "add_effect" => {
                 let list = list()?;
                 let insert = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let kind = field(cmd, "kind")?;
                 let slot = opt::<usize>(cmd, "slot")?
                     .map(|s| {
                         ensure!((1..=SLOTS).contains(&s), "Choose a slot from 1 to {SLOTS}");
                         Ok(s - 1)
                     })
                     .transpose()?;
+                let pact_source = opt::<String>(cmd, "pact_source")?;
+                let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
+                if pact_source.is_some() || pact_file.is_some() {
+                    let staged = crate::pact::stage_bundle(
+                        root,
+                        &view["files"],
+                        &self.folders(root),
+                        pact_source.as_deref(),
+                        pact_file.as_deref(),
+                    )?;
+                    crate::pact::ensure_effect(&staged.bundle)?;
+                    let spec = crate::pact::node_spec(
+                        &staged.rel_path,
+                        &staged.bundle,
+                        cmd.get("params"),
+                        cmd.get("state"),
+                    )?;
+                    let id = key(&staged.bundle.manifest.name, "effect", |k| {
+                        score["effects"].get(k).is_some() || list.fx.contains_key(k)
+                    });
+                    let (_, mut edits) =
+                        list.place_effect_edits(score, &insert, &id, spec, slot)?;
+                    if let Ok(n) = insert.parse::<u16>() {
+                        if n > list.inserts {
+                            edits.push(json!({"path":["playlist","inserts"],"value":n}));
+                        }
+                    }
+                    let (rel, pin) = (staged.rel_path, staged.pin);
+                    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
+                        run(
+                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}),
+                        )
+                    })?;
+                    result["id"] = json!(id);
+                    result["manifest"] = serde_json::to_value(&staged.bundle.manifest)?;
+                    return Ok(result);
+                }
+                let kind = field(cmd, "kind")?;
                 // A mono recording alone on an insert makes it mono.
                 let stereo = !score["tracks"][&insert].is_object()
                     || music::insert_channels(view, &insert, |file| {
@@ -2020,13 +2129,44 @@ impl Desk {
             "replace_effect" => {
                 let list = list()?;
                 let insert = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let kind = field(cmd, "kind")?;
                 let slot = cmd["slot"]
                     .as_u64()
                     .filter(|&n| (1..=SLOTS as u64).contains(&n))
                     .with_context(|| format!("Choose a slot from 1 to {SLOTS}"))?
                     as usize
                     - 1;
+                let pact_source = opt::<String>(cmd, "pact_source")?;
+                let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
+                if pact_source.is_some() || pact_file.is_some() {
+                    let staged = crate::pact::stage_bundle(
+                        root,
+                        &view["files"],
+                        &self.folders(root),
+                        pact_source.as_deref(),
+                        pact_file.as_deref(),
+                    )?;
+                    crate::pact::ensure_effect(&staged.bundle)?;
+                    let spec = crate::pact::node_spec(
+                        &staged.rel_path,
+                        &staged.bundle,
+                        cmd.get("params"),
+                        cmd.get("state"),
+                    )?;
+                    let id = key(&staged.bundle.manifest.name, "effect", |k| {
+                        score["effects"].get(k).is_some() || list.fx.contains_key(k)
+                    });
+                    let edits = list.replace_effect_edits(score, &insert, slot, &id, spec)?;
+                    let (rel, pin) = (staged.rel_path, staged.pin);
+                    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
+                        run(
+                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}),
+                        )
+                    })?;
+                    result["id"] = json!(id);
+                    result["manifest"] = serde_json::to_value(&staged.bundle.manifest)?;
+                    return Ok(result);
+                }
+                let kind = field(cmd, "kind")?;
                 let stereo = !score["tracks"][&insert].is_object()
                     || music::insert_channels(view, &insert, |file| {
                         root.join(file)
@@ -2044,6 +2184,27 @@ impl Desk {
                 let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
                 result["id"] = json!(id);
                 Ok(result)
+            }
+            "plugin_set" => {
+                let edits = crate::pact::set_edits(root, view, cmd)?;
+                if edits.is_empty() {
+                    return unchanged();
+                }
+                run(json!({"op":"edit","edits":edits,"playable":true}))
+            }
+            "plugin_tool" => {
+                let (reply, next_state, edits) = crate::pact::tool_edits(root, view, cmd)?;
+                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                result["reply"] = reply;
+                result["state"] = next_state;
+                Ok(result)
+            }
+            "plugin_view" => {
+                let edits = crate::pact::view_edits(root, view, cmd)?;
+                if edits.is_empty() {
+                    return unchanged();
+                }
+                run(json!({"op":"edit","edits":edits,"playable":false}))
             }
             _ => bail!("Unknown arrangement operation"),
         }

@@ -1,0 +1,320 @@
+//! Synthetic regression tests for PACT + OAC inside `philoop-engine`:
+//! - Bit-for-bit parity between live `Session` and offline `Batch` for PACT instruments & effects
+//! - Live parameter rides via `Controls`, ADSR `ring_out`, and `relocate`
+//! - Unified OAC `Manifest` + `auto_view` bridge for both PACT and native CLAP descriptors
+use anyhow::{bail, Result};
+use philoop_engine::{
+    batch, oac, pact,
+    plugin::{
+        AudioPortInfo, ParamInfo, PluginCapabilities, PluginCategory as NativeCategory,
+        PluginDescriptor, PluginFormat,
+    },
+    session::{Edit, Output, Session, Stop},
+};
+use serde_json::json;
+use std::{fs, path::Path};
+
+const TEST_SYNTH: &str = r#"
+plugin "Parity Synth" {
+    id: "org.pact.test.parity-synth",
+    kind: instrument,
+    voices: 4,
+}
+
+param cutoff: hz = 1600.0 (40.0..18000.0, log, group: "Filter")
+param rel:    ms = 40.0   (5.0..1000.0, log, group: "Env")
+
+voice {
+    let phase: f32 = 0.0;
+    let env: Adsr;
+    let filt: Svf;
+
+    fn render(note: Note) -> (f32, f32) {
+        let dt = note.hz * inv_sample_rate;
+        phase = wrap(phase + dt);
+        let osc = saw_blep(phase, dt) * 0.6 + sine(phase * 0.5) * 0.3;
+        let g = env.tick(note.gate, 4.0, 20.0, 0.8, rel);
+        let y = filt.lowpass(osc, cutoff, 0.2) * g * note.velocity * 0.5;
+        (y, y)
+    }
+}
+"#;
+
+const TEST_FX: &str = r#"
+plugin "Parity Sat" {
+    id: "org.pact.test.parity-sat",
+    kind: effect,
+}
+
+param drive: db = 6.0 (0.0..24.0, group: "Drive")
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    let g = db_to_lin(drive);
+    (tanh(l * g), tanh(r * g))
+}
+"#;
+
+#[test]
+fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Result<()> {
+    let synth_out = pact_lang::compile(TEST_SYNTH).expect("compile synth");
+    let fx_out = pact_lang::compile(TEST_FX).expect("compile fx");
+
+    let dir = tempfile::tempdir()?;
+    let proj_dir = dir.path().join("song");
+    let plugins_dir = proj_dir.join("Plugins");
+    let store_dir = dir.path().join("store");
+    fs::create_dir_all(&plugins_dir)?;
+
+    let synth_path = plugins_dir.join("parity-synth.pact");
+    let fx_path = plugins_dir.join("parity-sat.pact");
+    fs::write(&synth_path, serde_json::to_vec(&synth_out.bundle)?)?;
+    fs::write(&fx_path, serde_json::to_vec(&fx_out.bundle)?)?;
+
+    let rate = 48_000u32;
+    let frames = 2048usize;
+    let raw_events = json!([
+        {"frame": 32,  "midi": [144, 48, 110], "note_id": "n1"},
+        {"frame": 160, "midi": [144, 55, 95],  "note_id": "n2"},
+        {"frame": 900, "midi": [128, 48, 0],   "note_id": "n1"},
+        {"frame": 1100,"midi": [128, 55, 0],   "note_id": "n2"}
+    ]);
+
+    // 1. Offline Batch render: synth -> effect
+    let project = json!({
+        "format": "philoop.graph/1",
+        "rate": rate,
+        "frames": frames,
+        "output": "fx",
+        "nodes": {
+            "synth": {
+                "op": "pact",
+                "files": {"bundle": "Plugins/parity-synth.pact"},
+                "params": {"filter/cutoff": 2400.0},
+                "events": raw_events,
+            },
+            "fx": {
+                "op": "pact",
+                "files": {"bundle": "Plugins/parity-sat.pact"},
+                "inputs": {"audio": "synth"},
+                "params": {"drive/drive": 8.0},
+            }
+        }
+    });
+    let (rendered, _) = batch::local::run(
+        &json!({
+            "action": "render",
+            "project": project,
+            "root": proj_dir,
+            "store": store_dir,
+            "targets": ["fx"],
+        }),
+        |_| bail!("unexpected kernel"),
+    )?;
+    let manifest = Path::new(rendered["manifest"].as_str().unwrap());
+    let batch_audio = batch::local::audio(manifest, "fx", [0, frames])?;
+    assert_eq!(batch_audio.channels, 2);
+
+    // 2. Live Session render with the exact same PACT bundles & params
+    let stop = Stop::default();
+    let epoch = stop.epoch();
+    let mut session = Session::with_stop(rate, 128, Output::Manual, stop)?;
+    let synth_bundle = pact::load_bundle(&synth_path)?;
+    let fx_bundle = pact::load_bundle(&fx_path)?;
+    let timeline = pact::parse_midi_events(&raw_events)?;
+
+    let inst = pact::PactInstrument::open(
+        &synth_bundle,
+        rate,
+        timeline,
+        None,
+        Some(&json!({"filter/cutoff": 2400.0})),
+        120.0,
+    )?;
+    let fx = pact::PactEffect::open(
+        &fx_bundle,
+        rate,
+        None,
+        Some(&json!({"drive/drive": 8.0})),
+        120.0,
+        false,
+    )?;
+
+    session.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.0, 1.0],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(fx),
+            },
+            Edit::Bus {
+                id: 2,
+                parent: Some(1),
+                level: [1.0, 1.0],
+            },
+            Edit::Insert {
+                id: 2,
+                effect: Box::new(inst),
+            },
+        ],
+    )?;
+    session.play(epoch, vec![[0, frames as u64]], false)?;
+
+    let mut session_frames = Vec::with_capacity(frames);
+    while session_frames.len() < frames {
+        let want = (frames - session_frames.len()).min(128);
+        session_frames.extend(session.pull(want)?);
+    }
+
+    // Must be audible AND bit-for-bit identical between live Session and offline Batch!
+    let peak = session_frames
+        .iter()
+        .flatten()
+        .map(|s| s.abs())
+        .fold(0.0f32, f32::max);
+    assert!(peak > 0.1, "expected audible synth output, peak={peak}");
+    for (i, pair) in session_frames.iter().enumerate() {
+        assert_eq!(
+            pair[0].to_bits(),
+            batch_audio.row(0)[i].to_bits(),
+            "left channel mismatch at frame {i}"
+        );
+        assert_eq!(
+            pair[1].to_bits(),
+            batch_audio.row(1)[i].to_bits(),
+            "right channel mismatch at frame {i}"
+        );
+    }
+
+    // 3. Live `Controls` parameter ride changes audio cleanly without rebuilding Session!
+    session.submit(
+        1,
+        2,
+        vec![Edit::Control {
+            id: 1,
+            name: "drive/drive".into(),
+            value: 20.0,
+            ramp: 0,
+        }],
+    )?;
+    session.play(epoch, vec![[0, 512]], false)?;
+    let driven = session.pull(256)?;
+    assert_ne!(
+        driven[100][0].to_bits(),
+        session_frames[100][0].to_bits(),
+        "live Control ride must change PACT output"
+    );
+    Ok(())
+}
+
+#[test]
+fn oac_bridges_native_clap_and_vst3_descriptors_into_validated_views() -> Result<()> {
+    let desc = PluginDescriptor {
+        format: PluginFormat::Vst3,
+        id: "com.xfer.serum".into(),
+        name: "Serum".into(),
+        vendor: "Xfer Records".into(),
+        version: "1.368".into(),
+        index: 0,
+        count: 1,
+        category: NativeCategory::Instrument,
+        capabilities: PluginCapabilities {
+            is_instrument: true,
+            is_effect: false,
+            has_params: true,
+            param_count: 3,
+            has_state: true,
+            has_presets: false,
+            has_gui: true,
+            supports_note_input: true,
+            audio_inputs: 0,
+            audio_outputs: 2,
+            latency_samples: 0,
+            tail_samples: 0,
+            structured_state: false,
+            custom_tools: false,
+        },
+        inputs: 0,
+        outputs: 2,
+        input_ports: vec![],
+        output_ports: vec![AudioPortInfo {
+            id: 0,
+            name: "Main".into(),
+            channels: 2,
+            main: true,
+        }],
+        note_inputs: vec![],
+        params: vec![
+            ParamInfo {
+                id: 10,
+                name: "Cutoff".into(),
+                module: "Filter".into(),
+                unit: "Hz".into(),
+                flags: 0,
+                min: 0.0,
+                max: 1.0,
+                default: 0.5,
+                value: Some(0.5),
+                display: Some("1.20 kHz".into()),
+                steps: 0,
+                readonly: false,
+                automatable: true,
+                stepped: false,
+                bypass: false,
+            },
+            ParamInfo {
+                id: 11,
+                name: "Res".into(),
+                module: "Filter".into(),
+                unit: "%".into(),
+                flags: 0,
+                min: 0.0,
+                max: 1.0,
+                default: 0.2,
+                value: Some(0.2),
+                display: Some("20%".into()),
+                steps: 0,
+                readonly: false,
+                automatable: true,
+                stepped: false,
+                bypass: false,
+            },
+            ParamInfo {
+                id: 12,
+                name: "Bypass".into(),
+                module: "".into(),
+                unit: "".into(),
+                flags: 0,
+                min: 0.0,
+                max: 1.0,
+                default: 0.0,
+                value: Some(0.0),
+                display: Some("Off".into()),
+                steps: 1,
+                readonly: false,
+                automatable: true,
+                stepped: true,
+                bypass: true,
+            },
+        ],
+        presets: vec![],
+        path: None,
+        binary_sha256: None,
+    };
+
+    let manifest = oac::manifest_from_plugin(&desc);
+    manifest.validate().expect("OAC manifest valid");
+    assert_eq!(manifest.params.len(), 3);
+    assert!(manifest.param_by_key("filter/cutoff").is_some());
+    assert!(manifest.param_by_key("filter/res").is_some());
+    assert!(manifest.param_by_key("bypass").is_some());
+
+    let view = oac::auto_view(&manifest);
+    oac::validate_view(&manifest, &view)?;
+    Ok(())
+}

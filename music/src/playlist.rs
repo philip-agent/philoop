@@ -518,7 +518,7 @@ pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
 
 /// Whether an instrument declaration plays notes, and so is a channel.
 pub fn plays_notes(spec: &Value) -> bool {
-    spec["op"] == "native"
+    matches!(spec["op"].as_str(), Some("native" | "pact"))
 }
 
 /// The playback speed of a Sampler note, 2^((pitch − 60)/12): one octave

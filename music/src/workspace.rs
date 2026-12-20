@@ -262,6 +262,9 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
                         || (old[key]["op"] == "native"
                             && new[key]["op"] == "native"
                             && old[key]["source"] == new[key]["source"])
+                        || (old[key]["op"] == "pact"
+                            && new[key]["op"] == "pact"
+                            && old[key]["files"] == new[key]["files"])
                 }
                 _ if path[0] == "playlist" => true,
                 3 => processor && key == "params",

@@ -12,6 +12,7 @@ fn width(n: &Value) -> usize {
     match n["op"].as_str() {
         Some("patch") => n["graph"]["outputs"].as_array().map_or(0, Vec::len),
         Some("native") => n["capabilities"]["channels"].as_u64().unwrap_or(0) as usize,
+        Some("pact") => 2,
         _ => 0,
     }
 }

@@ -11,6 +11,7 @@ pub mod harness;
 pub mod listen;
 pub mod mcp;
 pub mod note;
+pub mod pact;
 mod template;
 pub mod untitled;
 
@@ -401,6 +402,10 @@ impl Desk {
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
             "describe" => return Ok(mcp::describe()),
+            "pact_compile" => return pact::compile_op(cmd),
+            "plugin_inspect" if cmd.get("plugin_path").is_some() => {
+                return pact::inspect_op(None, None, cmd);
+            }
             "new" | "open" => {
                 ensure!(
                     cmd.get("playlist").is_none_or(Value::is_boolean),
@@ -551,6 +556,16 @@ impl Desk {
                 return Ok(json!({"token":token,"receipts":receipts,"outcomes":outcomes}));
             }
             "inspect" => return snapshot(self.path()?, None),
+            "plugin_inspect" => {
+                let path = self.path()?;
+                let view = if let Some(tok) = cmd.get("token").and_then(Value::as_str) {
+                    snapshot(path, Some(tok))?
+                } else {
+                    snapshot(path, None)?
+                };
+                let root = path.parent().context("Missing folder")?;
+                return pact::inspect_op(Some(root), Some(&view), cmd);
+            }
             "refresh" => {
                 let path = self.path()?;
                 let (v, history) = music::inspect_history(path, Some("musician"))?;

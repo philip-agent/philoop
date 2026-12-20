@@ -773,7 +773,10 @@ impl Score {
             );
             let inst = v["instrument"].as_str().context("instrument")?;
             ensure!(
-                self.raw["instruments"][inst]["op"] == "native",
+                matches!(
+                    self.raw["instruments"][inst]["op"].as_str(),
+                    Some("native" | "pact")
+                ),
                 "unknown note instrument {inst}"
             );
             ensure!(

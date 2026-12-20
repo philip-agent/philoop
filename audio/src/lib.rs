@@ -3,6 +3,8 @@ pub mod batch;
 pub mod control;
 mod graph;
 pub mod monitor;
+pub mod oac;
+pub mod pact;
 pub mod plan;
 pub mod plugin;
 pub mod record;

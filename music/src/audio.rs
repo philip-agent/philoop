@@ -108,6 +108,7 @@ pub struct Audio {
     /// Each channel's bus after its instrument or Sampler, with its level.
     channels: BTreeMap<String, (u64, [f32; 2])>,
     instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
+    pact_instruments: BTreeSet<String>,
     racks: BTreeMap<String, Rack>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
@@ -168,6 +169,80 @@ pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<Patch>> {
 }
 
 impl Audio {
+    fn load_pact_bundle(
+        &self,
+        score: &Score,
+        spec: &Value,
+    ) -> Result<philoop_engine::pact::spec::PluginBundle> {
+        let name = spec["files"]["bundle"]
+            .as_str()
+            .context("expected PACT bundle path")?;
+        let expected = score.files[name]
+            .as_str()
+            .with_context(|| format!("unverified PACT bundle pin for {name}"))?;
+        let source = self.root.join(name).canonicalize()?;
+        ensure!(
+            source.starts_with(&self.root),
+            "PACT bundle escapes workspace"
+        );
+        let actual = philoop_engine::batch::sha(&source)?;
+        ensure!(actual == expected, "workspace PACT bundle changed: {name}");
+        philoop_engine::pact::load_bundle(&source)
+    }
+
+    fn pact_timeline_events(
+        &self,
+        score: &Score,
+        instrument_key: &str,
+        spec: &Value,
+    ) -> Result<Vec<philoop_engine::pact::TimelineEvent>> {
+        use philoop_engine::pact::{spec::Event, TimelineEvent};
+        let mut events = if let Some(raw) = spec.get("events") {
+            philoop_engine::pact::parse_midi_events(raw)?
+        } else {
+            Vec::new()
+        };
+        let mut next_nid = 1i32;
+        if let Some(notes) = score.raw["notes"].as_object() {
+            for (_, v) in notes {
+                if v["instrument"].as_str() != Some(instrument_key) {
+                    continue;
+                }
+                let [start, stop] = score.span(&v["span"])?;
+                let pitch = v["pitch"].as_u64().context("note pitch")? as u8;
+                let velocity = v["velocity"].as_u64().context("note velocity")? as u8;
+                let release = v["release"].as_u64().unwrap_or(0) as u8;
+                let channel = v["channel"].as_u64().unwrap_or(0) as u8;
+                let note_id = next_nid;
+                next_nid = next_nid.saturating_add(1);
+                events.push(TimelineEvent {
+                    frame: start,
+                    event: Event::NoteOn {
+                        frame: 0,
+                        channel,
+                        key: pitch,
+                        note_id,
+                        velocity: f64::from(velocity) / 127.0,
+                    },
+                });
+                if stop < score.horizon() {
+                    events.push(TimelineEvent {
+                        frame: stop,
+                        event: Event::NoteOff {
+                            frame: 0,
+                            channel,
+                            key: pitch,
+                            note_id,
+                            velocity: f64::from(release) / 127.0,
+                        },
+                    });
+                }
+            }
+        }
+        philoop_engine::pact::sort_timeline_events(&mut events);
+        Ok(events)
+    }
+
     fn id(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -281,6 +356,7 @@ impl Audio {
             custom_sends: false,
             channels: BTreeMap::new(),
             instruments: BTreeMap::new(),
+            pact_instruments: BTreeSet::new(),
             racks: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
@@ -558,6 +634,23 @@ impl Audio {
                     }
                     p
                 }
+                Some("pact") => {
+                    let bundle = self
+                        .load_pact_bundle(score, spec)
+                        .with_context(|| format!("effect {key}"))?;
+                    let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+                    Box::new(
+                        philoop_engine::pact::PactEffect::open(
+                            &bundle,
+                            score.rate,
+                            spec.get("state"),
+                            spec.get("params"),
+                            bpm,
+                            !fx_on,
+                        )
+                        .with_context(|| format!("effect {key}"))?,
+                    )
+                }
                 _ => bail!("effect {key}: unsupported {}", spec["op"]),
             };
             edits.push(Edit::Insert { id: bus, effect });
@@ -617,6 +710,29 @@ impl Audio {
                 Some("sample") => self
                     .sample(score, spec, dest, 1., edits)
                     .with_context(|| format!("instrument {key}"))?,
+                Some("pact") => {
+                    let bundle = self
+                        .load_pact_bundle(score, spec)
+                        .with_context(|| format!("instrument {key}"))?;
+                    let events = self
+                        .pact_timeline_events(score, key, spec)
+                        .with_context(|| format!("instrument {key}"))?;
+                    let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+                    let inst = philoop_engine::pact::PactInstrument::open(
+                        &bundle,
+                        score.rate,
+                        events,
+                        spec.get("state"),
+                        spec.get("params"),
+                        bpm,
+                    )
+                    .with_context(|| format!("instrument {key}"))?;
+                    edits.push(Edit::Insert {
+                        id: dest,
+                        effect: Box::new(inst),
+                    });
+                    self.pact_instruments.insert(key.into());
+                }
                 _ => bail!("instrument {key}: unsupported {}", spec["op"]),
             }
         }
@@ -768,6 +884,12 @@ impl Audio {
             }),
             "dsp" => self.dsp.contains_key(id) || !self.tracks.contains_key(id),
             "sends" => self.custom_sends || !self.tracks.contains_key(id),
+            "notes" => {
+                self.pact_instruments.is_empty()
+                    || score.raw["notes"][id]["instrument"]
+                        .as_str()
+                        .is_some_and(|inst| !self.pact_instruments.contains(inst))
+            }
             _ => true,
         })
     }
@@ -1135,6 +1257,64 @@ impl Audio {
         let stop = crate::playlist::frame(&score.raw, score.rate, end)?;
         ensure!(start < stop, "That note is shorter than a frame");
         let spec = &score.raw["instruments"][&n.channel];
+        if spec["op"] == "pact" {
+            let bundle = self
+                .load_pact_bundle(score, spec)
+                .with_context(|| format!("instrument {}", n.channel))?;
+            let dur = stop - start;
+            let tail = u64::from(bundle.manifest.tail_samples)
+                .min(u64::from(score.rate) * 2)
+                .max(u64::from(score.rate) / 10);
+            let total = dur.saturating_add(tail).min(u64::from(score.rate) * 8) as usize;
+            let events = vec![
+                philoop_engine::pact::TimelineEvent {
+                    frame: 0,
+                    event: philoop_engine::pact::spec::Event::NoteOn {
+                        frame: 0,
+                        channel: n.color,
+                        key: n.pitch,
+                        note_id: 1,
+                        velocity: f64::from(n.velocity) / 127.0,
+                    },
+                },
+                philoop_engine::pact::TimelineEvent {
+                    frame: dur,
+                    event: philoop_engine::pact::spec::Event::NoteOff {
+                        frame: 0,
+                        channel: n.color,
+                        key: n.pitch,
+                        note_id: 1,
+                        velocity: f64::from(n.release) / 127.0,
+                    },
+                },
+            ];
+            let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+            let mut inst = philoop_engine::pact::PactInstrument::open(
+                &bundle,
+                score.rate,
+                events,
+                spec.get("state"),
+                spec.get("params"),
+                bpm,
+            )?;
+            let mut samples = Vec::with_capacity(total);
+            for frame in 0..total {
+                samples.push(inst.tick(frame as u64, [0.0, 0.0]));
+            }
+            struct RenderedVoice(Vec<[f32; 2]>);
+            impl Voice for RenderedVoice {
+                fn sample(&self, age: u64) -> [f32; 2] {
+                    self.0.get(age as usize).copied().unwrap_or([0.0, 0.0])
+                }
+            }
+            self.solo(
+                epoch,
+                Source::Voice(Arc::new(RenderedVoice(samples))),
+                total as u64,
+                level(1.),
+            )?;
+            return Ok(true);
+        }
         let p: Arc<dyn Processor> = match spec["op"].as_str() {
             Some("native") => registry
                 .find(score, spec)

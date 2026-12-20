@@ -218,6 +218,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let extra: &[&str] = match op {
         "kernel" => &["source", "function", "events", "capabilities"],
         "plugin" => &["path", "index", "binary_sha256", "events"],
+        "pact" => &["events", "state", "view"],
         "patch" => &["graph", "edits", "input_gaps"],
         "sample" | "mix" => &[],
         _ => bail!("unknown op {op}"),
@@ -368,6 +369,36 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
                     && curves.values().all(|c| c["mode"] == "step")
                     && params.values().all(number),
                 "plugin needs numeric IDs, numeric values and step automation"
+            );
+        }
+        "pact" => {
+            ensure!(
+                (ports.is_empty() || (ports.len() == 1 && ports.contains_key("audio")))
+                    && files.len() == 1
+                    && files.contains_key("bundle"),
+                "pact requires files.bundle and optional inputs.audio"
+            );
+            if let Some(events) = n.get("events") {
+                for e in events.as_array().context("expected events list")? {
+                    object(e)?;
+                    ensure!(
+                        e["frame"].is_u64() && num(&e["frame"]) < frames,
+                        "event frame outside timeline"
+                    );
+                }
+            }
+            ensure!(
+                n.get("state").is_none_or(Value::is_object),
+                "pact state must be a JSON object"
+            );
+            ensure!(
+                n.get("view").is_none_or(|v| v.is_string() || v.is_object()),
+                "pact view must be a view id string or OAC ViewSpec object"
+            );
+            ensure!(
+                curves.values().all(|c| c["mode"] == "step")
+                    && params.values().all(|v| number(v) || v.is_boolean()),
+                "pact needs numeric/boolean param values and step automation"
             );
         }
         "patch" => patch(n, frames)?,

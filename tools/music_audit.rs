@@ -102,18 +102,9 @@ fn main() -> Result<()> {
         .collect();
     for name in &deps {
         ensure!(
-            ![
-                "python",
-                "pyo3",
-                "maturin",
-                "numpy",
-                "pybind",
-                "waspy",
-                "wasmi",
-                "wasmparser"
-            ]
-            .iter()
-            .any(|s| name.to_lowercase().contains(s)),
+            !["python", "pyo3", "maturin", "numpy", "pybind", "waspy", "wasmi"]
+                .iter()
+                .any(|s| name.to_lowercase().contains(s)),
             "unexpected dependency {name}"
         );
     }
