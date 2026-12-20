@@ -86,7 +86,7 @@ retain their separate applied journals and dry capture.
 | `Bypass` | `bypass` with the bus ID | Remove the insert and discard its history. |
 | `Meter` | Bus ID | Measure the bus for [meters](#meters) from now on. |
 | `Schedule` | Bus ID and processor events | Replace the complete [processor schedule](processors.md#rust-authoring-and-playback). |
-| `VoiceSchedule` | Bus ID, events and balance points | Replace the schedule with per-voice pan. Supply strictly increasing frame positions and values from −1 to 1. |
+| `VoiceSchedule` | Bus ID, events and balance points | Replace the schedule with per-voice left and right gains, which the music library works out from each note's pan with the project's pan law. Supply strictly increasing frame positions, each with a `[left, right]` pair from 0 to 1. |
 
 ### Playback rate
 
