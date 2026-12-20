@@ -16,7 +16,7 @@ Set `playlist.panels.<id>` to `{"name":"Lead","pins":["param"]}` with `arrange` 
 
 ## Playlist operations
 
-Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MCP over stdio. The Windows portable folder keeps it in `bin` and the Mac app in `Contents/Helpers`. After MCP initialization use `tools/list` and call `philoop` with the same command object as the tool arguments. This grants the caller the full authoring interface and local file access. Keep the restricted `--listen` entry point for desktop listening sessions.
+Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MCP over stdio. It is in `target/release` beside the desktop. After MCP initialization use `tools/list` and call `philoop` with the same command object as the tool arguments. This grants the caller the full authoring interface and local file access. Keep the restricted `--listen` entry point for desktop listening sessions.
 
 Start with a new file in a writable directory. Replace T after every write with the latest returned token. Both interfaces can open the same database, including while the desktop is open. The desktop follows committed changes. On conflict inspect again and reconsider the edit.
 

@@ -1,4 +1,4 @@
-//! Exercise the two shipping executables copied out of the checkout.
+//! Exercise the desktop and agent executables copied out of the checkout.
 mod fixture;
 
 use anyhow::{ensure, Result};
@@ -22,21 +22,9 @@ fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
-// The shipped layout: the desktop alone, with its helpers in their own folder.
-fn program(package: &Path, name: &str) -> PathBuf {
-    #[cfg(target_os = "macos")]
-    let folder = package.join(if name == "philoop" {
-        "Contents/MacOS"
-    } else {
-        "Contents/Helpers"
-    });
-    #[cfg(not(target_os = "macos"))]
-    let folder = if name == "philoop" {
-        package.to_owned()
-    } else {
-        package.join("bin")
-    };
-    folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+// Cargo's layout: every program side by side.
+fn program(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 fn app(root: &Path, name: &str) -> Command {
     let mut cmd = philoop_engine::helper(program(root, name));
@@ -54,18 +42,14 @@ fn app(root: &Path, name: &str) -> Command {
     }
     cmd
 }
-fn package() -> Result<tempfile::TempDir> {
+fn isolated() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let _copy = EXECUTABLES.write().unwrap();
     for (name, built) in [
         ("philoop", env!("CARGO_BIN_EXE_philoop")),
         ("philoop-agent", env!("CARGO_BIN_EXE_philoop-agent")),
     ] {
-        let source = std::env::var_os("PHILOOP_PACKAGE")
-            .map_or_else(|| PathBuf::from(built), |p| program(Path::new(&p), name));
-        let dest = program(dir.path(), name);
-        fs::create_dir_all(dest.parent().unwrap())?;
-        fs::copy(source, dest)?;
+        fs::copy(built, program(dir.path(), name))?;
     }
     Ok(dir)
 }
@@ -119,9 +103,9 @@ fn run_desktop(root: &Path, path: &Path, play: bool, repeat: Option<[u64; 2]>) -
     }
     Ok(report)
 }
-/// The packaged desktop's playback of the test song as Windows x64 plays
-/// it, sample for sample. Update it only with a reviewed change to the test
-/// song or to playback.
+/// The desktop's playback of the test song as Windows x64 plays it, sample
+/// for sample. Update it only with a reviewed change to the test song or to
+/// playback.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const SONG_SHA256: &str = "5f9249bfb5e9939ddd9ec93ac9588920d26a7703343c8b9bbf869cc81cead528";
 
@@ -175,7 +159,7 @@ fn verify_mix(root: &Path, path: &Path, wav: &Path) -> Result<()> {
 
 #[test]
 fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
-    let dir = package()?;
+    let dir = isolated()?;
     let root = dir.path();
     let mut agent = Client::new(app(root, "philoop-agent"))?;
     let new = agent.call(json!({"op":"new","playlist":false,"path":root.join("song.phlp")}))?;
@@ -206,8 +190,8 @@ fn direct_listening_starts_with_the_first_successful_excerpt() -> Result<()> {
 }
 
 #[test]
-fn desktop_finds_helpers_in_their_own_folder() -> Result<()> {
-    let dir = package()?;
+fn desktop_finds_helpers_beside_it() -> Result<()> {
+    let dir = isolated()?;
     let root = dir.path();
     {
         // Stand-ins mark the helpers this check never starts.
@@ -221,10 +205,10 @@ fn desktop_finds_helpers_in_their_own_folder() -> Result<()> {
     let helpers = || -> Result<Value> { Ok(desktop(root, &song, false)?["helpers"].clone()) };
     let mut expected = json!({"philoop-agent":true,"philoop-output":true,"philoop-render":true,"philoop-score":true});
     assert_eq!(helpers()?, expected);
-    // A copy beside the desktop never stands in for a missing helper.
+    // A helper elsewhere, even in a folder beside the desktop, doesn't count.
     let render = program(root, "philoop-render");
-    let beside = program(root, "philoop").with_file_name(render.file_name().unwrap());
-    fs::rename(&render, beside)?;
+    fs::create_dir(root.join("bin"))?;
+    fs::rename(&render, program(&root.join("bin"), "philoop-render"))?;
     expected["philoop-render"] = json!(false);
     assert_eq!(helpers()?, expected);
     Ok(())
@@ -232,7 +216,7 @@ fn desktop_finds_helpers_in_their_own_folder() -> Result<()> {
 
 #[test]
 fn standalone_agent_and_mcp() -> Result<()> {
-    let dir = package()?;
+    let dir = isolated()?;
     let root = dir.path();
     let song = root.join("song.phlp");
     fixture::create(&song)?;
@@ -461,7 +445,7 @@ fn standalone_agent_and_mcp() -> Result<()> {
 
 #[test]
 fn exact_section_scope_and_checked_global_history() -> Result<()> {
-    let dir = package()?;
+    let dir = isolated()?;
     let root = dir.path();
     let mut cli = Client::new(app(root, "philoop-agent"))?;
     let path = root.join("agent.phlp");
@@ -530,7 +514,7 @@ fn exact_section_scope_and_checked_global_history() -> Result<()> {
 
 #[test]
 fn a_failed_request_allows_a_new_song_and_clean_pipe_shutdown() -> Result<()> {
-    let dir = package()?;
+    let dir = isolated()?;
     let root = dir.path();
     // A file that is no song. Opening it or making a song there fails and
     // leaves it as it was.
@@ -551,7 +535,7 @@ fn a_failed_request_allows_a_new_song_and_clean_pipe_shutdown() -> Result<()> {
 #[test]
 fn workstation_monitor_cli_and_mcp() -> Result<()> {
     for mcp in [false, true] {
-        let root = package()?;
+        let root = isolated()?;
         let path = root.path().join("session.phlp");
         let mut command = app(root.path(), "philoop-agent");
         if mcp {

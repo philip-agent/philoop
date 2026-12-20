@@ -1,6 +1,7 @@
-//! Reproducible release inventory. Run in the checkout after staging source changes.
+//! Source and dependency audit for the music library. Run in the checkout after
+//! staging source changes.
 use anyhow::{ensure, Context, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{fs, path::Path, process::Command};
 
 fn command(root: &Path, bin: &str, args: &[&str]) -> Result<String> {
@@ -16,7 +17,6 @@ fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = root.parent().context("missing Philoop root")?;
     let tracked = command(workspace, "git", &["ls-files", "-z", "--", "music"])?;
-    let mut release = vec![];
     for name in tracked.split_terminator('\0') {
         let lower = name.to_ascii_lowercase();
         let path = workspace.join(name);
@@ -76,12 +76,6 @@ fn main() -> Result<()> {
                 }
             }
         }
-        if name.starts_with("music/docs/")
-            || name.starts_with("music/LICENSE-")
-            || name == "music/README.md"
-        {
-            release.push(name);
-        }
     }
     let tree = command(
         root,
@@ -119,58 +113,7 @@ fn main() -> Result<()> {
             "unexpected dependency {name}"
         );
     }
-    let mut files = json!({});
-    if let Some(dir) = std::env::args_os().nth(1) {
-        let dir = Path::new(&dir);
-        fs::create_dir(dir)?;
-        let exe = format!("philoop-score{}", std::env::consts::EXE_SUFFIX);
-        let bin = std::env::current_exe()?
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(&exe);
-        // The headless CLI statically links the workspace audio engine.
-        for name in ["audio/LICENSE-MIT", "audio/LICENSE-APACHE"] {
-            let dest = dir.join(name);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            let mut src = fs::File::open(workspace.join(name))?;
-            std::io::copy(&mut src, &mut fs::File::create_new(&dest)?)?;
-            files[name] = json!(philoop_engine::batch::sha(&dest)?);
-        }
-        release.push(&exe);
-        for name in release {
-            let dest = dir.join(name);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            let source = if name == exe {
-                bin.clone()
-            } else {
-                workspace.join(name)
-            };
-            let mut input = fs::File::open(source)?;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            if name == exe {
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                // Request only ordinary source permissions and let umask restrict them.
-                options.mode(input.metadata()?.permissions().mode() & 0o777);
-            }
-            std::io::copy(&mut input, &mut options.open(&dest)?)?;
-            files[name] = json!(philoop_engine::batch::sha(&dest)?);
-        }
-        let smoke = Command::new(dir.join(exe))
-            .arg("describe")
-            .env_clear()
-            .env("PATH", "")
-            .output()?;
-        ensure!(
-            smoke.status.success()
-                && serde_json::from_slice::<Value>(&smoke.stdout)?["operations"].is_array(),
-            "discovery failed"
-        );
-    }
-    let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps,"release":files});
+    let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

@@ -421,6 +421,20 @@ pub fn vacant_workspace(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// Refuse to replace a workspace beside SQLite's recovery files. A rollback
+/// journal or WAL left by another writer or a crash would otherwise apply
+/// to the new file when it next opens.
+fn no_sidecars(path: &Path) -> Result<()> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        ensure!(
+            matches!(std::fs::symlink_metadata(&sidecar), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "Unexpected {suffix} file beside workspace destination"
+        );
+    }
+    Ok(())
+}
 fn new_workspace(path: &Path, v: &Value, shared: bool) -> Result<Value> {
     vacant_workspace(path)?;
     let dir = root(path)?;
@@ -462,14 +476,7 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
     let src_dir = root(&src)?;
     let dest_dir = root(dest)?;
     if overwrite {
-        for suffix in ["-wal", "-shm"] {
-            let mut sidecar = dest.as_os_str().to_owned();
-            sidecar.push(suffix);
-            ensure!(
-                matches!(std::fs::symlink_metadata(&sidecar), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-                "Unexpected {suffix} file beside workspace destination"
-            );
-        }
+        no_sidecars(dest)?;
         match std::fs::symlink_metadata(dest) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -580,6 +587,7 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
         staged.as_file().sync_all()?;
         let verified = read(staged.path(), 0)?.0;
         if overwrite {
+            no_sidecars(dest)?;
             staged.persist(dest)?;
         } else {
             vacant_workspace(dest)?;

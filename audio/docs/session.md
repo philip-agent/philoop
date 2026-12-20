@@ -183,10 +183,8 @@ zero.
   and counted in `capture_dropped`. Playback still advances. Other outputs
   return an empty capture.
 * Device output requires the devices feature and matching `philoop-output`
-  beside the executable, or set `PHILOOP_OUTPUT` to its trusted path. When a
-  `bin` folder beside the executable holds Philoop helpers, or a Mac app's
-  `Contents/Helpers` does, the helper must be there instead. Only this output opens the default
-  stereo device. CPAL runs in a separate process. A bounded shared-memory
+  beside the executable, or set `PHILOOP_OUTPUT` to its trusted path. Only this
+  output opens the default stereo device. CPAL runs in a separate process. A bounded shared-memory
   ring carries PCM and per-frame epochs. The callback reads atomic words and
   copies or converts samples. It never runs the graph, calls plugins, waits on
   pipes or takes a lock. The first callback measures the complete request,

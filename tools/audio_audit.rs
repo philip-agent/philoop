@@ -1,4 +1,4 @@
-//! Native distribution and dependency audit. Run from a staged checkout.
+//! Native source and dependency audit. Run from a staged checkout.
 use anyhow::{ensure, Context, Result};
 use std::{fs, process::Command};
 
@@ -189,30 +189,6 @@ fn main() -> Result<()> {
         "{manifest}: {} resolved feature and dependency lines",
         tree.lines().count()
     );
-    if let Some(folder) = std::env::args_os().nth(1) {
-        let mut actual = Vec::new();
-        for item in fs::read_dir(folder)? {
-            let item = item?;
-            ensure!(
-                item.file_type()?.is_file(),
-                "expected flat release directory"
-            );
-            actual.push(
-                item.file_name()
-                    .into_string()
-                    .ok()
-                    .context("invalid artifact name")?,
-            );
-        }
-        actual.sort();
-        let mut expected: Vec<_> = ["philoop-render", "philoop-output"]
-            .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
-            .into();
-        expected.extend(["LICENSE-APACHE".to_owned(), "LICENSE-MIT".to_owned()]);
-        expected.sort();
-        ensure!(actual == expected, "unexpected release contents {actual:?}");
-        println!("release {actual:?}");
-    }
     println!(
         "checked {} tracked files",
         files.split_terminator('\0').count()

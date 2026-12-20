@@ -536,9 +536,9 @@ impl Audio {
             }
             bus = self.bus(Some(bus), [1.; 2], edits);
             slots.push(bus);
-            let mix = score.fx_mix(key);
+            let mix = if fx_on { score.fx_mix(key) } else { 1.0 };
             self.fx_buses.insert(key.to_owned(), (bus, mix));
-            if mix != 1.0 && fx_on {
+            if mix != 1.0 {
                 edits.push(Edit::Mix {
                     id: bus,
                     mix,
@@ -894,7 +894,15 @@ impl Audio {
                 continue;
             }
             if let Some(&(bus, old_mix)) = self.fx_buses.get(fx_id) {
-                let mix = score.fx_mix(fx_id);
+                // A bypassed slot stays fully wet, as a fresh render passes it.
+                let active = score.raw["tracks"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .any(|(_, t)| {
+                        t["fx_enabled"] != false && names(&t["effects"]).any(|n| n == fx_id)
+                    });
+                let mix = if active { score.fx_mix(fx_id) } else { 1.0 };
                 if mix != old_mix {
                     edits.push(Edit::Mix {
                         id: bus,

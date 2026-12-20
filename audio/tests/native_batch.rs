@@ -576,10 +576,12 @@ fn checkout_discovers_builtin_vst3_without_compilers() -> Result<()> {
         root.join("philoop-render.cmd"),
         include_bytes!("../philoop-render.cmd"),
     )?;
+    // Named from the checkout, as cmd won't look in the current folder for
+    // a bare name where NoDefaultCurrentDirectoryInExePath is set.
     let probe = |args: &str| -> Result<Value> {
         let result = philoop_engine::helper("cmd.exe")
             .current_dir(root)
-            .args(["/d", "/c", "philoop-render.cmd", "describe"])
+            .args(["/d", "/c", r".\philoop-render.cmd", "describe"])
             .args(args.split_whitespace())
             .output()?;
         ensure!(result.status.success(), "{result:?}");

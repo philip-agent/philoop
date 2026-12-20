@@ -11,7 +11,7 @@ cargo test --locked --release --no-default-features --target-dir ../target/file-
 cargo test --locked --release --features preserve-order
 ~~~
 
-Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). After the [workspace build](../../README.md#build-and-open) run `cargo run --locked --release --example audio_audit`. Append `-- ABSOLUTE_DIRECTORY` to check an ordinary release containing the two executables and both license files. Run on staged or committed sources. The audit checks tracked names, dependency markers and both resolved feature trees. It is a regression check, not a sandbox or proof about arbitrary build scripts. Review changed build scripts and generated artifacts separately. [CI](../../.github/workflows/rust.yml) exercises Windows, Linux and the headless guest recipe.
+Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). After the [workspace build](../../README.md#build-and-open) run `cargo run --locked --release --example audio_audit`. Run on staged or committed sources. The audit checks tracked names, dependency markers and both resolved feature trees. It is a regression check, not a sandbox or proof about arbitrary build scripts. Review changed build scripts and generated artifacts separately. [CI](../../.github/workflows/rust.yml) exercises Windows, Linux and the headless guest recipe.
 
 ## Coverage map
 
@@ -19,14 +19,14 @@ Exercise the public graph, source, transport and storage APIs with synthetic pro
 
 | Workflow | Implementation and checks |
 | --- | --- |
-| Entry point, API, runtime selection, distribution | `cli.rs`, `describe`, `request`, `native_batch`, `author`, audit and CI |
+| Entry point, API and runtime selection | `cli.rs`, `describe`, `request`, `native_batch`, `author`, audit and CI |
 | Project, graph, assets, block schema and end-to-end authoring | `batch::project`, `batch::local`, validation and asset suites, [studio](../examples/studio.rs) |
 | Engine, context, network, custom workers and mix reference | `local::Block`, `network::run`, `author`, sample/mixer and checkpoint tests. Kernels receive immutable input slices. |
 | Incremental, sample ranges, chunks, checkpoints, revisions | `batch::iteration`, planning, execution and store, tests in [batch](../src/batch/tests), `iteration_cli` and `author` |
 | Storage, manifests, isolated execution, sandbox | `batch::collection`, `archive`, `worker` and `sandbox`, collection, native CLI and guest protocol tests |
 | Audio, analysis, MIDI and native Batch | `Wave`, `batch::media`, `Signal::stats`, media unit tests, native batch and CLI MIDI round trip |
 | Playback, live API, graph, patch, performance, transport | `session::Session`, `batch::session::run` and replay actions, tests `context`, `playback`, `session`, `live` and [file rehearsal](../examples/takes.rs) |
-| CLAP, VST3, monitor | `batch::process_plugin`, disposable Batch and monitor workers, `build_vst3`, native fixture and parameter-order tests. The opt-in VST3 state and automation test needs a trusted external module. |
+| CLAP, VST3, monitor | `plugin::{clap,vst3,catalog}`, `batch::process_plugin`, disposable Batch and monitor workers, synthetic VST3 and native CLAP fixture tests, catalog scan and parameter-order tests. The opt-in VST3 state and automation test needs a trusted external module. |
 | Pulse, Glass, Seven Steps, revisit, overdub, patch | [Studio](../README.md#try-the-experiments), revision WAVs, fresh signal hashes, previews, dry and monitor comparisons |
 | Iteration, revisions, checkpoints, windows and Live cost | `cargo run --locked --release --example iteration` for separate, sparse, continuous and checkpoint timings, `studio` experiment reports and block timings, `session_latency` example, checkpoint and sparse-window regression tests |
 

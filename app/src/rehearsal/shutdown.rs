@@ -151,7 +151,18 @@ fn accepted_export_and_section_survive_process_exit() {
         d.app
             .send(json!({"op":"section","span":[123,456],"name":"Return"}));
         assert!(d.draw_frame(vec![], true) || !d.app.bridge.unsettled());
-        d.wait(|a| !a.exporting && !a.pending() && !a.reloading && !a.bridge.unsettled());
+        // The section reaches the desktop as the session follower's update
+        // and the refresh it starts. Until the song shows it, Close waits
+        // and Save asks to wait.
+        d.wait(|a| {
+            !a.exporting
+                && !a.pending()
+                && !a.reloading
+                && !a.bridge.unsettled()
+                && a.song
+                    .as_ref()
+                    .is_some_and(|s| s.regions.iter().any(|r| r.name == "Return"))
+        });
         if d.app.dialog == Dialog::None {
             assert!(d.draw_frame(vec![], true));
         }
