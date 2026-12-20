@@ -21,17 +21,37 @@ impl Studio {
         }
         // Rehearsals choose the file themselves, never through a system picker.
         #[cfg(not(test))]
-        let picked = FileDialog::new()
-            .add_filter("Philoop song", &["sqlite"])
-            .pick_file();
+        let picked = {
+            let start = match self.saved_path.as_deref() {
+                Some(saved) => saved.parent().map(std::path::Path::to_owned),
+                None => self.projects.clone().filter(|dir| dir.is_dir()),
+            };
+            let dialog = match start {
+                Some(dir) => FileDialog::new().set_directory(dir),
+                None => FileDialog::new(),
+            };
+            dialog
+                .add_filter("Philoop song", &[philoop::EXTENSION])
+                .pick_file()
+        };
         #[cfg(test)]
         let picked = self.probes.open_path.take();
         if let Some(p) = picked {
-            self.dialog = Dialog::Open(
-                p,
-                "This opens a Philoop song. Review external processor identities before allowing playback or export.".into(),
-            );
+            self.prompt_open(p);
         }
+    }
+
+    /// Ask to trust and open a `.phlp` song chosen from a dialog or dropped on
+    /// the window.
+    pub(crate) fn prompt_open(&mut self, path: PathBuf) {
+        if self.playing {
+            self.dialog = Dialog::Error("Stop playback before changing songs.".into());
+            return;
+        }
+        self.dialog = Dialog::Open(
+            path,
+            "This opens a Philoop song. Review external processor identities before allowing playback or export.".into(),
+        );
     }
 
     pub fn copy_path(&mut self, ctx: &Context, s: &Song) {
@@ -357,7 +377,9 @@ impl Studio {
                 });
                 ui.separator();
                 ui.label("Open only if you trust the files and all writers. Review external processor identities before allowing playback or export.");
-                if ui.button("Trust and open").clicked() {
+                let open = ui.button("Trust and open");
+                self.pages.probe("open-confirm", open.rect.center());
+                if open.clicked() {
                     self.send(json!({"op":"open","path":path}));
                     stay = false;
                 }
@@ -437,7 +459,7 @@ impl Studio {
             Dialog::About => {
                 ui.label(RichText::new("Philoop").size(18.));
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("FL Studio's workspace for songs you make with an agent. The guides are in the docs folder beside Philoop.");
+                ui.label("FL Studio's workspace for songs you make with an agent.");
             }
             _ => {}
         }

@@ -1,4 +1,4 @@
-//! Explicit device-free packaging check. No batch fallback. Inject a real
+//! Explicit device-free desktop check. No batch fallback. Inject a real
 //! Space key into the editor, then collect that session's stereo output.
 use super::*;
 use anyhow::{bail, ensure, Result};
@@ -14,10 +14,7 @@ pub fn desktop() -> Result<()> {
     } else {
         let path = PathBuf::from(workspace);
         ensure!(
-            path.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("sqlite")),
+            path.is_file() && philoop::is_song_path(&path),
             "Supply a workspace"
         );
         json!({"op":"open","path":path})
@@ -77,7 +74,7 @@ pub fn desktop() -> Result<()> {
         "Unexpected playback on open"
     );
     let mut result = json!({"silent_open":true,"token":status["token"],"frames":status["frames"]});
-    // Report which bundled helpers the desktop can find, without starting any.
+    // Report which helpers the desktop can find beside it, without starting any.
     let helpers = philoop_engine::HELPERS.map(|name| {
         let found = philoop_engine::bundled(name).is_ok_and(|p| p.is_file());
         (name.to_owned(), json!(found))

@@ -21,7 +21,7 @@ name = "studio"
 path = "examples/studio.rs"
 test = true
 
-# Keep development tools available via cargo run --example without shipping extra binaries.
+# Keep development tools available via cargo run --example without adding binaries.
 [[example]]
 name = "audio_audit"
 path = "../tools/audio_audit.rs"

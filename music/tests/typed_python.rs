@@ -140,7 +140,7 @@ fn adopt(db: &Path, mut request: Value) -> Result<Value> {
 #[ignore = "explicit approval of the trusted Philoop Python helper and reviewed synthetic fixtures"]
 fn typed_instrument_and_stateful_effect() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let db = temp.path().join("song.sqlite");
+    let db = temp.path().join("song.phlp");
     let db = db.as_path();
     let start = project(db, json!({"op":"create"}))?;
     let mut builds = vec![];

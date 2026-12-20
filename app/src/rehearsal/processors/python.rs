@@ -35,7 +35,7 @@ fn follow(d: &mut Desktop, agent: &mut Desk) -> Value {
 #[ignore = "explicit authoring with a trusted Philoop Python compiler"]
 fn typed_python_panel() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
     let new = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
     let new = request(
@@ -204,7 +204,7 @@ fn typed_python_panel() {
 #[test]
 fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
     let first = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
     let first = request(

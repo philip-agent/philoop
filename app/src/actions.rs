@@ -356,6 +356,20 @@ impl Studio {
             if !self.bridge.opening() {
                 self.save_label = "Saved".into();
                 self.status = "Song opened".into();
+                // Once, like FL Studio's reminders in the hint bar: where
+                // the last session's unsaved work went.
+                let kept = std::mem::take(&mut self.kept);
+                if !kept.is_empty() {
+                    let open = self.song.as_ref().map_or("", |s| s.title.as_str());
+                    self.status = if kept.iter().any(|title| title == open) {
+                        "Kept your unsaved work: FILE › Revert to last backup".into()
+                    } else {
+                        format!(
+                            "Kept unsaved changes to {}. Open, then Revert to last backup",
+                            kept.join(", ")
+                        )
+                    };
+                }
             }
         }
         for entry in update.recovered {

@@ -161,7 +161,7 @@ pub enum Edit {
     VoiceSchedule {
         id: u64,
         events: Vec<crate::processor::Event>,
-        balance: Vec<(u64, f32)>,
+        balance: Vec<(u64, [f32; 2])>,
     },
     Schedule {
         id: u64,

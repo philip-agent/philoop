@@ -82,7 +82,7 @@ fn compare(path: &Path, v: &Value, wav: &Path) -> Result<Vec<[f32; 2]>> {
 #[test]
 fn empty_then_beat_notes_with_an_idle_pad_match_play_and_export() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("song.sqlite");
+    let path = d.path().join("song.phlp");
     let v = song(&path, "renamed.rs", starter::SOURCE)?;
     let empty = compare(&path, &v, &d.path().join("empty.wav"))?;
     assert!(empty.iter().all(|frame| *frame == [0.; 2]));
@@ -105,7 +105,7 @@ fn empty_then_beat_notes_with_an_idle_pad_match_play_and_export() -> Result<()> 
 #[test]
 fn voice_and_delay_revert_around_a_peer_note() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("song.sqlite");
+    let path = d.path().join("song.phlp");
     let text = starter::SOURCE.replace("\r\n", "\n").replace('\n', "\r\n");
     let draft = song(&path, "Starter.rs", &text)?;
     let source = project(
@@ -114,7 +114,7 @@ fn voice_and_delay_revert_around_a_peer_note() -> Result<()> {
     )?;
     assert!(source["builtin"].is_null());
     assert_eq!(source["text"], text);
-    let path = d.path().join("reviewed.sqlite");
+    let path = d.path().join("reviewed.phlp");
     let text = starter::SOURCE;
     let v = song(&path, "Reviewed.rs", text)?;
     let edit = project(
@@ -154,7 +154,7 @@ fn voice_and_delay_revert_around_a_peer_note() -> Result<()> {
 #[test]
 fn preparation_checks_idle_declarations_source_and_pins() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("song.sqlite");
+    let path = d.path().join("song.phlp");
     let v = song(&path, "Starter.rs", starter::SOURCE)?;
     let bad = project(
         &path,
@@ -179,7 +179,7 @@ fn preparation_checks_idle_declarations_source_and_pins() -> Result<()> {
     .is_err());
     assert!(Session::open_native(&path, "test", Stop::default()).is_err());
 
-    let custom = d.path().join("custom.sqlite");
+    let custom = d.path().join("custom.phlp");
     let text = format!("{}\n// unreviewed", starter::SOURCE);
     let v = song(&custom, "Starter.rs", &text)?;
     let review = project(

@@ -189,7 +189,7 @@ pub(crate) fn open(path: &Path, write: bool) -> Result<Connection> {
                 "Unsupported journal. Preserve the original workspace."
             );
             let temp = tempfile::tempdir()?;
-            let copy = temp.path().join("recovery.sqlite");
+            let copy = temp.path().join("recovery.phlp");
             std::fs::copy(path, &copy)?;
             std::fs::copy(journal(path), journal(&copy))?;
             let mut candidate = open_database(&copy, true)?;

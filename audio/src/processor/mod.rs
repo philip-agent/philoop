@@ -348,7 +348,7 @@ impl Program {
                 .filter(|_| spec.kind == Kind::Instrument),
             held: false,
             frozen: false,
-            pan: 0.,
+            sides: [1.; 2],
             lease: None,
         })
     }
@@ -494,7 +494,7 @@ impl Processor {
 // and replacing a long automation curve independent of elapsed time.
 pub(crate) struct Schedule {
     lanes: Arc<Vec<Vec<Event>>>,
-    balance: Arc<[(u64, f32)]>,
+    balance: Arc<[(u64, [f32; 2])]>,
     lease: Option<Lease>,
 }
 
@@ -549,10 +549,12 @@ impl Schedule {
             lease: None,
         })
     }
-    pub(crate) fn set_balance(&mut self, points: Vec<(u64, f32)>) -> Result<()> {
+    pub(crate) fn set_balance(&mut self, points: Vec<(u64, [f32; 2])>) -> Result<()> {
         ensure!(
             points.windows(2).all(|w| w[0].0 < w[1].0)
-                && points.iter().all(|(_, p)| (-1.0..=1.0).contains(p)),
+                && points
+                    .iter()
+                    .all(|(_, sides)| sides.iter().all(|g| (0.0..=1.0).contains(g))),
             "Invalid voice balance"
         );
         self.balance = points.into();
@@ -587,7 +589,8 @@ pub struct Scheduled {
     held: bool,
     /// The route ended. The schedule plays no further.
     frozen: bool,
-    pan: f32,
+    /// The left and right gains of the note the voice plays.
+    sides: [f32; 2],
     lease: Option<Lease>,
 }
 impl Scheduled {
@@ -599,7 +602,7 @@ impl Scheduled {
             n => lane[n - 1].value,
         }
     }
-    pub fn with_balance(mut self, points: Vec<(u64, f32)>) -> Result<Self> {
+    pub fn with_balance(mut self, points: Vec<(u64, [f32; 2])>) -> Result<Self> {
         self.schedule.set_balance(points)?;
         Ok(self)
     }
@@ -707,13 +710,13 @@ impl Effect for Scheduled {
         });
         if !self.held {
             let balance = &self.schedule.balance;
-            self.pan = match balance.partition_point(|(at, _)| *at <= frame) {
-                0 => 0.,
+            self.sides = match balance.partition_point(|(at, _)| *at <= frame) {
+                0 => [1.; 2],
                 n => balance[n - 1].1,
             };
         }
-        out[0] *= 1. - self.pan.max(0.);
-        out[1] *= 1. + self.pan.min(0.);
+        out[0] *= self.sides[0];
+        out[1] *= self.sides[1];
         out
     }
 }

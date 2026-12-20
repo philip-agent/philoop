@@ -16,7 +16,7 @@ pub(super) fn open_with(output: Output) -> Desktop {
             "demo": true,
             "playlist": true,
             "bpm": 120,
-            "path": dir.path().join("test.sqlite"),
+            "path": dir.path().join("test.phlp"),
             "work_root": dir.path().join("Working"),
         }),
         output,
@@ -391,7 +391,7 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
 fn export_keeps_cuts_or_wraps_the_echo_after_the_end() {
     const BAR: usize = 96000;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let app = Studio::start(
         &Context::default(),
         json!({

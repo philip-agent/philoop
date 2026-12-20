@@ -19,7 +19,7 @@ const BAR_MS: u64 = 50;
 /// Where a take comes from.
 #[derive(Clone, Default)]
 pub enum Input {
-    /// The default microphone, opened by the bundled audio helper.
+    /// The default microphone, opened by the audio helper.
     #[default]
     Microphone,
     /// A file played in real time by a given helper, for device-free checks.

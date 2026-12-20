@@ -1,6 +1,6 @@
 # philoop-music
 
-Internal score, Playlist, mixer, and SQLite workspace library for [Philoop](../README.md). Exposes `philoop_music::project`, `Session`, and `Playback` for the desktop app and `philoop-agent`.
+Internal score, Playlist, mixer, and `.phlp` workspace library for [Philoop](../README.md). Exposes `philoop_music::project`, `Session`, and `Playback` for the desktop app and `philoop-agent`.
 
 Build and test from the repository root (see [docs/testing.md](../docs/testing.md)):
 

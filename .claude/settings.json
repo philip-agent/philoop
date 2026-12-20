@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "git",
+            "args": ["-C", "${CLAUDE_PROJECT_DIR}", "-c", "alias.philoop-guard=!awk -f tools/guard.awk", "philoop-guard"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

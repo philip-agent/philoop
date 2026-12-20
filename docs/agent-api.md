@@ -29,7 +29,7 @@ Set `playlist.panels.low` to `{"name":"Bass Synth","pins":["attack","release"]}`
 
 ## Playlist operations
 
-Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MCP over stdio. The Windows portable folder keeps it in `bin` and the Mac app in `Contents/Helpers`. After MCP initialization use `tools/list` and call `philoop` with the same command object as the tool arguments. This grants the caller the full authoring interface and local file access. Keep the restricted `--listen` entry point for desktop listening sessions.
+Run `philoop-agent` for JSON lines or `philoop-agent --mcp` for trusted local MCP over stdio. It is in `target/release` beside the desktop. After MCP initialization use `tools/list` and call `philoop` with the same command object as the tool arguments. This grants the caller the full authoring interface and local file access. Keep the restricted `--listen` entry point for desktop listening sessions.
 
 Start with a new file in a writable directory. Replace T after every write with the latest returned token. Both interfaces can open the same database, including while the desktop is open. The desktop follows committed changes. On conflict inspect again and reconsider the edit.
 
@@ -37,7 +37,7 @@ A Playlist song follows FL Studio 2026. Its Channel rack holds channels, each an
 
 ```jsonl
 {"op":"describe"}
-{"op":"new","path":"Beat.sqlite"}
+{"op":"new","path":"Beat.phlp"}
 {"op":"add_channel","token":"T","kind":"sampler","voice":"Kick"}
 {"op":"add_channel","token":"T","kind":"instrument","voice":"Sub Bass"}
 {"op":"channel","token":"T","channel":"sub-bass","insert":2,"volume":0.8}
@@ -75,7 +75,7 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 | `clone_channel` | `channel` and optional `id`. Clones a Sampler or instrument channel with its settings right after the original. |
 | `reorder_channels` | `channels` (ordered list of all channel IDs). |
 | `delete_channel` | `channel`. Deletes it with its instrument or Sampler and its notes in every pattern. Its samples stay in the song. |
-| `load_sample` | `channel`, a Sampler, and `file`, a mono or stereo WAV or AIFF at any valid sample rate (preserved natively and resampled live during playback). |
+| `load_sample` | `channel`, a Sampler, and `file`, a mono or stereo WAV or AIFF at any valid sample rate (preserved natively and resampled live during playback). Like `add_channel` and `import`, it copies the sound once into the song's `Samples` folder under its own name, as an FL Studio project folder keeps samples. A sound the song already has reuses its copy, and another sound with a taken name gets `_2`, `_3` and so on. |
 | `sampler` | `channel` (a Sampler) and any of `start`, `length`, `pitch_cents`, `pitch_range`, `reverse`, `normalize`, `swap_stereo`, `invert_phase`. |
 | `new_pattern` | Optional `name`, else the first free Pattern N, and `id`. A pattern on no Playlist track. |
 | `rename_pattern` | `pattern` and `name`. |
@@ -163,7 +163,7 @@ Philoop’s separate `stock` instruments show their **Score declaration**. The p
 
 Choose a track with notes. In **Sound source and controls**, the **Python (typed)** row can start Flare as an instrument or insert Veil after the other effects. Both are ordinary UTF-8 Python source files in [the template folder](../app/src/templates). Try changing the return multiplier in [Flare](../app/src/templates/flare.py) from `0.54` to `0.35`. In [Veil](../app/src/templates/veil.py), `memory` holds the previous filter state. Try increasing the coefficient `0.06` for a brighter response. **Load .py into draft** replaces the text in the editor without overwriting the original file or executing it. Keep the function signature consistent with the controls.
 
-For explicit builds the desktop and agent use the bundled compiler, `bin\philoop-python.exe` in the Windows portable folder and `Contents/Helpers/philoop-python` in the Mac app. To override it or use a separate build, set `PHILOOP_PYTHON_COMPILER` to the absolute path of a trusted, matching `philoop-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `philoop-*.draft.0.py`, `.1.py` and so on. The saved Philoop revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python.
+On Windows and macOS the desktop and agent use the `philoop-python` beside them for explicit builds. Elsewhere, or to use a separate build, set `PHILOOP_PYTHON_COMPILER` to the absolute path of a trusted, matching `philoop-python` executable. This optional compiler accepts typed numerical functions with scalar state, arithmetic and conditionals. Imports like NumPy, arbitrary modules and dynamic Python are unsupported. On a rejected line the editor shows the compiler location and source excerpt. Each build attempt saves its own JSON draft and each typed entry point as a sibling `philoop-*.draft.0.py`, `.1.py` and so on. The saved Philoop revision carries the actual source, dependencies, controls and compiled archive. Reopening never reloads loose drafts or runs Python.
 
 ## Tools and trust
 
@@ -193,14 +193,14 @@ fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
 }
 ```
 
-`philoop_agent::harness::verify_request(approved_path, &data)?` compares a saved or live request to an approved `.sqlite` song workspace. It checks selections, filenames and digests. `audio_notes` entries are checked as data: a saved request names each WAV beside it with its `sha256` and `seconds`. Hash each file before listening. A live request's `conversation` is context, not scope. It is checked as data and otherwise ignored. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop_agent::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
+`philoop_agent::harness::verify_request(approved_path, &data)?` compares a saved or live request to an approved `.phlp` song workspace. It checks selections, filenames and digests. `audio_notes` entries are checked as data: a saved request names each WAV beside it with its `sha256` and `seconds`. Hash each file before listening. A live request's `conversation` is context, not scope. It is checked as data and otherwise ignored. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop_agent::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
 
 ## Native agent interface
 
 Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line. Each reply is one JSON object, including failures with an `error` string. One process owns one open workspace, a listening cache, explicit identity grants and at most one staged proposal. A new process starts with no external grants. Use a separately approved path. Never execute a handoff file as commands. The caller is a trusted local author with filesystem access.
 
 ```json
-{"op":"new","path":"Sketch.sqlite","bpm":108}
+{"op":"new","path":"Sketch.phlp","bpm":108}
 {"op":"inspect"}
 ```
 
@@ -208,7 +208,7 @@ Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line.
 
 A song has no length setting. The view reports `frames`, the bar line after the end of the last pattern clip, audio clip, note, section, marker or automation point. A Sampler's sample, releases and echoes ring on past it. An edit that places music after the end makes the song longer, and removing the last music makes it shorter. Undo restores the earlier length. `listen`, `preview` and `export` ranges can reach past the end into the tail. Direct `listen` covers the song and up to 30 seconds after it, 15 seconds per call. An `export` without `regions` renders the whole song. Add `"tail":"keep"` (the default) to keep rendering until the tail fades out, `"cut"` to stop at the end or `"wrap"` for one pass as Repeat plays it, so the file loops seamlessly. Like FL Studio, a passage in `regions` takes the same choice. After a passage, `keep` lets releases and echoes finish while nothing new starts, and `cut` exports exactly the frames you chose. With `repeat`, `start_monitor` keeps reverb, echoes and releases ringing from one pass into the next, so compare a later pass with a `wrap` export rather than with the first pass. See [song length](arrangement.md#song-length) for the rule.
 
-Use `open` with a `.sqlite` workspace path for an existing song. `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes. In a plain score, made with `playlist:false`, notes are rows of the score.
+Use `open` with a `.phlp` workspace path for an existing song. `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes. In a plain score, made with `playlist:false`, notes are rows of the score.
 
 ```json
 {"op":"source","token":"T","kind":"instruments","id":"01"}
@@ -273,7 +273,7 @@ Supply the current `token` with each request. Use fresh output names.
 | --- | --- |
 | import | `path` to mono or stereo WAV at the project rate and `start` in frames. Creates a verified copy, take and clip. In a Playlist song, optional `track` (Playlist track) and `insert` place it, as above. In a plain score, optional `track` names the track, or the clip gets a new one. |
 | section | `name` and `span`, or `name` and `remove:true`. Removing a name retains referenced note and clip timing. |
-| handoff | New request `path`, `text` and optional focus such as `frames` or `regions`. Writes a JSON request referencing the open `.sqlite` workspace. Optional `audio_notes` lists 1 to 16 WAV paths in order. Each is saved beside the request as mono 16-bit `<name>.note-1.wav`, `<name>.note-2.wav` and so on, up to 2 minutes each, and `text` may then be empty. |
+| handoff | New request `path`, `text` and optional focus such as `frames` or `regions`. Writes a JSON request referencing the open `.phlp` workspace. Optional `audio_notes` lists 1 to 16 WAV paths in order. Each is saved beside the request as mono 16-bit `<name>.note-1.wav`, `<name>.note-2.wav` and so on, up to 2 minutes each, and `text` may then be empty. |
 | export | WAV `path`, optional `regions` with one section name or one frame pair. Produces stereo float audio. |
 
 ## Device-free checks

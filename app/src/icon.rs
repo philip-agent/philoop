@@ -1,7 +1,7 @@
 pub const SIZE: u32 = 64;
 
 pub fn pixels(size: u32) -> Vec<u8> {
-    // Sample the same mark at window, Finder and Retina resolutions.
+    // Sample the same mark at any resolution.
     let coordinate = |i: u32| (i as f32 + 0.5) * SIZE as f32 / size as f32 - 0.5;
     let mut pixels = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {

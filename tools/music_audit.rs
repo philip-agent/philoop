@@ -1,4 +1,5 @@
-//! Reproducible release inventory. Run in the checkout after staging source changes.
+//! Source and dependency audit for the music library. Run in the checkout after
+//! staging source changes.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
@@ -31,7 +32,6 @@ fn main() -> Result<()> {
         ],
     )?;
     let mut retained = vec![];
-    let mut release = vec![];
     for name in tracked.split_terminator('\0') {
         let lower = name.to_ascii_lowercase();
         let path = workspace.join(name);
@@ -115,13 +115,6 @@ fn main() -> Result<()> {
                 }
             }
         }
-        if name == "docs/arrangement.md"
-            || name == "audio/src/processor/reed.json"
-            || name.starts_with("tests/fixtures/processors/")
-            || name == "music/README.md"
-        {
-            release.push(name);
-        }
     }
     ensure!(retained.len() == 2, "missing typed fixtures");
     let tree = command(
@@ -151,29 +144,7 @@ fn main() -> Result<()> {
             "unexpected dependency {name}"
         );
     }
-    let described = philoop_music::project(Path::new("."), json!({"op":"describe"}))?;
-    ensure!(described["operations"].is_array(), "discovery failed");
-    let mut files = json!({});
-    if let Some(dir) = std::env::args_os().nth(1) {
-        let dir = Path::new(&dir);
-        fs::create_dir(dir)?;
-        // The workspace licenses cover the music library and the audio engine it links.
-        for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
-            let dest = dir.join(name);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            let mut src = fs::File::open(workspace.join(name))?;
-            std::io::copy(&mut src, &mut fs::File::create_new(&dest)?)?;
-            files[name] = json!(philoop_engine::batch::sha(&dest)?);
-        }
-        for name in release {
-            let dest = dir.join(name);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            let mut input = fs::File::open(workspace.join(name))?;
-            std::io::copy(&mut input, &mut fs::File::create_new(&dest)?)?;
-            files[name] = json!(philoop_engine::batch::sha(&dest)?);
-        }
-    }
-    let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps,"typed_dsp":retained,"release":files});
+    let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps,"typed_dsp":retained});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

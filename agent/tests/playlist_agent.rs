@@ -66,7 +66,7 @@ impl Drop for Caller {
 #[test]
 fn cli_and_mcp_share_one_meter() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("meter.sqlite");
+    let path = dir.path().join("meter.phlp");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     let described = mcp.call(json!({"op":"describe"}))?;
@@ -95,7 +95,7 @@ fn cli_and_mcp_share_one_meter() -> Result<()> {
 #[test]
 fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("tempo.sqlite");
+    let path = dir.path().join("tempo.phlp");
     let wav = dir.path().join("hit.wav");
     std::fs::write(
         &wav,
@@ -177,14 +177,14 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
         }
     }
     for bpm in [10, 522] {
-        let edge = cli
-            .call(json!({"op":"new","path":dir.path().join(format!("{bpm}.sqlite")),"bpm":bpm}))?;
+        let edge =
+            cli.call(json!({"op":"new","path":dir.path().join(format!("{bpm}.phlp")),"bpm":bpm}))?;
         assert_eq!(edge["score"]["tempo"], json!([[0, bpm]]));
     }
-    let refused = cli.call(json!({"op":"new","path":dir.path().join("fast.sqlite"),"bpm":523}));
+    let refused = cli.call(json!({"op":"new","path":dir.path().join("fast.phlp"),"bpm":523}));
     assert!(refused.is_err());
     // The classic timeline has no Playlist tempo to change.
-    let classic = dir.path().join("classic.sqlite");
+    let classic = dir.path().join("classic.phlp");
     let timeline = mcp.call(json!({"op":"new","path":classic,"playlist":false}))?;
     assert_eq!(timeline["score"]["tempo"], json!([[0, 108]]));
     assert!(mcp
@@ -224,7 +224,7 @@ fn render(path: &std::path::Path, v: &Value, stop: u64) -> Result<Vec<[f32; 2]>>
 fn cli_and_mcp_build_a_song_like_fl_studio() -> Result<()> {
     const BAR: u64 = 96000;
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("fl.sqlite");
+    let path = dir.path().join("fl.phlp");
     let wav = dir.path().join("Clap.wav");
     std::fs::write(
         &wav,
@@ -307,10 +307,7 @@ fn cli_and_mcp_build_a_song_like_fl_studio() -> Result<()> {
         *kick,
         json!({"track":"backing","take":"Kick","frames":19200})
     );
-    assert!(v["score"]["takes"]["Kick"]
-        .as_str()
-        .unwrap()
-        .starts_with("philoop-"));
+    assert_eq!(v["score"]["takes"]["Kick"], "Samples/Kick.wav");
     let v = gesture(
         &mut mcp,
         r,
@@ -603,7 +600,7 @@ fn cli_and_mcp_build_a_song_like_fl_studio() -> Result<()> {
 #[test]
 fn cli_and_mcp_refuse_the_earlier_playlist_operations() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("refuse.sqlite");
+    let path = dir.path().join("refuse.phlp");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     let v = cli.call(json!({"op":"new","path":path,"demo":true,"bpm":120}))?;
@@ -660,7 +657,7 @@ fn cli_and_mcp_refuse_the_earlier_playlist_operations() -> Result<()> {
 #[test]
 fn two_processes_one_playlist() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("beat.sqlite");
+    let path = dir.path().join("beat.phlp");
     let wav = dir.path().join("direct.wav");
     std::fs::write(
         &wav,
@@ -738,7 +735,7 @@ fn two_processes_one_playlist() -> Result<()> {
 fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     const BAR: u64 = 96000;
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("grow.sqlite");
+    let path = dir.path().join("grow.phlp");
     let wav = dir.path().join("long.wav");
     std::fs::write(
         &wav,
@@ -914,7 +911,7 @@ fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
     };
     for mcp in [false, true] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("outro.sqlite");
+        let path = dir.path().join("outro.phlp");
         let mut client = Caller::start(mcp)?;
         let new = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
         assert_eq!(new["frames"], BAR);
@@ -976,7 +973,7 @@ impl Caller {
 fn monitor_lifecycle_preserves_every_outcome_and_pins_the_audition() -> Result<()> {
     for mcp in [false, true] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("monitor.sqlite");
+        let path = dir.path().join("monitor.phlp");
         let mut client = Caller::start(mcp)?;
         let mut peer = Caller::start(!mcp)?;
         let v = client.call(json!({"op":"new","playlist":true,"path":path,"bpm":120}))?;
@@ -1096,7 +1093,7 @@ fn monitor_lifecycle_preserves_every_outcome_and_pins_the_audition() -> Result<(
 fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
     for mcp in [false, true] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("neutral.sqlite");
+        let path = dir.path().join("neutral.phlp");
         let mut c = Caller::start(mcp)?;
         let v = c.call(json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}))?;
         let mut desk = philoop_agent::Desk::default();
@@ -1158,7 +1155,7 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
 #[test]
 fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("bass.sqlite");
+    let path = root.path().join("bass.phlp");
     let mut cli = Caller::start(false)?;
     let v = cli.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     let mut nodes = json!({"Input/Gain":{"op":"control","value":9.0},"Output/Gain":{"op":"control","value":0.7}});
@@ -1249,7 +1246,7 @@ fn reveal_bass_release_and_edit_nested_distortion() -> Result<()> {
 #[ignore = "reviewed Flare source, trusted Philoop typed compiler and Batch"]
 fn typed_python_chord_balance() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("bass.sqlite");
+    let path = root.path().join("bass.phlp");
     let mut client = Caller::start(false)?;
     let v = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
     let spec = philoop_agent::typed::template("instrument")?;
@@ -1300,10 +1297,84 @@ fn typed_python_chord_balance() -> Result<()> {
     Ok(())
 }
 
+/// A typed instrument's note pan follows the project's pan law, as stock
+/// voices and Samplers do, live and in Batch alike.
+#[test]
+#[ignore = "reviewed Flare source, trusted Philoop typed compiler and Batch"]
+fn typed_python_note_pan_follows_the_pan_law() -> Result<()> {
+    use philoop_music::mixer::PanLaw;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("bass.phlp");
+    let mut client = Caller::start(false)?;
+    let v = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
+    let spec = philoop_agent::typed::template("instrument")?;
+    let parsed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
+    let proposal=client.call(json!({"op":"propose","token":v["token"],"processors":[{"spec":spec,"authorized_digest":parsed.digest(),"id":"low","voices":1,"release":4096,"params":{"edge":0.35}}],"edits":[
+ {"path":["tracks","3"],"value":{"instruments":["low"],"name":"Bass Synth"}},
+ {"path":["playlist","channels","low"],"value":{"name":"Bass Synth","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
+ {"path":["playlist","patterns","bass"],"value":{"name":"Answer","events":{
+ "n":{"channel":"low","tick":0,"pitch":43,"velocity":93,"duration":240}}}},
+ {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0,"track":1}}]}))?;
+    let built=client.call(json!({"op":"adopt","token":v["token"],"ticket":proposal["ticket"],"checked":proposal["checked"]}))?;
+    drop(client);
+    let mut client = Caller::start(true)?;
+    let opened = client.call(json!({"op":"open","path":path}))?;
+    client.call(
+        json!({"op":"authorize","token":opened["token"],"identity":built["identities"][0]}),
+    )?;
+    // The monitor and a fresh Batch render of the mix, frame for frame.
+    let hear = |client: &mut Caller, t: &Value| -> Result<Vec<[f32; 2]>> {
+        client.call(json!({"op":"start_monitor","token":t,"visits":[[0,8192]]}))?;
+        let samples = client.call(json!({"op":"pull","token":t,"frames":8192}))?;
+        client.call(json!({"op":"stop_monitor","token":t}))?;
+        let heard: Vec<[f32; 2]> = serde_json::from_value(samples["audio"].clone())?;
+        let offline = client.call(json!({"op":"preview","token":t,"store":root.path().join("store"),"fresh":true,"start":0,"stop":8192,"targets":["score/mix"]}))?;
+        let batch: Vec<[f32; 2]> = serde_json::from_value(offline["targets"]["score/mix"].clone())?;
+        assert!(batch == heard);
+        Ok(heard)
+    };
+    let set = |client: &mut Caller, t: &Value, path: Value, value: Value| -> Result<Value> {
+        let v =
+            client.call(json!({"op":"arrange","token":t,"edits":[{"path":path,"value":value}]}))?;
+        Ok(v["token"].clone())
+    };
+    let pan = json!(["playlist", "patterns", "bass", "events", "n", "pan"]);
+    let mut head = opened["token"].clone();
+    for (law, name) in [
+        (PanLaw::Circular, "circular"),
+        (PanLaw::Triangular, "triangular"),
+    ] {
+        head = set(
+            &mut client,
+            &head,
+            json!(["playlist", "pan_law"]),
+            json!(name),
+        )?;
+        let center = hear(&mut client, &head)?;
+        assert!(center.iter().any(|f| f[0].abs() > 0.001));
+        for percent in [-35, 50] {
+            head = set(&mut client, &head, pan.clone(), json!(percent))?;
+            let panned = hear(&mut client, &head)?;
+            let sides = law.balance(f64::from(percent) / 100.);
+            for (x, y) in panned.iter().zip(&center) {
+                for (i, side) in sides.into_iter().enumerate() {
+                    let want = y[i] * side as f32;
+                    assert!(
+                        (x[i] - want).abs() < 0.000001,
+                        "{name} {percent}: {x:?} from {y:?}"
+                    );
+                }
+            }
+        }
+        head = set(&mut client, &head, pan.clone(), json!(0))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn checked_playlist_history_across_clients() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("main.sqlite");
+    let path = dir.path().join("main.phlp");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     let main = cli.call(json!({"op":"new","path":path}))?;
@@ -1350,7 +1421,7 @@ fn checked_playlist_history_across_clients() -> Result<()> {
 fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<()> {
     for mcp in [false, true] {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("main.sqlite");
+        let path = dir.path().join("main.phlp");
         let mut writer = Caller::start(mcp)?;
         // After Hours, where Glass Keys plays through insert 4 and its Colour
         // lowpass from the first beat.
@@ -1434,7 +1505,7 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
 fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let main = root.join("main.sqlite");
+    let main = root.join("main.phlp");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     // After Hours, where the Kick insert has a fader and no pan yet.
@@ -1446,7 +1517,7 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
     let undo = cli.call(json!({"op":"undo","token":changed["token"],"checked":first["digest"]}))?;
     let redo = cli.call(json!({"op":"redo","token":undo["token"],"checked":changed["digest"]}))?;
     assert_eq!(changed["digest"], redo["digest"]);
-    let copy = root.join("broken.sqlite");
+    let copy = root.join("broken.phlp");
     for seq in [1, 3] {
         for alter in [
             "UPDATE sound_inverses SET inverse=json_set(inverse,'$[0].value',0.12)",
@@ -1478,7 +1549,7 @@ fn a_damaged_sound_receipt_cannot_invent_an_undo_or_hide_an_older_change() -> Re
 #[test]
 fn fl_studio_2026_parity_operations_work_through_cli_and_mcp() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("parity.sqlite");
+    let path = dir.path().join("parity.phlp");
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
     let created = cli.call(json!({"op":"new","path":path,"demo":true,"bpm":120}))?;

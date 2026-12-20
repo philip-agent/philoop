@@ -121,7 +121,7 @@ fn close_with_same_frame_release_defers_exit_until_saved() {
         .unwrap()
         .unwrap()
         .path();
-    fixtures::verify_gain(&song.join("test.sqlite"), 0.32, "1");
+    fixtures::verify_gain(&song.join("test.phlp"), 0.32, "1");
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn accepted_export_and_section_survive_process_exit() {
     const ROOT: &str = "PHILOOP_TEST_EXPORT_ROOT";
     if let Some(parent) = std::env::var_os(ROOT) {
         let dir = tempfile::tempdir_in(parent).unwrap();
-        let path = dir.path().join("song.sqlite");
+        let path = dir.path().join("song.phlp");
         let app = Studio::start(
             &Context::default(),
             json!({
@@ -151,7 +151,18 @@ fn accepted_export_and_section_survive_process_exit() {
         d.app
             .send(json!({"op":"section","span":[123,456],"name":"Return"}));
         assert!(d.draw_frame(vec![], true) || !d.app.bridge.unsettled());
-        d.wait(|a| !a.exporting && !a.pending() && !a.reloading && !a.bridge.unsettled());
+        // The section reaches the desktop as the session follower's update
+        // and the refresh it starts. Until the song shows it, Close waits
+        // and Save asks to wait.
+        d.wait(|a| {
+            !a.exporting
+                && !a.pending()
+                && !a.reloading
+                && !a.bridge.unsettled()
+                && a.song
+                    .as_ref()
+                    .is_some_and(|s| s.regions.iter().any(|r| r.name == "Return"))
+        });
         if d.app.dialog == Dialog::None {
             assert!(d.draw_frame(vec![], true));
         }
@@ -186,6 +197,6 @@ fn accepted_export_and_section_survive_process_exit() {
             .duration(),
         96000
     );
-    let read = philoop::snapshot(&song.join("song.sqlite"), None).unwrap();
+    let read = philoop::snapshot(&song.join("song.phlp"), None).unwrap();
     assert_eq!(read["score"]["regions"]["Return"], json!([123, 456]));
 }
