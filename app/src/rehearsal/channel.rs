@@ -341,12 +341,12 @@ fn film_the_channel_windows() {
     let bar = pos2(r.center().x, r.top() + 13.);
     d.motion(bar);
     d.button(bar, true);
-    d.motion(bar + vec2(20., 0.));
-    d.motion(bar + vec2(420., -18.));
-    d.button(bar + vec2(420., -18.), false);
+    d.motion(bar - vec2(20., 0.));
+    d.motion(bar - vec2(320., 18.));
+    d.button(bar - vec2(320., 18.), false);
     d.frame(vec![Input::PointerGone]);
     d.frame(vec![]);
     let moved = d.app.fl.windows.rect(&Win::Channel("keys".into())).unwrap();
-    assert!(moved.left() > r.left() + 300., "{moved:?}");
+    assert!(moved.left() < r.left() - 250., "{moved:?}");
     motion::Film("fl-channel", 0).snap(&mut d, "");
 }

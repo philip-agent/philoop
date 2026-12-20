@@ -151,6 +151,7 @@ impl Studio {
         bar.title(format!("{} ({})", c.name, insert_name(d, &c.insert)));
         // Ctrl+L while focused routes this channel to the current Mixer insert.
         if bar.focused()
+            && !self.editing_paused()
             && !ui.ctx().wants_keyboard_input()
             && ui.input_mut(|i| rack::consume_exact(i, Modifiers::COMMAND, Key::L))
         {

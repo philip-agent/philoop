@@ -328,14 +328,44 @@ fn project_score(base: &Value, score: &Value) -> Result<Value> {
         arrange(&base["project"], score)
     }
 }
+struct Checkpoint {
+    view: Value,
+    pins: Value,
+    base: Value,
+    history: Option<[Vec<String>; 2]>,
+}
+
 fn read_base(path: &Path, shift: i64) -> Result<(Value, Value, Value)> {
     store::retry_journal(|| read_checkpoint(path, shift, None))
 }
 
 fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Value, Value, Value)> {
+    let state = read_state(path, shift, actor, None)?;
+    Ok((state.view, state.pins, state.base))
+}
+
+/// Inspect the verified workspace and, for a Playlist song, the actor's
+/// undo/redo stacks in one SQLite read transaction so a concurrent writer
+/// cannot invalidate the history read.
+pub fn inspect_history(
+    path: &Path,
+    actor: Option<&str>,
+) -> Result<(Value, Option<[Vec<String>; 2]>)> {
+    let path = path.canonicalize()?;
+    let state = store::retry_journal(|| read_state(&path, 0, Some("agent"), Some(actor)))?;
+    Ok((state.view, state.history))
+}
+
+fn read_state(
+    path: &Path,
+    shift: i64,
+    actor: Option<&str>,
+    history_actor: Option<Option<&str>>,
+) -> Result<Checkpoint> {
     let mut db = admission::open(path, false)?;
     let tx = db.transaction()?;
-    let token = token(&tx)?;
+    let (id, last) = store::head(&tx)?;
+    let token = format!("{id}.{last}");
     let admission::Verified {
         origin: base,
         score,
@@ -344,6 +374,12 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
         end,
     } = admission::verify(&tx, shift)?;
     let actions = reversal::describe(&tx, &score, actor, shift)?;
+    let history = match history_actor {
+        Some(owner) if score.get("playlist").is_some() => {
+            Some(reversal::stacks(&tx, &id, last, owner)?)
+        }
+        _ => None,
+    };
     drop(tx);
     let root = root(path)?;
     check_files(&base["project"], &root, &pins)?;
@@ -359,7 +395,12 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
     v["can_undo"] = json!(position > 0);
     v["can_redo"] = json!(position < end);
     reversal::availability(&mut v, actions);
-    Ok((v, pins, base))
+    Ok(Checkpoint {
+        view: v,
+        pins,
+        base,
+        history,
+    })
 }
 pub(crate) fn load(path: &Path) -> Result<Value> {
     let path = path.canonicalize()?;

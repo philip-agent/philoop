@@ -15,6 +15,8 @@ pub struct Probes {
     pub save_path: Option<PathBuf>,
     /// What Open chooses, in place of the file picker.
     pub open_path: Option<PathBuf>,
+    /// What the browser's Add folder… chooses, in place of the folder picker.
+    pub folder_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
     pub saved: Option<(Instant, Instant)>,
     /// Modifier keys held during the following frames.
@@ -26,6 +28,7 @@ impl Default for Probes {
             wav_path: None,
             save_path: None,
             open_path: None,
+            folder_path: None,
             queues: vec![],
             saved: None,
             modifiers: Modifiers::NONE,
@@ -72,6 +75,16 @@ impl Desktop {
     }
     pub(super) fn workspace(&self) -> PathBuf {
         self.app.song.as_ref().unwrap().workspace.clone()
+    }
+    /// A point where a window shows, clear of the windows in front of it,
+    /// as drawn last.
+    pub(super) fn on(&self, win: &windows::Win) -> Pos2 {
+        let r = self.app.fl.windows.rect(win).unwrap();
+        (1..20)
+            .flat_map(|i| (1..20).map(move |j| (i, j)))
+            .map(|(i, j)| r.min + r.size() * vec2(i as f32, j as f32) / 20.)
+            .find(|p| self.app.fl.windows.at(&self.app.ctx, *p).as_ref() == Some(win))
+            .unwrap_or_else(|| panic!("{win:?} is covered"))
     }
     pub(super) fn save_song(&mut self) {
         self.key(Key::S, Modifiers::COMMAND);
@@ -353,7 +366,8 @@ fn unsupported_media_is_refused_before_it_reaches_the_song() {
     )
     .unwrap();
     let wide = d.dir.path().join("Wide.wav");
-    d.files(Some(pos2(520., 400.)), &[wide], true);
+    let playlist = d.on(&windows::Win::Playlist);
+    d.files(Some(playlist), &[wide], true);
     d.wait(|a| !a.pages.failed.is_empty() && !a.pending());
     assert!(
         d.app.pages.failed.contains("mono or stereo"),
@@ -515,6 +529,7 @@ fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
 }
 
 mod audio_note;
+mod browser;
 mod editing;
 mod fl;
 mod keys;

@@ -6,10 +6,12 @@ use super::pages::{self, at, click, motion::Film, saved, settle, token};
 use super::*;
 use crate::windows::Win;
 
-/// The fixture song with the Mixer in front, as F9 brings it. By default it
-/// sits behind the Playlist and the Agent.
+/// The fixture song with the Mixer in front, as F9 brings it, the width of
+/// the workspace with the browser hidden. By default it sits behind the
+/// Playlist.
 fn open() -> Desktop {
     let mut d = pages::open();
+    d.app.fl.browser.open = false;
     front(&mut d);
     d
 }
@@ -203,7 +205,8 @@ fn the_mixer_shows_master_sixteen_inserts_and_the_selected_inspector() {
     for text in want {
         assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
     }
-    assert!(!shown.iter().any(|t| t == "17" || t == "Insert 17"));
+    // The Playlist's ruler shows bar 17 above it, so look for the name.
+    assert!(!shown.iter().any(|t| t == "Insert 17"));
     // A click selects Keys' insert, and the inspector shows its channel,
     // its Colour filter in slot 1 and its route to Master.
     click(&mut d, "mixer-4");

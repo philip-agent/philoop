@@ -25,7 +25,7 @@ Edit by hand in FL Studio's Playlist, Channel rack, Piano roll, Mixer and channe
 
 ## Work with an agent
 
-Open the **Agent** window on the right, pick a passage or leave **Whole song** active, type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean, and click **Send**. The agent edits the open working copy directly (your saved `.phlp` file on disk stays untouched until you choose **Save**). **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
+The browser on the left lists Philoop's instruments and effects, your sample folders and your agent sessions under **Agents**. Click **New session** to choose a harness, pick a passage or leave **Whole song** active, type a request or [record audio notes](docs/editor.md#record-audio-notes) to hum or say what you mean, and click **Send**. The agent edits the open working copy directly (your saved `.phlp` file on disk stays untouched until you choose **Save**). **Send** runs the external tool at once, so read [what a request shares](docs/editor.md#ask-for-an-edit) first.
 
 ## Reference
 

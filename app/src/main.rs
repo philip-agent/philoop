@@ -10,6 +10,7 @@ mod check;
 mod controls;
 mod fl;
 mod icon;
+mod modal;
 mod pages;
 mod panels;
 #[cfg(test)]
@@ -83,11 +84,14 @@ enum Dialog {
     /// PATTERNS › Rename: the current pattern's new name.
     Rename,
     Harness,
+    NewSession,
     Install(String),
     Recovery,
     About,
     Error(String),
 }
+
+const REFRESH_FAILED: &str = "Could not refresh the score. Reopen the song before editing.";
 
 #[derive(Default)]
 struct Failures {
@@ -172,6 +176,8 @@ struct Studio {
     closing: bool,
     unconfirmed: Vec<Value>,
     reloading: bool,
+    refresh_in_flight: bool,
+    refresh_queued: bool,
     projection_token: String,
 }
 
@@ -224,8 +230,8 @@ impl Studio {
     fn remember_tail(&self) {
         self.remember("export", json!({"tail":self.tail.name()}));
     }
-    /// Take up what the last launch kept: the export's tail and the
-    /// windows' layout. A damaged layout gives way to the default.
+    /// Take up what the last launch kept: the export's tail, the windows'
+    /// layout and the browser's. A damaged layout gives way to the default.
     fn restore_settings(&mut self, settings: PathBuf) {
         let saved = saved_settings(&settings).unwrap_or_default();
         if let Ok(tail) = philoop_music::length::Tail::parse(saved["export"].get("tail")) {
@@ -236,6 +242,9 @@ impl Studio {
             .map(|layout| serde_json::from_value(layout.clone()))
         {
             self.fl.windows = windows;
+        }
+        if let Some(browser) = saved.get("browser") {
+            self.fl.browser.restore(browser);
         }
         self.settings = Some(settings);
     }
@@ -345,6 +354,8 @@ impl Studio {
             closing: false,
             unconfirmed: vec![],
             reloading: false,
+            refresh_in_flight: false,
+            refresh_queued: false,
             projection_token: String::new(),
         })
     }
@@ -379,6 +390,9 @@ impl Studio {
         if ev.direct && !self.page_reply(&mut ev) {
             return;
         }
+        if ev.refresh {
+            self.refresh_in_flight = false;
+        }
         if ev.refresh && self.pages.needs_refresh {
             // Re-reading after rejection isn't evidence of a peer edit.
             ev.status = None;
@@ -391,18 +405,22 @@ impl Studio {
         if let Some(mut s) = ev.song {
             if !ev.opened && !ev.direct && self.pages.saves.active() {
                 // An earlier read can finish behind its replacement projection.
+                self.refresh_queued = false;
                 return;
             }
             if !ev.opened {
                 if let Some(old) = &self.song {
                     if old.workspace != s.workspace {
+                        self.refresh_queued = false;
                         return;
                     }
                     if old.token != s.token {
                         // A writer won while a projection was in flight. The
                         // native follower will supply the new token. If it
                         // arrived first, ask again for the now-current view.
-                        if self.reloading && self.projection_token != old.token {
+                        if self.reloading
+                            && (self.refresh_queued || self.projection_token != old.token)
+                        {
                             self.refresh_projection();
                         }
                         return;
@@ -416,7 +434,15 @@ impl Studio {
                 self.pages.cancel_drag();
             }
             self.reloading = false;
+            self.refresh_queued = false;
             self.pages.needs_refresh = false;
+            if self.pages.failed == REFRESH_FAILED {
+                self.pages.failed = if self.unconfirmed.is_empty() {
+                    String::new()
+                } else {
+                    "Check edits in FILE › Review unconfirmed edits.".into()
+                };
+            }
             if ev.opened {
                 self.tempo = Default::default();
                 self.stop();
@@ -533,9 +559,13 @@ impl Studio {
             }
         }
         // The worker checked a message. Run it if its send is still pending.
-        if ev.reviewed && std::mem::take(&mut self.agent.sending) {
-            if let Some(review) = ev.review {
-                self.send_checked(&review);
+        if ev.reviewed && self.agent.sending {
+            match ev.review {
+                Some(review) => {
+                    self.agent.sending = false;
+                    self.send_checked(&review);
+                }
+                None => self.agent.unsend(),
             }
         }
         if ev.opened {
@@ -552,11 +582,11 @@ impl Studio {
             }
             if ev.refresh && self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
                 self.pages.needs_refresh = true;
-                self.pages.failed =
-                    "Could not refresh the score. Reopen the song before editing.".into();
+                self.pages.failed = REFRESH_FAILED.into();
             }
             if ev.refresh || ev.load_id.is_some() {
                 self.reloading = false;
+                self.refresh_queued = false;
             }
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
@@ -776,8 +806,13 @@ impl Studio {
                 ) {
                     self.restart(s);
                 }
+            } else if key == Key::F8 && modifiers.alt && !modifiers.command && !repeat {
+                // FL Studio's Alt+F8 shows or hides the browser.
+                self.toggle_browser();
             } else if modifiers.command {
                 match key {
+                    // Ableton Live's Ctrl+F searches the browser.
+                    Key::F if !modifiers.shift && !modifiers.alt => self.find_in_browser(),
                     Key::Z => self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}})),
                     Key::Y => self.send(json!({"op":"redo"})),
                     Key::S if modifiers.shift => self.save_as(s),
@@ -903,6 +938,9 @@ impl Studio {
             if let Some(next) = self.after_save.take() {
                 self.proceed(next);
             }
+        }
+        if !self.closing && !self.force_close && self.refresh_queued && !self.refresh_in_flight {
+            self.refresh_projection();
         }
         self.fl_frame();
         self.pages.track_press(ctx);

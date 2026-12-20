@@ -41,7 +41,7 @@ const FOOT: f32 = 44.;
 /// Number of FX slots visible simultaneously without scrolling.
 const VISIBLE_SLOTS: usize = 10;
 /// Built-in effects an FX slot can hold.
-const EFFECTS: [(&str, &str); 2] = [("gain", "Gain"), ("lowpass", "Lowpass")];
+pub(super) const EFFECTS: [(&str, &str); 2] = [("gain", "Gain"), ("lowpass", "Lowpass")];
 /// FL Studio's exact 3 dB scale ticks on the Current (`C`) column meter.
 const DB_TICKS: [i32; 18] = [
     3, 0, -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -33, -36, -39, -42, -45, -48,
@@ -76,6 +76,10 @@ pub(crate) struct State {
     delay_dialog: Option<(String, String, bool)>,
     /// Insert key to scroll into view on the next strip layout pass.
     reveal: Option<String>,
+    /// Where an effect dragged from the browser can land, as last drawn:
+    /// each strip's visible rect with its insert, and each FX slot's with
+    /// its insert and 0-based slot.
+    pub(super) drops: Vec<(Rect, String, Option<usize>)>,
 }
 
 /// One fixed FX slot entry resolved for display.
@@ -696,6 +700,7 @@ impl Studio {
                 ..Default::default()
             };
         }
+        self.fl.mixer.drops.clear();
         let count = self.inserts_shown(d);
         self.sync_mixer_selection(count);
         let lanes = build_lanes(d, count);
@@ -1040,7 +1045,8 @@ impl Studio {
 
     /// Handles Mixer keyboard shortcuts while the Mixer window has focus.
     fn mixer_keys(&mut self, ui: &Ui, d: &Pages, count: u32, lanes: &Lanes) {
-        if ui.ctx().wants_keyboard_input()
+        if self.editing_paused()
+            || ui.ctx().wants_keyboard_input()
             || self.fl.rename.target.is_some()
             || self.fl.filter_group_prompt.is_some()
             || !self.fl.type_value.path.is_empty()
@@ -1506,6 +1512,10 @@ impl Studio {
                 for (i, slot) in track.slots.iter().enumerate().take(FX_SLOTS) {
                     let (at, _) = ui.allocate_exact_size(vec2(w, slot_h), Sense::hover());
                     slot_rects.push((i, at));
+                    let shown = at.intersect(ui.clip_rect());
+                    if shown.is_positive() {
+                        self.fl.mixer.drops.push((shown, key.clone(), Some(i)));
+                    }
                     self.slot(ui, &key, slot.as_ref(), i, at);
                 }
             });
@@ -2381,6 +2391,10 @@ impl Studio {
         let tint = row.color.as_deref().and_then(parse_hex_color);
 
         let b = r.shrink2(vec2(1., 0.));
+        let shown = b.intersect(ui.clip_rect());
+        if shown.is_positive() {
+            self.fl.mixer.drops.push((shown, key.to_owned(), None));
+        }
         let id = Id::new(("mixer-strip", key));
         let back = ui.interact(b, id, Sense::click());
         if back.hovered() {
@@ -2981,38 +2995,36 @@ impl Studio {
         };
         let mut open = true;
         let mut commit: Option<u32> = None;
-        Window::new("Track delay (samples)")
-            .id(Id::new("mixer-delay-dialog"))
-            .order(Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                let resp = ui.add(
-                    TextEdit::singleline(&mut text)
-                        .desired_width(140.)
-                        .hint_text("0..96000"),
-                );
-                if focus {
-                    resp.request_focus();
-                    focus = false;
-                }
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    open = false;
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() || enter {
-                        if let Ok(n) = text.trim().parse::<u32>() {
-                            commit = Some(n.min(MAX_DELAY_SAMPLES));
+        let modal =
+            crate::modal::Modal::new(Id::new("mixer-delay-dialog"), "Track delay (samples)")
+                .min_width(240.)
+                .show(ctx, |ui| {
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut text)
+                            .desired_width(180.)
+                            .hint_text("0..96000"),
+                    );
+                    if focus {
+                        resp.request_focus();
+                        focus = false;
+                    }
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || enter {
+                            if let Ok(n) = text.trim().parse::<u32>() {
+                                commit = Some(n.min(MAX_DELAY_SAMPLES));
+                            }
+                            open = false;
                         }
-                        open = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        open = false;
-                    }
+                        if ui.button("Cancel").clicked() {
+                            open = false;
+                        }
+                    });
                 });
-            });
+        if modal.dismissed {
+            open = false;
+        }
         if let Some(samples) = commit {
             self.fl_edit(json!({"op":"insert","insert":key,"delay_samples":samples}));
         } else if open {
