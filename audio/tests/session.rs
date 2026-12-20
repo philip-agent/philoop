@@ -1,10 +1,9 @@
-//! Native session API and CLI, exercised with synthetic audio and no devices.
+//! Native session API, exercised with synthetic audio and no devices.
 mod common;
 use anyhow::Result;
-use common::{check_audio, cli, fails, write};
+use common::{check_audio, write};
 use philoop_engine::batch::session;
 use serde_json::json;
-use std::fs;
 
 #[test]
 fn standalone_rehearsal_uses_the_live_controller_without_an_interpreter() -> Result<()> {
@@ -12,28 +11,26 @@ fn standalone_rehearsal_uses_the_live_controller_without_an_interpreter() -> Res
     let root = tmp.path();
     let dry = [0.375f32; 1031];
     write(&root.join("source.wav"), 1, &dry)?;
-    fs::write(
-        root.join("patch.json"),
-        serde_json::to_vec(&json!({
-            "nodes":{"a":{"op":"input","channel":0},"b":{"op":"control","value":0.25}},
-            "outputs":["a","b"]
-        }))?,
-    )?;
-    let mut args = vec![
-        "rehearse",
-        "source.wav",
-        "take.wav",
-        "--graph",
-        "patch.json",
-        "--tap",
-        "a",
-        "--tap",
-        "b",
-    ];
-    fails(root, &args, "monitor_file")?;
+    let graph = json!({
+        "nodes":{"a":{"op":"input","channel":0},"b":{"op":"control","value":0.25}},
+        "outputs":["a","b"]
+    });
+    let mut req = json!({
+        "binary": env!("CARGO_BIN_EXE_philoop-output"),
+        "mode": "rehearse",
+        "wait": true,
+        "source": root.join("source.wav"),
+        "take": root.join("take.wav"),
+        "graph": graph,
+        "taps": ["a", "b"],
+    });
+    assert!(session::run(&req)
+        .unwrap_err()
+        .to_string()
+        .contains("monitor_file"));
     assert!(!root.join("take.wav").exists());
-    args.extend(["--monitor-file", "mix.wav"]);
-    let report = cli(root, &args)?;
+    req["monitor_file"] = json!(root.join("mix.wav"));
+    let report = session::run(&req)?;
     assert_eq!(report["graph"]["taps"], json!(["a", "b"]));
     assert_eq!(report["complete"], true);
     check_audio(&root.join("take.wav"), 1, &dry)?;

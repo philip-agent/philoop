@@ -2,41 +2,19 @@
 use anyhow::{ensure, Result};
 use philoop_music::{project, render, save_workspace, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
-use std::{io::Write, path::Path, process::Stdio, time::Instant};
+use std::{path::Path, time::Instant};
 
 const REED: &str = include_str!("../../audio/src/processor/reed.json");
 const FOLD: &str = include_str!("../../tests/fixtures/processors/fold.json");
 
-fn cli(path: &Path, request: Value) -> Result<Value> {
-    let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(path)
-        .env("PATH", "")
-        .env("PHILOOP_CLANG", "missing")
-        .env("PHILOOP_FAUST", "missing")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())?;
-    let out = child.wait_with_output()?;
-    ensure!(
-        out.status.success(),
-        "CLI {}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    Ok(serde_json::from_slice(&out.stdout)?)
-}
 #[test]
 fn two_writers_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.phlp");
-    let v = cli(&db, json!({"op":"create"}))?;
+    let v = project(&db, json!({"op":"create"}))?;
     let mut human = Session::open_native(&db, "human", Stop::default())?;
     let req = json!({"op":"edit","expected":v["token"],"actor":"producer","edits":[{"path":["tracks","left"],"value":{"gain":0.5,"pan":-0.5}},{"path":["regions","a"],"value":[0,1024]}]});
-    let next = cli(&db, req.clone())?;
+    let next = project(&db, req.clone())?;
     assert!(project(&db, req).is_err());
     let start = Instant::now();
     while human.status()["token"] != next["token"] {
@@ -200,7 +178,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     let exact: Value = serde_json::from_str("0.0088124999999999992")?;
     let js = json!(0.0088125);
     assert_eq!(exact.as_f64(), js.as_f64());
-    let initial = cli(
+    let initial = project(
         &db,
         json!({"op":"create","files":{"tap.wav":philoop_engine::batch::sha(&wav)?},
         "score":{"tracks":{"clicks":{}},"takes":{"dry":"tap.wav"},
@@ -213,7 +191,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     };
     let check = |s: &mut Session, beat: &Value, frame: usize| -> Result<()> {
         drain(s)?;
-        let v = cli(&db, json!({"op":"inspect"}))?;
+        let v = project(&db, json!({"op":"inspect"}))?;
         assert_eq!(v["token"], s.status()["token"]);
         assert_eq!(
             s.object("clips", "tap")["value"],
@@ -243,7 +221,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     check(&mut s, &exact, 211)?;
     let span = |beat: &Value, stop: u64| json!({"path":["clips","tap","span"],"value":[{"beat":beat},stop]});
     let peer = |edits: Value| {
-        cli(
+        project(
             &db,
             json!({"op":"edit","actor":"peer","expected":initial["token"],"edits":edits}),
         )
@@ -435,7 +413,7 @@ fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<(
                 json!({"op":"edit","expected":saved["token"],"actor":"other","edits":edits}),
             )?;
         }
-        let log = cli(&db, json!({"op":"changes","since":saved["token"]}))?;
+        let log = project(&db, json!({"op":"changes","since":saved["token"]}))?;
         assert_eq!(
             log["changes"].as_array().unwrap().len(),
             if live { 3 } else { 1 }
@@ -446,7 +424,7 @@ fn net_gesture_matches_cold_writer_and_preserves_selective_history() -> Result<(
                 json!([{"path":velocity,"value":if i==1 {72}else{90}}])
             );
         }
-        let head = cli(&db, json!({"op":"inspect"}))?;
+        let head = project(&db, json!({"op":"inspect"}))?;
         let undone = reverse(&db, &head, &saved)?;
         assert_eq!(undone["score"]["notes"]["a"]["pitch"], 60);
         assert_eq!(undone["score"]["notes"]["a"]["velocity"], 90);
@@ -552,7 +530,7 @@ fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result
             {"path":["instruments","second","params","level"],"value":0.25}
         ]}))?;
         drain(&mut player)?;
-        let current = cli(&db, json!({"op":"inspect"}))?;
+        let current = project(&db, json!({"op":"inspect"}))?;
         player.command(json!({"op":"play","epoch":0}))?;
         let heard = player.pull(8192)?;
         assert_ne!(prior, heard);
@@ -577,7 +555,7 @@ fn schedule_dependencies_survive_neutral_controls_and_json_transport() -> Result
 fn native_proof() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.phlp");
-    let v = cli(&db, json!({"op":"create"}))?;
+    let v = project(&db, json!({"op":"create"}))?;
     let t = &v["token"];
     let mut synth: Value = serde_json::from_str(REED)?;
     let fx: Value = serde_json::from_str(FOLD)?;
@@ -627,7 +605,7 @@ fn native_proof() -> Result<()> {
     eprintln!("peak {peak}, status {}", human.status());
     assert!(peak > 0.1 && heard[9000..9500].iter().any(|x| x[0] != 0.));
     let wav = d.path().join("mix.wav");
-    cli(
+    project(
         &db,
         json!({"op":"export","expected":t,"out":wav,"authorized":ids}),
     )?;
@@ -679,7 +657,7 @@ fn native_proof() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         human.poll();
     }
-    let current = cli(&db, json!({"op":"inspect"}))?;
+    let current = project(&db, json!({"op":"inspect"}))?;
     assert_eq!(current["score"]["notes"]["one"]["pitch"], 65);
     assert_eq!(current["authorizations"], next["authorizations"]);
     let edited = render(
@@ -693,7 +671,7 @@ fn native_proof() -> Result<()> {
     assert_ne!(edited, heard);
     human.command(json!({"op":"play","epoch":0}))?;
     assert_eq!(human.pull(12003)?, edited);
-    let undo = cli(
+    let undo = project(
         &db,
         json!({"op":"undo","global":true,"actor":"editor","expected":current["token"]}),
     )?;
@@ -716,7 +694,7 @@ fn native_proof() -> Result<()> {
     let hash = project(&db, json!({"op":"digest","spec":unit,"dependencies":deps}))?;
     let candidate=project(&db,json!({"op":"build","spec":unit,"dependencies":deps,"id":"reed","voices":2,"release":1000,"authorized_digest":hash["digest"],"expected":undo["token"]}))?["candidate"].clone();
     assert_eq!(candidate["node"]["dependencies"], deps);
-    let revised = cli(
+    let revised = project(
         &db,
         json!({"op":"adopt_direct","expected":undo["token"],"actor":"agent","candidate":candidate,"authorized":[candidate["node"]["identity"],ids[1]]}),
     )?;
@@ -744,7 +722,7 @@ fn native_proof() -> Result<()> {
         )?,
         heard
     );
-    let original = cli(
+    let original = project(
         &db,
         json!({"op":"undo","global":true,"actor":"human","expected":revised["token"]}),
     )?;
@@ -753,11 +731,11 @@ fn native_proof() -> Result<()> {
         heard
     );
     let fresh=project(&db,json!({"op":"build","spec":unit,"dependencies":deps,"id":"reed","voices":2,"release":1000,"authorized_digest":hash["digest"],"expected":original["token"]}))?["candidate"].clone();
-    let sound = cli(
+    let sound = project(
         &db,
         json!({"op":"adopt_direct","expected":original["token"],"actor":"agent","candidate":fresh,"authorized":[fresh["node"]["identity"],ids[1]]}),
     )?;
-    let pitch = cli(
+    let pitch = project(
         &db,
         json!({"op":"edit","expected":sound["token"],"actor":"human","edits":[{"path":["notes","one","pitch"],"value":71}]}),
     )?;
@@ -766,7 +744,7 @@ fn native_proof() -> Result<()> {
         json!({"op":"undo","expected":pitch["token"],"actor":"agent"})
     )
     .is_err());
-    let preview = cli(
+    let preview = project(
         &db,
         json!({"op":"preview_revert","expected":pitch["token"],"target":sound["token"]}),
     )?;
@@ -778,16 +756,16 @@ fn native_proof() -> Result<()> {
     let mut bad = revert.clone();
     bad["edits"] = json!([{"path":["notes","one","pitch"],"value":68}]);
     assert!(project(&db, bad).is_err());
-    let back = cli(&db, revert.clone())?;
+    let back = project(&db, revert.clone())?;
     assert!(project(&db, revert).is_err());
     let redo = reverse(&db, &back, &back)?;
     assert_eq!(redo["digest"], pitch["digest"]);
-    let knob = cli(
+    let knob = project(
         &db,
         json!({"op":"edit","expected":redo["token"],"actor":"agent","edits":[{"path":["instruments","reed","params","level"],"value":0.35}]}),
     )?;
     let peer: Value = serde_json::from_str("0.3500")?;
-    let neutral = cli(
+    let neutral = project(
         &db,
         json!({"op":"edit","expected":knob["token"],"actor":"human","edits":[
             {"path":["instruments","reed","params","level"],"value":peer}
@@ -795,7 +773,7 @@ fn native_proof() -> Result<()> {
     )?;
     assert_eq!(neutral["token"], knob["token"]);
     assert!(neutral.get("reversible").is_none());
-    let later = cli(
+    let later = project(
         &db,
         json!({"op":"edit","expected":knob["token"],"actor":"human","edits":[
             {"path":["instruments","reed","params","level"],"value":peer},
@@ -818,11 +796,11 @@ fn native_proof() -> Result<()> {
 
 fn reverse(db: &Path, head: &Value, target: &Value) -> Result<Value> {
     assert_eq!(target["reversible"], true);
-    let p = cli(
+    let p = project(
         db,
         json!({"op":"preview_revert","expected":head["token"],"target":target["token"]}),
     )?;
-    let result = cli(
+    let result = project(
         db,
         json!({"op":"revert","actor":"agent","expected":head["token"],"target":target["token"],"checked":p["digest"],"authorized":p["authorizations"]}),
     )?;
@@ -831,40 +809,26 @@ fn reverse(db: &Path, head: &Value, target: &Value) -> Result<Value> {
 }
 
 #[test]
-fn session_cli_and_saved_copy() -> Result<()> {
+fn session_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.phlp");
-    let v = cli(&db, json!({"op":"create"}))?;
+    let v = project(&db, json!({"op":"create"}))?;
     let copy = d.path().join("copy.phlp");
     let saved = save_workspace(&db, &copy, false, false)?;
     assert_eq!(saved["digest"], v["digest"]);
-    let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(&db)
-        .arg("--session")
-        .env("PATH", "")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut pipe = child.stdin.take().unwrap();
-    for cmd in [
-        json!({"op":"open","expected":v["token"],"actor":"pianist"}),
-        json!({"op":"prepare"}),
-        json!({"op":"play","epoch":0,"visits":[[40,1024]]}),
-        json!({"op":"pull","frames":128}),
-        json!({"op":"stop"}),
-        json!({"op":"play","epoch":0}),
-    ] {
-        writeln!(pipe, "{cmd}")?;
-    }
-    drop(pipe);
-    let out = child.wait_with_output()?;
-    let replies = String::from_utf8(out.stdout)?
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(replies[3]["status"]["frame"], 168);
-    assert_eq!(replies[3]["audio"].as_array().unwrap().len(), 128);
-    assert!(replies[5]["error"].as_str().unwrap().contains("stale"));
+    let mut s = Session::open_native(&db, "pianist", Stop::default())?;
+    assert_eq!(s.status()["token"], v["token"]);
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0,"visits":[[40,1024]]}))?;
+    let audio = s.pull(128)?;
+    assert_eq!(s.status()["frame"], 168);
+    assert_eq!(audio.len(), 128);
+    s.command(json!({"op":"stop"}))?;
+    assert!(s
+        .command(json!({"op":"play","epoch":0}))
+        .unwrap_err()
+        .to_string()
+        .contains("stale"));
     Ok(())
 }
 

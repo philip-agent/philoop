@@ -24,6 +24,7 @@ fn main() -> Result<()> {
             "-z",
             "--",
             "music",
+            "docs/arrangement.md",
             "audio/src/processor/reed.json",
             "tests/fixtures/processors/fold.json",
             "tests/fixtures/processors/pulse.*",

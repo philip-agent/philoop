@@ -582,8 +582,7 @@ pub fn wav_destinations(
     Ok(())
 }
 
-/// The trusted load/save API and CLI use the same decoder and graph contract.
-/// Untrusted inspection has an additional protected reader in intake.
+/// The trusted load/save API uses the same decoder and graph contract.
 pub(super) fn dispatch(r: &Value) -> Result<Value> {
     let path = Path::new(text(r, "path"));
     match text(r, "action") {

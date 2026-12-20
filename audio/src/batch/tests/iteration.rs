@@ -71,24 +71,6 @@ fn invalid_windows_are_rejected_before_worker_selection() -> Result<()> {
 }
 
 #[test]
-fn sandbox_preview_rejects_unpinned_images_before_resolving_project_files() -> Result<()> {
-    let f = chain()?;
-    let missing = f.root.path().join("missing.json");
-    let err = f
-        .native(
-            "host_sandbox",
-            json!({
-                "image":"development:latest", "standalone":true,
-                "project":missing,"path":missing, "start":0,"stop":1
-            }),
-        )
-        .unwrap_err();
-    assert!(err.to_string().contains("image"), "{err:#}");
-    assert!(!f.store.exists());
-    Ok(())
-}
-
-#[test]
 fn audition_keeps_store_locked_while_the_host_reads_ephemeral_clips() -> Result<()> {
     let f = chain()?;
     let manifest = f.native("render", json!({}))?;

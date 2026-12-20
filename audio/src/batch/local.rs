@@ -185,14 +185,6 @@ pub fn run(
         r["environment"]["block_events"] = json!("local-v1");
     }
     if plugins {
-        let binary = request["plugin_worker"]
-            .as_str()
-            .context("supply a trusted philoop-render executable in plugin_worker")?;
-        ensure!(
-            Path::new(binary).is_absolute(),
-            "plugin_worker must be absolute"
-        );
-        r["environment"]["worker_sha256"] = json!(sha(Path::new(binary))?);
         if let Some(adapter) = request["vst3"]
             .as_str()
             .filter(|_| project::uses_vst3(&r["project"], &order))

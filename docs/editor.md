@@ -77,7 +77,7 @@ The Mixer (**F9**) shows the **Current (`C`)** tall stereo peak meter with FL St
 
 A Playlist song follows FL Studio. Channels in the Channel rack, each a Sampler or an instrument, play the notes of patterns. A pattern clip places a pattern on one of the Playlist's tracks, and every clip of a pattern plays its notes, until **Make unique** gives one clip its own copy. Each channel plays through a mixer insert or straight into Master, and every insert plays into Master. After Hours has Kick, Snare and Hat Samplers and the Glass Keys, Velvet Pad, Sub Bass and Ripple Arp voices, each on an insert named after it, with the Pocket and Glass patterns on Playlist tracks 1 and 2 for eight bars.
 
-Philoop opens Playlist songs only. A song without a Playlist, such as a plain score an agent made with `playlist:false`, is refused with the reason, and its file stays as it was. philoop-agent and philoop-score still read and edit it.
+Philoop opens Playlist songs only. A song without a Playlist, such as a plain score an agent made with `playlist:false`, is refused with the reason, and its file stays as it was. `philoop-agent` still reads and edits it.
 
 Keep your code in your own files and tools. To build it into the song, open **OPTIONS → Sound source and controls…** and paste or load the text there. It shows the sound of the selected insert, which selecting a channel selects too. Patches live in the score. Send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
 
@@ -113,7 +113,7 @@ If Philoop ends without closing, after a crash, a forced quit or a power cut, yo
 
 New databases, starter files, saved copies and imported media copies use the destination folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate on a workspace, check access to inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
 
-Philoop verifies each checkpoint against its embedded base graph and committed edits. A valid interrupted write can roll back on open. Missing media can be recovered from the verified workspace using the [score tools](../music/docs/workspace.md).
+Philoop verifies each checkpoint against its embedded base graph and committed edits. A valid interrupted write can roll back on open. Missing media can be recovered from the verified workspace with `philoop_music::project` (`op: "recover"`).
 
 If you close during a pending write or save, Philoop stays open until you can review the result. Close again after it finishes. On a failed write, use **FILE → Review unconfirmed edits…** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
 
@@ -137,7 +137,7 @@ If Philoop cannot play the arrangement, Philoop shows the reason. Play never ren
 
 Choose **FILE → Copy song path** and give it to a trusted local client. Use [philoop-agent](agent-api.md) with UTF-8 JSON lines to open, inspect, edit, listen and export the song workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
-The included `philoop-score` plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. A Philoop `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
+`philoop-agent` plays all four starters, including in projects with approved custom processors. Keep the pinned source files alongside the song. A Philoop `stock` voice appears as a score declaration without dedicated wave controls. Use **Reload current source** to inspect a peer's change in an already-open source panel.
 
 ## Ask for an edit
 
@@ -217,4 +217,4 @@ The first window stays put. The second follows the clip to frames `[92160, 10656
 
 One call previews up to 64 windows totaling at most 15 seconds per version, including repeats. Windows can be as short as a single frame. Results stay in request order. Each JSON block lists the absolute frames and labels the WAVs immediately following it. A matching original comes first, with `original_frames` identifying its position. The in-memory cache retains up to 32 MiB and 1,024 original excerpts for this run. Temporary files stay outside the song. Closing the run revokes the tool. The harness still has its own folder permissions.
 
-To compare versions without a harness, use the [local listening guide](../music/docs/listening.md). The [production example](../music/README.md#first-song) writes two mixes to WAV and checks that the isolated bass stays unchanged.
+To compare versions without a harness, use `philoop-agent` `preview` / `listen` (see the [agent API guide](agent-api.md)) or `philoop_music::compare_phrases`. The [production example](../music/examples/production.rs) writes two mixes to WAV and checks that the isolated bass stays unchanged.

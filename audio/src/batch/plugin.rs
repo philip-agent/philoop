@@ -41,7 +41,7 @@ pub(super) fn dispatch(request: &Value) -> Result<Value> {
             adapter.call(path, index, None, 0, &[], None)?.info
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        bail!("VST3 needs Windows x64 and the native adapter. See docs/vst3.md")
+        bail!("VST3 needs Windows x64 and the native adapter")
     };
     ensure!(sha(path)? == hash, "plugin binary changed during probe");
     info["path"] = json!(path);
@@ -195,36 +195,6 @@ pub fn serve_clap(source: impl std::io::BufRead, sink: impl Write) -> Result<()>
     Ok(())
 }
 
-pub(super) fn isolated(req: &Value) -> Result<Value> {
-    let work = Path::new(text(req, "job"));
-    let path = module(req)?;
-    let expected = text(req, "binary_sha256");
-    ensure!(sha(path)? == expected, "plugin binary changed");
-    let frames = num(&req["frames"]);
-    let input = store::read_npy(
-        &work.join("input.npy"),
-        num(&req["channels"]),
-        frames,
-        [0, frames],
-    )?;
-    let preset = work.join("preset");
-    let initial = if preset.try_exists()? {
-        Some(read_state(&preset)?)
-    } else {
-        None
-    };
-    let (data, state) = insert::process(req.clone(), &input.data, initial.as_deref())?;
-    ensure!(
-        sha(path)? == expected,
-        "plugin binary changed during processing"
-    );
-    store::write_npy(&work.join("output.npy"), &Signal { data, ..input })?;
-    if let Some(bytes) = &state {
-        fs::File::create_new(work.join("state.bin"))?.write_all(bytes)?;
-    }
-    Ok(json!({"state":state.is_some()}))
-}
-
 pub fn process(j: &Job, n: &Value, source: &Path, input: &Signal) -> Result<Product> {
     let path = module(n)?;
     ensure!(
@@ -238,37 +208,6 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: &Signal) -> Result<Prod
     };
     let changes = changes(n)?;
     let index = index(n)?;
-    if let Some(binary) = j.request["plugin_worker"].as_str() {
-        let dir = tempfile::tempdir_in(&j.work)?;
-        let work = dir.path();
-        store::write_npy(&work.join("input.npy"), input)?;
-        if let Some(bytes) = &state {
-            fs::write(work.join("preset"), bytes)?;
-        }
-        let req = json!({"action":"plugin_insert","job":work,"environment":j.environment,"vst3":j.request["vst3"],
-            "op":"process","path":path,"binary_sha256":n["binary_sha256"],"index":index,
-            "changes":changes,"channels":input.channels,"frames":input.frames,"rate":j.rate});
-        let mut command = crate::helper(binary);
-        command.arg("--philoop-render-worker-v1");
-        let (timeout, memory) = worker::limits(&j.request)?;
-        let result = worker::launch(command, work, req, timeout, memory)?;
-        let signal = store::read_npy(
-            &work.join("output.npy"),
-            input.channels,
-            input.frames,
-            [0, input.frames],
-        )?;
-        let state = if result["state"] == true {
-            Some(read_state(&work.join("state.bin"))?)
-        } else {
-            None
-        };
-        return Ok(Product {
-            signal,
-            state,
-            checkpoints: None,
-        });
-    }
     let (signal, state) = if path.extension().unwrap().eq_ignore_ascii_case("clap") {
         super::clap::render(path, index, input, j.rate, changes, state.as_deref())?
     } else {
@@ -278,7 +217,7 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: &Signal) -> Result<Prod
             adapter.render(path, index, input, j.rate, &changes, state.as_deref())?
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-        bail!("VST3 needs Windows x64 and the native adapter. See docs/vst3.md")
+        bail!("VST3 needs Windows x64 and the native adapter")
     };
     ensure!(
         sha(path)? == text(n, "binary_sha256"),
@@ -307,7 +246,7 @@ impl<'a> Adapter<'a> {
         let host = Path::new(text(req, "vst3"));
         ensure!(
             host.is_absolute() && host.is_file(),
-            "VST3 needs Windows x64 and the native adapter. See docs/vst3.md"
+            "VST3 needs Windows x64 and the native adapter"
         );
         ensure!(
             sha(host)? == text(env, "vst3_sha256"),

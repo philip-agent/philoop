@@ -12,7 +12,7 @@ fn compile() -> Result<()> {
         (2..=34).contains(&args.len())
             && args[0] == "--philoop-compile-v1"
             && matches!(args[1].as_str(), "instrument" | "effect"),
-        "use philoop-render processor-build with an authorized Spec"
+        "use Philoop or philoop_engine::processor::Toolchain::compile with an authorized Spec"
     );
     let effect = args[1] == "effect";
     let mut names = vec!["rate"];

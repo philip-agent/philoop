@@ -96,11 +96,8 @@ fn main() -> Result<()> {
                             | "../tests/fixtures/processors/glaze.json"
                             | "src/processor/mod.rs"
                             | "src/processor/build.rs"
-                            | "src/cli.rs"
                             | "src/lib.rs"
                             | "tests/python_dsp.rs"
-                            | "sandbox/Dockerfile"
-                            | "sandbox/Dockerfile.dockerignore"
                     ),
                 "{path}: unexpected language reference"
             );

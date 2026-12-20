@@ -17,7 +17,6 @@ mod clap;
 pub mod collection;
 mod execute;
 mod identity;
-pub mod intake;
 pub mod iteration;
 pub mod jobs;
 pub mod local;
@@ -29,7 +28,6 @@ mod planning;
 mod plugin;
 pub mod project;
 mod replay;
-pub mod sandbox;
 pub mod session;
 mod stage;
 mod store;
@@ -383,15 +381,12 @@ fn run_with_base(
         | "project_files"
         | "project_dependencies"
         | "project_relative" => return project::dispatch(&request),
-        "read_project" => return intake::dispatch(&request),
         "host_render" | "host_batch" | "host_probe" => return jobs::dispatch(request),
-        "host_sandbox" | "host_plan" | "host_preview" | "host_audition" => {
+        "host_plan" | "host_preview" | "host_audition" => {
             return iteration::dispatch(&request, host)
         }
-        "sandbox" => return sandbox::run(&request),
         "session" => return session::run(&request),
         "inventory" | "collect" => return collection::run(&request),
-        "plugin_insert" => return plugin::isolated(&request),
         "plugin_probe" => return plugin::dispatch(&request),
         "open_run" | "verify" | "checkout" | "publish" | "declarations" | "scan"
         | "pinned_inputs" => return archive::dispatch(&request),

@@ -149,28 +149,3 @@ fn network_rejects_wrong_width_and_nonfinite_channels() {
         assert!(batch::network::run(&req, |_, _, _| Ok(data.clone())).is_err());
     }
 }
-
-#[test]
-#[ignore = "requires a pinned local Docker image in PHILOOP_SANDBOX_TEST_IMAGE"]
-fn real_container_transfers_only_ephemeral_finite_patch_audio() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let image = std::env::var("PHILOOP_SANDBOX_TEST_IMAGE")?;
-    let project = json!({"format":"philoop.graph/1","rate":48000,"frames":100,"output":"voice","nodes":{
-        "voice":{"op":"patch","graph":{"nodes":{"level":{"op":"control","value":0.125}},"outputs":["level"]}},
-        "unused":{"op":"sample","files":{"audio":"absent.wav"}}}});
-    let req = json!({"action":"host_sandbox","project":project,"root":tmp.path(),"image":image,"start":97,"stop":100});
-    let mut result = None;
-    let r = batch::iteration::dispatch(&req, &mut |clip| {
-        result = Some(batch::read_npy(
-            Path::new(clip["path"].as_str().unwrap()),
-            1,
-            3,
-            [0, 3],
-        )?);
-        Ok(())
-    })?;
-    assert_eq!(result.unwrap().data, [0.125; 3]);
-    assert_eq!(r["manifest"]["execution"], "sandboxed");
-    assert!(fs::read_dir(tmp.path())?.next().is_none());
-    Ok(())
-}

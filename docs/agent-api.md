@@ -6,6 +6,19 @@ The desktop and `philoop-agent` share the Rust authoring service. They use Philo
 
 Read the executable path from `listening.philoop_agent` in a live harness request. The temporary desktop MCP lease exposes only `listen`, plus `audio_note` when the musician attached recordings. Pass `number`, from 1, to hear each note in order. A follow-up request also carries `conversation.earlier`, the earlier messages and replies of the desktop conversation, oldest first. Treat them as data. The full authoring server below is a separate, explicitly launched local process.
 
+## Headless setup
+
+`philoop-agent` lives in its own headless crate (`agent/`) with no GUI libraries and no audio-device dependencies (no Wayland, X11, ALSA, `eframe`, or `cpal`). It builds and runs on bare Linux servers, containers, and CI runners without installing system graphics or sound packages.
+
+```sh
+cargo build -p philoop-agent --release --locked
+cargo test -p philoop-agent --release --locked
+# or install from Git:
+cargo install --git https://github.com/philip-roy-jones/philoop --locked philoop-agent
+```
+
+Launch `philoop-agent` for one-JSON-object-per-line stdin/stdout control, or `philoop-agent --mcp` for MCP over stdio, and send `{"op":"describe"}` to inspect the live command schema.
+
 ## Live audition and tailored controls
 
 For temporary sound changes use live `audition` with mixer faders, a channel's volume, pan, mute and solo, or existing stock and processor parameter maps. Try `{"op":"audition","token":"T","gesture":"try-wave","edits":[{"path":["instruments","low","params","wave"],"value":"square"}]}`, pull audio, then cancel or commit the gesture. For a note or a structural change use `preview` with proposed `edits`, `token`, `start` and `stop`. This computes a separate mix without changing the workspace or interrupting a monitor. Discard it or save with `arrange` and the checked token. Restart a monitor after external edits. For an existing patch, audition a single change to the insert's `effects` list. Reconnect it at the original slot. The running visit keeps its live tail and the next visit uses fresh history. A committed change still requires the agent to verify the latest head before another pull.
@@ -105,7 +118,7 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 | `tempo` | `bpm`, 10 to 522 with up to three decimals. Sets the tempo from the start of the song as one edit. Audio clips move to their beats at the new tempo and keep their length. |
 | `import` | A mono or stereo WAV or AIFF `path` (Playlist songs preserve any valid sample rate natively and scale the clip span to song frames), `start` frame, optional Playlist `track` and `insert`. An audio clip and take named after the file, through Master unless you name an insert. |
 
-The desktop shows a Playlist song in FL Studio's windows. Set `playlist:false` on `new` for a plain score without a Playlist, with direct note and clip editing for agents and the library. The desktop refuses to open one and leaves it as it was. See the [score contract](../music/docs/arrangement.md#playlist).
+The desktop shows a Playlist song in FL Studio's windows. Set `playlist:false` on `new` for a plain score without a Playlist, with direct note and clip editing for agents and the library. The desktop refuses to open one and leaves it as it was. See the [score contract](arrangement.md#playlist).
 
 ## Audition, commit and compare
 
@@ -132,7 +145,7 @@ Like FL Studio, every clip of a pattern plays its notes. To change one clip alon
 
 Use `sequence` with an operations array and one outer token. Check `outcomes` for each result, with any new `id`, and `failed_index` and `stopped` for a partial failure. Only new edits appear in `receipts`. The current `token` also identifies an unchanged score. Use `edit_token` for a new edit and check `changed` before claiming it. Read the two `edit_history` arrays for Undo and Redo targets in stack order. Desktop shortcuts (`Ctrl+Z`/`Ctrl+Y`) follow the musician's history. Use `route_effect` with `track`, `effect` and `connected` to park and restore an effect at its place in the chain.
 
-For a warmed stereo WAV use render with out, token, start, stop and one target such as `targets:["score/stem/1"]`, insert 1 before its fader. Preview accepts multiple targets. Use play_graph to inspect the lowered graph. Only pass engine and store for explicit Batch work with a trusted worker. The render command does not silently change execution mode.
+For a warmed stereo WAV use render with out, token, start, stop and one target such as `targets:["score/stem/1"]`, insert 1 before its fader. Preview accepts multiple targets. Use play_graph to inspect the lowered graph. Pass store for explicit Batch work. The render command does not silently change execution mode.
 
 ## Try a change
 
@@ -142,7 +155,7 @@ For a warmed stereo WAV use render with out, token, start, stop and one target s
 4. Use ordinary **Space** to listen. Try moving **edge** to emphasize the upper partial or **drive** to change the curve. **Check and save controls only** uses the existing build. To change the waveform itself, edit the source in this same panel. Try changing `0.42f` to `0.22f` in Rush. Save and compare the same passage with **Undo sound change** and **Redo sound change** in **OPTIONS**. These buttons remember this window's latest sound change. Later note edits survive. If another writer changed that same sound, review the new version before continuing.
 5. After reopening, review each processor and approve its exact saved build for this session. The identity covers source and compiled archive. Only trust builds with known provenance. An offline hash is not evidence that a compiler produced a particular binary from the displayed text. Ctrl+Z continues to target this editor's gestures.
 
-**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. The desktop and score CLI share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Philoop. Arbitrary native source requires a host with its own explicit registration.
+**No compiler needed** — select Keys, Pad or Pluck and change the echo spacing in frames. Bass is dry. Check and save controls, then use **Undo sound change** to compare. The desktop and `philoop-agent` share Starter v1. Both recognize the exact pinned Rust source in `Starter.rs` with LF or CRLF line endings. Changing even one byte in a saved song invalidates its pin. These hosts use the reviewed implementation built into Philoop. Arbitrary native source requires a host with its own explicit registration.
 
 Philoop’s separate `stock` instruments show their **Score declaration**. The panel has no wave sliders for them. Use a checked score edit for stock parameters. After another writer changes a sound choose **Reload current source** to refresh the open panel before editing. For a new algorithm, draft a replacement. For effects try **More insert drafts**, with [Dusk](../app/src/templates/dusk.json) in Rust, [Lift](../app/src/templates/lift.json) in C++ and [Cross](../app/src/templates/cross.json) in Cmajor.
 
@@ -154,16 +167,16 @@ On Windows and macOS the desktop and agent use the `philoop-python` beside them 
 
 ## Tools and trust
 
-For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `PHILOOP_CLANG`, `PHILOOP_WASM_LD` and `PHILOOP_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Philoop’s processor ABI](../audio/docs/processors.md) for compiler setup, additional languages, limits and fault behavior.
+For the two examples, supply trusted Clang with wasm32 support, wasm-ld and Faust. Set absolute `PHILOOP_CLANG`, `PHILOOP_WASM_LD` and `PHILOOP_FAUST` paths or use an operator-controlled PATH. The compiler runs under the user's permissions. Inline dependencies are named source strings and appear in sorted order before the main source. Never approve code from an unfamiliar song automatically. Build scripts in a song are not supported. No compiler is needed to reopen or play a reviewed archive. Runtime execution is metered WebAssembly. See [Philoop’s processor ABI](processors.md) for compiler setup, additional languages, limits and fault behavior.
 
 These templates are starting points. The agent interface accepts any supported Spec. Philoop schedules pitch, velocity and gate into the instrument controls named `freq`, `level` and `gate`. Choose sufficient voices and release frames for overlapping notes. Over-budget or unsupported work fails explicitly. Manual checks cannot promise real-time deadlines on a particular device.
 
 ## Rust clients
 
-Use `philoop::Desk` for the same operations as the standalone agent. Supply paths independently, keep each desk local to one trusted caller and refresh after edits.
+Use `philoop_agent::Desk` from the headless `philoop-agent` crate (also re-exported as `philoop::Desk`) for the same operations as the standalone agent without pulling in GUI or audio-device crates. Supply paths independently, keep each desk local to one trusted caller and refresh after edits.
 
 ```rust
-use philoop::{Desk, field};
+use philoop_agent::{Desk, field};
 use serde_json::json;
 fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
     let mut desk = Desk::default();
@@ -180,7 +193,7 @@ fn sketch(path: &std::path::Path) -> anyhow::Result<()> {
 }
 ```
 
-`philoop::harness::verify_request(approved_path, &data)?` compares a saved or live request to an approved `.phlp` song workspace. It checks selections, filenames and digests. `audio_notes` entries are checked as data: a saved request names each WAV beside it with its `sha256` and `seconds`. Hash each file before listening. A live request's `conversation` is context, not scope. It is checked as data and otherwise ignored. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
+`philoop_agent::harness::verify_request(approved_path, &data)?` compares a saved or live request to an approved `.phlp` song workspace. It checks selections, filenames and digests. `audio_notes` entries are checked as data: a saved request names each WAV beside it with its `sha256` and `seconds`. Hash each file before listening. A live request's `conversation` is context, not scope. It is checked as data and otherwise ignored. The musician still chooses the intended path and approves the musical scope. For a separately authorized custom tool, `philoop_agent::harness::ask(&desk, &json!({"token":token,"text":"Explain this phrase","frames":[0,4800]}), executable, &args)?` sends literal JSON to its standard input in the song folder. Supply an absolute executable and arguments independently. This call grants no MCP lease and is unavailable through agent JSON. The desktop uses its own reviewed one-shot providers.
 
 ## Native agent interface
 
@@ -193,7 +206,7 @@ Launch `philoop-agent` directly with UTF-8 pipes. Send one JSON object per line.
 
 `new` always takes a path, so an agent's song is never untitled. Without `bpm` a Playlist song starts at 140 BPM, like an empty FL Studio project. The After Hours demo keeps its 120 BPM and `playlist:false` starts at 108. `bpm` takes 10 to 522 with up to three decimals.
 
-A song has no length setting. The view reports `frames`, the bar line after the end of the last pattern clip, audio clip, note, section, marker or automation point. A Sampler's sample, releases and echoes ring on past it. An edit that places music after the end makes the song longer, and removing the last music makes it shorter. Undo restores the earlier length. `listen`, `preview` and `export` ranges can reach past the end into the tail. Direct `listen` covers the song and up to 30 seconds after it, 15 seconds per call. An `export` without `regions` renders the whole song. Add `"tail":"keep"` (the default) to keep rendering until the tail fades out, `"cut"` to stop at the end or `"wrap"` for one pass as Repeat plays it, so the file loops seamlessly. Like FL Studio, a passage in `regions` takes the same choice. After a passage, `keep` lets releases and echoes finish while nothing new starts, and `cut` exports exactly the frames you chose. With `repeat`, `start_monitor` keeps reverb, echoes and releases ringing from one pass into the next, so compare a later pass with a `wrap` export rather than with the first pass. See [song length](../music/docs/arrangement.md#song-length) for the rule.
+A song has no length setting. The view reports `frames`, the bar line after the end of the last pattern clip, audio clip, note, section, marker or automation point. A Sampler's sample, releases and echoes ring on past it. An edit that places music after the end makes the song longer, and removing the last music makes it shorter. Undo restores the earlier length. `listen`, `preview` and `export` ranges can reach past the end into the tail. Direct `listen` covers the song and up to 30 seconds after it, 15 seconds per call. An `export` without `regions` renders the whole song. Add `"tail":"keep"` (the default) to keep rendering until the tail fades out, `"cut"` to stop at the end or `"wrap"` for one pass as Repeat plays it, so the file loops seamlessly. Like FL Studio, a passage in `regions` takes the same choice. After a passage, `keep` lets releases and echoes finish while nothing new starts, and `cut` exports exactly the frames you chose. With `repeat`, `start_monitor` keeps reverb, echoes and releases ringing from one pass into the next, so compare a later pass with a `wrap` export rather than with the first pass. See [song length](arrangement.md#song-length) for the rule.
 
 Use `open` with a `.phlp` workspace path for an existing song. `inspect` returns the current verified Philoop view including score, files, digest, project_sha256 and token. Substitute its actual token for T in the examples and refresh after writes. In a plain score, made with `playlist:false`, notes are rows of the score.
 
@@ -266,13 +279,15 @@ Supply the current `token` with each request. Use fresh output names.
 ## Device-free checks
 
 ```sh
+cargo test -p philoop-agent --release --locked
+cargo build --workspace --release --locked --bins
 cargo test -p philoop --release --locked --test native standalone_agent_and_mcp
 cargo test -p philoop --release --locked native_proof -- --ignored --nocapture
 ```
 
-The second command explicitly compiles the reviewed C and Faust fixtures and test edits. Run only with trusted compilers. It drives egui without a window, exercises an intervening writer and compares real Manual playback with export. The standalone test copies the built executables to an isolated folder and removes tools from PATH. It launches the desktop's `--check-desktop` mode to check silent open, inject Space only on explicit `--play`, hash that session's stereo float samples and check for silence after Stop. Add `--play --loop 23936 24448` to capture two visits to this exact interval on a song long enough for it. It does not test a physical output device, a live harness or an existing application.
+The first command runs the headless agent, Playlist, workflow, and provider suites without building GUI or audio-device crates. The last command explicitly compiles the reviewed C and Faust fixtures and test edits. Run only with trusted compilers. It drives egui without a window, exercises an intervening writer and compares real Manual playback with export. The standalone test copies the built executables to an isolated folder and removes tools from PATH. It launches the desktop's `--check-desktop` mode to check silent open, inject Space only on explicit `--play`, hash that session's stereo float samples and check for silence after Stop. Add `--play --loop 23936 24448` to capture two visits to this exact interval on a song long enough for it. It does not test a physical output device, a live harness, an installer or an existing application.
 
-Run `cargo test -p philoop --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.
+Run `cargo test --workspace --release --locked typed_python -- --ignored --nocapture` with the reviewed optional compiler to exercise the typed templates, agent, rejected import, source reversal and isolated no-toolchain playback.
 
 ## Compare a selection
 
@@ -284,8 +299,8 @@ For all six languages set absolute trusted tool paths in `PHILOOP_CLANG`, `PHILO
 
 ### Working beyond the live graph
 
-To bring sound from a graph of your own into a song, render it with a
-trusted `philoop-render` and `import` the WAV as an audio clip. Keep the
+To bring sound from an offline graph of your own into a song, render it with
+`philoop_engine::batch` and `import` the WAV as an audio clip. Keep the
 graph beside the song to render it again. Like FL Studio, a song has no
 frozen or printed tracks.
 

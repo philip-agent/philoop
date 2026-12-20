@@ -1,42 +1,8 @@
-//! Drive Cargo's standalone binary from an isolated project directory.
-use anyhow::{ensure, Context, Result};
+//! Shared WAV helpers for integration tests.
+#![allow(dead_code)]
+use anyhow::Result;
 use hound::{SampleFormat, WavSpec, WavWriter};
-use serde_json::Value;
 use std::path::Path;
-
-fn invoke(root: &Path, args: &[&str], status: i32) -> Result<Value> {
-    let output = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-render"))
-        .current_dir(root)
-        .args(args)
-        .env("PATH", "")
-        .env_remove("PHILOOP_VST3_ADAPTER")
-        .output()?;
-    ensure!(
-        output.status.code() == Some(status),
-        "philoop-render {args:?}: {output:?}"
-    );
-    let bytes = if status == 0 {
-        &output.stdout
-    } else {
-        &output.stderr
-    };
-    serde_json::from_slice(bytes).with_context(|| format!("philoop-render {args:?}: {output:?}"))
-}
-
-pub fn cli(root: &Path, args: &[&str]) -> Result<Value> {
-    invoke(root, args, 0)
-}
-
-pub fn fails(root: &Path, args: &[&str], message: &str) -> Result<()> {
-    let error = invoke(root, args, 1)?;
-    ensure!(
-        error["message"]
-            .as_str()
-            .is_some_and(|s| s.contains(message)),
-        "philoop-render {args:?}: expected {message:?}, got {error}"
-    );
-    Ok(())
-}
 
 pub fn write(path: &Path, channels: u16, data: &[f32]) -> Result<()> {
     let mut wav = WavWriter::create(

@@ -2,8 +2,9 @@
 mod common;
 
 use anyhow::{ensure, Result};
-use common::{check_audio, cli, fails, read, read_at, write};
+use common::{check_audio, read, read_at, write};
 use hound::{SampleFormat, WavSpec, WavWriter};
+use philoop_engine::batch;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -71,23 +72,59 @@ fn reject(root: &Path, options: Value, reason: &str) -> Result<()> {
     Ok(())
 }
 
-fn replay(root: &Path, project: Value, channels: u16, expected: &[f32]) -> Result<()> {
-    fs::write(root.join("project.json"), project.to_string())?;
-    let first = cli(root, &["render", "project.json", "--wav", "render.wav"])?;
-    check_audio(&root.join("render.wav"), channels, expected)?;
-    let second = cli(
-        root,
-        &[
-            "render",
-            first["project"].as_str().unwrap(),
-            "--fresh",
-            "--store",
-            "replay",
-            "--wav",
-            "replay.wav",
-        ],
+fn render_wav(project_path: &Path, store: &Path, fresh: bool, wav: &Path) -> Result<Value> {
+    let run = batch::jobs::render(&json!({
+        "action": "host_render",
+        "path": project_path,
+        "store": store,
+        "fresh": fresh,
+    }))?;
+    batch::export(
+        Path::new(run["manifest"].as_str().unwrap()),
+        wav,
+        None,
+        false,
+        false,
     )?;
-    cli(root, &["verify", second["manifest"].as_str().unwrap()])?;
+    Ok(run)
+}
+
+fn preview_wav(root: &Path, project_path: &Path, start: u64, stop: u64, wav: &Path) -> Result<()> {
+    batch::iteration::dispatch(
+        &json!({
+            "action": "host_preview",
+            "path": project_path,
+            "store": root.join(".philoop"),
+            "start": start,
+            "stop": stop,
+        }),
+        &mut |clip| {
+            if clip["index"] == 0 {
+                batch::export_clip(clip, wav, false)?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn replay(root: &Path, project: Value, channels: u16, expected: &[f32]) -> Result<()> {
+    let path = root.join("project.json");
+    fs::write(&path, project.to_string())?;
+    let first = render_wav(
+        &path,
+        &root.join(".philoop"),
+        false,
+        &root.join("render.wav"),
+    )?;
+    check_audio(&root.join("render.wav"), channels, expected)?;
+    let second = render_wav(
+        Path::new(first["project"].as_str().unwrap()),
+        &root.join("replay"),
+        true,
+        &root.join("replay.wav"),
+    )?;
+    batch::verify(Path::new(second["manifest"].as_str().unwrap()), None, None)?;
     check_audio(&root.join("replay.wav"), channels, expected)
 }
 
@@ -348,19 +385,7 @@ fn batch_preview_clips_backing_slices_and_validates_intervals() -> Result<()> {
             "params":{"slices":[[2,6,100],[6,11,0],[14,17,50]]}}}});
     let path = root.join("project.json");
     fs::write(&path, p.to_string())?;
-    cli(
-        root,
-        &[
-            "preview",
-            "project.json",
-            "--start",
-            "4",
-            "--stop",
-            "16",
-            "--wav",
-            "preview.wav",
-        ],
-    )?;
+    preview_wav(root, &path, 4, 16, &root.join("preview.wav"))?;
     let expected = [&x[102..104], &x[..5], &[0.; 3], &x[50..52]].concat();
     check_audio(&root.join("preview.wav"), 1, &expected)?;
     for (params, reason) in [
@@ -370,8 +395,14 @@ fn batch_preview_clips_backing_slices_and_validates_intervals() -> Result<()> {
         (json!({"slices":[[false,1,0]]}), "intervals"),
     ] {
         p["nodes"]["a"]["params"] = params;
-        fs::write(&path, p.to_string())?;
-        fails(root, &["check", "project.json"], reason)?;
+        let err = format!(
+            "{:#}",
+            batch::run(json!({"action":"validate","project":p}), &mut |_| {
+                anyhow::bail!("unexpected callback")
+            })
+            .unwrap_err()
+        );
+        ensure!(err.contains(reason), "expected {reason:?}, got {err}");
     }
     Ok(())
 }
@@ -554,19 +585,14 @@ fn scheduled_edits_taps_crossfade_and_partial_stop_replay() -> Result<()> {
     let mut p = json!({"format":"philoop.graph/1","rate":48000,"frames":frames,"output":"wet","nodes":{"wet":patch}});
     replay(root, p.clone(), 2, &stereo)?;
     p["nodes"]["wet"]["edits"][1]["fade"] = json!(0);
-    fs::write(root.join("edit.json"), p.to_string())?;
-    cli(
+    let edit_path = root.join("edit.json");
+    fs::write(&edit_path, p.to_string())?;
+    preview_wav(
         root,
-        &[
-            "preview",
-            "edit.json",
-            "--start",
-            &(first + 8).to_string(),
-            "--stop",
-            &(first + 9).to_string(),
-            "--wav",
-            "clip.wav",
-        ],
+        &edit_path,
+        (first + 8) as u64,
+        (first + 9) as u64,
+        &root.join("clip.wav"),
     )?;
     check_audio(&root.join("clip.wav"), 2, &[-0.375, -0.375])
 }
