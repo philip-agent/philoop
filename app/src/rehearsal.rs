@@ -541,6 +541,7 @@ mod untitled;
 // One file for each window module's rehearsals.
 mod channel;
 mod mixer;
+mod pact;
 mod playlist;
 mod rack;
 mod roll;

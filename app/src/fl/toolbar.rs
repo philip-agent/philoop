@@ -515,10 +515,11 @@ impl Studio {
                 }
             }
             "ADD" => {
-                // Philoop has no built-in instruments, so a channel is a Sampler.
                 let mut sampler = false;
+                let mut pact = false;
                 let channel = ui.menu_button("Channel", |ui| {
                     sampler = item(ui, &mut self.pages, "channel-Sampler", "Sampler", "");
+                    pact = item(ui, &mut self.pages, "channel-pact", "Load PACT plugin…", "");
                 });
                 self.pages
                     .probe("item-channel", channel.response.rect.center());
@@ -528,6 +529,22 @@ impl Studio {
                         cmd["group"] = json!(group);
                     }
                     self.fl_edit_later(cmd);
+                }
+                if pact {
+                    #[cfg(not(test))]
+                    let picked = rfd::FileDialog::new()
+                        .set_title("Load PACT instrument")
+                        .add_filter("PACT plugins", &["pact"])
+                        .pick_file();
+                    #[cfg(test)]
+                    let picked = self.probes.wav_path.take();
+                    if let Some(file) = picked {
+                        let mut cmd = json!({"op":"add_channel","pact_file":file});
+                        if let Some(group) = self.fl.rack.filter.custom_group() {
+                            cmd["group"] = json!(group);
+                        }
+                        self.fl_edit_later(cmd);
+                    }
                 }
                 if let Some(d) = pages {
                     if item(ui, &mut self.pages, "add-pattern", "Pattern", "") {

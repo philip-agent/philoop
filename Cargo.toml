@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "agent", "music", "audio", "oac/spec", "pact/spec", "pact/host", "pact/lang"]
+members = ["app", "agent", "music", "audio", "oac/spec", "oac/ui", "pact/spec", "pact/host", "pact/lang"]
 resolver = "2"
 
 [workspace.package]
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 oac-spec = { path = "oac/spec" }
+oac-ui = { path = "oac/ui" }
 pact-spec = { path = "pact/spec" }
 pact-host = { path = "pact/host" }
 pact-lang = { path = "pact/lang" }

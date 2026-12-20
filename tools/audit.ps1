@@ -60,6 +60,7 @@ try {
         'philoop-music' = 'music/Cargo.toml'
         'philoop-engine' = 'audio/Cargo.toml'
         'oac-spec' = 'oac/spec/Cargo.toml'
+        'oac-ui' = 'oac/ui/Cargo.toml'
         'pact-spec' = 'pact/spec/Cargo.toml'
         'pact-host' = 'pact/host/Cargo.toml'
         'pact-lang' = 'pact/lang/Cargo.toml'
@@ -73,7 +74,7 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine -p oac-spec -p pact-spec -p pact-host -p pact-lang --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine -p oac-spec -p oac-ui -p pact-spec -p pact-host -p pact-lang --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy|wasmi)\S* ')) {
         throw 'Check runtime tree for removed dependencies.'
     }

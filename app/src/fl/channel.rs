@@ -187,7 +187,7 @@ impl Studio {
         inner.set_clip_rect(rest.intersect(ui.clip_rect()));
         match (c.sampler, tab) {
             (true, _) => self.sampler_body(&mut inner, s, d, c),
-            (false, Tab::Controls) => self.instrument_body(&mut inner, d, c),
+            (false, Tab::Controls) => self.instrument_body(&mut inner, s, d, c),
             (false, Tab::Graph) => self.graph_tab(&mut inner, s, d, c),
         }
     }
@@ -857,8 +857,9 @@ impl Studio {
         }
     }
 
-    /// An instrument: its controls, the pinned ones first, then Cut & Swing controls.
-    fn instrument_body(&mut self, ui: &mut Ui, d: &Pages, c: &RackRow) {
+    /// An instrument: PACT OAC/Stock surface when `op == "pact"`, else legacy
+    /// parameter rows, followed by Cut & Swing controls.
+    fn instrument_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
         ScrollArea::vertical()
             .id_salt(("channel-controls", &c.id))
             .auto_shrink([false, false])
@@ -866,7 +867,11 @@ impl Studio {
                 let sp = ui.spacing_mut();
                 sp.item_spacing.y = 6.;
                 sp.interact_size.y = 22.;
-                self.instrument_panel(ui, d, &c.id);
+                if d.score["instruments"][&c.id]["op"] == "pact" {
+                    self.pact_surface(ui, s, d, plugin_ui::Target::Channel(&c.id));
+                } else {
+                    self.instrument_panel(ui, d, &c.id);
+                }
                 ui.add_space(8.);
                 self.misc_row(ui, d, c);
             });

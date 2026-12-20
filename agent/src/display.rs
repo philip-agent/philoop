@@ -198,6 +198,13 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                 // Never copy compiler artifacts and executable bytes to the GUI.
                 data["score"][kind][id] =
                     json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
+                if kind == "effects" {
+                    for k in ["gain", "cutoff_hz"] {
+                        if let Some(v) = node.get(k) {
+                            data["score"][kind][id][k] = v.clone();
+                        }
+                    }
+                }
                 if node["op"] == "pact" {
                     if let Some(s) = node.get("state") {
                         data["score"][kind][id]["state"] = s.clone();

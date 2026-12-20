@@ -2307,6 +2307,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oac-ui"
+version = "0.3.0"
+dependencies = [
+ "egui",
+ "oac-spec",
+ "serde_json",
+]
+
+[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2783,6 +2792,8 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "hound",
+ "oac-spec",
+ "oac-ui",
  "philoop-agent",
  "philoop-engine",
  "philoop-music",
