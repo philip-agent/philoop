@@ -1297,6 +1297,80 @@ fn typed_python_chord_balance() -> Result<()> {
     Ok(())
 }
 
+/// A typed instrument's note pan follows the project's pan law, as stock
+/// voices and Samplers do, live and in Batch alike.
+#[test]
+#[ignore = "reviewed Flare source, trusted Philoop typed compiler and Batch"]
+fn typed_python_note_pan_follows_the_pan_law() -> Result<()> {
+    use philoop_music::mixer::PanLaw;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("bass.phlp");
+    let mut client = Caller::start(false)?;
+    let v = client.call(json!({"op":"new","path":path,"playlist":true,"bpm":120}))?;
+    let spec = philoop::typed::template("instrument")?;
+    let parsed: philoop_engine::processor::Spec = serde_json::from_value(spec.clone())?;
+    let proposal=client.call(json!({"op":"propose","token":v["token"],"processors":[{"spec":spec,"authorized_digest":parsed.digest(),"id":"low","voices":1,"release":4096,"params":{"edge":0.35}}],"edits":[
+ {"path":["tracks","3"],"value":{"instruments":["low"],"name":"Bass Synth"}},
+ {"path":["playlist","channels","low"],"value":{"name":"Bass Synth","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
+ {"path":["playlist","patterns","bass"],"value":{"name":"Answer","events":{
+ "n":{"channel":"low","tick":0,"pitch":43,"velocity":93,"duration":240}}}},
+ {"path":["playlist","placements","both"],"value":{"pattern":"bass","tick":0,"track":1}}]}))?;
+    let built=client.call(json!({"op":"adopt","token":v["token"],"ticket":proposal["ticket"],"checked":proposal["checked"]}))?;
+    drop(client);
+    let mut client = Caller::start(true)?;
+    let opened = client.call(json!({"op":"open","path":path}))?;
+    client.call(
+        json!({"op":"authorize","token":opened["token"],"identity":built["identities"][0]}),
+    )?;
+    // The monitor and a fresh Batch render of the mix, frame for frame.
+    let hear = |client: &mut Caller, t: &Value| -> Result<Vec<[f32; 2]>> {
+        client.call(json!({"op":"start_monitor","token":t,"visits":[[0,8192]]}))?;
+        let samples = client.call(json!({"op":"pull","token":t,"frames":8192}))?;
+        client.call(json!({"op":"stop_monitor","token":t}))?;
+        let heard: Vec<[f32; 2]> = serde_json::from_value(samples["audio"].clone())?;
+        let offline=client.call(json!({"op":"preview","engine":std::env::var("PHILOOP_RENDER")?,"token":t,"store":root.path().join("store"),"fresh":true,"start":0,"stop":8192,"targets":["score/mix"]}))?;
+        let batch: Vec<[f32; 2]> = serde_json::from_value(offline["targets"]["score/mix"].clone())?;
+        assert!(batch == heard);
+        Ok(heard)
+    };
+    let set = |client: &mut Caller, t: &Value, path: Value, value: Value| -> Result<Value> {
+        let v =
+            client.call(json!({"op":"arrange","token":t,"edits":[{"path":path,"value":value}]}))?;
+        Ok(v["token"].clone())
+    };
+    let pan = json!(["playlist", "patterns", "bass", "events", "n", "pan"]);
+    let mut head = opened["token"].clone();
+    for (law, name) in [
+        (PanLaw::Circular, "circular"),
+        (PanLaw::Triangular, "triangular"),
+    ] {
+        head = set(
+            &mut client,
+            &head,
+            json!(["playlist", "pan_law"]),
+            json!(name),
+        )?;
+        let center = hear(&mut client, &head)?;
+        assert!(center.iter().any(|f| f[0].abs() > 0.001));
+        for percent in [-35, 50] {
+            head = set(&mut client, &head, pan.clone(), json!(percent))?;
+            let panned = hear(&mut client, &head)?;
+            let sides = law.balance(f64::from(percent) / 100.);
+            for (x, y) in panned.iter().zip(&center) {
+                for (i, side) in sides.into_iter().enumerate() {
+                    let want = y[i] * side as f32;
+                    assert!(
+                        (x[i] - want).abs() < 0.000001,
+                        "{name} {percent}: {x:?} from {y:?}"
+                    );
+                }
+            }
+        }
+        head = set(&mut client, &head, pan.clone(), json!(0))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn checked_playlist_history_across_clients() -> Result<()> {
     let dir = tempfile::tempdir()?;

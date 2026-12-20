@@ -1,6 +1,7 @@
 //! Source and immutable build result travel together. Opening checks data only.
 use crate::{
     arrange::{digest, object},
+    mixer::PanLaw,
     score::Score,
 };
 use anyhow::{ensure, Context, Result};
@@ -367,7 +368,20 @@ pub fn restore(node: &Value) -> Result<Program> {
 }
 pub(crate) struct Voices {
     pub events: Vec<Vec<Event>>,
-    pub balance: Vec<Vec<(u64, f32)>>,
+    /// Each lane's left and right gains from the onsets of its panned notes.
+    pub balance: Vec<Vec<(u64, [f32; 2])>>,
+}
+/// A note's left and right gains under the project's pan law, as stock
+/// voices and Samplers take them. Triangular keeps the f32 arithmetic
+/// compiled voices have always used.
+fn note_sides(score: &Score, note: &Value) -> [f32; 2] {
+    match score.pan_law {
+        PanLaw::Triangular => {
+            let pan = note["pan"].as_f64().unwrap_or_default() as f32;
+            [1. - pan.max(0.), 1. + pan.min(0.)]
+        }
+        PanLaw::Circular => score.pan_balance(note),
+    }
 }
 /// Allocate bounded independent state in onset / literal ID order. Never steal
 /// a sounding note. Release reserves the voice after gate-off for its tail.
@@ -383,7 +397,7 @@ pub(crate) fn schedules(score: &Score, kind: &str, id: &str, bound: u64) -> Resu
         .filter(|v| (1..=16).contains(v))
         .context("voices")? as usize;
     let mut lanes = vec![initial(node, &s)?; count];
-    let mut balance = vec![Vec::<(u64, f32)>::new(); count];
+    let mut balance = vec![Vec::<(u64, [f32; 2])>::new(); count];
     if s.kind == Kind::Effect {
         return Ok(Voices {
             events: lanes,
@@ -431,9 +445,9 @@ pub(crate) fn schedules(score: &Score, kind: &str, id: &str, bound: u64) -> Resu
         let events = &mut lanes[lane];
         // Use the very same lane allocation as pitch and gate. Keep the
         // last balance through release, until the next onset on that lane.
-        let pan = n["pan"].as_f64().unwrap_or_default() as f32;
-        if balance[lane].last().map_or(0., |p| p.1) != pan {
-            balance[lane].push((a, pan));
+        let sides = note_sides(score, n);
+        if balance[lane].last().map_or([1.; 2], |p| p.1) != sides {
+            balance[lane].push((a, sides));
         }
         let pitch = n["pitch"].as_f64().context("pitch")?;
         let velocity = n["velocity"].as_f64().context("velocity")?;
@@ -538,11 +552,11 @@ pub(crate) fn stages(
                 .get(i)
                 .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
             {
-                let points: Vec<(u64, f32)> = serde_json::from_value(points.clone())?;
-                let curve = |side: f32| {
+                let points: Vec<(u64, [f32; 2])> = serde_json::from_value(points.clone())?;
+                let curve = |side: usize| {
                     points
                         .iter()
-                        .map(|(frame, p)| json!({"frame":frame,"value":1.-(side*p).max(0.)}))
+                        .map(|(frame, sides)| json!({"frame":frame,"value":sides[side]}))
                         .collect::<Vec<_>>()
                 };
                 let dry = format!("score/dry/{i}/{name}");
@@ -550,7 +564,7 @@ pub(crate) fn stages(
                 result["nodes"][&dry] = stage;
                 stage = json!({"op":"patch","inputs":{"input":dry},"graph":{"nodes":{
                     "L":{"op":"input","channel":0},"R":{"op":"input","channel":1},
-                    "l":{"op":"control","value":1,"events":curve(1.)},"r":{"op":"control","value":1,"events":curve(-1.)},
+                    "l":{"op":"control","value":1,"events":curve(0)},"r":{"op":"control","value":1,"events":curve(1)},
                     "left":{"op":"mul","a":"L","b":"l"},"right":{"op":"mul","a":"R","b":"r"}
                 },"outputs":["left","right"]}});
             }
