@@ -98,8 +98,7 @@ pub fn apply_bundle_and_spec_state(
     apply_spec_state(inst, state, params)
 }
 
-/// Inspect a `.pact` bundle's OAC manifest, current params, structured JSON state,
-/// and bundled modular Views.
+/// Inspect a `.pact` bundle's OAC manifest, current params, and structured JSON state.
 pub fn inspect_bundle(
     bundle: &PluginBundle,
     state: Option<&Value>,
@@ -137,7 +136,6 @@ pub fn inspect_bundle(
         "manifest": &bundle.manifest,
         "params": Value::Object(param_values),
         "state": current_state,
-        "views": bundle.views,
         "has_source": bundle.source.is_some(),
     }))
 }

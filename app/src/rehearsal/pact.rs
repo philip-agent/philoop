@@ -43,19 +43,6 @@ tool "brighten" ("Boost cutoff and drive") {
     cutoff = clamp(cutoff * 2.0, 40.0, 18000.0);
     drive = clamp(drive + 6.0, 0.0, 24.0);
 }
-
-view "main" ("Acid Sub") {
-    row {
-        group "Filter" {
-            knob cutoff
-        }
-        group "Tone" {
-            knob drive
-            button "brighten" "Brighten"
-            meter peak
-        }
-    }
-}
 "#;
 
 const FX_SRC: &str = r#"

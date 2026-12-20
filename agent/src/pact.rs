@@ -36,8 +36,8 @@ fn attach_faceplate(bundle: &mut PluginBundle, raw_ui: Option<&Value>) -> Result
 /// Compile PACT DSP source with zero external toolchains.
 /// Accepts optional `pact_ui` (monolithic `FaceplateSpec`) to embed inside the
 /// portable `.pact` bundle. Returns `{ok: true, manifest, has_monolithic_ui,
-/// views, wasm_bytes, wasm_sha256, bundle}` on success or `{ok: false,
-/// diagnostics: [...]}` on compiler errors so agents can self-correct in one pass.
+/// wasm_bytes, wasm_sha256, bundle}` on success or `{ok: false, diagnostics: [...]}`
+/// on compiler errors so agents can self-correct in one pass.
 pub fn compile_op(cmd: &Value) -> Result<Value> {
     let source = field(cmd, "source")?;
     match lang::compile(source) {
@@ -52,7 +52,6 @@ pub fn compile_op(cmd: &Value) -> Result<Value> {
                 "ok": true,
                 "manifest": out.manifest,
                 "has_monolithic_ui": out.bundle.ui.is_some(),
-                "views": out.views,
                 "wasm_bytes": out.wasm.len(),
                 "wasm_sha256": out.bundle.wasm_sha256,
                 "bundle": out.bundle,
@@ -168,21 +167,12 @@ pub fn node_spec(
     }
     let state = inst.get_state()?;
 
-    let mut spec = json!({
+    Ok(json!({
         "op": "pact",
         "files": { "bundle": rel_path },
         "params": Value::Object(params),
         "state": state,
-    });
-    // When a bundle ships a monolithic faceplate (`ui`), load it deterministically
-    // without setting an OAC view override. Legacy bundles without `ui` that still
-    // ship bundled OAC `views` default to their first view for backwards compatibility.
-    if bundle.ui.is_none() {
-        if let Some(first_view) = bundle.views.first() {
-            spec["view"] = json!(first_view.id);
-        }
-    }
-    Ok(spec)
+    }))
 }
 
 /// Resolve `(collection, id, spec)` for either `channel` or `effect` in `cmd`.
@@ -238,7 +228,6 @@ pub fn inspect_op(root: Option<&Path>, view: Option<&Value>, cmd: &Value) -> Res
             "format": desc.format.as_str(),
             "redistributable": false,
             "manifest": manifest,
-            "views": [],
             "active_view": Value::Null,
             "stock_ui": true,
             "auto_view": auto_view,
@@ -254,17 +243,6 @@ pub fn inspect_op(root: Option<&Path>, view: Option<&Value>, cmd: &Value) -> Res
     let has_monolithic = bundle.ui.is_some();
     let (ui_mode, active_view) = match spec.get("view") {
         Some(Value::String(vid)) if vid == "stock" => ("stock", Value::Null),
-        Some(Value::String(vid)) => match bundle.views.iter().find(|v| v.id == *vid) {
-            Some(v) => ("agent_oac", serde_json::to_value(v)?),
-            None => (
-                if has_monolithic {
-                    "monolithic"
-                } else {
-                    "stock"
-                },
-                Value::Null,
-            ),
-        },
         Some(obj @ Value::Object(_)) => ("agent_oac", obj.clone()),
         _ => (
             if has_monolithic {
@@ -350,7 +328,6 @@ pub fn tool_edits(root: &Path, view: &Value, cmd: &Value) -> Result<(Value, Valu
 ///   (its monolithic faceplate if present, otherwise Philoop's Stock UI).
 /// - `stock: true`: switch to Philoop's Stock UI (all parameters).
 /// - `view`: validate and pin an agent-composed OAC `ViewSpec` micro-surface.
-/// - `view_id`: select a legacy bundled view ID if present.
 pub fn view_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> {
     let (collection, id, spec) = resolve_target(&view["score"], cmd)?;
     let bundle = load_verified_bundle(root, view, spec)?;
@@ -374,16 +351,6 @@ pub fn view_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> 
         }
         return Ok(vec![]);
     }
-    if let Some(vid) = cmd.get("view_id").and_then(Value::as_str) {
-        ensure!(
-            bundle.views.iter().any(|v| v.id == vid),
-            "Unknown bundled view_id {vid:?} on {}",
-            bundle.manifest.name
-        );
-        return Ok(vec![
-            json!({"path": [collection, id, "view"], "value": vid}),
-        ]);
-    }
     if let Some(raw_view) = cmd.get("view") {
         let parsed: ViewSpec =
             serde_json::from_value(raw_view.clone()).context("Invalid OAC ViewSpec")?;
@@ -392,7 +359,7 @@ pub fn view_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> 
             json!({"path": [collection, id, "view"], "value": parsed}),
         ]);
     }
-    bail!("Specify clear: true, stock: true, view_id, or view (OAC ViewSpec)")
+    bail!("Specify clear: true, stock: true, or view (OAC ViewSpec)")
 }
 
 pub fn ensure_instrument(bundle: &PluginBundle) -> Result<()> {

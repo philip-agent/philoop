@@ -53,20 +53,6 @@ tool "brighten" ("Raise filter cutoff and add drive") {
     cutoff = clamp(cutoff * mult, 40.0, 18000.0);
     drive = clamp(drive + arg("drive_db", 6.0), 0.0, 24.0);
 }
-
-view "main" ("Acid Sub") {
-    row {
-        group "Filter" {
-            knob cutoff
-            knob res
-        }
-        group "Tone" {
-            knob drive
-            button "brighten" "Brighten"
-            meter peak
-        }
-    }
-}
 "#;
 
 const FX_SRC: &str = r#"

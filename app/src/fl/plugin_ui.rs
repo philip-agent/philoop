@@ -114,12 +114,11 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Cached manifest, optional monolithic faceplate, and legacy bundled views
-/// parsed from a verified `.pact` bundle on disk.
+/// Cached manifest and optional monolithic faceplate parsed from a verified
+/// `.pact` bundle on disk.
 struct CachedBundle {
     manifest: Manifest,
     ui: Option<FaceplateSpec>,
-    views: Vec<ViewSpec>,
 }
 
 /// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
@@ -142,7 +141,7 @@ impl State {
         self.bundles.clear();
     }
 
-    /// Load & cache a `.pact` bundle's manifest + Views by `(song_root, rel_path)`.
+    /// Load & cache a `.pact` bundle's manifest + optional faceplate by `(song_root, rel_path)`.
     fn load(&mut self, root: &Path, rel: &str) -> Result<&CachedBundle, String> {
         let key = (root.to_path_buf(), rel.to_owned());
         if !self.bundles.contains_key(&key) {
@@ -154,7 +153,6 @@ impl State {
                 CachedBundle {
                     manifest: bundle.manifest,
                     ui: bundle.ui,
-                    views: bundle.views,
                 },
             );
         }
@@ -186,16 +184,14 @@ fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
 /// - `StockDefault`: Philoop's separate FL Stock UI for headless plugins
 /// - `StockOverride`: explicit Stock UI fallback on a plugin that also has a monolithic UI
 /// - `AgentOac`: temporary focused micro-surface pushed by an AI agent via OAC `plugin_view`
-/// - `LegacyView`: backwards-compatible bundled view from pre-faceplate `.pact` bundles
 enum SurfaceMode {
     Monolithic(Box<FaceplateSpec>),
     StockDefault,
     StockOverride,
     AgentOac(Box<ViewSpec>),
-    LegacyView(Box<ViewSpec>),
 }
 
-fn resolve_mode(ui: Option<&FaceplateSpec>, views: &[ViewSpec], spec: &Value) -> SurfaceMode {
+fn resolve_mode(ui: Option<&FaceplateSpec>, spec: &Value) -> SurfaceMode {
     match spec.get("view") {
         Some(Value::Object(_)) => {
             if let Ok(v) = serde_json::from_value::<ViewSpec>(spec["view"].clone()) {
@@ -208,11 +204,6 @@ fn resolve_mode(ui: Option<&FaceplateSpec>, views: &[ViewSpec], spec: &Value) ->
             } else {
                 SurfaceMode::StockDefault
             };
-        }
-        Some(Value::String(vid)) => {
-            if let Some(v) = views.iter().find(|v| v.id == *vid) {
-                return SurfaceMode::LegacyView(Box::new(v.clone()));
-            }
         }
         _ => {}
     }
@@ -239,15 +230,15 @@ impl Studio {
             return;
         };
 
-        let (manifest, faceplate_opt, views) = match self.fl.plugins.load(root, rel) {
-            Ok(b) => (b.manifest.clone(), b.ui.clone(), b.views.clone()),
+        let (manifest, faceplate_opt) = match self.fl.plugins.load(root, rel) {
+            Ok(b) => (b.manifest.clone(), b.ui.clone()),
             Err(err) => {
                 ui.label(RichText::new(err).color(ORANGE));
                 return;
             }
         };
         let params = current_params(&manifest, spec);
-        let mode = resolve_mode(faceplate_opt.as_ref(), &views, spec);
+        let mode = resolve_mode(faceplate_opt.as_ref(), spec);
         let has_faceplate = faceplate_opt.is_some();
         let id = target.id();
         let field = target.cmd_field();
@@ -266,8 +257,8 @@ impl Studio {
 
         let mut switch_cmd: Option<Value> = None;
 
-        // Only show a switcher banner when an agent OAC View, Stock override, or
-        // legacy view is active — never clutter monolithic or headless default windows!
+        // Only show a switcher banner when an agent OAC View or Stock override is active —
+        // never clutter monolithic or headless default windows!
         match &mode {
             SurfaceMode::AgentOac(av) => {
                 Frame::NONE
@@ -338,23 +329,6 @@ impl Studio {
                 });
                 ui.add_space(4.0);
             }
-            SurfaceMode::LegacyView(_) => {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let all = view_pill(ui, "All controls", false, false);
-                        self.pages
-                            .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                        if all.clicked() {
-                            switch_cmd = Some(json!({
-                                "op": "plugin_view",
-                                field: id,
-                                "stock": true
-                            }));
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-            }
             SurfaceMode::Monolithic(_) | SurfaceMode::StockDefault => {}
         }
 
@@ -377,7 +351,7 @@ impl Studio {
                 }
                 acts
             }
-            SurfaceMode::AgentOac(view) | SurfaceMode::LegacyView(view) => {
+            SurfaceMode::AgentOac(view) => {
                 let state = SurfaceState {
                     manifest: &manifest,
                     params: &params,
