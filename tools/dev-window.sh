@@ -59,8 +59,12 @@ running() {
     for name in $(names "$folder"); do
         [ -f "$folder/$name" ] && [ ! -L "$folder/$name" ] || continue
         # Linux won't open a running program for writing, even for a process
-        # in another container that /proc can't show.
-        (: >> "$folder/$name") 2>/dev/null || return 0
+        # in another container that /proc can't show. A copy it can't write
+        # for another reason, such as a read-only one, stays too. Elsewhere,
+        # as on macOS, lsof decides.
+        if [ -d /proc/self ]; then
+            (: >> "$folder/$name") 2>/dev/null || return 0
+        fi
         set -- "$@" "$folder/$name"
     done
     [ "$#" -gt 0 ] || return 1

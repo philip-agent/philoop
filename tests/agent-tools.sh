@@ -355,7 +355,7 @@ if ! windows; then
     # with its own copy of the helper, not the build's that the caller names.
     out=$(cd "$scratch" && CARGO_TARGET_DIR=$scratch PHILOOP_OUTPUT=$scratch/release/philoop-output \
         "$root/tools/dev-window.sh" -PhiloopHome home 2>&1) || fail "dev-window.sh failed: $out"
-    [ ! -e "$dev/idle" ] || fail 'dev-window.sh kept a copy nothing runs from'
+    [ ! -e "$dev/idle" ] || fail "dev-window.sh kept a copy nothing runs from. Open by: $(lsof -F pcn -- "$dev/idle/philoop" 2>&1 | tr '\n' ' ')"
     [ -e "$dev/busy/philoop" ] || fail 'dev-window.sh deleted a running copy'
     [ -e "$dev/fresh/philoop" ] || fail 'dev-window.sh deleted a copy written in the last minute'
     [ ! -e "$dev/extra/philoop" ] && [ -e "$dev/extra/song" ] || fail 'dev-window.sh deleted other than the files it had copied'
@@ -389,6 +389,21 @@ if ! windows; then
     third=
     waitfor "$scratch/third.started" 10 && IFS= read -r third < "$scratch/third.started" || fail 'the window for some-target did not start'
     grep -q 'for some-target' "${third:-/dev/null}" || fail 'dev-window.sh ignored CARGO_BUILD_TARGET'
+    # Where lsof decides, a read-only copy that nothing runs goes. Linux
+    # keeps it, as a program in another container may run it.
+    mkdir "$dev/locked"
+    echo 'a stand-in' > "$dev/locked/philoop"
+    chmod 555 "$dev/locked/philoop"
+    echo philoop > "$dev/locked/.dev-window"
+    touch -t 202001010000 "$dev/locked"
+    CARGO_TARGET_DIR=$scratch tools/dev-window.sh -PhiloopHome "$scratch/locked" >/dev/null ||
+        fail 'dev-window.sh failed beside a read-only copy'
+    if [ ! -d /proc/self ]; then
+        [ ! -e "$dev/locked" ] ||
+            fail "dev-window.sh kept a read-only copy nothing runs from. Open by: $(lsof -F pcn -- "$dev/locked/philoop" 2>&1 | tr '\n' ' ')"
+    elif [ "$(id -u)" -ne 0 ]; then
+        [ -e "$dev/locked/philoop" ] || fail 'dev-window.sh deleted a read-only copy on Linux'
+    fi
     # Where lsof decides, a copy stays when lsof can't say what is open.
     if [ ! -d /proc/self ]; then
         mkdir "$dev/unsure" "$scratch/bin"
