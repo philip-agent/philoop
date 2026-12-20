@@ -1,7 +1,7 @@
 //! Exercise the standalone binaries without a compiler or audio device.
 mod common;
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use common::{check_audio, cli, fails, read};
 use philoop_engine::batch;
 use serde_json::{json, Value};
@@ -422,8 +422,147 @@ fn rehearse_clap(root: &Path, gain: &Path, crash: &Path, expected: &[f32]) -> Re
 }
 
 #[test]
+fn clap_instrument_notes_params_and_catalog() -> Result<()> {
+    let Some(cc) = ["gcc", "clang"].into_iter().find(|cc| {
+        philoop_engine::helper(cc)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }) else {
+        eprintln!("skipping CLAP synth fixture: gcc or clang required");
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let plugins_dir = root.join("plugins");
+    fs::create_dir(&plugins_dir)?;
+    let synth = plugins_dir.join("synth.clap");
+    let gain = plugins_dir.join("gain.clap");
+    let broken = plugins_dir.join("broken.clap");
+    fs::write(&broken, b"not a valid binary")?;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
+    for (out, src) in [
+        (&synth, fixtures.join("synth.clap.c")),
+        (&gain, fixtures.join("gain.clap.c")),
+    ] {
+        let mut compiler = philoop_engine::helper(cc);
+        if !cfg!(windows) {
+            compiler.arg("-fPIC");
+        }
+        compiler
+            .current_dir(root)
+            .args(["-std=c11", "-shared", "-O2"])
+            .arg(&src)
+            .arg("-o")
+            .arg(out);
+        if !cfg!(windows) {
+            compiler.arg("-lm");
+        }
+        let status = compiler.status()?;
+        ensure!(status.success(), "failed to build {}", out.display());
+    }
+
+    // 1. Out-of-process crash-safe catalog scan skips broken binary and caches results.
+    let cache = root.join("catalog.json");
+    let first = cli(
+        root,
+        &[
+            "scan",
+            plugins_dir.to_str().unwrap(),
+            "--catalog",
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+    )?;
+    assert_eq!(first["summary"]["scanned"], 3);
+    assert_eq!(first["summary"]["probed"], 3);
+    assert_eq!(first["summary"]["failed"], 1);
+    assert_eq!(first["plugins"].as_array().unwrap().len(), 2);
+    assert_eq!(first["failed"].as_array().unwrap().len(), 1);
+    let synth_entry = first["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "org.philoop.synth")
+        .context("missing synth in catalog")?;
+    assert_eq!(synth_entry["category"], "instrument");
+    assert_eq!(synth_entry["capabilities"]["is_instrument"], true);
+    assert_eq!(synth_entry["capabilities"]["supports_note_input"], true);
+    assert_eq!(synth_entry["capabilities"]["structured_state"], false);
+    assert_eq!(synth_entry["capabilities"]["custom_tools"], false);
+    let gain_entry = first["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "org.philoop.gain")
+        .context("missing gain in catalog")?;
+    assert_eq!(gain_entry["category"], "effect");
+
+    // Second scan hits the cache with zero re-probes.
+    let second = cli(
+        root,
+        &[
+            "scan",
+            plugins_dir.to_str().unwrap(),
+            "--catalog",
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+    )?;
+    assert_eq!(second["summary"]["cached"], 3);
+    assert_eq!(second["summary"]["probed"], 0);
+
+    // 2. Probe checks formatted display string and 0-input instrument layout.
+    let info = cli(root, &["probe", synth.to_str().unwrap()])?;
+    assert_eq!(info["format"], "clap");
+    assert_eq!(info["category"], "instrument");
+    assert_eq!(info["inputs"], 0);
+    assert_eq!(info["outputs"], 2);
+    assert_eq!(info["params"]["1"]["display"], "50%");
+
+    // 3. Batch render of a 0-input CLAP instrument with MIDI note events.
+    let project = json!({
+        "format": "philoop.graph/1",
+        "rate": 48000,
+        "frames": 1024,
+        "output": "lead",
+        "nodes": {
+            "lead": {
+                "op": "plugin",
+                "path": synth,
+                "binary_sha256": info["binary_sha256"],
+                "params": {"1": 0.8},
+                "events": [
+                    {"frame": 16, "midi": [144, 69, 127]},
+                    {"frame": 512, "midi": [128, 69, 0]}
+                ]
+            }
+        }
+    });
+    save(root, &project)?;
+    let rendered = cli(root, &["render", "score.json", "--wav", "lead.wav"])?;
+    let manifest = Path::new(rendered["manifest"].as_str().unwrap());
+    let audio = batch::local::audio(manifest, "lead", [0, 1024])?;
+    assert_eq!(audio.channels, 2);
+    assert!(audio.row(0)[..16].iter().all(|&s| s == 0.0));
+    assert!(audio.row(0)[20..500].iter().any(|&s| s.abs() > 0.4));
+    assert!(audio.row(0)[512..].iter().all(|&s| s == 0.0));
+
+    // 4. Direct PluginInstance API: format/parse text, state round-trip, reset.
+    let mut inst = philoop_engine::plugin::open(&synth, 0)?;
+    assert_eq!(inst.format_param(1, 0.75).as_deref(), Some("75%"));
+    assert_eq!(inst.parse_param(1, "40%"), Some(0.4));
+    inst.set_param(1, 0.4)?;
+    let state = inst.save_state()?.context("expected CLAP synth state")?;
+    inst.set_param(1, 0.9)?;
+    inst.load_state(&state)?;
+    assert!((inst.get_param(1)? - 0.4).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
 #[cfg(windows)]
-fn checkout_discovers_local_vst3_build_without_compilers() -> Result<()> {
+fn checkout_discovers_builtin_vst3_without_compilers() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = &temp.path().join("philoop");
     fs::create_dir(root)?;
@@ -437,20 +576,15 @@ fn checkout_discovers_local_vst3_build_without_compilers() -> Result<()> {
         root.join("philoop-render.cmd"),
         include_bytes!("../philoop-render.cmd"),
     )?;
-    fs::create_dir(root.join("native"))?;
     let probe = |args: &str| -> Result<Value> {
         let result = philoop_engine::helper("cmd.exe")
             .current_dir(root)
             .args(["/d", "/c", "philoop-render.cmd", "describe"])
             .args(args.split_whitespace())
-            .env_remove("PHILOOP_VST3_ADAPTER")
             .output()?;
         ensure!(result.status.success(), "{result:?}");
         Ok(serde_json::from_slice(&result.stdout)?)
     };
-    assert_eq!(probe("--section plugins")?["vst3_build_present"], false);
-    // Discovery should only check the path, never load the adapter.
-    fs::write(root.join("native/philoop_vst3.dll"), b"fixture")?;
     assert_eq!(probe("--section plugins")?["vst3_build_present"], true);
     assert_eq!(
         probe("--pretty --section plugins")?["vst3_build_present"],
@@ -502,9 +636,8 @@ fn discovery_batch_and_pcm_export_need_no_interpreter() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
-#[ignore = "requires trusted PHILOOP_VST3_ADAPTER and PHILOOP_MSED_VST3"]
+#[ignore = "requires trusted PHILOOP_MSED_VST3"]
 fn vst3_steps_bad_index_and_state() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();

@@ -2,8 +2,8 @@
 use super::*;
 use std::sync::Mutex;
 
-/// Attach a trusted CLI, runtime identity and operator's VST3 adapter to a
-/// render, batch, iteration or probe request. Never use paths from scores.
+/// Attach a trusted CLI and runtime identity to a render, batch, iteration
+/// or probe request. Never use paths from scores.
 pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
     ensure!(
         r.is_object() && binary.is_absolute(),
@@ -14,17 +14,6 @@ pub fn configure(r: &mut Value, binary: &Path, probe: bool) -> Result<()> {
     r["_host"] = json!({"binary":binary,"patch_binary":binary});
     r["environment"] = json!({"runtime":hash,"system":std::env::consts::OS,"machine":std::env::consts::ARCH,
             "mix":{"backend":"rust","sha256":hash},"core_sha256":hash,"worker_sha256":hash});
-    if let Some(adapter) = std::env::var_os("PHILOOP_VST3_ADAPTER") {
-        let path = std::path::absolute(adapter)?;
-        if probe
-            && r["path"]
-                .as_str()
-                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".vst3"))
-        {
-            r["environment"]["vst3_sha256"] = json!(sha(&path)?);
-        }
-        r["_host"]["vst3"] = json!(path);
-    }
     if probe {
         r["_host"]["timeout"] = json!(15);
         r["_host"]["memory_mb"] = json!(1024);

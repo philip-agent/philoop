@@ -301,61 +301,8 @@ fn declarations(req: &Value) -> Result<Value> {
 }
 
 fn scan(req: &Value) -> Result<Value> {
-    let mut dirs: Vec<PathBuf> = serde_json::from_value(req["directories"].clone())?;
-    if dirs.is_empty() {
-        let home = std::env::home_dir();
-        if cfg!(windows) {
-            let common = std::env::var_os("COMMONPROGRAMFILES")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("C:/Program Files/Common Files"));
-            for base in
-                std::iter::once(common).chain(home.map(|h| h.join("AppData/Local/Programs/Common")))
-            {
-                dirs.extend([base.join("CLAP"), base.join("VST3")]);
-            }
-        } else if cfg!(target_os = "macos") {
-            for base in std::iter::once(PathBuf::from("/")).chain(home) {
-                let root = base.join("Library/Audio/Plug-Ins");
-                dirs.extend([root.join("CLAP"), root.join("VST3")]);
-            }
-        } else {
-            if let Some(home) = home {
-                dirs.extend([home.join(".clap"), home.join(".vst3")]);
-            }
-            for root in [Path::new("/usr/lib"), Path::new("/usr/local/lib")] {
-                dirs.extend([root.join("clap"), root.join("vst3")]);
-            }
-        }
-    }
-    let mut found = BTreeSet::new();
-    while let Some(dir) = dirs.pop() {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if entry.metadata()?.file_attributes() & 0x400 != 0 {
-                        continue;
-                    }
-                }
-                dirs.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("vst3") || s.eq_ignore_ascii_case("clap"))
-                && path.is_file()
-            {
-                // Retain ordinary Windows spelling and resolve file links in the caller.
-                found.insert(std::path::absolute(path)?);
-            }
-        }
-    }
+    let dirs: Vec<PathBuf> = serde_json::from_value(req["directories"].clone())?;
+    let found = crate::plugin::scan_paths(&dirs)?;
     Ok(json!(found))
 }
 

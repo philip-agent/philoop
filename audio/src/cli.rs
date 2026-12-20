@@ -19,7 +19,7 @@ philoop-render batch PROJECT... [--jobs N] [OPTIONS]
 philoop-render sandbox PROJECT [--image sha256:ID] [--target NODE] [--start N --stop N] [--wav FILE]
 philoop-render analyze WAV
 philoop-render compare LEFT.wav RIGHT.wav
-philoop-render scan [DIR...]
+philoop-render scan [DIR...] [--catalog] [--cache FILE] [--timeout SECONDS] [--memory-mb N]
 philoop-render probe MODULE [--index N] [--timeout SECONDS] [--memory-mb N]
 philoop-render checkout MANIFEST NEW_DIRECTORY
 philoop-render verify MANIFEST
@@ -103,7 +103,8 @@ fn options(op: &str) -> Result<&'static str> {
         "describe"=>"section",
         "request"=>"authorize",
         "digest"=>"",
-        "verify"|"checkout"|"analyze"|"compare"|"scan"|"devices"=>"",
+        "verify"|"checkout"|"analyze"|"compare"|"devices"=>"",
+        "scan"=>"catalog cache timeout memory-mb",
         "check"|"inspect"=>"target",
         "inventory"=>"store budget-bytes",
         "collect"=>"store budget-bytes retire apply",
@@ -155,7 +156,7 @@ fn parse(
             "unsupported argument {arg}"
         );
         let name = key.replace('-', "_");
-        if matches!(key, "apply" | "fresh" | "paced" | "pcm16") {
+        if matches!(key, "apply" | "catalog" | "fresh" | "paced" | "pcm16") {
             ensure!(inline.is_none(), "unexpected value for {arg}");
             r[&name] = json!(true);
             continue;
@@ -252,8 +253,7 @@ fn describe(options: &Value) -> Result<Value> {
         info["live"]["hardware"] = json!("File rehearsal only");
     }
     info["transport"]["mixer"] = json!("rust");
-    info["plugins"]["vst3_build_present"] =
-        json!(env::var_os("PHILOOP_VST3_ADAPTER").is_some_and(|p| Path::new(&p).is_file()));
+    info["plugins"]["vst3_build_present"] = json!(true);
     info["example"] = json!({"format":"philoop.graph/1","rate":48000,"frames":48000,"output":"osc",
         "nodes":{"osc":{"op":"patch","graph":info["live"]["example"]}}});
     info["example_files"] = json!({});
@@ -370,7 +370,31 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
         }
         "analyze" => batch::media::analyze(Path::new(&paths[0])),
         "compare" => batch::media::compare(Path::new(&paths[0]), Path::new(&paths[1])),
-        "scan" => direct(json!({"action":"scan","directories":paths})),
+        "scan" => {
+            if r["catalog"] == true {
+                let cache_path = r["cache"].as_str().map(PathBuf::from);
+                let mut catalog = match &cache_path {
+                    Some(p) => philoop_engine::plugin::catalog::PluginCatalog::load(p)?,
+                    None => Default::default(),
+                };
+                let dirs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+                let timeout = r["timeout"].as_f64().unwrap_or(15.0);
+                let memory_mb = r["memory_mb"].as_u64();
+                let summary =
+                    catalog.scan_with_worker(&dirs, &env::current_exe()?, timeout, memory_mb)?;
+                if let Some(p) = &cache_path {
+                    catalog.save(p)?;
+                }
+                Ok(json!({
+                    "version": catalog.version,
+                    "summary": summary,
+                    "plugins": catalog.plugins,
+                    "failed": catalog.failed,
+                }))
+            } else {
+                direct(json!({"action":"scan","directories":paths}))
+            }
+        }
         "probe" => {
             configure(&mut r, true)?;
             r["path"] = json!(paths[0]);

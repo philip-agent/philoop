@@ -6,7 +6,7 @@ Batch and Live share Rust signal processing. Batch computes at available speed. 
 
 ## Language boundary
 
-Use `philoop_engine` directly or call the CLI. [Discovery](../schema/capabilities.json) and the [schema](../schema/project.schema.json) are compiled into it. Batch owns validation, planning, snapshotting, traversal, statistics and publication. The native jobs API supervises disposable workers for plugins. Rust producers can provide additional offline kernels through `batch::local`. That path runs trusted callbacks in process and requires a trusted absolute `plugin_worker` path to the CLI for native insert jobs. Each insert runs in a separate process. Set `vst3` to the trusted adapter path for that format.
+Use `philoop_engine` directly or call the CLI. [Discovery](../schema/capabilities.json) and the [schema](../schema/project.schema.json) are compiled into it. Batch owns validation, planning, snapshotting, traversal, statistics and publication. The native jobs API supervises disposable workers for plugins. Rust producers can provide additional offline kernels through `batch::local`. That path runs trusted callbacks in process and requires a trusted absolute `plugin_worker` path to the CLI for native plugin jobs. Each plugin job runs in a separate process with built-in pure-Rust CLAP and VST3 hosting.
 
 The sandbox refuses external plugins, has no registered kernels and never retries a failed job with host privileges.
 

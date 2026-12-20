@@ -193,16 +193,6 @@ pub fn run(
             "plugin_worker must be absolute"
         );
         r["environment"]["worker_sha256"] = json!(sha(Path::new(binary))?);
-        if let Some(adapter) = request["vst3"]
-            .as_str()
-            .filter(|_| project::uses_vst3(&r["project"], &order))
-        {
-            ensure!(
-                Path::new(adapter).is_absolute(),
-                "vst3 adapter must be absolute"
-            );
-            r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
-        }
     }
     let (base, _guard) = iteration::locks(&r, render)?;
     let mut result = super::run_with_base(r, &mut |task| kernel(task, &mut process), base)?;

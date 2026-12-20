@@ -17,13 +17,6 @@ pub fn files(p: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-pub(super) fn uses_vst3(p: &Value, order: &[String]) -> bool {
-    order.iter().any(|id| {
-        let node = &p["nodes"][id];
-        node["op"] == "plugin" && text(node, "path").to_ascii_lowercase().ends_with(".vst3")
-    })
-}
-
 pub fn parents(n: &Value) -> BTreeSet<&str> {
     fields(&n["inputs"])
         .values()
@@ -224,7 +217,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let op = text(n, "op");
     let extra: &[&str] = match op {
         "kernel" => &["source", "function", "events", "capabilities"],
-        "plugin" => &["path", "index", "binary_sha256"],
+        "plugin" => &["path", "index", "binary_sha256", "events"],
         "patch" => &["graph", "edits", "input_gaps"],
         "sample" | "mix" => &[],
         _ => bail!("unknown op {op}"),
@@ -333,20 +326,36 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
         ),
         "plugin" => {
             let path = Path::new(text(n, "path"));
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
+            let valid_ext = path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
+                e.eq_ignore_ascii_case("clap")
+                    || e.eq_ignore_ascii_case("vst3")
+                    || (e.eq_ignore_ascii_case("so")
+                        && path.ancestors().any(|a| {
+                            a.extension()
+                                .is_some_and(|ae| ae.eq_ignore_ascii_case("vst3"))
+                        }))
+            }) || path.ancestors().any(|a| {
+                a.extension().is_some_and(|ae| {
+                    ae.eq_ignore_ascii_case("clap") || ae.eq_ignore_ascii_case("vst3")
+                })
+            });
             ensure!(
-                ports.len() == 1
-                    && ports.contains_key("audio")
+                (ports.is_empty() || (ports.len() == 1 && ports.contains_key("audio")))
                     && files.keys().all(|k| k == "state")
                     && path.is_absolute()
-                    && matches!(ext.as_str(), "clap" | "vst3")
+                    && valid_ext
                     && n.get("index").is_none_or(Value::is_u64),
-                "expected inputs.audio, absolute plugin path and valid index"
+                "expected optional inputs.audio, absolute plugin path and valid index"
             );
+            if let Some(events) = n.get("events") {
+                for e in events.as_array().context("expected events list")? {
+                    object(e)?;
+                    ensure!(
+                        e["frame"].is_u64() && num(&e["frame"]) < frames,
+                        "event frame outside timeline"
+                    );
+                }
+            }
             ensure!(
                 n.get("binary_sha256")
                     .is_none_or(|v| v.as_str().is_some_and(is_hash)),

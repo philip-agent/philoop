@@ -241,8 +241,8 @@
     "default_store": ".philoop"
   },
   "plugins": {
-    "CLAP": "effects, plain step changes",
-    "VST3": "optional Windows x64 build, matching single buses, normalized steps"
+    "CLAP": "built-in pure-Rust CLAP 1.x host: instruments & effects, notes/MIDI, plain params, transport, state, presets, GUI",
+    "VST3": "built-in pure-Rust VST3 host: instruments & effects, notes/MIDI, normalized params, transport, state, presets, GUI"
   },
   "storage": {
     "layout": "signals longer than one second use shared one-second SHA-256 chunks",

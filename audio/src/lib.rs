@@ -4,6 +4,7 @@ pub mod control;
 mod graph;
 pub mod monitor;
 pub mod plan;
+pub mod plugin;
 pub mod record;
 pub mod session;
 pub mod transport;

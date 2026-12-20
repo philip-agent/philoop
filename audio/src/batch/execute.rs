@@ -31,7 +31,15 @@ impl Processor<'_> {
             ),
             "mix" => Product::new(audio::mix(n, range, inputs)?),
             "patch" => Product::new(audio::patch(n, j.rate, j.frames, inputs)?),
-            "plugin" => plugin::process(j, n, self.source, &inputs[text(&n["inputs"], "audio")])?,
+            "plugin" => plugin::process(
+                j,
+                n,
+                self.source,
+                n["inputs"]
+                    .get("audio")
+                    .and_then(Value::as_str)
+                    .map(|src| &inputs[src]),
+            )?,
             "kernel" => self.kernel(inputs, host)?,
             _ => bail!("unknown node"),
         };

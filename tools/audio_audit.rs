@@ -21,7 +21,7 @@ fn main() -> Result<()> {
             "--",
             ".",
             "../tests/fixtures/gain.clap.c",
-            "../tools/build_vst3.rs",
+            "../tests/fixtures/synth.clap.c",
             "../tools/iteration.rs",
             "../tools/session_latency.rs",
         ],

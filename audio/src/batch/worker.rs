@@ -220,7 +220,6 @@ pub(super) fn prepare(req: &mut Value) -> Result<()> {
     {
         patch = Some(sha(Path::new(text(config, "patch_binary")))?);
     }
-    req["vst3"] = config["vst3"].clone();
     if let Some(hash) = patch {
         req["environment"]["patch_sha256"] = json!(hash);
     }

@@ -31,10 +31,6 @@ name = "audio_audit"
 path = "../tools/audio_audit.rs"
 
 [[example]]
-name = "build_vst3"
-path = "../tools/build_vst3.rs"
-
-[[example]]
 name = "iteration"
 path = "../tools/iteration.rs"
 
@@ -53,6 +49,7 @@ base64 = "0.22"
 anyhow = "1"
 bytemuck = "1"
 clap-sys = "0.5"
+vst3 = "0.3"
 # Both audio threads request real-time scheduling. MPL-2.0, see README.md.
 audio_thread_priority = { version = "0.35", optional = true, default-features = false }
 cpal = { version = "0.18.2", optional = true, features = ["realtime"] }
