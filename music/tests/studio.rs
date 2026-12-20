@@ -1024,6 +1024,19 @@ fn mixer_dsp_mix_and_dag_sends_match_between_live_render_and_batch() -> Result<(
     let b2 = render_batch(dir.path(), &v2, n)?;
     assert_ne!(f2, fresh);
     assert_eq!(f2, b2);
+    // Riding a bypassed slot's wet/dry mix changes nothing heard.
+    let mut s = Session::open_native(&db2, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op": "play", "epoch": 0}))?;
+    let mut live = s.pull(1024)?;
+    s.ride(
+        "hold",
+        &[json!({"path": ["playlist", "fx", "half", "mix"], "value": 0.2})],
+    )?;
+    live.extend(s.pull(n - 1024)?);
+    assert_eq!(live, f2);
+    s.ride("cancel", &[])?;
+    drop(s);
     // Routing cycle is rejected.
     let mut cyc = song["score"].clone();
     cyc["tracks"]["2"]["sends"] = json!({"1": 1.0});
