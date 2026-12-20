@@ -347,6 +347,7 @@ impl<'de> Deserialize<'de> for FaceplateNode {
 /// exclusively in the bundle's mandatory OAC Layer 3 [`ThemeSpec`] so both the
 /// monolithic faceplate and dynamic Agent Views share one single source of truth.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FaceplateSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
@@ -659,5 +660,10 @@ mod tests {
         let json = serde_json::to_string(&fp).unwrap();
         let parsed: FaceplateSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, fp);
+
+        // Legacy `style` field inside `FaceplateSpec` is strictly rejected (use bundle `theme`).
+        let mut legacy: Value = serde_json::from_str(&json).unwrap();
+        legacy["style"] = serde_json::json!({"accent": "#ff6b2b"});
+        assert!(serde_json::from_value::<FaceplateSpec>(legacy).is_err());
     }
 }

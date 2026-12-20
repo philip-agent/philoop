@@ -2,17 +2,14 @@
 //! (and future wrapped VST3/CLAP plugins).
 //!
 //! Architectural boundary:
-//! - Modular plugin Views and agent just-in-time micro-surfaces are rendered via
-//!   the open-standard [`oac_ui::render_view`] styled with Philoop's FL theme
-//!   ([`philoop_oac_theme`]).
-//! - Whenever a plugin supplies no modular View — or the musician/agent picks
-//!   **Stock UI** — Philoop renders its own separate FL-styled Stock UI below
-//!   using native Philoop knobs and boxed control groups.
+//! - Monolithic PACT faceplates (`FaceplateSpec`) and temporary Agent OAC Views
+//!   (`oac_ui::render_view`) both render directly from the plugin's mandatory
+//!   modular OAC Layer 3 `ThemeSpec` (`bundle.theme`).
+//! - Headless plugins with no `FaceplateSpec` fall back to Philoop's separate
+//!   FL-styled Stock UI below.
 use super::*;
 use crate::controls::{Knob, GREEN, ORANGE};
-use oac_spec::{
-    CapStyle, ControlSkin, Manifest, Palette, ParamKind, ParamSpec, ThemeSpec, ViewSpec,
-};
+use oac_spec::{Manifest, ParamKind, ParamSpec, ViewSpec};
 use oac_ui::{render_view, ResolvedTheme, SurfaceAction, SurfaceState};
 use philoop_engine::pact::{
     self,
@@ -29,64 +26,6 @@ const PILL_ACTIVE: Color32 = rgb(0x3a4247);
 const CAPTION: Color32 = rgb(0x99a3a9);
 const INK: Color32 = rgb(0xdde3e6);
 const LIT: Color32 = rgb(0x8dff7d);
-
-/// Philoop's native FL-Studio-inspired OAC ThemeSpec (Layer 3).
-pub(super) fn philoop_oac_theme() -> ThemeSpec {
-    let mut control_skins = BTreeMap::new();
-    control_skins.insert(
-        "knob".into(),
-        ControlSkin {
-            cap: CapStyle::Beveled,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: false,
-            corner_radius: 4.0,
-            accent_override: None,
-        },
-    );
-    control_skins.insert(
-        "vintage_knob".into(),
-        ControlSkin {
-            cap: CapStyle::Hardware,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: true,
-            corner_radius: 4.0,
-            accent_override: Some("#f39c3d".into()),
-        },
-    );
-    ThemeSpec {
-        id: "philoop.fl.dark".into(),
-        name: "Philoop FL Dark".into(),
-        palette: Palette {
-            background: "#21272b".into(),
-            background_top: None,
-            panel: "#2f3539".into(),
-            screen: "#080a0f".into(),
-            border: "#454d52".into(),
-            accent: "#f39c3d".into(),
-            accent_secondary: "#8dff7d".into(),
-            text: "#dde3e6".into(),
-            muted: "#99a3a9".into(),
-            warn: "#e25d5d".into(),
-            meter_low: "#4ec26b".into(),
-            meter_mid: "#e5b83b".into(),
-            meter_high: "#e25050".into(),
-            glow: false,
-        },
-        spacing: 8.0,
-        font_scale: 1.0,
-        default_control: ControlSkin {
-            cap: CapStyle::Beveled,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: false,
-            corner_radius: 4.0,
-            accent_override: None,
-        },
-        control_skins,
-    }
-}
 
 /// Which score collection a PACT surface belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,21 +65,11 @@ struct CachedBundle {
 }
 
 /// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
+#[derive(Default)]
 pub(crate) struct State {
-    theme: ResolvedTheme,
     bundles: HashMap<(PathBuf, String), CachedBundle>,
     /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
     graph_search: HashMap<String, String>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            theme: ResolvedTheme::from_spec(philoop_oac_theme()),
-            bundles: HashMap::new(),
-            graph_search: HashMap::new(),
-        }
-    }
 }
 
 impl State {
@@ -157,16 +86,11 @@ impl State {
             let full = root.join(rel);
             let bundle: PluginBundle =
                 pact::load_bundle(&full).map_err(|e| format!("Could not load {rel}: {e:#}"))?;
-            let theme = if bundle.theme.id == "oac.default" {
-                self.theme.clone()
-            } else {
-                ResolvedTheme::from_spec(bundle.theme)
-            };
             self.bundles.insert(
                 key.clone(),
                 CachedBundle {
                     manifest: bundle.manifest,
-                    theme,
+                    theme: ResolvedTheme::from_spec(bundle.theme),
                     ui: bundle.ui,
                 },
             );

@@ -40,6 +40,7 @@ pub struct BundleAsset {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginBundle {
     pub format: String,
     pub manifest: Manifest,
@@ -56,10 +57,9 @@ pub struct PluginBundle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// Mandatory modular OAC Layer 3 style (`ThemeSpec`) for this PACT plugin.
-    /// Every `.pact` bundle ships a validated modular theme so any OAC host can
-    /// render dynamic Agent Views (`ViewSpec`) matching the plugin's brand palette
-    /// and knob/control skins.
-    #[serde(default)]
+    /// Every `.pact` bundle MUST carry a validated modular theme so any OAC
+    /// host renders both monolithic faceplates and dynamic Agent Views in the
+    /// plugin's visual identity.
     pub theme: ThemeSpec,
     /// Optional bespoke monolithic plugin UI owned by the plugin itself and
     /// loaded deterministically by hosts (analogous to VST3/CLAP faceplates,
@@ -320,6 +320,15 @@ mod tests {
         let mut parsed: PluginBundle = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed, bundle);
         assert_eq!(parsed.decode_wasm().unwrap(), wasm);
+
+        // Missing mandatory `theme` or legacy unknown fields (e.g. `views`) are rejected strictly.
+        let mut missing_theme: serde_json::Value = serde_json::from_str(&text).unwrap();
+        missing_theme.as_object_mut().unwrap().remove("theme");
+        assert!(serde_json::from_value::<PluginBundle>(missing_theme).is_err());
+
+        let mut legacy_views: serde_json::Value = serde_json::from_str(&text).unwrap();
+        legacy_views["views"] = json!([]);
+        assert!(serde_json::from_value::<PluginBundle>(legacy_views).is_err());
 
         // Invalid modular theme is rejected on bundle verification.
         let mut bad_theme = parsed.clone();
