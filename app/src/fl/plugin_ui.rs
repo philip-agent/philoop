@@ -160,6 +160,10 @@ impl State {
         }
         Ok(self.bundles.get(&key).unwrap())
     }
+
+    pub(super) fn display_name(&mut self, root: &Path, rel: &str) -> Option<String> {
+        self.load(root, rel).ok().map(|b| b.manifest.name.clone())
+    }
 }
 
 /// Read the active parameter map from a score node's `params` object, falling
@@ -371,23 +375,6 @@ impl Studio {
                 for (name, at) in recorded_probes {
                     self.pages.probe(&name, at);
                 }
-                // Subtle single-click escape hatch tucked quietly below the monolithic faceplate.
-                ui.add_space(4.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let all = ui.add(
-                        Button::new(RichText::new("All controls").size(10.5).color(CAPTION))
-                            .frame(false),
-                    );
-                    self.pages
-                        .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                    if all.clicked() {
-                        switch_cmd = Some(json!({
-                            "op": "plugin_view",
-                            field: id,
-                            "stock": true
-                        }));
-                    }
-                });
                 acts
             }
             SurfaceMode::AgentOac(view) | SurfaceMode::LegacyView(view) => {
@@ -412,6 +399,56 @@ impl Studio {
                 self.render_stock_ui(ui, id, &manifest, &params)
             }
         };
+
+        // Subtle footer strip: Save to Library… (and All controls escape hatch on monolithic UI).
+        ui.add_space(4.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let save = ui.add(
+                Button::new(RichText::new("Save to Library…").size(10.5).color(CAPTION))
+                    .frame(false),
+            );
+            self.pages
+                .probe(&format!("pact-save-{id}"), save.rect.center());
+            if save.hovered() {
+                self.hint(format!(
+                    "Save {} to your Philoop Library for use in any project",
+                    manifest.name
+                ));
+            }
+            if save.clicked() {
+                let default_name = match target {
+                    Target::Channel(cid) => d
+                        .view
+                        .rack
+                        .iter()
+                        .find(|c| c.id == cid)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| manifest.name.clone()),
+                    Target::Effect(_) => manifest.name.clone(),
+                };
+                let save_target = match target {
+                    Target::Channel(cid) => SavePluginTarget::Channel(cid.to_owned()),
+                    Target::Effect(eid) => SavePluginTarget::Effect(eid.to_owned()),
+                };
+                self.open_save_plugin_prompt(save_target, default_name);
+            }
+            if matches!(mode, SurfaceMode::Monolithic(_)) {
+                let all = ui.add(
+                    Button::new(RichText::new("All controls").size(10.5).color(CAPTION))
+                        .frame(false),
+                );
+                self.pages
+                    .probe(&format!("pact-view-{id}-stock"), all.rect.center());
+                if all.clicked() {
+                    switch_cmd = Some(json!({
+                        "op": "plugin_view",
+                        field: id,
+                        "stock": true
+                    }));
+                }
+            }
+        });
 
         if let Some(cmd) = switch_cmd {
             self.fl_edit_later(cmd);

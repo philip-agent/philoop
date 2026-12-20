@@ -5,6 +5,7 @@
 //! - `plugin_set`: validated parameter & structured JSON state edits (atomic Undo/Redo)
 //! - `plugin_tool`: execute a semantic OAC/PACT tool and persist state (atomic Undo/Redo)
 //! - `plugin_view`: pin/switch an OAC modular `ViewSpec` or revert to host Stock UI
+//! - `save_plugin`: save a PACT instrument/effect to the User Library or export a `.pact` file
 use crate::{arrangement::key, field, hash, song_file};
 use anyhow::{bail, ensure, Context, Result};
 use philoop_engine::{
@@ -15,7 +16,10 @@ use philoop_engine::{
     },
 };
 use serde_json::{json, Value};
-use std::{io::Write, path::Path};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 fn attach_faceplate(bundle: &mut PluginBundle, raw_ui: Option<&Value>) -> Result<()> {
     let Some(raw) = raw_ui.filter(|v| !v.is_null()) else {
@@ -154,7 +158,7 @@ pub fn node_spec(
 ) -> Result<Value> {
     let compiled = pact::shared_engine()?.compile_bundle(bundle)?;
     let mut inst = compiled.instantiate(48_000.0, 128, None, None)?;
-    pact::apply_spec_state(&mut inst, initial_state, initial_params)?;
+    pact::apply_bundle_and_spec_state(&mut inst, bundle, initial_state, initial_params)?;
 
     let mut params = serde_json::Map::new();
     let specs = inst.manifest().params.clone();
@@ -308,7 +312,7 @@ pub fn set_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> {
 
     let compiled = pact::shared_engine()?.compile_bundle(&bundle)?;
     let mut inst = compiled.instantiate(48_000.0, 128, None, None)?;
-    pact::apply_spec_state(&mut inst, spec.get("state"), spec.get("params"))?;
+    pact::apply_bundle_and_spec_state(&mut inst, &bundle, spec.get("state"), spec.get("params"))?;
     pact::apply_spec_state(&mut inst, new_state, new_params)?;
 
     let next_state = inst.get_state()?;
@@ -408,4 +412,145 @@ pub fn ensure_effect(bundle: &PluginBundle) -> Result<()> {
         bundle.manifest.name
     );
     Ok(())
+}
+
+/// Save a PACT instrument or effect from the open song into the producer's
+/// User Library (`PHILOOP_HOME/Plugins`, or `library_dir`) or export it to an
+/// explicit `.pact` `path`. When `bake_state` is `true` (default), current
+/// parameter settings and structured JSON state are baked into the bundle's
+/// `default_state` and `manifest.params[*].default` so the plugin opens with
+/// those exact dialed-in settings in any future project.
+pub fn save_op(root: &Path, view: &Value, cmd: &Value) -> Result<Value> {
+    let (collection, id, spec) = resolve_target(&view["score"], cmd)?;
+    let mut bundle = load_verified_bundle(root, view, spec)?;
+
+    let old_name = bundle.manifest.name.clone();
+    if let Some(raw_name) = cmd.get("name").and_then(Value::as_str) {
+        let trimmed = raw_name.trim();
+        ensure!(!trimmed.is_empty(), "Plugin name cannot be empty");
+        bundle.manifest.name = trimmed.to_owned();
+        if let Some(hdr) = bundle.ui.as_mut().and_then(|ui| ui.header.as_mut()) {
+            if hdr.title.eq_ignore_ascii_case(&old_name) {
+                let all_upper = hdr.title.chars().any(|c| c.is_ascii_alphabetic())
+                    && hdr.title.chars().all(|c| !c.is_ascii_lowercase());
+                hdr.title = if all_upper {
+                    trimmed.to_uppercase()
+                } else {
+                    trimmed.to_owned()
+                };
+            }
+        }
+    }
+
+    let bake_state = cmd
+        .get("bake_state")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if bake_state {
+        let compiled = pact::shared_engine()?.compile_bundle(&bundle)?;
+        let mut inst = compiled.instantiate(48_000.0, 128, None, None)?;
+        pact::apply_bundle_and_spec_state(
+            &mut inst,
+            &bundle,
+            spec.get("state"),
+            spec.get("params"),
+        )?;
+        let baked = inst.get_state()?;
+        for p in &mut bundle.manifest.params {
+            if let Ok(val) = inst.get_param(p.id) {
+                p.default = val.clamp(p.min, p.max);
+            }
+        }
+        bundle.default_state = Some(baked);
+    }
+
+    bundle
+        .decode_wasm()
+        .map_err(|e| anyhow::anyhow!("Invalid PACT bundle: {e}"))?;
+
+    let overwrite = cmd
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let explicit_path = cmd
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (dest, to_library) = if let Some(raw_path) = explicit_path {
+        let mut dest = PathBuf::from(raw_path);
+        let has_pact_ext = dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pact"));
+        if !has_pact_ext {
+            let mut os = dest.into_os_string();
+            os.push(".pact");
+            dest = PathBuf::from(os);
+        }
+        if !overwrite && dest.exists() {
+            bail!(
+                "Destination {} already exists (pass overwrite: true to replace)",
+                dest.display()
+            );
+        }
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        (dest, false)
+    } else {
+        let lib_dir = if let Some(raw) = cmd
+            .get("library_dir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            PathBuf::from(raw)
+        } else {
+            crate::home()?.join("Plugins")
+        };
+        std::fs::create_dir_all(&lib_dir)?;
+        let slug = key(&bundle.manifest.name, "plugin", |_| false);
+        let dest = if overwrite {
+            lib_dir.join(format!("{slug}.pact"))
+        } else {
+            (1..)
+                .map(|n| match n {
+                    1 => lib_dir.join(format!("{slug}.pact")),
+                    n => lib_dir.join(format!("{slug}_{n}.pact")),
+                })
+                .find(|candidate| !candidate.exists())
+                .unwrap()
+        };
+        (dest, true)
+    };
+
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let bytes = serde_json::to_vec(&bundle)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&dest)
+        .map_err(|e| anyhow::anyhow!("Could not write {}: {}", dest.display(), e.error))?;
+
+    let status = if to_library {
+        format!("Saved {} to Library", bundle.manifest.name)
+    } else {
+        format!("Exported {}", bundle.manifest.name)
+    };
+    Ok(json!({
+        "saved": true,
+        "saved_plugin": dest,
+        "path": dest,
+        "name": bundle.manifest.name,
+        "category": bundle.manifest.category,
+        "baked": bake_state,
+        "collection": collection,
+        "id": id,
+        "status": status,
+    }))
 }

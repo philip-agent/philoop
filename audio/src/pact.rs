@@ -84,6 +84,20 @@ pub fn apply_spec_state(
     Ok(())
 }
 
+/// Apply a bundle's baked `default_state` (if present) before applying optional
+/// song-level `state` and `params` overrides onto a live [`PactInstance`].
+pub fn apply_bundle_and_spec_state(
+    inst: &mut PactInstance,
+    bundle: &PluginBundle,
+    state: Option<&Value>,
+    params: Option<&Value>,
+) -> Result<()> {
+    if let Some(default_state) = bundle.default_state.as_ref().filter(|v| !v.is_null()) {
+        inst.set_state(default_state)?;
+    }
+    apply_spec_state(inst, state, params)
+}
+
 /// Inspect a `.pact` bundle's OAC manifest, current params, structured JSON state,
 /// and bundled modular Views.
 pub fn inspect_bundle(
@@ -93,10 +107,10 @@ pub fn inspect_bundle(
 ) -> Result<Value> {
     let compiled = shared_engine()?.compile_bundle(bundle)?;
     let mut inst = compiled.instantiate(48_000.0, 128, None, None)?;
-    apply_spec_state(&mut inst, state, params)?;
+    apply_bundle_and_spec_state(&mut inst, bundle, state, params)?;
     let current_state = inst.get_state()?;
     let mut param_values = serde_json::Map::new();
-    let specs = inst.manifest().params.clone();
+    let specs = bundle.manifest.params.clone();
     for p in &specs {
         let val = inst.get_param(p.id)?;
         let display = inst.format_param(p.id, val)?;
@@ -120,7 +134,7 @@ pub fn inspect_bundle(
         "format": "pact",
         "redistributable": bundle.redistributable,
         "wasm_sha256": bundle.wasm_sha256,
-        "manifest": inst.manifest(),
+        "manifest": &bundle.manifest,
         "params": Value::Object(param_values),
         "state": current_state,
         "views": bundle.views,
@@ -139,7 +153,7 @@ pub fn invoke_bundle_tool(
 ) -> Result<(Value, Value, serde_json::Map<String, Value>)> {
     let compiled = shared_engine()?.compile_bundle(bundle)?;
     let mut inst = compiled.instantiate(48_000.0, 128, None, None)?;
-    apply_spec_state(&mut inst, state, params)?;
+    apply_bundle_and_spec_state(&mut inst, bundle, state, params)?;
     let reply = inst.invoke_tool(tool_name, args)?;
     let next_state = inst.get_state()?;
     let mut next_params = serde_json::Map::new();
@@ -339,6 +353,7 @@ fn with_event_frame(ev: Event, frame: u32) -> Event {
 pub(crate) struct PactEffectBlueprint {
     compiled: Arc<CompiledCore>,
     sample_rate: u32,
+    default_state: Option<Value>,
     initial_state: Option<Value>,
     initial_params: Option<Value>,
     tempo: f64,
@@ -350,6 +365,9 @@ impl PactEffectBlueprint {
         let mut inst =
             self.compiled
                 .instantiate(f64::from(self.sample_rate), 128, Some(2), Some(2))?;
+        if let Some(ds) = self.default_state.as_ref().filter(|v| !v.is_null()) {
+            inst.set_state(ds)?;
+        }
         apply_spec_state(
             &mut inst,
             self.initial_state.as_ref(),
@@ -403,6 +421,7 @@ impl PactEffect {
         let blueprint = PactEffectBlueprint {
             compiled,
             sample_rate,
+            default_state: bundle.default_state.clone(),
             initial_state: state.cloned(),
             initial_params: params.cloned(),
             tempo,
@@ -485,6 +504,7 @@ pub(crate) struct PactInstrumentBlueprint {
     compiled: Arc<CompiledCore>,
     sample_rate: u32,
     events: Arc<Vec<TimelineEvent>>,
+    default_state: Option<Value>,
     initial_state: Option<Value>,
     initial_params: Option<Value>,
     tempo: f64,
@@ -495,6 +515,9 @@ impl PactInstrumentBlueprint {
         let mut inst =
             self.compiled
                 .instantiate(f64::from(self.sample_rate), 128, Some(0), Some(2))?;
+        if let Some(ds) = self.default_state.as_ref().filter(|v| !v.is_null()) {
+            inst.set_state(ds)?;
+        }
         apply_spec_state(
             &mut inst,
             self.initial_state.as_ref(),
@@ -578,6 +601,7 @@ impl PactInstrument {
             compiled,
             sample_rate,
             events: Arc::new(events),
+            default_state: bundle.default_state.clone(),
             initial_state: state.cloned(),
             initial_params: params.cloned(),
             tempo,

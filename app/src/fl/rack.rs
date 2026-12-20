@@ -2242,6 +2242,12 @@ impl Studio {
         if item(self, ui, "clone", "Clone", "Alt+C", true) {
             self.clone_channel(d, id);
         }
+        let is_pact = d.score["instruments"]
+            .get(id)
+            .is_some_and(|spec| spec["op"] == "pact");
+        if is_pact && item(self, ui, "save-library", "Save to Library…", "", true) {
+            self.open_save_plugin_prompt(SavePluginTarget::Channel(id.into()), c.name.clone());
+        }
         if item(self, ui, "delete", "Delete", "Del", true) {
             self.fl_edit(json!({"op":"delete_channel","channel":id}));
         }
@@ -2349,6 +2355,7 @@ impl Studio {
             || self.editing_paused()
             || ui.ctx().wants_keyboard_input()
             || self.fl.filter_group_prompt.is_some()
+            || self.fl.save_plugin_prompt.is_some()
             || self.fl.rename.target.is_some()
             || !self.fl.type_value.path.is_empty()
         {

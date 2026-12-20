@@ -420,6 +420,56 @@ fn listing(dir: &Path) -> Arc<Vec<Entry>> {
     Arc::new(list)
 }
 
+/// Walk the automatic User Library (`PHILOOP_HOME/Plugins`) synchronously for
+/// `.pact` bundles (bounded by `DEPTH`/`WALK`, never following symlinks).
+fn scan_library(dir: &Path) -> Vec<IndexedFile> {
+    if !dir.is_dir() {
+        return vec![];
+    }
+    let mut out = vec![];
+    let mut queue = std::collections::VecDeque::from([(dir.to_path_buf(), 0usize)]);
+    let mut seen = 0usize;
+    while let Some((cur, depth)) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if seen >= WALK {
+                break;
+            }
+            seen += 1;
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() && depth + 1 < DEPTH => queue.push_back((path, depth + 1)),
+                Ok(t) if t.is_file() && is_pact(&path) => {
+                    if let Some((display, is_inst)) = pact_meta(&path) {
+                        let lower =
+                            format!("{} {}", display.to_lowercase(), stem(&path).to_lowercase());
+                        out.push(IndexedFile {
+                            path,
+                            display,
+                            lower,
+                            kind: if is_inst {
+                                EntryKind::PactInstrument
+                            } else {
+                                EntryKind::PactEffect
+                            },
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_by_key(|f| f.display.to_lowercase());
+    out
+}
+
+/// Canonical path key used to deduplicate User Library items against Places folders.
+fn path_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The browser's state, and what it keeps for the next launch.
 pub(crate) struct State {
     pub(crate) open: bool,
@@ -446,6 +496,10 @@ pub(crate) struct State {
     pub(crate) dragging: Option<(Item, String, &'static str)>,
     resizing: Option<Divider>,
     index: Index,
+    /// Automatic User Library (`PHILOOP_HOME/Plugins`) scanned directly.
+    library_dir: Option<PathBuf>,
+    library_files: Vec<IndexedFile>,
+    library_dirty: bool,
     /// When a sample's preview started.
     preview: Option<Instant>,
     /// Where the browser was last drawn.
@@ -472,6 +526,9 @@ impl Default for State {
             dragging: None,
             resizing: None,
             index: Index::default(),
+            library_dir: None,
+            library_files: vec![],
+            library_dirty: true,
             preview: None,
             rect: Rect::NOTHING,
         }
@@ -563,6 +620,32 @@ impl State {
             self.label = Label::Instruments;
         }
     }
+    /// Ask the browser to rescan the automatic User Library (`Plugins/`) next frame.
+    pub(crate) fn refresh_library(&mut self) {
+        self.library_dirty = true;
+    }
+    fn sync_library(&mut self, dir: Option<&Path>) {
+        if self.library_dir.as_deref() != dir || self.library_dirty {
+            self.library_dir = dir.map(Path::to_path_buf);
+            self.library_dirty = false;
+            self.library_files = dir.map(scan_library).unwrap_or_default();
+        }
+    }
+    fn library_plugins(&self, kind: EntryKind) -> Vec<IndexedFile> {
+        self.library_files
+            .iter()
+            .filter(|f| f.kind == kind)
+            .cloned()
+            .collect()
+    }
+    fn find_library(&self, words: &str) -> Vec<IndexedFile> {
+        self.library_files
+            .iter()
+            .filter(|f| f.lower.contains(words))
+            .take(RESULTS)
+            .cloned()
+            .collect()
+    }
 }
 
 impl Studio {
@@ -599,10 +682,42 @@ impl Studio {
             // A folder reads afresh when chosen, as Places rescan.
             self.fl.browser.listings.retain(|p, _| !p.starts_with(dir));
         }
+        if matches!(label, Label::Instruments | Label::Effects) {
+            self.fl.browser.refresh_library();
+        }
         if label != self.fl.browser.label {
             self.fl.browser.label = label;
             self.fl.browser.picked = None;
             self.remember_browser();
+        }
+    }
+
+    /// Automatic User Library folder (`PHILOOP_HOME/Plugins`, or isolated
+    /// `self.home/Plugins` in tests) scanned directly by the Browser.
+    pub(crate) fn plugin_library_dir(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        {
+            self.home.as_ref().map(|h| h.join("Plugins"))
+        }
+        #[cfg(not(test))]
+        {
+            self.home
+                .as_ref()
+                .map(|h| h.join("Plugins"))
+                .or_else(|| philoop::home().ok().map(|h| h.join("Plugins")))
+        }
+    }
+
+    fn is_user_library_file(&self, path: &Path) -> bool {
+        let Some(lib) = self.plugin_library_dir() else {
+            return false;
+        };
+        if !is_pact(path) || !path.is_file() {
+            return false;
+        }
+        match (lib.canonicalize(), path.canonicalize()) {
+            (Ok(lib_canon), Ok(path_canon)) => path_canon.starts_with(&lib_canon),
+            _ => false,
         }
     }
 
@@ -678,6 +793,8 @@ impl Studio {
         }
         let p = ui.painter().clone();
         p.block(r, 0, PANEL);
+        let lib_dir = self.plugin_library_dir();
+        self.fl.browser.sync_library(lib_dir.as_deref());
         self.fl.browser.index.of(&self.fl.browser.folders);
         self.search_bar(ui, rect(r.left(), r.top(), r.width(), SEARCH));
         let below = r.top() + SEARCH;
@@ -1109,29 +1226,53 @@ impl Studio {
             }
             act = Some(if again { Use::Load } else { Use::Pick });
         }
-        if let Item::Sample(_) = row.item {
-            response.context_menu(|ui| {
-                let sampler = self
-                    .song
-                    .as_ref()
-                    .and_then(|s| s.pages.as_ref())
-                    .and_then(|d| d.view.rack.iter().find(|c| c.id == self.fl.channel))
-                    .is_some_and(|c| c.sampler);
-                let new = ui.button("Open in new channel");
-                self.pages
-                    .probe("browser-open-new-channel", new.rect.center());
-                if new.clicked() {
-                    act = Some(Use::NewChannel);
-                    ui.close_menu();
-                }
-                let send = ui.add_enabled(sampler, Button::new("Send to selected channel"));
-                self.pages
-                    .probe("browser-send-to-channel", send.rect.center());
-                if send.clicked() {
-                    act = Some(Use::Load);
-                    ui.close_menu();
-                }
-            });
+        match &row.item {
+            Item::Sample(_) => {
+                response.context_menu(|ui| {
+                    let sampler = self
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.pages.as_ref())
+                        .and_then(|d| d.view.rack.iter().find(|c| c.id == self.fl.channel))
+                        .is_some_and(|c| c.sampler);
+                    let new = ui.button("Open in new channel");
+                    self.pages
+                        .probe("browser-open-new-channel", new.rect.center());
+                    if new.clicked() {
+                        act = Some(Use::NewChannel);
+                        ui.close_menu();
+                    }
+                    let send = ui.add_enabled(sampler, Button::new("Send to selected channel"));
+                    self.pages
+                        .probe("browser-send-to-channel", send.rect.center());
+                    if send.clicked() {
+                        act = Some(Use::Load);
+                        ui.close_menu();
+                    }
+                });
+            }
+            Item::PactInstrument(path) | Item::PactEffect(path) => {
+                let in_library = self.is_user_library_file(path);
+                response.context_menu(|ui| {
+                    let load = ui.button("Load");
+                    self.pages.probe("browser-load-pact", load.rect.center());
+                    if load.clicked() {
+                        act = Some(Use::Load);
+                        ui.close_menu();
+                    }
+                    if in_library {
+                        ui.separator();
+                        let del = ui.button("Delete from Library");
+                        self.pages
+                            .probe("browser-delete-library", del.rect.center());
+                        if del.clicked() {
+                            act = Some(Use::DeleteLibrary);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            _ => {}
         }
         act
     }
@@ -1142,12 +1283,23 @@ impl Studio {
             Label::Session => vec![],
             Label::Instruments => {
                 let mut rows = vec![Row::new(Item::Sampler, "Sampler", ph::WAVEFORM, 0)];
+                let mut seen = HashSet::new();
+                for f in self.fl.browser.library_plugins(EntryKind::PactInstrument) {
+                    seen.insert(path_key(&f.path));
+                    let mut row =
+                        Row::new(Item::PactInstrument(f.path), f.display, ph::PIANO_KEYS, 0);
+                    row.note = "Library".into();
+                    rows.push(row);
+                }
                 for f in self
                     .fl
                     .browser
                     .index
                     .pact_plugins(EntryKind::PactInstrument)
                 {
+                    if !seen.insert(path_key(&f.path)) {
+                        continue;
+                    }
                     let mut row =
                         Row::new(Item::PactInstrument(f.path), f.display, ph::PIANO_KEYS, 0);
                     row.note = "PACT".into();
@@ -1160,7 +1312,22 @@ impl Studio {
                     .iter()
                     .map(|(kind, name)| Row::new(Item::Effect(kind), *name, ph::WAVEFORM, 0))
                     .collect();
+                let mut seen = HashSet::new();
+                for f in self.fl.browser.library_plugins(EntryKind::PactEffect) {
+                    seen.insert(path_key(&f.path));
+                    let mut row = Row::new(
+                        Item::PactEffect(f.path),
+                        f.display,
+                        ph::SLIDERS_HORIZONTAL,
+                        0,
+                    );
+                    row.note = "Library".into();
+                    rows.push(row);
+                }
                 for f in self.fl.browser.index.pact_plugins(EntryKind::PactEffect) {
+                    if !seen.insert(path_key(&f.path)) {
+                        continue;
+                    }
                     let mut row = Row::new(
                         Item::PactEffect(f.path),
                         f.display,
@@ -1345,7 +1512,29 @@ impl Studio {
                 "Current project",
             ));
         }
+        let mut seen = HashSet::new();
+        for file in self.fl.browser.find_library(words) {
+            seen.insert(path_key(&file.path));
+            match file.kind {
+                EntryKind::PactInstrument => rows.push(found(
+                    Item::PactInstrument(file.path),
+                    &file.display,
+                    ph::PIANO_KEYS,
+                    "Library",
+                )),
+                EntryKind::PactEffect => rows.push(found(
+                    Item::PactEffect(file.path),
+                    &file.display,
+                    ph::SLIDERS_HORIZONTAL,
+                    "Library",
+                )),
+                _ => {}
+            }
+        }
         for file in self.fl.browser.index.find(words) {
+            if !seen.insert(path_key(&file.path)) {
+                continue;
+            }
             let place = self
                 .fl
                 .browser
@@ -1431,6 +1620,24 @@ impl Studio {
                 }
             }
             (Use::NewChannel, Item::Sample(path)) => self.rack_drop(s, d, vec![path], None),
+            (Use::DeleteLibrary, Item::PactInstrument(path) | Item::PactEffect(path))
+                if self.is_user_library_file(&path) =>
+            {
+                let name = pact_meta(&path)
+                    .map(|(n, _)| n)
+                    .unwrap_or_else(|| stem(&path));
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        self.fl.browser.picked = None;
+                        self.fl.browser.refresh_library();
+                        self.status = format!("Removed {name} from Library");
+                    }
+                    Err(e) => {
+                        self.dialog =
+                            Dialog::Error(format!("Could not remove {name} from Library: {e}"));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1832,6 +2039,8 @@ enum Use {
     Load,
     /// Open in new channel, from a sample's menu.
     NewChannel,
+    /// Remove a `.pact` bundle strictly inside the automatic User Library.
+    DeleteLibrary,
 }
 
 /// Text cut to a width with an ellipsis, as a browser row shows a long name.

@@ -576,6 +576,9 @@ impl Studio {
         if ev.exported {
             self.exporting = false;
         }
+        if ev.saved_plugin.is_some() {
+            self.fl.browser.refresh_library();
+        }
         if let Some(e) = ev.error {
             if ev.load_id.is_some() || ev.save_finished {
                 self.after_save = None;

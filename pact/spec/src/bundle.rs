@@ -58,6 +58,11 @@ pub struct PluginBundle {
     /// but portable, sandboxed, and embedded in the bundle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<FaceplateSpec>,
+    /// Optional baked default structured JSON state (for example, dialed-in
+    /// parameter values and custom patch state captured when saving a plugin
+    /// to a User Library). Hosts apply this before song-specific state/params.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_state: Option<serde_json::Value>,
     /// Legacy/optional bundled OAC views (kept for backwards compatibility;
     /// dynamic modular Views are normally managed by AI agents via OAC).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +95,7 @@ impl PluginBundle {
             source_language: None,
             source: None,
             ui: None,
+            default_state: None,
             views: Vec::new(),
             assets: BTreeMap::new(),
         })
@@ -295,7 +301,9 @@ mod tests {
         let wasm = b"\0asm\x01\0\0\0";
         let mut bundle = PluginBundle::from_wasm(sample_manifest(), wasm).unwrap();
         assert!(bundle.views.is_empty());
+        assert!(bundle.default_state.is_none());
         assert_eq!(bundle.decode_wasm().unwrap(), wasm);
+        bundle.default_state = Some(json!({"params": {"filter/cutoff": 2400.0}}));
 
         // Attach a modular semantic View cleanly.
         bundle.views.push(ViewSpec {

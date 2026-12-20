@@ -96,6 +96,7 @@ Events passed to `pact_process` are tightly packed, little-endian 24-byte record
   "redistributable": true,
   "source_language": "pact",
   "source": "plugin \"Acid Sub\" { ... }",
+  "default_state": { "params": { "filter/cutoff": 2400.0 } },
   "ui": {
     "width": 540,
     "style": { "bg_top": "#0f1219", "bg_bottom": "#191e2a", "accent": "#ff6b2b", "glow": true },
