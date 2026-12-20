@@ -23,10 +23,10 @@ try {
     # Pin the host even if Cargo has no default target, or a different configured target.
     # The unqualified release folder can contain a previous file-only build.
     $Release = Join-Path $Metadata.target_directory "$HostTriple/release"
-    cargo test --locked --release --target $HostTriple --test native standalone_agent_and_mcp
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot play a fresh workspace. Check the Philoop native kernel contract.' }
     cargo build --workspace --release --locked --target $HostTriple --bins
     if ($LASTEXITCODE -ne 0) { throw 'Philoop workspace build failed.' }
+    cargo test --locked --release --target $HostTriple --test native standalone_agent_and_mcp
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot play a fresh workspace. Check the Philoop native kernel contract.' }
     New-Item -ItemType Directory -Path $Out | Out-Null
     # Musicians open philoop.exe. Every other program is a helper in bin.
     New-Item -ItemType Directory -Path (Join-Path $Out 'bin') | Out-Null

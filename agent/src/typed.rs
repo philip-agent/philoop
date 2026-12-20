@@ -5,7 +5,7 @@ use super::*;
 pub fn template(kind: &str) -> Result<Value> {
     let (source, controls) = match kind {
         "instrument" => (
-            include_str!("templates/flare.py"),
+            include_str!("../../app/src/templates/flare.py"),
             json!([
                 {"name":"freq","min":1,"max":24000,"default":440},
                 {"name":"gate","min":0,"max":1,"default":0},
@@ -14,7 +14,7 @@ pub fn template(kind: &str) -> Result<Value> {
             ]),
         ),
         "effect" => (
-            include_str!("templates/veil.py"),
+            include_str!("../../app/src/templates/veil.py"),
             json!([
                 {"name":"drive","min":0,"max":1,"default":0.35}
             ]),

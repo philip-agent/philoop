@@ -4,7 +4,7 @@
 //! inserts 1 to 7, and the Pocket and Glass patterns play on Playlist
 //! tracks 1 and 2 for eight bars of 96,000 frames.
 use anyhow::{Context, Result};
-use philoop::Desk;
+use philoop_agent::Desk;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -186,7 +186,7 @@ fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
         "glass",
         128,
         philoop_music::Output::Manual,
-        philoop::starter::registry(),
+        philoop_agent::starter::registry(),
     )?;
     let state = s.status();
     s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
@@ -434,7 +434,7 @@ fn streaming_limits_are_checked_in_both_edit_orders() -> Result<()> {
     let wav = dir.path().join("long.wav");
     std::fs::write(
         &wav,
-        philoop::listen::wav(48000, &vec![[0.05, 0.03]; 288000], true)?,
+        philoop_agent::listen::wav(48000, &vec![[0.05, 0.03]; 288000], true)?,
     )?;
     // The Hat Sampler plays its whole sample for each note.
     let hits = |token: &Value, count: usize| {
@@ -698,7 +698,10 @@ fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
         false,
     )?;
     let wav = dir.path().join("hit.wav");
-    std::fs::write(&wav, philoop::listen::wav(48000, &[[0.5; 2]; 4800], false)?)?;
+    std::fs::write(
+        &wav,
+        philoop_agent::listen::wav(48000, &[[0.5; 2]; 4800], false)?,
+    )?;
     // FL Studio's empty project needs no takes or clips at all.
     let a = act(
         &mut desk,
@@ -726,12 +729,12 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
     let (mut desk, v) = song(dir.path())?;
     let path = desk.path()?.to_owned();
     let selection = json!({"pattern":"pocket","event":"snare-4","placement":"pocket.8"});
-    let request = philoop::harness::task(
+    let request = philoop_agent::harness::task(
         &path,
         &v,
         &json!({"text":"Soften this hit","selection":selection}),
     )?;
-    philoop::harness::verify_request(&path, &request)?;
+    philoop_agent::harness::verify_request(&path, &request)?;
     let old = hear(&desk, &v)?;
     // FL Studio's way to change one clip: Make unique, then edit its notes.
     let soft = note(&v, "pocket", "snare-4", json!({"velocity":39}));
@@ -878,12 +881,12 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     }
     let v = act(&mut desk, json!({"op":"arrange","edits":edits}), &v)?;
     let scope = json!({"pattern":"bass","placement":"bar7","event":"a","events":["a","b"]});
-    let task = philoop::harness::task(
+    let task = philoop_agent::harness::task(
         &path,
         &v,
         &json!({"text":"Soften this chord","selection":scope}),
     )?;
-    philoop::harness::verify_request(&path, &task)?;
+    philoop_agent::harness::verify_request(&path, &task)?;
     let listen =
         |d: &Desk, s: &Value| d.preview(s["token"].as_str().unwrap(), &json!([0, 3072000]));
     let old = listen(&desk, &v)?;
@@ -977,7 +980,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
             philoop_music::project_with_registry(
                 &path,
                 json!({"op":"prepare_mix","expected":v["token"],"out":dir.path().join(name),"start":0,"stop":8192}),
-                philoop::starter::registry(),
+                philoop_agent::starter::registry(),
             )
         };
         let check = |v: &Value, b: &Value, valid: bool| {
@@ -1201,7 +1204,10 @@ fn the_built_in_voices_and_samplers_play_like_fl_studio() -> Result<()> {
         false,
     )?;
     let wav = dir.path().join("Tone.wav");
-    std::fs::write(&wav, philoop::listen::wav(48000, &[[0.5; 2]; 4800], false)?)?;
+    std::fs::write(
+        &wav,
+        philoop_agent::listen::wav(48000, &[[0.5; 2]; 4800], false)?,
+    )?;
     let loaded = act(
         &mut desk,
         json!({"op":"load_sample","channel":"sampler","file":wav}),
@@ -1339,7 +1345,7 @@ fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
         ).unwrap_err();
         assert!(format!("{err:#}").contains("reversal conflict"));
         assert_eq!(
-            philoop::snapshot(player.path()?, None)?["score"],
+            philoop_agent::snapshot(player.path()?, None)?["score"],
             amended["score"]
         );
         eprintln!("{local} + {incoming} reversed and restored in both orders, 2048 frames unchanged per reopen");
@@ -1497,7 +1503,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     let wav44 = dir.path().join("Bright Pop Key (@pack).wav");
     std::fs::write(&wav44, synthetic_wav_with_junk_and_id3(44_100, &sine44))?;
     let wav44_before = std::fs::read(&wav44)?;
-    let wav44_hash = philoop::hash(&wav44)?;
+    let wav44_hash = philoop_agent::hash(&wav44)?;
 
     // 96 kHz 32-bit float mono constant 0.4 (0.1 s = 9600 frames -> 4800 song frames at 48 kHz).
     let wav96 = dir.path().join("HiRate.wav");
@@ -1516,7 +1522,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         }
         w.finalize()?;
     }
-    let wav96_hash = philoop::hash(&wav96)?;
+    let wav96_hash = philoop_agent::hash(&wav96)?;
 
     // 44.1 kHz 16-bit big-endian stereo AIFF (0.1 s = 4410 frames -> 4800 song frames at 48 kHz).
     let aiff44 = dir.path().join("WarmPad.aiff");
@@ -1573,7 +1579,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         placed["token"].as_str().unwrap(),
         0,
         12_500,
-        philoop::starter::registry(),
+        philoop_agent::starter::registry(),
     )?;
     assert_eq!(audio, batch);
 

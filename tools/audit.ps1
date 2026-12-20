@@ -72,8 +72,8 @@ try {
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','AGENTS.md','README.md',
         'docs/editor.md','docs/agent-api.md','docs/processors.md','docs/testing.md','tools/audit.ps1','tools/package.ps1','tools/package-macos.sh',
         'app/src/actions.rs','app/src/bench.rs','app/src/bridge.rs',
-        'app/src/lib.rs','app/src/mcp.rs','app/src/typed.rs','app/src/rehearsal/processors.rs','app/src/rehearsal/processors/feedback.rs',
-        'app/src/rehearsal/processors/python.rs','app/tests/native.rs','app/tests/playlist_agent.rs','Cargo.toml','Cargo.lock',
+        'agent/src/lib.rs','agent/src/mcp.rs','agent/src/typed.rs','app/src/rehearsal/processors.rs','app/src/rehearsal/processors/feedback.rs',
+        'app/src/rehearsal/processors/python.rs','app/tests/native.rs','agent/tests/playlist_agent.rs','Cargo.toml','Cargo.lock',
         'tests/fixtures/processors/arc.json',
         'tests/fixtures/processors/glaze.json','audio/src/lib.rs','audio/src/processor/build.rs',
         'audio/src/processor/mod.rs','audio/tests/python_dsp.rs',
@@ -96,12 +96,13 @@ try {
     $Main = Test-LockedGraph
     $Local = @{
         'philoop' = 'app/Cargo.toml'
+        'philoop-agent' = 'agent/Cargo.toml'
         'philoop-music' = 'music/Cargo.toml'
         'philoop-engine' = 'audio/Cargo.toml'
         'philoop-python' = 'audio/python-compiler/Cargo.toml'
     }
     if ($Main.workspace_members.Count -ne $Local.Count -or $Main.workspace_default_members.Count -ne $Local.Count) {
-        throw 'The workspace must build the app, music, audio and the typed DSP compiler by default.'
+        throw 'The workspace must build the app, agent, music, audio and the typed DSP compiler by default.'
     }
     foreach ($Name in $Local.Keys) {
         $Found = @($Main.packages | Where-Object { $_.name -eq $Name })
@@ -109,9 +110,13 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-music -p philoop-engine --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy)\S* ')) {
         throw 'Check runtime tree for compiler-only dependencies.'
+    }
+    $Headless = cargo tree --locked --target $Triple -p philoop-agent -e normal,build --prefix none
+    if ($LASTEXITCODE -or ($Headless -match '^(eframe|egui|rfd|cpal|audio_thread_priority|alsa|wayland|x11)\S* ')) {
+        throw 'Check philoop-agent tree for desktop or audio-device dependencies.'
     }
     if ($Package) {
         if ($Triple -notmatch '-windows-') { throw 'The portable package requires a Windows host.' }

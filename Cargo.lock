@@ -2634,6 +2634,7 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "hound",
+ "philoop-agent",
  "philoop-engine",
  "philoop-music",
  "rfd",
@@ -2645,6 +2646,24 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "philoop-agent"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "hound",
+ "philoop-engine",
+ "philoop-music",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

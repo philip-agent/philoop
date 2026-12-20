@@ -1,6 +1,6 @@
 //! File-only artist and agent regressions, with no compiler or output device.
 use anyhow::Result;
-use philoop::{
+use philoop_agent::{
     harness,
     listen::{self, Listener},
     Desk,
@@ -76,7 +76,7 @@ fn save_workspace_is_independent_and_preserves_starter_pins() -> Result<()> {
         assert!(name.ends_with("Starter.rs"));
         assert_eq!(
             fs::read_to_string(root.join(name))?,
-            philoop::starter::SOURCE
+            philoop_agent::starter::SOURCE
         );
     }
     let a = d.request(
@@ -89,12 +89,15 @@ fn save_workspace_is_independent_and_preserves_starter_pins() -> Result<()> {
     )?;
     let dest = tempfile::tempdir()?;
     let alt_path = dest.path().join("alternate.sqlite");
-    philoop::untitled::save(&original, &alt_path, false)?;
+    philoop_agent::untitled::save(&original, &alt_path, false)?;
     let alt = d.request(&json!({"op":"open","path":alt_path}), false)?;
     assert_eq!(alt["score"], b["score"]);
     assert_eq!(alt["files"], v["files"]);
     d.request(&json!({"op":"edit","token":alt["token"],"edits":[{"path":["tracks","backing","pan"],"value":0.9}]}),false)?;
-    assert_eq!(philoop::snapshot(&original, None)?["score"], b["score"]);
+    assert_eq!(
+        philoop_agent::snapshot(&original, None)?["score"],
+        b["score"]
+    );
     assert!(d
         .request(
             &json!({"op":"section","token":alt["token"],"name":"Early","remove":true}),
@@ -137,7 +140,10 @@ fn malformed_media_leave_no_private_copy_or_receipt() -> Result<()> {
             .is_err());
         assert_eq!(fs::read(&path)?, data);
         assert_eq!(files(), before);
-        assert_eq!(philoop::snapshot(d.path()?, None)?["token"], v["token"]);
+        assert_eq!(
+            philoop_agent::snapshot(d.path()?, None)?["token"],
+            v["token"]
+        );
     }
     Ok(())
 }
@@ -341,9 +347,9 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let copy_dir = tempfile::tempdir()?;
     fs::write(copy_dir.path().join("sibling.txt"), b"")?;
     let copy = copy_dir.path().join("copy.sqlite");
-    philoop::untitled::save(&root.join("song.sqlite"), &copy, false)?;
+    philoop_agent::untitled::save(&root.join("song.sqlite"), &copy, false)?;
     for (folder, path) in [(root, root.join("song.sqlite")), (copy_dir.path(), copy)] {
-        let current = philoop::snapshot(&path, None)?;
+        let current = philoop_agent::snapshot(&path, None)?;
         let db = rusqlite::Connection::open(&path)?;
         let mut files = vec![path.clone()];
         files.extend(
@@ -378,7 +384,7 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
         )?;
         assert_ne!(other["token"], current["token"]);
         assert_eq!(
-            philoop::snapshot(&path, None)?["score"]["tracks"]["backing"]["gain"],
+            philoop_agent::snapshot(&path, None)?["score"]["tracks"]["backing"]["gain"],
             0.37
         );
         #[cfg(windows)]
@@ -475,7 +481,7 @@ fn occupied_sidecars_prevent_partial_song_creation() -> Result<()> {
         let copy = dest.path().join("new.sqlite");
         let sidecar = dest.path().join(format!("new.sqlite{suffix}"));
         fs::write(&sidecar, b"retain")?;
-        assert!(philoop::untitled::save(d.path()?, &copy, false).is_err());
+        assert!(philoop_agent::untitled::save(d.path()?, &copy, false).is_err());
         assert_eq!(fs::read(&sidecar)?, b"retain");
         assert!(!copy.exists());
         fs::remove_file(file)?;

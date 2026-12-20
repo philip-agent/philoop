@@ -2,7 +2,7 @@
 //! of itself in a new temporary directory. No provider, npm or Node runs.
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use philoop::{
+use philoop_agent::{
     harness::{self, Harness},
     Desk,
 };
@@ -556,7 +556,7 @@ fn main() -> Result<()> {
     }
     let mut heard = vec![];
     for (number, path) in [(1, &hum), (2, &tap)] {
-        let bytes = philoop::note::Note::read(path)?.wav()?;
+        let bytes = philoop_agent::note::Note::read(path)?.wav()?;
         heard.push(format!("heard {number} {:x}", Sha256::digest(&bytes)));
     }
     for p in h.handle(&mut d, &scan)?["catalog"]["items"]

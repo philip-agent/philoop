@@ -1,0 +1,36 @@
+[package]
+name = "philoop-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "philoop_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "philoop-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "=0.22.1"
+hound = "3.5"
+philoop-engine.workspace = true
+philoop-music.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[[test]]
+name = "providers"
+harness = false

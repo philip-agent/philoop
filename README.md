@@ -8,7 +8,17 @@ Philoop is a Rust desktop music editor. Edit songs in FL Studio's workspace alon
 
 **macOS 15 or later** — In [GitHub Actions](https://github.com/philip-roy-jones/philoop/actions/workflows/rust.yml), open a successful run and download `Philoop-macOS-arm64.zip` for Apple Silicon or `Philoop-macOS-x86_64.zip` for Intel. Extract the ZIP and keep `Philoop.app` intact. These development builds use ad hoc signing. macOS may block downloaded copies because they lack Developer ID signing and Apple notarization. You can also [build the app locally](docs/testing.md#macos-application).
 
-**From source** — Use a trusted checkout and stable Rust. Linux device builds need ALSA development headers. Run these commands from the repository root.
+**Headless / Linux servers** — For agent training, scripts or servers without a display or sound card, use the standalone `philoop-agent` package in `agent/`. Download `Philoop-headless-linux-x86_64.tar.gz` from [GitHub Actions](https://github.com/philip-roy-jones/philoop/actions/workflows/rust.yml), or build and install it directly from source with zero GUI or ALSA packages:
+
+```sh
+cargo build -p philoop-agent --release --locked
+# or install directly from Git:
+cargo install --git https://github.com/philip-roy-jones/philoop --locked philoop-agent
+```
+
+Run `philoop-agent` for JSON lines on stdin/stdout or `philoop-agent --mcp` for MCP over stdio. See [Headless setup](docs/agent-api.md#headless-setup).
+
+**From source** — Use a trusted checkout and stable Rust. Linux desktop/device builds need ALSA, Wayland and xkbcommon development headers (`philoop-agent` alone does not). Run these commands from the repository root.
 
 ```sh
 cargo build --workspace --release --locked

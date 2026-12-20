@@ -63,7 +63,7 @@ jobs:
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical -- --ignored
           cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
           cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cargo test -p philoop --locked --release --test playlist_agent typed_python -- --ignored
+          cargo test -p philoop-agent --locked --release --test playlist_agent typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |
@@ -90,5 +90,77 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.mac.outputs.zip }}
+          archive: false
+          if-no-files-found: error
+
+  headless-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify headless dependency tree has no GUI or audio-device crates
+        shell: bash
+        run: |
+          tree=$(cargo tree -p philoop-agent --locked -e normal,build --prefix none)
+          if printf '%s\n' "$tree" | grep -Eq '^(eframe|egui|rfd|cpal|audio_thread_priority|alsa|wayland|x11)\S* '; then
+            echo "Unexpected GUI or audio-device dependency in philoop-agent" >&2
+            exit 1
+          fi
+      - run: cargo clippy -p philoop-agent --locked --release --all-targets -- -D warnings
+      - run: cargo build -p philoop-agent --locked --release
+      - run: cargo test -p philoop-agent --locked --release --no-fail-fast
+      - name: Smoke-test headless JSON-lines and MCP without system packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          export PHILOOP_HOME="$tmp/home"
+          coproc AGENT { "$GITHUB_WORKSPACE/target/release/philoop-agent"; }
+          agent_pid=$AGENT_PID
+          in_fd=${AGENT[1]}
+          out_fd=${AGENT[0]}
+          send() {
+            printf '%s\n' "$1" >&"$in_fd"
+            IFS= read -r reply <&"$out_fd"
+            if printf '%s\n' "$reply" | jq -e '.error != null' >/dev/null; then
+              echo "Agent error: $reply" >&2
+              exit 1
+            fi
+          }
+          send "{\"op\":\"new\",\"path\":\"$tmp/Beat.sqlite\"}"
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"add_channel\",\"token\":\"$tok\",\"kind\":\"instrument\",\"voice\":\"Sub Bass\"}"
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"notes\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"set\":{\"n1\":{\"channel\":\"sub-bass\",\"tick\":0,\"duration\":960,\"pitch\":36,\"velocity\":100}}}"
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"place\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"track\":1,\"tick\":0}"
+          tok=$(printf '%s\n' "$reply" | jq -er '.token')
+          send "{\"op\":\"export\",\"token\":\"$tok\",\"path\":\"$tmp/Beat.wav\"}"
+          printf '%s\n' "$reply" | jq -e '.exported == true and .frames > 0' >/dev/null
+          exec {in_fd}>&-
+          wait "$agent_pid"
+          test -s "$tmp/Beat.wav"
+          test "$(head -c 4 "$tmp/Beat.wav")" = "RIFF"
+          test "$(tail -c +100 "$tmp/Beat.wav" | tr -d '\000' | wc -c)" -gt 0
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' |
+            "$GITHUB_WORKSPACE/target/release/philoop-agent" --mcp |
+            jq -es '.[0].result.serverInfo.name == "philoop" and .[1].result.tools[0].name == "philoop"' >/dev/null
+      - name: Package headless Linux archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="dist/headless/philoop-headless-linux-x86_64"
+          mkdir -p "$stage/docs"
+          install -m 755 target/release/philoop-agent "$stage/philoop-agent"
+          cp LICENSE-MIT LICENSE-APACHE "$stage/"
+          cp docs/agent-api.md docs/arrangement.md "$stage/docs/"
+          tar -C dist/headless -czf dist/Philoop-headless-linux-x86_64.tar.gz philoop-headless-linux-x86_64
+          sha256sum dist/Philoop-headless-linux-x86_64.tar.gz
+      - name: Upload the headless Linux archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/Philoop-headless-linux-x86_64.tar.gz
           archive: false
           if-no-files-found: error

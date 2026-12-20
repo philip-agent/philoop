@@ -56,12 +56,16 @@ fn app(root: &Path, name: &str) -> Command {
 fn package() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let _copy = EXECUTABLES.write().unwrap();
-    for (name, built) in [
-        ("philoop", env!("CARGO_BIN_EXE_philoop")),
-        ("philoop-agent", env!("CARGO_BIN_EXE_philoop-agent")),
-    ] {
-        let source = std::env::var_os("PHILOOP_PACKAGE")
-            .map_or_else(|| PathBuf::from(built), |p| program(Path::new(&p), name));
+    let philoop = PathBuf::from(env!("CARGO_BIN_EXE_philoop"));
+    let agent = philoop.with_file_name(format!("philoop-agent{}", std::env::consts::EXE_SUFFIX));
+    for (name, built) in [("philoop", philoop), ("philoop-agent", agent)] {
+        let source =
+            std::env::var_os("PHILOOP_PACKAGE").map_or(built, |p| program(Path::new(&p), name));
+        ensure!(
+            source.is_file(),
+            "Build the workspace first. Missing {}",
+            source.display()
+        );
         let dest = program(dir.path(), name);
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::copy(source, dest)?;
