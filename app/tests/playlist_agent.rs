@@ -1276,8 +1276,7 @@ fn typed_python_chord_balance() -> Result<()> {
     };
     let heard = live(&mut client, t)?;
     let offline=client.call(json!({"op":"preview","engine":std::env::var("PHILOOP_RENDER")?,"token":t,"store":root.path().join("store"),"fresh":true,"start":0,"stop":8192,"targets":["score/mix"]}))?;
-    let batch: Vec<[f32; 2]> =
-        serde_json::from_value(offline["targets"]["score/mix"].clone())?;
+    let batch: Vec<[f32; 2]> = serde_json::from_value(offline["targets"]["score/mix"].clone())?;
     assert_eq!(batch.len(), 8192);
     assert!(batch == heard);
     let restore =
