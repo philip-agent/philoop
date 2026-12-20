@@ -1,8 +1,11 @@
 # FL Studio's windows
 
-`fl.rs` is the workspace: the toolbar, the windows in it and on other
-monitors, PAT/SONG and Space, and what the windows share. Each window is one
-module here, filled by one agent:
+`fl.rs` is the workspace: the toolbar, the browser docked on its left, the
+windows beside it and on other monitors, PAT/SONG and Space, and what the
+windows share. The browser (`browser.rs`, Alt+F8, rehearsed in
+`app/src/rehearsal/browser.rs`) holds the agent sessions, Philoop's sounds
+and effects, the current project and the musician's folders. Each window is
+one module here, filled by one agent:
 
 | Window | Module | Key | Rehearsals |
 | --- | --- | --- | --- |
@@ -114,6 +117,9 @@ it has focus (`bar.focused()`). Files dropped on your window come to
 `rack_drop`, `playlist_drop` or `channel_drop` with the drop point in the
 body's coordinates. Drops make a new Sampler (or load into a Sampler's
 row), audio clips on the target Playlist track, and a Sampler's sample.
+A sample dragged from the browser comes to the same functions. A channel
+dragged onto the rack lands at `rack_drop_index`, and an effect onto the
+Mixer at the strip or FX slot in `mixer.drops` under the pointer.
 
 ## Tests
 

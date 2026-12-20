@@ -661,13 +661,7 @@ fn film(rig: &mut Rig, name: &str) {
 
 const EDITORS: [Win; 4] = [Win::Mixer, Win::Playlist, Win::ChannelRack, Win::PianoRoll];
 /// The default stack, back to front.
-const DEFAULT: [Win; 5] = [
-    Win::Mixer,
-    Win::Agent,
-    Win::Playlist,
-    Win::ChannelRack,
-    Win::PianoRoll,
-];
+const DEFAULT: [Win; 4] = [Win::Mixer, Win::Playlist, Win::ChannelRack, Win::PianoRoll];
 
 #[test]
 fn the_default_layout_keeps_fl_studios_proportions_at_any_size() {
@@ -680,11 +674,10 @@ fn the_default_layout_keeps_fl_studios_proportions_at_any_size() {
         rig.space = Rect::from_min_size(pos2(0., TOP), size);
         rig.idle();
         for (win, [l, t, r, b]) in [
-            (Win::ChannelRack, [0.003, 0., 0.24, 0.12]),
+            (Win::ChannelRack, [0.003, 0., 0.335, 0.12]),
             (Win::Mixer, [0.003, 0.51, 0.997, 1.]),
-            (Win::Playlist, [0.3, 0., 0.767, 0.98]),
-            (Win::PianoRoll, [0.39, 0.1, 0.73, 0.89]),
-            (Win::Agent, [0.77, 0., 0.997, 0.98]),
+            (Win::Playlist, [0.345, 0., 0.997, 0.98]),
+            (Win::PianoRoll, [0.42, 0.1, 0.95, 0.89]),
         ] {
             let want = Rect::from_min_max(
                 rig.space.min + vec2(l, t) * size,
@@ -692,7 +685,7 @@ fn the_default_layout_keeps_fl_studios_proportions_at_any_size() {
             );
             let got = rig.rect(&win);
             // A window narrower than its smallest width keeps that width
-            // inside the workspace, as the Agent does at 1020 points.
+            // inside the workspace.
             if want.width() < win.min_size().x {
                 assert_eq!(got.right(), rig.space.right(), "{win:?}");
                 assert_eq!(got.width(), win.min_size().x, "{win:?}");
@@ -703,19 +696,12 @@ fn the_default_layout_keeps_fl_studios_proportions_at_any_size() {
                 "{win:?} {got:?} {want:?}"
             );
         }
-        // The agent stays central: its window is open on the right, above
-        // the Mixer, and at Philoop's size and larger no other window
-        // covers it.
-        assert!(rig.windows.is_visible(&Win::Agent));
-        let agent = rig.rect(&Win::Agent);
-        if size.x >= 1536. {
-            for win in [Win::Playlist, Win::PianoRoll, Win::ChannelRack] {
-                assert!(!rig.rect(&win).intersects(agent), "{win:?}");
-            }
-        }
-        let low = pos2(agent.center().x, agent.bottom() - 20.);
+        // The agent's sessions are in the browser beside the workspace, so
+        // the Playlist reaches its right edge, above the Mixer.
+        let playlist = rig.rect(&Win::Playlist);
+        let low = pos2(playlist.right() - 20., playlist.bottom() - 20.);
         assert!(rig.rect(&Win::Mixer).contains(low));
-        assert_eq!(rig.ctx.layer_id_at(low), Some(Win::Agent.layer()));
+        assert_eq!(rig.ctx.layer_id_at(low), Some(Win::Playlist.layer()));
     }
     // The Playlist is above the Mixer, and the Piano roll above both with
     // focus.
@@ -736,13 +722,7 @@ fn a_click_anywhere_in_a_window_raises_and_focuses_it() {
     rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
     assert_eq!(
         rig.stack(),
-        [
-            Win::Agent,
-            Win::Playlist,
-            Win::ChannelRack,
-            Win::PianoRoll,
-            Win::Mixer
-        ]
+        [Win::Playlist, Win::ChannelRack, Win::PianoRoll, Win::Mixer]
     );
     assert_eq!(rig.focused(), Some(Win::Mixer));
     assert_eq!(rig.shown.focused, Some(Win::Mixer));
@@ -750,13 +730,7 @@ fn a_click_anywhere_in_a_window_raises_and_focuses_it() {
     rig.click(pos2(playlist.right() - 30., playlist.top() + 60.));
     assert_eq!(
         rig.stack(),
-        [
-            Win::Agent,
-            Win::ChannelRack,
-            Win::PianoRoll,
-            Win::Mixer,
-            Win::Playlist
-        ]
+        [Win::ChannelRack, Win::PianoRoll, Win::Mixer, Win::Playlist]
     );
     // The empty workspace takes no focus.
     rig.click(pos2(200., 300.));
@@ -831,7 +805,7 @@ fn resize_from_an_edge_or_a_corner_down_to_the_minimum_size() {
     let mut rig = Rig::new();
     let piano = rig.rect(&Win::PianoRoll);
     let y = piano.center().y;
-    // Short of the Agent's left edge, which a right edge would snap to.
+    // Short of the Playlist's right edge, which a right edge would snap to.
     rig.drag(pos2(piano.right() - 2., y), pos2(piano.right() + 38., y));
     let wider = Rect::from_min_max(piano.min, piano.max + vec2(40., 0.));
     assert_eq!(rig.rect(&Win::PianoRoll), wider);
@@ -1001,7 +975,7 @@ fn enter_maximizes_the_playlist() {
 #[test]
 fn f12_closes_every_window() {
     let mut rig = Rig::new();
-    rig.windows.open(&Win::Agent);
+    rig.windows.open(&Win::Channel("Kick".into()));
     rig.key(Key::F12);
     assert!(rig.stack().is_empty());
     assert_eq!(rig.shown.focused, None);
@@ -1014,32 +988,23 @@ fn f12_closes_every_window() {
 fn tab_moves_focus_through_the_open_windows_in_f_key_order() {
     let mut rig = Rig::new();
     let mut seen = vec![];
-    for _ in 0..5 {
-        rig.key(Key::Tab);
-        seen.push(rig.focused().unwrap());
-    }
-    assert_eq!(
-        seen,
-        [
-            Win::Mixer,
-            Win::Agent,
-            Win::Playlist,
-            Win::ChannelRack,
-            Win::PianoRoll
-        ]
-    );
-    // Egui never saw the Tab, so it focused no widget.
-    assert_eq!(rig.ctx.memory(|m| m.focused()), None);
-    rig.windows.close(&Win::ChannelRack);
-    seen.clear();
     for _ in 0..4 {
         rig.key(Key::Tab);
         seen.push(rig.focused().unwrap());
     }
     assert_eq!(
         seen,
-        [Win::Mixer, Win::Agent, Win::Playlist, Win::PianoRoll]
+        [Win::Mixer, Win::Playlist, Win::ChannelRack, Win::PianoRoll]
     );
+    // Egui never saw the Tab, so it focused no widget.
+    assert_eq!(rig.ctx.memory(|m| m.focused()), None);
+    rig.windows.close(&Win::ChannelRack);
+    seen.clear();
+    for _ in 0..3 {
+        rig.key(Key::Tab);
+        seen.push(rig.focused().unwrap());
+    }
+    assert_eq!(seen, [Win::Mixer, Win::Playlist, Win::PianoRoll]);
 }
 
 #[test]
@@ -1047,20 +1012,14 @@ fn windows_raised_together_settle_in_order_a_frame_each() {
     let mut rig = Rig::new();
     // Egui keeps its own order among layers raised in the same frame, and
     // puts a new one last.
-    for win in [Win::Mixer, Win::Agent, Win::Playlist] {
+    for win in [Win::Mixer, Win::ChannelRack, Win::Playlist] {
         rig.windows.open(&win);
     }
     rig.idle();
     rig.idle();
     assert_eq!(
         rig.stack(),
-        [
-            Win::ChannelRack,
-            Win::PianoRoll,
-            Win::Mixer,
-            Win::Agent,
-            Win::Playlist
-        ]
+        [Win::PianoRoll, Win::Mixer, Win::ChannelRack, Win::Playlist]
     );
     assert_eq!(rig.focused(), Some(Win::Playlist));
 }
@@ -1104,7 +1063,7 @@ fn text_fields_and_dialogs_keep_their_keys() {
     rig.windows.paused = true;
     rig.key(Key::F12);
     rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    assert_eq!(rig.stack().len(), 5);
+    assert_eq!(rig.stack().len(), 4);
     assert_eq!(rig.focused(), Some(Win::Playlist));
     // Egui takes a frame to let the pointer back in.
     rig.windows.paused = false;
@@ -1159,7 +1118,6 @@ fn the_layout_round_trips_through_settings_and_survives_bad_values() {
         Win::ChannelRack,
         Win::PianoRoll,
         Win::Mixer,
-        Win::Agent,
         Win::Channel("Kick".into()),
     ] {
         assert_eq!(copy.windows.is_visible(&win), rig.windows.is_visible(&win));
@@ -1183,7 +1141,6 @@ fn the_layout_round_trips_through_settings_and_survives_bad_values() {
     assert_eq!(
         odd.stack(),
         [
-            Win::Agent,
             Win::Playlist,
             Win::PianoRoll,
             Win::Mixer,
@@ -1337,7 +1294,7 @@ fn detached_keeps_its_place_on_screen_and_unchecked_comes_back_inside_the_worksp
     // The workspace no longer draws it.
     assert_eq!(
         rig.stack(),
-        [Win::Agent, Win::Playlist, Win::ChannelRack, Win::PianoRoll]
+        [Win::Playlist, Win::ChannelRack, Win::PianoRoll]
     );
     // The musician moves it, half off the main window.
     let moved = native.rect.translate(vec2(700., 200.));
@@ -1616,26 +1573,25 @@ fn the_window_whose_os_window_has_keyboard_focus_is_focused() {
 #[test]
 fn files_dropped_on_a_window_reach_the_caller_with_it() {
     let mut rig = Rig::detached();
-    rig.windows.open(&Win::Agent);
     rig.idle();
-    rig.detach(&Win::Agent);
+    rig.detach(&Win::Playlist);
     let wav = DroppedFile {
         path: Some("kick.wav".into()),
         ..Default::default()
     };
-    // On the detached Agent window, where the pointer is.
+    // On the detached Playlist, where the pointer is.
     rig.os
         .borrow_mut()
         .natives
-        .get_mut(&Win::Agent.viewport())
+        .get_mut(&Win::Playlist.viewport())
         .unwrap()
         .files
         .push(wav.clone());
-    rig.frame_in(&Win::Agent, vec![Event::PointerMoved(pos2(120., 300.))]);
+    rig.frame_in(&Win::Playlist, vec![Event::PointerMoved(pos2(120., 300.))]);
     let [dropped] = &rig.shown.dropped[..] else {
         panic!("{:?}", rig.shown.dropped)
     };
-    assert_eq!(dropped.win, Win::Agent);
+    assert_eq!(dropped.win, Win::Playlist);
     assert_eq!(dropped.files, std::slice::from_ref(&wav));
     assert_eq!(dropped.at, Some(pos2(120., 300.)));
     // On the Channel rack in the workspace.
@@ -1773,7 +1729,7 @@ fn into_workspace_puts_every_detached_window_back_inside() {
     assert_eq!(rig.rect(&Win::Playlist).right(), rig.space.right());
     assert_eq!(rig.windows.state(&Win::PianoRoll), Some(State::Maximized));
     assert_eq!(rig.rect(&Win::PianoRoll), rig.space);
-    assert_eq!(rig.stack().len(), 5);
+    assert_eq!(rig.stack().len(), 4);
 }
 
 #[test]

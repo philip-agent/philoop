@@ -1,6 +1,7 @@
-//! The pane's conversation for one take. Each run starts the harness fresh,
-//! so every request carries the earlier messages and replies. The
-//! conversation lasts for this session and never enters the song.
+//! A session's conversation. Each run starts the harness fresh, so every
+//! request carries the session's earlier messages and replies. The
+//! conversation lasts until another song opens or Philoop quits and never
+//! enters the song.
 use super::*;
 use std::borrow::Cow;
 
@@ -102,9 +103,45 @@ impl Reply {
     }
 }
 
-impl Agent {
+impl Session {
+    /// What the browser calls it: its optional name, else the first line of
+    /// its first message, else its chosen harness and model.
+    pub(crate) fn title(&self) -> String {
+        let custom = self.name.trim();
+        if !custom.is_empty() {
+            return custom.to_owned();
+        }
+        let first = self.turns.iter().find_map(|turn| match turn {
+            Turn::Musician(s) => Some(s),
+            Turn::Agent(_) => None,
+        });
+        match first {
+            Some(s) => s
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("Audio note")
+                .to_owned(),
+            None => match &self.provider {
+                Some(p) => format!("{} · {}", p.name, p.model_name),
+                None => "Offline session".into(),
+            },
+        }
+    }
+
+    /// Whether its messages or replies mention the words, ignoring case.
+    pub(crate) fn mentions(&self, words: &str) -> bool {
+        let words = words.to_lowercase();
+        self.title().to_lowercase().contains(&words)
+            || self.turns.iter().any(|turn| match turn {
+                Turn::Musician(s) => s.text.to_lowercase().contains(&words),
+                Turn::Agent(r) => r.text.to_lowercase().contains(&words),
+            })
+    }
+
     /// Earlier messages for the next request, oldest first.
-    pub(super) fn conversation(&self) -> Option<Value> {
+    fn conversation(&self) -> Option<Value> {
         let earlier: Vec<Value> = self
             .turns
             .iter()
@@ -131,7 +168,7 @@ impl Agent {
 
     /// Move the checked message into the conversation and clear what was
     /// sent from the composer, as a message app does.
-    pub fn post(&mut self, review: &Value) {
+    fn post(&mut self, review: &Value) {
         let sent: Value =
             serde_json::from_str(review["stdin"].as_str().unwrap_or_default()).unwrap_or_default();
         let text = sent["request"].as_str().unwrap_or_default().to_owned();
@@ -175,7 +212,6 @@ impl Agent {
             started: false,
             stopped: false,
         }));
-        self.running = true;
     }
 
     // At most one run is active.
@@ -186,42 +222,9 @@ impl Agent {
         })
     }
 
-    pub fn started(&mut self) {
-        if let Some(r) = self.current() {
-            r.started = true;
-        }
-    }
-
-    pub fn progress(&mut self, listening: String) {
-        if let Some(r) = self.current() {
-            r.listening = Some(listening);
-        }
-    }
-
-    /// Show the reply, log and step so far. Only the parts that changed arrive.
-    pub fn streamed(&mut self, reply: Option<String>, log: Option<String>, step: Option<String>) {
-        let Some(r) = self.current() else { return };
-        if let Some(reply) = reply {
-            r.text = reply.trim().to_owned();
-        }
-        if let Some(log) = log {
-            r.log = log.trim().to_owned();
-        }
-        if let Some(step) = step {
-            r.step = step;
-        }
-    }
-
-    pub fn stopping(&mut self) {
-        if let Some(r) = self.current() {
-            r.stopped = true;
-        }
-    }
-
     /// Record how the run ended. A request that never started returns to
     /// the composer, so it can be sent again.
-    pub fn finished(&mut self, end: Finished) {
-        self.running = false;
+    fn finished(&mut self, end: Finished) {
         let Some(r) = self.current() else { return };
         r.text = end.reply.unwrap_or_default().trim().to_owned();
         r.log = end.log.unwrap_or_default().trim().to_owned();
@@ -244,11 +247,66 @@ impl Agent {
             }
         }
     }
+}
 
-    /// Start over. The agent no longer sees the earlier messages.
-    pub(super) fn clear(&mut self) {
-        if !self.running {
-            self.turns.clear();
+/// What a run reports goes to the session that sent it, whichever the
+/// browser shows.
+impl Agent {
+    /// The shown session's earlier messages for its next request.
+    pub(super) fn conversation(&self) -> Option<Value> {
+        self.shown().and_then(Session::conversation)
+    }
+
+    /// Move the checked message into the session that sent it.
+    pub fn post(&mut self, review: &Value) {
+        if let Some(s) = self.sender() {
+            s.post(review);
+        }
+        self.running = true;
+    }
+
+    pub fn started(&mut self) {
+        if let Some(r) = self.sender().and_then(Session::current) {
+            r.started = true;
+        }
+    }
+
+    pub fn progress(&mut self, listening: String) {
+        if let Some(r) = self.sender().and_then(Session::current) {
+            r.listening = Some(listening);
+        }
+    }
+
+    /// Show the reply, log and step so far. Only the parts that changed arrive.
+    pub fn streamed(&mut self, reply: Option<String>, log: Option<String>, step: Option<String>) {
+        let Some(r) = self.sender().and_then(Session::current) else {
+            return;
+        };
+        if let Some(reply) = reply {
+            r.text = reply.trim().to_owned();
+        }
+        if let Some(log) = log {
+            r.log = log.trim().to_owned();
+        }
+        if let Some(step) = step {
+            r.step = step;
+        }
+    }
+
+    pub fn stopping(&mut self) {
+        if let Some(r) = self.sender().and_then(Session::current) {
+            r.stopped = true;
+        }
+    }
+
+    /// Record how the run ended in the session that sent it.
+    pub fn finished(&mut self, end: Finished) {
+        self.running = false;
+        if let Some(s) = self.sender() {
+            s.finished(end);
+        }
+        if !self.sending {
+            self.busy = None;
         }
     }
 }
@@ -298,9 +356,12 @@ fn chip(ui: &mut Ui, note: &AudioNote, played: Option<f32>) -> bool {
 impl Studio {
     /// Messages on the right, the agent's replies on the left, newest last.
     pub(super) fn thread(&mut self, ui: &mut Ui, w: f32) {
+        let Some(shown) = self.agent.shown() else {
+            return;
+        };
         let mut play = None;
         let playing = self.agent.playing.clone();
-        for (i, turn) in self.agent.turns.iter().enumerate() {
+        for (i, turn) in shown.turns.iter().enumerate() {
             match turn {
                 Turn::Musician(s) => {
                     ui.with_layout(Layout::top_down(Align::Max), |ui| {
@@ -343,7 +404,13 @@ impl Studio {
                     });
                 }
                 Turn::Agent(r) => {
-                    ui.label(RichText::new(&r.harness).size(12.).color(QUIET));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        if let Some(id) = brand::id_for_name(&r.harness) {
+                            brand::widget(ui, 13., Some(id), false);
+                        }
+                        ui.label(RichText::new(&r.harness).size(12.).color(QUIET));
+                    });
                     Frame::NONE
                         .fill(BG)
                         .stroke(Stroke::new(1_f32, LINE))
@@ -401,7 +468,9 @@ impl Studio {
         if let Some((i, j, stop)) = play {
             if stop {
                 self.send(json!({"op":"stop"}));
-            } else if let Some(Turn::Musician(s)) = self.agent.turns.get(i) {
+            } else if let Some(Turn::Musician(s)) =
+                self.agent.shown().and_then(|shown| shown.turns.get(i))
+            {
                 if let Some(n) = s.notes.get(j) {
                     let file = n.file.clone();
                     self.play_note(file);
@@ -441,14 +510,17 @@ mod tests {
     #[test]
     fn sending_clears_the_composer_and_the_next_message_carries_the_conversation() {
         let mut agent = Agent::new();
-        agent.request = "Make the bass rounder".into();
-        agent.notes = vec![recorded(), recorded()];
-        let sent = files(&agent.notes);
-        agent.context = Some("Whole song".into());
+        agent.new_session();
+        let s = agent.shown_mut().unwrap();
+        s.request = "Make the bass rounder".into();
+        s.notes = vec![recorded(), recorded()];
+        let sent = files(&s.notes);
+        s.context = Some("Whole song".into());
         agent.post(&review("Make the bass rounder", &[0.01, 0.01]));
-        assert!(agent.request.is_empty() && agent.notes.is_empty() && agent.running);
+        let s = agent.shown().unwrap();
+        assert!(s.request.is_empty() && s.notes.is_empty() && agent.running);
         // Both notes stay playable in the conversation, in order.
-        assert!(matches!(&agent.turns[0], Turn::Musician(s)
+        assert!(matches!(&s.turns[0], Turn::Musician(s)
             if files(&s.notes) == sent && s.context == "Whole song"));
         // A reply in progress is not yet context for the agent.
         let first =
@@ -468,31 +540,41 @@ mod tests {
             Some(json!([first, {"from":"agent","text":"I lowered the cutoff."}]))
         );
         // Words and a note added after Review stay in the composer.
-        agent.request = "And brighter, please".into();
-        agent.notes = vec![recorded(), recorded()];
-        let later = agent.notes[1].file.clone();
+        let s = agent.shown_mut().unwrap();
+        s.request = "And brighter, please".into();
+        s.notes = vec![recorded(), recorded()];
+        let later = s.notes[1].file.clone();
         agent.post(&review("And brighter", &[0.01]));
-        assert_eq!(agent.request, "And brighter, please");
-        assert_eq!(files(&agent.notes), [later]);
-        assert_eq!(agent.turns.len(), 4);
+        let s = agent.shown().unwrap();
+        assert_eq!(s.request, "And brighter, please");
+        assert_eq!(files(&s.notes), [later]);
+        assert_eq!(s.turns.len(), 4);
         agent.finished(Finished {
             reply: Some("Done".into()),
             success: Some(true),
             ..Default::default()
         });
-        agent.clear();
-        assert!(agent.turns.is_empty() && agent.conversation().is_none());
+        // A new session starts over. The agent no longer sees the earlier
+        // messages there, and the first session keeps them.
+        let first_session = agent.shown().unwrap().id;
+        agent.new_session();
+        assert!(agent.shown().unwrap().turns.is_empty() && agent.conversation().is_none());
+        assert_eq!(agent.sessions().len(), 2);
+        assert_eq!(agent.sessions()[0].id, first_session);
+        assert_eq!(agent.sessions()[0].title(), "Make the bass rounder");
+        assert_eq!(agent.shown().unwrap().title(), "Offline session");
     }
 
     #[test]
     fn a_reply_grows_while_the_harness_runs_and_joins_the_conversation_when_done() {
         let mut agent = Agent::new();
+        agent.new_session();
         agent.post(&review("Widen the chorus", &[]));
         agent.started();
         let step = Some("Listening to the song".to_owned());
         agent.streamed(Some("I'll listen first.\n".into()), None, step);
         agent.streamed(None, Some("listen: success\n".into()), None);
-        let Some(Turn::Agent(r)) = agent.turns.last() else {
+        let Some(Turn::Agent(r)) = agent.shown().unwrap().turns.last() else {
             panic!("expected a reply")
         };
         assert_eq!(
@@ -519,28 +601,78 @@ mod tests {
     #[test]
     fn a_message_that_never_started_returns_to_the_composer() {
         let mut agent = Agent::new();
-        agent.request = "Try this".into();
-        agent.notes = vec![recorded(), recorded()];
-        let sent = files(&agent.notes);
+        agent.new_session();
+        let s = agent.shown_mut().unwrap();
+        s.request = "Try this".into();
+        s.notes = vec![recorded(), recorded()];
+        let sent = files(&s.notes);
         agent.post(&review("Try this", &[0.01, 0.01]));
         // A note recorded while the run was refused keeps its place after them.
-        agent.notes.push(recorded());
-        let newer = agent.notes[0].file.clone();
+        agent.shown_mut().unwrap().notes.push(recorded());
+        let newer = agent.shown().unwrap().notes[0].file.clone();
         agent.finished(Finished {
             error: Some("Review the changed request".into()),
             ..Default::default()
         });
-        assert_eq!(agent.request, "Try this");
-        assert_eq!(
-            files(&agent.notes),
-            [sent[0].clone(), sent[1].clone(), newer]
-        );
-        assert!(agent.turns.is_empty() && !agent.running);
+        let s = agent.shown().unwrap();
+        assert_eq!(s.request, "Try this");
+        assert_eq!(files(&s.notes), [sent[0].clone(), sent[1].clone(), newer]);
+        assert!(s.turns.is_empty() && !agent.running);
+    }
+
+    #[test]
+    fn a_run_reports_to_the_session_that_sent_it() {
+        let mut agent = Agent::new();
+        assert!(agent.sessions().is_empty() && agent.shown().is_none());
+        let drums = agent.new_session();
+        agent.write("Rework the drums");
+        // Send in the first session, then show a second one while it runs.
+        agent.sending = true;
+        agent.busy = Some(drums);
+        agent.sending = false;
+        agent.post(&review("Rework the drums", &[]));
+        let bass = agent.create_session("Bass mix".into(), None);
+        assert_eq!(agent.shown().unwrap().title(), "Bass mix");
+        agent.write("Round the bass");
+        assert_eq!(agent.busy(), Some(drums));
+        // The running session can't be deleted. The other can.
+        assert!(!agent.delete_session(drums));
+        agent.started();
+        agent.streamed(Some("Listening first.".into()), None, None);
+        agent.finished(Finished {
+            reply: Some("The kick is tighter.".into()),
+            success: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(agent.busy(), None);
+        // The reply joined the drums session. The shown bass session kept
+        // its draft and has no messages.
+        assert_eq!(agent.draft(), ("Round the bass", 0));
+        assert_eq!(agent.shown().unwrap().id, bass);
+        let drums_session = &agent.sessions()[0];
+        assert_eq!(drums_session.title(), "Rework the drums");
+        assert!(matches!(drums_session.turns.last(),
+            Some(Turn::Agent(r)) if r.text == "The kick is tighter."));
+        assert!(drums_session.mentions("KICK") && !agent.shown().unwrap().mentions("kick"));
+        // Deleting the shown session shows its neighbor. Deleting the last
+        // leaves no sessions until one is created again.
+        assert!(agent.delete_session(bass));
+        assert_eq!(agent.shown().unwrap().id, drums);
+        assert!(agent.delete_session(drums));
+        assert!(agent.sessions().is_empty());
+        assert!(agent.shown().is_none());
+        // Another song starts with no sessions.
+        agent.new_session();
+        assert!(agent.switch().is_none());
+        assert!(agent.sessions().is_empty());
+        assert!(agent.shown().is_none());
+        assert_eq!(agent.draft(), ("", 0));
     }
 
     #[test]
     fn a_stopped_run_stays_with_its_reason_and_long_replies_keep_their_ending() {
         let mut agent = Agent::new();
+        agent.new_session();
         agent.post(&review("Rework the drums", &[]));
         agent.started();
         agent.stopping();

@@ -130,7 +130,7 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     let path = d.dir.path().join("double.wav");
     // A float64 WAV dropped on the Playlist becomes an audio clip there,
     // a verified copy playing into Master.
-    let playlist = pos2(520., 400.);
+    let playlist = d.on(&crate::windows::Win::Playlist);
     d.files(Some(playlist), std::slice::from_ref(&path), true);
     d.saved();
     d.wait(|a| a.song.as_ref().unwrap().tracks[0].clips.len() == 1 && !a.reloading);

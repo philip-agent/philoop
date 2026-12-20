@@ -161,7 +161,7 @@ pub fn ask(
     );
     ensure!(
         request.get("audio_notes").is_none(),
-        "Audio notes need the desktop Agent pane or a saved request"
+        "Audio notes need a desktop agent session or a saved request"
     );
     let path = desk.path()?;
     let payload = task(path, &desk.view(request)?, request)?;

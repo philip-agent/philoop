@@ -1,0 +1,1759 @@
+//! The browser, docked on the left of the workspace as in FL Studio and
+//! Ableton Live. The search field sits on top. Below it the sidebar lists
+//! the labels in three sections: Agents, the open song's agent sessions;
+//! Categories, Philoop's own sounds, drums, instruments and effects; and
+//! Places, the current project and the folders the musician added. The
+//! content pane beside it shows what the selected label holds. An agent
+//! session shows its conversation there. Anything else is a list to drag
+//! onto a window, or to double-click, as both DAWs load browser items.
+//! Alt+F8 shows or hides the browser, as FL Studio's, and Ctrl+F searches
+//! all of it, as Ableton's.
+use super::*;
+use philoop_music::playlist::FX_SLOTS;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The search bar's height, a row's, a section heading's and the content
+/// pane's column header's.
+const SEARCH: f32 = 38.;
+const ROW: f32 = 24.;
+const HEADING: f32 = 30.;
+const COLUMN: f32 = 26.;
+/// How far either side of a divider grabs it, and the collapsed left rail's
+/// width (as FL Studio's collapsed browser edge).
+const GRAB: f32 = 4.;
+const RAIL: f32 = 6.;
+/// The browser's width and its sidebar's at first, and the least each
+/// can be dragged to. The content pane keeps room for a conversation.
+const WIDTH: f32 = 440.;
+const SPLIT: f32 = 150.;
+const LEAST: f32 = 300.;
+const LEAST_SIDEBAR: f32 = 110.;
+const LEAST_CONTENT: f32 = 180.;
+/// FL Studio's browser stops a sample's preview after five seconds.
+const PREVIEW: Duration = Duration::from_secs(5);
+/// How much of the Places folders a search reads: entries, depth and the
+/// results it lists.
+const WALK: usize = 50_000;
+const DEPTH: usize = 8;
+const RESULTS: usize = 200;
+/// The audio files Philoop imports, the only files the browser lists, as
+/// FL Studio's hides the types it can't use.
+const AUDIO: [&str; 5] = ["wav", "wave", "aif", "aiff", "aifc"];
+
+/// A label of the sidebar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) enum Label {
+    /// An agent session created for the open song.
+    Session,
+    #[default]
+    Sounds,
+    Drums,
+    Instruments,
+    Effects,
+    /// The open song: its patterns, channels and changes.
+    Project,
+    /// A folder the musician added to Places.
+    Folder(PathBuf),
+}
+
+/// The Categories, as Ableton's library labels, with their icons.
+fn categories() -> [(Label, &'static str, &'static str); 4] {
+    [
+        (Label::Sounds, "Sounds", ph::MUSIC_NOTES),
+        (Label::Drums, "Drums", ph::SQUARES_FOUR),
+        (Label::Instruments, "Instruments", ph::PIANO_KEYS),
+        (Label::Effects, "Audio effects", ph::WAVEFORM),
+    ]
+}
+
+/// What the content pane lists.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Item {
+    /// A channel as ADD › Channel adds it, by its name there.
+    Voice(&'static str),
+    /// A Mixer effect, by kind.
+    Effect(&'static str),
+    /// A heading that folds: the Starter instrument's voices, or a part of
+    /// the current project.
+    Group(&'static str),
+    Pattern(String),
+    Channel(String),
+    /// An audio file in a Places folder.
+    Sample(PathBuf),
+    Folder(PathBuf),
+    /// One of this song's changes, newest first, and a line of it.
+    Change(usize, usize),
+    /// A session a search found.
+    Session(u64),
+}
+
+impl Item {
+    /// Whether dragging it onto a window loads it there.
+    fn loads(&self) -> bool {
+        matches!(self, Item::Voice(_) | Item::Effect(_) | Item::Sample(_))
+    }
+    fn probe(&self) -> String {
+        match self {
+            Item::Voice(name) | Item::Group(name) => format!("browser-item-{name}"),
+            Item::Effect(kind) => format!("browser-item-{kind}"),
+            Item::Pattern(id) => format!("browser-pattern-{id}"),
+            Item::Channel(id) => format!("browser-channel-{id}"),
+            Item::Sample(path) | Item::Folder(path) => format!(
+                "browser-item-{}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Item::Change(i, line) => format!("browser-change-{i}-{line}"),
+            Item::Session(id) => format!("browser-found-session-{id}"),
+        }
+    }
+}
+
+/// One row of the content pane.
+struct Row {
+    item: Item,
+    name: String,
+    glyph: &'static str,
+    /// When set, paints a harness/offline brand mark instead of `glyph`.
+    brand: Option<Option<String>>,
+    depth: u8,
+    /// A folder or a group: whether it is open.
+    open: Option<bool>,
+    /// On the right, quieter: where a search result is from.
+    note: String,
+    /// A line of a change, which reads as text.
+    quiet: bool,
+}
+
+impl Row {
+    fn new(item: Item, name: impl Into<String>, glyph: &'static str, depth: u8) -> Self {
+        Self {
+            item,
+            name: name.into(),
+            glyph,
+            brand: None,
+            depth,
+            open: None,
+            note: String::new(),
+            quiet: false,
+        }
+    }
+}
+
+/// A saved size for FL Studio's right-click divider toggle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+enum Size {
+    Collapsed,
+    Open(f32),
+}
+
+/// A divider in hand: the browser's right edge or the line between its
+/// panes, with the pointer's x and the width when it was grabbed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Divider {
+    Edge(f32, f32, Size),
+    Split(f32, f32),
+}
+
+/// The audio files in the Places folders and theirs, with their names in
+/// lower case, which a search looks through. A thread of its own reads
+/// them, so a slow disk never holds up the window.
+#[derive(Default)]
+struct Index {
+    folders: Vec<PathBuf>,
+    files: Arc<Mutex<Vec<(PathBuf, String)>>>,
+    stop: Arc<AtomicBool>,
+    /// The thread has read every folder it will.
+    done: Arc<AtomicBool>,
+}
+
+impl Index {
+    fn of(&mut self, folders: &[PathBuf]) {
+        if self.folders == folders {
+            return;
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        self.folders = folders.to_vec();
+        self.stop = Arc::new(AtomicBool::new(false));
+        self.done = Arc::new(AtomicBool::new(false));
+        self.files = Arc::new(Mutex::new(vec![]));
+        let (stop, files, done) = (self.stop.clone(), self.files.clone(), self.done.clone());
+        let mut queue: std::collections::VecDeque<(PathBuf, usize)> =
+            folders.iter().map(|f| (f.clone(), 0)).collect();
+        let walk = move || {
+            let mut seen = 0;
+            let _done = Done(done);
+            while let Some((dir, depth)) = queue.pop_front() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if stop.load(Ordering::Relaxed) || seen >= WALK {
+                        return;
+                    }
+                    seen += 1;
+                    let path = entry.path();
+                    // Links are not followed, so a loop of folders ends.
+                    match entry.file_type() {
+                        Ok(t) if t.is_dir() && depth + 1 < DEPTH => {
+                            queue.push_back((path, depth + 1))
+                        }
+                        Ok(t) if t.is_file() && audio(&path) => {
+                            let name = stem(&path).to_lowercase();
+                            files.lock().unwrap().push((path, name));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("Philoop browser index".into())
+            .spawn(walk)
+        {
+            eprintln!("Could not search the Places folders: {e}");
+        }
+    }
+
+    /// Whether the thread is still reading folders.
+    fn reading(&self) -> bool {
+        !self.folders.is_empty() && !self.done.load(Ordering::Relaxed)
+    }
+
+    /// The audio files whose names hold the words, ignoring case.
+    fn find(&self, words: &str) -> Vec<PathBuf> {
+        let files = self.files.lock().unwrap();
+        files
+            .iter()
+            .filter(|(_, name)| name.contains(words))
+            .take(RESULTS)
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+}
+
+/// Marks the index read however its thread ends.
+struct Done(Arc<AtomicBool>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A channel's icon: a Sampler's waveform or an instrument's keys.
+fn channel_glyph(c: &philoop::RackRow) -> &'static str {
+    if c.sampler {
+        ph::WAVEFORM
+    } else {
+        ph::PIANO_KEYS
+    }
+}
+
+/// Whether Philoop can load the file, by its extension.
+fn audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// A file's name without its extension, as FL Studio's browser shows it.
+fn stem(path: &Path) -> String {
+    path.file_stem().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// A folder's name.
+fn folder(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// One thing a folder holds that the browser lists.
+struct Entry {
+    dir: bool,
+    path: PathBuf,
+    name: String,
+}
+
+/// What a folder holds that the browser lists: folders first, then audio
+/// files, each by name.
+fn listing(dir: &Path) -> Arc<Vec<Entry>> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Arc::default();
+    };
+    let mut list: Vec<Entry> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let kind = e.file_type().ok()?;
+            let hidden = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if hidden {
+                return None;
+            }
+            if kind.is_dir() {
+                let name = folder(&path);
+                Some(Entry {
+                    dir: true,
+                    path,
+                    name,
+                })
+            } else if kind.is_file() && audio(&path) {
+                let name = stem(&path);
+                Some(Entry {
+                    dir: false,
+                    path,
+                    name,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    list.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
+    Arc::new(list)
+}
+
+/// The browser's state, and what it keeps for the next launch.
+pub(crate) struct State {
+    pub(crate) open: bool,
+    /// Dragged past half its minimum width, leaving FL Studio's thin edge
+    /// on the left to drag back out or right-click to restore.
+    pub(crate) collapsed: bool,
+    width: f32,
+    /// FL Studio's right-click alternate size on the browser edge.
+    alternate: Option<Size>,
+    split: f32,
+    pub(crate) label: Label,
+    pub(crate) search: String,
+    /// Ctrl+F asked for the search field.
+    find: bool,
+    pub(crate) folders: Vec<PathBuf>,
+    /// The folders and groups open in the content pane.
+    unfolded: HashSet<Item>,
+    /// What each folder held when it opened.
+    listings: HashMap<PathBuf, Arc<Vec<Entry>>>,
+    /// The content pane's selected row, and the row clicked last and when.
+    picked: Option<Item>,
+    clicked: Option<(Item, f64)>,
+    /// An item being dragged onto the windows, with its name and icon.
+    pub(crate) dragging: Option<(Item, String, &'static str)>,
+    resizing: Option<Divider>,
+    index: Index,
+    /// When a sample's preview started.
+    preview: Option<Instant>,
+    /// Where the browser was last drawn.
+    pub(crate) rect: Rect,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            open: true,
+            collapsed: false,
+            width: WIDTH,
+            alternate: None,
+            split: SPLIT,
+            label: Label::Sounds,
+            search: String::new(),
+            find: false,
+            folders: vec![],
+            // The current project's parts and the Starter voices start open.
+            unfolded: ["Starter", "Patterns", "Channels", "Changes"]
+                .map(Item::Group)
+                .into(),
+            listings: HashMap::new(),
+            picked: None,
+            clicked: None,
+            dragging: None,
+            resizing: None,
+            index: Index::default(),
+            preview: None,
+            rect: Rect::NOTHING,
+        }
+    }
+}
+
+/// What settings.json keeps of the browser.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    open: bool,
+    #[serde(default)]
+    collapsed: bool,
+    width: f32,
+    #[serde(default)]
+    alternate: Option<Size>,
+    split: f32,
+    folders: Vec<PathBuf>,
+    label: Label,
+}
+
+impl State {
+    /// What to keep for the next launch.
+    pub(crate) fn kept(&self) -> Value {
+        serde_json::to_value(Kept {
+            open: self.open,
+            collapsed: self.collapsed,
+            width: self.width,
+            alternate: self.alternate,
+            split: self.split,
+            folders: self.folders.clone(),
+            label: self.label.clone(),
+        })
+        .unwrap_or_default()
+    }
+    /// Take up what the last launch kept. Anything damaged gives way to
+    /// the default.
+    pub(crate) fn restore(&mut self, kept: &Value) {
+        if let Ok(kept) = serde_json::from_value::<Kept>(kept.clone()) {
+            self.open = kept.open;
+            self.collapsed = kept.collapsed;
+            self.width = kept.width.max(LEAST);
+            self.alternate = kept.alternate.map(|size| match size {
+                Size::Collapsed => Size::Collapsed,
+                Size::Open(w) => Size::Open(w.max(LEAST)),
+            });
+            self.split = kept.split.max(LEAST_SIDEBAR);
+            self.folders = kept.folders;
+            self.label = match kept.label {
+                Label::Session => Label::Sounds,
+                other => other,
+            };
+        }
+    }
+    /// Whether the browser is open and expanded (neither hidden nor
+    /// collapsed to the left rail).
+    pub(crate) fn visible(&self) -> bool {
+        self.open && !self.collapsed
+    }
+    /// The browser's width in a workspace this wide, leaving the windows
+    /// at least as much.
+    pub(crate) fn width_in(&self, space: f32) -> f32 {
+        if self.collapsed {
+            RAIL
+        } else {
+            self.width.min(space * 0.5).max(LEAST.min(space * 0.5))
+        }
+    }
+    /// Whether the content pane shows the agent's session: the browser is
+    /// open and expanded on it and no search covers it.
+    pub(crate) fn shows_session(&self) -> bool {
+        self.visible() && self.label == Label::Session && self.search.trim().is_empty()
+    }
+    /// VIEW › Default layout: open, expanded, at its first widths.
+    pub(crate) fn default_layout(&mut self) {
+        self.open = true;
+        self.collapsed = false;
+        self.width = WIDTH;
+        self.alternate = None;
+        self.split = SPLIT;
+    }
+    /// Another song opened. What the content pane picked or dragged was
+    /// of the last one, and the previous song's sessions are gone.
+    pub(crate) fn forget_song(&mut self) {
+        self.picked = None;
+        self.clicked = None;
+        self.dragging = None;
+        if self.label == Label::Session {
+            self.label = Label::Sounds;
+        }
+    }
+}
+
+impl Studio {
+    /// Shows or hides the browser, as FL Studio's Alt+F8. When dragged
+    /// collapsed to the left rail, expands it back open.
+    pub(crate) fn toggle_browser(&mut self) {
+        if !self.fl.browser.open || self.fl.browser.collapsed {
+            self.fl.browser.open = true;
+            self.fl.browser.collapsed = false;
+        } else {
+            self.fl.browser.open = false;
+        }
+        self.fl.browser.dragging = None;
+        self.fl.browser.resizing = None;
+        self.remember_browser();
+    }
+
+    /// Ctrl+F, as in Ableton Live: the browser shows and the search field
+    /// takes the keys.
+    pub(crate) fn find_in_browser(&mut self) {
+        if !self.fl.browser.visible() {
+            self.toggle_browser();
+        }
+        self.fl.browser.find = true;
+    }
+
+    pub(crate) fn remember_browser(&self) {
+        self.remember("browser", self.fl.browser.kept());
+    }
+
+    /// Selects a label. A recording stops once its session leaves view.
+    pub(crate) fn browse(&mut self, label: Label) {
+        if let Label::Folder(dir) = &label {
+            // A folder reads afresh when chosen, as Places rescan.
+            self.fl.browser.listings.retain(|p, _| !p.starts_with(dir));
+        }
+        if label != self.fl.browser.label {
+            self.fl.browser.label = label;
+            self.fl.browser.picked = None;
+            self.remember_browser();
+        }
+    }
+
+    /// Shows an agent session in the content pane.
+    pub(crate) fn show_session(&mut self, id: u64) {
+        if let Some(e) = self.agent.show(id) {
+            self.dialog = Dialog::Error(e);
+        }
+        self.fl.browser.search.clear();
+        self.browse(Label::Session);
+    }
+
+    /// Opens the New session modal to choose harness, model, reasoning effort
+    /// and optional name before creating an agent session.
+    pub(crate) fn open_new_session(&mut self) {
+        self.agent.prepare_new_session();
+        if self.agent.catalog_empty() {
+            self.scan_harnesses();
+        }
+        self.dialog = Dialog::NewSession;
+    }
+
+    /// Creates a configured agent session and shows it in the content pane.
+    pub(crate) fn create_session(&mut self, name: String, provider: Option<bridge::Provider>) {
+        if let Some(e) = self.agent.finish_recording() {
+            self.dialog = Dialog::Error(e);
+        }
+        self.agent.create_session(name, provider);
+        self.fl.browser.search.clear();
+        self.browse(Label::Session);
+    }
+
+    /// Adds a folder to Places, as Ableton's Add Folder… and a folder
+    /// dropped on the browser do, and shows it.
+    pub(crate) fn add_place(&mut self, dir: PathBuf) {
+        if !self.fl.browser.folders.contains(&dir) {
+            self.fl.browser.folders.push(dir.clone());
+        }
+        self.browse(Label::Folder(dir));
+        self.remember_browser();
+    }
+
+    fn pick_place(&mut self) {
+        #[cfg(not(test))]
+        let dir = rfd::FileDialog::new()
+            .set_title("Add a folder to Places")
+            .pick_folder();
+        #[cfg(test)]
+        let dir = self.probes.folder_path.take();
+        if let Some(dir) = dir {
+            self.add_place(dir);
+        }
+    }
+
+    /// Ableton's Remove from Sidebar. The folder itself stays as it is.
+    pub(crate) fn remove_place(&mut self, dir: &Path) {
+        self.fl.browser.folders.retain(|f| f != dir);
+        if self.fl.browser.label == Label::Folder(dir.to_owned()) {
+            self.browse(Label::Project);
+        }
+        self.remember_browser();
+    }
+
+    /// The browser in `r`, left of the workspace.
+    pub(super) fn browser(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
+        self.fl.browser.rect = r;
+        if self.fl.browser.collapsed {
+            self.collapsed_rail(ui, r);
+            return;
+        }
+        if self.fl.browser.label == Label::Session && self.agent.shown().is_none() {
+            self.fl.browser.label = Label::Sounds;
+        }
+        let p = ui.painter().clone();
+        p.block(r, 0, PANEL);
+        self.fl.browser.index.of(&self.fl.browser.folders);
+        self.search_bar(ui, rect(r.left(), r.top(), r.width(), SEARCH));
+        let below = r.top() + SEARCH;
+        let split = self.fl.browser.split.clamp(
+            LEAST_SIDEBAR,
+            (r.width() - LEAST_CONTENT).max(LEAST_SIDEBAR),
+        );
+        let side = Rect::from_min_max(pos2(r.left(), below), pos2(r.left() + split, r.bottom()));
+        let content = Rect::from_min_max(pos2(side.right() + 1., below), r.max);
+        p.rule(
+            pos2(r.left(), below - 0.5),
+            pos2(r.right(), below - 0.5),
+            LINE,
+        );
+        p.rule(side.right_top(), side.right_bottom(), LINE);
+        ui.scope_builder(UiBuilder::new().max_rect(side), |ui| {
+            ui.set_clip_rect(side);
+            self.sidebar(ui, side);
+        });
+        ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+            ui.set_clip_rect(content);
+            self.content(ui, s, d, content);
+        });
+        self.dividers(ui, r, side.right());
+        self.drag_onto_windows(ui, s, d);
+    }
+
+    /// FL Studio's thin left strip when the browser is dragged shut: drag
+    /// right past half the minimum width to snap open, or right-click to
+    /// restore the alternate size.
+    fn collapsed_rail(&mut self, ui: &mut Ui, r: Rect) {
+        let p = ui.painter().clone();
+        let response = self.edge_divider(ui, r);
+        let active = response.hovered() || response.dragged();
+        p.block(r, 0, if active { HEADER } else { PANEL });
+        p.rule(
+            r.right_top(),
+            r.right_bottom(),
+            if response.dragged() { ACCENT } else { LINE },
+        );
+        let dot = if active { QUIET } else { LINE };
+        let cx = r.center().x;
+        let cy = r.center().y;
+        for dy in [-6., 0., 6.] {
+            p.circle_filled(pos2(cx, cy + dy), 1.2, dot);
+        }
+    }
+
+    /// The search field, as Ableton's, with Ctrl+F's hint. Esc clears it.
+    fn search_bar(&mut self, ui: &mut Ui, r: Rect) {
+        let field = r.shrink2(vec2(8., 7.));
+        let p = ui.painter().clone();
+        p.block(field, 4, BG);
+        p.outline(field, 4, LINE);
+        p.label(
+            pos2(field.left() + 13., field.center().y),
+            Align2::CENTER_CENTER,
+            ph::MAGNIFYING_GLASS,
+            14.,
+            QUIET,
+        );
+        let text = Rect::from_min_max(
+            pos2(field.left() + 24., field.top()),
+            pos2(field.right() - 24., field.bottom()),
+        );
+        let command = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        let edit = ui.put(
+            text,
+            TextEdit::singleline(&mut self.fl.browser.search)
+                .id_salt("browser-search")
+                .frame(false)
+                .vertical_align(Align::Center)
+                .hint_text(format!("Search ({command}+F)")),
+        );
+        self.pages.probe("browser-search", text.center());
+        if std::mem::take(&mut self.fl.browser.find) {
+            edit.request_focus();
+        }
+        // Egui lets go of the field on Esc before it draws.
+        if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.fl.browser.search.clear();
+            edit.surrender_focus();
+        }
+        if !self.fl.browser.search.is_empty() {
+            let clear = pos2(field.right() - 12., field.center().y);
+            self.pages.probe("browser-clear", clear);
+            let hit = target(
+                ui,
+                Rect::from_center_size(clear, vec2(20., 20.)),
+                "browser-clear",
+            )
+            .on_hover_text("Clear the search");
+            p.label(
+                clear,
+                Align2::CENTER_CENTER,
+                ph::X_CIRCLE,
+                14.,
+                if hit.hovered() { WHITE } else { QUIET },
+            );
+            if hit.clicked() {
+                self.fl.browser.search.clear();
+            }
+        }
+    }
+
+    /// The sidebar: Agents, Categories and Places, each label a row.
+    fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
+        enum Act {
+            Session(u64),
+            NewSession,
+            Delete(u64),
+            Label(Label),
+            AddFolder,
+            Remove(PathBuf),
+        }
+        let mut act = None;
+        let searching = !self.fl.browser.search.trim().is_empty();
+        let label = self.fl.browser.label.clone();
+        let shown = self.agent.shown().map(|s| s.id);
+        let busy = self.agent.busy();
+        let sessions: Vec<(u64, String, Option<String>)> = self
+            .agent
+            .sessions()
+            .iter()
+            .map(|s| (s.id, s.title(), s.provider.as_ref().map(|p| p.id.clone())))
+            .collect();
+        let folders = self.fl.browser.folders.clone();
+        ScrollArea::vertical()
+            .id_salt("browser-sidebar")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                let w = r.width();
+                heading(ui, w, "Agents");
+                for (id, title, provider_id) in &sessions {
+                    let on = !searching && label == Label::Session && shown == Some(*id);
+                    let key = format!("browser-session-{id}");
+                    let row = session_side_row(ui, w, provider_id.as_deref(), title, on);
+                    self.pages.probe(&key, row.rect.center());
+                    if busy == Some(*id) {
+                        // A session at work spins, as a chat list's typing dots.
+                        let at = Rect::from_center_size(
+                            pos2(row.rect.right() - 12., row.rect.center().y),
+                            vec2(12., 12.),
+                        );
+                        Spinner::new().size(12.).color(ACCENT).paint_at(ui, at);
+                    }
+                    let row = row.on_hover_text(title);
+                    if row.clicked() {
+                        act = Some(Act::Session(*id));
+                    }
+                    row.context_menu(|ui| {
+                        let delete =
+                            ui.add_enabled(busy != Some(*id), Button::new("Delete session"));
+                        self.pages.probe(
+                            &format!("browser-delete-session-{id}"),
+                            delete.rect.center(),
+                        );
+                        if delete.clicked() {
+                            act = Some(Act::Delete(*id));
+                            ui.close_menu();
+                        }
+                    });
+                }
+                let new = side_row(ui, w, ph::PLUS_CIRCLE, "New session", false, Some(QUIET));
+                self.pages.probe("browser-new-session", new.rect.center());
+                if new
+                    .on_hover_text("Choose a harness, model and effort to create a session")
+                    .clicked()
+                {
+                    act = Some(Act::NewSession);
+                }
+                heading(ui, w, "Categories");
+                for (category, title, glyph) in categories() {
+                    let on = !searching && label == category;
+                    let row = side_row(ui, w, glyph, title, on, None);
+                    self.pages.probe(
+                        &format!("browser-{}", title.to_lowercase()),
+                        row.rect.center(),
+                    );
+                    if row.clicked() {
+                        act = Some(Act::Label(category));
+                    }
+                }
+                heading(ui, w, "Places");
+                let on = !searching && label == Label::Project;
+                let row = side_row(ui, w, ph::FOLDER_NOTCH_OPEN, "Current project", on, None);
+                self.pages.probe("browser-project", row.rect.center());
+                if row.clicked() {
+                    act = Some(Act::Label(Label::Project));
+                }
+                for (i, dir) in folders.iter().enumerate() {
+                    let on = !searching && label == Label::Folder(dir.clone());
+                    // As in Ableton, a missing folder stays listed, grayed out.
+                    let missing = !dir.is_dir();
+                    let row =
+                        side_row(ui, w, ph::FOLDER, &folder(dir), on, missing.then_some(LINE));
+                    self.pages
+                        .probe(&format!("browser-folder-{i}"), row.rect.center());
+                    let row = row.on_hover_text(dir.display().to_string());
+                    if row.clicked() {
+                        act = Some(Act::Label(Label::Folder(dir.clone())));
+                    }
+                    row.context_menu(|ui| {
+                        let remove = ui.button("Remove from sidebar");
+                        self.pages
+                            .probe(&format!("browser-remove-folder-{i}"), remove.rect.center());
+                        if remove.clicked() {
+                            act = Some(Act::Remove(dir.clone()));
+                            ui.close_menu();
+                        }
+                    });
+                }
+                let add = side_row(
+                    ui,
+                    w,
+                    ph::FOLDER_SIMPLE_PLUS,
+                    "Add folder…",
+                    false,
+                    Some(QUIET),
+                );
+                self.pages.probe("browser-add-folder", add.rect.center());
+                if add
+                    .on_hover_text("Add a folder of samples to Places")
+                    .clicked()
+                {
+                    act = Some(Act::AddFolder);
+                }
+                ui.add_space(8.);
+            });
+        match act {
+            Some(Act::Session(id)) => self.show_session(id),
+            Some(Act::NewSession) => self.open_new_session(),
+            Some(Act::Delete(id)) => {
+                if self.agent.delete_session(id) && self.fl.browser.label == Label::Session {
+                    self.fl.browser.search.clear();
+                    if self.agent.shown().is_none() {
+                        self.browse(Label::Sounds);
+                    }
+                }
+            }
+            Some(Act::Label(label)) => {
+                self.fl.browser.search.clear();
+                self.browse(label);
+            }
+            Some(Act::AddFolder) => self.pick_place(),
+            Some(Act::Remove(dir)) => self.remove_place(&dir),
+            None => {}
+        }
+    }
+
+    /// The content pane: the shown session, or the selected label's rows
+    /// under Ableton's Name column, or what a search found.
+    fn content(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
+        let p = ui.painter().clone();
+        let words = self.fl.browser.search.trim().to_lowercase();
+        let head = rect(r.left(), r.top(), r.width(), COLUMN);
+        p.block(head, 0, HEADER);
+        p.rule(head.left_bottom(), head.right_bottom(), LINE);
+        let body = Rect::from_min_max(pos2(r.left(), head.bottom() + 1.), r.max);
+        if words.is_empty() && self.fl.browser.label == Label::Session {
+            if let Some(shown) = self.agent.shown() {
+                let title = shown.title();
+                let provider_id = shown.provider.as_ref().map(|p| p.id.as_str());
+                agent::brand::paint(
+                    &p,
+                    pos2(head.left() + 16., head.center().y),
+                    15.,
+                    provider_id,
+                    false,
+                );
+                elide(
+                    &p,
+                    pos2(head.left() + 28., head.center().y),
+                    &title,
+                    13.,
+                    head.width() - 38.,
+                    WHITE,
+                );
+                self.session_pane(ui, s, body);
+                return;
+            }
+        }
+        p.label(
+            pos2(head.left() + 10., head.center().y),
+            Align2::LEFT_CENTER,
+            if words.is_empty() { "Name" } else { "Results" },
+            13.,
+            QUIET,
+        );
+        let rows = if words.is_empty() {
+            self.rows(d)
+        } else {
+            // Files the index finds later join the results by themselves.
+            if self.fl.browser.index.reading() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            self.results(d, &words)
+        };
+        let empty = match (&self.fl.browser.label, words.is_empty()) {
+            _ if !rows.is_empty() => None,
+            (_, false) => Some("No results"),
+            (Label::Folder(dir), true) if !dir.is_dir() => Some("This folder is missing"),
+            (Label::Folder(_), true) => Some("No audio files here"),
+            _ => None,
+        };
+        if let Some(text) = empty {
+            p.label(
+                pos2(body.left() + 10., body.top() + 18.),
+                Align2::LEFT_CENTER,
+                text,
+                13.,
+                QUIET,
+            );
+            return;
+        }
+        let mut acts = vec![];
+        ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+            // Only the rows in view are laid out, as a folder can hold
+            // thousands of samples.
+            ui.spacing_mut().item_spacing.y = 0.;
+            ScrollArea::vertical()
+                .id_salt(("browser-content", &self.fl.browser.label))
+                .auto_shrink([false, false])
+                .show_rows(ui, ROW, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        if let Some(act) = self.content_row(ui, body.width(), row) {
+                            acts.push((act, row.item.clone()));
+                        }
+                    }
+                });
+        });
+        for (act, item) in acts {
+            self.act(s, d, act, item);
+        }
+    }
+
+    /// One row of the content pane, and what the musician did to it.
+    fn content_row(&mut self, ui: &mut Ui, w: f32, row: &Row) -> Option<Use> {
+        let (r, response) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
+        self.pages.probe(&row.item.probe(), r.center());
+        let p = ui.painter().clone();
+        let picked = self.fl.browser.picked.as_ref() == Some(&row.item);
+        if picked {
+            p.block(r, 0, blend(PANEL, ACCENT, 0.24));
+        } else if response.hovered() && !row.quiet {
+            p.block(r, 0, LINE);
+        }
+        let mut x = r.left() + 8. + f32::from(row.depth) * 14.;
+        if let Some(open) = row.open {
+            p.label(
+                pos2(x + 5., r.center().y),
+                Align2::CENTER_CENTER,
+                if open {
+                    ph::CARET_DOWN
+                } else {
+                    ph::CARET_RIGHT
+                },
+                11.,
+                QUIET,
+            );
+        }
+        x += 14.;
+        if let Some(provider_id) = &row.brand {
+            agent::brand::paint(
+                &p,
+                pos2(x + 8., r.center().y),
+                15.,
+                provider_id.as_deref(),
+                false,
+            );
+        } else {
+            p.label(
+                pos2(x + 8., r.center().y),
+                Align2::CENTER_CENTER,
+                row.glyph,
+                14.,
+                if row.quiet { QUIET } else { rgb(0xd5d5db) },
+            );
+        }
+        let note_w = if row.note.is_empty() {
+            0.
+        } else {
+            (w * 0.4).min(130.)
+        };
+        elide(
+            &p,
+            pos2(x + 20., r.center().y),
+            &row.name,
+            13.,
+            r.right() - note_w - 6. - (x + 20.),
+            if row.quiet { QUIET } else { WHITE },
+        );
+        if !row.note.is_empty() {
+            p.with_clip_rect(rect(r.right() - note_w, r.top(), note_w - 6., ROW))
+                .label(
+                    pos2(r.right() - 8., r.center().y),
+                    Align2::RIGHT_CENTER,
+                    &row.note,
+                    12.,
+                    QUIET,
+                );
+        }
+        if row.quiet {
+            return None;
+        }
+        let mut act = None;
+        if response.drag_started() && row.item.loads() {
+            self.fl.browser.dragging = Some((row.item.clone(), row.name.clone(), row.glyph));
+        }
+        if response.clicked() {
+            // A double-click is two quick clicks on this row, as the
+            // system's is. Egui counts any two, or a third as a triple.
+            let now = ui.input(|i| i.time);
+            let quick = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            let again = self
+                .fl
+                .browser
+                .clicked
+                .take()
+                .is_some_and(|(item, at)| item == row.item && now - at < quick);
+            if !again {
+                self.fl.browser.clicked = Some((row.item.clone(), now));
+            }
+            act = Some(if again { Use::Load } else { Use::Pick });
+        }
+        if let Item::Sample(_) = row.item {
+            response.context_menu(|ui| {
+                let sampler = self
+                    .song
+                    .as_ref()
+                    .and_then(|s| s.pages.as_ref())
+                    .and_then(|d| d.view.rack.iter().find(|c| c.id == self.fl.channel))
+                    .is_some_and(|c| c.sampler);
+                let new = ui.button("Open in new channel");
+                self.pages
+                    .probe("browser-open-new-channel", new.rect.center());
+                if new.clicked() {
+                    act = Some(Use::NewChannel);
+                    ui.close_menu();
+                }
+                let send = ui.add_enabled(sampler, Button::new("Send to selected channel"));
+                self.pages
+                    .probe("browser-send-to-channel", send.rect.center());
+                if send.clicked() {
+                    act = Some(Use::Load);
+                    ui.close_menu();
+                }
+            });
+        }
+        act
+    }
+
+    /// What the selected label holds, as rows.
+    fn rows(&mut self, d: &Pages) -> Vec<Row> {
+        let open = |b: &State, item: &Item| b.unfolded.contains(item);
+        let voice = |name: &'static str, glyph: &'static str, depth: u8| {
+            Row::new(Item::Voice(name), name, glyph, depth)
+        };
+        let voices = || toolbar::VOICES.iter();
+        match self.fl.browser.label.clone() {
+            Label::Session => vec![],
+            Label::Sounds => voices()
+                .filter(|(_, kind, _)| *kind == "instrument")
+                .map(|(name, ..)| voice(name, ph::MUSIC_NOTES, 0))
+                .collect(),
+            Label::Drums => voices()
+                .filter(|(_, kind, voice)| *kind == "sampler" && voice.is_some())
+                .map(|(name, ..)| voice(name, ph::SQUARES_FOUR, 0))
+                .collect(),
+            Label::Instruments => {
+                // As Ableton's Instruments, by device: the Sampler, and the
+                // Starter instrument with its four voices.
+                let mut rows = vec![voice("Sampler", ph::WAVEFORM, 0)];
+                let starter = Item::Group("Starter");
+                let unfolded = open(&self.fl.browser, &starter);
+                let mut group = Row::new(starter, "Starter", ph::PIANO_KEYS, 0);
+                group.open = Some(unfolded);
+                rows.push(group);
+                if unfolded {
+                    rows.extend(
+                        voices()
+                            .filter(|(_, kind, _)| *kind == "instrument")
+                            .map(|(name, ..)| voice(name, ph::MUSIC_NOTES, 1)),
+                    );
+                }
+                rows
+            }
+            Label::Effects => mixer::EFFECTS
+                .iter()
+                .map(|(kind, name)| Row::new(Item::Effect(kind), *name, ph::WAVEFORM, 0))
+                .collect(),
+            Label::Project => self.project_rows(d),
+            Label::Folder(dir) => {
+                let mut rows = vec![];
+                self.folder_rows(&dir, 0, &mut rows);
+                rows
+            }
+        }
+    }
+
+    /// The current project, as FL Studio's: its patterns and channels,
+    /// and the song's changes in this session.
+    fn project_rows(&self, d: &Pages) -> Vec<Row> {
+        let mut rows = vec![];
+        let group = |rows: &mut Vec<Row>, name: &'static str, glyph| {
+            let item = Item::Group(name);
+            let open = self.fl.browser.unfolded.contains(&item);
+            let mut row = Row::new(item, name, glyph, 0);
+            row.open = Some(open);
+            rows.push(row);
+            open
+        };
+        if group(&mut rows, "Patterns", ph::MUSIC_NOTES) {
+            rows.extend(d.view.patterns.iter().map(|pattern| {
+                Row::new(
+                    Item::Pattern(pattern.id.clone()),
+                    &pattern.name,
+                    ph::MUSIC_NOTE,
+                    1,
+                )
+            }));
+        }
+        if group(&mut rows, "Channels", ph::DOTS_NINE) {
+            rows.extend(
+                d.view
+                    .rack
+                    .iter()
+                    .map(|c| Row::new(Item::Channel(c.id.clone()), &c.name, channel_glyph(c), 1)),
+            );
+        }
+        if group(&mut rows, "Changes", ph::CLOCK_COUNTER_CLOCKWISE) {
+            let history = self.agent.history();
+            if history.is_empty() {
+                let mut row = Row::new(
+                    Item::Change(0, 0),
+                    "Edits to this song will appear here.",
+                    "",
+                    1,
+                );
+                row.quiet = true;
+                rows.push(row);
+            }
+            for (i, entry) in history.iter().enumerate() {
+                for (line, text) in entry.lines().enumerate() {
+                    let mut row = Row::new(
+                        Item::Change(i, line),
+                        text,
+                        if line == 0 {
+                            ph::PENCIL_SIMPLE
+                        } else {
+                            ph::DOT
+                        },
+                        1 + u8::from(line > 0),
+                    );
+                    row.quiet = line > 0;
+                    rows.push(row);
+                }
+            }
+        }
+        rows
+    }
+
+    /// A folder's subfolders and audio files, and the open subfolders' in
+    /// turn.
+    fn folder_rows(&mut self, dir: &Path, depth: u8, rows: &mut Vec<Row>) {
+        let list = self
+            .fl
+            .browser
+            .listings
+            .entry(dir.to_owned())
+            .or_insert_with(|| listing(dir))
+            .clone();
+        for entry in list.iter() {
+            if entry.dir {
+                let item = Item::Folder(entry.path.clone());
+                let open = self.fl.browser.unfolded.contains(&item);
+                let mut row = Row::new(item, &entry.name, ph::FOLDER, depth);
+                row.open = Some(open);
+                rows.push(row);
+                if open && depth < DEPTH as u8 {
+                    self.folder_rows(&entry.path, depth + 1, rows);
+                }
+            } else {
+                rows.push(Row::new(
+                    Item::Sample(entry.path.clone()),
+                    &entry.name,
+                    ph::FILE_AUDIO,
+                    depth,
+                ));
+            }
+        }
+    }
+
+    /// What a search finds everywhere in the browser, as Ableton's Ctrl+F:
+    /// sessions, sounds, effects, the current project and the Places
+    /// folders' audio files, each with where it is from.
+    fn results(&self, d: &Pages, words: &str) -> Vec<Row> {
+        let has = |name: &str| name.to_lowercase().contains(words);
+        let found = |item: Item, name: &str, glyph, note: &str| {
+            let mut row = Row::new(item, name, glyph, 0);
+            row.note = note.into();
+            row
+        };
+        let mut rows = vec![];
+        for s in self.agent.sessions().iter().filter(|s| s.mentions(words)) {
+            let mut row = found(
+                Item::Session(s.id),
+                &s.title(),
+                ph::CHAT_CIRCLE_DOTS,
+                "Agents",
+            );
+            row.brand = Some(s.provider.as_ref().map(|p| p.id.clone()));
+            rows.push(row);
+        }
+        for (name, kind, voice) in toolbar::VOICES.iter().filter(|(n, ..)| has(n)) {
+            let (glyph, note) = match (*kind, voice) {
+                ("instrument", _) => (ph::MUSIC_NOTES, "Sounds"),
+                (_, Some(_)) => (ph::SQUARES_FOUR, "Drums"),
+                _ => (ph::WAVEFORM, "Instruments"),
+            };
+            rows.push(found(Item::Voice(name), name, glyph, note));
+        }
+        for (kind, name) in mixer::EFFECTS.iter().filter(|(_, n)| has(n)) {
+            rows.push(found(
+                Item::Effect(kind),
+                name,
+                ph::WAVEFORM,
+                "Audio effects",
+            ));
+        }
+        for pattern in d.view.patterns.iter().filter(|p| has(&p.name)) {
+            rows.push(found(
+                Item::Pattern(pattern.id.clone()),
+                &pattern.name,
+                ph::MUSIC_NOTE,
+                "Current project",
+            ));
+        }
+        for c in d.view.rack.iter().filter(|c| has(&c.name)) {
+            rows.push(found(
+                Item::Channel(c.id.clone()),
+                &c.name,
+                channel_glyph(c),
+                "Current project",
+            ));
+        }
+        for file in self.fl.browser.index.find(words) {
+            let place = self
+                .fl
+                .browser
+                .folders
+                .iter()
+                .find(|f| file.starts_with(f))
+                .map(|f| folder(f))
+                .unwrap_or_default();
+            rows.push(found(
+                Item::Sample(file.clone()),
+                &stem(&file),
+                ph::FILE_AUDIO,
+                &place,
+            ));
+        }
+        rows
+    }
+
+    /// What a click, a double-click or a menu does to a row.
+    fn act(&mut self, s: &Song, d: &Pages, act: Use, item: Item) {
+        self.fl.browser.picked = Some(item.clone());
+        match (act, item) {
+            (Use::Pick, item @ (Item::Group(_) | Item::Folder(_))) => {
+                let unfolded = &mut self.fl.browser.unfolded;
+                if !unfolded.remove(&item) {
+                    if let Item::Folder(dir) = &item {
+                        // A folder reads afresh when it opens.
+                        self.fl.browser.listings.remove(dir);
+                    }
+                    self.fl.browser.unfolded.insert(item);
+                }
+            }
+            (Use::Load, Item::Group(_) | Item::Folder(_)) => {}
+            (Use::Pick, Item::Sample(path)) => self.preview_sample(&path),
+            (Use::Pick, Item::Pattern(id)) => self.select_pattern(&id),
+            (Use::Load, Item::Pattern(id)) => {
+                self.select_pattern(&id);
+                self.open_window(Win::PianoRoll);
+            }
+            (Use::Pick, Item::Channel(id)) => self.select_channel(&id),
+            (Use::Load, Item::Channel(id)) => {
+                self.select_channel(&id);
+                self.open_window(Win::Channel(id));
+            }
+            (_, Item::Session(id)) => self.show_session(id),
+            (Use::Load, Item::Voice(name)) => self.add_voice(d, name, None),
+            (Use::Load, Item::Effect(kind)) => {
+                let insert = self.fl.insert.clone();
+                self.add_effect(d, &insert, kind, None);
+            }
+            // FL Studio's Enter: the selected Sampler takes the sample, or
+            // a new Sampler does.
+            (Use::Load, Item::Sample(path)) => {
+                let sampler = d
+                    .view
+                    .rack
+                    .iter()
+                    .find(|c| c.id == self.fl.channel && c.sampler)
+                    .map(|c| c.id.clone());
+                match sampler {
+                    Some(id) => self.channel_drop(s, d, &id, vec![path]),
+                    None => self.rack_drop(s, d, vec![path], None),
+                }
+            }
+            (Use::NewChannel, Item::Sample(path)) => self.rack_drop(s, d, vec![path], None),
+            _ => {}
+        }
+    }
+
+    /// A channel from Sounds, Drums or Instruments, as ADD › Channel adds
+    /// it, at a rack index or after the others.
+    fn add_voice(&mut self, d: &Pages, name: &str, at: Option<usize>) {
+        let Some((_, kind, voice)) = toolbar::VOICES.iter().find(|(n, ..)| *n == name) else {
+            return;
+        };
+        let mut cmd = json!({"op":"add_channel","kind":kind});
+        if let Some(voice) = voice {
+            cmd["voice"] = json!(voice);
+        }
+        if let Some(at) = at.filter(|at| *at < d.view.rack.len()) {
+            cmd["at"] = json!(at);
+        }
+        if let Some(group) = self.rack_group() {
+            cmd["group"] = json!(group);
+        }
+        self.fl_edit_later(cmd);
+    }
+
+    /// An effect into an insert's FX slot, replacing what it holds, or
+    /// into its first empty slot, as FL Studio's browser and plugin
+    /// picker load effects.
+    fn add_effect(&mut self, d: &Pages, insert: &str, kind: &str, slot: Option<usize>) {
+        let slots = d
+            .view
+            .mixer
+            .iter()
+            .find(|m| m.key == insert)
+            .map(|m| m.slots.clone())
+            .unwrap_or_default();
+        let filled = |i: usize| slots.get(i).is_some_and(Option::is_some);
+        match slot.or_else(|| (0..FX_SLOTS).find(|i| !filled(*i))) {
+            Some(i) if filled(i) => self.fl_edit_later(
+                json!({"op":"replace_effect","insert":insert,"slot":i + 1,"kind":kind}),
+            ),
+            Some(i) => self
+                .fl_edit_later(json!({"op":"add_effect","insert":insert,"kind":kind,"slot":i + 1})),
+            None => self.status = format!("{} has no empty effect slot", insert_label(d, insert)),
+        }
+    }
+
+    /// Plays a WAV in the browser on its own, as FL Studio's browser does
+    /// on a click, while the song is stopped. Like FL Studio's, it stops
+    /// after five seconds.
+    fn preview_sample(&mut self, path: &Path) {
+        let wav = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "wav" | "wave"));
+        if !wav || (self.playing && !self.playing_file) {
+            return;
+        }
+        if self.playing {
+            self.stop();
+        }
+        self.start_transport(true);
+        self.fl.browser.preview = Some(Instant::now());
+        self.send(json!({"op":"play_file","path":path}));
+    }
+
+    /// Ends a sample's preview after FL Studio's five seconds, even with
+    /// the browser hidden.
+    pub(super) fn stop_preview(&mut self) {
+        let Some(since) = self.fl.browser.preview else {
+            return;
+        };
+        if !self.playing_file {
+            self.fl.browser.preview = None;
+        } else if since.elapsed() >= PREVIEW {
+            self.fl.browser.preview = None;
+            self.send(json!({"op":"stop"}));
+        } else {
+            self.ctx.request_repaint_after(PREVIEW - since.elapsed());
+        }
+    }
+
+    /// The browser's right edge: snaps at `LEAST`, collapses to the left
+    /// rail past half `LEAST`, snaps back open when dragged right past half
+    /// `LEAST`, and right-clicks between its current and alternate size as
+    /// in FL Studio.
+    fn edge_divider(&mut self, ui: &mut Ui, r: Rect) -> Response {
+        let (x, pressed) = ui.input(|i| {
+            (
+                i.pointer.interact_pos().map(|p| p.x),
+                i.pointer.press_origin().map(|p| p.x),
+            )
+        });
+        let grab = if self.fl.browser.collapsed {
+            Rect::from_min_max(r.min, pos2(r.right() + GRAB, r.bottom()))
+        } else {
+            Rect::from_min_max(
+                pos2(r.right() - GRAB, r.top()),
+                pos2(r.right() + GRAB, r.bottom()),
+            )
+        };
+        let response = ui
+            .interact(grab, Id::new("browser-edge"), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::ResizeHorizontal);
+        self.pages.probe("browser-edge", grab.center());
+        if response.hovered() || response.dragged() {
+            self.hint("Resize browser   Right-click: Alternate size");
+        }
+        if response.secondary_clicked() {
+            let screen = ui.ctx().screen_rect().width();
+            self.toggle_browser_alternate(screen);
+            return response;
+        }
+        if response.drag_started_by(PointerButton::Primary) {
+            if let Some(from) = pressed {
+                let (start_w, before) = if self.fl.browser.collapsed {
+                    ((from - r.left()).max(0.), Size::Collapsed)
+                } else {
+                    (r.width(), Size::Open(r.width()))
+                };
+                self.fl.browser.resizing = Some(Divider::Edge(from, start_w, before));
+            }
+        }
+        if response.dragged_by(PointerButton::Primary) {
+            if let (Some(x), Some(Divider::Edge(from, start_w, _))) = (x, self.fl.browser.resizing)
+            {
+                let screen = ui.ctx().screen_rect().width();
+                let max_w = (screen * 0.5).max(LEAST);
+                let min_w = LEAST.min(max_w);
+                let raw = start_w + x - from;
+                if raw < min_w * 0.5 {
+                    self.fl.browser.collapsed = true;
+                } else {
+                    self.fl.browser.collapsed = false;
+                    self.fl.browser.width = raw.clamp(min_w, max_w);
+                }
+            }
+        }
+        if response.drag_stopped_by(PointerButton::Primary) {
+            if let Some(Divider::Edge(_, _, before)) = self.fl.browser.resizing.take() {
+                let after = if self.fl.browser.collapsed {
+                    if let Size::Open(w) = before {
+                        self.fl.browser.width = w;
+                    }
+                    Size::Collapsed
+                } else {
+                    Size::Open(self.fl.browser.width)
+                };
+                if after != before {
+                    self.fl.browser.alternate = Some(before);
+                }
+                self.remember_browser();
+            }
+        }
+        response
+    }
+
+    /// Right-click on the browser edge toggles between the current width
+    /// and the alternate size (the previous width, or collapsed).
+    fn toggle_browser_alternate(&mut self, screen: f32) {
+        let max_w = (screen * 0.5).max(LEAST);
+        let min_w = LEAST.min(max_w);
+        let current = if self.fl.browser.collapsed {
+            Size::Collapsed
+        } else {
+            Size::Open(self.fl.browser.width.clamp(min_w, max_w))
+        };
+        let target = match self.fl.browser.alternate {
+            Some(alt) if alt != current => alt,
+            _ if self.fl.browser.collapsed => Size::Open(self.fl.browser.width.clamp(min_w, max_w)),
+            _ => Size::Collapsed,
+        };
+        self.fl.browser.alternate = Some(current);
+        match target {
+            Size::Collapsed => self.fl.browser.collapsed = true,
+            Size::Open(w) => {
+                self.fl.browser.collapsed = false;
+                self.fl.browser.width = w.clamp(min_w, max_w);
+            }
+        }
+        self.fl.browser.dragging = None;
+        self.fl.browser.resizing = None;
+        self.remember_browser();
+    }
+
+    /// The browser's right edge and the line between its panes, which the
+    /// musician drags, as in FL Studio and Ableton Live.
+    fn dividers(&mut self, ui: &mut Ui, r: Rect, split: f32) {
+        let edge = self.edge_divider(ui, r);
+        let rule = if edge.dragged() {
+            ACCENT
+        } else if edge.hovered() {
+            QUIET
+        } else {
+            LINE
+        };
+        ui.painter().rule(r.right_top(), r.right_bottom(), rule);
+
+        let (x, pressed) = ui.input(|i| {
+            (
+                i.pointer.interact_pos().map(|p| p.x),
+                i.pointer.press_origin().map(|p| p.x),
+            )
+        });
+        let grab = Rect::from_min_max(pos2(split - GRAB, r.top()), pos2(split + GRAB, r.bottom()));
+        let response = ui
+            .interact(grab, Id::new("browser-split"), Sense::drag())
+            .on_hover_cursor(CursorIcon::ResizeHorizontal);
+        self.pages.probe("browser-split", grab.center());
+        if response.drag_started() {
+            // From where the press was, so the divider stays under it.
+            if let Some(x) = pressed {
+                self.fl.browser.resizing = Some(Divider::Split(x, split - r.left()));
+            }
+        }
+        if response.dragged() {
+            if let (Some(x), Some(Divider::Split(from, side))) = (x, self.fl.browser.resizing) {
+                self.fl.browser.split =
+                    (side + x - from).clamp(LEAST_SIDEBAR, r.width() - LEAST_CONTENT);
+            }
+        }
+        if response.drag_stopped() {
+            self.fl.browser.resizing = None;
+            self.remember_browser();
+        }
+    }
+
+    /// While an item is dragged out of the browser its name follows the
+    /// pointer. Let go over a window and it loads there: a channel on the
+    /// Channel rack, an effect on a Mixer strip or slot, a sample on the
+    /// Channel rack, the Playlist or a Sampler's window. Esc lets go of it.
+    fn drag_onto_windows(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
+        let Some((item, name, glyph)) = self.fl.browser.dragging.clone() else {
+            return;
+        };
+        let (at, down, escape) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.primary_down(),
+                i.key_pressed(Key::Escape),
+            )
+        });
+        if escape {
+            self.fl.browser.dragging = None;
+            return;
+        }
+        let Some(at) = at else {
+            return;
+        };
+        let target = self.drop_target(d, &item, at);
+        if !down {
+            self.fl.browser.dragging = None;
+            if let Some(win) = target {
+                self.browser_drop(s, d, item, win, at);
+            }
+            return;
+        }
+        ui.ctx().set_cursor_icon(if target.is_some() {
+            CursorIcon::Copy
+        } else {
+            CursorIcon::NoDrop
+        });
+        let p = ui
+            .ctx()
+            .layer_painter(LayerId::new(Order::Tooltip, Id::new("browser-drag")));
+        let text = p.layout_no_wrap(name, FontId::proportional(13.), WHITE);
+        let tag = Rect::from_min_size(at + vec2(14., 10.), vec2(text.size().x + 34., ROW));
+        p.rect_filled(tag, 4, HEADER);
+        p.rect_stroke(
+            tag,
+            4,
+            Stroke::new(1_f32, if target.is_some() { ACCENT } else { LINE }),
+            StrokeKind::Inside,
+        );
+        p.label(
+            pos2(tag.left() + 14., tag.center().y),
+            Align2::CENTER_CENTER,
+            glyph,
+            13.,
+            rgb(0xd5d5db),
+        );
+        p.galley(
+            pos2(tag.left() + 26., tag.center().y - text.size().y / 2.),
+            text,
+            WHITE,
+        );
+    }
+
+    /// The window under the pointer that takes the item, if any.
+    fn drop_target(&self, d: &Pages, item: &Item, at: Pos2) -> Option<Win> {
+        let win = self.fl.windows.at(&self.ctx, at)?;
+        let takes = match (item, &win) {
+            (Item::Voice(_), Win::ChannelRack) => true,
+            (Item::Sample(_), Win::ChannelRack | Win::Playlist) => true,
+            (Item::Sample(_), Win::Channel(id)) => {
+                d.view.rack.iter().any(|c| c.id == *id && c.sampler)
+            }
+            (Item::Effect(_), Win::Mixer) => {
+                self.fl.mixer.drops.iter().any(|(r, ..)| r.contains(at))
+            }
+            _ => false,
+        };
+        takes.then_some(win)
+    }
+
+    fn browser_drop(&mut self, s: &Song, d: &Pages, item: Item, win: Win, at: Pos2) {
+        match (item, win) {
+            (Item::Voice(name), Win::ChannelRack) => {
+                let index = self.rack_drop_index(d, at);
+                self.add_voice(d, name, Some(index));
+            }
+            (Item::Sample(path), Win::ChannelRack) => self.rack_drop(s, d, vec![path], Some(at)),
+            (Item::Sample(path), Win::Playlist) => self.playlist_drop(s, d, vec![path], Some(at)),
+            (Item::Sample(path), Win::Channel(id)) => self.channel_drop(s, d, &id, vec![path]),
+            (Item::Effect(kind), Win::Mixer) => {
+                let spot = self
+                    .fl
+                    .mixer
+                    .drops
+                    .iter()
+                    .find(|(r, ..)| r.contains(at))
+                    .map(|(_, insert, slot)| (insert.clone(), *slot));
+                if let Some((insert, slot)) = spot {
+                    self.add_effect(d, &insert, kind, slot);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Files dropped on the browser from another program: a folder joins
+    /// Places, as in FL Studio and Ableton, and audio joins the shown
+    /// session's message.
+    pub(super) fn browser_files(&mut self, files: Vec<PathBuf>) {
+        let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
+            files.into_iter().partition(|f| f.is_dir());
+        if let Some(last) = folders.last().cloned() {
+            for dir in folders {
+                if !self.fl.browser.folders.contains(&dir) {
+                    self.fl.browser.folders.push(dir);
+                }
+            }
+            self.browse(Label::Folder(last));
+            self.remember_browser();
+        }
+        if !files.is_empty() && self.fl.browser.shows_session() && self.agent.shown().is_some() {
+            self.attach(files);
+        }
+    }
+}
+
+/// What the musician did to a content row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Use {
+    /// A click: select, open a folder, preview a sample.
+    Pick,
+    /// A double-click: load it, as FL Studio's and Ableton's browsers do.
+    Load,
+    /// Open in new channel, from a sample's menu.
+    NewChannel,
+}
+
+/// Text cut to a width with an ellipsis, as a browser row shows a long name.
+fn elide(p: &Painter, at: Pos2, text: &str, size: f32, width: f32, color: Color32) {
+    let mut job =
+        text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+    job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
+    let galley = p.layout_job(job);
+    let top = at.y - galley.size().y / 2.;
+    p.galley(pos2(at.x, top), galley, color);
+}
+
+/// A section's heading in the sidebar, as Ableton's "Places".
+fn heading(ui: &mut Ui, w: f32, text: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, HEADING), Sense::hover());
+    ui.painter().bold(
+        pos2(r.left() + 10., r.bottom() - 9.),
+        Align2::LEFT_CENTER,
+        text,
+        12.,
+        QUIET,
+    );
+}
+
+/// An agent session row in the sidebar, painted with its harness icon (or
+/// offline file icon) as Orca's sidebar shows each agent's mark.
+fn session_side_row(
+    ui: &mut Ui,
+    w: f32,
+    provider_id: Option<&str>,
+    text: &str,
+    on: bool,
+) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    if on {
+        p.block(r, 0, blend(PANEL, ACCENT, 0.24));
+    } else if response.hovered() {
+        p.block(r, 0, LINE);
+    }
+    agent::brand::paint(
+        p,
+        pos2(r.left() + 18., r.center().y),
+        15.,
+        provider_id,
+        false,
+    );
+    elide(
+        p,
+        pos2(r.left() + 32., r.center().y),
+        text,
+        13.,
+        w - 54.,
+        WHITE,
+    );
+    response
+}
+
+/// A label in the sidebar: its icon and its name, lit while selected.
+fn side_row(
+    ui: &mut Ui,
+    w: f32,
+    glyph: &str,
+    text: &str,
+    on: bool,
+    tint: Option<Color32>,
+) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let p = ui.painter();
+    if on {
+        p.block(r, 0, blend(PANEL, ACCENT, 0.24));
+    } else if response.hovered() {
+        p.block(r, 0, LINE);
+    }
+    let ink = tint.unwrap_or(WHITE);
+    p.label(
+        pos2(r.left() + 18., r.center().y),
+        Align2::CENTER_CENTER,
+        glyph,
+        14.,
+        if on {
+            ACCENT
+        } else {
+            tint.unwrap_or(rgb(0xd5d5db))
+        },
+    );
+    elide(
+        p,
+        pos2(r.left() + 32., r.center().y),
+        text,
+        13.,
+        w - 54.,
+        ink,
+    );
+    response
+}

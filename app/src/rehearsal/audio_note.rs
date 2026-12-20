@@ -67,7 +67,7 @@ fn hum(path: &std::path::Path) {
 
 // Record into note `i` until live bars appear, then stop. Returns the frames added.
 fn take(d: &mut Desktop, control: &str, i: usize) -> usize {
-    let length = |a: &Studio| a.agent.notes.get(i).map_or(0, |n| n.note.samples.len());
+    let length = |a: &Studio| a.agent.notes().get(i).map_or(0, |n| n.note.samples.len());
     let before = length(&d.app);
     click(d, control);
     // The microphone never hands the press to the request box underneath.
@@ -75,12 +75,12 @@ fn take(d: &mut Desktop, control: &str, i: usize) -> usize {
     // Live bars show the paced helper delivering audio before Stop.
     d.wait(|a| {
         a.agent
-            .notes
+            .notes()
             .get(i)
             .is_some_and(|n| n.bars().len() > before / 2400 + 2)
     });
     click(d, &format!("note-right-{i}"));
-    d.wait(|a| a.agent.notes.get(i).is_some_and(|n| !n.recording()));
+    d.wait(|a| a.agent.notes().get(i).is_some_and(|n| !n.recording()));
     let after = length(&d.app);
     assert!(after > before);
     after - before
@@ -97,9 +97,17 @@ fn text_at(d: &mut Desktop, s: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("Missing {s}"))
 }
 
+/// Opens After Hours with a fresh offline session showing in the browser.
+fn open_session() -> Desktop {
+    let mut d = open();
+    d.app.create_session(String::new(), None);
+    d.frame(vec![]);
+    d
+}
+
 #[test]
 fn audio_notes_record_continue_play_and_save_with_a_request() {
-    let mut d = open();
+    let mut d = open_session();
     let source = d.dir.path().join("hum.wav");
     hum(&source);
     let expected = Note::read(&source).unwrap();
@@ -112,7 +120,7 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
     let first = take(&mut d, "record-note", 0);
     let more = take(&mut d, "note-continue-0", 0);
     let second = take(&mut d, "record-note", 1);
-    let notes: Vec<Note> = d.app.agent.notes.iter().map(|n| n.note.clone()).collect();
+    let notes: Vec<Note> = d.app.agent.notes().iter().map(|n| n.note.clone()).collect();
     assert_eq!(notes.len(), 2);
     assert_eq!(notes[0].samples[..first], expected.samples[..first]);
     assert_eq!(notes[0].samples[first..], expected.samples[..more]);
@@ -155,10 +163,10 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
         .keys()
         .all(|f| !f.contains(".note-")));
     // Delete removes only that note's private recording.
-    let folder = d.app.agent.notes[0].file.parent().unwrap().to_owned();
-    let kept = d.app.agent.notes[1].file.clone();
+    let folder = d.app.agent.notes()[0].file.parent().unwrap().to_owned();
+    let kept = d.app.agent.notes()[1].file.clone();
     click(&mut d, "note-right-0");
-    assert_eq!(d.app.agent.notes.len(), 1);
+    assert_eq!(d.app.agent.notes().len(), 1);
     assert!(!folder.exists() && kept.exists());
 }
 
@@ -185,7 +193,7 @@ fn error(d: &mut Desktop) -> String {
 
 #[test]
 fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
-    let mut d = open();
+    let mut d = open_session();
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save - vec2(0., 80.));
     d.frame(vec![Input::Text("Widen the chorus".into())]);
@@ -252,23 +260,24 @@ fn shows(output: &FullOutput, s: &str) -> bool {
 
 #[test]
 fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
-    let mut d = open();
+    let mut d = open_session();
     let root = d.dir.path().to_owned();
     let groove = root.join("Groove.wav");
     let tail = root.join("Tail.wav");
     hum(&groove);
     hum(&tail);
-    // The Agent window on the right, and the Piano roll in the middle.
-    let pane = pos2(1380., 300.);
-    let playlist = pos2(700., 420.);
+    // The session in the browser on the left, and the Piano roll in the
+    // middle.
+    let pane = d.app.fl.browser.rect.center();
+    let playlist = d.on(&crate::windows::Win::PianoRoll);
     let names = |d: &Desktop| -> Vec<Option<String>> {
-        d.app.agent.notes.iter().map(|n| n.name.clone()).collect()
+        d.app.agent.notes().iter().map(|n| n.name.clone()).collect()
     };
     // The paperclip opens the system picker, supplied here.
     d.app.probes.wav_path = Some(groove.clone());
     click(&mut d, "attach-note");
     assert_eq!(names(&d), [Some("Groove.wav".into())]);
-    // Dragging over the pane shows where the files will go.
+    // Dragging over the session shows where the files will go.
     let hint = "Drop audio to attach it to your message";
     assert!(shows(
         &files(&mut d, Some(pane), std::slice::from_ref(&tail), false),
@@ -280,9 +289,9 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     ));
     // A drop on another window is not an audio note.
     files(&mut d, Some(playlist), std::slice::from_ref(&tail), true);
-    assert_eq!(d.app.agent.notes.len(), 1);
+    assert_eq!(d.app.agent.notes().len(), 1);
     saved(&mut d);
-    // A drop on the pane, or one with no known position, attaches every file.
+    // A drop on the session, or one with no known position, attaches every file.
     files(&mut d, Some(pane), &[tail.clone(), groove.clone()], true);
     files(&mut d, None, std::slice::from_ref(&tail), true);
     assert_eq!(
@@ -296,7 +305,7 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("Idea.mp3")));
     d.app.dialog = Dialog::None;
     assert_eq!(std::fs::read(&mp3).unwrap(), b"ID3");
-    assert_eq!(d.app.agent.notes.len(), 4);
+    assert_eq!(d.app.agent.notes().len(), 4);
     // Attached audio travels like a recording, as a mono copy beside the request.
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save);
@@ -316,7 +325,7 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
 
 #[test]
 fn replies_show_their_markdown_formatted() {
-    let mut d = open();
+    let mut d = open_session();
     d.app
         .agent
         .post(&json!({"harness":"Codex","model":"GPT-6.3 Astra",
@@ -338,7 +347,7 @@ fn replies_show_their_markdown_formatted() {
 
 #[test]
 fn replies_stream_in_while_the_harness_works() {
-    let mut d = open();
+    let mut d = open_session();
     d.app
         .agent
         .post(&json!({"harness":"Gemini","model":"Gemini 3.8 Flash",

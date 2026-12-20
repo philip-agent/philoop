@@ -115,11 +115,15 @@ pub(super) fn grow(d: &mut Desktop, width: f32, height: f32) {
     let r = d.app.fl.windows.rect(&Win::ChannelRack).unwrap();
     let from = r.max - vec2(3., 3.);
     let to = r.min + vec2(width, height) - vec2(3., 3.);
+    // Alt keeps the edges from snapping to the windows beside the rack.
+    d.app.probes.modifiers = Modifiers::ALT;
     d.motion(from);
     d.button(from, true);
-    d.motion(from + (to - from) * 0.5);
+    // Out past the drag threshold first, so a small resize is a drag too.
+    d.motion(from + vec2(40., 40.));
     d.motion(to);
     d.button(to, false);
+    d.app.probes.modifiers = Modifiers::NONE;
     for _ in 0..3 {
         d.frame(vec![]);
     }

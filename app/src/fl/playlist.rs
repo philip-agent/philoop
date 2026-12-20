@@ -3966,16 +3966,9 @@ impl Studio {
                 format!("Pattern clip properties — {}", pattern_name(d, pattern))
             }
         };
-        Window::new(title)
-            .id(Id::new("playlist-clip-props"))
-            .order(Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        let modal = crate::modal::Modal::new(Id::new("playlist-clip-props"), title)
+            .min_width(300.)
             .show(ui.ctx(), |ui| {
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    open = false;
-                }
                 match &mut props {
                     ClipProps::Audio {
                         gain_db,
@@ -4168,6 +4161,9 @@ impl Studio {
                     });
                 });
             });
+        if modal.dismissed {
+            open = false;
+        }
         if save {
             self.commit_clip_props(d, props);
         } else if open {
@@ -5533,6 +5529,7 @@ impl Studio {
     /// track reorder/clone, zoom presets and markers.
     fn playlist_keys(&mut self, ui: &Ui, bar: &TitleBar, s: &Song, d: &Pages, v: &View) {
         if !bar.focused()
+            || self.editing_paused()
             || ui.ctx().wants_keyboard_input()
             || self.fl.playlist.rename.is_some()
             || self.fl.playlist.props.is_some()

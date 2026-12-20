@@ -4,6 +4,7 @@ use bridge::{Catalog, Provider};
 use rfd::FileDialog;
 use std::{path::Path, time::Instant};
 
+pub(crate) mod brand;
 mod context;
 mod markdown;
 mod picker;
@@ -59,43 +60,40 @@ fn bars(p: &Painter, wave: Rect, peaks: &[f32], recording: bool, played: Option<
     }
 }
 
-#[derive(Default)]
-pub struct Agent {
-    pub running: bool,
-    // Send was clicked and the harness is checking the message. It runs as
-    // soon as the check succeeds.
-    pub sending: bool,
-    // The Agent window shows this song's changes in place of the conversation.
-    pub(crate) changes: bool,
-    history: Vec<String>,
+/// One conversation with the agent about the open song, with a composer and
+/// harness choice of its own. Created explicitly through the New session modal
+/// and listed under Agents in the browser. Sessions last until another song
+/// opens or Philoop quits, and never enter the song.
+pub(crate) struct Session {
+    pub(crate) id: u64,
+    /// Optional custom name given in the New session modal.
+    name: String,
+    /// The harness, model and reasoning effort chosen for this session, or
+    /// `None` for a file-only (offline) request session.
+    pub(crate) provider: Option<Provider>,
     request: String,
     // Recorded attachments in order. They go with Send or Save file, never alone.
-    pub notes: Vec<AudioNote>,
-    pub input: Input,
-    // This song's conversation, and the context of the message being sent.
+    notes: Vec<AudioNote>,
     turns: Vec<Turn>,
+    // The context of the message being sent.
     context: Option<String>,
-    // The audio note file playing on the output, and since when.
-    playing: Option<(PathBuf, Instant)>,
-    catalog: Catalog,
-    selected: Option<Provider>,
-    models: std::collections::HashMap<String, String>,
-    efforts: std::collections::HashMap<String, String>,
-    custom_models: std::collections::HashMap<String, String>,
-    custom_open: std::collections::HashMap<String, bool>,
-    scanning: bool,
-    installing: Option<String>,
-    notice: Option<(bool, String)>,
-    whole_for: Option<Scope>,
 }
 
-impl Agent {
-    pub fn new() -> Self {
-        Self::default()
+impl Session {
+    fn new(id: u64, name: String, provider: Option<Provider>) -> Self {
+        Self {
+            id,
+            name,
+            provider,
+            request: String::new(),
+            notes: vec![],
+            turns: vec![],
+            context: None,
+        }
     }
 
-    /// Stop any recording and wait for it. Empty takes leave no note.
-    pub fn finish_recording(&mut self) -> Option<String> {
+    /// Stop its recording and wait for it. Empty takes leave no note.
+    fn finish_recording(&mut self) -> Option<String> {
         let mut error = None;
         for note in &mut self.notes {
             if let Some(e) = note.finish() {
@@ -106,33 +104,8 @@ impl Agent {
         error
     }
 
-    pub fn recording(&self) -> bool {
+    fn recording(&self) -> bool {
         self.notes.iter().any(AudioNote::recording)
-    }
-
-    /// Clear the draft and conversation when another song opens. A recording
-    /// in progress stops first, so the microphone never stays open out of view.
-    pub fn switch(&mut self) -> Option<String> {
-        let error = self.finish_recording();
-        self.playing = None;
-        self.context = None;
-        self.whole_for = None;
-        self.request.clear();
-        self.notes.clear();
-        self.turns.clear();
-        self.history.clear();
-        error
-    }
-
-    /// The composer text and the length of the conversation.
-    #[cfg(test)]
-    pub fn draft(&self) -> (&str, usize) {
-        (&self.request, self.turns.len())
-    }
-
-    #[cfg(test)]
-    pub fn choose(&mut self, provider: Provider) {
-        self.selected = Some(provider);
     }
 
     /// The finished notes' files, in order. Recording must stop before a request.
@@ -152,9 +125,228 @@ impl Agent {
         }
         cmd
     }
+}
+
+/// Transient form state for the New session modal.
+#[derive(Default)]
+pub(crate) struct NewSession {
+    /// Selected harness ID in the modal (`None` uses the last-used or first
+    /// installed harness as the form's default without granting permission).
+    pub(crate) provider: Option<String>,
+    /// File-only (offline) request session instead of launching a harness.
+    pub(crate) offline: bool,
+    /// Optional session name.
+    pub(crate) name: String,
+    /// Filter query inside the unified harness/model popover.
+    pub(crate) search: String,
+    /// True when Install… was opened from the New session modal so Back
+    /// returns here rather than the general harness picker.
+    pub(crate) installing: bool,
+}
+
+#[derive(Default)]
+pub struct Agent {
+    /// A harness run is active. One session runs at a time.
+    pub running: bool,
+    // Send was clicked and the harness is checking the message. It runs as
+    // soon as the check succeeds.
+    pub sending: bool,
+    // This song's edits in this session, newest first, which the browser
+    // shows under Current project.
+    history: Vec<String>,
+    // This song's created sessions, oldest first. Empty until created.
+    sessions: Vec<Session>,
+    // The session the browser shows, by ID.
+    shown: Option<u64>,
+    // The session whose message is being checked or run.
+    busy: Option<u64>,
+    // The last session's ID.
+    made: u64,
+    pub(crate) draft_session: NewSession,
+    pub input: Input,
+    // The audio note file playing on the output, and since when.
+    playing: Option<(PathBuf, Instant)>,
+    catalog: Catalog,
+    selected: Option<Provider>,
+    models: std::collections::HashMap<String, String>,
+    efforts: std::collections::HashMap<String, String>,
+    custom_models: std::collections::HashMap<String, String>,
+    custom_open: std::collections::HashMap<String, bool>,
+    scanning: bool,
+    installing: Option<String>,
+    notice: Option<(bool, String)>,
+    whole_for: Option<Scope>,
+}
+
+impl Agent {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Create a session with its chosen harness (or offline) and show it.
+    pub(crate) fn create_session(&mut self, name: String, provider: Option<Provider>) -> u64 {
+        self.made += 1;
+        self.sessions
+            .push(Session::new(self.made, name.trim().to_owned(), provider));
+        self.shown = Some(self.made);
+        self.made
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_session(&mut self) -> u64 {
+        let provider = self.selected.clone();
+        self.create_session(String::new(), provider)
+    }
+
+    /// The sessions, oldest first.
+    pub(crate) fn sessions(&self) -> &[Session] {
+        &self.sessions
+    }
+
+    /// The session the browser shows, if one exists.
+    pub(crate) fn shown(&self) -> Option<&Session> {
+        let id = self.shown?;
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn shown_mut(&mut self) -> Option<&mut Session> {
+        let id = self.shown?;
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Show another session. A recording in the one leaving view stops, so
+    /// the microphone never records out of view.
+    pub(crate) fn show(&mut self, id: u64) -> Option<String> {
+        if self.shown == Some(id) || !self.sessions.iter().any(|s| s.id == id) {
+            return None;
+        }
+        let error = self.finish_recording();
+        self.shown = Some(id);
+        error
+    }
+
+    /// The session whose message is being checked or run.
+    pub(crate) fn busy(&self) -> Option<u64> {
+        self.busy.filter(|_| self.running || self.sending)
+    }
+
+    /// Delete a session that isn't running. The next one shows in its
+    /// place, or none when it was the last.
+    pub(crate) fn delete_session(&mut self, id: u64) -> bool {
+        if self.busy() == Some(id) {
+            return false;
+        }
+        let Some(i) = self.sessions.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        self.sessions.remove(i);
+        if self.sessions.is_empty() {
+            self.shown = None;
+        } else if self.shown == Some(id) {
+            self.shown = Some(self.sessions[i.min(self.sessions.len() - 1)].id);
+        }
+        true
+    }
+
+    /// The session that gets what a run reports: the one that sent it.
+    fn sender(&mut self) -> Option<&mut Session> {
+        let id = self.busy.or(self.shown)?;
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// The check of a message ended without a run.
+    pub(crate) fn unsend(&mut self) {
+        self.sending = false;
+        if !self.running {
+            self.busy = None;
+        }
+    }
+
+    /// The shown session's audio notes, in order.
+    pub fn notes(&self) -> &[AudioNote] {
+        self.shown().map_or(&[], |s| s.notes.as_slice())
+    }
+
+    /// Stop any recording and wait for it. Empty takes leave no note.
+    pub fn finish_recording(&mut self) -> Option<String> {
+        let mut error = None;
+        for session in &mut self.sessions {
+            if let Some(e) = session.finish_recording() {
+                error.get_or_insert(e);
+            }
+        }
+        error
+    }
+
+    pub fn recording(&self) -> bool {
+        self.sessions.iter().any(Session::recording)
+    }
+
+    /// Clear the sessions and drafts when another song opens. A recording
+    /// in progress stops first, so the microphone never stays open out of view.
+    pub fn switch(&mut self) -> Option<String> {
+        let error = self.finish_recording();
+        self.playing = None;
+        self.whole_for = None;
+        self.busy = None;
+        self.sessions.clear();
+        self.shown = None;
+        self.history.clear();
+        error
+    }
+
+    /// This song's edits in this session, newest first.
+    pub(crate) fn history(&self) -> &[String] {
+        &self.history
+    }
+
+    /// The shown session's composer text and the length of its conversation.
+    #[cfg(test)]
+    pub fn draft(&self) -> (&str, usize) {
+        match self.shown() {
+            Some(s) => (&s.request, s.turns.len()),
+            None => ("", 0),
+        }
+    }
+
+    /// Type into the shown session's composer (creating a session in unit
+    /// tests if none exists yet).
+    #[cfg(test)]
+    pub fn write(&mut self, text: &str) {
+        if self.shown.is_none() {
+            self.new_session();
+        }
+        self.shown_mut().unwrap().request = text.into();
+    }
+
+    #[cfg(test)]
+    pub fn choose(&mut self, provider: Provider) {
+        self.selected = Some(provider.clone());
+        if let Some(s) = self.shown_mut() {
+            s.provider = Some(provider);
+        }
+    }
+
+    fn active_provider(&self) -> Option<&Provider> {
+        match self.shown() {
+            Some(s) => s.provider.as_ref(),
+            None => self.selected.as_ref(),
+        }
+    }
+
+    fn attachments(&self) -> Vec<&Path> {
+        self.shown().map_or_else(Vec::new, Session::attachments)
+    }
+
+    fn compose(&self, scope: &Scope) -> Value {
+        match self.shown() {
+            Some(s) => s.compose(scope),
+            None => scope.request(""),
+        }
+    }
 
     fn review_request(&self, scope: &Scope) -> Option<Value> {
-        let item = self.selected.as_ref()?;
+        let item = self.active_provider()?;
         let mut cmd = self.compose(scope);
         cmd["op"] = json!("review");
         cmd["provider"] = json!(item.id);
@@ -265,7 +457,7 @@ impl Agent {
         if let Some(name) = &self.installing {
             return format!("Installing {name}…");
         }
-        if let Some(item) = &self.selected {
+        if let Some(item) = self.active_provider() {
             return format!("{}   ·   {}", item.name, item.display_model());
         }
         let count = self
@@ -288,7 +480,10 @@ impl Studio {
             self.dialog = Dialog::Error("Stop recording the audio note first.".into());
             return;
         }
-        if self.agent.request.trim().is_empty() && self.agent.attachments().is_empty() {
+        let Some(shown) = self.agent.shown() else {
+            return;
+        };
+        if shown.request.trim().is_empty() && self.agent.attachments().is_empty() {
             self.dialog = Dialog::Error("Write a request or record an audio note first.".into());
             return;
         }
@@ -317,20 +512,32 @@ impl Studio {
             if self.agent.sending {
                 return;
             }
+            if self.agent.running {
+                self.dialog = Dialog::Error(
+                    "Another agent session is running. Wait for it to finish or stop it first."
+                        .into(),
+                );
+                return;
+            }
             if self.exporting {
                 self.dialog = Dialog::Error("Let the WAV export finish first.".into());
                 return;
             }
             // Label the message with what it was about once it is sent.
             let (detail, span) = scope.detail(s);
-            self.agent.context = Some(if *scope == Scope::Song {
-                format!("Whole song   ·   {span}")
-            } else {
-                format!("{detail}   ·   {span}")
-            });
+            let shown_id = self.agent.shown;
+            if let Some(shown) = self.agent.shown_mut() {
+                shown.context = Some(if *scope == Scope::Song {
+                    format!("Whole song   ·   {span}")
+                } else {
+                    format!("{detail}   ·   {span}")
+                });
+            }
             // The click is the musician's permission to run the harness. The
-            // worker checks the message first, then `send_checked` runs it.
+            // worker checks the message first, then `send_checked` runs it in
+            // this session.
             self.agent.sending = true;
+            self.agent.busy = shown_id;
             self.send(cmd);
         } else {
             self.scan_harnesses();
@@ -338,94 +545,18 @@ impl Studio {
         }
     }
 
-    pub fn agent_pane(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
+    /// The session the browser shows, in its content pane: the context of
+    /// the next message, the conversation, then the composer.
+    pub(crate) fn session_pane(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
+        let Some(session) = self.agent.shown else {
+            return;
+        };
         self.agent_drop(ui, r);
         let p = ui.painter().clone();
         p.block(r, 0, PANEL);
-        let x = r.left() + 16.;
-        let y = r.top() + 24.;
-        let w = r.width() - 32.;
-        for (i, (label, glyph)) in [("Agent", ph::CHAT), ("Changes", ph::LIST)]
-            .into_iter()
-            .enumerate()
-        {
-            let active = self.agent.changes == (i == 1);
-            let a = rect(
-                x + i as f32 * 92.,
-                y - 23.,
-                if i == 0 { 74. } else { 92. },
-                47.,
-            );
-            let resp = target(ui, a, ("tab", i));
-            let color = if active || resp.hovered() {
-                WHITE
-            } else {
-                QUIET
-            };
-            p.label(pos2(a.left(), y), Align2::LEFT_CENTER, glyph, 17., color);
-            p.bold(
-                pos2(a.left() + 23., y - 1.),
-                Align2::LEFT_CENTER,
-                label,
-                14.,
-                color,
-            );
-            if active {
-                p.block(rect(a.left(), a.bottom() - 2., a.width(), 2.), 1, ACCENT);
-            }
-            if resp.clicked() {
-                self.agent.changes = i == 1;
-            }
-        }
-        if !self.agent.changes
-            && !self.agent.running
-            && !self.agent.turns.is_empty()
-            && tool(
-                ui,
-                pos2(r.right() - 22., y),
-                ph::NOTE_PENCIL,
-                "New conversation. The agent no longer sees the earlier messages.",
-                false,
-            )
-        {
-            if self.agent.playing.take().is_some() {
-                self.send(json!({"op":"stop"}));
-            }
-            self.agent.clear();
-        }
-        p.rule(pos2(r.left(), y + 24.), pos2(r.right(), y + 24.), LINE);
-        let top = y + 46.;
-        if self.agent.changes {
-            p.bold(
-                pos2(x, top),
-                Align2::LEFT_CENTER,
-                "This session",
-                14.,
-                WHITE,
-            );
-            if self.agent.history.is_empty() {
-                p.label(
-                    pos2(x, top + 34.),
-                    Align2::LEFT_CENTER,
-                    "Edits to this song will appear here.",
-                    13.,
-                    QUIET,
-                );
-            }
-            ui.scope_builder(
-                UiBuilder::new().max_rect(rect(x, top + 26., w, r.bottom() - top - 38.)),
-                |ui| {
-                    ScrollArea::vertical().id_salt("changes").show(ui, |ui| {
-                        ui.set_max_width(w - 12.);
-                        for entry in &self.agent.history {
-                            ui.label(entry);
-                            ui.separator();
-                        }
-                    });
-                },
-            );
-            return;
-        }
+        let x = r.left() + 12.;
+        let w = r.width() - 24.;
+        let top = r.top() + 22.;
         p.bold(
             pos2(x, top + 2.),
             Align2::LEFT_CENTER,
@@ -503,15 +634,16 @@ impl Studio {
         let input_h = (r.height() * 0.185).clamp(93., 171.);
         let bottom = r.bottom() - 56.;
         // Up to three note rows show at once. More scroll.
-        let strip = self.agent.notes.len().min(3) as f32 * 46.;
-        let show_controls = self.agent.installing.is_none() && self.agent.selected.is_some();
+        let strip = self.agent.notes().len().min(3) as f32 * 46.;
+        let show_controls =
+            self.agent.installing.is_none() && self.agent.active_provider().is_some();
         let edit_top = bottom - input_h - 12. - strip;
         let composer = edit_top - if show_controls { 64. } else { 39. };
         let body = rect(x, card.bottom() + 23., w, composer - card.bottom() - 39.);
         ui.scope_builder(UiBuilder::new().max_rect(body),|ui|{
-            ScrollArea::vertical().id_salt("thread").stick_to_bottom(true).show(ui,|ui|{
+            ScrollArea::vertical().id_salt(("thread", session)).stick_to_bottom(true).show(ui,|ui|{
                 ui.set_max_width(w-10.);
-                if !self.agent.turns.is_empty(){
+                if self.agent.shown().is_some_and(|s| !s.turns.is_empty()){
                     self.thread(ui,w-10.);
                 }else{
                     ui.label(RichText::new("Start a conversation").size(16.).strong().color(WHITE));
@@ -526,16 +658,16 @@ impl Studio {
             LINE,
         );
         if show_controls {
-            let selected = self.agent.selected.as_ref().unwrap().clone();
+            let selected = self.agent.active_provider().unwrap().clone();
             let header = rect(x, composer, w, 26.);
             let settings = target(ui, header, "harness_config")
                 .on_hover_text("Find, install or choose a local agent harness");
-            p.label(
-                pos2(x, composer + 13.),
-                Align2::LEFT_CENTER,
-                ph::GEAR_SIX,
-                17.,
-                QUIET,
+            brand::paint(
+                &p,
+                pos2(x + 8., composer + 13.),
+                16.,
+                Some(&selected.id),
+                false,
             );
             p.with_clip_rect(header.shrink2(vec2(20., 0.))).bold(
                 pos2(x + 24., composer + 12.),
@@ -665,26 +797,29 @@ impl Studio {
         ui.scope_builder(UiBuilder::new().max_rect(edit), |ui| {
             ui.set_clip_rect(edit);
             ScrollArea::vertical()
-                .id_salt("compose")
+                .id_salt(("compose", session))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_sized(
-                        [w, input_h],
-                        TextEdit::multiline(&mut self.agent.request)
-                            .desired_width(w)
-                            // Keep text clear of the microphone in the corner.
-                            .margin(Margin {
-                                left: 12,
-                                right: 36,
-                                top: 12,
-                                bottom: 12,
-                            })
-                            .hint_text(if whole {
-                                "Describe a change to the song…"
-                            } else {
-                                "Describe a change to this selection…"
-                            }),
-                    );
+                    if let Some(shown) = self.agent.shown_mut() {
+                        ui.add_sized(
+                            [w, input_h],
+                            TextEdit::multiline(&mut shown.request)
+                                .id_salt(("request", session))
+                                .desired_width(w)
+                                // Keep text clear of the microphone in the corner.
+                                .margin(Margin {
+                                    left: 12,
+                                    right: 36,
+                                    top: 12,
+                                    bottom: 12,
+                                })
+                                .hint_text(if whole {
+                                    "Describe a change to the song…"
+                                } else {
+                                    "Describe a change to this selection…"
+                                }),
+                        );
+                    }
                 });
         });
         // Both buttons sense clicks only. Keep a press from starting a text
@@ -697,7 +832,7 @@ impl Studio {
             let r = Rect::from_center_size(corner(dy), vec2(31., 31.));
             presses.push(ui.interact(r, ui.id().with((key, "press")), Sense::drag()));
         }
-        if self.agent.notes.len() >= philoop::note::MOST {
+        if self.agent.notes().len() >= philoop::note::MOST {
             let full = format!(
                 "A message can carry up to {} audio notes",
                 philoop::note::MOST
@@ -711,7 +846,7 @@ impl Studio {
                     .label(corner(dy), Align2::CENTER_CENTER, glyph, 19., LINE);
             }
         } else {
-            let more = !self.agent.notes.is_empty();
+            let more = !self.agent.notes().is_empty();
             if !self.agent.recording()
                 && tool(
                     ui,
@@ -731,16 +866,18 @@ impl Studio {
                 ui,
                 corner(52.),
                 ph::PAPERCLIP,
-                "Attach audio files. You can also drop them on this window.",
+                "Attach audio files. You can also drop them on this session.",
                 false,
             ) {
                 self.pick_audio();
             }
         }
-        if !self.agent.notes.is_empty() {
+        if !self.agent.notes().is_empty() {
             self.note_rows(ui, rect(x, edit.bottom() + 6., w, strip - 6.));
         }
-        if self.agent.running {
+        // Only the session that runs can stop. The others can still write.
+        let mine = self.agent.busy() == Some(session);
+        if self.agent.running && mine {
             if button(ui, rect(x, bottom, w, 36.), ph::X, "Stop harness", false) {
                 self.agent.stopping();
                 self.send(json!({"op":"cancel_harness"}));
@@ -759,7 +896,7 @@ impl Studio {
                 ui,
                 rect(x + w * 0.5 + 4., bottom, w * 0.5 - 4., 36.),
                 ph::PAPER_PLANE_RIGHT,
-                if self.agent.sending {
+                if self.agent.sending && mine {
                     "Sending…"
                 } else {
                     "Send"
@@ -774,12 +911,17 @@ impl Studio {
     /// Start a new note, or continue the given one. The click is the
     /// musician's permission to open the input device.
     fn record_note(&mut self, into: Option<usize>) {
+        let input = self.agent.input.clone();
+        let Some(shown) = self.agent.shown_mut() else {
+            return;
+        };
+        let notes = &mut shown.notes;
         let i = match into {
-            Some(i) if i < self.agent.notes.len() => i,
+            Some(i) if i < notes.len() => i,
             _ => match AudioNote::new() {
                 Ok(note) => {
-                    self.agent.notes.push(note);
-                    self.agent.notes.len() - 1
+                    notes.push(note);
+                    notes.len() - 1
                 }
                 Err(e) => {
                     self.dialog = Dialog::Error(format!("Could not record. {e}"));
@@ -787,8 +929,7 @@ impl Studio {
                 }
             },
         };
-        let input = self.agent.input.clone();
-        if let Err(e) = self.agent.notes[i].record(input) {
+        if let Err(e) = notes[i].record(input) {
             self.dialog = Dialog::Error(e);
         }
     }
@@ -805,12 +946,16 @@ impl Studio {
         self.attach(files);
     }
 
-    /// Copy audio files into the message as notes, in order. The originals
-    /// are only read.
+    /// Copy audio files into the shown session's message as notes, in
+    /// order. The originals are only read.
     pub(crate) fn attach(&mut self, files: Vec<PathBuf>) {
         let mut problems = vec![];
+        let Some(shown) = self.agent.shown_mut() else {
+            return;
+        };
+        let notes = &mut shown.notes;
         for path in files {
-            if self.agent.notes.len() >= philoop::note::MOST {
+            if notes.len() >= philoop::note::MOST {
                 problems.push(format!(
                     "A message can carry up to {} audio notes.",
                     philoop::note::MOST
@@ -818,7 +963,7 @@ impl Studio {
                 break;
             }
             match AudioNote::from_file(&path) {
-                Ok(note) => self.agent.notes.push(note),
+                Ok(note) => notes.push(note),
                 Err(e) => problems.push(e),
             }
         }
@@ -827,8 +972,8 @@ impl Studio {
         }
     }
 
-    /// While files are dragged over the Agent window, it shows that they
-    /// will join the message. The workspace hands it what is dropped, and
+    /// While files are dragged over the session, it shows that they will
+    /// join the message. The browser hands it what is dropped on it, and
     /// a drop with no known position, since attaching changes nothing in
     /// the song.
     fn agent_drop(&mut self, ui: &Ui, r: Rect) {
@@ -866,20 +1011,22 @@ impl Studio {
         }
     }
 
-    /// Advance a recording every frame, even when the pane is out of view.
+    /// Advance a recording every frame, even when the session is out of view.
     pub fn note_tick(&mut self, ctx: &Context) {
         if !self.playing_file {
             self.agent.playing = None;
         }
-        for note in &mut self.agent.notes {
-            if let Some(e) = note.poll() {
-                self.dialog = Dialog::Error(e);
+        for session in &mut self.agent.sessions {
+            for note in &mut session.notes {
+                if let Some(e) = note.poll() {
+                    self.dialog = Dialog::Error(e);
+                }
             }
+            // A failed or empty first take leaves nothing to attach.
+            session
+                .notes
+                .retain(|n| n.recording() || !n.note.samples.is_empty());
         }
-        // A failed or empty first take leaves nothing to attach.
-        self.agent
-            .notes
-            .retain(|n| n.recording() || !n.note.samples.is_empty());
         if self.agent.recording() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -898,14 +1045,15 @@ impl Studio {
     // One row per note, in recording order, like a message's attachments.
     fn note_rows(&mut self, ui: &mut Ui, area: Rect) {
         let mut action = None;
+        let session = self.agent.shown;
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             ScrollArea::vertical()
-                .id_salt("notes")
+                .id_salt(("notes", session))
                 .max_height(area.height())
                 .show(ui, |ui| {
                     // Rows sit 6 points apart. A scrolling list leaves room for its bar.
                     ui.spacing_mut().item_spacing.y = 0.;
-                    let count = self.agent.notes.len();
+                    let count = self.agent.notes().len();
                     let width = area.width() - if count > 3 { 12. } else { 0. };
                     for i in 0..count {
                         if i > 0 {
@@ -921,11 +1069,15 @@ impl Studio {
         let Some((action, i)) = action else { return };
         match action {
             "play" => {
-                let file = self.agent.notes[i].file.clone();
+                let file = self.agent.notes()[i].file.clone();
                 self.play_note(file);
             }
             "stop" => self.send(json!({"op":"stop"})),
-            "stop_recording" => self.agent.notes[i].stop(),
+            "stop_recording" => {
+                if let Some(shown) = self.agent.shown_mut() {
+                    shown.notes[i].stop();
+                }
+            }
             other => {
                 // Never record a note's own playback.
                 if self.agent.playing.take().is_some() {
@@ -933,8 +1085,8 @@ impl Studio {
                 }
                 if other == "continue" {
                     self.record_note(Some(i));
-                } else {
-                    self.agent.notes.remove(i);
+                } else if let Some(shown) = self.agent.shown_mut() {
+                    shown.notes.remove(i);
                 }
             }
         }
@@ -943,7 +1095,7 @@ impl Studio {
     // Play, add to the end or delete, as in Messages.
     fn note_row(&mut self, ui: &mut Ui, i: usize, s: Rect) -> Option<&'static str> {
         let busy = self.agent.recording();
-        let note = &self.agent.notes[i];
+        let note = &self.agent.notes()[i];
         let p = ui.painter().clone();
         p.block(s, 8, BG);
         p.outline(s, 8, LINE);

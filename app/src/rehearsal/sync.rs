@@ -140,3 +140,212 @@ fn invalid_peer_layout_cannot_partially_commit_gain() {
     d.followed(1, true);
     assert!((d.pull(128)[127][0] - 0.3).abs() < 1e-6);
 }
+
+#[test]
+fn desk_refresh_never_fails_with_stale_token_during_concurrent_writes() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Barrier,
+    };
+
+    let mut d = pages::open();
+    // Make one musician edit first so the undo stack is non-empty and must
+    // stay consistent across every concurrent agent edit.
+    d.grab();
+    d.ride("backing", 0.5);
+    d.let_go("backing", 0.5);
+    d.saved();
+    let expected_undo = d.app.pages.history(true).unwrap();
+
+    let ws = d.workspace();
+    let mut desk = philoop::Desk::default();
+    desk.request(&json!({"op":"open","path":ws}), false)
+        .unwrap();
+
+    let start = Arc::new(Barrier::new(2));
+    let done = Arc::new(AtomicBool::new(false));
+    let writer_ws = ws.clone();
+    let writer_start = start.clone();
+    let writer_done = done.clone();
+    let writer = thread::spawn(move || {
+        writer_start.wait();
+        let mut token = philoop::snapshot(&writer_ws, None).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for i in 1..=60u32 {
+            let gain = 0.25 + (i % 10) as f64 * 0.05;
+            let res = philoop_music::project(
+                &writer_ws,
+                json!({
+                    "op": "edit",
+                    "actor": "agent",
+                    "expected": token,
+                    "edits": [{"path": ["tracks", "1", "gain"], "value": gain}]
+                }),
+            )
+            .unwrap();
+            token = res["token"].as_str().unwrap().to_owned();
+        }
+        writer_done.store(true, Ordering::Release);
+        token
+    });
+
+    start.wait();
+    let mut refreshes = 0usize;
+    while !done.load(Ordering::Acquire) || refreshes < 2 {
+        let reply = desk
+            .request(&json!({"op":"refresh"}), true)
+            .expect("refresh must read score and history atomically");
+        assert_eq!(reply["song"]["history"][0], json!([expected_undo]));
+        assert_eq!(reply["song"]["history"][1], json!([]));
+        refreshes += 1;
+    }
+    let final_token = writer.join().unwrap();
+    let final_reply = desk.request(&json!({"op":"refresh"}), true).unwrap();
+    assert_eq!(final_reply["song"]["token"], final_token);
+    assert_eq!(final_reply["song"]["history"][0], json!([expected_undo]));
+}
+
+#[test]
+fn external_refresh_requests_coalesce_and_follow_a_burst_without_errors() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let mut d = Desktop::open("basic", Output::Manual);
+    // Repeated refresh triggers while one is already in flight must coalesce
+    // instead of piling up redundant refresh jobs in the authoring queue.
+    for _ in 0..10 {
+        d.app.refresh_projection();
+    }
+    let mut refresh_events = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.app.reloading || d.app.bridge.unsettled() {
+        assert!(Instant::now() < deadline, "coalesced refresh timed out");
+        while let Ok(ev) = d.app.bridge.events.try_recv() {
+            if ev.refresh {
+                refresh_events += 1;
+            }
+            d.app.event(ev);
+        }
+        d.frame(vec![]);
+        thread::sleep(Duration::from_millis(2));
+    }
+    d.check();
+    assert_eq!(
+        refresh_events, 1,
+        "expected coalesced refreshes to send 1 job, got {refresh_events}"
+    );
+
+    // Now drive a real burst of external agent edits while the desktop ticks.
+    let ws = d.workspace();
+    let done = Arc::new(AtomicBool::new(false));
+    let writer_ws = ws.clone();
+    let writer_done = done.clone();
+    let writer = thread::spawn(move || {
+        let mut token = philoop::snapshot(&writer_ws, None).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for i in 1..=30u32 {
+            let gain = if i == 30 {
+                0.25
+            } else {
+                0.3 + (i % 5) as f64 * 0.1
+            };
+            let res = philoop_music::project(
+                &writer_ws,
+                json!({
+                    "op": "edit",
+                    "actor": "agent",
+                    "expected": token,
+                    "edits": [{"path": ["tracks", "backing", "gain"], "value": gain}]
+                }),
+            )
+            .unwrap();
+            token = res["token"].as_str().unwrap().to_owned();
+        }
+        writer_done.store(true, Ordering::Release);
+        token
+    });
+
+    while !done.load(Ordering::Acquire) {
+        d.frame(vec![]);
+        d.check();
+        thread::sleep(Duration::from_millis(2));
+    }
+    let final_token = writer.join().unwrap();
+    d.wait(|a| {
+        !a.reloading
+            && !a.bridge.unsettled()
+            && a.song.as_ref().is_some_and(|s| s.token == final_token)
+    });
+    d.check();
+    assert!(!d.app.pages.needs_refresh);
+    assert!(d.app.pages.failed.is_empty(), "{}", d.app.pages.failed);
+    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.25);
+    d.space();
+    compare(&d.pull(128), &d.reference()[..128]);
+}
+
+#[test]
+fn failed_refresh_banner_clears_on_recovery_while_preserving_unconfirmed_edits() {
+    let mut d = Desktop::open("basic", Output::Manual);
+    let mut failed = bridge::Event::default();
+    failed.refresh = true;
+    failed.error = Some("temporary read failure".into());
+    d.app.event(failed);
+    assert!(d.app.pages.needs_refresh);
+    assert!(!d.app.pages.failed.is_empty());
+    assert!(matches!(d.app.dialog, Dialog::Error(_)));
+    d.app.dialog = Dialog::None;
+
+    // A successful refresh clears both the stale flag and the refresh banner.
+    d.app.refresh_projection();
+    d.wait(|a| !a.reloading && !a.bridge.unsettled());
+    d.check();
+    assert!(!d.app.pages.needs_refresh);
+    assert!(d.app.pages.failed.is_empty(), "{}", d.app.pages.failed);
+    d.space();
+    compare(&d.pull(128), &d.reference()[..128]);
+    d.space();
+
+    // If unconfirmed edits exist, recovering from a failed refresh must not
+    // erase the reminder to review them.
+    d.app.unconfirmed.push(json!({"edit": {"op": "tempo"}}));
+    let mut failed = bridge::Event::default();
+    failed.refresh = true;
+    failed.error = Some("temporary read failure".into());
+    d.app.event(failed);
+    assert!(d.app.pages.needs_refresh);
+    d.app.dialog = Dialog::None;
+    d.app.refresh_projection();
+    d.wait(|a| !a.reloading && !a.bridge.unsettled());
+    d.check();
+    assert!(!d.app.pages.needs_refresh);
+    assert!(
+        d.app.pages.failed.contains("Review unconfirmed edits"),
+        "{}",
+        d.app.pages.failed
+    );
+}
+
+#[test]
+fn closing_defers_queued_refreshes_until_close_is_cancelled() {
+    let mut d = Desktop::open("basic", Output::Manual);
+    d.app.closing = true;
+    d.app.refresh_projection();
+    assert!(d.app.reloading);
+    assert!(
+        !d.app.bridge.unsettled(),
+        "closing must not dispatch new refresh jobs"
+    );
+    // Once close is no longer pending, the deferred refresh runs and settles.
+    d.app.closing = false;
+    d.frame(vec![]);
+    d.wait(|a| !a.reloading && !a.bridge.unsettled());
+    d.check();
+    assert!(!d.app.reloading);
+}
