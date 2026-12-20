@@ -1,7 +1,7 @@
 //! Range audition over verified views. Keep raw stems separate from fader settings.
 use super::{
-    apply_edits, check_files, exact, object, playback::listen_route, project_score, read, revision,
-    root, string, view, Registry,
+    apply_edits, check_files, exact, object, playback::listen_route, project_score, read, root,
+    string, view, Registry,
 };
 use crate::{arrange::digest, score::Score, span};
 use anyhow::{ensure, Context, Result};
@@ -57,6 +57,9 @@ fn signature(v: &Value) -> Result<String> {
     digest(&json!([p, v["files"]]))
 }
 
+/// Mix a bank of pre-fader stems as the song does: each insert's stem at
+/// its fader, summed pairwise. Like FL Studio's Master, `backing` adds its
+/// own stem to that sum and its fader scales the whole mix.
 pub fn mix_graph(controls: &Value) -> Result<Value> {
     let c: BTreeMap<_, _> = object(controls)?.iter().collect();
     ensure!(
@@ -70,6 +73,7 @@ pub fn mix_graph(controls: &Value) -> Result<Value> {
     let mut outputs = vec![];
     for channel in 0..2 {
         let mut parts = vec![];
+        let mut master = None;
         for (i, (id, row)) in c.iter().enumerate() {
             score.validate("tracks", id)?;
             ensure!(
@@ -82,26 +86,43 @@ pub fn mix_graph(controls: &Value) -> Result<Value> {
             let slot = 2 * i + channel;
             let src = format!("s{slot}");
             let gain = format!("g{slot}");
-            let key = format!("v{slot}");
             nodes[&src] = json!({"op":"backing","channel":slot});
             nodes[&gain] = json!({"op":"control","value":score.levels(id)[channel]});
+            if *id == "backing" {
+                master = Some((slot, src, gain));
+                continue;
+            }
+            let key = format!("v{slot}");
             nodes[&key] = json!({"op":"mul","a":src,"b":gain});
             parts.push(key);
         }
+        let add = |a: String, b: String, nodes: &mut Value| {
+            let key = format!("sum{}", nodes.as_object().unwrap().len());
+            nodes[&key] = json!({"op":"add","a":a,"b":b});
+            key
+        };
         while parts.len() > 1 {
-            parts = parts
-                .chunks(2)
-                .map(|pair| {
-                    if pair.len() == 1 {
-                        return pair[0].clone();
-                    }
-                    let key = format!("sum{}", nodes.as_object().unwrap().len());
-                    nodes[&key] = json!({"op":"add","a":pair[0],"b":pair[1]});
-                    key
-                })
-                .collect();
+            let mut next = vec![];
+            for pair in parts.chunks(2) {
+                next.push(match pair {
+                    [a, b] => add(a.clone(), b.clone(), &mut nodes),
+                    _ => pair[0].clone(),
+                });
+            }
+            parts = next;
         }
-        outputs.push(parts.remove(0));
+        outputs.push(match master {
+            Some((slot, src, gain)) => {
+                let total = match parts.pop() {
+                    Some(inserts) => add(inserts, src, &mut nodes),
+                    None => src,
+                };
+                let key = format!("v{slot}");
+                nodes[&key] = json!({"op":"mul","a":total,"b":gain});
+                key
+            }
+            None => parts.remove(0),
+        });
     }
     Ok(json!({"nodes":nodes,"outputs":outputs}))
 }
@@ -198,13 +219,8 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
 
 pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Value> {
     let path = &path.canonicalize()?;
-    let mut v = if super::valid_hash(&r["expected"]) {
-        revision(path, Some(&r["expected"]), false)?
-    } else {
-        let v = read(path, 0)?.0;
-        exact(&v, r)?;
-        v
-    };
+    let mut v = read(path, 0)?.0;
+    exact(&v, r)?;
     if let Some(edits) = r.get("edits") {
         let score = apply_edits(&v["score"], edits.as_array().context("edits")?)?;
         let p = project_score(&v, &score)?;
@@ -282,6 +298,13 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         ensure!(
             v["project"]["output"] == "score/mix",
             "custom master requires offline preview"
+        );
+        // A bank holds pre-fader stems. Master's effects act on their sum.
+        ensure!(
+            v["score"]["tracks"]["backing"]["effects"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "Master's effects act on the whole mix. Use preview or export instead of a bank."
         );
         let c = tracks(&v)?;
         let graph = mix_graph(&c)?;

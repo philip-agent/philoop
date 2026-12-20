@@ -1,7 +1,6 @@
 //! One manual engine path for preflight, agent listening and verified WAV export.
-use super::{import, publish, read, root, view};
+use super::{import, read, root};
 use crate::{
-    arrange::object,
     length::{self, Tail},
     score::Score,
     Audio, Output, Registry, Stop,
@@ -407,66 +406,6 @@ fn publish_wav(
     Ok(
         json!({"target":target,"token":v["token"],"start":start,"stop":end,"frames":frames,"rate":v["rate"],"sha256":hash,"digest":v["digest"]}),
     )
-}
-
-// Keep the independent Philoop v1 playback graph and its editable relative
-// inputs together. The frozen graph has no executable processor dependency.
-pub(super) fn bundle(path: &Path, v: &Value, out: &Path, registry: Registry) -> Result<Value> {
-    ensure!(
-        !object(&v["project"]["nodes"])?
-            .values()
-            .any(|n| n["op"] == "plugin"),
-        "external plugins cannot be bundled"
-    );
-    let src = root(path)?;
-    let staging = tempfile::tempdir_in(root(out)?)?;
-    let dir = staging.path();
-    let editable = dir.join("edit");
-    std::fs::create_dir(&editable)?;
-    let mut attachments = json!({"revision":"edit/revision.json"});
-    let mut files = json!({});
-    for (i, (name, hash)) in object(&v["files"])?.iter().enumerate() {
-        let from = src.join(name).canonicalize()?;
-        ensure!(
-            from.starts_with(&src) && from.is_file(),
-            "input escapes workspace"
-        );
-        let dest = editable.join(name);
-        std::fs::create_dir_all(dest.parent().context("asset parent")?)?;
-        let mut file = std::fs::File::create_new(&dest)?;
-        std::io::copy(&mut std::fs::File::open(&from)?, &mut file)?;
-        let relative = format!("edit/{name}");
-        files[&relative] = hash.clone();
-        attachments[i.to_string()] = json!(relative);
-    }
-    let branch = editable.join("revision.json");
-    let revision = publish(&branch, v, &v["origin"], &json!({"workspace":v["token"]}))?;
-    files["edit/revision.json"] = json!(philoop_engine::batch::sha(&branch)?);
-    let mix = export(
-        path,
-        v,
-        &dir.join("mix.wav"),
-        registry,
-        None,
-        None,
-        Tail::Keep,
-    )?;
-    files["mix.wav"] = mix["sha256"].clone();
-    // The frozen graph plays the whole mix, including the tail after the end.
-    let graph = json!({"format":"philoop.graph/1","rate":v["rate"],"frames":mix["frames"],"output":"master","nodes":{"master":{"op":"sample","files":{"audio":"mix.wav"}}},"attachments":attachments});
-    let frozen = publish(
-        &dir.join("play.json"),
-        &view(graph, files)?,
-        &revision["id"],
-        &json!({"frozen":v["digest"]}),
-    )?;
-    // Reserve exclusively before moving any completed member. Publish the
-    // entry point last, so an interrupted handoff cannot look complete.
-    std::fs::create_dir(out)?;
-    for member in ["edit", "mix.wav", "play.json"] {
-        std::fs::rename(dir.join(member), out.join(member))?;
-    }
-    Ok(json!({"token":v["token"],"mix":mix,"play":frozen["id"],"revision":revision["id"]}))
 }
 
 #[test]

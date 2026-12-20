@@ -3,7 +3,6 @@ use bridge::{Catalog, Provider};
 #[cfg(not(test))]
 use rfd::FileDialog;
 use std::{path::Path, time::Instant};
-use timeline::time;
 
 mod context;
 mod markdown;
@@ -14,6 +13,12 @@ use context::Scope;
 pub use recorder::{AudioNote, Input};
 pub use thread::Finished;
 use thread::Turn;
+
+/// A time as minutes, seconds and milliseconds, as "01:02.500".
+fn time(frame: u64, rate: u64) -> String {
+    let t = frame.saturating_mul(1000) / rate.max(1);
+    format!("{:02}:{:02}.{:03}", t / 60000, (t / 1000) % 60, t % 1000)
+}
 
 fn interval_label([a, b]: [u64; 2], rate: u64) -> String {
     if b.saturating_sub(a).saturating_mul(1000) < rate {
@@ -55,46 +60,38 @@ fn bars(p: &Painter, wave: Rect, peaks: &[f32], recording: bool, played: Option<
 }
 
 #[derive(Default)]
-struct TakeSession {
-    request: String,
-    notes: Vec<AudioNote>,
-    turns: Vec<Turn>,
-    history: Vec<String>,
-}
-
-#[derive(Default)]
 pub struct Agent {
-    pub open: bool,
     pub running: bool,
     // Send was clicked and the harness is checking the message. It runs as
     // soon as the check succeeds.
     pub sending: bool,
-    changes: bool,
+    // The Agent window shows this song's changes in place of the conversation.
+    pub(crate) changes: bool,
     history: Vec<String>,
     request: String,
     // Recorded attachments in order. They go with Send or Save file, never alone.
     pub notes: Vec<AudioNote>,
     pub input: Input,
-    // This take's conversation, and the context of the message being sent.
+    // This song's conversation, and the context of the message being sent.
     turns: Vec<Turn>,
     context: Option<String>,
     // The audio note file playing on the output, and since when.
     playing: Option<(PathBuf, Instant)>,
     catalog: Catalog,
     selected: Option<Provider>,
+    models: std::collections::HashMap<String, String>,
+    efforts: std::collections::HashMap<String, String>,
+    custom_models: std::collections::HashMap<String, String>,
+    custom_open: std::collections::HashMap<String, bool>,
     scanning: bool,
     installing: Option<String>,
     notice: Option<(bool, String)>,
     whole_for: Option<Scope>,
-    sessions: std::collections::HashMap<PathBuf, TakeSession>,
 }
 
 impl Agent {
     pub fn new() -> Self {
-        Self {
-            open: true,
-            ..Default::default()
-        }
+        Self::default()
     }
 
     /// Stop any recording and wait for it. Empty takes leave no note.
@@ -113,52 +110,17 @@ impl Agent {
         self.notes.iter().any(AudioNote::recording)
     }
 
-    /// The draft follows each take like its text. A recording in progress
-    /// stops first, so the microphone never stays open out of view.
-    pub fn switch(
-        &mut self,
-        previous: Option<&Song>,
-        song: &Song,
-        same_song: bool,
-    ) -> Option<String> {
+    /// Clear the draft and conversation when another song opens. A recording
+    /// in progress stops first, so the microphone never stays open out of view.
+    pub fn switch(&mut self) -> Option<String> {
         let error = self.finish_recording();
         self.playing = None;
         self.context = None;
-        if same_song {
-            if let Some(old) = previous {
-                self.sessions.insert(
-                    old.workspace.clone(),
-                    TakeSession {
-                        request: self.request.clone(),
-                        notes: self
-                            .notes
-                            .iter()
-                            .filter_map(|n| n.duplicate().ok())
-                            .collect(),
-                        turns: std::mem::take(&mut self.turns),
-                        history: std::mem::take(&mut self.history),
-                    },
-                );
-            }
-        } else {
-            self.sessions.clear();
-            self.request.clear();
-            self.notes.clear();
-            self.turns.clear();
-        }
         self.whole_for = None;
-        let state = self
-            .sessions
-            .remove(&song.workspace)
-            .unwrap_or_else(|| TakeSession {
-                request: self.request.clone(),
-                notes: std::mem::take(&mut self.notes),
-                ..Default::default()
-            });
-        self.request = state.request;
-        self.notes = state.notes;
-        self.history = state.history;
-        self.turns = state.turns;
+        self.request.clear();
+        self.notes.clear();
+        self.turns.clear();
+        self.history.clear();
         error
     }
 
@@ -198,6 +160,12 @@ impl Agent {
         cmd["provider"] = json!(item.id);
         cmd["entry"] = json!(item.entry);
         cmd["model"] = json!(item.model);
+        if item.custom_model {
+            cmd["custom_model"] = json!(true);
+        }
+        if !item.effort.is_empty() {
+            cmd["effort"] = json!(item.effort);
+        }
         cmd["listen"] = json!(true);
         if let Some(earlier) = self.conversation() {
             cmd["conversation"] = earlier;
@@ -298,7 +266,7 @@ impl Agent {
             return format!("Installing {name}…");
         }
         if let Some(item) = &self.selected {
-            return format!("{}   ·   {}", item.name, item.model_name);
+            return format!("{}   ·   {}", item.name, item.display_model());
         }
         let count = self
             .catalog
@@ -316,18 +284,6 @@ impl Agent {
 
 impl Studio {
     fn request(&mut self, s: &Song, scope: &Scope, offline: bool) {
-        if self.pages.replaced {
-            self.dialog = Dialog::Error(
-                "The MIDI clip changed. Select it again before requesting an edit.".into(),
-            );
-            return;
-        }
-        if matches!(scope,Scope::Sound(track) if self.pages.stale_selection(s,track)) {
-            self.dialog = Dialog::Error(
-                "The selected hit changed. Select a hit or choose the whole song.".into(),
-            );
-            return;
-        }
         if self.agent.recording() {
             self.dialog = Dialog::Error("Stop recording the audio note first.".into());
             return;
@@ -340,37 +296,30 @@ impl Studio {
             #[cfg(test)]
             let path = s.workspace.with_file_name("request.json");
             #[cfg(not(test))]
-            let Some(path) = FileDialog::new()
-                .set_directory(s.workspace.parent().unwrap())
-                .set_file_name("Idea.philoop.json")
-                .set_title("Save request beside the song")
-                .add_filter("JSON", &["json"])
-                .save_file()
-            else {
+            let Some(path) = ({
+                let mut dialog = match self.saved_path.as_deref().and_then(Path::parent) {
+                    Some(dir) => FileDialog::new().set_directory(dir),
+                    None => FileDialog::new(),
+                };
+                dialog = dialog
+                    .set_file_name("Idea.philoop.json")
+                    .set_title("Save request")
+                    .add_filter("JSON", &["json"]);
+                dialog.save_file()
+            }) else {
                 return;
             };
             let mut cmd = self.agent.compose(scope);
             cmd["op"] = json!("handoff");
             cmd["path"] = json!(path);
             self.send(cmd);
-        } else if let Some(mut cmd) = self.agent.review_request(scope) {
+        } else if let Some(cmd) = self.agent.review_request(scope) {
             if self.agent.sending {
                 return;
             }
             if self.exporting {
                 self.dialog = Dialog::Error("Let the WAV export finish first.".into());
                 return;
-            }
-            if s.pages.is_some() {
-                let links = s.links.as_array().into_iter().flatten();
-                if links.clone().any(|l| l["role"] == "main") {
-                    if let Some(peer) = links.clone().find(|l| l["role"] == "agent") {
-                        cmd["paired_agent"] = peer["identity"].clone();
-                    }
-                    // In the agent workspace, a message resumes the current take.
-                } else {
-                    cmd["private_take"] = json!(true);
-                }
             }
             // Label the message with what it was about once it is sent.
             let (detail, span) = scope.detail(s);
@@ -433,7 +382,7 @@ impl Studio {
             && !self.agent.turns.is_empty()
             && tool(
                 ui,
-                pos2(r.right() - 56., y),
+                pos2(r.right() - 22., y),
                 ph::NOTE_PENCIL,
                 "New conversation. The agent no longer sees the earlier messages.",
                 false,
@@ -443,13 +392,6 @@ impl Studio {
                 self.send(json!({"op":"stop"}));
             }
             self.agent.clear();
-        }
-        if tool(ui, pos2(r.right() - 22., y), ph::X, "Hide pane", false) {
-            self.agent.open = false;
-            // Keep the microphone in view. Finished notes stay attached.
-            if let Some(e) = self.agent.finish_recording() {
-                self.dialog = Dialog::Error(e);
-            }
         }
         p.rule(pos2(r.left(), y + 24.), pos2(r.right(), y + 24.), LINE);
         let top = y + 46.;
@@ -465,7 +407,7 @@ impl Studio {
                 p.label(
                     pos2(x, top + 34.),
                     Align2::LEFT_CENTER,
-                    "Edits to this take will appear here.",
+                    "Edits to this song will appear here.",
                     13.,
                     QUIET,
                 );
@@ -491,13 +433,7 @@ impl Studio {
             15.,
             WHITE,
         );
-        let t = &s.tracks[self.track];
-        let mut selected = Scope::selection(&self.canvas, t, self.range, &self.order);
-        if matches!(selected, Scope::Sound(_)) {
-            if let Some(hit) = self.pages.selection(s, &t.id) {
-                selected = Scope::Hit(t.id.clone(), hit);
-            }
-        }
+        let selected = Scope::selection(&self.fl.focus, s.pages.as_ref(), self.range, &self.order);
         let can_toggle = selected != Scope::Song;
         let mut swap = false;
         if can_toggle {
@@ -528,14 +464,11 @@ impl Studio {
         let card = rect(x, top + 25., w, 89.);
         p.block(card, 8, BG);
         p.outline(card, 8, LINE);
-        let (title, glyph, tint) = if scope.uses_sound() {
-            (
-                &t.name,
-                icon(self.track, t.instrument.is_some()),
-                COLORS[self.track % COLORS.len()],
-            )
+        let title = scope.title(s);
+        let (glyph, tint) = if scope.uses_sound() {
+            (ph::PIANO_KEYS, COLORS[0])
         } else {
-            (&s.title, ph::WAVEFORM, WHITE)
+            (ph::WAVEFORM, WHITE)
         };
         let p_card = p.with_clip_rect(card.shrink(4.));
         p_card.label(
@@ -548,7 +481,7 @@ impl Studio {
         p_card.bold(
             pos2(x + 41., card.top() + 21.),
             Align2::LEFT_CENTER,
-            title,
+            &title,
             14.,
             WHITE,
         );
@@ -571,7 +504,9 @@ impl Studio {
         let bottom = r.bottom() - 56.;
         // Up to three note rows show at once. More scroll.
         let strip = self.agent.notes.len().min(3) as f32 * 46.;
-        let composer = bottom - input_h - 51. - strip;
+        let show_controls = self.agent.installing.is_none() && self.agent.selected.is_some();
+        let edit_top = bottom - input_h - 12. - strip;
+        let composer = edit_top - if show_controls { 64. } else { 39. };
         let body = rect(x, card.bottom() + 23., w, composer - card.bottom() - 39.);
         ui.scope_builder(UiBuilder::new().max_rect(body),|ui|{
             ScrollArea::vertical().id_salt("thread").stick_to_bottom(true).show(ui,|ui|{
@@ -582,12 +517,6 @@ impl Studio {
                     ui.label(RichText::new("Start a conversation").size(16.).strong().color(WHITE));
                     ui.add_space(3.);
                     ui.label(RichText::new("Describe a change or record an audio note, then send it. Replies appear here, and each new message reaches the agent with the conversation so far.").size(14.).color(QUIET));
-                    ui.add_space(14.);
-                    ui.label(RichText::new("Try another take").size(16.).strong().color(WHITE));
-                    ui.add_space(3.);
-                    ui.label(RichText::new("A new take keeps this version intact and inherits the song folder’s permissions. Anyone who can read the new database can access its copies of current audio and processor files.").size(14.).color(QUIET));
-                    ui.add_space(8.);
-                    if ui.button(format!("{}   New take",ph::PLUS)).clicked(){self.new_take(s);}
                 }
             });
         });
@@ -596,35 +525,143 @@ impl Studio {
             pos2(r.right(), composer - 14.),
             LINE,
         );
-        let config = rect(x, composer, w, 29.);
-        let settings = target(ui, config, "harness_config")
-            .on_hover_text("Find, install or choose a local agent harness");
-        p.label(
-            pos2(x, composer + 14.),
-            Align2::LEFT_CENTER,
-            ph::GEAR_SIX,
-            17.,
-            QUIET,
-        );
-        p.with_clip_rect(config.shrink2(vec2(20., 0.))).bold(
-            pos2(x + 24., composer + 13.),
-            Align2::LEFT_CENTER,
-            &self.agent.program_name(),
-            14.,
-            if settings.hovered() { ACCENT } else { WHITE },
-        );
-        p.label(
-            pos2(x + w - 10., composer + 15.),
-            Align2::CENTER_CENTER,
-            ph::CARET_RIGHT,
-            14.,
-            QUIET,
-        );
-        if settings.clicked() {
-            self.scan_harnesses();
-            self.dialog = Dialog::Harness;
+        if show_controls {
+            let selected = self.agent.selected.as_ref().unwrap().clone();
+            let header = rect(x, composer, w, 26.);
+            let settings = target(ui, header, "harness_config")
+                .on_hover_text("Find, install or choose a local agent harness");
+            p.label(
+                pos2(x, composer + 13.),
+                Align2::LEFT_CENTER,
+                ph::GEAR_SIX,
+                17.,
+                QUIET,
+            );
+            p.with_clip_rect(header.shrink2(vec2(20., 0.))).bold(
+                pos2(x + 24., composer + 12.),
+                Align2::LEFT_CENTER,
+                &selected.name,
+                14.,
+                if settings.hovered() { ACCENT } else { WHITE },
+            );
+            p.label(
+                pos2(x + w - 10., composer + 13.),
+                Align2::CENTER_CENTER,
+                ph::CARET_RIGHT,
+                14.,
+                QUIET,
+            );
+            if settings.clicked() {
+                self.scan_harnesses();
+                self.dialog = Dialog::Harness;
+            }
+            let row_y = composer + 30.;
+            let locked = self.agent.running || self.agent.sending;
+            let efforts = selected.available_efforts();
+            let (model_w, effort_rect) = if !efforts.is_empty() {
+                let effort_w = (w * 0.36).clamp(84., 112.);
+                let model_w = (w - effort_w - 6.).max(90.);
+                (model_w, Some(rect(x + model_w + 6., row_y, effort_w, 24.)))
+            } else {
+                (w, None)
+            };
+            let model_rect = rect(x, row_y, model_w, 24.);
+            let mut next_model = None;
+            let mut next_effort = None;
+            let mut open_custom = false;
+            ui.scope_builder(UiBuilder::new().max_rect(model_rect), |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    ComboBox::from_id_salt("agent-model")
+                        .width(model_rect.width())
+                        .selected_text(&selected.model_name)
+                        .show_ui(ui, |ui| {
+                            for opt in &selected.models {
+                                if ui
+                                    .selectable_label(
+                                        !selected.custom_model && selected.model == opt.id,
+                                        &opt.name,
+                                    )
+                                    .clicked()
+                                {
+                                    next_model = Some(opt.id.clone());
+                                }
+                            }
+                            if !selected.models.is_empty() {
+                                ui.separator();
+                            }
+                            if ui
+                                .selectable_label(selected.custom_model, "Custom…")
+                                .clicked()
+                            {
+                                open_custom = true;
+                            }
+                        });
+                });
+            });
+            if let Some(effort_rect) = effort_rect {
+                ui.scope_builder(UiBuilder::new().max_rect(effort_rect), |ui| {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        ComboBox::from_id_salt("agent-effort")
+                            .width(effort_rect.width())
+                            .selected_text(bridge::effort_label(&selected.effort))
+                            .show_ui(ui, |ui| {
+                                for level in efforts {
+                                    if ui
+                                        .selectable_label(
+                                            selected.effort == *level,
+                                            bridge::effort_label(level),
+                                        )
+                                        .clicked()
+                                    {
+                                        next_effort = Some(level.clone());
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("Reasoning effort");
+                    });
+                });
+            }
+            if let Some(model_id) = next_model {
+                self.agent.set_model(&selected.id, &model_id);
+            } else if let Some(level) = next_effort {
+                self.agent.set_effort(&selected.id, &level);
+            } else if open_custom {
+                self.agent.open_custom_model(&selected.id);
+                self.scan_harnesses();
+                self.dialog = Dialog::Harness;
+            }
+        } else {
+            let config = rect(x, composer, w, 29.);
+            let settings = target(ui, config, "harness_config")
+                .on_hover_text("Find, install or choose a local agent harness");
+            p.label(
+                pos2(x, composer + 14.),
+                Align2::LEFT_CENTER,
+                ph::GEAR_SIX,
+                17.,
+                QUIET,
+            );
+            p.with_clip_rect(config.shrink2(vec2(20., 0.))).bold(
+                pos2(x + 24., composer + 13.),
+                Align2::LEFT_CENTER,
+                &self.agent.program_name(),
+                14.,
+                if settings.hovered() { ACCENT } else { WHITE },
+            );
+            p.label(
+                pos2(x + w - 10., composer + 15.),
+                Align2::CENTER_CENTER,
+                ph::CARET_RIGHT,
+                14.,
+                QUIET,
+            );
+            if settings.clicked() {
+                self.scan_harnesses();
+                self.dialog = Dialog::Harness;
+            }
         }
-        let edit = rect(x, composer + 39., w, input_h);
+        let edit = rect(x, edit_top, w, input_h);
         ui.scope_builder(UiBuilder::new().max_rect(edit), |ui| {
             ui.set_clip_rect(edit);
             ScrollArea::vertical()
@@ -694,7 +731,7 @@ impl Studio {
                 ui,
                 corner(52.),
                 ph::PAPERCLIP,
-                "Attach audio files. You can also drop them on this pane.",
+                "Attach audio files. You can also drop them on this window.",
                 false,
             ) {
                 self.pick_audio();
@@ -770,7 +807,7 @@ impl Studio {
 
     /// Copy audio files into the message as notes, in order. The originals
     /// are only read.
-    fn attach(&mut self, files: Vec<PathBuf>) {
+    pub(crate) fn attach(&mut self, files: Vec<PathBuf>) {
         let mut problems = vec![];
         for path in files {
             if self.agent.notes.len() >= philoop::note::MOST {
@@ -790,18 +827,17 @@ impl Studio {
         }
     }
 
-    /// Files dropped on the pane join the message. A drop with no known
-    /// position also lands here, since attaching changes nothing in the song.
+    /// While files are dragged over the Agent window, it shows that they
+    /// will join the message. The workspace hands it what is dropped, and
+    /// a drop with no known position, since attaching changes nothing in
+    /// the song.
     fn agent_drop(&mut self, ui: &Ui, r: Rect) {
-        let (hovering, dropped) = ui.input(|i| {
-            let files = i.raw.dropped_files.iter().filter_map(|f| f.path.clone());
-            (!i.raw.hovered_files.is_empty(), files.collect::<Vec<_>>())
-        });
-        if !hovering && dropped.is_empty() || !ui.is_enabled() {
+        let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if !hovering || !ui.is_enabled() {
             return;
         }
         let here = drop_point(ui.ctx()).is_none_or(|at| r.contains(at));
-        if hovering {
+        {
             // Follow the cursor while the system drags files over the window.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
@@ -827,10 +863,6 @@ impl Studio {
                     WHITE,
                 );
             }
-        }
-        if here && !dropped.is_empty() {
-            self.agent.changes = false;
-            self.attach(dropped);
         }
     }
 

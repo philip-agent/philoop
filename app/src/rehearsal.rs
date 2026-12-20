@@ -10,15 +10,13 @@ use std::{
 use tempfile::TempDir;
 
 pub struct Probes {
-    pub note: Pos2,
-    pub clip: Pos2,
-    pub field: Rect,
-    pub fader: Rect,
-    pub pan: Rect,
-    pub import: Pos2,
-    pub headphones: Pos2,
-    pub imported_clip: Pos2,
     pub wav_path: Option<PathBuf>,
+    /// Where Save puts a song or a version, in place of the file picker.
+    pub save_path: Option<PathBuf>,
+    /// What Open chooses, in place of the file picker.
+    pub open_path: Option<PathBuf>,
+    /// Where Open demo song makes After Hours, in place of Philoop's home.
+    pub demo_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
     pub saved: Option<(Instant, Instant)>,
     /// Modifier keys held during the following frames.
@@ -27,15 +25,10 @@ pub struct Probes {
 impl Default for Probes {
     fn default() -> Self {
         Self {
-            note: Pos2::ZERO,
-            clip: Pos2::ZERO,
-            field: Rect::NOTHING,
-            fader: Rect::NOTHING,
-            pan: Rect::NOTHING,
-            import: Pos2::ZERO,
-            headphones: Pos2::ZERO,
-            imported_clip: Pos2::ZERO,
             wav_path: None,
+            save_path: None,
+            open_path: None,
+            demo_path: None,
             queues: vec![],
             saved: None,
             modifiers: Modifiers::NONE,
@@ -47,6 +40,11 @@ struct Desktop {
     dir: TempDir,
 }
 mod fixtures;
+
+/// Where a hand holds the mouse button while a test turns a knob or fader
+/// through the windows' helpers: the toolbar's empty right end.
+const HOLD: Pos2 = pos2(1500., 16.);
+
 impl Desktop {
     fn open(mode: &str, output: Output) -> Self {
         Self::open_in(mode, output, tempfile::tempdir().unwrap())
@@ -57,7 +55,11 @@ impl Desktop {
         let ctx = Context::default();
         let app = Studio::start(
             &ctx,
-            json!({"op":"open","path":dir.path().join("test.sqlite")}),
+            json!({
+                "op": "open",
+                "path": dir.path().join("test.phlp"),
+                "work_root": dir.path().join("Working"),
+            }),
             output,
         )
         .unwrap();
@@ -67,6 +69,15 @@ impl Desktop {
         d.frame(vec![]);
         d.check();
         d
+    }
+    pub(super) fn workspace(&self) -> PathBuf {
+        self.app.song.as_ref().unwrap().workspace.clone()
+    }
+    pub(super) fn save_song(&mut self) {
+        self.key(Key::S, Modifiers::COMMAND);
+        self.wait(|a| !a.saving && !a.bridge.unsettled());
+        self.frame(vec![]);
+        self.check();
     }
     fn check(&self) {
         if let Dialog::Error(ref message) = self.app.dialog {
@@ -82,23 +93,6 @@ impl Desktop {
             .iter()
             .any(|c| matches!(c, ViewportCommand::CancelClose))
     }
-    /// Drop a file from the desktop at a point, as a window system would.
-    fn drop_file(&mut self, pos: Pos2, path: PathBuf) {
-        self.motion(pos);
-        let ctx = self.app.ctx.clone();
-        let mut raw = RawInput {
-            screen_rect: Some(rect(0., 0., 1536., 960.)),
-            events: vec![Input::PointerMoved(pos)],
-            dropped_files: vec![DroppedFile {
-                path: Some(path),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
-        let _ = ctx.run(raw, |ctx| self.app.draw(ctx));
-        self.check();
-    }
     fn frame_output(&mut self, events: Vec<Input>, close: bool) -> FullOutput {
         let ctx = self.app.ctx.clone();
         let mut raw = RawInput {
@@ -113,6 +107,32 @@ impl Desktop {
                 .or_default()
                 .events
                 .push(ViewportEvent::Close);
+        }
+        eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
+        ctx.run(raw, |ctx| self.app.draw(ctx))
+    }
+    /// One frame with files dragged over or dropped on the window. A
+    /// position of None means the system reported no pointer, as Windows
+    /// does during a drag.
+    fn files(&mut self, at: Option<Pos2>, paths: &[PathBuf], dropped: bool) -> FullOutput {
+        let ctx = self.app.ctx.clone();
+        let mut raw = RawInput {
+            screen_rect: Some(rect(0., 0., 1536., 960.)),
+            events: vec![at.map_or(Input::PointerGone, Input::PointerMoved)],
+            ..Default::default()
+        };
+        for path in paths {
+            if dropped {
+                raw.dropped_files.push(DroppedFile {
+                    path: Some(path.clone()),
+                    ..Default::default()
+                });
+            } else {
+                raw.hovered_files.push(HoveredFile {
+                    path: Some(path.clone()),
+                    ..Default::default()
+                });
+            }
         }
         eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
         ctx.run(raw, |ctx| self.app.draw(ctx))
@@ -172,28 +192,36 @@ impl Desktop {
     fn motion(&mut self, pos: Pos2) {
         self.frame(vec![Input::PointerMoved(pos)])
     }
-    fn level(&self, x: f32) -> Pos2 {
-        self.app.probes.fader.lerp_inside(vec2(x, 0.5))
+    /// Holds the mouse button, as a hand on a knob or fader does.
+    fn grab(&mut self) {
+        self.button(HOLD, true);
     }
-    fn shift(&self, from: Pos2, frames: f32) -> Pos2 {
-        from + vec2(self.app.probes.field.width() * frames / 96000., 0.)
+    /// Moves an insert's fader live while it is held. `backing` is Master.
+    fn ride(&mut self, insert: &str, gain: f64) {
+        self.app.fl_ride(&["tracks", insert, "gain"], gain);
+        self.frame(vec![]);
+    }
+    /// Lets go of an insert's fader at `gain`: one edit.
+    fn let_go(&mut self, insert: &str, gain: f64) {
+        self.app.fl_ride_commit(&["tracks", insert, "gain"], gain);
+        self.button(HOLD, false);
     }
     fn peer(&mut self, track: &str, gain: &str) {
         let token = self.app.song.as_ref().unwrap().token.clone();
-        fixtures::gain(self.dir.path(), track, gain);
+        fixtures::gain(&self.workspace(), track, gain);
         let observed = Instant::now();
-        self.wait(|a| a.song.as_ref().unwrap().token != token);
+        self.wait(|a| a.song.as_ref().unwrap().token != token && !a.reloading);
         eprintln!(
             "Peer save notification to updated editor {:?}",
             observed.elapsed()
         );
     }
     fn saved(&mut self) {
-        self.wait(|a| !a.pending());
+        self.wait(|a| !a.pending() && !a.reloading && !a.bridge.unsettled());
         self.check();
     }
     fn reference(&self) -> Vec<[f32; 2]> {
-        let path = self.dir.path().join("test.sqlite");
+        let path = self.workspace();
         let v = philoop::snapshot(&path, None).unwrap();
         self.render(v["frames"].as_u64().unwrap())
     }
@@ -221,14 +249,22 @@ impl Desktop {
             .unwrap();
         s.pull(frames).unwrap()
     }
-    /// Play 40 passes of a loop this long, until the echoes of earlier
-    /// passes have settled and each pass sounds the same as the next.
-    fn settle_loop(&mut self, len: usize) {
-        self.pull(len * 40);
+    /// `frames` of a pattern looping on its own, as FL Studio's pattern
+    /// mode plays it, through a separate Manual session.
+    fn pattern_loop(&self, pattern: &str, frames: usize) -> Vec<[f32; 2]> {
+        let path = &self.app.song.as_ref().unwrap().workspace;
+        let mut s = Session::open_native(path, "check", philoop_music::Stop::default()).unwrap();
+        s.prepare_pattern(pattern, 128, Output::Manual, philoop::starter::registry())
+            .unwrap();
+        let state = s.status();
+        s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
+            "version":state["version"],"expected":state["token"]}))
+            .unwrap();
+        s.pull(frames).unwrap()
     }
     /// A fresh render from zero, which can run past the end of the song.
     fn render(&self, stop: u64) -> Vec<[f32; 2]> {
-        let path = self.dir.path().join("test.sqlite");
+        let path = self.workspace();
         let v = philoop::snapshot(&path, None).unwrap();
         philoop_music::render(
             &path,
@@ -249,89 +285,6 @@ fn compare(actual: &[[f32; 2]], reference: &[[f32; 2]]) {
         peak = peak.max(error);
     }
     eprintln!("{} frames, maximum absolute error {peak}", actual.len());
-}
-
-#[test]
-fn night_bloom_all_voices_and_taps_match_score() {
-    let mut d = Desktop::open("demo", Output::Manual);
-    let root = d.dir.path();
-    let path = root.join("test.sqlite");
-    let old = philoop::snapshot(&path, None).unwrap();
-    let expected = d.reference();
-    // Night Bloom reference audio, before moving the voices
-    // into Philoop. Check the echo taps, later sections and final release
-    // independently of today's template, registry and render path.
-    assert_eq!(expected.len(), 1_706_667);
-    assert_eq!(
-        old["score"]["notes"]["n133"],
-        json!({
-            "instrument":"04","pitch":72,"velocity":55,"span":[{"beat":34.5},{"beat":34.82}]
-        })
-    );
-    assert_eq!(
-        old["score"]["notes"]["n235"],
-        json!({
-            "instrument":"01","pitch":72,"velocity":84,"span":[{"beat":61.5},{"beat":63.5}]
-        })
-    );
-    for (frame, sample) in [
-        (777, [0.04261041, 0.04201905]),
-        (20_004, [-0.04062312, -0.03319357]),
-        (40_004, [-0.05737282, -0.06064672]),
-        (60_004, [-0.06705946, -0.07121374]),
-        (80_004, [0.04534424, 0.0350526]),
-        (107_318, [0.1413176, 0.1586974]),
-        (430_123, [0.05266069, 0.07428564]),
-        (621_221, [0.1172139, 0.1696147]),
-        (867_777, [0.09822389, 0.0818069]),
-        (1_003_000, [-0.07002458, -0.1182335]),
-        (1_399_222, [0.05604398, 0.06204756]),
-        (1_654_777, [0.03123896, 0.03129603]),
-        (1_699_890, [-0.00674203, -0.01108743]),
-    ] {
-        compare(&expected[frame..=frame], &[sample]);
-    }
-    d.space();
-    compare(&d.pull(expected.len()), &expected);
-    for (file, pin) in old["files"].as_object().unwrap() {
-        assert_eq!(philoop::hash(&d.dir.path().join(file)).unwrap(), *pin);
-    }
-    let new = d.dir.path().join("new.sqlite");
-    let mut desk = philoop::Desk::default();
-    let native = desk
-        .request(
-            &json!({"op":"new","playlist":false,"path":new,"demo":true}),
-            false,
-        )
-        .unwrap();
-    for kind in ["notes", "tracks", "regions", "clips", "tempo"] {
-        assert_eq!(native["score"][kind], old["score"][kind], "{kind}");
-    }
-    let rendered = philoop_music::render(
-        &new,
-        native["token"].as_str().unwrap(),
-        0,
-        expected.len() as u64,
-        desk.grants.registry(),
-    )
-    .unwrap();
-    compare(&rendered, &expected);
-    assert_eq!(old["score"]["notes"].as_object().unwrap().len(), 236);
-    assert_eq!(rendered, expected);
-    let changed = d
-        .dir
-        .path()
-        .join(old["score"]["takes"]["Pocket"].as_str().unwrap());
-    std::fs::write(&changed, b"edited by musician").unwrap();
-    assert!(desk
-        .request(&json!({"op":"open","path":path}), false)
-        .is_err());
-    assert_eq!(std::fs::read(&changed).unwrap(), b"edited by musician");
-    std::fs::remove_file(&changed).unwrap();
-    assert!(desk
-        .request(&json!({"op":"open","path":path}), false)
-        .is_err());
-    assert!(!changed.exists());
 }
 
 #[test]
@@ -384,26 +337,18 @@ fn varispeed_clip_keeps_pitch_ratio_and_source_offset_across_transport_and_edits
     assert_eq!(opening[37], [-0.21875; 2]);
     assert_eq!(opening[52], [0.25; 2]);
     assert_eq!(opening[68], opening[36]);
-
-    let p = d.app.probes.clip;
-    let q = d.shift(p, 4800.);
-    d.button(p, true);
-    d.motion(q);
-    let moved = d.pull(4096);
-    let silence = 4800 - opening.len();
-    assert!(moved[..silence].iter().all(|f| *f == [0.; 2]));
-    compare(&moved[silence..], &r[..moved.len() - silence]);
-    d.button(q, false);
+    // The clip moves 4,800 frames later while it plays, as one edit. It
+    // keeps its speed and the offset into its source.
+    d.app.fl_edit(json!({"op":"arrange","edits":[
+        {"path":["clips","Bass Breakdown","span"],"frames":[4800,28800]}
+    ]}));
     d.saved();
     let clip = d.inspect(|s| s.object("clips", "Bass Breakdown"));
     assert_eq!(clip["span"], json!([4800, 28800]));
     assert_eq!(clip["value"]["speed"], 0.5);
     assert_eq!(clip["value"]["offset"], 5);
-
-    let field = d.app.probes.field;
-    let target = field.left_top() + vec2(field.width() / 16., 14.);
-    d.button(target, true);
-    d.button(target, false);
+    // A song position 1,200 frames into the moved clip plays it from there.
+    d.app.song_position(6000);
     compare(&d.pull(128), &r[1200..1328]);
     d.space();
     assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
@@ -418,81 +363,50 @@ fn varispeed_clip_keeps_pitch_ratio_and_source_offset_across_transport_and_edits
 }
 
 #[test]
-fn unsupported_media_names_the_clip_once_and_leaves_the_song_stopped() {
-    let mut d = Desktop::open("wide", Output::Manual);
-    assert_eq!(d.app.song.as_ref().unwrap().frames, 128);
-    d.space();
-    let error = d.wait_for_error();
-    assert!(error.contains("Cannot start song playback"), "{error}");
-    assert_eq!(error.matches("Bass Breakdown").count(), 1, "{error}");
-    assert!(error.contains("mono or stereo"), "{error}");
-    assert!(!d.app.playing);
-    assert!(!d.inspect(|s| s.prepared()));
-}
-
-#[test]
-fn sounding_clip_and_future_note_move_during_drag() {
-    let mut d = Desktop::open("basic", Output::Manual);
-    let reference = d.reference();
-    d.space();
-    compare(&d.pull(1024), &reference[..1024]);
-    let p = d.app.probes.clip;
-    let q = d.shift(p, 4800.);
-    d.button(p, true);
-    d.motion(q);
-    let audio = d.pull(6000);
-    assert_eq!(
-        d.inspect(|s| s.object("clips", "moving")["span"].clone()),
-        json!([4800, 28800])
+fn unsupported_media_is_refused_before_it_reaches_the_song() {
+    // A Playlist song checks its takes as it is made.
+    let dir = tempfile::tempdir().unwrap();
+    let error = fixtures::create(dir.path(), "wide").unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("wide") && error.contains("mono or stereo"),
+        "{error}"
     );
-    for (i, a) in audio.iter().enumerate() {
-        let f = i + 1024;
-        assert_eq!(a[1], reference[f][1]);
-        assert_eq!(a[0], if f < 4800 { 0. } else { reference[f - 4800][0] });
-    }
-    d.button(q, false);
-    d.saved();
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].clips[0].start, 4800);
-    let n = d.app.probes.note;
-    let m = d.shift(n, 12000.);
-    d.button(n, true);
-    d.motion(m);
-    let audio = d.pull(72000);
-    assert_eq!(
-        d.inspect(|s| s.object("notes", "hit")["span"].clone()),
-        json!([36000, 42000])
+    // A three-channel WAV dropped on the Playlist is refused, naming why,
+    // and the song stays as it was.
+    let mut d = Desktop::open("0", Output::Manual);
+    let token = d.status()["token"].clone();
+    fixtures::wave(
+        d.dir.path(),
+        "Wide.wav",
+        48000,
+        3,
+        [0.125, 0.25, 0.5].repeat(128),
+    )
+    .unwrap();
+    let wide = d.dir.path().join("Wide.wav");
+    d.files(Some(pos2(520., 400.)), &[wide], true);
+    d.wait(|a| !a.pages.failed.is_empty() && !a.pending());
+    assert!(
+        d.app.pages.failed.contains("mono or stereo"),
+        "{}",
+        d.app.pages.failed
     );
-    for (i, a) in audio.iter().enumerate() {
-        let f = i + 7024;
-        assert_eq!(a[1], reference[f][1]);
-        let expected = if f < 28800 {
-            reference[f - 4800][0]
-        } else if f < 36000 {
-            0.
-        } else {
-            reference[f - 12000][0]
-        };
-        assert!(
-            (a[0] - expected).abs() < 2e-6,
-            "stale attack or missing echo at {f}"
-        );
-    }
-    d.button(m, false);
-    d.saved();
-    assert!(d.inspect(|s| s.object("notes", "hit")["value"]["span"][0]["beat"].is_string()));
+    assert_eq!(d.status()["token"], token);
     assert_eq!(
         d.app
             .song
             .as_ref()
             .unwrap()
-            .tracks
-            .iter()
-            .flat_map(|t| &t.notes)
-            .next()
+            .pages
+            .as_ref()
             .unwrap()
-            .start,
-        36000
+            .view
+            .audio
+            .len(),
+        2
     );
+    assert!(!d.app.playing);
 }
 
 #[test]
@@ -510,9 +424,8 @@ fn repeated_visits_seek_and_loop_follow_applied_position() {
     d.pull(8192);
     d.wait(|app| app.visit == 2 && app.position == 128);
     assert_eq!((d.app.visit, d.app.position), (2, 128));
-    let target = d.app.probes.field.left_top() + vec2(d.app.probes.field.width() / 48., 14.);
-    d.button(target, true);
-    d.button(target, false);
+    // A song position inside the visit plays on from there.
+    d.app.song_position(2000);
     compare(&d.pull(128), &r[2000..2128]);
     assert_eq!(d.status()["visit"], 2);
     d.space();
@@ -529,44 +442,47 @@ fn escape_aborts_drag_release_commits_once_and_undo_targets_our_group() {
     let token = d.status()["token"].clone();
     d.space();
     d.pull(128);
-    let p = d.level(0.5);
-    let q = d.level(0.25);
-    d.button(p, true);
-    d.motion(q);
+    // Master's fader is heard at once while held, as FL Studio's is.
+    d.grab();
+    d.ride("backing", 0.125);
     assert!((d.pull(128)[127][0] - original[255][0] * 0.125).abs() < 1e-6);
     d.key(Key::Escape, Modifiers::NONE);
-    d.button(q, false);
+    d.button(HOLD, false);
     assert_eq!(d.pull(128)[127], original[383]);
     assert_eq!(d.status()["token"], token);
-    d.button(p, true);
-    d.motion(q);
-    d.button(q, false);
+    d.grab();
+    d.ride("backing", 0.125);
+    d.let_go("backing", 0.125);
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
-    d.peer("right", "0.5");
+    // A peer turns the Reference insert down. Master wraps it.
+    d.peer("2", "0.5");
     let sample = d.pull(128)[127];
     let reference = original[511];
-    assert_eq!(sample, [reference[0] * 0.125, reference[1] * 0.5]);
+    assert_eq!(sample, [reference[0] * 0.125, reference[1] * 0.5 * 0.125]);
+    // Ctrl+Z undoes our fader, back to Master's unset unity, and leaves
+    // the peer's.
     d.key(Key::Z, Modifiers::COMMAND);
     d.saved();
+    assert!(d
+        .inspect(|s| s.object("tracks", "backing")["value"]["gain"].clone())
+        .is_null());
     assert_eq!(
-        d.inspect(|s| s.object("tracks", "backing")["value"]["gain"].clone()),
-        1
-    );
-    assert_eq!(
-        d.inspect(|s| s.object("tracks", "right")["value"]["gain"].clone()),
+        d.inspect(|s| s.object("tracks", "2")["value"]["gain"].clone()),
         0.5
     );
-    assert_eq!(d.status()["can_undo"], false);
+    assert!(!d.app.pages.can_reverse(true));
     d.key(Key::Y, Modifiers::COMMAND);
     d.saved();
     assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
+    // Once the peer moves Master's fader too, ours cannot be undone over it.
     d.peer("backing", "0.7");
     d.key(Key::Z, Modifiers::COMMAND);
-    d.inspect(|_| ());
-    d.app.receive();
-    assert!(matches!(d.app.dialog,Dialog::Error(ref e) if e.contains("conflict")));
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.7);
+    d.wait(|a| !a.pages.failed.is_empty() || matches!(a.dialog, Dialog::Error(_)));
+    assert_eq!(
+        d.inspect(|s| s.object("tracks", "backing")["value"]["gain"].clone()),
+        0.7
+    );
 }
 
 #[test]
@@ -582,7 +498,7 @@ fn pending_play_can_be_stopped_before_start() {
 }
 
 #[test]
-fn unknown_kernel_remains_editable_but_cannot_export_audio() {
+fn unknown_kernel_names_itself_and_cannot_play_edit_or_export() {
     let mut d = Desktop::open("offline", Output::Manual);
     d.space();
     assert!(!d.inspect(|s| s.prepared()));
@@ -592,18 +508,27 @@ fn unknown_kernel_remains_editable_but_cannot_export_audio() {
     );
     assert!(!d.app.playing);
     d.app.dialog = Dialog::None;
-    let p = d.level(0.5);
-    d.button(p, true);
-    d.button(p, false);
-    d.saved();
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.5);
-    let version = d.dir.path().join("copy.json");
+    // A Playlist edit prepares the song it makes, so it names the kernel
+    // and leaves the song as it was.
+    let token = d.status()["token"].clone();
+    d.grab();
+    d.let_go("backing", 0.5);
+    d.wait(|a| !a.pages.failed.is_empty() && !a.pending() && !a.reloading);
+    assert!(
+        d.app.pages.failed.contains("sound.rs"),
+        "{}",
+        d.app.pages.failed
+    );
+    assert_eq!(d.status()["token"], token);
+    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 1.);
+    let copy = d.dir.path().join("copy.phlp");
     let source = std::fs::read(d.dir.path().join("sound.rs")).unwrap();
-    d.app.send(json!({"op":"publish","path":version}));
-    d.wait(|app| app.status.contains("copy.json"));
-    let published: Value = serde_json::from_slice(&std::fs::read(&version).unwrap()).unwrap();
-    let score = &published["metadata"]["arrangement"]["score"];
-    assert_eq!(score["tracks"]["backing"]["gain"], 0.5);
+    d.app.probes.save_path = Some(copy.clone());
+    d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+    d.wait(|app| !app.saving && !app.bridge.unsettled());
+    d.check();
+    let saved = philoop::snapshot(&copy, None).unwrap();
+    let score = &saved["score"];
     assert_eq!(score["instruments"]["p"]["params"]["depth"], 0.05);
     assert_eq!(score["instruments"]["p"]["source"], "sound.rs");
     assert_eq!(
@@ -623,67 +548,33 @@ fn unknown_kernel_remains_editable_but_cannot_export_audio() {
 
 mod audio_note;
 mod editing;
+mod fl;
 mod keys;
 mod pages;
 mod processors;
 mod shutdown;
 mod sync;
 mod timing;
+mod untitled;
+// One file for each window module's rehearsals.
+mod channel;
+mod mixer;
+mod playlist;
+mod rack;
+mod roll;
 
 #[test]
-fn reconnect_checks_the_lost_receipt_without_replaying_or_undoing_the_peer() {
-    let mut d = Desktop::open("0", Output::Manual);
-    let workspace = d.dir.path().join("test.sqlite");
-    let original = d.status()["token"].clone();
-    let pt = d.level(0.25);
-    d.button(pt, true);
-    d.button(pt, false);
-    // No more UI frames until the writer has finished. Drop its unread
-    // replies and reconnect using the same window's actor and operation IDs.
-    let start = Instant::now();
-    while d.status()["pending"] != 0 {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(12));
-    }
-    assert_ne!(d.status()["token"], original);
-    d.app.control.take();
-    fixtures::gain(d.dir.path(), "right", "0.5");
-    d.app.send(json!({"op":"open","path":workspace}));
-    d.wait(|a| a.control.is_some());
-    d.inspect(|_| ());
-    d.frame(vec![]);
-    assert!(d.app.status.contains("Verified edit"), "{}", d.app.status);
-    assert!(d.status()["token"].as_str().unwrap().ends_with(".2"));
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 0.125);
-    d.key(Key::Z, Modifiers::COMMAND);
-    d.saved();
-    assert_eq!(d.app.song.as_ref().unwrap().tracks[0].gain, 1.);
-    assert_eq!(
-        d.inspect(|s| s.object("tracks", "right")["value"]["gain"].clone()),
-        0.5
-    );
-}
-
-#[test]
-fn cancelled_clip_and_aborted_fader_restore_both_score_and_samples() {
+fn cancelled_ride_restores_the_saved_level_when_the_pointer_is_lost() {
     let mut d = Desktop::open("0", Output::Manual);
     let original = d.status()["token"].clone();
     d.space();
-    let p = d.app.probes.clip;
-    let q = d.shift(p, 4800.);
-    d.button(p, true);
-    d.motion(q);
-    assert_eq!(d.pull(128)[0][0], 0.);
-    d.key(Key::Escape, Modifiers::NONE);
-    d.button(q, false);
-    assert_eq!(d.pull(128)[0][0], 0.25 + 128. / 96000.);
-    let p = d.level(0.25);
-    d.button(p, true);
-    d.motion(d.level(0.35));
-    d.pull(128);
+    d.grab();
+    d.ride("backing", 0.125);
+    assert!((d.pull(128)[127][0] - (0.25 + 127. / 96000.) * 0.125).abs() < 1e-6);
+    // The pointer left the window, so the fader goes back.
     d.frame(vec![Input::PointerGone]);
-    d.button(p, false);
-    assert_eq!(d.pull(128)[127][0], 0.25 + 511. / 96000.);
+    d.button(HOLD, false);
+    assert_eq!(d.pull(128)[127][0], 0.25 + 255. / 96000.);
     assert_eq!(d.status()["token"], original);
 }
 
@@ -712,77 +603,39 @@ fn tail_survives_unrelated_level_and_erase_undo_keeps_waveform() {
     let reference = d.reference();
     d.space();
     compare(&d.pull(46800), &reference[..46800]);
-    let p = d.level(0.4);
-    d.button(p, true);
+    // The Keys' echo rings on, hard left, while the musician rides the
+    // Reference insert, hard right.
+    d.grab();
+    d.ride("2", 0.32);
     let tail = d.pull(19200);
     assert!(tail.iter().any(|a| a[0].abs() > 1e-5));
-    compare(&tail, &reference[46800..66000]);
-    d.button(p, false);
+    for (i, (a, b)) in tail.iter().zip(&reference[46800..66000]).enumerate() {
+        assert!((a[0] - b[0]).abs() <= 2e-6, "frame {i}");
+    }
+    d.let_go("2", 0.32);
     d.saved();
     d.space();
-    d.key(Key::Num2, Modifiers::NONE);
-    let pos = d.app.probes.clip;
-    for pressed in [true, false] {
-        d.frame(vec![
-            Input::PointerMoved(pos),
-            Input::PointerButton {
-                pos,
-                button: PointerButton::Secondary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
-    }
+    // The Playlist's Delete removes the recording, and Ctrl+Z brings it
+    // back with its waveform.
+    d.app
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips","moving"]}]}));
     d.saved();
-    assert!(d.app.song.as_ref().unwrap().tracks[0].clips.is_empty());
+    let tape = |d: &Desktop| d.app.song.as_ref().unwrap().tracks[1].clips.len();
+    assert_eq!(tape(&d), 0);
     d.key(Key::Z, Modifiers::COMMAND);
     d.saved();
-    d.wait(|a| a.song.as_ref().unwrap().tracks[0].clips.len() == 1);
-    assert!(!d.app.song.as_ref().unwrap().tracks[0].clips[0]
+    d.wait(|a| a.song.as_ref().unwrap().tracks[1].clips.len() == 1);
+    assert!(!d.app.song.as_ref().unwrap().tracks[1].clips[0]
         .wave
         .is_empty());
 }
 
 #[test]
-fn one_pencil_stroke_is_one_reversible_group() {
-    let mut d = Desktop::open("0", Output::Manual);
-    d.space();
-    d.pull(128);
-    d.app.choose_track(
-        d.app
-            .song
-            .as_ref()
-            .unwrap()
-            .tracks
-            .iter()
-            .position(|t| t.id == "keys")
-            .unwrap(),
-    );
-    d.key(Key::Num2, Modifiers::NONE);
-    let p = d.app.probes.note + vec2(120., -35.);
-    let q = p + vec2(160., -72.);
-    d.button(p, true);
-    d.motion(q);
-    assert!(d.inspect(|s| s.snapshot()["score"]["notes"].as_object().unwrap().len()) > 2);
-    assert_eq!(d.status()["pending"], 0);
-    d.button(q, false);
-    d.saved();
-    assert!(d.app.song.as_ref().unwrap().tracks[d.app.track].notes.len() > 2);
-    d.key(Key::Z, Modifiers::COMMAND);
-    d.saved();
-    assert_eq!(
-        d.app.song.as_ref().unwrap().tracks[d.app.track].notes.len(),
-        1
-    );
-    assert_eq!(d.status()["can_undo"], false);
-}
-
-#[test]
-fn a_pencil_note_after_the_end_extends_a_growing_timeline() {
+fn a_clip_after_the_end_extends_a_growing_song() {
     let dir = tempfile::tempdir().unwrap();
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"new","playlist":false,"bpm":120,"path":dir.path().join("test.sqlite")}),
+        json!({"op":"new","bpm":120,"path":dir.path().join("test.phlp")}),
         Output::Manual,
     )
     .unwrap();
@@ -792,41 +645,30 @@ fn a_pencil_note_after_the_end_extends_a_growing_timeline() {
     d.check();
     let song = d.app.song.as_ref().unwrap();
     assert_eq!((song.frames, song.room), (96000, 16 * 96000));
-    // Fit shows the one-bar song. Zoom out to the empty bars after it.
-    assert_eq!(d.app.canvas.span, 96000.);
-    d.app.canvas.span = song.room as f64;
-    d.frame(vec![]);
-    d.key(Key::Num2, Modifiers::NONE);
-    let field = d.app.probes.field;
-    let at = pos2(field.left() + field.width() * 11.5 / 16., field.center().y);
-    d.button(at, true);
-    d.button(at, false);
+    // A kick in Pattern 1, and its clip on bar 12, well after the end.
+    d.app
+        .fl_edit_later(json!({"op":"add_channel","kind":"sampler","voice":"Kick"}));
     d.saved();
+    for cmd in [
+        json!({"op":"notes","pattern":"pattern-1","set":{"one":
+            {"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":110}}}),
+        json!({"op":"place","pattern":"pattern-1","track":1,"tick":11 * 3840}),
+    ] {
+        d.app.fl_edit(cmd);
+        d.saved();
+    }
     d.wait(|a| a.song.as_ref().unwrap().frames > 96000 && !a.reloading);
     let song = d.app.song.as_ref().unwrap();
-    let note = song.tracks[d.app.track]
-        .notes
-        .iter()
-        .max_by_key(|n| n.end)
-        .unwrap();
-    assert!(note.start > 10 * 96000);
-    // The end is the bar line after the new note.
-    assert_eq!(song.frames % 96000, 0);
-    assert!(song.frames >= note.end && song.frames < note.end + 96000);
+    // The end is the bar line after the clip.
+    assert_eq!(song.frames, 12 * 96000);
     assert_eq!(song.room, song.frames + 8 * 96000);
     d.key(Key::Z, Modifiers::COMMAND);
     d.saved();
     d.wait(|a| a.song.as_ref().unwrap().frames == 96000 && !a.reloading);
-    assert!(d.app.song.as_ref().unwrap().tracks[d.app.track]
-        .notes
-        .is_empty());
-    // Click the ruler past the end. The playhead goes there and plays on.
-    let at = pos2(field.left() + field.width() * 14.5 / 16., field.top() + 10.);
-    d.button(at, true);
-    d.button(at, false);
-    d.frame(vec![]);
+    // A song position past the end plays on into the silence.
+    d.app.song_position(14 * 96000 + 48000);
     let start = d.app.position;
-    assert!((14 * 96000..15 * 96000).contains(&start), "{start}");
+    assert_eq!(start, 14 * 96000 + 48000);
     d.space();
     d.wait(|s| s.playing && !s.pending());
     compare(&d.pull(4800), &d.render(start + 4800)[start as usize..]);
@@ -859,16 +701,11 @@ fn structural_authoring_reconciles_then_play_and_stop_buttons_share_the_session(
     d.button(pt, false);
     assert!(!d.app.playing);
     d.app
-        .send(json!({"op":"import","path":d.dir.path().join("left.wav"),"start":0}));
-    d.wait(|a| a.song.as_ref().unwrap().tracks.len() == 4);
-    assert!(d
-        .app
-        .song
-        .as_ref()
-        .unwrap()
-        .tracks
-        .iter()
-        .any(|t| t.name == "left" && !t.clips[0].wave.is_empty()));
+        .fl_edit_later(json!({"op":"import","path":d.dir.path().join("left.wav"),"start":0}));
+    d.wait(|a| a.song.as_ref().unwrap().tracks[0].clips.len() == 1 && !a.reloading);
+    assert!(!d.app.song.as_ref().unwrap().tracks[0].clips[0]
+        .wave
+        .is_empty());
 }
 impl Desktop {
     pub(super) fn wait_for_error(&mut self) -> String {

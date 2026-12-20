@@ -20,6 +20,13 @@ fn follow(d: &mut Desktop, agent: &mut Desk) -> Value {
     let view = request(agent, json!({"op":"inspect"}));
     d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == view["token"]);
     d.frame(vec![]);
+    // A Playlist song's controls stay open after a save, showing it.
+    if d.app.dialog == Dialog::Sources {
+        d.key(Key::Escape, Modifiers::NONE);
+    }
+    if let Dialog::Error(e) = &d.app.dialog {
+        panic!("{e}");
+    }
     assert!(d.app.dialog == Dialog::None);
     view
 }
@@ -28,10 +35,15 @@ fn follow(d: &mut Desktop, agent: &mut Desk) -> Value {
 #[ignore = "explicit authoring with a trusted Philoop Python compiler"]
 fn typed_python_panel() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
-    let new = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
+    let new = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
+    let new = request(
+        &mut agent,
+        json!({"op":"add_channel","token":new["token"],"kind":"instrument","voice":"Glass Keys","id":"01"}),
+    );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     let old_source = field_text(&new["score"]["instruments"]["01"]["source"]);
     let starter_file = path.parent().unwrap().join(&old_source);
     let old_bytes = fs::read(&starter_file).unwrap();
@@ -176,7 +188,7 @@ fn typed_python_panel() {
     assert_eq!(d.status()["playing"], false);
     assert_eq!(fs::read(starter_file).unwrap(), old_bytes);
     assert_eq!(fs::read(file).unwrap(), original.as_bytes());
-    let texts: Vec<_> = fs::read_dir(d.dir.path())
+    let texts: Vec<_> = fs::read_dir(d.workspace().parent().unwrap())
         .unwrap()
         .flatten()
         .map(|p| p.path())
@@ -192,9 +204,13 @@ fn typed_python_panel() {
 #[test]
 fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
-    let first = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
+    let first = request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
+    let first = request(
+        &mut agent,
+        json!({"op":"add_channel","token":first["token"],"kind":"instrument","voice":"Glass Keys","id":"01"}),
+    );
     let original = request(
         &mut agent,
         json!({"op":"edit","token":first["token"],"edits":[
@@ -202,6 +218,7 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
         ]}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     let keys = hear(&mut d);
     panel(&mut d);
     assert_eq!(d.app.bench.source, philoop::starter::SOURCE);
@@ -226,10 +243,9 @@ fn starter_panel_changes_timbre_without_building_and_undo_restores_audio() {
 
 #[test]
 fn long_diagnostics_never_move_the_source_text() {
-    use super::super::pages::{click, open};
+    use super::super::pages::open;
     let mut d = open();
-    click(&mut d, "Controls");
-    click(&mut d, "Glass Keys");
+    d.app.select_channel("keys");
     panel(&mut d);
     d.click(d.app.bench.python_instrument.unwrap().center());
     for _ in 0..4 {
@@ -263,10 +279,9 @@ fn long_diagnostics_never_move_the_source_text() {
 #[test]
 #[ignore = "reviewed typed template and matching trusted compiler"]
 fn typed_python_build_keeps_new_input_on_success_and_failure() {
-    use super::super::pages::{click, open, saved, token};
+    use super::super::pages::{open, saved, token};
     let mut d = open();
-    click(&mut d, "Controls");
-    click(&mut d, "Glass Keys");
+    d.app.select_channel("keys");
     d.app.send(json!({"op":"source"}));
     saved(&mut d);
     for _ in 0..4 {
@@ -318,9 +333,9 @@ fn typed_python_build_keeps_new_input_on_success_and_failure() {
         } else {
             assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
             assert_ne!(token(&d), old);
-            let view = philoop::snapshot(&d.dir.path().join("test.sqlite"), None).unwrap();
+            let view = philoop::snapshot(&d.workspace(), None).unwrap();
             assert_eq!(
-                view["score"]["instruments"]["01"]["spec"]["source"],
+                view["score"]["instruments"]["keys"]["spec"]["source"],
                 original
             );
         }

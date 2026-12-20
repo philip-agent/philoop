@@ -125,6 +125,7 @@ fn graph(g: &Value) -> Result<usize> {
                     | "abs"
                     | "sin"
                     | "lowpass"
+                    | "biquad"
                     | "delay"
             ),
             "unknown patch op at {k}"

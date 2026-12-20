@@ -71,8 +71,17 @@ impl Reply {
     fn details(&self) -> Vec<(&'static str, Cow<'_, str>)> {
         let sent = &self.sent;
         let listening = &sent["listening"];
-        let settings = (!listening["settings"].is_null())
-            .then(|| format!("{}\n{}", listening["environment"], listening["settings"]).into());
+        let settings: Vec<String> = [
+            listening.get("environment"),
+            listening.get("mcp_config"),
+            listening.get("settings"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|v| !v.is_null())
+        .map(ToString::to_string)
+        .collect();
+        let settings = (!settings.is_empty()).then(|| settings.join("\n").into());
         let log = Some(Cow::from(self.log.as_str())).filter(|l| !l.is_empty());
         [
             (
@@ -169,15 +178,12 @@ impl Agent {
         self.running = true;
     }
 
-    // At most one run is active. It can belong to a take that is not open.
+    // At most one run is active.
     fn current(&mut self) -> Option<&mut Reply> {
-        self.turns
-            .iter_mut()
-            .chain(self.sessions.values_mut().flat_map(|s| s.turns.iter_mut()))
-            .find_map(|turn| match turn {
-                Turn::Agent(r) if r.outcome.is_none() => Some(r),
-                _ => None,
-            })
+        self.turns.iter_mut().find_map(|turn| match turn {
+            Turn::Agent(r) if r.outcome.is_none() => Some(r),
+            _ => None,
+        })
     }
 
     pub fn started(&mut self) {

@@ -28,7 +28,7 @@ use horizon::Jump;
 use media::{Bank, Sound};
 use timeline::Timeline;
 
-pub const MAX_BUSES: usize = 256;
+pub const MAX_BUSES: usize = 2048;
 /// A contextual start renders effect history from zero up to this many
 /// seconds. A later start begins with cold effects.
 pub const WARM_SECONDS: u64 = 1800;
@@ -129,6 +129,18 @@ pub enum Edit {
         level: Stereo,
         ramp: u32,
     },
+    /// Wet/dry mix for a bus's insert effect (`0.0` dry ..= `1.0` wet).
+    Mix {
+        id: u64,
+        mix: f32,
+        ramp: u32,
+    },
+    /// Explicit DAG routing `(target_bus, linear_gain)` for a bus; every target
+    /// must have been created before `id`. `None` restores `parent` routing.
+    Sends {
+        id: u64,
+        sends: Option<Vec<(u64, f32)>>,
+    },
     /// Rewire a prepared patch on a bus while retaining compatible DSP
     /// history from its former slot, including when two inserts swap.
     Patch {
@@ -149,13 +161,18 @@ pub enum Edit {
     VoiceSchedule {
         id: u64,
         events: Vec<crate::processor::Event>,
-        balance: Vec<(u64, f32)>,
+        balance: Vec<(u64, [f32; 2])>,
     },
     Schedule {
         id: u64,
         events: Vec<crate::processor::Event>,
     },
     Bypass {
+        id: u64,
+    },
+    /// Measure the bus's output after its level for `Session::peaks`,
+    /// from the block where this revision applies. It stays on.
+    Meter {
         id: u64,
     },
     Put(Hit),
@@ -570,7 +587,14 @@ impl Engine {
             if !finite(y) {
                 return Err(bus.fault().unwrap_or(Fault::NonFinite));
             }
-            if let Some(p) = bus.parent {
+            if let Some(n) = buses[i].sends.as_ref().map(Vec::len) {
+                for k in 0..n {
+                    let (target, gain) = buses[i].sends.as_ref().unwrap()[k];
+                    if gain != 0.0 {
+                        buses[target].add([y[0] * gain, y[1] * gain]);
+                    }
+                }
+            } else if let Some(p) = buses[i].parent {
                 buses[p].add(y);
             } else {
                 total[0] += y[0] as f64;
@@ -625,6 +649,15 @@ impl Engine {
         self.boundary(out.len());
         self.render(out);
     }
+    /// Hand out each metered bus's peak since the last call and start it
+    /// over. Bounded by the bus count. No allocation, lock or system call.
+    fn take_peaks(&mut self, mut each: impl FnMut(usize, Stereo)) {
+        for (i, bus) in self.buses.iter_mut().enumerate() {
+            if bus.meter {
+                each(i, std::mem::take(&mut bus.peak));
+            }
+        }
+    }
     fn render(&mut self, out: &mut [Stereo]) {
         out.fill([0.; 2]);
         let len = out.len();
@@ -677,6 +710,8 @@ pub struct Session {
     timeline: Timeline,
     events: BTreeMap<u64, Arc<Event>>,
     buses: BTreeMap<u64, usize>,
+    /// Metered bus IDs and their render-side index.
+    metered: BTreeMap<u64, usize>,
     processor_budget: crate::processor::Budget,
     context: context::Plan,
     rate: u32,
@@ -747,6 +782,7 @@ impl Session {
             timeline: Timeline::default(),
             events: BTreeMap::new(),
             buses: BTreeMap::new(),
+            metered: BTreeMap::new(),
             processor_budget: Default::default(),
             context: Default::default(),
             rate,
@@ -805,6 +841,16 @@ impl Session {
     pub fn timing(&self) -> Timing {
         self.feedback.timing.read()
     }
+    /// The loudest sample each metered bus has played on each side since
+    /// the last call, after its insert and level, as linear gain. Reading
+    /// starts each over at zero. Device output counts only the frames the
+    /// device has played, like `status`, and never audio that Stop cut.
+    pub fn peaks(&mut self) -> BTreeMap<u64, Stereo> {
+        self.metered
+            .iter()
+            .map(|(&id, &bus)| (id, self.feedback.peaks.take(bus)))
+            .collect()
+    }
     /// Register mono or stereo WAV and return its length in source frames.
     pub fn wav(&mut self, id: u64, path: &Path) -> Result<u64> {
         self.media.wav(id, path)
@@ -862,6 +908,7 @@ impl Session {
         let mut changes = Vec::new();
         let mut schedules = BTreeMap::new();
         let mut controls = BTreeMap::new();
+        let mut meters = BTreeMap::new();
         let mut count = self.events.len();
         for edit in edits {
             let index = |id: &u64| {
@@ -886,6 +933,29 @@ impl Session {
                 Edit::Level { id, level, ramp } => {
                     ensure!(finite(level), "non-finite level");
                     changes.push(Change::Level(index(&id)?, level, ramp));
+                }
+                Edit::Mix { id, mix, ramp } => {
+                    ensure!(
+                        mix.is_finite() && (0.0..=1.0).contains(&mix),
+                        "invalid insert mix"
+                    );
+                    changes.push(Change::Mix(index(&id)?, mix, ramp));
+                }
+                Edit::Sends { id, sends } => {
+                    let src = index(&id)?;
+                    let resolved = sends
+                        .map(|list| {
+                            list.into_iter()
+                                .map(|(to, gain)| {
+                                    let dst = index(&to)?;
+                                    ensure!(dst < src, "send target must precede source bus");
+                                    ensure!(gain.is_finite() && gain >= 0.0, "invalid send gain");
+                                    Ok((dst, gain))
+                                })
+                                .collect::<Result<Vec<_>>>()
+                        })
+                        .transpose()?;
+                    changes.push(Change::Sends(src, resolved));
                 }
                 change @ (Edit::Schedule { .. } | Edit::VoiceSchedule { .. }) => {
                     let (id, events, balance) = match change {
@@ -955,6 +1025,11 @@ impl Session {
                         .context("unknown insert control")?;
                     changes.push(Change::Control(index(&id)?, *slot, value, ramp));
                 }
+                Edit::Meter { id } => {
+                    let bus = index(&id)?;
+                    meters.insert(id, bus);
+                    changes.push(Change::Meter(bus));
+                }
                 hit => {
                     let (id, new) = match hit {
                         Edit::Put(h) => (h.id, Some(self.media.resolve(index(&h.bus)?, h)?)),
@@ -981,7 +1056,7 @@ impl Session {
             count <= MAX_EVENTS && tree.peak() <= 512,
             "event or polyphony budget exceeded"
         );
-        ensure!(changes.len() <= 1024, "too many bus changes");
+        ensure!(changes.len() <= 4096, "too many bus changes");
         let streams = self.media.stage(&delta)?;
         let preparation = streams.as_ref().map(|_| Preparation {
             _previous: self.media.leases(),
@@ -997,17 +1072,22 @@ impl Session {
             let replacement = if (state.playing || state.starting)
                 && self.requested == self.stop.epoch()
                 && !self.boundaries.is_empty()
-                && (changes
-                    .iter()
-                    .any(|c| matches!(c, Change::Insert(..) | Change::Schedule(..)))
-                    || (!delta.is_empty() && {
-                        let last = *self.boundaries.iter().max().unwrap();
-                        delta.iter().any(|(id, new)| {
-                            new.iter()
-                                .chain(self.events.get(id))
-                                .any(|e| e.start < last)
-                        })
-                    })) {
+                && (changes.iter().any(|c| {
+                    matches!(
+                        c,
+                        Change::Insert(..)
+                            | Change::Schedule(..)
+                            | Change::Mix(..)
+                            | Change::Sends(..)
+                    )
+                }) || (!delta.is_empty() && {
+                    let last = *self.boundaries.iter().max().unwrap();
+                    delta.iter().any(|(id, new)| {
+                        new.iter()
+                            .chain(self.events.get(id))
+                            .any(|e| e.start < last)
+                    })
+                })) {
                 Some(self.context.prepare(
                     self.rate,
                     &tree,
@@ -1064,6 +1144,7 @@ impl Session {
         self.timeline = tree;
         self.revision = revision;
         self.buses.extend(added);
+        self.metered.extend(meters);
         self.controls.extend(controls);
         self.schedules.extend(schedules);
         for (id, event) in delta {
@@ -1282,6 +1363,7 @@ impl Session {
             }
             e.process(part);
             self.feedback.publish(e);
+            e.take_peaks(|bus, peak| self.feedback.peaks.add(bus, peak));
             if e.state.failed {
                 let fault = e
                     .state

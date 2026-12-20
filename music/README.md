@@ -11,7 +11,7 @@ cargo build --release --locked --target-dir ../target/file-only
 cargo run --release --locked --target-dir ../target/file-only --example production -- trial
 ~~~
 
-[The example](examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, reopens both revisions from the handoff, and checks raw previews against exports.
+[The example](examples/production.rs) plays no sound. It writes two WAVs into a **new** directory and compares the same phrase with one changed pitch. It checks the bass in isolation, verifies raw previews against exports, and saves a standalone workspace copy.
 
 For a device-free [capture and comp trial](examples/comp.rs), set `PHILOOP_OUTPUT` to a trusted `philoop-output` executable. Run `cargo run --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
 
@@ -19,8 +19,8 @@ Put the executable on PATH or invoke it by its full path. No runtime installatio
 
 ~~~sh
 philoop-score describe
-echo '{"op":"create","score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"a":{"instrument":"bell","pitch":69,"velocity":100,"span":[0,24000]}}}}' | philoop-score song.sqlite
-echo '{"op":"inspect"}' | philoop-score song.sqlite
+echo '{"op":"create","score":{"tracks":{"keys":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"a":{"instrument":"bell","pitch":69,"velocity":100,"span":[0,24000]}}}}' | philoop-score song.phlp
+echo '{"op":"inspect"}' | philoop-score song.phlp
 ~~~
 
 Use the returned token for `expected` below. The CLI reads one JSON object from stdin. `--session` and `--follow` accept one per line.
@@ -38,7 +38,7 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 * [Authoring](docs/authoring.md) covers Rust `philoop_music::project`, source review, approval, adoption, undo and compiler-free restore. Isolated processors support C, C++, Rust, Faust, Cmajor and optional typed Python DSP compiled by Philoop’s Rust helper.
 * [Arrangement](docs/arrangement.md), [notes](docs/notes.md) and [mixer](docs/mixer.md) explain exact beats, clip fades and speeds, MIDI import, stock instruments and routing.
 * [Alignment](docs/alignment.md) covers calibration, rehearsal, recorded timing and selecting a take.
-* [Revisions](docs/revisions.md) and [workspaces](docs/workspace.md) cover project inspection, branch, history and handoff.
+* [Workspaces](docs/workspace.md) cover concurrent editing, history and recovery.
 * [Native transport](docs/native.md), [continuous playback](docs/playback.md), [session](docs/session.md), [live mix](docs/live.md), [output](docs/output.md) and [listening](docs/listening.md) cover controls, signals, stems and offline graphs.
 * [Musical workflow checks](docs/port.md) link the score, playback and storage APIs to representative tests.
 
@@ -48,9 +48,9 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 cargo fmt --check
 cargo clippy --release --locked --target-dir ../target/file-only --all-targets -- -D warnings
 cargo test --release --locked --target-dir ../target/file-only
-cargo run --release --locked --target-dir ../target/file-only --example music_audit -- ../dist-music
+cargo run --release --locked --target-dir ../target/file-only --example music_audit
 ~~~
 
-The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution keeps the manual under `music/` and the DSP fixtures at the same paths as the checkout. Code links and Cargo commands refer to the source repository.
+The last command audits tracked files and the locked dependency tree. Run it from a Git checkout.
 
 For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `PHILOOP_OUTPUT` and `PHILOOP_RENDER` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `PHILOOP_RENDER` to its CLI to compare independent execution of the typed instrument and insert.

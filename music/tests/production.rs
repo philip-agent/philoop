@@ -16,7 +16,7 @@ fn song(path: &Path) -> Result<Value> {
 #[test]
 fn selection_tail_stems_and_faders() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("s.sqlite");
+    let db = d.path().join("s.phlp");
     let v = song(&db)?;
     let full = render(
         &db,
@@ -160,55 +160,35 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     Ok(())
 }
 #[test]
-fn revision_handoff_after_original_removed() -> Result<()> {
+fn save_workspace_copies_assets_and_survives_original_removal() -> Result<()> {
     let original = tempfile::tempdir()?;
     let root = original.path();
-    let db = root.join("s.sqlite");
-    let v = song(&db)?;
-    let first = root.join("one.json");
-    let second = root.join("two.json");
-    let a = project(
-        &db,
-        json!({"op":"publish","out":first,"expected":v["token"],"decision":{"pick":"first"}}),
-    )?;
-    let mut score = v["score"].clone();
-    score["notes"]["hit"]["pitch"] = json!(57);
-    let b = project(
-        &first,
-        json!({"op":"branch","out":second,"expected":a["id"],"score":score,"decision":{"pick":"second"}}),
-    )?;
-    assert_eq!(b["parent"], a["id"]);
-    let delta = diff(&a, &b);
-    assert_eq!(delta["notes"], json!(["hit"]));
-    assert_eq!(delta["decision"], json!(["pick"]));
+    let db = root.join("s.phlp");
+    let v = media(&db)?;
     let destination = tempfile::tempdir()?;
-    let out = destination.path().join("versions");
-    let items = [
-        json!({"path":first,"id":a["id"]}),
-        json!({"path":second,"id":b["id"]}),
-    ];
-    let mut index = export_session(&items, &out)?;
-    assert!(export_session(&items, &out).is_err());
+    let copy = destination.path().join("saved.phlp");
+    let saved = save_workspace(&db, &copy, false, false)?;
+    assert_eq!(saved["digest"], v["digest"]);
+    // Refuses to clobber an occupied destination when overwrite is false.
+    assert!(save_workspace(&db, &copy, false, false).is_err());
+    let expected_audio = render(
+        &db,
+        v["token"].as_str().unwrap(),
+        0,
+        1024,
+        Registry::default(),
+    )?;
     original.close()?;
-    let views = open_session(&out)?;
-    assert_eq!(views[0]["id"], a["id"]);
-    let mut clips = vec![];
-    for (i, name) in ["one.json", "two.json"].iter().enumerate() {
-        let mut clip = project(
-            &out.join(name),
-            json!({"op":"preview","expected":views[i]["id"],"region":[0,512]}),
-        )?;
-        clip["name"] = json!(name);
-        clips.push(clip);
-    }
-    let compare = compare_phrases(&clips, None, true)?;
     assert_eq!(
-        compare["report"]["versions"]["two.json"]["difference"]["equal"],
-        false
+        render(
+            &copy,
+            saved["token"].as_str().unwrap(),
+            0,
+            1024,
+            Registry::default(),
+        )?,
+        expected_audio
     );
-    index["revisions"][0]["project"] = json!("../one.json");
-    fs::write(out.join("session.json"), index.to_string())?;
-    assert!(open_session(&out).is_err());
     Ok(())
 }
 fn media(path: &Path) -> Result<Value> {
@@ -240,7 +220,7 @@ fn media(path: &Path) -> Result<Value> {
 #[test]
 fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("w.sqlite");
+    let db = d.path().join("w.phlp");
     let v = media(&db)?;
     let output = d.path().join("export.wav");
     let req = json!({"op":"export","expected":v["token"],"out":output,"stop":1024,"tail":"cut"});
@@ -274,14 +254,15 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
         assert!((frame[0] - index * fade / 1024.).abs() < 1e-6);
         assert_eq!(frame[0], frame[1]);
     }
-    let rev = d.path().join("v.json");
-    let saved = project(&db, json!({"op":"publish","out":rev,"expected":v["token"]}))?;
-    let handoff = d.path().join("handoff");
-    export_session(&[json!({"path":rev,"id":saved["id"]})], &handoff)?;
+    let backup = tempfile::tempdir()?;
+    let copy = backup.path().join("copy.phlp");
+    let copied = save_workspace(&db, &copy, false, false)?;
     fs::write(d.path().join("take.wav"), "changed")?;
-    assert!(project(&rev, json!({"op":"verify","expected":saved["id"]})).is_err());
-    assert!(project(&rev, json!({"op":"inspect_json"})).is_ok());
-    assert_eq!(open_session(&handoff)?[0]["id"], saved["id"]);
+    assert!(project(&db, json!({"op":"inspect"})).is_err());
+    assert_eq!(
+        project(&copy, json!({"op":"inspect"}))?["digest"],
+        copied["digest"]
+    );
     Ok(())
 }
 
@@ -289,7 +270,7 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
 #[ignore = "trusted PHILOOP_RENDER executable"]
 fn independent_graph_preview_and_render() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = media(&db)?;
     let binary = std::env::var("PHILOOP_RENDER")?;
     let store = dir.path().join("store");
@@ -319,7 +300,7 @@ fn independent_graph_preview_and_render() -> Result<()> {
 #[test]
 fn actor_undo_reconnect_and_historical_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let db = root.path().join("song.sqlite");
+    let db = root.path().join("song.phlp");
     let original = song(&db)?;
     let mut s = Session::open_native(&db, "writer", Stop::default())?;
     let receipt=s.command(json!({"op":"commit","version":1,"gesture":"pitch","edits":[{"path":["notes","hit","pitch"],"value":72}]}))?;
@@ -347,19 +328,13 @@ fn actor_undo_reconnect_and_historical_branch() -> Result<()> {
         project(&db, json!({"op":"inspect"}))?["digest"],
         fader["digest"]
     );
-    for v in [original, pitched, fader, undone] {
-        assert_eq!(
-            project(&db, json!({"op":"historical","expected":v["token"]}))?["digest"],
-            v["digest"]
-        );
-    }
     Ok(())
 }
 
 #[test]
 fn reversible_stock_tone_with_peer_note() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let db = root.path().join("song.sqlite");
+    let db = root.path().join("song.phlp");
     let original = song(&db)?;
     let change = project(
         &db,
@@ -393,7 +368,7 @@ fn continuous_tempo_change_keeps_last_good_audio() -> Result<()> {
 
 fn continuous(bounded: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let db = root.path().join("song.sqlite");
+    let db = root.path().join("song.phlp");
     let original = media(&db)?;
     let expected = original["token"].as_str().unwrap();
     let reference = render(&db, expected, 0, 1024, Registry::default())?;
@@ -451,7 +426,7 @@ fn raw_cli_matches_playback_without_runtime() -> Result<()> {
 fn raw_cli(mut plan: Value) -> Result<()> {
     use std::io::Write;
     let d = tempfile::tempdir()?;
-    let db = d.path().join("s.sqlite");
+    let db = d.path().join("s.phlp");
     let v = song(&db)?;
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_philoop-score"))
         .arg(&db)
@@ -484,7 +459,7 @@ fn raw_cli(mut plan: Value) -> Result<()> {
 #[test]
 fn race_and_interrupted_checkpoint_preserve_origin() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("race.sqlite");
+    let db = d.path().join("race.phlp");
     let initial = song(&db)?;
     let barrier = std::sync::Barrier::new(2);
     let attempts = std::thread::scope(|scope| {
@@ -523,46 +498,28 @@ fn race_and_interrupted_checkpoint_preserve_origin() -> Result<()> {
 }
 
 #[test]
-fn reject_conflicting_portable_takes_and_existing_workspace() -> Result<()> {
+fn reject_conflicting_destination_asset_and_existing_workspace() -> Result<()> {
     let d = tempfile::tempdir()?;
     let root = d.path();
-    let mut entries = vec![];
-    for name in ["left", "right"] {
-        let dir = root.join(name);
-        fs::create_dir(&dir)?;
-        let evidence = dir.join("take.txt");
-        fs::write(&evidence, name)?;
-        let path = dir.join(format!("{name}.json"));
-        let empty = project(
-            &dir.join("song.sqlite"),
-            json!({"op":"create","shared":true}),
-        )?;
-        let mut p = empty["project"].clone();
-        p["attachments"] = json!({"evidence":"take.txt"});
-        let v = project(
-            &path,
-            json!({"op":"save_revision","project":p,"files":{"take.txt":philoop_engine::batch::sha(&evidence)?}}),
-        )?;
-        entries.push(json!({"path":path,"id":v["id"]}));
-        let occupied = dir.join("other.sqlite");
-        fs::write(&occupied, "untouched")?;
-        assert!(project(
-            &path,
-            json!({"op":"checkout","expected":v["id"],"out":occupied})
-        )
-        .is_err());
-        assert_eq!(fs::read_to_string(occupied)?, "untouched");
-    }
-    let out = root.join("handoff");
-    assert!(export_session(&entries, &out).is_err());
-    assert!(!out.exists());
+    let db = root.join("song.phlp");
+    media(&db)?;
+    let dest = tempfile::tempdir()?;
+    fs::write(dest.path().join("take.wav"), b"different")?;
+    let copy = dest.path().join("copy.phlp");
+    assert!(save_workspace(&db, &copy, false, false).is_err());
+    assert!(!copy.exists());
+    assert_eq!(fs::read(dest.path().join("take.wav"))?, b"different");
+    let occupied = root.join("other.phlp");
+    fs::write(&occupied, "untouched")?;
+    assert!(save_workspace(&db, &occupied, false, false).is_err());
+    assert_eq!(fs::read_to_string(occupied)?, "untouched");
     Ok(())
 }
 
 #[test]
 fn undeclared_controls_and_invalid_routes_fail_atomically() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let db = d.path().join("s.sqlite");
+    let db = d.path().join("s.phlp");
     let v = song(&db)?;
     for edit in [
         json!({"path":["instruments","bell","params","wave"],"value":"bad"}),

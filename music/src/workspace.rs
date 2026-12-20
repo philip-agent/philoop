@@ -1,18 +1,11 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
 pub(crate) mod admission;
-mod alternatives;
-pub use alternatives::{link_take, pair_takes, show_workspace, take_base, take_links};
-pub(crate) use alternatives::{protected, read_links};
 mod follow;
 mod help;
 pub use follow::Playback;
-mod handoff;
 mod preview;
-mod prints;
-pub use handoff::{diff, export_session, open_session};
 pub use preview::mix_graph;
-pub use prints::{graph_drafts, save_graph_draft};
 mod layout;
 mod playback;
 pub(crate) mod reversal;
@@ -20,10 +13,10 @@ pub use reversal::{advance_history, edit_history};
 mod revision;
 use layout::import;
 pub use layout::insert_channels;
-use playback::{bundle, listen};
+use playback::listen;
 pub use playback::{render, write_stem};
 pub(crate) use revision::valid_hash;
-use revision::{check_files, publish, revision, view};
+use revision::{check_files, view};
 
 use crate::{
     arrange::{arrange, names, object, rows},
@@ -102,7 +95,13 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 let map = path[1].as_str().unwrap();
                 if matches!(
                     map,
-                    "patterns" | "panels" | "placements" | "samplers" | "markers" | "renders"
+                    "channels"
+                        | "samplers"
+                        | "patterns"
+                        | "placements"
+                        | "tracks"
+                        | "markers"
+                        | "panels"
                 ) && score[kind].get(map).is_none()
                 {
                     score[kind][map] = json!({});
@@ -177,10 +176,6 @@ pub(crate) fn gesture(score: &Score, edits: &[Value]) -> Result<(Vec<Value>, Vec
             "Expected one insert route"
         );
         let list = crate::playlist::Playlist::read(&score.raw)?;
-        ensure!(
-            !list.renders.contains_key(track),
-            "Restore live playback first"
-        );
         let before = names(&score.raw["tracks"][track], "effects")?
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -315,7 +310,7 @@ pub fn difference(before: &Value, after: &Value) -> Vec<Value> {
 }
 pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection> {
     let mut db = admission::open(path, write)?;
-    admission::verify(path, &db.transaction()?, 0, None)?;
+    admission::verify(&db.transaction()?, 0)?;
     Ok(db)
 }
 fn open_database(path: &Path, write: bool) -> Result<Connection> {
@@ -362,12 +357,11 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
         pins,
         position,
         end,
-    } = admission::verify(path, &tx, shift, None)?;
+    } = admission::verify(&tx, shift)?;
     let actions = reversal::describe(&tx, &score, actor, shift)?;
     drop(tx);
     let root = root(path)?;
     check_files(&base["project"], &root, &pins)?;
-    let id = &base["id"];
     let p = project_score(&base, &score)?;
     let files = if score == base["score"] {
         base["files"].clone()
@@ -375,13 +369,10 @@ fn read_checkpoint(path: &Path, shift: i64, actor: Option<&str>) -> Result<(Valu
         check_files(&p, &root, &pins)?
     };
     let mut v = view(p, files)?;
-    v["origin"] = json!(id);
     v["token"] = json!(token);
     v["schema"] = json!(store::SCHEMA);
     v["can_undo"] = json!(position > 0);
     v["can_redo"] = json!(position < end);
-    v["can_inspect_previous"] = json!(position > 0);
-    v["can_inspect_next"] = json!(position < end);
     reversal::availability(&mut v, actions);
     Ok((v, pins, base))
 }
@@ -445,13 +436,23 @@ pub fn vacant_workspace(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> {
+/// Refuse to replace a workspace beside SQLite's recovery files. A rollback
+/// journal or WAL left by another writer or a crash would otherwise apply
+/// to the new file when it next opens.
+fn no_sidecars(path: &Path) -> Result<()> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        ensure!(
+            matches!(std::fs::symlink_metadata(&sidecar), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "Unexpected {suffix} file beside workspace destination"
+        );
+    }
+    Ok(())
+}
+fn new_workspace(path: &Path, v: &Value, shared: bool) -> Result<Value> {
     vacant_workspace(path)?;
     let dir = root(path)?;
-    ensure!(
-        dir == root(origin)?,
-        "workspace and revision must be siblings"
-    );
     let staged = staged_file(&dir, shared)?;
     let mut db = open_database(staged.path(), true)?;
     let tx = db.transaction()?;
@@ -462,11 +463,8 @@ fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> 
         "INSERT INTO workspace VALUES(?,?,?,0)",
         params![
             uuid::Uuid::new_v4().simple().to_string(),
-            origin
-                .file_name()
-                .and_then(|v| v.to_str())
-                .context("revision name")?,
-            string(v, "id")?
+            v["project"].to_string(),
+            v["files"].to_string(),
         ],
     )?;
     tx.execute(
@@ -480,11 +478,148 @@ fn create(path: &Path, origin: &Path, v: &Value, shared: bool) -> Result<Value> 
     staged.persist_noclobber(path)?;
     Ok(read(path, 0)?.0)
 }
-fn new_workspace(path: &Path, v: &Value, parent: &Value, shared: bool) -> Result<Value> {
-    vacant_workspace(path)?;
-    let origin = root(path)?.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
-    let verified = revision::publish_access(&origin, v, parent, &json!({}), shared)?;
-    create(path, &origin, &verified, shared)
+
+/// Save a verified snapshot of workspace `src` to `dest`, syncing any pinned
+/// relative files referenced by the snapshot into `dest`'s folder.
+///
+/// Uses SQLite `VACUUM INTO` so an active reader/session on `src` stays open.
+/// When `overwrite` is false, refuses an occupied destination. When true,
+/// atomically replaces `dest`.
+pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) -> Result<Value> {
+    let src = src.canonicalize()?;
+    graph::editable(dest)?;
+    let src_dir = root(&src)?;
+    let dest_dir = root(dest)?;
+    if overwrite {
+        no_sidecars(dest)?;
+        match std::fs::symlink_metadata(dest) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(meta) => {
+                ensure!(
+                    meta.is_file() && !meta.file_type().is_symlink(),
+                    "Destination must be a regular workspace file"
+                );
+                ensure!(
+                    dest.canonicalize()? != src,
+                    "Destination must differ from the active working copy"
+                );
+            }
+        }
+    } else {
+        vacant_workspace(dest)?;
+    }
+
+    // Take a consistent point-in-time snapshot into a private temporary folder.
+    let stage_dir = tempfile::tempdir()?;
+    let snap = stage_dir.path().join("snapshot.phlp");
+    {
+        let db = store::retry_journal(|| connect(&src, false))?;
+        db.execute("VACUUM INTO ?1", [snap.to_str().context("snapshot path")?])?;
+    }
+
+    // Verify the snapshot and read every pinned asset it knows about.
+    let mut created_files: Vec<PathBuf> = vec![];
+    let mut created_dirs: Vec<PathBuf> = vec![];
+    let sync = (|| -> Result<Value> {
+        {
+            let mut snap_db = open_database(&snap, false)?;
+            let tx = snap_db.transaction()?;
+            admission::verify(&tx, 0)?;
+            let pins = evidence::pins(&tx)?;
+            if src_dir != dest_dir {
+                for (name, digest_val) in object(&pins)? {
+                    let digest = digest_val.as_str().context("pin hash")?;
+                    ensure!(
+                        Path::new(name)
+                            .components()
+                            .all(|c| matches!(c, std::path::Component::Normal(_))),
+                        "invalid pinned file path: {name}"
+                    );
+                    let to = dest_dir.join(name);
+                    match std::fs::symlink_metadata(&to) {
+                        Ok(meta) => {
+                            ensure!(
+                                meta.is_file() && !meta.file_type().is_symlink(),
+                                "{} already exists and is not a regular file",
+                                to.display()
+                            );
+                            ensure!(
+                                evidence::verify(None, &dest_dir, name, digest, &mut [0; 65536])?,
+                                "{} already exists with different contents. Choose another folder.",
+                                to.display()
+                            );
+                            continue;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                    if let Some(parent) = to.parent() {
+                        let mut missing = vec![];
+                        let mut cur = parent;
+                        while cur != dest_dir && !cur.exists() {
+                            missing.push(cur.to_owned());
+                            cur = cur.parent().context("asset parent")?;
+                        }
+                        for dir in missing.into_iter().rev() {
+                            std::fs::create_dir(&dir)?;
+                            created_dirs.push(dir);
+                        }
+                    }
+                    let mut staged_asset =
+                        staged_file(to.parent().context("asset parent")?, shared)?;
+                    let src_file = src_dir.join(name);
+                    if src_file.is_file() {
+                        std::io::copy(&mut std::fs::File::open(&src_file)?, &mut staged_asset)?;
+                    } else {
+                        let mut q = tx.prepare(
+                            "SELECT part,data FROM evidence WHERE digest=? ORDER BY part",
+                        )?;
+                        let mut rows = q.query([digest])?;
+                        let mut pos = 0_i64;
+                        while let Some(row) = rows.next()? {
+                            ensure!(row.get::<_, i64>(0)? == pos, "archive gap for {name}");
+                            staged_asset.write_all(row.get_ref(1)?.as_blob()?)?;
+                            pos += 1;
+                        }
+                        ensure!(pos > 0, "missing pinned file {name}");
+                    }
+                    staged_asset.flush()?;
+                    staged_asset.as_file().sync_all()?;
+                    ensure!(
+                        philoop_engine::batch::sha(staged_asset.path())? == digest,
+                        "workspace input changed: {name}"
+                    );
+                    staged_asset.persist_noclobber(&to)?;
+                    created_files.push(to);
+                }
+            }
+        }
+
+        let mut staged = staged_file(&dest_dir, shared)?;
+        std::io::copy(&mut std::fs::File::open(&snap)?, &mut staged)?;
+        staged.flush()?;
+        staged.as_file().sync_all()?;
+        let verified = read(staged.path(), 0)?.0;
+        if overwrite {
+            no_sidecars(dest)?;
+            staged.persist(dest)?;
+        } else {
+            vacant_workspace(dest)?;
+            staged.persist_noclobber(dest)?;
+        }
+        Ok(verified)
+    })();
+    if let Err(e) = sync {
+        for file in created_files.into_iter().rev() {
+            let _ = std::fs::remove_file(file);
+        }
+        for dir in created_dirs.into_iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        return Err(e);
+    }
+    sync
 }
 fn exact(v: &Value, r: &Value) -> Result<()> {
     ensure!(
@@ -509,10 +644,6 @@ fn save(
     let mut db = connect(path, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(token(&tx)? == r["expected"], "stale workspace token");
-    ensure!(
-        !protected(&tx)? || (actor == "musician" && r["approved_comp"] == true),
-        "Main is protected. Edit a take and compare it on main."
-    );
     if shift == 0 && edits.is_empty() {
         let mut unchanged = v.clone();
         unchanged["changed"] = json!(false);
@@ -610,21 +741,13 @@ fn save(
         [pos],
         |row| row.get::<_, bool>(0)
     )?);
-    result["can_inspect_previous"] = result["can_undo"].clone();
-    result["can_inspect_next"] = result["can_redo"].clone();
     let actions = reversal::describe(&tx, &result["score"], Some(actor), 0)?;
     reversal::availability(&mut result, actions);
     tx.commit()?;
     Ok(result)
 }
 
-fn change(
-    path: &Path,
-    r: &Value,
-    registry: Registry,
-    op: &str,
-    prints: Option<&Value>,
-) -> Result<Value> {
+fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value> {
     let reversing = matches!(op, "preview_revert" | "revert");
     let adoption = matches!(op, "check" | "adopt" | "adopt_direct");
     if matches!(op, "adopt" | "revert") {
@@ -675,7 +798,6 @@ fn change(
                         | "authorized"
                         | "playable"
                         | "gesture"
-                        | "approved_comp"
                 )),
                 "revert accepts only a receipt, not extra edits"
             );
@@ -714,24 +836,6 @@ fn change(
         } else {
             apply_edits(&v["score"], &edits)?
         };
-        if !reversing {
-            let prior = &v["score"]["playlist"]["recipes"];
-            let next = &raw["playlist"]["recipes"];
-            for (id, recipe) in rows(&v["score"]["playlist"], "recipes")? {
-                ensure!(
-                    next[id] == *recipe && v["score"]["takes"][id] == raw["takes"][id],
-                    "Keep the original print {id}. Edit a draft and render a new track."
-                );
-            }
-            for (id, recipe) in rows(&raw["playlist"], "recipes")? {
-                if prior.get(id).is_none() {
-                    ensure!(
-                        prints.is_some_and(|checked| checked[id] == *recipe),
-                        "Add recipes only by rendering or adopting the complete print"
-                    );
-                }
-            }
-        }
         for ((kind, id), n) in &built {
             // Unassigned candidates do not enter the song render, but still
             // require explicit authorization and valid module initialization.
@@ -758,27 +862,8 @@ fn change(
             reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
             "Keep the Playlist. Remove individual placements or patterns instead."
         );
-        // A rendered track plays a WAV. Its original instruments and effects
-        // are disconnected and cannot be checked by auditioning that WAV.
         // A bypassed patch can still be compiled before accepting its source.
-        if let Some(list) = raw.get("playlist") {
-            for (track, render) in rows(list, "renders")? {
-                let old = &v["score"]["playlist"]["renders"][track];
-                for kind in ["instruments", "effects", "samplers"] {
-                    ensure!(
-                        old.is_null() || old[kind] == render[kind],
-                        "Restore live playback on {track} before changing its routing"
-                    );
-                    if kind != "samplers" {
-                        for id in names(render, kind)? {
-                            ensure!(
-                                raw[kind][id] == v["score"][kind][id],
-                                "Restore live playback on {track} before editing {kind}/{id}"
-                            );
-                        }
-                    }
-                }
-            }
+        if raw.get("playlist").is_some() {
             let mut connected = BTreeSet::new();
             for (_, track) in rows(&raw, "tracks")? {
                 connected.extend(names(track, "effects")?);
@@ -819,7 +904,7 @@ fn change(
         {
             inverse = Some(difference(&next["score"], &v["score"]));
         }
-        for k in ["token", "schema", "origin", "can_undo", "can_redo"] {
+        for k in ["token", "schema", "can_undo", "can_redo"] {
             next[k] = v[k].clone();
         }
         if !edits.is_empty() {
@@ -848,7 +933,7 @@ fn change(
     }
     let audition = adoption || op == "revert" || r["playable"] == true;
     let prepare = r["prepare"] == true;
-    let score = layout::checked(&v, &dir, (audition || prepare).then_some(&registry))?;
+    let score = layout::checked(&v, &dir)?;
     for id in detached {
         crate::audio::patch(&score.raw["effects"][&id], &score)
             .with_context(|| format!("effect {id}"))?;
@@ -879,31 +964,8 @@ fn change(
 pub fn project(path: &Path, request: Value) -> Result<Value> {
     project_with_registry(path, request, Registry::default())
 }
-pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Result<Value> {
-    ensure!(
-        r.get("approved_comp").is_none(),
-        "Approval belongs to the workstation"
-    );
-    project_inner(path, r, registry, None)
-}
 
-/// The host supplies the exact receipts from its render or verified linked
-/// score separately. A serialized authoring request cannot authorize itself.
-pub fn project_with_prints(
-    path: &Path,
-    r: Value,
-    registry: Registry,
-    receipts: &Value,
-) -> Result<Value> {
-    project_inner(path, r, registry, Some(receipts))
-}
-
-fn project_inner(
-    path: &Path,
-    r: Value,
-    mut registry: Registry,
-    prints: Option<&Value>,
-) -> Result<Value> {
+pub fn project_with_registry(path: &Path, r: Value, mut registry: Registry) -> Result<Value> {
     let op = string(&r, "op")?;
     for id in names(&r, "authorized")? {
         registry.authorize(id);
@@ -918,11 +980,10 @@ fn project_inner(
     match op {
         "describe" => {
             return Ok(
-                json!({"workspace_schema":store::SCHEMA,"graph_format":"philoop.graph/1","revision_format":"philoop.revision/1","operations":[
-                    "create","inspect","verify","verify_json","inspect_json","checkout","fork","publish",
-                    "bundle","listen","route","changes","recover","edit","undo","redo","source","draft",
+                json!({"workspace_schema":store::SCHEMA,"graph_format":"philoop.graph/1","operations":[
+                    "create","inspect","listen","route","changes","recover","edit","undo","redo","source","draft",
                     "digest","build","check","adopt","adopt_direct","preview_revert","revert",
-                    "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","read_midi","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","save_revision","branch","diff","export_session","open_session","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","historical","token"],
+                    "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","read_midi","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","token"],
                     "processor":{"languages":["c","cpp","rust","faust","cmajor","python"],
                         "abi":1,"typed_python":"PHILOOP_PYTHON_COMPILER","approval":"authorized_digest",
                         "review":["draft","build","check","adopt"],"receipt":["preview_revert","revert"]},
@@ -933,7 +994,7 @@ fn project_inner(
                     "modes":["--session","--follow","--pcm"],
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
-                    "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"],"historical":["expected"]},
+                    "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"]},
                     "score_example":{"tracks":{"lead":{"instruments":["bell"]}},"instruments":{"bell":{"op":"stock"}},"notes":{"n":{"instrument":"bell","span":[0,1024],"pitch":60,"velocity":90}}},
                     "cas":"expected","edit":{"path":["notes","id","pitch"],"value":64},"manual_block":128}),
             )
@@ -954,25 +1015,6 @@ fn project_inner(
         | "analyze"
         | "analyze_wav"
         | "compare_wav" => return crate::tools::tool(op, path, &r),
-        "save_revision" | "branch" => return handoff::save(path, &r, shared),
-        "export_session" => {
-            return handoff::export_access(
-                r["revisions"].as_array().context("revisions")?,
-                path,
-                shared,
-            )
-        }
-        "open_session" => return Ok(json!(open_session(path)?)),
-        "diff" => {
-            return Ok(diff(
-                &revision(&path.canonicalize()?, Some(&r["expected"]), false)?,
-                &revision(
-                    &Path::new(string(&r, "other")?).canonicalize()?,
-                    Some(&r["other_id"]),
-                    false,
-                )?,
-            ))
-        }
         "apply_edits" => return apply_edits(&r["score"], r["edits"].as_array().context("edits")?),
         "retime" => {
             return crate::time::Clock::new(
@@ -990,7 +1032,7 @@ fn project_inner(
             return preview::request(path, &r, registry)
         }
         "mix_graph" => return mix_graph(&r["controls"]),
-        "historical" | "token" => return history_request(&path.canonicalize()?, &r),
+        "token" => return history_request(&path.canonicalize()?, &r),
         "digest" => return crate::program::source_digest(&r),
         "route" => {
             let clock = crate::time::Clock::new(
@@ -1027,40 +1069,6 @@ fn project_inner(
             crate::program::normalize_score(&mut score)?;
             return arrange(&crate::program::editable_graph(&r["project"])?, &score);
         }
-        "inspect_json" | "verify" => {
-            let path = &path.canonicalize()?;
-            return revision(path, r.get("expected"), op == "inspect_json");
-        }
-        "verify_json" | "checkout" => {
-            let path = &path.canonicalize()?;
-            let mut v = revision(path, None, true)?;
-            let dir = root(path)?;
-            if v["id"].is_string() {
-                ensure!(r["expected"] == v["id"], "unexpected revision id");
-                check_files(&v["project"], &dir, &v["files"])?;
-                if op == "verify_json" {
-                    return Ok(v);
-                }
-                return create(out()?, path, &v, shared);
-            }
-            ensure!(v["digest"] == r["expected"], "draft changed");
-            if op == "verify_json" {
-                let mut pins = json!({});
-                for name in graph::files(&v["project"]) {
-                    let file = dir.join(name).canonicalize()?;
-                    ensure!(
-                        file.starts_with(&dir) && file.is_file(),
-                        "input escapes project"
-                    );
-                    pins[name] = json!(philoop_engine::batch::sha(&file)?);
-                }
-                v["files"] = check_files(&v["project"], &dir, &pins)?;
-                return Ok(v);
-            }
-            ensure!(root(out()?)? == dir, "checkout must be a sibling");
-            v["files"] = check_files(&v["project"], &dir, &r["files"])?;
-            return new_workspace(out()?, &v, &Value::Null, shared);
-        }
         "create" => {
             // The song grows and shrinks with its content. There is no length to set.
             ensure!(
@@ -1068,30 +1076,40 @@ fn project_inner(
                 "A song has no fixed length. It ends after its last note or clip."
             );
             // Without a project the song starts from one frame of silence.
-            let base = r.get("project").cloned().unwrap_or_else(|| {
-                json!({
-                    "format":"philoop.graph/1","rate":r.get("rate").unwrap_or(&json!(48000)),
-                    "frames":1,"output":"silence",
-                    "nodes":{"silence":{"op":"patch","graph":{
-                        "nodes":{"zero":{"op":"control","value":0}},
-                        "outputs":["zero","zero"]
-                    }}}
-                })
-            });
-            let mut score = r
-                .get("score")
-                .or_else(|| base["metadata"]["arrangement"].get("score"))
-                .cloned()
-                .unwrap_or(json!({}));
-            if object(&score)?.is_empty() {
-                score = json!({"tracks":{},"instruments":{},"effects":{},"notes":{},"regions":{},"takes":{},"clips":{}});
-            }
-            crate::program::normalize_score(&mut score)?;
-            let p = arrange(&crate::program::editable_graph(&base)?, &score)?;
+            let p = if r.get("project").is_some() && r.get("score") == Some(&Value::Null) {
+                let base = crate::program::editable_graph(&r["project"])?;
+                ensure!(
+                    base["metadata"].get("arrangement").is_none(),
+                    "project already has an arrangement"
+                );
+                crate::arrange::validate(&base)?;
+                base
+            } else {
+                let base = r.get("project").cloned().unwrap_or_else(|| {
+                    json!({
+                        "format":"philoop.graph/1","rate":r.get("rate").unwrap_or(&json!(48000)),
+                        "frames":1,"output":"silence",
+                        "nodes":{"silence":{"op":"patch","graph":{
+                            "nodes":{"zero":{"op":"control","value":0}},
+                            "outputs":["zero","zero"]
+                        }}}
+                    })
+                });
+                let mut score = r
+                    .get("score")
+                    .or_else(|| base["metadata"]["arrangement"].get("score"))
+                    .cloned()
+                    .unwrap_or(json!({}));
+                if object(&score)?.is_empty() {
+                    score = json!({"tracks":{},"instruments":{},"effects":{},"notes":{},"regions":{},"takes":{},"clips":{}});
+                }
+                crate::program::normalize_score(&mut score)?;
+                arrange(&crate::program::editable_graph(&base)?, &score)?
+            };
             let dir = root(path)?;
             let files = check_files(&p, &dir, &r["files"])?;
             let v = view(p, files)?;
-            layout::checked(&v, &dir, (r["playable"] == true).then_some(&registry))?;
+            layout::checked(&v, &dir)?;
             if r["playable"] == true {
                 listen(
                     path,
@@ -1101,14 +1119,13 @@ fn project_inner(
                     |_, _| Ok(()),
                 )?;
             }
-            return new_workspace(path, &v, &Value::Null, shared);
+            return new_workspace(path, &v, shared);
         }
         _ => {}
     }
     let path = path.canonicalize()?;
-    // Playlist undo always appends a checked inverse. The global cursor
-    // remains available for reading historical checkpoints and for scores
-    // without a Playlist. Resolve the receipt again under the expected head.
+    // Playlist undo always appends a checked inverse. Resolve the receipt
+    // again under the expected head.
     if matches!(op, "undo" | "redo") {
         let (current, _) = read(&path, 0)?;
         exact(&current, &r)?;
@@ -1124,7 +1141,7 @@ fn project_inner(
             let mut request = r.clone();
             request["op"] = json!("revert");
             request["target"] = json!(target);
-            let mut result = change(&path, &request, registry, "revert", prints)?;
+            let mut result = change(&path, &request, registry, "revert")?;
             result["target"] = json!(target);
             return Ok(result);
         }
@@ -1133,28 +1150,15 @@ fn project_inner(
         op,
         "edit" | "undo" | "redo" | "adopt" | "adopt_direct" | "check" | "preview_revert" | "revert"
     ) {
-        return change(&path, &r, registry, op, prints);
+        return change(&path, &r, registry, op);
     }
     if matches!(op, "changes" | "recover") {
         return history_request(&path, &r);
     }
-    if let Some(value) = r.get("offset") {
-        ensure!(
-            matches!(op, "inspect" | "source"),
-            "offset is only supported on inspect and source"
-        );
-        let offset = value
-            .as_i64()
-            .filter(|v| (-1..=1).contains(v))
-            .context("expected offset -1, 0 or 1")?;
-        let (mut v, _, _) = read_checkpoint(&path, offset, r["actor"].as_str())?;
-        exact(&v, &r)?;
-        v["offset"] = json!(offset);
-        if op == "source" {
-            return crate::program::source(&v, &r, &root(&path)?);
-        }
-        return Ok(v);
-    }
+    ensure!(
+        r.get("offset").is_none(),
+        "revision offset inspection is not supported"
+    );
     let (v, _, _) = read_checkpoint(&path, 0, r["actor"].as_str())?;
     if op == "inspect" && r.get("expected").is_none() {
         return Ok(v);
@@ -1175,7 +1179,6 @@ fn project_inner(
             let audio = render(&path, string(&r, "expected")?, start, stop, registry)?;
             Ok(json!({"token":v["token"],"rate":v["rate"],"start":start,"stop":stop,"audio":audio}))
         }
-        "bundle" => bundle(&path, &v, out()?, registry),
         // The whole song or a range keeps, cuts or wraps its tail.
         "export" => playback::export(
             &path,
@@ -1186,23 +1189,6 @@ fn project_inner(
             preview::range(&v, &r)?,
             crate::length::Tail::parse(r.get("tail"))?,
         ),
-        "publish" | "fork" => {
-            ensure!(
-                root(out()?)? == root(&path)?,
-                "destination must be a sibling"
-            );
-            if op == "fork" {
-                new_workspace(out()?, &v, &v["origin"], shared)
-            } else {
-                revision::publish_access(
-                    out()?,
-                    &v,
-                    &v["origin"],
-                    r.get("decision").unwrap_or(&json!({})),
-                    shared,
-                )
-            }
-        }
         _ => bail!("unknown operation {op}"),
     }
 }
@@ -1214,26 +1200,6 @@ fn history_request(path: &Path, r: &Value) -> Result<Value> {
     let token = format!("{id}.{last}");
     if r["op"] == "token" {
         return Ok(json!({"token":token}));
-    }
-    if r["op"] == "historical" {
-        let wanted = string(r, "expected")?
-            .strip_prefix(&format!("{id}."))
-            .context("different workspace")?
-            .parse::<u64>()?;
-        ensure!(wanted <= last, "future token");
-        let admission::Verified {
-            origin: base,
-            score,
-            ..
-        } = admission::verify(path, &tx, 0, Some(wanted))?;
-        let dir = root(path)?;
-        check_files(&base["project"], &dir, &base["files"])?;
-        let p = project_score(&base, &score)?;
-        let files = check_files(&p, &dir, &evidence::pins(&tx)?)?;
-        let mut historical = view(p, files)?;
-        historical["token"] = r["expected"].clone();
-        historical["origin"] = base["id"].clone();
-        return Ok(historical);
     }
     if r["op"] == "changes" {
         let since = string(r, "since")?

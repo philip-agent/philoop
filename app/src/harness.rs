@@ -27,6 +27,8 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                     | "selection"
                     | "provider"
                     | "model"
+                    | "custom_model"
+                    | "effort"
                     | "entry"
                     | "listen"
                     | "audio_notes"
@@ -79,22 +81,14 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         t["frames"] = json!(span(v, interval)?)
     }
     if let Some(selection) = cmd.get("selection") {
-        let track = field(cmd, "track")?;
         let pattern = field(selection, "pattern")?;
         let events = super::selected_events(selection)?;
         let list = music::playlist::Playlist::read(&v["score"])?;
         let p = list.patterns.get(pattern).context("Missing pattern")?;
-        // The MIDI clip plays on the track, through the selected copy or,
-        // for a shared edit, any copy.
-        let copy = selection["placement"].as_str();
+        // The notes are in the pattern, and every clip of it plays them.
         ensure!(
-            events.iter().all(|id| p.events.contains_key(*id))
-                && p.track == track
-                && list
-                    .placements
-                    .iter()
-                    .any(|(id, a)| a.pattern == pattern && copy.is_none_or(|c| c == id)),
-            "Selected hit or track changed"
+            events.iter().all(|id| p.events.contains_key(*id)),
+            "Selected notes changed"
         );
         if let Some(place) = selection.get("placement") {
             ensure!(
@@ -186,23 +180,21 @@ pub fn ask(
     Ok(status)
 }
 
-/// Authenticate a request against a path supplied independently by the musician.
-/// Reconstruct all focus fields through Philoop. Never follow a path in a request.
+/// Authenticate a request against a workspace path supplied independently by
+/// the musician. Reconstruct all focus fields through Philoop. Never follow a
+/// path in a request.
 pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
     let path = editable(approved)?;
-    let workspace = sqlite(&path);
-    let view = if workspace {
-        snapshot(&path, Some(field(data, "expected_token")?))?
-    } else {
-        music::project(
-            &path,
-            json!({"op":"verify","expected":field(data,"revision")?}),
-        )?
-    };
+    ensure!(
+        is_song_path(&path),
+        "Expected an approved Philoop song (.phlp)"
+    );
+    let view = snapshot(&path, Some(field(data, "expected_token")?))?;
     let mut cmd = json!({"text":data["request"].as_str().context("Missing request")?});
+    let saved = data.get("listening").is_none();
     let notes = data.get("audio_notes");
     if let Some(entries) = notes {
-        audio_note_entries(entries, !workspace)?;
+        audio_note_entries(entries, saved)?;
         cmd["audio_notes"] = json!(true);
     }
     for k in ["track", "notes", "clips", "selection"] {
@@ -222,20 +214,13 @@ pub fn verify_request(approved: &Path, data: &Value) -> Result<Value> {
         expected["audio_notes"] = entries.clone();
     }
     let mut received = data.clone();
-    if workspace {
+    if !saved {
         // A live run's tools and earlier messages are context, not scope.
         let fields = received.as_object_mut().context("Expected a request")?;
         fields.remove("listening");
         if let Some(earlier) = fields.remove("conversation") {
             conversation(earlier["earlier"].clone())?;
         }
-    } else {
-        let fields = expected.as_object_mut().unwrap();
-        fields.remove("expected_token");
-        fields.remove("digest");
-        let name = fields.remove("workspace").unwrap();
-        expected["project"] = name;
-        expected["revision"] = view["id"].clone();
     }
     ensure!(
         received == expected,
@@ -346,11 +331,108 @@ fn program(p: &Path) -> Command {
 fn nonce() -> String {
     Uuid::new_v4().simple().to_string()
 }
-fn package_files(key: &str) -> Result<(&'static str, &'static [&'static str])> {
+fn plain_path(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(s) = p.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            let b = rest.as_bytes();
+            if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    p.to_path_buf()
+}
+fn package_files(key: &str) -> Option<(&'static str, &'static [&'static str])> {
     match key {
-        "codex" => Ok(("@openai/codex", &["bin/codex.js"])),
-        "gemini" => Ok(("@google/gemini-cli", &["bundle/gemini.js", "dist/index.js"])),
-        _ => bail!("Unknown harness"),
+        "codex" => Some(("@openai/codex", &["bin/codex.js"])),
+        _ => None,
+    }
+}
+fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+fn effort_label(effort: &str) -> &'static str {
+    match effort {
+        "none" => "None",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        _ => "Default",
+    }
+}
+const CODEX_EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max", "ultra"];
+const CODEX_CUSTOM_EFFORTS: &[&str] = &[
+    "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+const AGY_4_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+const AGY_3_EFFORTS: &[&str] = &["low", "medium", "high"];
+const AGY_CUSTOM_EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
+type ModelSpec = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+);
+fn provider_models(key: &str) -> &'static [ModelSpec] {
+    match key {
+        "codex" => &[
+            ("gpt-6.3-astra", "GPT-6.3 Astra", CODEX_EFFORTS, ""),
+            ("gpt-6.2-astra", "GPT-6.2 Astra", CODEX_EFFORTS, ""),
+            ("gpt-6.2-sol", "GPT-6.2 Sol", CODEX_EFFORTS, ""),
+            ("gpt-6.1-sol", "GPT-6.1 Sol", CODEX_EFFORTS, ""),
+            ("gpt-6.1-terra", "GPT-6.1 Terra", CODEX_EFFORTS, ""),
+            ("gpt-6-astra", "GPT-6 Astra", CODEX_EFFORTS, ""),
+            ("gpt-6-sol", "GPT-6 Sol", CODEX_EFFORTS, ""),
+            ("gpt-6-luna", "GPT-6 Luna", CODEX_EFFORTS, ""),
+        ],
+        "agy" => &[
+            ("gemini-4-neon", "Gemini Neon", AGY_4_EFFORTS, "high"),
+            ("gemini-4-carbon", "Gemini Carbon", AGY_3_EFFORTS, "medium"),
+            ("gemini-helium", "Gemini Helium", AGY_4_EFFORTS, "high"),
+            (
+                "gemini-4-hydrogen",
+                "Gemini Hydrogen",
+                AGY_4_EFFORTS,
+                "medium",
+            ),
+            (
+                "gemini-pro-orchestrator-neon",
+                "Orchestrator (Neon)",
+                &[],
+                "",
+            ),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[], ""),
+            (
+                "claude-opus-5-5",
+                "Claude Opus 5.5",
+                AGY_3_EFFORTS,
+                "medium",
+            ),
+            (
+                "claude-sonnet-5-5",
+                "Claude Sonnet 5.5",
+                AGY_3_EFFORTS,
+                "medium",
+            ),
+        ],
+        _ => &[],
+    }
+}
+fn provider_custom_efforts(key: &str) -> &'static [&'static str] {
+    match key {
+        "codex" => CODEX_CUSTOM_EFFORTS,
+        "agy" => AGY_CUSTOM_EFFORTS,
+        _ => &[],
     }
 }
 
@@ -367,7 +449,7 @@ impl Install {
             .file_name()
             .and_then(|v| v.to_str())
             .context("Invalid destination")?;
-        let (package, entries) = package_files(key)?;
+        let (package, entries) = package_files(key).context("Unknown harness")?;
         let prefix = self.stage.path().join("package");
         let root = prefix.canonicalize()?;
         ensure!(
@@ -401,6 +483,7 @@ fn installation_dirs() -> Vec<PathBuf> {
     if cfg!(windows) {
         for (k, rel) in [
             ("LOCALAPPDATA", "Programs/OpenAI/Codex/bin"),
+            ("LOCALAPPDATA", "agy/bin"),
             ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
             ("ProgramFiles", "nodejs"),
             ("LOCALAPPDATA", "Programs/nodejs"),
@@ -468,27 +551,63 @@ fn scan(root: &Path, path_only: bool) -> Result<Value> {
             .find_map(|d| safe(d.join("npm/bin/npm-cli.js")))
     });
     let mut items = vec![];
-    for (id, name, model, model_name) in [
-        ("codex", "Codex", "gpt-6.3-astra", "GPT-6.3 Astra"),
+    for (id, name, model, model_name, effort, install_url) in [
+        ("codex", "Codex", "gpt-6.3-astra", "GPT-6.3 Astra", "", None),
         (
-            "gemini",
-            "Gemini CLI",
-            "gemini-3.8-flash",
-            "Gemini 3.8 Flash",
+            "agy",
+            "Antigravity",
+            "gemini-helium",
+            "Gemini Helium",
+            "high",
+            Some("https://antigravity.google/docs/getting-started?tab=cli"),
         ),
     ] {
-        let (package, entries) = package_files(id)?;
-        let package_entry = |m: &Path| {
-            node.as_ref()
-                .and_then(|_| entries.iter().find_map(|f| safe(m.join(package).join(f))))
-        };
         let dest = dir.join(id);
-        let managed = package_entry(&dest.join("node_modules"));
-        let entry = managed
-            .clone()
-            .or_else(|| native(id))
-            .or_else(|| modules.iter().find_map(|m| package_entry(m)));
-        items.push(json!({"id":id,"name":name,"package":package,"model":model,"model_name":model_name,"entry":entry,"managed":managed.is_some(),"occupied":dest.symlink_metadata().is_ok(),"install_note":if id=="gemini"{Some("Check your account still has Gemini CLI access.")}else{None}}));
+        let (package, managed, entry, occupied) =
+            if let Some((package, entries)) = package_files(id) {
+                let package_entry = |m: &Path| {
+                    node.as_ref()
+                        .and_then(|_| entries.iter().find_map(|f| safe(m.join(package).join(f))))
+                };
+                let managed = package_entry(&dest.join("node_modules"));
+                let entry = managed
+                    .clone()
+                    .or_else(|| native(id))
+                    .or_else(|| modules.iter().find_map(|m| package_entry(m)));
+                (
+                    package,
+                    managed.is_some(),
+                    entry,
+                    dest.symlink_metadata().is_ok(),
+                )
+            } else {
+                ("", false, native(id), false)
+            };
+        let models: Vec<Value> = provider_models(id)
+            .iter()
+            .map(|(m_id, m_name, efforts, default_effort)| {
+                json!({
+                    "id": m_id,
+                    "name": m_name,
+                    "efforts": efforts,
+                    "default_effort": default_effort,
+                })
+            })
+            .collect();
+        items.push(json!({
+            "id": id,
+            "name": name,
+            "package": package,
+            "model": model,
+            "model_name": model_name,
+            "effort": effort,
+            "models": models,
+            "custom_efforts": provider_custom_efforts(id),
+            "entry": entry,
+            "managed": managed,
+            "occupied": occupied,
+            "install_url": install_url,
+        }));
     }
     Ok(json!({"ticket":nonce(),"root":dir,"items":items,"node":node,"npm":npm}))
 }
@@ -497,26 +616,6 @@ fn provider<'a>(catalog: &'a Value, key: &str) -> Result<&'a Value> {
         .as_array()
         .and_then(|a| a.iter().find(|row| row["id"] == key))
         .context("Refresh the list and choose the harness again")
-}
-fn defaults() -> Result<()> {
-    let folder = if cfg!(windows) {
-        "C:/ProgramData/GeminiCli"
-    } else if cfg!(target_os = "macos") {
-        "/Library/Application Support/GeminiCli"
-    } else {
-        "/etc/gemini-cli"
-    };
-    let settings = env::var_os("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(folder).join("settings.json"));
-    let p = env::var_os("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| settings.with_file_name("system-defaults.json"));
-    ensure!(
-        p.symlink_metadata().is_err(),
-        "Gemini has existing system defaults. Choose another harness."
-    );
-    Ok(())
 }
 
 struct Review {
@@ -551,9 +650,66 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
     let key = field(cmd, "provider")?;
     let p = provider(&cat, key)?;
     ensure!(
-        cmd["listen"] == true && p["entry"] == cmd["entry"] && p["model"] == cmd["model"],
+        cmd["listen"] == true && p["entry"] == cmd["entry"],
         "Choose the harness again"
     );
+    let requested = field(cmd, "model")?;
+    let (chosen_model, chosen_model_name, allowed_efforts, default_effort) = if let Some(chosen) = p
+        ["models"]
+        .as_array()
+        .and_then(|models| models.iter().find(|m| m["id"] == requested))
+    {
+        let efforts: Vec<String> = chosen["efforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let default = chosen["default_effort"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        (
+            field(chosen, "id")?.to_owned(),
+            field(chosen, "name")?.to_owned(),
+            efforts,
+            default,
+        )
+    } else if cmd["custom_model"] == true {
+        ensure!(valid_model_id(requested), "Enter a valid model ID");
+        let efforts: Vec<String> = p["custom_efforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        (
+            requested.to_owned(),
+            requested.to_owned(),
+            efforts,
+            String::new(),
+        )
+    } else {
+        bail!("Choose the harness again");
+    };
+    let chosen_effort = match cmd.get("effort") {
+        None | Some(Value::Null) => default_effort,
+        Some(v) => {
+            let e = v.as_str().context("Choose a supported reasoning level")?;
+            let valid = if allowed_efforts.is_empty() {
+                e.is_empty()
+            } else {
+                allowed_efforts.iter().any(|allowed| allowed == e)
+            };
+            ensure!(valid, "Choose a supported reasoning level");
+            e.to_owned()
+        }
+    };
+    let model_display = if chosen_effort.is_empty() {
+        chosen_model_name
+    } else {
+        format!("{chosen_model_name} ({})", effort_label(&chosen_effort))
+    };
     let entry = Path::new(field(p, "entry")?);
     let mut pins = vec![pin(entry)?];
     let mut argv = vec![];
@@ -602,44 +758,105 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
             json!("exec"),
             json!("--json"),
             json!("--model"),
-            p["model"].clone(),
+            json!(chosen_model),
             json!("--sandbox"),
             json!("workspace-write"),
             json!("--skip-git-repo-check"),
             json!("-c"),
             json!(config),
-            json!("-"),
         ]);
+        if !chosen_effort.is_empty() {
+            argv.extend([
+                json!("-c"),
+                json!(format!("model_reasoning_effort=\"{chosen_effort}\"")),
+            ]);
+        }
+        argv.push(json!("-"));
     } else {
-        defaults()?;
-        listening["environment"] =
-            json!({"GEMINI_CLI_SYSTEM_DEFAULTS_PATH":folder.join("settings.json")});
-        listening["settings"] = json!({"mcpServers":{server.clone():{"command":host,"args":args,"timeout":150000,"includeTools":tools,"trust":true}}});
+        let plain_root = plain_path(root);
+        let plain_folder = plain_path(&folder);
+        let plain_host = plain_path(&host);
+        let mcp_dir = plain_folder.join("mcp");
+        let audio_dir = mcp_dir.join("audio");
+        let settings_file = plain_folder.join("settings.json");
+        scope["audio_dir"] = json!(&audio_dir);
+        let eager: serde_json::Map<String, Value> = tools
+            .iter()
+            .map(|&t| (t.to_owned(), json!({"eager":true})))
+            .collect();
+        let mcp_config = json!({
+            "mcpServers": {
+                server.clone(): {
+                    "command": &plain_host,
+                    "args": ["--listen", &plain_folder],
+                    "enabledTools": tools,
+                    "timeoutSeconds": 150,
+                    "tools": eager,
+                }
+            }
+        });
+        let mut allow = vec![
+            format!("mcp({server}/*)"),
+            format!("read_file({})", mcp_dir.display()),
+            format!("command({})", plain_host.display()),
+        ];
+        if let Some(host_dir) = plain_host.parent() {
+            allow.push(format!("read_file({})", host_dir.display()));
+        }
+        let settings = json!({
+            "trustedWorkspaces": [&plain_root, &mcp_dir],
+            "permissions": { "allow": allow },
+        });
+        listening["mcp_config"] = mcp_config;
+        listening["settings"] = settings;
         argv.extend([
+            json!("--no-server"),
+            json!("--add-dir"),
+            json!(&mcp_dir),
+            json!("--settings"),
+            json!(&settings_file),
             json!("--model"),
-            p["model"].clone(),
+            json!(chosen_model),
+        ]);
+        if !chosen_effort.is_empty() {
+            argv.extend([json!("--effort"), json!(&chosen_effort)]);
+        }
+        argv.extend([
+            json!("--disable-slash-commands"),
+            json!("--input-format"),
+            json!("stream-json"),
             json!("--output-format"),
             json!("stream-json"),
-            json!("--prompt"),
-            json!("Follow the Philoop JSON request."),
         ]);
     }
-    data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":host,
+    let agent_host = if key == "agy" {
+        plain_path(&host)
+    } else {
+        host.clone()
+    };
+    data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":agent_host,
         "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Philoop edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
+    } else {
+        data["listening"]["audio_files"] = json!("When listen or audio_note returns WAV paths in files or file, call read_file on each WAV path right away to hear the audio.");
     }
     if let Some(earlier) = earlier {
         data["conversation"] = json!({"earlier":earlier,
-            "about":"Earlier messages between the musician and you in this take, oldest first. Each run starts you fresh, so read them before acting on the new request. Only the newest message's audio notes can be played."});
+            "about":"Earlier messages between the musician and you in this song, oldest first. Each run starts you fresh, so read them before acting on the new request. Only the newest message's audio notes can be played."});
     }
     if !notes.is_empty() {
         let seconds: Vec<Value> = described.iter().map(|d| d["seconds"].clone()).collect();
-        data["audio_notes"] = json!({"tool":"audio_note","seconds":seconds,
-            "workflow":"The musician recorded or attached these notes, in order, as part of the request. They can hold speech, singing, humming, playing or a reference recording. Before listen or any edit, call audio_note with each number from 1 and follow what you hear together with the request text."});
+        let note_workflow = if key == "agy" {
+            "The musician recorded or attached these notes, in order, as part of the request. They can hold speech, singing, humming, playing or a reference recording. Before listen or any edit, call audio_note with each number from 1, then call read_file on each returned WAV file path and follow what you hear together with the request text."
+        } else {
+            "The musician recorded or attached these notes, in order, as part of the request. They can hold speech, singing, humming, playing or a reference recording. Before listen or any edit, call audio_note with each number from 1 and follow what you hear together with the request text."
+        };
+        data["audio_notes"] =
+            json!({"tool":"audio_note","seconds":seconds,"workflow":note_workflow});
         listening["audio_notes"] = json!(seconds);
     }
-    let info = json!({"id":run,"argv":argv,"cwd":root,"harness":p["name"],"model":p["model_name"],"listening":listening,"stdin":format!("{}\n",serde_json::to_string_pretty(&data)?)});
+    let info = json!({"id":run,"argv":argv,"cwd":root,"harness":p["name"],"model":model_display,"listening":listening,"stdin":format!("{}\n",serde_json::to_string_pretty(&data)?)});
     Ok(Review {
         parent_token: v["token"].clone(),
         info,
@@ -650,7 +867,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
         events: if key == "codex" {
             Events::Codex
         } else {
-            Events::Gemini
+            Events::Antigravity
         },
         epoch: 0,
     })
@@ -684,7 +901,8 @@ impl Run {
         self.epoch += 1;
         if let Some((file, scope, child)) = self.lease.take() {
             drop(file);
-            let _ = fs::remove_file(scope);
+            let _ = fs::remove_file(&scope);
+            let _ = fs::remove_dir_all(scope.with_file_name("mcp").join("audio"));
             let _ = child.lock().unwrap().kill();
         }
     }
@@ -745,6 +963,7 @@ struct Job {
 impl Job {
     fn stop(&mut self) {
         let _ = fs::remove_file(self.stage.join("scope.json"));
+        let _ = fs::remove_dir_all(self.stage.join("mcp/audio"));
         let mut child = self.child.lock().unwrap();
         let _ = child.kill();
         let _ = child.wait();
@@ -824,7 +1043,10 @@ impl Harness {
         }
         ensure!(
             self.active.is_none()
-                || !matches!(op, "new" | "demo" | "fork" | "review" | "run_harness"),
+                || !matches!(
+                    op,
+                    "new" | "demo" | "open" | "review" | "run_harness" | "save_song"
+                ),
             "Stop the active harness first"
         );
         match op {
@@ -847,6 +1069,7 @@ impl Harness {
                 let p = provider(&current, key)?;
                 ensure!(
                     self.installer.is_none()
+                        && package_files(key).is_some()
                         && reviewed["ticket"] == cmd["ticket"]
                         && self.tools.len() == 2
                         && ["root", "node", "npm", "items"]
@@ -917,69 +1140,9 @@ impl Harness {
                     .remove("conversation")
                     .map(conversation)
                     .transpose()?;
-                let cmd = &stripped;
-                let mut plan = if cmd["private_take"] == true || cmd["paired_agent"].is_string() {
-                    let mut input = cmd.clone();
-                    input.as_object_mut().unwrap().remove("private_take");
-                    let peer = input.as_object_mut().unwrap().remove("paired_agent");
-                    let v = desk.view(&input)?;
-                    task(desk.path()?, &v, &input)?;
-                    let (out, child) = if let Some(id) = peer {
-                        let links = music::take_links(desk.path()?)?;
-                        let link = links
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .find(|l| l["identity"] == id && l["role"] == "agent")
-                            .context("Select the paired take again")?;
-                        let out = desk.path()?.with_file_name(field(link, "name")?);
-                        ensure!(
-                            out.canonicalize()? == out && !out.is_symlink(),
-                            "Expected a real sibling"
-                        );
-                        let child = snapshot(&out, None)?;
-                        ensure!(
-                            field(&child, "token")?.split_once('.').map(|p| p.0) == id.as_str(),
-                            "Agent take changed"
-                        );
-                        if let Some(scope) = input.get("selection") {
-                            // Local event IDs can coincide in unrelated parts on the two takes.
-                            // Only hand off the requested notes if their musical context survived.
-                            let id = field(scope, "pattern")?;
-                            let a = &v["score"]["playlist"];
-                            let b = &child["score"]["playlist"];
-                            let left = &a["patterns"][id];
-                            let right = &b["patterns"][id];
-                            ensure!(
-                                left["instrument"] == right["instrument"]
-                                    && left["length"] == right["length"]
-                                    && super::selected_events(scope)?.iter().all(|&k| left["events"][k] == right["events"][k])
-                                    && scope["placement"].as_str().is_none_or(|k| a["placements"][k] == b["placements"][k]),
-                                "Selected music differs. Open the agent take and select the intended notes there."
-                            );
-                        }
-                        (out, child)
-                    } else {
-                        let out = desk
-                            .path()?
-                            .with_file_name(format!("Alternative-{}.sqlite", &nonce()[..12]));
-                        let child = desk.branch(field(&v, "token")?, &out)?;
-                        (out, child)
-                    };
-                    let mut alternate = Desk {
-                        grants: desk.grants.clone(),
-                        ..Default::default()
-                    };
-                    alternate.open(out, &json!({}), false)?;
-                    input["token"] = child["token"].clone();
-                    let mut plan = review(&alternate, &input, earlier, self.path_only)?;
-                    plan.parent_token = v["token"].clone();
-                    plan
-                } else {
-                    review(desk, cmd, earlier, self.path_only)?
-                };
+                let mut plan = review(desk, &stripped, earlier, self.path_only)?;
                 plan.epoch = self.fence.0.lock().unwrap().epoch;
-                let result = json!({"review":plan.info,"links":music::take_links(desk.path()?)?});
+                let result = json!({"review":plan.info});
                 self.review = Some(plan);
                 Ok(result)
             }
@@ -1000,17 +1163,29 @@ impl Harness {
                 verify(&plan.pins)?;
                 let argv: Vec<String> = serde_json::from_value(plan.info["argv"].clone())?;
                 let mut c = program(Path::new(&argv[0]));
+                let cwd = desk.path()?.parent().unwrap();
                 c.args(&argv[1..])
-                    .current_dir(desk.path()?.parent().unwrap());
+                    .current_dir(if plan.events == Events::Antigravity {
+                        plain_path(cwd)
+                    } else {
+                        cwd.to_path_buf()
+                    });
                 let stage = note::Folder::new(plan.folder.clone())?;
                 let lease = fs::File::create_new(plan.folder.join("owner.lock"))?;
                 lease.try_lock()?;
+                let mcp_config = &plan.info["listening"]["mcp_config"];
+                if !mcp_config.is_null() {
+                    let agents = plan.folder.join("mcp/.agents");
+                    fs::create_dir_all(&agents)?;
+                    fresh(
+                        &agents.join("mcp_config.json"),
+                        &serde_json::to_vec(mcp_config)?,
+                    )?;
+                }
                 let settings = &plan.info["listening"]["settings"];
                 if !settings.is_null() {
-                    defaults()?;
                     let file = plan.folder.join("settings.json");
                     fresh(&file, &serde_json::to_vec(settings)?)?;
-                    c.env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", file);
                 }
                 // The listener checks these private copies against the reviewed digests.
                 for (i, bytes) in plan.notes.iter().enumerate() {
@@ -1019,13 +1194,14 @@ impl Harness {
                 let scope = plan.folder.join("scope.json");
                 let mut run = self.fence.0.lock().unwrap();
                 ensure!(plan.epoch == run.epoch, "Listening request cancelled");
-                let mut job = spawn(
-                    c,
-                    plan.folder,
-                    Some(field(&plan.info, "stdin")?.to_owned()),
-                    plan.events,
-                    None,
-                )?;
+                let raw_stdin = field(&plan.info, "stdin")?.to_owned();
+                let input = if plan.events == Events::Antigravity {
+                    let prompt = format!("Follow the Philoop JSON request.\n\n{raw_stdin}");
+                    format!("{}\n", json!({"event":"user","message":{"content":prompt}}))
+                } else {
+                    raw_stdin
+                };
+                let mut job = spawn(c, plan.folder, Some(input), plan.events, None)?;
                 job.cleanup = Some(stage);
                 let mut permission = plan.scope;
                 permission["harness_pid"] = json!(job.child.lock().unwrap().id());
@@ -1055,28 +1231,10 @@ impl Harness {
                     self.review = None;
                     self.catalog = Value::Null
                 }
-                if matches!(
-                    op,
-                    "print_graph"
-                        | "route_effect"
-                        | "adopt_take"
-                        | "set_hit"
-                        | "set_pattern_hit"
-                        | "arrange"
-                        | "edit_patch"
-                        | "clone_pattern"
-                        | "move_placement"
-                        | "move_pattern"
-                        | "clone_to_track"
-                        | "delete_pattern"
-                        | "load_pad"
-                        | "render_track"
-                        | "restore_track"
-                        | "reverse_edit"
-                        | "undo"
-                        | "redo"
-                        | "import"
-                ) && result["score"].get("playlist").is_some()
+                if (crate::PLANNED.contains(&op)
+                    || crate::FILED.contains(&op)
+                    || matches!(op, "undo" | "redo" | "import"))
+                    && result["score"].get("playlist").is_some()
                 {
                     let (op, target) = if matches!(op, "undo" | "redo") {
                         ("reverse_edit", &result["target"])
@@ -1086,7 +1244,7 @@ impl Harness {
                     let mut reply = json!({"receipt":{
                         "op":op,"base":cmd["token"],"token":result["token"],"target":target,
                         "reversible":result["reversible"],"path":desk.path()?
-                    }});
+                    },"digest":result["digest"]});
                     if cmd["direct"] == true {
                         // The transaction has already committed. Keep the receipt
                         // even if building its display projection fails.
@@ -1103,7 +1261,7 @@ impl Harness {
                     return Ok(reply);
                 }
                 if matches!(op, "section" | "import") {
-                    result = json!({"status":"Song saved"})
+                    result = json!({"status":"Song saved","digest":result["digest"]})
                 }
                 Ok(result)
             }
@@ -1171,17 +1329,17 @@ impl Harness {
             }
             let progress = preview_report(&j.stage).unwrap_or(j.progress);
             drop(j.cleanup);
-            let summary = final_preview(
-                self.listening_path
-                    .take()
-                    .as_deref()
-                    .context("Missing listening workspace")?,
-                &progress,
-                std::mem::take(&mut self.notes),
-            );
+            let ws = self
+                .listening_path
+                .take()
+                .context("Missing listening workspace")?;
+            let digest = snapshot(&ws, None)
+                .ok()
+                .and_then(|v| v["digest"].as_str().map(str::to_owned));
+            let summary = final_preview(&ws, &progress, std::mem::take(&mut self.notes));
             return Ok(Some(
                 json!({"finished":true,"reply":reply,"log":log,"success":status.success(),
-                    "status":format!("Harness exited with {status}"),"listening":summary}),
+                    "digest":digest,"status":format!("Harness exited with {status}"),"listening":summary}),
             ));
         }
         Ok(None)

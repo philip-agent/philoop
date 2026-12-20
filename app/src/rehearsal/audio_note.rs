@@ -128,11 +128,12 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
     click(&mut d, "note-left-1");
     assert!(!d.app.playing);
     // Without text, the notes alone make the request. Save file keeps them
-    // in order beside the request and the published version, outside the song.
+    // in order beside the request, outside the song.
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save);
     saved(&mut d);
-    let root = d.dir.path();
+    let ws = d.workspace();
+    let root = ws.parent().unwrap();
     let request: Value =
         serde_json::from_slice(&std::fs::read(root.join("request.json")).unwrap()).unwrap();
     assert_eq!(request["request"], "");
@@ -146,8 +147,8 @@ fn audio_notes_record_continue_play_and_save_with_a_request() {
                 "seconds":(note.samples.len() as u64 * 1000 / 48000) as f64 / 1000.})
         );
     }
-    philoop::harness::verify_request(&root.join("request.song.json"), &request).unwrap();
-    let song = philoop::snapshot(&root.join("test.sqlite"), None).unwrap();
+    philoop::harness::verify_request(&ws, &request).unwrap();
+    let song = philoop::snapshot(&ws, None).unwrap();
     assert!(song["files"]
         .as_object()
         .unwrap()
@@ -197,7 +198,11 @@ fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
         name: "Codex".into(),
         model: "gpt-6.3-astra".into(),
         model_name: "GPT-6.3 Astra".into(),
-        install_note: None,
+        effort: String::new(),
+        custom_model: false,
+        models: vec![],
+        custom_efforts: vec![],
+        install_url: None,
         package: "@openai/codex".into(),
         entry: Some(d.dir.path().join("missing.js").display().to_string()),
         managed: false,
@@ -234,30 +239,8 @@ fn send_runs_a_checked_message_at_once_and_a_refused_run_returns_it() {
     assert!(matches!(d.app.dialog, Dialog::None));
 }
 
-// One frame with files dragged over or dropped on the window. A position of
-// None means the system reported no pointer, as Windows does during a drag.
 fn files(d: &mut Desktop, at: Option<Pos2>, paths: &[PathBuf], dropped: bool) -> FullOutput {
-    let ctx = d.app.ctx.clone();
-    let mut raw = RawInput {
-        screen_rect: Some(rect(0., 0., 1536., 960.)),
-        events: vec![at.map_or(Input::PointerGone, Input::PointerMoved)],
-        ..Default::default()
-    };
-    for path in paths {
-        if dropped {
-            raw.dropped_files.push(DroppedFile {
-                path: Some(path.clone()),
-                ..Default::default()
-            });
-        } else {
-            raw.hovered_files.push(HoveredFile {
-                path: Some(path.clone()),
-                ..Default::default()
-            });
-        }
-    }
-    eframe::App::raw_input_hook(&mut d.app, &ctx, &mut raw);
-    ctx.run(raw, |ctx| d.app.draw(ctx))
+    d.files(at, paths, dropped)
 }
 
 fn shows(output: &FullOutput, s: &str) -> bool {
@@ -275,6 +258,7 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     let tail = root.join("Tail.wav");
     hum(&groove);
     hum(&tail);
+    // The Agent window on the right, and the Piano roll in the middle.
     let pane = pos2(1380., 300.);
     let playlist = pos2(700., 420.);
     let names = |d: &Desktop| -> Vec<Option<String>> {
@@ -294,7 +278,7 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
         &files(&mut d, Some(playlist), std::slice::from_ref(&tail), false),
         hint
     ));
-    // A drop over the Playlist stays with the Playlist.
+    // A drop on another window is not an audio note.
     files(&mut d, Some(playlist), std::slice::from_ref(&tail), true);
     assert_eq!(d.app.agent.notes.len(), 1);
     saved(&mut d);
@@ -317,15 +301,17 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     let save = text_at(&mut d, "Save file");
     click_at(&mut d, save);
     saved(&mut d);
+    let ws = d.workspace();
+    let req_dir = ws.parent().unwrap();
     let request: Value =
-        serde_json::from_slice(&std::fs::read(root.join("request.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(req_dir.join("request.json")).unwrap()).unwrap();
     assert_eq!(request["audio_notes"].as_array().unwrap().len(), 4);
     let expected = Note::read(&groove).unwrap().wav().unwrap();
     assert_eq!(
-        std::fs::read(root.join("request.note-1.wav")).unwrap(),
+        std::fs::read(req_dir.join("request.note-1.wav")).unwrap(),
         expected
     );
-    philoop::harness::verify_request(&root.join("request.song.json"), &request).unwrap();
+    philoop::harness::verify_request(&ws, &request).unwrap();
 }
 
 #[test]

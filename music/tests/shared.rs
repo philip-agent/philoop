@@ -1,6 +1,6 @@
-//! A shared request applies only to newly created workspace and revision files.
+//! A shared request applies only to newly created workspace and saved files.
 use anyhow::Result;
-use philoop_music::{project, render, starter, Registry};
+use philoop_music::{project, render, save_workspace, starter, Registry};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
@@ -22,10 +22,10 @@ fn same_access(path: &Path, reference: &Path) -> Result<()> {
 }
 
 #[test]
-fn new_shared_origin_publish_branch_and_handoff_leave_existing_files_alone() -> Result<()> {
+fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()> {
     let d = tempfile::tempdir()?;
     let root = d.path();
-    let db = root.join("session.sqlite");
+    let db = root.join("session.phlp");
     let source = root.join("Starter.rs");
     fs::write(&source, starter::SOURCE)?;
     let ordinary = root.join("ordinary");
@@ -41,37 +41,16 @@ fn new_shared_origin_publish_branch_and_handoff_leave_existing_files_alone() -> 
             "notes":{"n":{"instrument":"01","pitch":69,"velocity":110,"span":[{"beat":beat},512]}}
         }}),
     )?;
-    let origin = fs::read_dir(root)?
+    // No loose origin JSON files are created beside the workspace.
+    assert!(fs::read_dir(root)?
         .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|x| x == "json"))
-        .unwrap();
-    let snapshot = root.join("saved.json");
-    let a = project(
-        &db,
-        json!({"op":"publish","expected":v["token"],"shared":true,"out":snapshot}),
-    )?;
-    let branch = root.join("branch.json");
-    project(
-        &snapshot,
-        json!({"op":"branch","expected":a["id"],"out":branch,"shared":true}),
-    )?;
-    let other = root.join("other.json");
-    project(
-        &other,
-        json!({"op":"save_revision","project":a["project"],"files":a["files"],"shared":true}),
-    )?;
-    let copy = root.join("handoff");
-    project(
-        &copy,
-        json!({"op":"export_session","revisions":[{"path":snapshot,"id":a["id"]}],"shared":true}),
-    )?;
-    let saved = copy.join("saved.json");
-    let reopened = copy.join("new.sqlite");
-    let b = project(
-        &saved,
-        json!({"op":"checkout","expected":a["id"],"out":reopened,"shared":true}),
-    )?;
+        .all(|e| e.path().extension().is_none_or(|x| x != "json")));
+
+    let copy_dir = tempfile::tempdir()?;
+    let copy_ordinary = copy_dir.path().join("ordinary");
+    fs::write(&copy_ordinary, "new file")?;
+    let reopened = copy_dir.path().join("saved.phlp");
+    let b = save_workspace(&db, &reopened, false, true)?;
     assert_eq!(b["score"], v["score"]);
     assert_eq!(
         render(
@@ -89,24 +68,35 @@ fn new_shared_origin_publish_branch_and_handoff_leave_existing_files_alone() -> 
             Registry::default()
         )?
     );
-    for path in [
-        &db,
-        &origin,
-        &snapshot,
-        &other,
-        &branch,
-        &saved,
-        &copy.join("session.json"),
-        &reopened,
-    ] {
-        same_access(path, &ordinary)?;
-    }
-    assert!(project(
-        &db,
-        json!({"op":"publish","expected":v["token"],"shared":true,"out":source})
-    )
-    .is_err());
+    same_access(&db, &ordinary)?;
+    same_access(&reopened, &copy_ordinary)?;
+    same_access(&copy_dir.path().join("Starter.rs"), &copy_ordinary)?;
+
+    // Refuses to clobber an occupied file when overwrite is false.
+    assert!(save_workspace(&db, &source, false, true).is_err());
     assert_eq!(before, fs::metadata(&source)?.permissions());
     assert_eq!(fs::read_to_string(&source)?, starter::SOURCE);
+
+    // Overwriting an existing saved song succeeds atomically and preserves access.
+    let edited = project(
+        &db,
+        json!({"op":"edit","actor":"musician","expected":v["token"],"edits":[
+            {"path":["tracks","backing","gain"],"value":0.5}
+        ]}),
+    )?;
+    let updated = save_workspace(&db, &reopened, true, true)?;
+    assert_eq!(updated["token"], edited["token"]);
+    assert_eq!(updated["score"]["tracks"]["backing"]["gain"], 0.5);
+    same_access(&reopened, &copy_ordinary)?;
+
+    // A rollback journal beside the song belongs to another writer or a
+    // crash. SQLite would roll it back onto a new file, so saving over the
+    // song stops and leaves both as they were.
+    let journal = copy_dir.path().join("saved.phlp-journal");
+    fs::write(&journal, b"another writer's journal")?;
+    let saved = fs::read(&reopened)?;
+    assert!(save_workspace(&db, &reopened, true, true).is_err());
+    assert_eq!(fs::read(&reopened)?, saved);
+    assert_eq!(fs::read(&journal)?, b"another writer's journal");
     Ok(())
 }

@@ -46,7 +46,7 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
                 "device" => Output::Device,
                 _ => anyhow::bail!("unknown output"),
             };
-            // With a pattern, Play loops that MIDI clip on its own.
+            // With a pattern, Play loops it through the mixer, as FL's PAT.
             match cmd.get("pattern") {
                 Some(p) => {
                     s.prepare_pattern(p.as_str().context("pattern")?, 128, output, registry)?
@@ -64,6 +64,7 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
         }
         "capture" => Ok(json!({"audio":s.capture(),"status":s.status()})),
         "timing" => Ok(json!(s.timing())),
+        "levels" => Ok(json!(s.levels())),
         "object" => Ok(s.object(
             cmd["kind"].as_str().context("kind")?,
             cmd["id"].as_str().context("id")?,
@@ -83,7 +84,6 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
             let note = serde_json::from_value(cmd["note"].clone()).context("note")?;
             let sounded = s.audition_note(
                 cmd["epoch"].as_u64().context("epoch")?,
-                cmd["track"].as_str().context("track")?,
                 &note,
                 &Registry::default(),
             )?;

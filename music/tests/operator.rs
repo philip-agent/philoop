@@ -9,7 +9,7 @@ use std::{
 #[test]
 fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("gesture.sqlite");
+    let path = d.path().join("gesture.phlp");
     let v = project(
         &path,
         json!({"op":"create","score":{"tracks":{"lead":{"gain":1}}}}),
@@ -21,10 +21,8 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
         )
     };
     let mut last = v.clone();
-    let mut log = vec![];
     for gain in [0.8, 0.6, 0.4] {
         last = drag(&last["token"], "artist", gain)?;
-        log.push(last.clone());
     }
     let changes = project(&path, json!({"op":"changes","since":v["token"]}))?;
     assert_eq!(changes["changes"].as_array().unwrap().len(), 3);
@@ -43,17 +41,13 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
     assert_eq!(restored["score"], last["score"]);
     let peer = drag(&restored["token"], "peer", 0.2)?;
     assert_eq!(undo(&peer, "peer")?["score"], last["score"]);
-    for entry in log {
-        let history = project(&path, json!({"op":"historical","expected":entry["token"]}))?;
-        assert_eq!(history["score"], entry["score"]);
-    }
     Ok(())
 }
 
 #[test]
 fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("recovery.sqlite");
+    let path = d.path().join("recovery.phlp");
     project(
         &path,
         json!({"op":"create","score":{"tracks":{"lead":{"gain":1}}}}),
@@ -111,7 +105,7 @@ fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
 #[test]
 fn compare_defaults_to_first_requested_stem_and_reports_channel_levels() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let path = d.path().join("compare.sqlite");
+    let path = d.path().join("compare.phlp");
     let v = project(&path, json!({"op":"create","score":{"tracks":{"lead":{}}}}))?;
     let mut one = project(
         &path,

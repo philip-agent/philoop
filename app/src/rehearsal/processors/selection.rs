@@ -5,12 +5,9 @@ use base64::Engine;
 
 fn start(long: bool) -> (Desktop, Desk, Value) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
-    let first = request(
-        &mut agent,
-        json!({"op":"new","playlist":false,"path":path,"bpm":153}),
-    );
+    let first = request(&mut agent, json!({"op":"new","path":path,"bpm":153}));
     let mut voice = processor(
         "01",
         include_str!("../../templates/rush.json"),
@@ -44,12 +41,15 @@ fn start(long: bool) -> (Desktop, Desk, Value) {
     let built = request(
         &mut agent,
         json!({"op":"change","token":first["token"],"processors":[voice,fx],"edits":[
-            {"path":["tracks","backing","effects"],"value":["filt"]},
+            {"path":["tracks","backing"],"value":{"instruments":["01"],"effects":["filt"]}},
+            {"path":["tracks","1"],"value":{}},
+            {"path":["playlist","channels","01"],"value":{"name":"Rush","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
             {"path":["notes"],"value":notes},
             {"path":["regions"],"value":{"release":[15472,16720],"body":[5520,16128]}}
         ]}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     for approved in built["identities"].as_array().unwrap() {
         d.app.send(json!({"op":"authorize","identity":approved}));
         d.saved();
@@ -143,9 +143,9 @@ fn compare_visits(queued: bool) {
     assert!(d.pull(order.len() * 2) == [order.as_slice(), again.as_slice()].concat());
     d.app.jump(6012, false);
     assert!(d.pull(512) == full[6012..6524]);
-    let track = d.app.song.as_ref().unwrap().clone();
-    d.app.control(&track.tracks[0], "gain", json!(0.5));
-    drop(track);
+    // Master's fader, as the Mixer sets it: one edit.
+    d.app
+        .fl_edit(json!({"op":"insert","insert":"master","gain":0.5}));
     d.saved();
     assert!(d.app.playing);
     let epoch = d.status()["epoch"].clone();
@@ -153,7 +153,7 @@ fn compare_visits(queued: bool) {
         assert!(d.pull(128).iter().flatten().any(|v| v.abs() > 0.001));
     }
     d.app
-        .send(json!({"op":"nudge","kind":"notes","ids":["hush"],"dx":0,"dy":1}));
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hush","pitch"],"value":60}]}));
     d.saved();
     assert!(d.app.playing);
     if !queued {
@@ -166,7 +166,7 @@ fn compare_visits(queued: bool) {
     assert_eq!(d.status()["epoch"], epoch);
     let view = request(&mut agent, json!({"op":"inspect"}));
     let changed = philoop_music::render(
-        &d.dir.path().join("test.sqlite"),
+        &d.workspace(),
         &field_text(&view["token"]),
         15472,
         16720,
@@ -215,7 +215,7 @@ fn selection_late_and_superseded() {
     // An independent editor commits during pre-roll. The explicit checked
     // agent batch performs its own full-song admission, so exercise the
     // ordinary native edit here to control the timing of the collision.
-    let peer = philoop_music::project(&d.dir.path().join("test.sqlite"),
+    let peer = philoop_music::project(&d.workspace(),
         json!({"op":"edit","expected":token,"actor":"peer","edits":[{"path":["notes","bright","pitch"],"value":66}]}),
     ).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -239,7 +239,7 @@ fn selection_late_and_superseded() {
     stop(&mut d);
     let view = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(view["score"]["notes"]["one"]["pitch"], 62);
-    let path = d.dir.path().join("test.sqlite");
+    let path = d.workspace();
     let expected = philoop_music::render(
         &path,
         &field_text(&view["token"]),
@@ -283,9 +283,8 @@ fn selection_late_and_superseded() {
     // Switching projects also invalidates a still-queued selection.
     let resume = d.pause_control();
     d.space();
-    let fresh = d.dir.path().join("next.sqlite");
-    d.app
-        .send(json!({"op":"new","playlist":false,"path":fresh}));
+    let fresh = d.dir.path().join("next.phlp");
+    d.app.send(json!({"op":"new","path":fresh}));
     assert!(!d.app.playing);
     resume.send(()).unwrap();
     d.wait(|a| !a.opening());
@@ -310,11 +309,11 @@ fn review_route_level_and_edit_a_dependency() {
     let main = d.app.bench.source.clone();
     assert!(main.contains("col()"));
     d.app.dialog = Dialog::None;
-    d.app.choose_track(1);
+    d.app.select_insert("1");
     open(&mut d);
     assert_ne!(d.app.bench.source, main);
     d.app.dialog = Dialog::None;
-    d.app.choose_track(0);
+    d.app.select_insert("backing");
     open(&mut d);
     assert_eq!(d.app.bench.source, main);
     let slider = d.app.bench.level.unwrap();
@@ -357,11 +356,12 @@ fn review_route_level_and_edit_a_dependency() {
 #[test]
 fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
+    let first = request(&mut agent, json!({"op":"new","bpm":120,"path":path}));
     let first = request(
         &mut agent,
-        json!({"op":"new","playlist":false,"bpm":120,"path":path}),
+        json!({"op":"add_channel","token":first["token"],"kind":"instrument","voice":"Glass Keys"}),
     );
     let wav = dir.path().join("pulse.wav");
     fs::write(
@@ -386,10 +386,11 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         &mut agent,
         json!({"op":"edit","token":imported["token"],"edits":[
             {"path":["clips",id,"span"],"value":[{"beat":beat},500]},
-            {"path":["notes","later"],"value":{"instrument":"01","span":[1400,3000],"velocity":86,"pitch":64}}
+            {"path":["notes","later"],"value":{"instrument":"glass-keys","span":[1400,3000],"velocity":86,"pitch":64}}
         ]}),
     );
     let mut d = desktop(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
     let original = hear(&mut d);
     assert_eq!(original.iter().position(|s| s[0] != 0.), Some(211));
     let neutral = json!({"path":["clips",id,"span"],"value":[{"beat":0.0088125},500]});
@@ -401,7 +402,10 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     let after = hear(&mut d);
     assert_eq!(original[..1024], after[..1024]);
     assert_ne!(original[1400..3000], after[1400..3000]);
-    d.app.send(json!({"op":"clip","id":id,"start":211}));
+    // Let go of the clip where it is, as a drag on the Playlist that ends
+    // where it began: the onset keeps its spelling, and nothing is saved.
+    d.app
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id,"span"],"frames":[211,500]}]}));
     d.saved();
     let viewed = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(viewed["token"], mixed["token"]);
@@ -419,8 +423,11 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         request(&mut agent, json!({"op":"inspect"}))["can_redo"],
         true
     );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == undone["token"]);
+    d.save_song();
     drop(d.app);
     let mut reopened = desktop(d.dir);
+    request(&mut agent, json!({"op":"open","path":reopened.workspace()}));
     assert!(hear(&mut reopened) == original);
     let redone = request(
         &mut agent,

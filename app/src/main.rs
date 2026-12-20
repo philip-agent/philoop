@@ -5,27 +5,32 @@ mod agent;
 mod bench;
 mod bridge;
 mod check;
-mod editor;
+// FL Studio's controls. The toolbar uses some, and the window modules the
+// rest as they fill in: remove the allow then.
+#[allow(dead_code)]
+mod controls;
+mod fl;
 mod icon;
-mod model;
 mod pages;
 mod panels;
 #[cfg(test)]
 mod rehearsal;
 mod session;
-
 mod style;
-mod timeline;
+mod tempo;
+mod unsaved;
+// The window manager. Title bar tools are for the window modules: remove the
+// allow once they use them.
+#[allow(dead_code)]
+mod windows;
 
-use bridge::{Bridge, Event, Note, Song};
+use bridge::{Bridge, Event, Song};
 use eframe::egui::*;
 use egui_phosphor::regular as ph;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use style::*;
-
-use timeline::{Canvas, Tool};
 
 /// Where files dragged from another program are dropped. Windows sends no
 /// pointer moves during such a drag, so fall back to the system cursor.
@@ -58,21 +63,31 @@ fn order_changed(order: &[String], before: &[bridge::Region], after: &[bridge::R
     })
 }
 
+/// What follows once the musician has saved changes or chosen not to, as
+/// after FL Studio's "Save changes?".
+#[derive(PartialEq, Clone, Debug)]
+enum Next {
+    Close,
+    New,
+    /// Open another song with this authoring request.
+    Send(Value),
+}
+
 #[derive(PartialEq)]
 enum Dialog {
     None,
-    Project,
     Settings,
     Sources,
-    Open(PathBuf, String, String),
-    New,
+    Open(PathBuf, String),
+    /// Save changes to the open song before what follows?
+    Unsaved(Next),
     Export,
-    Range,
+    /// PATTERNS › Rename: the current pattern's new name.
     Rename,
-    Section,
     Harness,
     Install(String),
     Recovery,
+    About,
     Error(String),
 }
 
@@ -85,19 +100,10 @@ struct Failures {
 
 struct Studio {
     pages: pages::Editor,
-    navigation: std::collections::HashMap<PathBuf, pages::Navigation>,
     bridge: Bridge,
     bench: bench::Bench,
-    benches: std::collections::HashMap<PathBuf, bench::Bench>,
-    last_fader: Option<Id>,
     song: Option<Arc<Song>>,
     playing: bool,
-    // The MIDI clip that playback loops on its own, as in FL Studio's
-    // pattern mode, how far into it the loop is, in frames, and its length
-    // in ticks when the loop began.
-    looping: Option<String>,
-    loop_frame: u64,
-    loop_length: u64,
     // The session's dropout count when this playback began.
     dropouts_before: Option<u64>,
     play_rect: Rect,
@@ -106,29 +112,55 @@ struct Studio {
     reference_epoch: Option<u64>,
     playing_file: bool,
     visit: usize,
-    pitches: bool,
+    /// The pattern PAT loops on its own, as FL Studio's pattern mode, how
+    /// far into it the loop is, in frames, and its length in ticks when the
+    /// loop began.
+    looping: Option<String>,
+    loop_frame: u64,
+    loop_length: u64,
     repeat: bool,
     exporting: bool,
     position: u64,
     /// Where playback last started. Like FL Studio, Stop returns here.
     started: u64,
     order: Vec<String>,
-    selection: Vec<String>,
     range: Option<[u64; 2]>,
     status: String,
-    track: usize,
     dialog: Dialog,
     failures: Failures,
-    canvas: Canvas,
-    velocity: i32,
+    /// The text of a name being typed in a dialog.
     name: String,
-    bpm: u32,
+    /// FL Studio's workspace: its windows and what they share.
+    fl: fl::Fl,
+    tempo: tempo::Tempo,
+    /// Philoop's home, where desktop working folders live while a song is open.
+    home: Option<PathBuf>,
+    /// The isolated working folder for the open song. Deleted on song switch or close.
+    working: Option<philoop::untitled::Working>,
+    /// The saved `.phlp` path on disk, or `None` while the song is untitled.
+    saved_path: Option<PathBuf>,
+    /// The score digest that was last opened or saved to disk (for dirty detection).
+    saved_digest: Option<String>,
+    /// Like FL Studio's Projects folder: where a song's first save starts, and
+    /// whose Backup keeps untitled songs' unsaved changes from a session that
+    /// ended without closing, for FILE › Revert to last backup.
+    projects: Option<PathBuf>,
+    /// The songs whose unsaved changes the last session left in Backup, to
+    /// mention once the new song is ready.
+    kept: Vec<String>,
+    /// True while a `save_song` snapshot is being written to disk.
+    saving: bool,
+    /// Set once the musician explicitly confirmed closing without saving.
+    force_close: bool,
+    /// A Save or Save as… requested in this frame: `(after_save, force_prompt)`.
+    save_request: Option<(Option<Next>, bool)>,
+    /// What follows once Save finishes.
+    after_save: Option<Next>,
     /// What Export does after the end. Like FL Studio's export settings,
     /// the last choice is remembered for the next launch.
     tail: philoop_music::length::Tail,
     /// Where that choice is kept. Tests and checks keep none.
     settings: Option<PathBuf>,
-    takes: Vec<PathBuf>,
     agent: agent::Agent,
     #[cfg(test)]
     probes: rehearsal::Probes,
@@ -146,47 +178,40 @@ struct Studio {
     projection_token: String,
 }
 
-fn startup(path: Option<std::ffi::OsString>) -> std::io::Result<Value> {
-    match path {
-        None => Ok(json!({"op":"demo","playlist":true,"bpm":120})),
-        Some(p) => {
-            let path = p
-                .to_str()
-                .ok_or_else(|| std::io::Error::other("Invalid project path"))?;
-            let op = if std::path::Path::new(path)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("sqlite"))
-            {
-                "open"
-            } else {
-                "inspect"
-            };
-            Ok(json!({"op":op,"path":path}))
+impl Drop for Studio {
+    fn drop(&mut self) {
+        if let Some(control) = self.control.take() {
+            control.close();
         }
+        self.bridge.close();
+        self.working.take();
     }
 }
-/// The tail choice from the last export, if Philoop kept one.
-fn saved_tail(settings: &std::path::Path) -> Option<philoop_music::length::Tail> {
-    let saved: Value = serde_json::from_slice(&std::fs::read(settings).ok()?).ok()?;
-    philoop_music::length::Tail::parse(saved["export"].get("tail")).ok()
+
+/// Open the song named on the command line.
+fn startup(path: std::ffi::OsString) -> std::io::Result<Value> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("Invalid project path"))?;
+    Ok(json!({"op":"open","path":path}))
+}
+/// What Philoop kept for the next launch, if anything.
+fn saved_settings(settings: &std::path::Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(settings).ok()?).ok()
 }
 impl Studio {
-    /// Keep the tail choice for the next launch. Losing it never stops the
-    /// export.
-    fn remember_tail(&self) {
+    /// Keep a choice for the next launch in settings.json, under `key`:
+    /// the export's tail, like FL Studio's export settings, and the
+    /// windows' layout. Losing it never stops what the musician did.
+    fn remember(&self, key: &str, value: Value) {
         let Some(path) = &self.settings else {
             return;
         };
         let keep = || -> anyhow::Result<()> {
-            let mut saved: Value = std::fs::read(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            let mut saved = saved_settings(path)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
-            if !saved["export"].is_object() {
-                saved["export"] = json!({});
-            }
-            saved["export"]["tail"] = json!(self.tail.name());
+            saved[key] = value;
             let folder = path.parent().ok_or_else(|| anyhow::anyhow!("No folder"))?;
             std::fs::create_dir_all(folder)?;
             let mut file = tempfile::NamedTempFile::new_in(folder)?;
@@ -195,40 +220,85 @@ impl Studio {
             Ok(())
         };
         if let Err(e) = keep() {
-            eprintln!("Could not remember the export choice: {e:#}");
+            eprintln!("Could not remember the {key} choice: {e:#}");
         }
+    }
+    /// Keep the tail choice for the next launch.
+    fn remember_tail(&self) {
+        self.remember("export", json!({"tail":self.tail.name()}));
+    }
+    /// Take up what the last launch kept: the export's tail and the
+    /// windows' layout. A damaged layout gives way to the default.
+    fn restore_settings(&mut self, settings: PathBuf) {
+        let saved = saved_settings(&settings).unwrap_or_default();
+        if let Ok(tail) = philoop_music::length::Tail::parse(saved["export"].get("tail")) {
+            self.tail = tail;
+        }
+        if let Some(Ok(windows)) = saved
+            .get("windows")
+            .map(|layout| serde_json::from_value(layout.clone()))
+        {
+            self.fl.windows = windows;
+        }
+        self.settings = Some(settings);
     }
 }
 impl Studio {
     fn new(ctx: &Context) -> std::io::Result<Self> {
-        // Recordings that a crash left behind go before any new ones.
+        // Recordings, and working folders that checks left behind, go first.
         philoop::note::reclaim(&std::env::temp_dir());
-        let mut studio = Self::start(
+        philoop::untitled::reclaim(&philoop::untitled::fallback_root());
+        let home = philoop::home().ok();
+        // Like FL Studio's autosaves, the unsaved changes in working folders
+        // that a crash left behind become backups.
+        let projects = philoop::projects().ok();
+        let kept = home.as_deref().map_or_else(Vec::new, |home| {
+            philoop::untitled::recover(&philoop::untitled::root(home), projects.as_deref())
+        });
+        let mut studio = Self::launch(
             ctx,
-            startup(std::env::args_os().nth(1))?,
+            std::env::args_os().nth(1),
+            home.clone(),
             philoop_music::Output::Device,
         )?;
-        studio.settings = philoop::home().ok().map(|home| home.join("settings.json"));
-        if let Some(tail) = studio.settings.as_deref().and_then(saved_tail) {
-            studio.tail = tail;
+        studio.projects = projects;
+        studio.kept = kept;
+        if let Some(home) = home {
+            studio.restore_settings(home.join("settings.json"));
         }
+        Ok(studio)
+    }
+    /// Like FL Studio, Philoop starts with a new untitled song, ready at
+    /// once, unless you name a song to open.
+    fn launch(
+        ctx: &Context,
+        path: Option<std::ffi::OsString>,
+        home: Option<PathBuf>,
+        output: philoop_music::Output,
+    ) -> std::io::Result<Self> {
+        let mut open = match path {
+            Some(path) => startup(path)?,
+            None => json!({"op":"new","playlist":true,"untitled":true}),
+        };
+        if let Some(home) = home.as_deref() {
+            open["work_root"] = json!(philoop::untitled::root(home));
+        }
+        let mut studio = Self::start(ctx, open, output)?;
+        studio.home = home;
         Ok(studio)
     }
     fn start(ctx: &Context, open: Value, output: philoop_music::Output) -> std::io::Result<Self> {
         style::install(ctx);
         let mut bridge = Bridge::start(ctx.clone())?;
-        bridge.send(open)?;
+        if !open.is_null() {
+            bridge.send(open)?;
+        }
         Ok(Self {
             pages: Default::default(),
             bridge,
             bench: Default::default(),
-            benches: Default::default(),
-            last_fader: None,
             song: None,
             playing: false,
-            looping: None,
-            loop_frame: 0,
-            loop_length: 0,
             dropouts_before: None,
             play_rect: Rect::NOTHING,
             stop_pressed: false,
@@ -236,7 +306,9 @@ impl Studio {
             reference_epoch: None,
             playing_file: false,
             visit: 0,
-            pitches: false,
+            looping: None,
+            loop_frame: 0,
+            loop_length: 0,
             // Like FL Studio, the song and a selection loop until you turn
             // Repeat off.
             repeat: true,
@@ -244,20 +316,25 @@ impl Studio {
             position: 0,
             started: 0,
             order: vec![],
-            selection: vec![],
             range: None,
             status: "Opening song…".into(),
-            track: 0,
             dialog: Dialog::None,
             failures: Failures::default(),
-            canvas: Canvas::default(),
-            velocity: 86,
             name: String::new(),
-            bpm: 108,
+            fl: Default::default(),
+            tempo: Default::default(),
+            home: None,
+            working: None,
+            saved_path: None,
+            saved_digest: None,
+            projects: None,
+            kept: vec![],
+            saving: false,
+            force_close: false,
+            save_request: None,
+            after_save: None,
             tail: Default::default(),
             settings: None,
-            navigation: Default::default(),
-            takes: vec![],
             agent: agent::Agent::new(),
             #[cfg(test)]
             probes: Default::default(),
@@ -280,18 +357,27 @@ impl Studio {
         let Some(mut ev) = self.bridge.settle(ev) else {
             return;
         };
-        if let Some(report) = ev.comparison.take() {
-            if self
-                .song
-                .as_ref()
-                .is_some_and(|s| s.token == report["token"])
-            {
-                self.pages.compare(report);
-            }
+        if ev.save_finished {
+            self.saving = false;
         }
-        if let Some(links) = ev.links.take() {
+        if let Some(saved_path) = ev.saved_song.take() {
+            self.saved_path = Some(saved_path.clone());
+            self.saved_digest = ev.saved_digest.take();
+            let title = ev.title.take();
+            // A later Philoop names a backup of this working copy, and keeps
+            // one only if it holds changes since this save.
+            let named = title
+                .as_deref()
+                .or(self.song.as_ref().map(|s| s.title.as_str()));
+            if let (Some(work), Some(named)) = (&mut self.working, named) {
+                let digest = self.saved_digest.as_deref();
+                let _ = work.describe(named, digest, Some(saved_path.as_path()));
+            }
             if let Some(s) = self.song.as_mut().and_then(Arc::get_mut) {
-                s.links = links;
+                if let Some(title) = title {
+                    s.title = title;
+                }
+                s.saved_path = Some(saved_path);
             }
         }
         if ev.inspection_id.is_some() {
@@ -343,17 +429,20 @@ impl Studio {
             self.reloading = false;
             self.pages.needs_refresh = false;
             if ev.opened {
-                if let Some(old) = &self.song {
-                    self.bench.cancel_read();
-                    self.bench.retired = None;
-                    self.benches
-                        .insert(old.workspace.clone(), std::mem::take(&mut self.bench));
-                }
-                self.bench = self.benches.remove(&s.workspace).unwrap_or_default();
-                self.last_fader = None;
+                self.tempo = Default::default();
+                self.bench = Default::default();
                 self.stop();
                 self.cancel_preview();
                 self.reference_epoch = None;
+                // Release the previous session before dropping its working copy.
+                if let Some(control) = self.control.take() {
+                    control.close();
+                }
+                self.working = ev.working.take();
+                self.saved_path = s.saved_path.clone();
+                // A song reverted to its last backup differs from its file.
+                self.saved_digest = (!ev.reverted).then(|| s.digest.clone());
+                self.force_close = false;
                 self.control = Some(session::Control::open(
                     self.ctx.clone(),
                     &s.workspace,
@@ -371,7 +460,8 @@ impl Studio {
                 s.redo = false;
                 self.visit = 0;
             } else if let Some(old) = &self.song {
-                s.links = old.links.clone();
+                s.title = old.title.clone();
+                s.saved_path = old.saved_path.clone();
                 if ev.refresh {
                     if let Some([undo, redo]) = s.history.take() {
                         self.pages.restore_history(undo, redo);
@@ -379,6 +469,18 @@ impl Studio {
                 }
                 s.undo = old.undo;
                 s.redo = old.redo;
+                // Like FL Studio, the playhead and a selection stay on their
+                // bars when the tempo changes.
+                if old.grid.tempo() != s.grid.tempo() {
+                    let at = |frame: u64| old.grid.follow(frame, &s.grid).min(s.horizon - 1);
+                    self.position = at(self.position);
+                    self.started = at(self.started);
+                    self.range = self
+                        .range
+                        .map(|[a, b]| [at(a), at(b)])
+                        .filter(|[a, b]| a < b);
+                    self.tempo.follow(at);
+                }
             }
             // Playback resolves names to fixed frames at Play. Stop if an
             // edit changes that route, keeping surviving visits for replay.
@@ -388,73 +490,31 @@ impl Studio {
                     order_changed(&self.order, &previous.regions, &s.regions)
                 });
             if ev.opened {
-                // History and in-flight drags belong to one workspace even
-                // when a take shares the original timeline.
-                if ev.take {
-                    self.remember_navigation();
-                } else {
-                    self.navigation.clear();
-                }
                 self.pages = Default::default();
-                self.pages.enter(&s);
                 if let Some([undo, redo]) = s.history.take() {
                     self.pages.restore_history(undo, redo);
                 }
-                let same_song = ev.take && self.song.as_ref().is_some_and(|old| old.rate == s.rate);
-                if same_song {
-                    let old = &self.song.as_ref().unwrap().tracks[self.track];
-                    self.track =
-                        s.tracks
-                            .iter()
-                            .position(|t| t.id == old.id)
-                            .unwrap_or_else(|| {
-                                self.canvas.clear();
-                                0
-                            });
-                } else {
-                    self.takes.clear();
-                    self.track = 0;
-                    self.canvas = Canvas::default();
-                    self.canvas.fit(&s);
-                    self.position = 0;
-                    self.range = None;
-                    self.order.clear();
-                }
-                if same_song {
-                    self.restore_navigation(&s);
-                }
-                self.pitches = false;
-                if let Some(e) = self.agent.switch(self.song.as_deref(), &s, same_song) {
+                self.position = 0;
+                self.range = None;
+                self.order.clear();
+                self.fl_opened(&s);
+                if let Some(e) = self.agent.switch() {
                     self.dialog = Dialog::Error(e);
-                }
-                if !self.takes.contains(&s.workspace) {
-                    self.takes.push(s.workspace.clone());
                 }
             } else if let Some(previous) = &self.song {
                 self.agent.record(previous, &s, ev.status.as_deref());
-                let old_id = &previous.tracks[self.track].id;
-                if let Some(index) = s.tracks.iter().position(|t| &t.id == old_id) {
-                    self.track = index;
-                } else {
-                    self.track = 0;
-                    self.canvas.clear();
-                    if self.dialog == Dialog::Rename {
-                        self.dialog = Dialog::None;
-                    }
-                }
             }
-            if !ev.created.is_empty() {
-                self.canvas.ids = ev.created.into_iter().collect();
-                self.canvas.pick = timeline::Pick::None;
-            }
-            self.canvas.refresh(&s.tracks[self.track]);
             self.order
-                .retain(|n| s.regions.iter().any(|r| &r.name == n));
-            self.selection
                 .retain(|n| s.regions.iter().any(|r| &r.name == n));
             self.song = Some(Arc::new(s));
             if stop_order {
                 self.send(json!({"op":"stop"}));
+            }
+        } else if !ev.save_finished {
+            if let Some(digest) = ev.digest.take() {
+                if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
+                    song.digest = digest;
+                }
             }
         }
         if let Some(error) = ev.studio_error {
@@ -464,14 +524,19 @@ impl Studio {
             self.dialog = Dialog::Sources;
         }
         if let Some(data) = ev.studio {
+            let mut studio_digest = None;
             if let Some(song) = self.song.as_ref() {
                 let loading = data["sources"].is_array();
                 let saved = data["token"].is_string() && !loading;
+                if saved {
+                    studio_digest = data["digest"].as_str().map(str::to_owned);
+                }
                 if saved && data["changed"] == true && data["base"] == song.token {
                     self.bench.retired = Some(song.token.clone());
                 }
                 let updated = data["updated"].is_object();
-                let edited = self.bench.receive(data, &song.tracks[self.track]);
+                let strip = self.track(song);
+                let edited = self.bench.receive(data, &song.tracks[strip]);
                 if loading
                     || edited
                     || (updated && song.pages.is_some() && self.dialog == Dialog::Sources)
@@ -479,6 +544,11 @@ impl Studio {
                     self.dialog = Dialog::Sources
                 } else if saved {
                     self.dialog = Dialog::None
+                }
+            }
+            if let Some(digest) = studio_digest {
+                if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
+                    song.digest = digest;
                 }
             }
         }
@@ -525,6 +595,9 @@ impl Studio {
             self.exporting = false;
         }
         if let Some(e) = ev.error {
+            if ev.load_id.is_some() || ev.save_finished {
+                self.after_save = None;
+            }
             if ev.refresh && self.song.as_ref().is_some_and(|s| s.pages.is_some()) {
                 self.pages.needs_refresh = true;
                 self.pages.failed =
@@ -533,7 +606,6 @@ impl Studio {
             if ev.refresh || ev.load_id.is_some() {
                 self.reloading = false;
             }
-            self.canvas.cancel_erase();
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
             }
@@ -541,17 +613,6 @@ impl Studio {
                 self.failures.resume = Some(Dialog::Sources);
             }
             self.dialog = Dialog::Error(e);
-        }
-        if let Some(report) = ev.report {
-            let digest = report["project_sha256"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let details = format!(
-                "{} Hz    •    {} frames\nFiles    {}\nExecutable nodes    {}",
-                report["rate"], report["frames"], report["files"], report["executable"]
-            );
-            self.dialog = Dialog::Open(ev.path, digest, details);
         }
     }
 
@@ -572,8 +633,8 @@ impl Studio {
             return;
         }
         self.started = frame;
-        // A song position while a clip loops switches back to the song, as
-        // a click on FL Studio's Playlist ruler does.
+        // A song position while a pattern loops plays the song, as a click
+        // on FL Studio's Playlist ruler does.
         self.looping = None;
         // Without a selection, Play covers the song and the silence after it.
         if clear_range || (self.range.is_none() && self.order.is_empty()) {
@@ -607,12 +668,6 @@ impl Studio {
         if self.playing_file {
             return;
         }
-        // Like a click on FL Studio's Playlist ruler in pattern mode, a song
-        // position lets go of the open clip, so Space plays the song from
-        // there. A clip looping at the time gives way to the song.
-        if self.open_clip().is_some() {
-            self.unfocus();
-        }
         let frame = frame.min(s.horizon - 1);
         let inside = self.range.is_some_and(|[a, b]| (a..b).contains(&frame))
             || s.regions
@@ -624,31 +679,6 @@ impl Studio {
             self.order.clear();
         }
         self.jump(frame, clear);
-    }
-
-    /// Where a click on the Playlist ruler puts the playhead. Like FL Studio,
-    /// the time selection stays. After it the playhead goes to the same point
-    /// in the loop. Playback starts inside the selection, so a click before
-    /// it cues its start.
-    fn in_range(&self, frame: u64) -> u64 {
-        match self.range {
-            Some([a, _]) if frame < a => a,
-            Some([a, b]) if frame >= b => a + (frame - a).checked_rem(b - a).unwrap_or(0),
-            _ => frame,
-        }
-    }
-
-    /// Move the playhead from the Playlist ruler and keep the time selection.
-    /// The ruler belongs to the song, so it lets go of the open clip.
-    fn cue_at(&mut self, s: &Song, frame: u64) {
-        if self.open_clip().is_some() {
-            self.unfocus();
-        }
-        if self.range.is_some() {
-            self.jump(self.in_range(frame), false);
-        } else {
-            self.seek_to(s, frame);
-        }
     }
 
     fn bounds(&self, s: &Song) -> Option<[u64; 2]> {
@@ -665,14 +695,10 @@ impl Studio {
             .map_or_else(|| json!(self.order), |range| json!([range]))
     }
 
+    /// The ruler's range. A pattern looping in PAT keeps playing, and the
+    /// range waits for the song.
     fn set_range(&mut self, range: Option<[u64; 2]>) {
-        let playlist = self.song.as_ref().is_some_and(|s| s.pages.is_some());
         let changed = self.range != range || !self.order.is_empty();
-        if range.is_some() && playlist {
-            self.canvas.pick = timeline::Pick::None;
-        }
-        // A clip looping on its own keeps playing. The range waits until
-        // you let go of the clip and the song plays.
         if changed
             && (self.playing_file
                 || (self.looping.is_none()
@@ -693,29 +719,14 @@ impl Studio {
         if let Some([a, _]) = range {
             if !song {
                 self.position = a;
-            } else if playlist && changed {
+            } else if changed {
                 self.jump(a, false);
             }
         }
     }
 
-    /// Clear the selection and keep playing the whole song, as a double-click
-    /// on FL Studio's ruler does. Like a seek, the new start takes over from
-    /// one that is still being prepared.
-    fn release_range(&mut self) {
-        if !self.playing || self.playing_file {
-            return self.set_range(None);
-        }
-        let had = self.range.is_some() || !self.order.is_empty();
-        self.order.clear();
-        self.range = None;
-        if had {
-            self.jump(self.position, true);
-        }
-    }
-
-    /// Home: a clip looping on its own starts over, and the song returns to
-    /// its start or the range's.
+    /// Home: a looping pattern starts over, and the song returns to its
+    /// start or the range's.
     fn restart(&mut self, s: &Song) {
         self.visit = 0;
         if self.playing && self.looping.is_some() {
@@ -726,373 +737,146 @@ impl Studio {
         }
     }
 
-    fn choose_track(&mut self, index: usize) {
-        if self.track != index {
-            self.track = index;
-            self.canvas.clear();
-        }
-    }
-
-    fn pitch(&mut self, pitch: i32) {
-        if let Some(epoch) = self.listen_epoch() {
-            self.send(json!({"op":"pitch","pitch":pitch,"reference_epoch":epoch}));
-        }
-    }
-
-    /// The MIDI clip that Space loops on its own, like FL Studio's pattern
-    /// mode: the clip you opened in the docked editor. A song range waits
-    /// until you let go of it. A clip the followed agent shows you leaves
-    /// Space playing the song where the agent is.
-    fn open_clip(&self) -> Option<String> {
-        let d = self.song.as_ref()?.pages.as_ref()?;
-        self.pages
-            .open_clip(d)
-            .filter(|_| !self.pages.following)
-            .map(str::to_owned)
-    }
-
-    /// The length in ticks of the clip that loops.
-    fn looping_length(&self) -> Option<u64> {
-        let d = self.song.as_ref()?.pages.as_ref()?;
-        Some(d.playlist.patterns.get(self.looping.as_deref()?)?.length)
-    }
-
-    /// While playing, playback follows what Space would start now. Opening a
-    /// clip loops it from its start, opening another loops that one, and
-    /// letting go plays the song from its beginning, with no need to stop
-    /// and start again. A looping clip whose length changes starts over at
-    /// its new length.
-    fn follow_focus(&mut self) {
-        let Some(s) = self.song.clone().filter(|s| s.pages.is_some()) else {
-            return;
-        };
-        if !self.playing || self.playing_file {
-            return;
-        }
-        let open = self.open_clip();
-        let resized = open.is_some()
-            && open == self.looping
-            && self.looping_length() != Some(self.loop_length);
-        if open == self.looping && !resized {
-            return;
-        }
-        self.stop_transport();
-        if open.is_none() {
-            self.position = self.cue(&s);
-        }
-        self.play();
-    }
-
+    /// Space: plays or stops. Like FL Studio, PAT loops the current
+    /// pattern from its start through the mixer, and SONG plays the song
+    /// from its position, or its range or sections.
     fn play(&mut self) {
         if self.playing {
             self.send(json!({"op":"stop"}));
-        } else {
+            return;
+        }
+        if self.fl.mode == fl::Mode::Pattern {
+            let Some(pattern) = self.current_pattern() else {
+                self.status = "Add a pattern to play in pattern mode.".into();
+                return;
+            };
             self.start_transport(false);
             self.started = self.position;
             self.status = "Starting…".into();
-            // With a clip open, play just that clip from its start, looping.
-            self.looping = self.open_clip();
-            if let Some(pattern) = self.looping.clone() {
-                self.loop_frame = 0;
-                self.loop_length = self.looping_length().unwrap_or_default();
-                self.send(json!({"op":"play","pattern":pattern,"repeat":true}));
-                return;
-            }
-            let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
-            if self.range.is_some() || !self.order.is_empty() {
-                cmd["visits"] = self.visits()
-            }
-            self.send(cmd);
+            self.looping = Some(pattern.clone());
+            self.loop_frame = 0;
+            self.loop_length = self
+                .song
+                .as_ref()
+                .and_then(|s| s.pages.as_ref())
+                .and_then(|d| d.view.patterns.iter().find(|p| p.id == pattern))
+                .map_or(0, |p| p.length);
+            self.send(json!({"op":"play","pattern":pattern,"repeat":true}));
+            return;
         }
+        self.start_transport(false);
+        if self.fl.paused_in_place {
+            self.started = self.fl.play_origin;
+            self.fl.paused_in_place = false;
+        } else {
+            self.started = self.position;
+            self.fl.play_origin = self.position;
+        }
+        self.status = "Starting…".into();
+        let mut cmd = json!({"op":"play","frame":self.position,"repeat":self.repeat});
+        if self.range.is_some() || !self.order.is_empty() {
+            cmd["visits"] = self.visits()
+        }
+        self.send(cmd);
     }
 
-    fn shortcuts(&mut self, ctx: &Context, s: &Song) {
+    /// The keys that work in every window, typed into the main window or a
+    /// detached one: Space, Home, L, F2, Esc and the Ctrl shortcuts.
+    fn shortcuts(&mut self, ctx: &Context, s: &Song, events: &[eframe::egui::Event]) {
         if self.editing_paused() || ctx.wants_keyboard_input() {
             return;
         }
-        ctx.input(|input| {
-            // A frame can contain several taps, even with different chords.
-            // Keep their order so e.g. a boundary clamp applies to each step.
-            for event in &input.events {
-                let eframe::egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } = *event
-                else {
-                    continue;
-                };
-                if self.editing_paused() {
-                    break;
-                }
-                if key == Key::Space && !repeat {
+        let down = ctx.input(|i| i.pointer.any_down());
+        // A frame can contain several taps, even with different chords.
+        // Keep their order so e.g. a boundary clamp applies to each step.
+        for event in events {
+            let eframe::egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = *event
+            else {
+                continue;
+            };
+            if self.editing_paused() {
+                break;
+            }
+            if key == Key::Space && !repeat {
+                if modifiers.command {
+                    if self.playing {
+                        self.pause_transport();
+                    } else {
+                        self.play();
+                    }
+                } else {
                     self.play();
-                } else if key == Key::Home {
+                }
+            } else if key == Key::Home && modifiers.command && modifiers.alt && !repeat {
+                self.fl.allow_left_resize = !self.fl.allow_left_resize;
+                self.status = if self.fl.allow_left_resize {
+                    "Left-edge resizing enabled".into()
+                } else {
+                    "Left-edge resizing disabled".into()
+                };
+            } else if key == Key::Home && modifiers.is_none() {
+                if !matches!(
+                    self.fl.windows.focused(),
+                    Some(windows::Win::Mixer | windows::Win::ChannelRack)
+                ) {
                     self.restart(s);
-                } else if modifiers.command {
-                    match key {
-                        Key::Z => {
-                            self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}}))
-                        }
-                        Key::Y => self.send(json!({"op":"redo"})),
-                        Key::S => self.publish(s),
-                        Key::O => self.open(),
-                        Key::N => self.dialog = Dialog::New,
-                        Key::E => self.export(s),
-                        _ => {}
-                    }
-                } else if s.pages.is_some() {
-                    if key == Key::Escape {
-                        // input has already consumed Escape for a live
-                        // gesture. Do not clear or reseek its listening range.
-                        if !self.suppressed {
-                            self.abort();
-                            if !input.pointer.any_down() {
-                                self.set_range(None);
-                            }
+                }
+            } else if modifiers.command {
+                match key {
+                    Key::Z => self.send(json!({"op":if modifiers.shift {"redo"} else {"undo"}})),
+                    Key::Y => self.send(json!({"op":"redo"})),
+                    Key::S if modifiers.shift => self.save_as(s),
+                    Key::S => self.save_song(None),
+                    Key::O => self.open(),
+                    Key::N => self.new_song(),
+                    Key::E | Key::R if !modifiers.shift && !modifiers.alt => self.export(s),
+                    Key::H if !modifiers.shift && !modifiers.alt => self.panic_stop(),
+                    Key::C if modifiers.shift && !modifiers.alt && !repeat => {
+                        if let Some(d) = &s.pages {
+                            self.clone_pattern(d);
                         }
                     }
-                } else {
-                    if self.pitches && modifiers.is_none() {
-                        let keys = [
-                            Key::A,
-                            Key::W,
-                            Key::S,
-                            Key::E,
-                            Key::D,
-                            Key::F,
-                            Key::T,
-                            Key::G,
-                            Key::Y,
-                            Key::H,
-                            Key::U,
-                            Key::J,
-                            Key::K,
-                        ];
-                        if let Some(i) = keys.iter().position(|k| *k == key) {
-                            self.pitch(60 + i as i32);
-                            continue;
+                    _ => {}
+                }
+            } else if modifiers.is_none() && !repeat {
+                match key {
+                    // FL Studio's L switches between pattern and song.
+                    Key::L => self.switch_mode(),
+                    Key::F4 => {
+                        if let Some(d) = &s.pages {
+                            self.new_pattern(d);
                         }
                     }
-                    match key {
-                        Key::Escape if !self.suppressed => {
-                            if self.canvas.erasing() {
-                                self.canvas.cancel_erase();
-                            } else {
-                                self.canvas.clear();
-                                self.canvas.tool = Tool::Select;
-                                self.set_range(None);
-                            }
+                    Key::F2 => {
+                        if let Some(d) = &s.pages {
+                            self.context_rename(d);
                         }
-                        Key::Num1 => self.canvas.tool = Tool::Select,
-                        Key::Num2 => self.canvas.tool = Tool::Draw,
-                        Key::Num3 => self.canvas.tool = Tool::Range,
-                        Key::Num4 => self.canvas.tool = Tool::Hand,
-                        Key::Num0 => self.canvas.fit(s),
-                        Key::G if !self.pitches => self.canvas.cycle_snap(),
-                        _ if !self.canvas.dragging() => self.edit_key(s, key, modifiers),
-                        _ => {}
                     }
+                    // Input has already consumed Escape for a live gesture.
+                    // Do not clear or reseek its listening range.
+                    Key::Escape if !self.suppressed => {
+                        self.abort();
+                        if !down {
+                            self.set_range(None);
+                        }
+                    }
+                    _ => {}
                 }
             }
-        });
-    }
-
-    fn top(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
-        let p = ui.painter();
-        p.block(r, 0, HEADER);
-        let y = r.center().y;
-        let w = r.width();
-        let wide = w > 1210.;
-        logo(p, pos2(21., y));
-        p.bold(
-            pos2(60., y - 1.),
-            Align2::LEFT_CENTER,
-            "Philoop",
-            22.,
-            WHITE,
-        );
-        p.rule(pos2(168., y - 15.), pos2(168., y + 15.), rgb(0x414247));
-        let title = rect(180., y - 19., if wide { 187. } else { 130. }, 38.);
-        let project = target(ui, title, "project").on_hover_text("Project menu");
-        if project.hovered() {
-            p.block(title, 6, LINE);
-        }
-        let name = p.with_clip_rect(title.shrink2(vec2(30., 0.)).union(rect(
-            185.,
-            r.top(),
-            2.,
-            r.height(),
-        )));
-        let width = name
-            .text(
-                pos2(192., y),
-                Align2::LEFT_CENTER,
-                &s.title,
-                strong(16.),
-                WHITE,
-            )
-            .width();
-        p.label(
-            pos2((205. + width).min(title.right() - 13.), y + 1.),
-            Align2::CENTER_CENTER,
-            ph::CARET_DOWN,
-            15.,
-            QUIET,
-        );
-        if project.clicked() {
-            self.dialog = Dialog::Project;
-        }
-        if wide {
-            for (x, g, mut enabled, op) in [
-                (383., ph::ARROW_COUNTER_CLOCKWISE, s.undo, "undo"),
-                (420., ph::ARROW_CLOCKWISE, s.redo, "redo"),
-            ] {
-                if s.pages.is_some() {
-                    enabled = self.pages.can_reverse(op == "undo");
-                }
-                if enabled {
-                    if tool(ui, pos2(x, y), g, op, false) {
-                        self.send(json!({"op":op}));
-                    }
-                } else {
-                    p.label(pos2(x, y), Align2::CENTER_CENTER, g, 19., rgb(0x62646c));
-                }
-            }
-        }
-
-        let x = (w * 0.5 - 166.).max(if wide { 456. } else { 335. });
-        if tool(
-            ui,
-            pos2(x, y),
-            ph::SKIP_BACK,
-            "Return to start   Home",
-            false,
-        ) {
-            self.restart(s);
-        }
-        let center = pos2(x + 49., y);
-        let play = target(ui, Rect::from_center_size(center, vec2(44., 44.)), "play")
-            .on_hover_text("Play or stop on the default audio output   Space");
-        p.circle_filled(
-            center,
-            21.,
-            if play.hovered() {
-                rgb(0xff9977)
-            } else {
-                ACCENT
-            },
-        );
-        if self.playing {
-            p.block(Rect::from_center_size(center, vec2(14., 14.)), 2, DARK);
-        } else {
-            p.add(Shape::convex_polygon(
-                vec![
-                    center + vec2(-5., -9.),
-                    center + vec2(-5., 9.),
-                    center + vec2(10., 0.),
-                ],
-                DARK,
-                Stroke::NONE,
-            ));
-        }
-        self.play_rect = play.rect;
-        if play.clicked() && !self.stop_pressed {
-            self.play();
-        }
-        if tool(
-            ui,
-            pos2(x + 98., y),
-            ph::REPEAT,
-            "Repeat song or selection",
-            self.repeat,
-        ) {
-            self.repeat = !self.repeat;
-            // A clip playing on its own always loops.
-            if self.playing && !self.playing_file && self.looping.is_none() {
-                self.send(json!({"op":"repeat","repeat":self.repeat}))
-            }
-        }
-        let clock = rect(x + 131., y - 22., if wide { 238. } else { 131. }, 44.);
-        p.block(clock, 7, rgb(0x141518));
-        p.outline(clock, 7, rgb(0x37383c));
-        // A clip looping on its own shows its own time, as in FL Studio.
-        let shown = if self.looping.is_some() {
-            self.loop_frame
-        } else {
-            self.position
-        };
-        let t = shown.saturating_mul(1000) / s.rate;
-        let display = format!("{:02}:{:02}.{:03}", t / 60000, t / 1000 % 60, t % 1000);
-        p.text(
-            pos2(clock.left() + 14., y + 1.),
-            Align2::LEFT_CENTER,
-            display,
-            FontId::monospace(19.),
-            WHITE,
-        );
-        if wide {
-            p.rule(pos2(x + 262., y - 12.), pos2(x + 262., y + 12.), LINE);
-            p.bold(pos2(x + 280., y), Align2::LEFT_CENTER, &s.bpm, 16., WHITE);
-            p.bold(
-                pos2(x + 356., y + 1.),
-                Align2::RIGHT_CENTER,
-                "BPM",
-                11.,
-                QUIET,
-            );
-        }
-        let gear = pos2(w - 312., y);
-        #[cfg(test)]
-        self.pages.probes.insert("project-settings".into(), gear);
-        if tool(ui, gear, ph::GEAR_SIX, "Project settings", false) {
-            self.dialog = Dialog::Settings;
-        }
-        if tool(
-            ui,
-            pos2(w - 276., y),
-            ph::FOLDER_OPEN,
-            if cfg!(target_os = "macos") {
-                "Open song   Cmd+O"
-            } else {
-                "Open song   Ctrl+O"
-            },
-            false,
-        ) {
-            self.open();
-        }
-        if button(
-            ui,
-            rect(w - 247., y - 18., 96., 36.),
-            ph::FLOPPY_DISK,
-            "Save",
-            false,
-        ) {
-            self.publish(s);
-        }
-        if button(
-            ui,
-            rect(w - 140., y - 18., 120., 36.),
-            ph::DOWNLOAD_SIMPLE,
-            if self.exporting {
-                "Writing…"
-            } else {
-                "Export"
-            },
-            true,
-        ) {
-            self.export(s);
         }
     }
 
     fn screen(&mut self, ui: &mut Ui, s: &Song) {
         let r = ui.max_rect();
-        let w = r.width();
         // Keyboard zoom can shrink the available points below the window's
-        // native minimum. Keep a way to recover before laying out the ruler.
-        if w < 880. || r.height() < 480. {
+        // native minimum. Keep a way to recover before laying out windows.
+        if r.width() < 880. || r.height() < 480. {
             self.play_rect = Rect::NOTHING;
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
@@ -1107,100 +891,7 @@ impl Studio {
             });
             return;
         }
-        let left = if s.pages.is_some() {
-            195.
-        } else {
-            (w * 0.165).clamp(220., 260.).round()
-        };
-        let right = if self.agent.open {
-            (w * 0.206).clamp(268., 348.).round()
-        } else {
-            0.
-        };
-        let top = rect(0., 0., w, 66.);
-        self.top(ui, s, top);
-        let foot = r.bottom() - 32.;
-        let y = top.bottom() + 1.;
-        let h = foot - y;
-        if let Some(project) = &s.pages {
-            self.pages_screen(
-                ui,
-                s,
-                project,
-                rect(0., y, left, h),
-                rect(left + 1., y, w - left - right - 2., h),
-            );
-        } else {
-            self.sidebar(ui, s, rect(0., y, left, h));
-            self.field(ui, s, rect(left + 1., y, w - left - right - 2., h));
-        }
-        if right > 0. {
-            self.agent_pane(ui, s, rect(w - right, y, right, h));
-        }
-        let p = ui.painter();
-        p.rule(pos2(0., y - 1.), pos2(w, y - 1.), LINE);
-        p.rule(pos2(left, y), pos2(left, foot), LINE);
-        if right > 0. {
-            p.rule(pos2(w - right - 1., y), pos2(w - right - 1., foot), LINE);
-        }
-        p.block(rect(0., foot, w, 32.), 0, HEADER);
-        p.rule(pos2(0., foot), pos2(w, foot), LINE);
-        p.circle_filled(
-            pos2(21., foot + 16.),
-            4.,
-            if self.playing { ACCENT } else { rgb(0x6acdad) },
-        );
-        let status = rect(30., foot, w - 395., 32.);
-        p.with_clip_rect(status).label(
-            pos2(status.min.x + 3., foot + 15.),
-            Align2::LEFT_CENTER,
-            self.display_status(),
-            13.,
-            if self.pages.failed.is_empty() {
-                rgb(0xb2b4be)
-            } else {
-                ACCENT
-            },
-        );
-        if !self.pages.failed.is_empty()
-            && target(ui, status, "edit-error")
-                .on_hover_text(&self.pages.failed)
-                .clicked()
-        {
-            self.dialog = Dialog::Recovery;
-        }
-        let info = format!(
-            "{} kHz     /     {} tracks",
-            s.rate as f32 / 1000.,
-            s.tracks.len()
-        );
-        p.label(
-            pos2(w - 235., foot + 15.),
-            Align2::RIGHT_CENTER,
-            &info,
-            13.,
-            QUIET,
-        );
-        if target(ui, rect(w - 206., foot, 194., 32.), "copy_path")
-            .on_hover_text(s.workspace.display().to_string())
-            .clicked()
-        {
-            self.copy_path(ui.ctx(), s);
-        }
-        p.label(
-            pos2(w - 201., foot + 16.),
-            Align2::LEFT_CENTER,
-            ph::LINK_SIMPLE,
-            17.,
-            WHITE,
-        );
-        p.bold(
-            pos2(w - 177., foot + 15.),
-            Align2::LEFT_CENTER,
-            "Copy song path",
-            13.,
-            WHITE,
-        );
+        self.studio(ui, s);
     }
 }
 
@@ -1216,6 +907,7 @@ impl Studio {
     fn close_pending(&self) -> bool {
         self.opening()
             || self.pending()
+            || self.saving
             || self.bridge.unsettled()
             || self.agent.running
             || self.exporting
@@ -1243,6 +935,8 @@ impl Studio {
         }
         if self.agent.running {
             "Listening revoked. Waiting for the harness to exit."
+        } else if self.saving {
+            "Waiting for the song to save. Close again when it finishes."
         } else if self.exporting {
             "Waiting for WAV export. Close again when it finishes."
         } else if self.opening() {
@@ -1263,13 +957,22 @@ impl Studio {
         if !self.close_pending() {
             self.closing = false;
         }
+        // Once Save finishes, go on with what waited for it (Close, New, Open).
+        if !self.saving && !self.close_pending() {
+            if let Some(next) = self.after_save.take() {
+                self.proceed(next);
+            }
+        }
+        self.fl_frame();
+        self.pages.track_press(ctx);
         let song = self.song.clone();
         if let Some(s) = &song {
-            self.shortcuts(ctx, s);
+            let events = ctx.input(|i| i.events.clone());
+            self.shortcuts(ctx, s, &events);
         } else if self.dialog == Dialog::None
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N))
         {
-            self.dialog = Dialog::New;
+            self.new_song();
         }
         CentralPanel::default()
             .frame(Frame::NONE.fill(BG))
@@ -1303,7 +1006,7 @@ impl Studio {
                         "New song",
                         false,
                     ) {
-                        self.dialog = Dialog::New;
+                        self.new_song();
                     }
                     if button(
                         ui,
@@ -1314,12 +1017,25 @@ impl Studio {
                     ) {
                         self.open();
                     }
+                    if !self.editing_paused() {
+                        let dropped: Vec<PathBuf> = ctx.input(|i| {
+                            i.raw
+                                .dropped_files
+                                .iter()
+                                .filter_map(|f| f.path.clone())
+                                .collect()
+                        });
+                        if dropped.len() == 1 && philoop::is_song_path(&dropped[0]) {
+                            self.prompt_open(dropped.into_iter().next().unwrap());
+                        }
+                    }
                 }
             });
         self.dialogs(ctx, song.as_deref());
         self.finish_inspection(ctx);
-        self.follow_focus();
+        controls::finish_frame(ctx);
         drop(song);
+        self.save_requested();
         self.show_release();
         if self.pending() || self.playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -1340,6 +1056,13 @@ impl Studio {
             } else if !self.unconfirmed.is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Dialog::Recovery;
+            } else if !self.force_close && self.dirty() {
+                // Like FL Studio, ask before unsaved changes go.
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.dialog = Dialog::Unsaved(Next::Close);
+            } else {
+                self.cleanup_working();
+                self.force_close = true;
             }
         }
     }
@@ -1383,15 +1106,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_never_substitutes_demo() {
-        assert_eq!(startup(None).unwrap()["op"], "demo");
+    fn a_named_song_opens_in_place_of_a_new_one() {
         assert_eq!(
-            startup(Some("song.json".into())).unwrap(),
-            json!({"op":"inspect","path":"song.json"})
-        );
-        assert_eq!(
-            startup(Some("missing.sqlite".into())).unwrap(),
-            json!({"op":"open","path":"missing.sqlite"})
+            startup("missing.phlp".into()).unwrap(),
+            json!({"op":"open","path":"missing.phlp"})
         );
     }
     #[test]

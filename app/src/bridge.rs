@@ -13,18 +13,22 @@ pub struct Song {
     pub title: String,
     pub workspace: PathBuf,
     pub token: String,
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    pub saved_path: Option<PathBuf>,
     pub rate: u64,
     /// The end of the song, on the bar line after its last note or clip.
     pub frames: u64,
-    /// The song and eight empty bars after it, as Fit shows them.
+    /// The song and eight empty bars after it, as Fit shows them. For the
+    /// Playlist window.
+    #[allow(dead_code)]
     pub room: u64,
     /// The last frame the timeline, playhead and ranges can reach.
     pub horizon: u64,
     pub bpm: String,
     #[serde(default)]
     pub meter: philoop_music::Meter,
-    #[serde(default)]
-    pub links: Value,
     pub history: Option<[Vec<String>; 2]>,
     pub undo: bool,
     pub redo: bool,
@@ -36,13 +40,27 @@ pub struct Song {
 }
 
 /// Sixteenth-note grid lines at exact frames anywhere on the timeline,
-/// including the empty bars after the end.
-pub struct Grid(philoop_music::Clock);
+/// including the empty bars after the end, and the tempo map they follow.
+pub struct Grid(philoop_music::Clock, Value);
+// The sixteenth grid is for the Playlist and Piano roll windows.
+#[allow(dead_code)]
 impl Grid {
     #[cfg(test)]
     pub fn new(rate: u32, tempo: &Value) -> anyhow::Result<Self> {
         let timing = serde_json::json!({"tempo":tempo});
-        Ok(Self(philoop_music::Clock::new(rate, u64::MAX, &timing)?))
+        Ok(Self(
+            philoop_music::Clock::new(rate, u64::MAX, &timing)?,
+            tempo.clone(),
+        ))
+    }
+    /// The score's tempo map.
+    pub fn tempo(&self) -> &Value {
+        &self.1
+    }
+    /// The frame at the same beat on another grid, so a position stays on
+    /// its bar when the tempo changes.
+    pub fn follow(&self, frame: u64, next: &Grid) -> u64 {
+        self.0.follow(frame, &next.0).unwrap_or(frame)
     }
     /// The frame of sixteenth `i`.
     pub fn frame(&self, i: u64) -> u64 {
@@ -79,26 +97,39 @@ impl Grid {
 }
 
 fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
-    playlist_clock(input).map(Grid)
+    let (rate, frames, tempo): (u32, u64, Value) = Deserialize::deserialize(input)?;
+    let mut timing = serde_json::json!({});
+    if !tempo.is_null() {
+        timing["tempo"] = tempo.clone();
+    }
+    philoop_music::Clock::new(rate, frames, &timing)
+        .map(|clock| Grid(clock, tempo))
+        .map_err(serde::de::Error::custom)
 }
 
+/// A Playlist song as FL Studio's windows show it. `view` holds the Channel
+/// rack in order, the patterns with their automatic lengths, the pattern
+/// clips on their Playlist tracks, the named or muted Playlist tracks, the
+/// mixer (Master, then the inserts), the markers in ticks and the audio
+/// clips on their Playlist tracks, with each pattern clip's frames and
+/// miniature. The song's `tracks` are its mixer strips, with the waveforms.
 #[derive(Deserialize)]
 #[serde(try_from = "PageProjection")]
 pub struct Pages {
     pub playlist: philoop_music::playlist::Playlist,
     pub clock: philoop_music::Clock,
+    /// The partial score the desktop previews an edit on.
     pub score: Value,
-    pub bounds: std::collections::HashMap<String, [u64; 2]>,
-    pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
+    pub view: philoop::PlaylistView,
 }
 
 #[derive(Deserialize)]
 struct PageProjection {
     #[serde(deserialize_with = "playlist_clock")]
     pub clock: philoop_music::Clock,
-    pub bounds: std::collections::HashMap<String, [u64; 2]>,
-    pub miniatures: std::collections::HashMap<String, Vec<(u64, u64, u8)>>,
     score: Value,
+    #[serde(flatten)]
+    view: philoop::PlaylistView,
 }
 impl TryFrom<PageProjection> for Pages {
     type Error = anyhow::Error;
@@ -107,8 +138,7 @@ impl TryFrom<PageProjection> for Pages {
             playlist: philoop_music::playlist::Playlist::read(&data.score)?,
             score: data.score,
             clock: data.clock,
-            bounds: data.bounds,
-            miniatures: data.miniatures,
+            view: data.view,
         })
     }
 }
@@ -131,19 +161,18 @@ pub struct Region {
     pub end: u64,
 }
 
+/// A mixer strip of a Playlist song: Master, then the inserts by number,
+/// with the notes and audio clips that play through it.
 #[derive(Deserialize)]
 pub struct Track {
     pub id: String,
     pub name: String,
-    #[serde(default)]
-    pub mono_insert: bool,
     pub instrument: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub instruments: Vec<String>,
     #[serde(default)]
     pub processors: Vec<String>,
-    #[serde(skip)]
-    pub index: crate::model::Index,
     pub gain: f32,
     pub pan: f32,
     pub mute: bool,
@@ -161,15 +190,15 @@ pub struct Note {
     pub velocity: i32,
 }
 
+/// An audio clip as the Playlist window draws it, with its waveform.
 #[derive(Deserialize)]
+#[allow(dead_code)]
 pub struct Clip {
     pub id: String,
     pub name: String,
     pub start: u64,
     pub end: u64,
     pub wave: Vec<f32>,
-    #[serde(default)]
-    pub source_rate: u64,
     #[serde(default)]
     pub offset: u64,
     #[serde(default = "unit_speed")]
@@ -191,17 +220,141 @@ fn omitted_clip_speed_is_distinct_from_a_hold() {
     assert_eq!(serde_json::from_value::<Clip>(row).unwrap().speed, 0.);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
     pub model: String,
     pub model_name: String,
-    pub install_note: Option<String>,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub custom_model: bool,
+    #[serde(default)]
+    pub models: Vec<ModelOption>,
+    #[serde(default)]
+    pub custom_efforts: Vec<String>,
+    #[serde(default)]
+    pub install_url: Option<String>,
     pub package: String,
     pub entry: Option<String>,
     pub managed: bool,
     pub occupied: bool,
+}
+
+pub fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
+pub fn effort_label(effort: &str) -> &'static str {
+    match effort {
+        "" => "Default",
+        "none" => "None",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        _ => "Custom",
+    }
+}
+
+impl Provider {
+    pub fn supports(&self, model: &str) -> Option<ModelOption> {
+        if self.models.is_empty() {
+            (self.model == model).then(|| ModelOption {
+                id: self.model.clone(),
+                name: self.model_name.clone(),
+                efforts: vec![],
+                default_effort: String::new(),
+            })
+        } else {
+            self.models.iter().find(|m| m.id == model).cloned()
+        }
+    }
+
+    pub fn available_efforts(&self) -> &[String] {
+        if self.custom_model {
+            &self.custom_efforts
+        } else if let Some(opt) = self.models.iter().find(|m| m.id == self.model) {
+            &opt.efforts
+        } else {
+            &[]
+        }
+    }
+
+    pub fn display_model(&self) -> String {
+        if self.effort.is_empty() {
+            self.model_name.clone()
+        } else {
+            format!("{} ({})", self.model_name, effort_label(&self.effort))
+        }
+    }
+
+    pub fn select_model(&mut self, model: &str) -> bool {
+        let Some(opt) = self.supports(model) else {
+            return false;
+        };
+        let keep = opt.efforts.iter().any(|e| e == &self.effort);
+        self.model = opt.id;
+        self.model_name = opt.name;
+        self.custom_model = false;
+        if !keep {
+            self.effort = opt.default_effort;
+        }
+        true
+    }
+
+    pub fn select_custom_model(&mut self, model: &str) -> bool {
+        let id = model.trim();
+        if !valid_model_id(id) {
+            return false;
+        }
+        if self.select_model(id) {
+            return true;
+        }
+        let keep = self.custom_efforts.iter().any(|e| e == &self.effort);
+        self.model = id.to_owned();
+        self.model_name = id.to_owned();
+        self.custom_model = true;
+        if !keep {
+            self.effort.clear();
+        }
+        true
+    }
+
+    pub fn select_effort(&mut self, effort: &str) -> bool {
+        let allowed = self.available_efforts();
+        if allowed.is_empty() {
+            if effort.is_empty() {
+                self.effort.clear();
+                return true;
+            }
+            return false;
+        }
+        if allowed.iter().any(|e| e == effort) {
+            self.effort = effort.to_owned();
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -225,9 +378,9 @@ pub struct Event {
     pub error: Option<String>,
     pub exported: bool,
     pub opened: bool,
-    pub take: bool,
+    /// The song opened from its last backup, so its changes are unsaved.
+    pub reverted: bool,
     pub created: Vec<String>,
-    pub report: Option<Value>,
     pub studio: Option<Value>,
     pub receipt: Option<Value>,
     #[serde(skip)]
@@ -235,14 +388,14 @@ pub struct Event {
     #[serde(skip)]
     pub refresh: bool,
     #[serde(skip)]
+    pub save_finished: bool,
+    #[serde(skip)]
     pub inspection_id: Option<String>,
     pub studio_error: Option<String>,
     // The answer to a message check, prepared or refused.
     #[serde(skip)]
     pub reviewed: bool,
     pub review: Option<Value>,
-    pub comparison: Option<Value>,
-    pub links: Option<Value>,
     pub reply: Option<String>,
     // The harness's activity and standard error, kept apart from its reply.
     pub log: Option<String>,
@@ -256,7 +409,12 @@ pub struct Event {
     pub setup_message: Option<String>,
     pub setup_failed: bool,
     pub setup_finished: bool,
-    pub path: PathBuf,
+    pub saved_song: Option<PathBuf>,
+    pub saved_digest: Option<String>,
+    pub digest: Option<String>,
+    pub title: Option<String>,
+    #[serde(skip)]
+    pub working: Option<philoop::untitled::Working>,
 }
 
 #[cfg(test)]
@@ -279,18 +437,17 @@ pub struct Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Bridge {
+    pub fn close(&mut self) {
         self.fence.revoke();
         self.commands.take();
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
-    }
-}
-
-impl Bridge {
-    #[cfg(test)]
-    pub fn shutdown(self) {
-        drop(self)
     }
     pub fn unsettled(&self) -> bool {
         self.pending > 0
@@ -370,10 +527,7 @@ impl Bridge {
     }
 
     pub fn send(&mut self, mut message: Value) -> std::io::Result<()> {
-        let load = matches!(
-            message["op"].as_str(),
-            Some("new" | "open" | "demo" | "fork")
-        );
+        let load = matches!(message["op"].as_str(), Some("new" | "open" | "demo"));
         if load {
             message["load_id"] = Value::from(self.requested + 1);
         }
@@ -408,23 +562,23 @@ fn author(
     tx: std::sync::mpsc::Sender<Event>,
     ctx: Context,
 ) {
-    let emit = |data: Value, command: Option<&Value>| {
-        let mut event = serde_json::from_value(data).unwrap_or_else(|e| Event {
-            error: Some(format!("Invalid authoring response. {e}")),
-            ..Default::default()
-        });
-        if let Some(s) = &mut event.song {
-            s.reindex()
-        }
-        event.completed = command.is_some();
-        event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
-        event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
-        event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
-        event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
-        let sent = tx.send(event).is_ok();
-        ctx.request_repaint();
-        sent
-    };
+    let emit =
+        |data: Value, command: Option<&Value>, working: Option<philoop::untitled::Working>| {
+            let mut event: Event = serde_json::from_value(data).unwrap_or_else(|e| Event {
+                error: Some(format!("Invalid authoring response. {e}")),
+                ..Default::default()
+            });
+            event.completed = command.is_some();
+            event.direct = command.is_some_and(|cmd| cmd["direct"] == true);
+            event.refresh = command.is_some_and(|cmd| cmd["op"] == "refresh");
+            event.save_finished = command.is_some_and(|cmd| cmd["op"] == "save_song");
+            event.inspection_id = command.and_then(inspection_id).map(str::to_owned);
+            event.reviewed = command.is_some_and(|cmd| cmd["op"] == "review");
+            event.working = working;
+            let sent = tx.send(event).is_ok();
+            ctx.request_repaint();
+            sent
+        };
     loop {
         // Check a running harness often enough for its reply to read as live.
         let wait = if harness.running() { 50 } else { 160 };
@@ -434,9 +588,7 @@ fn author(
                 let source = matches!(
                     op,
                     "source"
-                        | "workspace_undo"
                         | "read_python"
-                        | "workspace_redo"
                         | "change"
                         | "authorize"
                         | "processor_undo"
@@ -444,6 +596,11 @@ fn author(
                         | "controls"
                 );
                 let response = harness.handle(&mut desk, &cmd);
+                let working = if response.is_ok() {
+                    desk.take_working()
+                } else {
+                    None
+                };
                 let result = match response {
                     Ok(mut v) if source => {
                         v["base"] = cmd["token"].clone();
@@ -481,7 +638,7 @@ fn author(
                     Err(e) => {
                         let title = match op {
                             "export" => Some("WAV export failed"),
-                            "publish" => Some("Save version failed"),
+                            "save_song" => Some("Save song failed"),
                             _ => None,
                         };
                         let message = match title {
@@ -497,7 +654,7 @@ fn author(
                         })
                     }
                 };
-                if !emit(result, Some(&cmd)) {
+                if !emit(result, Some(&cmd), working) {
                     return;
                 }
             }
@@ -509,7 +666,7 @@ fn author(
             Err(e) => serde_json::json!({"error":format!("{e:#}"),"finished":true}),
             Ok(None) => continue,
         };
-        if !emit(progress, None) {
+        if !emit(progress, None, None) {
             return;
         }
     }

@@ -68,41 +68,143 @@ fn the_song_ends_on_the_bar_line_after_its_last_note() -> Result<()> {
     Ok(())
 }
 
+fn channel(name: &str) -> Value {
+    json!({"name":name,"position":0,"volume":1.0,"pan":0.0,"mute":false,"solo":false})
+}
+fn event(tick: u64, duration: u64) -> Value {
+    json!({"channel":"bell","tick":tick,"duration":duration,"pitch":60,"velocity":90})
+}
+/// A song with the bell as a channel and these patterns.
+fn playlist(patterns: Value, placements: Value, markers: Value) -> Value {
+    song(json!({
+        "takes":{"Kick":"kick.wav"},
+        "tracks":{"lead":{"instruments":["bell"]},"kit":{}},
+        "playlist":{
+            "channels":{"bell":channel("Bell"),"kick":channel("Kick")},
+            "samplers":{"kick":{"track":"kit","take":"Kick","frames":30000}},
+            "patterns":patterns,
+            "placements":placements,
+            "tracks":{"9":{"mute":true}},
+            "markers":markers
+        }
+    }))
+}
+
 #[test]
-fn placements_hits_and_parked_clips_extend_a_playlist() -> Result<()> {
-    let list = |placements: Value, markers: Value| {
-        song(json!({
-            "takes":{"Kick":"kick.wav"},
-            "tracks":{"lead":{"instruments":["bell"]},"kit":{}},
-            "playlist":{
-                "patterns":{
-                    "keys":{"name":"Keys","track":"lead","length":3840,
-                        "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":90}}},
-                    "beat":{"name":"Beat","track":"kit","length":3840,
-                        "events":{"k":{"tick":2880,"duration":240,"pitch":36,"velocity":90}}},
-                    "rest":{"name":"Rest","track":"lead","length":7680,"events":{}}
-                },
-                "placements":placements,
-                "samplers":{"kit":{"track":"kit","pads":{"36":{"take":"Kick","frames":30000}}}},
-                "markers":markers
-            }
-        }))
-    };
-    // A one-bar pattern placed at bar 3 ends the song after bar 3.
-    let keys = list(json!({"p":{"pattern":"keys","tick":7680}}), json!({}));
-    assert_eq!(end(&keys)?, 3 * BAR);
-    // An empty pattern still occupies its two bars.
-    let rest = list(json!({"p":{"pattern":"rest","tick":3840}}), json!({}));
-    assert_eq!(end(&rest)?, 3 * BAR);
-    // A one-shot on beat 4 plays its whole sample into bar 2.
-    let kick = list(json!({"p":{"pattern":"beat","tick":0}}), json!({}));
-    assert_eq!(end(&kick)?, 2 * BAR);
-    let marked = list(json!({}), json!({"End": 5 * BAR + 1}));
+fn pattern_clips_and_markers_extend_a_playlist() -> Result<()> {
+    let patterns = json!({
+        "keys":{"name":"Keys","events":{"a":event(0, 240)}},
+        "held":{"name":"Held","events":{"a":event(3600, 480)}},
+        "beat":{"name":"Beat","events":{
+            "k":{"channel":"kick","tick":2880,"duration":240,"pitch":60,"velocity":90}}},
+        "empty":{"name":"Empty","events":{}}
+    });
+    let list = |placements: Value, markers: Value| playlist(patterns.clone(), placements, markers);
+    // A one-bar pattern clip at bar 3 ends the song after bar 3, also on a
+    // muted Playlist track.
+    for track in [1, 9] {
+        let keys = list(
+            json!({"p":{"pattern":"keys","tick":7680,"track":track}}),
+            json!({}),
+        );
+        assert_eq!(end(&keys)?, 3 * BAR);
+    }
+    // An empty pattern is one bar long. A note held into bar 2 makes its
+    // pattern two bars long.
+    let empty = list(
+        json!({"p":{"pattern":"empty","tick":3840,"track":1}}),
+        json!({}),
+    );
+    assert_eq!(end(&empty)?, 2 * BAR);
+    let held = list(
+        json!({"p":{"pattern":"held","tick":3840,"track":1}}),
+        json!({}),
+    );
+    assert_eq!(end(&held)?, 3 * BAR);
+    // A sample on beat 4 rings into bar 2, but like a release it is no
+    // part of the song, which ends with its pattern clip.
+    let kick = list(
+        json!({"p":{"pattern":"beat","tick":0,"track":1}}),
+        json!({}),
+    );
+    assert_eq!(end(&kick)?, BAR);
+    // A marker counts too. One on a bar line ends the song there.
+    let marked = list(json!({}), json!({"End": 5 * 3840 + 1}));
     assert_eq!(end(&marked)?, 6 * BAR);
-    let mut parked = list(json!({}), json!({}));
-    parked["playlist"]["renders"] = json!({"lead":{"clip":"print","instruments":["bell"],
-        "samplers":[],"effects":[],"clips":{"vocal":{"take":"Kick","track":"lead","span":[0,{"beat":36}]}}}});
-    assert_eq!(end(&parked)?, 9 * BAR);
+    let turn = list(json!({}), json!({"Turn": 4 * 3840}));
+    assert_eq!(end(&turn)?, 4 * BAR);
+    Ok(())
+}
+
+#[test]
+fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("song.phlp");
+    // "Turn" sits on bar 5, after four bars of the keys.
+    let mut score = playlist(
+        json!({"keys":{"name":"Keys","events":{"a":event(0, 960)}}}),
+        json!({"p":{"pattern":"keys","tick":0,"track":1}}),
+        json!({"Turn":4 * 3840}),
+    );
+    score["takes"] = json!({});
+    score["playlist"]["samplers"]["kick"] = json!({"track":"kit"});
+    let v = create(&db, score)?;
+    assert_eq!(v["frames"], 4 * BAR);
+    let turn = |v: &Value| philoop_music::playlist::frame(&v["score"], RATE, 4 * 3840);
+    assert_eq!(turn(&v)?, 4 * BAR);
+    // At half the tempo from bar 3, the marker is still on bar 5, which
+    // comes later, and the song still ends there.
+    let slow = edit(
+        &db,
+        &v,
+        json!([{"path":["tempo"],"value":[[0,120],[8,60]]}]),
+    )?;
+    assert_eq!(
+        slow["score"]["playlist"]["markers"],
+        v["score"]["playlist"]["markers"]
+    );
+    assert_eq!(turn(&slow)?, 2 * BAR + 2 * 2 * BAR);
+    assert_eq!(slow["frames"], 6 * BAR);
+    Ok(())
+}
+
+#[test]
+fn a_pattern_grows_and_shrinks_the_song_with_its_notes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("song.phlp");
+    let mut score = playlist(
+        json!({"keys":{"name":"Keys","events":{"a":event(0, 240)}}}),
+        json!({"p":{"pattern":"keys","tick":0,"track":1}}),
+        json!({}),
+    );
+    score["takes"] = json!({});
+    score["playlist"]["samplers"]["kick"] = json!({"track":"kit"});
+    let v = create(&db, score)?;
+    assert_eq!(v["frames"], BAR);
+    // A note in bar 2 makes the pattern, and every clip of it, two bars.
+    let note = |tick| json!([{"path":["playlist","patterns","keys","events","b"],"value":event(tick, 240)}]);
+    let longer = edit(&db, &v, note(4000))?;
+    assert_eq!(longer["frames"], 2 * BAR);
+    let placed = edit(
+        &db,
+        &longer,
+        json!([{"path":["playlist","placements","q"],"value":{"pattern":"keys","tick":3 * 3840,"track":2}}]),
+    )?;
+    assert_eq!(placed["frames"], 5 * BAR);
+    // Without it the pattern is one bar again, and so is each clip.
+    let shorter = edit(
+        &db,
+        &placed,
+        json!([{"path":["playlist","patterns","keys","events","b"]}]),
+    )?;
+    assert_eq!(shorter["frames"], 4 * BAR);
+    let gone = edit(
+        &db,
+        &shorter,
+        json!([{"path":["playlist","placements","q"]}]),
+    )?;
+    assert_eq!(gone["frames"], BAR);
+    assert_eq!(gone["digest"], v["digest"]);
     Ok(())
 }
 
@@ -159,7 +261,7 @@ fn repeated(db: &Path, range: Option<[u64; 2]>, pass: u64) -> Result<Vec<[f32; 2
 #[test]
 fn edits_grow_and_shrink_the_song_and_undo_restores_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let first = create(&db, song(json!({"notes":{"a":note(0., 1.)}})))?;
     assert_eq!(first["frames"], BAR);
     let longer = edit(
@@ -202,14 +304,14 @@ fn create_takes_no_length_and_ends_after_the_last_note() -> Result<()> {
         }
         let error = format!(
             "{:#}",
-            project(&dir.path().join("long.sqlite"), request).unwrap_err()
+            project(&dir.path().join("long.phlp"), request).unwrap_err()
         );
         assert!(error.contains("no fixed length"), "{error}");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
     }
     // Without one, the song ends on the bar line after its last note.
     let v = project(
-        &dir.path().join("song.sqlite"),
+        &dir.path().join("song.phlp"),
         json!({"op":"create","rate":RATE,"score":score}),
     )?;
     assert_eq!(v["frames"], BAR);
@@ -275,12 +377,12 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     let cut = json!([{"path":["notes","n"]}]);
     // A note on beat 120 makes a 30-bar song. Without it the song is as
     // long as the patch again, cold or live.
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = project(&db, json!({"op":"create","project":hum,"score":long}))?;
     assert_eq!(v["frames"], 30 * BAR);
     assert_eq!(edit(&db, &v, cut.clone())?["frames"], 5 * BAR);
     assert_eq!(lengths(&db)?, [5 * BAR; 3]);
-    let live = dir.path().join("live.sqlite");
+    let live = dir.path().join("live.phlp");
     project(&live, json!({"op":"create","project":hum,"score":long}))?;
     let mut s = Session::open_native(&live, "musician", Stop::default())?;
     assert_eq!(s.status()["frames"], 30 * BAR);
@@ -291,7 +393,7 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
     assert_eq!(lengths(&live)?, [5 * BAR; 3]);
     // The same note added after create, then removed from the song and
     // from a fork of it.
-    let short = dir.path().join("short.sqlite");
+    let short = dir.path().join("short.phlp");
     let v = project(
         &short,
         json!({"op":"create","project":hum,"score":song(json!({}))}),
@@ -303,12 +405,9 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
         json!([{"path":["notes","n"],"value":note(119., 120.)}]),
     )?;
     assert_eq!(longer["frames"], 30 * BAR);
-    let fork = dir.path().join("fork.sqlite");
-    let forked = project(
-        &short,
-        json!({"op":"fork","expected":longer["token"],"out":fork}),
-    )?;
-    for (db, v) in [(&short, &longer), (&fork, &forked)] {
+    let copy = dir.path().join("copy.phlp");
+    let copied = philoop_music::save_workspace(&short, &copy, false, false)?;
+    for (db, v) in [(&short, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(edit(db, v, cut.clone())?["frames"], 5 * BAR, "{name}");
         assert_eq!(lengths(db)?, [5 * BAR; 3], "{name}");
@@ -317,58 +416,39 @@ fn removing_music_shrinks_a_song_back_to_the_patch_under_it() -> Result<()> {
 }
 
 #[test]
-fn a_checkout_fork_or_branch_shrinks_back_to_the_recording_under_it() -> Result<()> {
+fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
     // Four bars of a recording play under the song.
     let (bed, files) = recording(dir.path(), 4 * BAR)?;
     let score = song(json!({"playlist":{
-        "patterns":{"keys":{"name":"Keys","track":"lead","length":3840,
-            "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":90}}}},
+        "channels":{"bell":channel("Bell")},
+        "patterns":{"keys":{"name":"Keys","events":{"a":event(0, 240)}}},
         "placements":{}
     }}));
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = project(
         &db,
         json!({"op":"create","project":bed,"files":files,"score":score}),
     )?;
     assert_eq!(v["frames"], 4 * BAR);
-    // A copy of the clip in bar 21 makes the song 21 bars long.
+    // A clip of the pattern in bar 21 makes the song 21 bars long.
     let longer = edit(
         &db,
         &v,
-        json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800}}]),
+        json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800,"track":1}}]),
     )?;
     assert_eq!(longer["frames"], 21 * BAR);
-    let saved = dir.path().join("saved.json");
-    let published = project(
-        &db,
-        json!({"op":"publish","expected":longer["token"],"out":saved}),
-    )?;
-    let copy = dir.path().join("copy.sqlite");
-    let checkout = project(
-        &saved,
-        json!({"op":"checkout","expected":published["id"],"out":copy}),
-    )?;
-    let fork = dir.path().join("fork.sqlite");
-    let forked = project(
-        &db,
-        json!({"op":"fork","expected":longer["token"],"out":fork}),
-    )?;
-    // Removing the copy shrinks each back to the recording. So does a
-    // branch without it.
-    for (db, v) in [(&db, &longer), (&copy, &checkout), (&fork, &forked)] {
+    let copy = dir.path().join("copy.phlp");
+    let copied = philoop_music::save_workspace(&db, &copy, false, false)?;
+    // Removing the clip shrinks each back to the recording.
+    for (db, v) in [(&db, &longer), (&copy, &copied)] {
         let name = db.file_name().unwrap().to_string_lossy();
         assert_eq!(v["frames"], 21 * BAR, "{name}");
         let shorter = edit(db, v, json!([{"path":["playlist","placements","p"]}]))?;
         assert_eq!(shorter["frames"], 4 * BAR, "{name}");
         assert_eq!(lengths(db)?, [4 * BAR; 3], "{name}");
     }
-    let branched = project(
-        &saved,
-        json!({"op":"branch","expected":published["id"],"out":dir.path().join("branch.json"),"score":score}),
-    )?;
-    assert_eq!(branched["frames"], 4 * BAR);
-    // A live edit in the checkout keeps the recording's length too.
+    // A live edit in the saved copy keeps the recording's length too.
     let mut s = Session::open_native(&copy, "musician", Stop::default())?;
     s.command(
         json!({"op":"commit","version":s.status()["version"],"gesture":"tap",
@@ -394,41 +474,20 @@ fn folder(dir: &Path) -> Result<std::collections::BTreeMap<std::ffi::OsString, V
 #[test]
 fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let (bed, files) = recording(dir.path(), BAR)?;
     let v = project(
         &db,
         json!({"op":"create","project":bed,"files":files,"score":song(json!({}))}),
     )?;
-    let saved = dir.path().join("saved.json");
-    project(
-        &db,
-        json!({"op":"publish","expected":v["token"],"out":saved}),
-    )?;
     // Earlier builds kept the score, backing and digest of an arrangement,
-    // but not the length of the project under it. Reseal a revision the
-    // way they saved it.
-    let earlier = |path: &Path| -> Result<String> {
-        let mut old: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        let arrangement = old["metadata"]["arrangement"].as_object_mut().unwrap();
-        assert!(arrangement.remove("backing_frames").is_some());
-        old["metadata"]["philoop"]
-            .as_object_mut()
-            .unwrap()
-            .remove("id");
-        let id = philoop_engine::batch::digest(&old)?;
-        old["metadata"]["philoop"]["id"] = json!(id);
-        std::fs::write(path, old.to_string())?;
-        Ok(id)
-    };
-    let id = earlier(&saved)?;
-    // The workspace's own origin, as an earlier build saved it.
+    // but not the length of the project under it.
     let sql = rusqlite::Connection::open(&db)?;
-    let origin: String = sql.query_row("SELECT origin FROM workspace", [], |r| r.get(0))?;
-    sql.execute(
-        "UPDATE workspace SET revision=?",
-        [earlier(&dir.path().join(origin))?],
-    )?;
+    let raw: String = sql.query_row("SELECT base FROM workspace", [], |r| r.get(0))?;
+    let mut old: Value = serde_json::from_str(&raw)?;
+    let arrangement = old["metadata"]["arrangement"].as_object_mut().unwrap();
+    assert!(arrangement.remove("backing_frames").is_some());
+    sql.execute("UPDATE workspace SET base=?", [old.to_string()])?;
     drop(sql);
     let before = folder(dir.path())?;
     let rejected = |error: anyhow::Error| {
@@ -436,21 +495,16 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
         assert!(error.contains("earlier build"), "{error}");
     };
     for request in [
-        json!({"op":"inspect_json"}),
-        json!({"op":"verify","expected":id}),
-        json!({"op":"checkout","expected":id,"out":dir.path().join("copy.sqlite")}),
-        json!({"op":"branch","expected":id,"out":dir.path().join("branch.json"),"score":song(json!({}))}),
-    ] {
-        rejected(project(&saved, request).unwrap_err());
-    }
-    for request in [
         json!({"op":"inspect"}),
         json!({"op":"edit","expected":v["token"],"actor":"agent",
             "edits":[{"path":["notes","a"],"value":note(0., 1.)}]}),
-        json!({"op":"fork","expected":v["token"],"out":dir.path().join("fork.sqlite")}),
     ] {
         rejected(project(&db, request).unwrap_err());
     }
+    rejected(
+        philoop_music::save_workspace(&db, &dir.path().join("copy.phlp"), false, false)
+            .unwrap_err(),
+    );
     rejected(
         Session::open_native(&db, "musician", Stop::default())
             .err()
@@ -463,7 +517,7 @@ fn a_song_saved_without_the_length_under_it_is_rejected_untouched() -> Result<()
 #[test]
 fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // The last note stops on the bar line and its release rings past it.
     let v = create(&db, song(json!({"notes":{"a":note(4., 8.)}})))?;
     assert_eq!(v["frames"], 2 * BAR);
@@ -532,7 +586,7 @@ fn export_keeps_the_tail_until_it_fades_out() -> Result<()> {
 #[test]
 fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // A held control keeps a patch sounding after its last automation point.
     let drone = json!({"op":"patch","graph":{"nodes":{
         "hz":{"op":"control","value":220,"events":[{"frame":10,"value":110}]},
@@ -568,7 +622,7 @@ fn a_drone_stops_after_the_longest_tail_with_a_fade() -> Result<()> {
 #[test]
 fn a_selection_keeps_or_wraps_its_tail_like_the_song() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     // The first note releases past the end of the selection. The second
     // starts after it.
     let v = create(
@@ -636,7 +690,7 @@ fn play(s: &mut Session, frame: u64, repeat: bool) -> Result<Value> {
 #[test]
 fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     create(&db, song(json!({"notes":{"a":note(0., 1.)}})))?;
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
@@ -690,7 +744,7 @@ fn a_live_edit_moves_the_end_while_the_song_keeps_playing() -> Result<()> {
 #[test]
 fn a_peer_edit_past_the_end_reaches_an_open_session() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(&db, song(json!({"notes":{"a":note(0., 1.)}})))?;
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
@@ -728,15 +782,16 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     assert_eq!(end(&seven)?, 7 * BEAT);
     // A new meter moves the end of a playing Playlist song, though no note
     // moves. Repeat starts over at the new end, and a whole-song export cut
-    // or wrapped there changes length with it.
+    // or wrapped there changes length with it, as the pattern's own length
+    // follows the bar.
     let dir = tempfile::tempdir()?;
-    let db = dir.path().join("song.sqlite");
+    let db = dir.path().join("song.phlp");
     let v = create(
         &db,
         song(json!({"playlist":{
-            "patterns":{"keys":{"name":"Keys","track":"lead","length":960,
-                "events":{"a":{"tick":0,"duration":240,"pitch":60,"velocity":90}}}},
-            "placements":{"p":{"pattern":"keys","tick":0}}
+            "channels":{"bell":channel("Bell")},
+            "patterns":{"keys":{"name":"Keys","events":{"a":event(0, 240)}}},
+            "placements":{"p":{"pattern":"keys","tick":0,"track":1}}
         }})),
     )?;
     assert_eq!(v["frames"], BAR);

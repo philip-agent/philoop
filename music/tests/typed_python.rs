@@ -157,7 +157,7 @@ fn adopt(db: &Path, mut request: Value) -> Result<Value> {
 #[ignore = "explicit approval of the trusted Philoop Python helper and reviewed synthetic fixtures"]
 fn typed_instrument_and_stateful_effect() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let db = temp.path().join("song.sqlite");
+    let db = temp.path().join("song.phlp");
     let db = db.as_path();
     let start = cold(db, &[json!({"op":"create"})])?;
     let mut builds = vec![];
@@ -215,14 +215,14 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
         0.,
         "stateful insert tail should survive gate-off"
     );
-    let read = |v: &Value, kind: &str, id: &str, offset: i64| {
+    let read = |v: &Value, kind: &str, id: &str| {
         cold(
             db,
-            &[json!({"op":"source","kind":kind,"id":id,"expected":v["token"],"offset":offset})],
+            &[json!({"op":"source","kind":kind,"id":id,"expected":v["token"]})],
         )
     };
-    let voice = read(&v, "instruments", "pulse", 0)?;
-    let effect = read(&v, "effects", "shimmer", 0)?;
+    let voice = read(&v, "instruments", "pulse")?;
+    let effect = read(&v, "effects", "shimmer")?;
     for (i, source) in [&voice, &effect].into_iter().enumerate() {
         let node = &builds[i]["node"];
         assert_eq!(source["identity"], node["identity"]);
@@ -241,7 +241,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
             json!({"op":"edit","actor":"musician","expected":v["token"],"edits":[{"path":["notes","a","pitch"],"value":73}]}),
         ],
     )?;
-    assert!(read(&v, "instruments", "pulse", 0).is_err());
+    assert!(read(&v, "instruments", "pulse").is_err());
     let changed = play_export(db, &pitched, &ids, "pitch")?;
     assert!(changed != first);
     let edited = cold(
@@ -253,7 +253,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
     let before = play_export(db, &edited, &ids, "control")?;
     assert!(before != changed);
     assert_eq!(
-        read(&edited, "effects", "shimmer", 0)?["identity"],
+        read(&edited, "effects", "shimmer")?["identity"],
         effect["identity"]
     );
     let mut wrong = build_request(&stale);
@@ -314,15 +314,11 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
     let next = adopt(db, req)?;
     let after = play_export(db, &next, &updated, "sources")?;
     assert!(after != before);
-    let fresh = read(&next, "instruments", "pulse", 0)?;
+    let fresh = read(&next, "instruments", "pulse")?;
     assert_eq!(fresh["dependencies"], draft["dependencies"]);
     assert_eq!(fresh["source_digest"], review["source_digest"]);
     assert!(fresh["dependency_hashes"]["curve.py"].is_string());
-    assert_eq!(read(&next, "effects", "shimmer", 0)?["spec"], fx);
-    assert_eq!(
-        read(&next, "instruments", "pulse", -1)?["identity"],
-        voice["identity"]
-    );
+    assert_eq!(read(&next, "effects", "shimmer")?["spec"], fx);
     let undo = cold(
         db,
         &[
@@ -330,11 +326,7 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
         ],
     )?;
     assert_eq!(
-        read(&undo, "instruments", "pulse", 1)?["identity"],
-        updated[0]
-    );
-    assert_eq!(
-        read(&undo, "instruments", "pulse", 0)?["dependencies"],
+        read(&undo, "instruments", "pulse")?["dependencies"],
         json!({})
     );
     assert!(before == play_export(db, &undo, &ids, "undo")?);
@@ -345,17 +337,9 @@ fn typed_instrument_and_stateful_effect() -> Result<()> {
         ],
     )?;
     assert!(after == play_export(db, &redo, &updated, "redo")?);
-    let revision = temp.path().join("revision.json");
-    let published = cold(
-        db,
-        &[json!({"op":"publish","expected":redo["token"],"out":revision})],
-    )?;
-    let copy = temp.path().join("branch.db");
-    let branch = cold(
-        &revision,
-        &[json!({"op":"checkout","expected":published["id"],"out":copy})],
-    )?;
-    assert!(after == play_export(&copy, &branch, &updated, "reopened")?);
+    let copy = temp.path().join("copy.db");
+    let copied = philoop_music::save_workspace(db, &copy, false, false)?;
+    assert!(after == play_export(&copy, &copied, &updated, "reopened")?);
     Ok(())
 }
 

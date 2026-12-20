@@ -11,7 +11,7 @@ cargo test --locked --release --no-default-features --target-dir ../target/file-
 cargo test --locked --release --features preserve-order
 ~~~
 
-Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). Run the [optional compiler suite](processors.md) in a separate step. After the [workspace build](../../README.md#build-and-open) run `cargo run --locked --release --example audio_audit`. Append `-- ABSOLUTE_DIRECTORY` to check an ordinary release containing the two executables and both license files. Run on staged or committed sources. The audit checks tracked names, dependency markers, both resolved feature trees and exact DSP fixture identity. It is a regression check, not a sandbox or proof about arbitrary build scripts. Review changed build scripts and generated artifacts separately. [CI](../../.github/workflows/rust.yml) exercises Windows, Linux and the headless guest recipe.
+Use GCC or Clang on PATH to include the disposable [CLAP fixture](clap.md). Run the [optional compiler suite](processors.md) in a separate step. After the [workspace build](../../README.md#build-and-open) run `cargo run --locked --release --example audio_audit`. Run on staged or committed sources. The audit checks tracked names, dependency markers, both resolved feature trees and exact DSP fixture identity. It is a regression check, not a sandbox or proof about arbitrary build scripts. Review changed build scripts and generated artifacts separately. [CI](../../.github/workflows/rust.yml) exercises Windows, Linux and the headless guest recipe.
 
 ## Coverage map
 
@@ -19,7 +19,7 @@ Exercise the public graph, source, transport and storage APIs with synthetic pro
 
 | Workflow | Implementation and checks |
 | --- | --- |
-| Entry point, API, runtime selection, distribution | `cli.rs`, `describe`, `request`, `native_batch`, `author`, audit and CI |
+| Entry point, API and runtime selection | `cli.rs`, `describe`, `request`, `native_batch`, `author`, audit and CI |
 | Project, graph, assets, block schema and end-to-end authoring | `batch::project`, `batch::local`, validation and asset suites, [studio](../examples/studio.rs) |
 | Engine, context, network, custom workers and mix reference | `local::Block`, `network::run`, `author`, sample/mixer and checkpoint tests. Kernels receive immutable input slices. |
 | Incremental, sample ranges, chunks, checkpoints, revisions | `batch::iteration`, planning, execution and store, tests in [batch](../src/batch/tests), `iteration_cli` and `author` |

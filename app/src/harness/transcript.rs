@@ -1,7 +1,6 @@
 //! What a running harness has said so far. Readers add its output line by
 //! line as it arrives, so the desktop can show a reply while it grows.
 use super::*;
-use std::collections::BTreeMap;
 
 /// Bytes kept from the end of the reply and of the log.
 const KEEP: usize = 32000;
@@ -16,8 +15,8 @@ pub(super) enum Events {
     Text,
     /// `codex exec --json`: whole messages and tool calls, one JSON object a line.
     Codex,
-    /// `gemini --output-format stream-json`: reply chunks and tool calls.
-    Gemini,
+    /// `agy --output-format stream-json`: reply chunks and tool steps.
+    Antigravity,
 }
 
 #[derive(Default)]
@@ -28,8 +27,6 @@ pub(super) struct Transcript {
     pub(super) log: String,
     // What the agent is doing now, when its harness says.
     step: String,
-    // Gemini names a tool only when the call starts.
-    tools: BTreeMap<String, String>,
     // The next reply text starts a paragraph.
     apart: bool,
     // Whether the desktop has yet to see the reply, log and step.
@@ -103,13 +100,16 @@ impl Transcript {
     fn line(&mut self, line: &str) {
         let event = match self.events {
             Events::Text => return self.said(&format!("{line}\n")),
-            _ => serde_json::from_str::<Value>(line)
+            Events::Codex => serde_json::from_str::<Value>(line)
                 .ok()
                 .filter(|e| e["type"].is_string()),
+            Events::Antigravity => serde_json::from_str::<Value>(line)
+                .ok()
+                .filter(|e| e["event"].is_string()),
         };
         match event {
             Some(e) if self.events == Events::Codex => self.codex(&e),
-            Some(e) => self.gemini(&e),
+            Some(e) => self.antigravity(&e),
             // Anything else on an event stream is a diagnostic.
             None if !line.trim().is_empty() => self.logged(line),
             None => {}
@@ -145,44 +145,53 @@ impl Transcript {
         }
     }
 
-    fn gemini(&mut self, e: &Value) {
-        match plain(&e["type"]) {
-            "message" if e["role"] == "assistant" => {
-                // Gemini streams chunks. A whole message starts a paragraph.
-                if e["delta"] != true {
-                    self.apart = true;
+    fn antigravity(&mut self, e: &Value) {
+        match plain(&e["event"]) {
+            "step_update" => {
+                let u = &e["step_update"];
+                match plain(&u["step_type"]) {
+                    "agent_response" => self.said(plain(&u["text_delta"])),
+                    "tool" => {
+                        let info = &u["tool_info"];
+                        let name = plain(&u["tool_name"]);
+                        let name = if name.is_empty() {
+                            plain(&info["name"])
+                        } else {
+                            name
+                        };
+                        match plain(&u["state"]) {
+                            "ACTIVE" => {
+                                self.doing(step(name, &info["parameters"]));
+                                self.apart = true;
+                            }
+                            "DONE" => {
+                                self.doing(String::new());
+                                self.logged(&antigravity_tool(name, info));
+                                self.apart = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
                 }
-                self.said(plain(&e["content"]));
             }
-            "tool_use" => {
-                let name = plain(&e["tool_name"]).to_owned();
-                self.doing(step(&name, &e["parameters"]));
-                self.logged(&format!(
-                    "{name} {}",
-                    first(&e["parameters"].to_string(), 300)
-                ));
-                self.tools.insert(plain(&e["tool_id"]).to_owned(), name);
-                self.apart = true;
-            }
-            "tool_result" => {
-                self.doing(String::new());
-                let name = self.tools.get(plain(&e["tool_id"])).cloned();
-                let mut line = format!("{}: {}", name.unwrap_or_default(), plain(&e["status"]));
-                if let Some(message) = e["error"]["message"].as_str() {
-                    line += &format!(". {message}");
+            "result" => {
+                let r = &e["result"];
+                let status = plain(&r["status"]);
+                if !status.is_empty() && status != "SUCCESS" {
+                    let message = plain(&r["error"]);
+                    self.logged(&format!(
+                        "Error: {}",
+                        if message.is_empty() {
+                            "the run failed"
+                        } else {
+                            message
+                        }
+                    ));
+                } else if self.reply.is_empty() {
+                    self.said(plain(&r["response"]));
                 }
-                self.logged(&line);
-                self.apart = true;
             }
-            "error" => self.logged(&format!(
-                "{}: {}",
-                plain(&e["severity"]),
-                plain(&e["message"])
-            )),
-            "result" if e["status"] == "error" => self.logged(&format!(
-                "Error: {}",
-                e["error"]["message"].as_str().unwrap_or("the run failed")
-            )),
             _ => {}
         }
     }
@@ -218,16 +227,58 @@ impl Transcript {
 
 // What the agent is doing, in the musician's words for Philoop's own tools.
 fn step(tool: &str, args: &Value) -> String {
+    if tool == "call_mcp_tool" {
+        let inner = plain(&args["ToolName"]);
+        if !inner.is_empty() {
+            return step(inner, &args["Arguments"]);
+        }
+    }
     let ours = |name: &str| tool == name || tool.ends_with(&format!("_{name}"));
     if ours("audio_note") {
         let number = args["number"].as_u64().unwrap_or(1);
         format!("Listening to your audio note {number}")
     } else if ours("listen") {
         "Listening to the song".into()
-    } else if tool == "run_shell_command" {
+    } else if tool == "read_file" {
+        let path = plain(&args["Path"]);
+        if path.to_ascii_lowercase().ends_with(".wav") {
+            if path.contains("audio-note-") {
+                "Listening to your audio note".into()
+            } else {
+                "Listening to the song".into()
+            }
+        } else {
+            "Reading a file".into()
+        }
+    } else if matches!(tool, "run_shell_command" | "run_command") {
         "Running a command".into()
     } else {
         format!("Using {tool}")
+    }
+}
+
+fn antigravity_tool(name: &str, info: &Value) -> String {
+    if name == "run_command" {
+        let cmd = plain(&info["parameters"]["CommandLine"]);
+        let mut line = if cmd.is_empty() {
+            "run_command: completed".to_owned()
+        } else {
+            format!("$ {}", first(cmd, 300))
+        };
+        if let Some(message) = info["error"]["message"].as_str() {
+            line += &format!("\nError: {message}");
+        } else {
+            let output = plain(&info["output"]).trim_end();
+            if !output.is_empty() {
+                line += &format!("\n{}", last(output, 600));
+            }
+        }
+        return line;
+    }
+    if let Some(message) = info["error"]["message"].as_str() {
+        format!("{name}: error. {message}")
+    } else {
+        format!("{name}: completed")
     }
 }
 
@@ -362,32 +413,38 @@ mod tests {
     }
 
     #[test]
-    fn gemini_chunks_join_and_tool_calls_separate_paragraphs() {
+    fn antigravity_chunks_join_and_tool_steps_separate_paragraphs() {
         let mut t = read(
-            Events::Gemini,
+            Events::Antigravity,
             &[
-                json!({"type":"init","session_id":"s","model":"m"}),
-                json!({"type":"message","role":"user","content":"Follow the Philoop JSON request."}),
-                json!({"type":"message","role":"assistant","content":"I'll listen ","delta":true}),
-                json!({"type":"message","role":"assistant","content":"first.","delta":true}),
-                json!({"type":"tool_use","tool_name":"philoop_1__listen","tool_id":"a","parameters":{}}),
+                json!({"event":"init","conversation_id":"c","init":{"model":"gemini-helium-high"}}),
+                json!({"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}),
+                json!({"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"I'll listen "}}),
+                json!({"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"first."}}),
+                json!({"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"mcp_philoop_1_listen","tool_info":{"name":"mcp_philoop_1_listen","parameters":{}}}}),
             ],
         );
         assert_eq!(t.reply, "I'll listen first.");
         assert_eq!(t.update()["step"], "Listening to the song");
         for l in [
-            json!({"type":"tool_result","tool_id":"a","status":"error","error":{"type":"TOOL_EXECUTION_ERROR","message":"Lease ended"}}),
-            json!({"type":"message","role":"assistant","content":"\nThe lease ","delta":true}),
-            json!({"type":"message","role":"assistant","content":"ended.","delta":true}),
-            json!({"type":"error","severity":"warning","message":"Loop detected, stopping execution"}),
-            json!({"type":"result","status":"success","stats":{"tool_calls":1}}),
+            json!({"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"mcp_philoop_1_listen","tool_info":{"name":"mcp_philoop_1_listen","error":{"type":"TOOL_ERROR","message":"Lease ended"}}}}),
+            json!({"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/tmp/mcp/audio/audio-note-1.wav"}}}}),
+        ] {
+            t.line(&l.to_string());
+        }
+        assert_eq!(t.update()["step"], "Listening to your audio note");
+        for l in [
+            json!({"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/tmp/mcp/audio/audio-note-1.wav"}}}}),
+            json!({"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":"\nThe lease "}}),
+            json!({"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"ended."}}),
+            json!({"event":"result","result":{"status":"ERROR","error":"Run stopped"}}),
         ] {
             t.line(&l.to_string());
         }
         assert_eq!(t.reply, "I'll listen first.\n\nThe lease ended.");
         assert_eq!(
             t.log,
-            "philoop_1__listen {}\nphiloop_1__listen: error. Lease ended\nwarning: Loop detected, stopping execution\n"
+            "mcp_philoop_1_listen: error. Lease ended\nread_file: completed\nError: Run stopped\n"
         );
         assert!(t.step.is_empty());
     }

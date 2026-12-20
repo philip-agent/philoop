@@ -46,7 +46,6 @@ impl Journal {
 }
 
 pub struct Control {
-    #[cfg(test)]
     pub worker: Option<std::thread::JoinHandle<()>>,
     stop: Stop,
     tx: Sender<Request>,
@@ -88,7 +87,6 @@ pub struct Change {
 
 #[derive(Default)]
 pub struct Update {
-    pub links: Option<Value>,
     pub generation: u64,
     pub serial: u64,
     pub status: Value,
@@ -104,6 +102,10 @@ pub struct Update {
     pub saved: Option<Instant>,
     pub confirmed: Vec<String>,
     pub drafts: Value,
+    /// While playing, the loudest sample of Master, each insert and each
+    /// channel since the last update, for the Mixer's meters and the
+    /// Channel rack's lights.
+    pub levels: Option<philoop_music::Levels>,
 }
 
 impl Control {
@@ -121,7 +123,7 @@ impl Control {
         let handle = stop.clone();
         let (tx, rx) = mpsc::channel();
         let (events_tx, events) = mpsc::channel();
-        let _worker = std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let emit = |event| {
                 let ok = events_tx.send(event).is_ok();
                 ctx.request_repaint();
@@ -140,8 +142,7 @@ impl Control {
             }
         });
         Self {
-            #[cfg(test)]
-            worker: Some(_worker),
+            worker: Some(worker),
             stop,
             tx,
             events,
@@ -259,6 +260,18 @@ impl Drop for Control {
     }
 }
 
+impl Control {
+    /// Stop and wait until the session has let go of the workspace, so its
+    /// files can move or go. Released edits finish saving first.
+    pub fn close(mut self) {
+        self.stop();
+        drop(std::mem::replace(&mut self.tx, mpsc::channel().0));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 struct Worker {
     grants: philoop::Grants,
     session: Session,
@@ -295,6 +308,20 @@ impl Worker {
         }
     }
 
+    fn release_stopped_loop(&mut self, status: &Value) {
+        let stopped = (status["starting"] != true && status["playing"] != true)
+            || self.route.is_some_and(|epoch| epoch != self.stop.epoch());
+        if self.route.is_some() && stopped {
+            self.route = None;
+        }
+        // A pattern that looped on its own lets go of its audio once it
+        // stops, so an edit made while stopped never has to fit the
+        // loop. The next Space in PAT prepares it again.
+        if self.route.is_none() && self.session.looping().is_some() {
+            self.session.release();
+        }
+    }
+
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
         let mut update = Update::default();
         match self.journal.recover(&self.session) {
@@ -312,13 +339,11 @@ impl Worker {
             update.serial = self.serial;
             update.status = self.session.status();
             update.transport = self.route;
-            if self.route.is_some()
-                && update.status["starting"] != true
-                && update.status["playing"] != true
-            {
-                self.route = None;
-            }
+            self.release_stopped_loop(&update.status);
             let active = self.route.is_some();
+            if active {
+                update.levels = Some(self.session.levels());
+            }
             let pending = update.status["pending"] != 0;
             if !emit(update) {
                 break;
@@ -392,6 +417,10 @@ impl Worker {
                 let mut changed = update.queued != Duration::ZERO;
                 if tick.elapsed() >= Duration::from_millis(5) || !changed {
                     tick = Instant::now();
+                    if self.session.looping().is_some() {
+                        let status = self.session.status();
+                        self.release_stopped_loop(&status);
+                    }
                     for receipt in self.session.poll() {
                         changed = true;
                         match receipt["kind"].as_str() {
@@ -420,10 +449,6 @@ impl Worker {
                             }
                             _ => {}
                         }
-                    }
-                    if let Some(links) = self.session.changed_links() {
-                        update.links = Some(links);
-                        changed = true;
                     }
                 }
                 if changed || active {
@@ -487,9 +512,9 @@ impl Worker {
         Ok(())
     }
 
-    // Like FL Studio's Piano Roll, play a clicked key or note through the
-    // track that plays its clip. Only while stopped, so a click never
-    // replaces the song, and never after the Stop that followed the click.
+    // Like FL Studio's Piano Roll, play a clicked key or note through its
+    // channel. Only while stopped, so a click never replaces the song, and
+    // never after the Stop that followed the click.
     fn play_note(&mut self, input: &Value, epoch: u64) -> Result<()> {
         if input["reference_epoch"] != epoch
             || self.stop.epoch() != epoch
@@ -497,13 +522,12 @@ impl Worker {
         {
             return Ok(());
         }
-        let track = input["track"].as_str().context("Missing track")?;
         let note = serde_json::from_value(input["note"].clone()).context("Invalid note")?;
-        // Load only that instrument or pad, never the whole song.
+        // Load only that instrument or sample, never the whole song.
         self.session.prepare_audition(128, self.output)?;
         if self.stop.epoch() == epoch {
             let registry = self.grants.registry();
-            self.session.audition_note(epoch, track, &note, &registry)?;
+            self.session.audition_note(epoch, &note, &registry)?;
         }
         Ok(())
     }
@@ -553,12 +577,13 @@ impl Worker {
             if op == "play_file" {
                 self.session.prepare_audition(128, self.output)?;
             } else if let Some(pattern) = input["pattern"].as_str() {
-                // Like FL Studio's pattern mode, the open clip loops on its own.
+                // Like FL Studio's pattern mode (PAT), the pattern loops through
+                // the normal mixer.
                 if !self.session.prepared() || self.session.looping() != Some(pattern) {
                     self.session.release();
                     self.session
                         .prepare_pattern(pattern, 128, self.output, self.grants.registry())
-                        .context("Cannot play that MIDI clip")?;
+                        .context("Cannot play that pattern")?;
                 }
             } else if !self.session.prepared() || self.session.looping().is_some() {
                 self.session.release();

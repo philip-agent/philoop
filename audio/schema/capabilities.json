@@ -19,7 +19,8 @@
       "status",
       "timing (paced, nanoseconds)",
       "capture (paced)",
-      "pull (manual)"
+      "pull (manual)",
+      "peaks (metered buses since the last call, device output once played)"
     ],
     "on_failure": "Silence and reopen. Inspect status.fault and status.fault_at. A device dropout is not a failure: playback continues and status.misses and status.gaps count it. status.realtime reports real-time scheduling of both device audio threads.",
     "edits": [
@@ -30,7 +31,8 @@
       "patch",
       "control",
       "delay",
-      "bypass"
+      "bypass",
+      "meter"
     ],
     "sources": [
       "mono/stereo WAV (independent sample rate)",

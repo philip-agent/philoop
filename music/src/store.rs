@@ -160,7 +160,6 @@ enum Work {
 }
 
 pub enum Event {
-    Links(Value),
     Saved(String, u64),
     External(Vec<Vec<Value>>, u64, Option<History>),
     Reset(Value, History),
@@ -169,7 +168,6 @@ pub enum Event {
 }
 
 struct Db {
-    links: Value,
     playlist: bool,
     routed_backing: bool,
     live_parameters: BTreeSet<(String, String)>,
@@ -396,12 +394,8 @@ impl Db {
             identity == self.identity && seq == req.expected && seq == self.seq,
             "stale workspace token"
         );
-        let verified = crate::workspace::admission::verify(&self.path, &tx, 0, None)?;
+        let verified = crate::workspace::admission::verify(&tx, 0)?;
         let cursor: i64 = tx.query_row("SELECT cursor FROM workspace", [], |r| r.get(0))?;
-        ensure!(
-            !crate::workspace::protected(&tx)?,
-            "Main is protected. Edit a take."
-        );
         let g = &req.group;
         let (edits, inverse) = if req.action == "undo" {
             (&g.inverse, &g.edits)
@@ -484,13 +478,6 @@ impl Db {
             "workspace replaced"
         );
         if seq == self.seq {
-            if self.playlist {
-                let links = crate::workspace::read_links(&tx)?;
-                if self.links != links {
-                    self.links = links.clone();
-                    return Ok(Some(Event::Links(links)));
-                }
-            }
             return Ok(None);
         }
         let mut edits = vec![];
@@ -527,7 +514,7 @@ impl Db {
         }
         ensure!(expected == seq, "incomplete history");
         let h = if self.playlist {
-            let v = crate::workspace::admission::verify(&self.path, &tx, 0, None)?;
+            let v = crate::workspace::admission::verify(&tx, 0)?;
             Some(crate::workspace::reversal::groups(
                 &tx,
                 &identity,
@@ -582,10 +569,7 @@ impl Db {
                     let Some(event) = retry_journal(|| self.follow())? else {
                         continue;
                     };
-                    // A linked alternative changes the menu, never the score.
-                    if !matches!(event, Event::Links(_)) {
-                        self.generation += 1;
-                    }
+                    self.generation += 1;
                     event
                 }
             };
@@ -723,7 +707,6 @@ impl Store {
             bail!("empty actor")
         }
         let mut db = Db {
-            links: Value::Null,
             playlist: false,
             routed_backing: false,
             live_parameters: BTreeSet::new(),

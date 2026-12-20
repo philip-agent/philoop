@@ -1,9 +1,16 @@
 use super::*;
 use philoop_music::length::Tail;
+#[cfg(not(test))]
 use rfd::FileDialog;
 
-fn dialog(s: &Song) -> FileDialog {
-    FileDialog::new().set_directory(s.workspace.parent().unwrap())
+/// File dialogs start in the song's saved folder, or where the system
+/// chooses for an untitled song.
+#[cfg(not(test))]
+fn dialog(saved: Option<&std::path::Path>) -> FileDialog {
+    match saved.and_then(std::path::Path::parent) {
+        Some(dir) => FileDialog::new().set_directory(dir),
+        None => FileDialog::new(),
+    }
 }
 
 impl Studio {
@@ -12,52 +19,51 @@ impl Studio {
             self.dialog = Dialog::Error("Stop playback before changing songs.".into());
             return;
         }
-        if let Some(p) = FileDialog::new()
-            .add_filter("Philoop workspace or project", &["sqlite", "json"])
-            .pick_file()
-        {
-            if p.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite"))
-            {
-                self.dialog=Dialog::Open(p,String::new(),"This opens a shared Philoop workspace. All writers can change its processors and files.".into());
-            } else {
-                self.send(json!({"op":"inspect","path":p}));
-            }
+        // Rehearsals choose the file themselves, never through a system picker.
+        #[cfg(not(test))]
+        let picked = {
+            let start = match self.saved_path.as_deref() {
+                Some(saved) => saved.parent().map(std::path::Path::to_owned),
+                None => self.projects.clone().filter(|dir| dir.is_dir()),
+            };
+            let dialog = match start {
+                Some(dir) => FileDialog::new().set_directory(dir),
+                None => FileDialog::new(),
+            };
+            dialog
+                .add_filter("Philoop song", &[philoop::EXTENSION])
+                .pick_file()
+        };
+        #[cfg(test)]
+        let picked = self.probes.open_path.take();
+        if let Some(p) = picked {
+            self.prompt_open(p);
         }
+    }
+
+    /// Ask to trust and open a `.phlp` song chosen from a dialog or dropped on
+    /// the window.
+    pub(crate) fn prompt_open(&mut self, path: PathBuf) {
+        if self.playing {
+            self.dialog = Dialog::Error("Stop playback before changing songs.".into());
+            return;
+        }
+        self.dialog = Dialog::Open(
+            path,
+            "This opens a Philoop song. Review external processor identities before allowing playback or export.".into(),
+        );
     }
 
     pub fn copy_path(&mut self, ctx: &Context, s: &Song) {
-        ctx.copy_text(s.workspace.to_string_lossy().into_owned());
-        self.status = "Copied workspace path".into();
+        let path = self.saved_path.as_deref().unwrap_or(&s.workspace);
+        ctx.copy_text(path.to_string_lossy().into_owned());
+        self.status = "Copied song path".into();
     }
 
-    pub fn import(&mut self, s: &Song) {
-        #[cfg(not(test))]
-        let path = dialog(s)
-            .set_title("Copy a WAV into this song at the playhead")
-            .add_filter("WAV", &["wav"])
-            .pick_file();
-        #[cfg(test)]
-        let (_, path) = (s, self.probes.wav_path.take());
-        if let Some(path) = path {
-            let cmd = json!({"op":"import","path":path,"start":self.position});
-            if s.pages.is_some() {
-                self.page_write(cmd);
-            } else {
-                self.send(cmd);
-            }
-        }
-    }
-
-    pub fn publish(&mut self, s: &Song) {
-        if let Some(path) = dialog(s)
-            .set_title("Save a new version beside this workspace")
-            .set_file_name(format!("{} - version.json", s.title))
-            .add_filter("Philoop project", &["json"])
-            .save_file()
-        {
-            self.send(json!({"op":"publish","path":path}));
-        }
+    /// FILE › Save as…: like FL Studio, save a standalone copy under a new
+    /// name and continue editing as that song.
+    pub fn save_as(&mut self, _: &Song) {
+        self.save_song_as(None);
     }
 
     /// Choose what happens after the end, then the file, like a DAW's
@@ -81,7 +87,7 @@ impl Studio {
             self.order.first().map_or("Full song", String::as_str)
         };
         #[cfg(not(test))]
-        let path = dialog(s)
+        let path = dialog(self.saved_path.as_deref())
             .set_file_name(format!("{} - {scope}.wav", s.title))
             .set_title("Export a new WAV")
             .add_filter("WAV audio", &["wav"])
@@ -95,27 +101,6 @@ impl Studio {
             self.send(
                 json!({"op":"export","regions":self.visits(),"path":path,"tail":self.tail.name()}),
             );
-        }
-    }
-
-    pub fn new_take(&mut self, s: &Song) {
-        if self.playing || self.agent.running {
-            self.dialog = Dialog::Error(
-                "Stop playback and finish the agent request before changing takes.".into(),
-            );
-            return;
-        }
-        if let Some(path) = dialog(s)
-            .set_title("Create a new take beside this song")
-            .set_file_name(format!(
-                "{} - Take {}.sqlite",
-                s.title,
-                self.takes.len() + 1
-            ))
-            .add_filter("Philoop song", &["sqlite"])
-            .save_file()
-        {
-            self.send(json!({"op":"fork","path":path}));
         }
     }
 
@@ -146,18 +131,15 @@ impl Studio {
             return;
         }
         let title = match current {
-            Dialog::New => "New song",
+            Dialog::Unsaved(_) | Dialog::About => "Philoop",
             Dialog::Export => "Export",
             Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
-            Dialog::Range => "Sections and play order",
             Dialog::Harness => "Choose a harness",
             Dialog::Install(_) => "Install a harness",
-            Dialog::Section => "Name this passage",
             Dialog::Recovery => "Review unconfirmed edits",
-            Dialog::Project => "Project",
             Dialog::Settings => "Project settings",
-            Dialog::Rename => "Rename track",
+            Dialog::Rename => "Rename pattern",
             Dialog::Error(_) => "Philoop",
             Dialog::None => return,
         };
@@ -169,8 +151,10 @@ impl Studio {
         } else {
             425.
         };
+        // Dialogs stay in front of every window.
         let popup = Window::new(title)
             .id(Id::new(("dialog", title)))
+            .order(Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .default_height(if current == Dialog::Sources {
@@ -201,6 +185,10 @@ impl Studio {
             }
             ui.set_width(width);
             stay = self.panel(ui, song, &current);
+            // The save question has its own Cancel.
+            if matches!(current, Dialog::Unsaved(_)) {
+                return;
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 if matches!(current, Dialog::Install(_)) && ui.button("Back").clicked() {
@@ -252,113 +240,6 @@ impl Studio {
             }
             Dialog::Harness => return self.harness_dialog(ui),
             Dialog::Install(key) => return self.install_dialog(ui, key),
-            Dialog::Section => {
-                if let Some([a, b]) = self.range {
-                    ui.label(format!("{a} – {b} frames. Sections can overlap."));
-                    ui.text_edit_singleline(&mut self.name);
-                    if ui
-                        .add_enabled(!self.name.trim().is_empty(), Button::new("Save section"))
-                        .clicked()
-                    {
-                        self.send(json!({"op":"section","name":self.name.trim(),"span":[a,b]}));
-                        stay = false;
-                    }
-                } else {
-                    return false;
-                }
-            }
-            Dialog::Project => {
-                if let Some(s) = song {
-                    ui.label(RichText::new(&s.title).size(18.));
-                    ui.label("Philoop saves edits automatically. Save a version to keep a separate, verified copy.");
-                    ui.horizontal(|ui| {
-                        let ready = !self.playing && !self.pending() && !self.agent.running;
-                        if ui
-                            .add_enabled(ready, Button::new("Sound source and controls…"))
-                            .clicked()
-                        {
-                            self.inspect_sound(s);
-                            stay = false;
-                        }
-                        for (op, text, target) in [
-                            (
-                                "processor_undo",
-                                "Undo sound change",
-                                self.bench.undo.clone(),
-                            ),
-                            (
-                                "processor_redo",
-                                "Redo sound change",
-                                self.bench.redo.clone(),
-                            ),
-                        ] {
-                            if target.is_some()
-                                && ui.add_enabled(ready, Button::new(text)).clicked()
-                            {
-                                self.send(json!({"op":op,"target":target}));
-                                stay = false
-                            }
-                        }
-                    });
-                    if !self.unconfirmed.is_empty()
-                        && ui.button("Review unconfirmed edits").clicked()
-                    {
-                        self.dialog = Dialog::Recovery;
-                        return false;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Project settings…").clicked() {
-                            stay = false;
-                            self.dialog = Dialog::Settings;
-                        }
-                        if ui.button("New song").clicked() {
-                            stay = false;
-                            self.dialog = Dialog::New;
-                        }
-                        if ui.button("Open…").clicked() {
-                            stay = false;
-                            self.open();
-                        }
-                        if ui.button("Save version…").clicked() {
-                            stay = false;
-                            self.publish(s);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("Import WAV…").clicked() {
-                            stay = false;
-                            self.import(s);
-                        }
-                        if ui.button("After Hours").clicked() {
-                            stay = false;
-                            self.send(json!({"op":"demo","playlist":true,"bpm":120}));
-                        }
-                        if ui.button("Night Bloom demo").clicked() {
-                            stay = false;
-                            self.send(json!({"op":"demo","playlist":false}));
-                        }
-                        if ui
-                            .add_enabled(!self.playing, Button::new("Play WAV…"))
-                            .clicked()
-                        {
-                            if let Some(path) = dialog(s)
-                                .set_title("Play WAV on default output")
-                                .add_filter("WAV audio", &["wav"])
-                                .pick_file()
-                            {
-                                stay = false;
-                                self.start_transport(true);
-                                self.send(json!({"op":"play_file","path":path}));
-                            }
-                        }
-                    });
-                    ui.separator();
-                    ui.label(s.workspace.to_string_lossy().into_owned());
-                    if ui.button("Copy song path").clicked() {
-                        self.copy_path(ui.ctx(), s);
-                    }
-                }
-            }
             Dialog::Settings => {
                 let Some(s) = song else { return false };
                 let playlist = s.pages.is_some();
@@ -408,20 +289,49 @@ impl Studio {
                 {
                     self.page_write(json!({"op":"arrange","edits":[{"path":["meter"],"value":m}]}));
                 }
-            }
-            Dialog::New => {
-                ui.label("Start with a sampler kit, four instruments and a blank beat. The song grows as you add to it. The song and its edit history inherit the permissions of the folder you choose.");
-                ui.add(Slider::new(&mut self.bpm, 60..=200).text("BPM"));
-                if ui.button("Create song…").clicked() {
-                    if let Some(path) = FileDialog::new()
-                        .add_filter("Philoop workspace", &["sqlite"])
-                        .set_file_name("Untitled.sqlite")
-                        .save_file()
-                    {
-                        self.send(json!({"op":"new","playlist":true,"path":path,"bpm":self.bpm}));
-                        stay = false;
+                if let Some(d) = &s.pages {
+                    ui.add_space(12.);
+                    ui.label(RichText::new("Panning law").strong());
+                    let mut law = d.view.pan_law;
+                    ui.horizontal(|ui| {
+                        ui.radio_value(
+                            &mut law,
+                            philoop_music::mixer::PanLaw::Circular,
+                            "Circular (-3 dB channel center, default)",
+                        );
+                        ui.radio_value(
+                            &mut law,
+                            philoop_music::mixer::PanLaw::Triangular,
+                            "Triangular",
+                        );
+                    });
+                    if law != d.view.pan_law {
+                        self.page_write(json!({"op":"pan_law","pan_law":law}));
                     }
                 }
+            }
+            Dialog::Unsaved(next) => {
+                let title = song.map_or(philoop::untitled::NAME, |s| s.title.as_str());
+                ui.label(RichText::new(format!("Save changes to {title}?")).size(16.));
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    let mut choice = None;
+                    for (key, text, save) in [
+                        ("unsaved-save", "Save", Some(true)),
+                        ("unsaved-discard", "Don't save", Some(false)),
+                        ("unsaved-cancel", "Cancel", None),
+                    ] {
+                        let button = ui.button(text);
+                        self.pages.probe(key, button.rect.center());
+                        if button.clicked() {
+                            stay = false;
+                            choice = save;
+                        }
+                    }
+                    if let Some(save) = choice {
+                        self.answer(next.clone(), save);
+                    }
+                });
             }
             Dialog::Export => {
                 if let Some(s) = song {
@@ -460,90 +370,96 @@ impl Studio {
                     }
                 }
             }
-            Dialog::Open(path, digest, details) => {
+            Dialog::Open(path, details) => {
                 ui.label(path.display().to_string());
                 ScrollArea::vertical().max_height(172.).show(ui, |ui| {
                     ui.label(details);
                 });
                 ui.separator();
                 ui.label("Open only if you trust the files and all writers. Review external processor identities before allowing playback or export.");
-                if !digest.is_empty() {
-                    ui.label("Philoop keeps the original and creates a new workspace beside it. Anyone who can read the new database can access copies of the project's audio and processor files.");
-                }
-                if ui.button("Trust and open").clicked() {
-                    self.send(json!({"op":"open","path":path,"digest":digest}));
+                let open = ui.button("Trust and open");
+                self.pages.probe("open-confirm", open.rect.center());
+                if open.clicked() {
+                    self.send(json!({"op":"open","path":path}));
                     stay = false;
                 }
             }
             Dialog::Rename => {
-                ui.text_edit_singleline(&mut self.name);
-                if let Some(s) = song {
-                    if ui
-                        .add_enabled(!self.name.trim().is_empty(), Button::new("Apply"))
-                        .clicked()
-                    {
-                        self.control(&s.tracks[self.track], "name", json!(self.name.trim()));
-                        stay = false;
-                    }
+                let Some(d) = song.and_then(|s| s.pages.as_ref()) else {
+                    return false;
+                };
+                let field = ui.text_edit_singleline(&mut self.name);
+                self.pages.probe("rename-field", field.rect.center());
+                let name = self.name.trim().to_owned();
+                let current = fl::pattern_name(d, &self.fl.pattern);
+                let old_color = d
+                    .playlist
+                    .patterns
+                    .get(&self.fl.pattern)
+                    .and_then(|p| p.color.clone());
+                ui.add_space(6.);
+                let palette = fl::fl_palette();
+                let mut picked_color = self.fl.rename.color.clone();
+                if self.fl.rename.focus {
+                    picked_color = old_color.clone();
+                    self.fl.rename.color = old_color.clone();
+                    self.fl.rename.focus = false;
+                }
+                Grid::new("pattern-rename-palette")
+                    .spacing(vec2(3., 3.))
+                    .show(ui, |ui| {
+                        for (i, c) in palette.iter().enumerate() {
+                            let hex = fl::format_hex_color(*c);
+                            let selected = picked_color.as_deref() == Some(hex.as_str());
+                            let (r, resp) = ui.allocate_exact_size(vec2(16., 16.), Sense::click());
+                            ui.painter().rect_filled(r, 2., *c);
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    r,
+                                    2.,
+                                    Stroke::new(2_f32, WHITE),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            if resp.clicked() {
+                                picked_color = Some(hex);
+                            }
+                            if (i + 1) % 12 == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                self.fl.rename.color = picked_color.clone();
+                ui.add_space(4.);
+                let apply = ui
+                    .horizontal(|ui| {
+                        if ui.button("Default color").clicked() {
+                            self.fl.rename.color = None;
+                        }
+                        ui.add_enabled(
+                            !name.is_empty()
+                                && (name != current || self.fl.rename.color != old_color),
+                            Button::new("Rename"),
+                        )
+                    })
+                    .inner;
+                self.pages.probe("rename-apply", apply.rect.center());
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (apply.clicked() || enter)
+                    && !name.is_empty()
+                    && (name != current || self.fl.rename.color != old_color)
+                {
+                    let color = self.fl.rename.color.clone();
+                    self.fl_edit(
+                        json!({"op":"pattern","pattern":self.fl.pattern,"name":name,"color":color}),
+                    );
+                    stay = false;
                 }
             }
-            Dialog::Range => {
-                if let Some(s) = song {
-                    ui.label("Drag on the time ruler and choose Name section to save a passage. Click names below to build a play order, including repeats.");
-                    if self.range.is_some() && ui.button("Name selected passage…").clicked() {
-                        self.name.clear();
-                        self.dialog = Dialog::Section;
-                        stay = false;
-                    }
-                    ScrollArea::vertical().max_height(176.).show(ui, |ui| {
-                        for region in &s.regions {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button(format!(
-                                        "+   {}    {} – {} frames",
-                                        region.name, region.start, region.end
-                                    ))
-                                    .clicked()
-                                {
-                                    self.selection.push(region.name.clone());
-                                }
-                                if ui
-                                    .button("Remove")
-                                    .on_hover_text("Delete this section label")
-                                    .clicked()
-                                {
-                                    self.send(
-                                        json!({"op":"section","name":region.name,"remove":true}),
-                                    );
-                                }
-                            });
-                        }
-                    });
-                    let summary = if self.selection.is_empty() {
-                        "Full song".into()
-                    } else {
-                        self.selection.join("   →   ")
-                    };
-                    ui.label(summary);
-                    ui.horizontal(|ui| {
-                        if ui.button("Full song").clicked() {
-                            self.selection.clear();
-                        }
-                        if ui.button("Remove last").clicked() {
-                            self.selection.pop();
-                        }
-                        if ui
-                            .add_enabled(!self.playing, Button::new("Apply"))
-                            .clicked()
-                        {
-                            self.canvas.clear();
-                            self.range = None;
-                            self.order = self.selection.clone();
-                            self.position = self.cue(s);
-                            stay = false;
-                        }
-                    });
-                }
+            Dialog::About => {
+                ui.label(RichText::new("Philoop").size(18.));
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("FL Studio's workspace for songs you make with an agent.");
             }
             _ => {}
         }

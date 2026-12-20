@@ -11,7 +11,7 @@ playback admission never prints, replaces, bypasses or changes that node.
 
 ## Bypassing an insert
 
-The [Playlist](../../docs/editor.md#try-the-three-pages) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
+The [`route_effect` operation](../../docs/agent-api.md#playlist-operations) can bypass a patch while keeping its state. The music library calls `Patch::bypass()` and submits `Edit::Patch` with the previous slot so the new slot inherits compatible history. The low-level `Edit::Bypass` operation removes the insert and discards its history.
 
 While a live patch is parked, its dry signal passes unchanged. Each frame the session advances that patch once with silent input. Feedback rings decay on time, filter history follows silence and oscillators and automation keep running. A dry hit during bypass never enters the delayed signal. The patch costs one normal graph evaluation per sample while parked. Reconnecting requires no catch-up or file access. The change is immediate and can click if the dry and processed samples differ.
 
@@ -84,8 +84,9 @@ retain their separate applied journals and dry capture.
 | `Control` | `control` with id, name, value and optional ramp | Set a named insert control without replacing the processor or restarting its history. |
 | `Patch` | Bus ID, optional previous slot and prepared patch | Carry compatible state through a move or [temporary bypass](#bypassing-an-insert). |
 | `Bypass` | `bypass` with the bus ID | Remove the insert and discard its history. |
+| `Meter` | Bus ID | Measure the bus for [meters](#meters) from now on. |
 | `Schedule` | Bus ID and processor events | Replace the complete [processor schedule](processors.md#rust-authoring-and-playback). |
-| `VoiceSchedule` | Bus ID, events and balance points | Replace the schedule with per-voice pan. Supply strictly increasing frame positions and values from −1 to 1. |
+| `VoiceSchedule` | Bus ID, events and balance points | Replace the schedule with per-voice left and right gains, which the music library works out from each note's pan with the project's pan law. Supply strictly increasing frame positions, each with a `[left, right]` pair from 0 to 1. |
 
 ### Playback rate
 
@@ -148,6 +149,29 @@ verifying equivalence, trust and CPU cost. No automatic interpretation of
 external plugin code occurs. Use the [monitor worker](monitor.md)
 for eligible isolated effects on the recording transport.
 
+### Meters
+
+`Edit::Meter { id }` meters a bus, like a DAW mixer's peak meter, from
+the block where its revision applies until the session closes.
+`peaks()` returns each metered bus's peak since the previous call: the
+largest absolute sample on each side of what the bus passes on, after
+its insert and level, as linear gain. Reading starts each peak over at
+zero. Measuring only reads the output, so a metered session plays the
+same samples as one without meters. An unmetered bus is never measured.
+
+The renderer keeps each peak in its bus and hands it on after every
+block. Manual and paced output publish it at once. Device output holds
+it until the device has consumed the block, as it does `status`, so a
+meter never shows the queued lead. Consecutive blocks share a slot
+until it covers 512 frames, so a device meter can trail the sound by up
+to 512 frames and a block. Audio that Stop silenced never reaches the
+meters. The handoff is one pair of atomics per possible bus, allocated
+with the session, and at most one `fetch_max` per metered bus and
+block. The reader swaps each to zero.
+The audio threads take no lock, allocate nothing and make no system
+call for meters. An `audition` plays outside the buses, so it reads
+zero.
+
 ## Output, positioning and cancellation
 
 * Manual output advances on `pull(frames)` only, split into chunks of at most
@@ -161,10 +185,8 @@ for eligible isolated effects on the recording transport.
   and counted in `capture_dropped`. Playback still advances. Other outputs
   return an empty capture.
 * Device output requires the devices feature and matching `philoop-output`
-  beside the executable, or set `PHILOOP_OUTPUT` to its trusted path. When a
-  `bin` folder beside the executable holds Philoop helpers, or a Mac app's
-  `Contents/Helpers` does, the helper must be there instead. Only this output opens the default
-  stereo device. CPAL runs in a separate process. A bounded shared-memory
+  beside the executable, or set `PHILOOP_OUTPUT` to its trusted path. Only this
+  output opens the default stereo device. CPAL runs in a separate process. A bounded shared-memory
   ring carries PCM and per-frame epochs. The callback reads atomic words and
   copies or converts samples. It never runs the graph, calls plugins, waits on
   pipes or takes a lock. The first callback measures the complete request,

@@ -19,12 +19,18 @@ fn processor(id: &str, source: &str, params: Value) -> Value {
 fn desktop(dir: TempDir) -> Desktop {
     let app = Studio::start(
         &Context::default(),
-        json!({"op":"open","path":dir.path().join("test.sqlite")}),
+        json!({
+            "op": "open",
+            "path": dir.path().join("test.phlp"),
+            "work_root": dir.path().join("Working"),
+        }),
         Output::Manual,
     )
     .unwrap();
     let mut d = Desktop { app, dir };
     d.wait(|a| !a.opening());
+    // These rehearsals add notes directly to the song after opening.
+    d.app.fl.mode = crate::fl::Mode::Song;
     assert!(!d.inspect(|s| s.prepared()));
     d
 }
@@ -64,10 +70,12 @@ fn typed_python_proof() {
 
 fn simultaneous_build(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("test.sqlite");
+    let path = dir.path().join("test.phlp");
     let mut agent = Desk::default();
-    let first = request(&mut agent, json!({"op":"new","playlist":false,"path":path}));
+    request(&mut agent, json!({"op":"new","bpm":108,"path":path}));
     let mut d = desktop(dir);
+    let path = d.workspace();
+    let first = request(&mut agent, json!({"op":"open","path":path}));
     let original = first["files"].clone();
     let (rush, bloom) = if typed {
         let make = |id, kind, params| {
@@ -94,8 +102,11 @@ fn simultaneous_build(typed: bool) {
         );
         (rush, bloom)
     };
+    // In a Playlist song the instrument is a channel of the Channel rack,
+    // playing through its own insert.
     let initial = json!({"op":"change","token":first["token"],"processors":[rush,bloom],"edits":[
         {"path":["tracks","lead"],"value":{"name":"Lead","instruments":["rush"],"effects":["bloom"]}},
+        {"path":["playlist","channels","rush"],"value":{"name":"Rush","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
         {"path":["notes","hit"],"value":{"instrument":"rush","span":[0,24000],"pitch":60,"velocity":95}}
     ]});
     let mut wrong = initial.clone();
@@ -109,7 +120,7 @@ fn simultaneous_build(typed: bool) {
         first["token"]
     );
     let built = request(&mut agent, initial);
-    d.wait(|a| !a.reloading && a.song.as_ref().is_some_and(|s| s.tracks.len() == 5));
+    d.wait(|a| !a.reloading && a.song.as_ref().is_some_and(|s| s.tracks.len() == 2));
     d.space();
     let message = d.wait_for_error();
     eprintln!("Unapproved Play: {message}");
@@ -145,22 +156,12 @@ fn simultaneous_build(typed: bool) {
         request(&mut agent, listen.clone())["content"][1]["type"],
         "audio"
     );
-    // An actual user action commits through the editor's session. Inspect via
-    // the independent native agent and listen at the same ID.
-    let i = d
-        .app
-        .song
-        .as_ref()
-        .unwrap()
-        .tracks
-        .iter()
-        .position(|t| t.id == "lead")
-        .unwrap();
-    d.app.choose_track(i);
+    // An edit the musician makes commits through the editor's queue.
+    // Inspect via the independent native agent and listen at the same ID.
+    d.app.select_insert("lead");
     d.frame(vec![]);
-    d.click(d.app.probes.note);
-    assert!(d.app.canvas.ids.contains("hit"));
-    d.key(Key::ArrowUp, Modifiers::NONE);
+    d.app
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hit","pitch"],"value":61}]}));
     d.saved();
     let human = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(human["score"]["notes"]["hit"]["pitch"], 61);
@@ -253,6 +254,10 @@ fn simultaneous_build(typed: bool) {
     d.wait(|a| !a.bench.busy);
     assert!(d.app.bench.error.is_empty(), "{}", d.app.bench.error);
     d.wait(|a| !a.reloading && a.bench.undo.as_ref() == Some(&a.song.as_ref().unwrap().token));
+    // A Playlist song's controls stay open after a save, showing it.
+    if d.app.dialog == Dialog::Sources {
+        d.key(Key::Escape, Modifiers::NONE);
+    }
     let after = hear(&mut d);
     assert_ne!(after, before);
     let saved = request(&mut agent, json!({"op":"inspect"}));
@@ -264,42 +269,9 @@ fn simultaneous_build(typed: bool) {
         &mut agent,
         json!({"op":"authorize","identity":new_id,"token":saved["token"]}),
     );
-    let revision = d.dir.path().join("saved.json");
-    request(
-        &mut agent,
-        json!({"op":"publish","token":saved["token"],"path":revision}),
-    );
-    let copy = fs::read(&revision).unwrap();
     let mut check = Desk::default();
     let reopened = request(&mut check, json!({"op":"open","path":path}));
     assert_eq!(reopened["token"], saved["token"]);
-    let undo = request(
-        &mut check,
-        json!({"op":"source","offset":-1,"token":saved["token"],"kind":"instruments","id":"rush"}),
-    );
-    assert_eq!(
-        undo["sources"][0]["review"]["identity"],
-        built["identities"][0]
-    );
-    assert_eq!(undo["sources"][0]["node"]["spec"]["source"], source);
-    assert!(check
-        .request(
-            &json!({"op":"undo","token":saved["token"],"checked":undo["digest"]}),
-            false
-        )
-        .is_err());
-    for id in built["identities"].as_array().unwrap() {
-        request(
-            &mut check,
-            json!({"op":"authorize","identity":id,"offset":-1,"token":saved["token"]}),
-        );
-    }
-    assert!(check
-        .request(
-            &json!({"op":"undo","token":saved["token"],"checked":saved["digest"]}),
-            false
-        )
-        .is_err());
     // A neutral parameter alongside a real note change must not suppress
     // rebuilding the prepared schedule. Reverse our sound, not their note.
     let peer = request(
@@ -375,7 +347,7 @@ fn simultaneous_build(typed: bool) {
         )
         .is_err());
     d.app
-        .send(json!({"op":"nudge","kind":"notes","ids":["hit"],"dx":0,"dy":1}));
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hit","pitch"],"value":62}]}));
     d.saved();
     let stale = agent.request(
         &json!({"op":"adopt","token":now["token"],"ticket":proposal["ticket"]}),
@@ -388,7 +360,6 @@ fn simultaneous_build(typed: bool) {
         last["score"]["instruments"]["rush"]["spec"]["source"],
         edited
     );
-    assert_eq!(fs::read(&revision).unwrap(), copy);
     assert_eq!(last["files"], original);
     let edited_audio = hear(&mut d);
     let modified = request(
@@ -405,16 +376,11 @@ fn simultaneous_build(typed: bool) {
             false
         )
         .is_err());
-    let prior = request(
+    let undone_mod = request(
         &mut agent,
-        json!({"op":"source","token":modified["token"],"offset":-1}),
+        json!({"op":"undo","token":modified["token"],"checked":last["digest"]}),
     );
-    assert!(prior["differences"].to_string().contains("0.8"));
-    assert!(prior["differences"].to_string().contains("0.4"));
-    d.app
-        .send(json!({"op":"workspace_undo","checked":prior["digest"]}));
-    d.saved();
-    assert_ne!(d.app.song.as_ref().unwrap().token, modified["token"]);
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == undone_mod["token"]);
     let previous = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(previous["can_redo"], true);
     d.app.send(json!({"op":"source"}));
@@ -433,14 +399,11 @@ fn simultaneous_build(typed: bool) {
         previous["token"]
     );
     d.app.dialog = Dialog::None;
-    let next = request(
+    let redone_mod = request(
         &mut agent,
-        json!({"op":"source","token":previous["token"],"offset":1}),
+        json!({"op":"redo","token":previous["token"],"checked":modified["digest"]}),
     );
-    assert_eq!(next["digest"], modified["digest"]);
-    d.app
-        .send(json!({"op":"workspace_redo","checked":next["digest"]}));
-    d.wait(|a| !a.reloading && !a.pending() && a.song.as_ref().unwrap().token != previous["token"]);
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == redone_mod["token"]);
     let modified = request(&mut agent, json!({"op":"inspect"}));
     assert_eq!(hear(&mut d), adjusted);
     let mut wet = bloom;
@@ -476,7 +439,7 @@ fn simultaneous_build(typed: bool) {
     // The opposite direction. Undo an agent's effect change after a human
     // note edit and prove the same source cannot be reverted over a peer.
     d.app
-        .send(json!({"op":"nudge","kind":"notes","ids":["hit"],"dx":0,"dy":1}));
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["notes","hit","pitch"],"value":63}]}));
     d.saved();
     let current = request(&mut agent, json!({"op":"inspect"}));
     let preview = request(
@@ -534,13 +497,6 @@ fn simultaneous_build(typed: bool) {
         request(&mut agent, json!({"op":"inspect"}))["token"],
         replaced["token"]
     );
-    let mut reopened = Desk::default();
-    let report = request(&mut reopened, json!({"op":"inspect","path":revision}));
-    let back = request(
-        &mut reopened,
-        json!({"op":"open","path":revision,"digest":report["report"]["project_sha256"]}),
-    );
-    assert_eq!(back["score"], saved["score"]);
     eprintln!("Manual/export {} frames at peak {peak}, exact before/after undo; failed compile and concurrent change preserved", song.len());
 }
 fn field_text(v: &Value) -> String {

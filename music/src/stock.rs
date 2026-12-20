@@ -93,9 +93,11 @@ impl Processor for Stock {
     ) -> Result<(Arc<dyn Voice>, u64)> {
         let p = &spec["params"];
         let release = (p["release"].as_f64().unwrap_or(RELEASE) * rate as f64).round() as u64;
+        let fine = n["fine_pitch"].as_f64().unwrap_or(0.0);
         let osc = Oscillator {
             wave: p["wave"].as_str().unwrap_or(WAVE).into(),
-            frequency: 440. * 2f64.powf((n["pitch"].as_f64().context("pitch")? - 69.) / 12.)
+            frequency: 440.
+                * 2f64.powf((n["pitch"].as_f64().context("pitch")? + fine / 100.0 - 69.) / 12.)
                 / rate as f64,
             gain: p["gain"].as_f64().unwrap_or(GAIN)
                 * n["velocity"].as_f64().context("velocity")?
