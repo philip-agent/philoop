@@ -31,11 +31,6 @@ pub fn desktop() -> Result<()> {
                     .parse()?)
             };
             repeat = Some([next()?, next()?]);
-        } else if option == "--authorize" {
-            let Some(id) = args.next() else {
-                bail!("Missing approved identity")
-            };
-            app.bridge.grants.allow(&id.to_string_lossy())?
         } else {
             bail!("Unexpected option")
         }

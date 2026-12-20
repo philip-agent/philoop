@@ -1,6 +1,6 @@
 # Direct playback and reversible gestures
 
-Run `philoop-score song.phlp --session`. Send one object per line and read one reply per line. The first command checks the current token. Supply approved processor identities under authorized on prepare. The default output is manual. Paced output uses a clock and capture ring. Explicit device output requires a device build.
+Run `philoop-score song.phlp --session`. Send one object per line and read one reply per line. The first command checks the current token. The default output is manual. Paced output uses a clock and capture ring. Explicit device output requires a device build.
 
 ~~~json
 {"op":"open","actor":"artist","expected":"TOKEN"}

@@ -185,7 +185,7 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
         ensure!(*hash == philoop_engine::batch::sha(&to)?, "changed input");
     }
     let binary = Path::new(string(r, "engine")?).canonicalize()?;
-    let mut job = json!({"authorize":digest(&v["project"])?,"action":"host_render","project":v["project"],"root":dir.path(),
+    let mut job = json!({"action":"host_render","project":v["project"],"root":dir.path(),
         "standalone":false,"_host":{"binary":binary,"patch_binary":binary},
         "environment":{"worker_sha256":philoop_engine::batch::sha(&binary)?}});
     for k in ["store", "base", "fresh", "targets", "retain"] {
@@ -217,6 +217,46 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
     )
 }
 
+/// Keep only the nodes reachable from the requested targets, rejecting
+/// native session-only processors.
+fn playable_graph(project: &Value, request: &Value) -> Result<Value> {
+    let mut roots = if request.get("targets").is_some() {
+        crate::arrange::names(request, "targets")?.collect::<Vec<_>>()
+    } else {
+        vec![project["output"].as_str().context("output")?]
+    };
+    let first = *roots.first().context("expected at least one target")?;
+    let mut reachable = std::collections::BTreeSet::new();
+    let nodes = object(&project["nodes"])?;
+    while let Some(name) = roots.pop() {
+        if reachable.insert(name) {
+            let node = nodes
+                .get(name)
+                .with_context(|| format!("unknown target {name}"))?;
+            roots.extend(philoop_engine::batch::project::parents(node));
+        }
+    }
+    let mut result = project.clone();
+    result["nodes"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|id, _| reachable.contains(id.as_str()));
+    if !reachable.contains(project["output"].as_str().context("output")?) {
+        result["output"] = json!(first);
+    }
+    for name in reachable {
+        ensure!(
+            nodes[name]["op"] != "native",
+            "{name} requires the native session"
+        );
+    }
+    // An independent playback graph is not itself an editable revision.
+    if let Some(meta) = result["metadata"].as_object_mut() {
+        meta.remove("arrangement");
+    }
+    Ok(result)
+}
+
 pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Value> {
     let path = &path.canonicalize()?;
     let mut v = read(path, 0)?.0;
@@ -233,9 +273,9 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
             matches!(op, "render" | "preview" | "play_graph"),
             "engine is for Batch preview/render only"
         );
-        let graph = crate::program::stages(&v["project"], &registry, r)?;
+        let graph = playable_graph(&v["project"], r)?;
         if op == "play_graph" {
-            return Ok(json!({"authorize":digest(&graph)?,"project":graph}));
+            return Ok(json!({"project":graph}));
         }
         v["project"] = graph;
     }

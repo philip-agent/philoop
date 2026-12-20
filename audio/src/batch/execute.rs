@@ -32,11 +32,6 @@ impl Processor<'_> {
             "mix" => Product::new(audio::mix(n, range, inputs)?),
             "patch" => Product::new(audio::patch(n, j.rate, j.frames, inputs)?),
             "plugin" => plugin::process(j, n, self.source, &inputs[text(&n["inputs"], "audio")])?,
-            "processor" => {
-                let mut stage = stage::Runner::new(n, j.rate, j.frames)?;
-                let input = n["inputs"]["audio"].as_str().map(|src| &inputs[src]);
-                Product::new(stage.process(0, j.frames, input)?)
-            }
             "kernel" => self.kernel(inputs, host)?,
             _ => bail!("unknown node"),
         };

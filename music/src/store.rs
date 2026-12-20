@@ -170,7 +170,6 @@ pub enum Event {
 struct Db {
     playlist: bool,
     routed_backing: bool,
-    live_parameters: BTreeSet<(String, String)>,
     path: PathBuf,
     actor: String,
     identity: String,
@@ -356,14 +355,6 @@ impl Db {
         self.playlist = data["score"].get("playlist").is_some();
         self.identity = identity;
         self.seq = imported;
-        self.live_parameters.clear();
-        for kind in ["instruments", "effects"] {
-            for (id, n) in crate::arrange::rows(&data["score"], kind)? {
-                if crate::score::live_parameters(n) {
-                    self.live_parameters.insert((kind.into(), id.clone()));
-                }
-            }
-        }
         let backing = &data["score"]["tracks"]["backing"];
         self.routed_backing =
             backing.get("instruments").is_some() || backing.get("effects").is_some();
@@ -493,13 +484,7 @@ impl Db {
             same_actor |= row.get::<_, String>(2)? == self.actor;
             let batch: Vec<Value> = serde_json::from_str(&row.get::<_, String>(1)?)?;
             if batch.iter().any(|e| {
-                let p = &e["path"];
                 (!crate::score::supported(e) && !crate::score::visual(e))
-                    || (matches!(p[0].as_str(), Some("instruments" | "effects"))
-                        && !self.live_parameters.contains(&(
-                            p[0].as_str().unwrap().to_owned(),
-                            p[1].as_str().unwrap().to_owned(),
-                        )))
                     || (self.routed_backing
                         && e["path"][0] == "tracks"
                         && e["path"].get(2).is_none())
@@ -709,7 +694,6 @@ impl Store {
         let mut db = Db {
             playlist: false,
             routed_backing: false,
-            live_parameters: BTreeSet::new(),
             path: path.to_owned(),
             actor: actor.to_string(),
             identity: String::new(),

@@ -11,9 +11,7 @@ pub mod harness;
 pub mod listen;
 pub mod mcp;
 pub mod note;
-mod sources;
 mod template;
-pub mod typed;
 pub mod untitled;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -28,20 +26,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
-
-/// Called at startup on packaged platforms, before creating workers. Prefer an explicit
-/// compiler path and never look in the opened song or working directory.
-#[cfg(any(windows, target_os = "macos"))]
-pub fn use_bundled_compiler() {
-    const KEY: &str = "PHILOOP_PYTHON_COMPILER";
-    if std::env::var_os(KEY).is_none() {
-        if let Ok(compiler) = philoop_engine::bundled("philoop-python") {
-            if compiler.is_file() {
-                std::env::set_var(KEY, compiler);
-            }
-        }
-    }
-}
 
 /// Philoop's home, where working copies and settings live: in
 /// each system's folder for an application's own files, or PHILOOP_HOME.
@@ -330,31 +314,6 @@ pub fn snapshot(path: &Path, expected: Option<&str>) -> Result<Value> {
     Ok(v)
 }
 
-/// An in-memory grant belongs to the caller. Neither the song nor an agent
-/// request file confers permission. Exact identities may be reused for undo.
-#[derive(Default, Clone)]
-pub struct Grants(Arc<Mutex<BTreeSet<String>>>);
-impl Grants {
-    pub fn allow(&self, identity: &str) -> Result<()> {
-        ensure!(
-            identity.len() == 64 && identity.bytes().all(|c| c.is_ascii_hexdigit()),
-            "Invalid processor identity"
-        );
-        self.0.lock().unwrap().insert(identity.into());
-        Ok(())
-    }
-    pub fn identities(&self) -> Vec<String> {
-        self.0.lock().unwrap().iter().cloned().collect()
-    }
-    pub fn registry(&self) -> music::Registry {
-        let mut r = music::Registry::default();
-        for id in self.identities() {
-            r.authorize(&id);
-        }
-        r
-    }
-}
-
 #[derive(Default)]
 pub struct Desk {
     monitor: Option<monitor::Monitor>,
@@ -362,8 +321,6 @@ pub struct Desk {
     /// The saved song a desktop working copy stands for. Sounds brought in
     /// take names its folder doesn't use yet.
     saved: Option<PathBuf>,
-    pub grants: Grants,
-    pending: Option<sources::Proposal>,
     listener: Option<listen::Listener>,
     working: Option<untitled::Working>,
 }
@@ -421,7 +378,6 @@ impl Desk {
         self.path = Some(path);
         self.saved = saved_path;
         self.listener = None;
-        self.pending = None;
         Ok(response)
     }
     /// Render one named section or frame pair, preserving in-song state.
@@ -430,7 +386,7 @@ impl Desk {
         let path = self.path()?;
         let view = snapshot(path, Some(token))?;
         let [left, right] = span(&view, section)?;
-        let frames = music::render(path, token, left, right, self.grants.registry())?;
+        let frames = music::render(path, token, left, right, music::Registry::default())?;
         snapshot(path, Some(token))?;
         Ok(frames)
     }
@@ -445,8 +401,6 @@ impl Desk {
         let target = || -> Result<PathBuf> { editable(Path::new(field(cmd, "path")?)) };
         match op {
             "describe" => return Ok(mcp::describe()),
-            "typed_template" => return typed::template(field(cmd, "kind")?),
-            "read_python" => return typed::read(&target()?),
             "new" | "open" => {
                 ensure!(
                     cmd.get("playlist").is_none_or(Value::is_boolean),
@@ -610,14 +564,6 @@ impl Desk {
                 }
                 return Ok(json!({"song":song,"status":"Shared edit received"}));
             }
-            "digest" => {
-                return music::project(
-                    self.path()?,
-                    json!({"op":"digest","spec":cmd["spec"],"dependencies":cmd.get("dependencies").cloned().unwrap_or(json!({}))}),
-                )
-            }
-            "propose" | "change" => return self.propose(cmd, desktop),
-            "adopt" => return self.adopt(cmd),
             _ => {}
         }
         let path = self.path()?.to_owned();
@@ -626,10 +572,9 @@ impl Desk {
                 &["op", "token", "direct", "checked"]
             }
             "undo" | "redo" => &["op", "token", "checked", "global"],
-            "processor_undo" | "processor_redo" | "preview_revert" => &["op", "token", "target"],
+            "preview_revert" => &["op", "token", "target"],
             "revert" => &["op", "token", "target", "checked"],
             "tempo" => &["op", "token", "bpm", "direct"],
-            "authorize" => &["op", "token", "identity", "target"],
             _ => &[],
         };
         if !keys.is_empty() {
@@ -648,7 +593,7 @@ impl Desk {
                 );
             }
         }
-        let view = if matches!(op, "preview_revert" | "authorize") && cmd.get("target").is_some() {
+        let view = if op == "preview_revert" && cmd.get("target").is_some() {
             music::project(
                 &path,
                 json!({"op":"preview_revert","expected":field(cmd,"token")?,"target":field(cmd,"target")?}),
@@ -662,7 +607,7 @@ impl Desk {
         let run = |mut req: Value| {
             req["expected"] = json!(token);
             req["actor"] = json!(actor);
-            music::project_with_registry(&path, req, self.grants.registry())
+            music::project(&path, req)
         };
         match op {
             _ if PLANNED.contains(&op) || FILED.contains(&op) => {
@@ -682,23 +627,7 @@ impl Desk {
             "preview" | "render" | "play_graph" => {
                 let mut request = cmd.clone();
                 request.as_object_mut().unwrap().remove("token");
-                ensure!(
-                    request.get("authorized").is_none(),
-                    "Use authorize for approved identities"
-                );
                 run(request)
-            }
-            "source" => sources::read(&view, &path, cmd),
-            "authorize" => {
-                let id = field(cmd, "identity")?;
-                ensure!(
-                    view["authorizations"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|i| i == id)),
-                    "Processor changed. Review again."
-                );
-                self.grants.allow(id)?;
-                Ok(json!({"status":"Processor approved for this session"}))
             }
             "undo" | "redo"
                 if desktop && cmd["direct"] == true && view["score"].get("playlist").is_some() =>
@@ -719,28 +648,6 @@ impl Desk {
                     req["global"] = global.clone();
                 }
                 run(req)
-            }
-            "processor_undo" | "processor_redo" | "controls" if desktop => {
-                let result = match op {
-                    "controls" => run(
-                        json!({"op":"edit","edits":[{"path":[cmd["kind"],cmd["id"],"params"],"value":cmd["params"]}],"playable":true}),
-                    )?,
-                    _ => {
-                        // Reverse our exact change only. Philoop verifies
-                        // intervening edits and rejects overlapping writes.
-                        let target = field(cmd, "target")?;
-                        let preview = music::project(
-                            &path,
-                            json!({"op":"preview_revert","expected":token,"target":target}),
-                        )?;
-                        run(
-                            json!({"op":"revert","target":target,"checked":field(&preview,"digest")?}),
-                        )?
-                    }
-                };
-                Ok(
-                    json!({"token":result["token"],"digest":result["digest"],"action":op,"changed":result["token"]!=token,"reversible":result["reversible"],"status":"Saved checked revision"}),
-                )
             }
             "edit" => run(json!({"op":"edit","edits":cmd["edits"],"playable":true})),
             "handoff" => {
@@ -798,9 +705,10 @@ impl Desk {
                 let tail =
                     music::length::MAX_TAIL_SECONDS * view["rate"].as_u64().context("rate")?;
                 let spans = json!([[0, view["frames"].as_u64().context("frames")? + tail]]);
-                let mut listener = self.listener.take().unwrap_or_else(|| {
-                    listen::Listener::new(&path, &view, spans.clone(), self.grants.clone())
-                });
+                let mut listener = self
+                    .listener
+                    .take()
+                    .unwrap_or_else(|| listen::Listener::new(&path, &view, spans.clone()));
                 listener.follow(spans);
                 let result = listener.call(
                     cmd.get("arguments").unwrap_or(&json!({})),

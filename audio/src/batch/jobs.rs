@@ -59,15 +59,6 @@ fn prepare_render(req: &Value) -> Result<Value> {
         !uses("kernel"),
         "kernel requires a registered Rust callback"
     );
-    if uses("processor") {
-        let id = digest(&job["project"])?;
-        ensure!(
-            req["authorize"] == id || list(&req["authorize"]).iter().any(|v| v == &id),
-            "processor project not authorized: {id}"
-        );
-        // Only forward the matching approval. Job::new verifies it again.
-        job["authorize"] = json!(id);
-    }
     Ok(job)
 }
 
@@ -86,8 +77,7 @@ fn run_prepared(job: Value, start: Instant) -> Result<Value> {
 }
 
 /// Render independent revisions concurrently and return in submission order.
-/// Set req.authorize to a reviewed digest or array of digests. Resolve and
-/// approve the complete submission before opening a store or starting workers.
+/// Resolve the complete submission before opening a store or starting workers.
 pub fn batch(mut req: Value, inputs: Vec<Value>, jobs: usize) -> Result<Vec<Value>> {
     ensure!(jobs > 0, "jobs must be positive");
     req["action"] = json!("host_render");

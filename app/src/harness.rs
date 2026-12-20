@@ -737,7 +737,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
             .cloned()
             .unwrap_or(json!([0, v["frames"]]))])
     });
-    let mut scope = listen::Listener::new(path, &v, spans.clone(), desk.grants.clone())
+    let mut scope = listen::Listener::new(path, &v, spans.clone())
         .scope()
         .clone();
     let mut tools = vec!["listen"];
@@ -835,7 +835,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
         host.clone()
     };
     data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":agent_host,
-        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use op source with token to inspect processors, edit with token and Philoop edits [{path,value}]. Preserve IDs. Only build explicitly approved sources. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
+        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use inspect and edit with token and Philoop edits [{path,value}]. Preserve IDs. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
     } else {

@@ -8,14 +8,10 @@ COPY app/src/lib.rs app/src/main.rs ./app/src/
 COPY app/tests/providers.rs ./app/tests/
 COPY music/Cargo.toml ./music/
 COPY music/src/lib.rs ./music/src/
-COPY audio/python-compiler/Cargo.toml ./audio/python-compiler/
-COPY audio/python-compiler/src/main.rs ./audio/python-compiler/src/
 COPY audio/Cargo.toml ./audio/
 COPY audio/src/*.rs ./audio/src/
-COPY audio/src/processor/*.rs audio/src/processor/*.h audio/src/processor/*.rs.in ./audio/src/processor/
 COPY audio/src/batch/*.rs ./audio/src/batch/
 COPY audio/src/session/*.rs ./audio/src/session/
-COPY audio/src/processor/reed.json ./audio/src/processor/
 COPY audio/schema/project.schema.json audio/schema/capabilities.json ./audio/schema/
 COPY audio/examples/studio.rs ./audio/examples/
 COPY audio/LICENSE-MIT audio/LICENSE-APACHE /licenses/

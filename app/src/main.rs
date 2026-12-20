@@ -2,7 +2,6 @@
 
 mod actions;
 mod agent;
-mod bench;
 mod bridge;
 mod check;
 // FL Studio's controls. The toolbar uses some, and the window modules the
@@ -77,7 +76,6 @@ enum Next {
 enum Dialog {
     None,
     Settings,
-    Sources,
     Open(PathBuf, String),
     /// Save changes to the open song before what follows?
     Unsaved(Next),
@@ -101,7 +99,6 @@ struct Failures {
 struct Studio {
     pages: pages::Editor,
     bridge: Bridge,
-    bench: bench::Bench,
     song: Option<Arc<Song>>,
     playing: bool,
     // The session's dropout count when this playback began.
@@ -296,7 +293,6 @@ impl Studio {
         Ok(Self {
             pages: Default::default(),
             bridge,
-            bench: Default::default(),
             song: None,
             playing: false,
             dropouts_before: None,
@@ -380,10 +376,6 @@ impl Studio {
                 s.saved_path = Some(saved_path);
             }
         }
-        if ev.inspection_id.is_some() {
-            self.inspection_reply(ev);
-            return;
-        }
         if ev.direct && !self.page_reply(&mut ev) {
             return;
         }
@@ -394,9 +386,6 @@ impl Studio {
         if let (Some(receipt), Some(song)) = (&ev.receipt, &self.song) {
             if receipt["path"] == json!(song.workspace) {
                 self.pages.record(receipt);
-                if receipt["base"] == song.token && receipt["token"] != song.token {
-                    self.bench.retired = Some(song.token.clone());
-                }
             }
         }
         if let Some(mut s) = ev.song {
@@ -430,7 +419,6 @@ impl Studio {
             self.pages.needs_refresh = false;
             if ev.opened {
                 self.tempo = Default::default();
-                self.bench = Default::default();
                 self.stop();
                 self.cancel_preview();
                 self.reference_epoch = None;
@@ -453,7 +441,6 @@ impl Studio {
                         .or_default()
                         .clone(),
                     self.output,
-                    self.bridge.grants.clone(),
                 ));
                 self.save_label = "Opening…".into();
                 s.undo = false;
@@ -517,41 +504,6 @@ impl Studio {
                 }
             }
         }
-        if let Some(error) = ev.studio_error {
-            self.bench.busy = false;
-            self.bench.error = error;
-            self.failures.unseen = true;
-            self.dialog = Dialog::Sources;
-        }
-        if let Some(data) = ev.studio {
-            let mut studio_digest = None;
-            if let Some(song) = self.song.as_ref() {
-                let loading = data["sources"].is_array();
-                let saved = data["token"].is_string() && !loading;
-                if saved {
-                    studio_digest = data["digest"].as_str().map(str::to_owned);
-                }
-                if saved && data["changed"] == true && data["base"] == song.token {
-                    self.bench.retired = Some(song.token.clone());
-                }
-                let updated = data["updated"].is_object();
-                let strip = self.track(song);
-                let edited = self.bench.receive(data, &song.tracks[strip]);
-                if loading
-                    || edited
-                    || (updated && song.pages.is_some() && self.dialog == Dialog::Sources)
-                {
-                    self.dialog = Dialog::Sources
-                } else if saved {
-                    self.dialog = Dialog::None
-                }
-            }
-            if let Some(digest) = studio_digest {
-                if let Some(song) = self.song.as_mut().and_then(Arc::get_mut) {
-                    song.digest = digest;
-                }
-            }
-        }
         if let Some(catalog) = ev.catalog {
             self.agent.detected(catalog);
         }
@@ -608,9 +560,6 @@ impl Studio {
             }
             if self.song.is_none() {
                 self.status = "Create a new song or open an existing project.".into();
-            }
-            if self.dialog == Dialog::Sources {
-                self.failures.resume = Some(Dialog::Sources);
             }
             self.dialog = Dialog::Error(e);
         }
@@ -916,12 +865,6 @@ impl Studio {
     // Waiting is temporary. Keep the actual outcome even when the final
     // reply in a batch is a read-only refresh with no status of its own.
     fn display_status(&self) -> &str {
-        if !self.closing && self.bench.slow() {
-            if self.pages.inspecting() {
-                return "Reading sound source… Press Esc to cancel.";
-            }
-            return "Checking the sound…";
-        }
         if !self.closing {
             if !self.pages.failed.is_empty() {
                 return &self.pages.failed;
@@ -943,8 +886,6 @@ impl Studio {
             "Waiting for the song to open. Close again when ready."
         } else if self.control.as_ref().is_some_and(session::Control::busy) {
             "Waiting for edits to save. Close again when finished."
-        } else if self.bench.busy {
-            "Waiting for the sound request. Close again when it finishes."
         } else {
             "Waiting for the current task. Close again when it finishes."
         }
@@ -1032,7 +973,6 @@ impl Studio {
                 }
             });
         self.dialogs(ctx, song.as_deref());
-        self.finish_inspection(ctx);
         controls::finish_frame(ctx);
         drop(song);
         self.save_requested();
@@ -1047,10 +987,7 @@ impl Studio {
             self.stop_for_close();
             self.abort();
             self.closing = self.close_pending();
-            if self.closing
-                || matches!(self.dialog, Dialog::Error(_))
-                || !self.bench.error.is_empty() && self.dialog == Dialog::Sources
-            {
+            if self.closing || matches!(self.dialog, Dialog::Error(_)) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else if !self.unconfirmed.is_empty() {
@@ -1069,8 +1006,6 @@ impl Studio {
 }
 
 fn main() -> eframe::Result {
-    #[cfg(any(windows, target_os = "macos"))]
-    philoop::use_bundled_compiler();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--check-desktop")

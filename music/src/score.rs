@@ -167,9 +167,6 @@ pub struct Score {
     /// Audio clips on muted Playlist tracks (or individually muted). They stay in the score, silent.
     pub(crate) muted_clips: BTreeSet<String>,
     layout: Layout,
-    // Only isolated instruments need whole ordered schedules. Keep ordinary
-    // voice and clip gestures independent of the total note count.
-    pub scheduled_notes: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Match the v1 seal. Decimal and exponent tokens are binary64, integers
@@ -225,10 +222,6 @@ pub(crate) fn visual(e: &Value) -> bool {
     }
 }
 
-pub(crate) fn live_parameters(node: &Value) -> bool {
-    node["op"] == "processor" && node["params"].is_object()
-}
-
 pub(crate) fn routing(e: &Value) -> bool {
     let p = &e["path"];
     (p[0] == "tracks"
@@ -257,12 +250,6 @@ pub fn supported(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
         return false;
     };
-    if (p.len() == 4 || (p.len() == 3 && e["value"].is_object()))
-        && matches!(p[0].as_str(), Some("instruments" | "effects"))
-        && p[2] == "params"
-    {
-        return p.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty()));
-    }
     // A channel's volume, pan, mute and solo play live, like mixer faders.
     if channel_field(e).is_some() {
         return true;
@@ -353,26 +340,9 @@ impl Score {
         } else {
             crate::mixer::PanLaw::Triangular
         };
-        let mut scheduled_notes = BTreeMap::new();
-        for (name, node) in crate::arrange::rows(&raw, "instruments")? {
-            if node["op"] == "processor" {
-                scheduled_notes.insert(name.clone(), BTreeSet::new());
-            }
-        }
-        if !scheduled_notes.is_empty() {
-            for (key, note) in crate::arrange::rows(&raw, "notes")? {
-                if let Some(notes) = note["instrument"]
-                    .as_str()
-                    .and_then(|i| scheduled_notes.get_mut(i))
-                {
-                    notes.insert(key.clone());
-                }
-            }
-        }
         Ok(Self {
             rides: Default::default(),
             omitted_maps,
-            scheduled_notes,
             layout: Layout::new(data["layout"].take(), &raw)?,
             raw,
             rate,
@@ -701,14 +671,6 @@ impl Score {
                     continue;
                 }
                 keys.insert((kind.to_owned(), id.clone()));
-                for row in [old, new] {
-                    if let Some(inst) = row["instrument"]
-                        .as_str()
-                        .filter(|i| self.scheduled_notes.contains_key(*i))
-                    {
-                        keys.insert(("schedules".into(), inst.into()));
-                    }
-                }
             }
         }
         // A Playlist track's mute silences or restores its audio clips.
@@ -792,14 +754,6 @@ impl Score {
             crate::mixer::validate_track_dsp(&self.raw, id, v)?;
             return Ok(());
         }
-        if matches!(kind, "instruments" | "effects") {
-            ensure!(
-                v["op"] == "processor",
-                "incremental controls require an isolated processor"
-            );
-            crate::program::schedules(self, kind, id, self.horizon())?;
-            return Ok(());
-        }
         if kind == "notes" {
             self.span(&v["span"])?;
             ensure!(
@@ -819,10 +773,7 @@ impl Score {
             );
             let inst = v["instrument"].as_str().context("instrument")?;
             ensure!(
-                matches!(
-                    self.raw["instruments"][inst]["op"].as_str(),
-                    Some("native" | "processor")
-                ),
+                self.raw["instruments"][inst]["op"] == "native",
                 "unknown note instrument {inst}"
             );
             ensure!(
@@ -949,20 +900,9 @@ impl Score {
                 "structural backing change requires workspace editing"
             );
         }
-        if matches!(kind, "instruments" | "effects") {
-            ensure!(
-                live_parameters(&self.raw[kind][id]),
-                "Live controls require a processor with params"
-            );
-        }
         let routed = kind == "clips" && (p.len() == 2 || p[2] == "track" || p[2] == "take");
         let previous = if routed {
             self.layout.route(&self.raw[kind][id])
-        } else {
-            None
-        };
-        let old_instrument = if kind == "notes" && !self.scheduled_notes.is_empty() {
-            self.raw[kind][id]["instrument"].as_str().map(str::to_owned)
         } else {
             None
         };
@@ -1003,22 +943,6 @@ impl Score {
                 self.muted_clips.insert(id.into());
             } else {
                 self.muted_clips.remove(id);
-            }
-        }
-        if kind == "notes" && !self.scheduled_notes.is_empty() {
-            if let Some(inst) = old_instrument {
-                if let Some(notes) = self.scheduled_notes.get_mut(&inst) {
-                    notes.remove(id);
-                    // Keep dependencies distinct from explicit edits. A neutral
-                    // parameter in the same gesture cannot cancel a note change.
-                    keys.insert(("schedules".into(), inst));
-                }
-            }
-            if let Some(inst) = self.raw[kind][id]["instrument"].as_str() {
-                if let Some(notes) = self.scheduled_notes.get_mut(inst) {
-                    notes.insert(id.into());
-                    keys.insert(("schedules".into(), inst.into()));
-                }
             }
         }
         if routing(edit) {
@@ -1081,14 +1005,7 @@ impl Score {
                 if matches!(kind.as_str(), "rack" | "dsp" | "sends" | "fx_mix") {
                     continue;
                 }
-                self.validate(
-                    if kind == "schedules" {
-                        "instruments"
-                    } else {
-                        kind
-                    },
-                    id,
-                )?;
+                self.validate(kind, id)?;
             }
             self.layout.refresh();
             Ok(())

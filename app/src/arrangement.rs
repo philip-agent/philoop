@@ -1804,7 +1804,7 @@ impl Desk {
             if request["op"] == "edit" {
                 request["prepare"] = json!(true);
             }
-            music::project_with_registry(path, request, self.grants.registry())
+            music::project(path, request)
         };
         // An action that changes nothing saves nothing.
         let unchanged = || {

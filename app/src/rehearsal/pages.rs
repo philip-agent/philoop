@@ -160,8 +160,8 @@ fn a_playlist_song_shows_its_channels_patterns_and_clips() {
     let strips: Vec<_> = s.tracks.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(strips, ["backing", "1", "2", "3", "4", "5", "6", "7"]);
     motion::Film("summary", 0).snap(&mut d, "Fixture song · channels, patterns and clips");
-    // Selecting a channel picks its insert for Sound source and controls:
-    // Keys' insert, with no instrument on it, since Keys is a Sampler.
+    // Selecting a channel picks its insert: Keys' insert, with no
+    // instrument on it, since Keys is a Sampler.
     d.app.select_channel("keys");
     d.frame(vec![]);
     let s = d.app.song.as_ref().unwrap();

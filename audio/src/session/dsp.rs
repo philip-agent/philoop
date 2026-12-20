@@ -2,7 +2,6 @@ use super::*;
 use crate::graph::Graph;
 
 pub(super) enum Change {
-    Schedule(usize, crate::processor::Schedule),
     Bus(Option<Bus>),
     Level(usize, Stereo, u32),
     Mix(usize, f32, u32),
@@ -56,13 +55,6 @@ impl Change {
                 // command ring instead of deallocating on the audio thread.
                 std::mem::swap(&mut buses[*i].sends, sends);
             }
-            Self::Schedule(i, schedule) => buses[*i]
-                .effect
-                .as_mut()
-                .unwrap()
-                .scheduled()
-                .unwrap()
-                .replace(schedule),
             Self::Insert(i, effect, _) => {
                 buses[*i].contextual = false;
                 std::mem::swap(&mut buses[*i].effect, effect);
@@ -140,9 +132,6 @@ impl Bus {
     pub fn add(&mut self, x: Stereo) {
         self.sum[0] += x[0] as f64;
         self.sum[1] += x[1] as f64;
-    }
-    pub fn fault(&mut self) -> Option<Fault> {
-        self.effect.as_mut()?.scheduled()?.fault()
     }
     pub fn reset(&mut self) {
         self.sum = [0.; 2];

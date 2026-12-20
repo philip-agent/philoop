@@ -10,7 +10,6 @@ fn chain(nodes: &Value) -> Result<&[Value]> {
             "expected a monitor effect node without inputs"
         );
         match text(node, "op") {
-            "processor" => {}
             "plugin" => {
                 let path = Path::new(text(node, "path"));
                 ensure!(
@@ -21,7 +20,7 @@ fn chain(nodes: &Value) -> Result<&[Value]> {
                     "monitor plugins require an absolute .clap file path"
                 );
             }
-            _ => bail!("monitor effects support only stereo processor stages and CLAP plugins"),
+            _ => bail!("monitor effects support only CLAP plugins"),
         }
     }
     Ok(nodes)
@@ -48,17 +47,8 @@ pub(crate) fn monitor_width(channels: usize, effects: &Value) -> Result<usize> {
         (1..=256).contains(&channels),
         "expected 1 to 256 monitor channels"
     );
-    // CLAP streams preserve their input layout. A Stage broadcasts mono to
-    // both lanes and returns stereo for every downstream insert.
-    if chain(effects)?.iter().any(|node| node["op"] == "processor") {
-        ensure!(
-            channels <= 2,
-            "processor monitor requires mono or stereo input"
-        );
-        Ok(2)
-    } else {
-        Ok(channels)
-    }
+    let _ = chain(effects)?;
+    Ok(channels)
 }
 
 pub(super) fn monitor(config: &Value, source: &Value) -> Result<Value> {
@@ -233,14 +223,6 @@ mod tests {
         r["route"][0] = json!([0, 17]);
         r["graph"]["seeks"] = json!([]);
         assert!(slices(&r).is_err());
-    }
-    #[test]
-    fn monitor_processor_expands_mono_but_rejects_unknown_surround_mapping() -> Result<()> {
-        let effect = json!([{"op":"processor"}]);
-        assert_eq!(monitor_width(1, &effect)?, 2);
-        assert_eq!(monitor_width(2, &effect)?, 2);
-        assert!(monitor_width(4, &effect).is_err());
-        Ok(())
     }
     #[test]
     fn monitor_chain_preserves_width_and_order() {

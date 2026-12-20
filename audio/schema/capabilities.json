@@ -95,7 +95,7 @@
     "contract": "docs/session.md"
   },
   "timing": "integer sample frames",
-  "processing": "Rust Live and Batch. Trusted registered kernels run offline. Archived stages work in both.",
+  "processing": "Rust Live and Batch. Trusted registered kernels run offline.",
   "live": {
     "schema": "#/schema/$defs/graph",
     "batch_node": "#/schema/$defs/patch",
@@ -133,7 +133,7 @@
     "limits": "16 MiB per message, 1024 nodes, 256 outputs, 1000000 events, 4194304 delay samples, 256 queued edits, 65536 accepted edits totaling 16 MiB per session",
     "replacement": "one at a time, new DSP state, absolute control timeline, active graph taps",
     "replay": "performance_project(report, source=..., backing=...) compiles a graph performance",
-    "scope": "Rust graph callback. Optional 512-frame stereo processor or CLAP monitor worker."
+    "scope": "Rust graph callback. Optional 512-frame stereo CLAP monitor worker."
   },
   "execution": {
     "modes": {
@@ -169,17 +169,13 @@
         "record",
         "rehearse",
         "request",
-        "digest",
-        "processor-inspect",
-        "processor-build",
-        "processor-render"
+        "digest"
       ],
       "native_nodes": [
         "mix",
         "sample",
         "patch",
-        "plugin",
-        "processor"
+        "plugin"
       ],
       "policy": "Rust supervises disposable workers. Registered kernels require batch::local::run."
     },
@@ -202,7 +198,7 @@
       "resume": "pass base=run to preview or render, CLI --base RUN.json",
       "event_causal": "range processors can promise events cannot affect earlier output"
     },
-    "fallback": "Opaque kernels, uncached processor stages, patches and plugins require the whole timeline",
+    "fallback": "Opaque kernels, patches and plugins require the whole timeline",
     "retain": {
       "all": "render default, all signals",
       "targets": "requested signals only",
@@ -297,7 +293,6 @@
       "batch::process_plugin",
       "batch::iteration::dispatch",
       "batch::collection::{run,lock}",
-      "processor::{Toolchain,Spec,Program,Chain,Stage}",
       "session::{Session,Edit,Output}"
     ]
   }

@@ -118,10 +118,6 @@ fn open_insert(
 /// Called only in the explicitly launched monitor worker, after detaching stdio.
 /// Reuse Batch validation, dependency resolution and the stateful CLAP host.
 pub fn serve_clap(source: impl std::io::BufRead, sink: impl Write) -> Result<()> {
-    enum Insert {
-        Clap(Box<super::clap::Stream>),
-        Stage(Box<stage::Runner>),
-    }
     let mut source = source;
     let mut sink = sink;
     use std::io::BufRead;
@@ -140,25 +136,12 @@ pub fn serve_clap(source: impl std::io::BufRead, sink: impl Write) -> Result<()>
     let frames = num(&project["frames"]);
     let rate = num(&project["rate"]);
     let mut chain = Vec::new();
-    let mut wet_channels = channels;
     for i in 1..=list(&config["chain"]).len() {
         let name = format!("fx{i}");
         let node = &project["nodes"][&name];
-        let step = if node["op"] == "processor" {
-            wet_channels = 2;
-            Insert::Stage(Box::new(stage::Runner::new(node, rate, frames)?))
-        } else {
-            Insert::Clap(Box::new(open_insert(
-                node,
-                &root,
-                wet_channels,
-                frames,
-                rate,
-            )?))
-        };
-        chain.push(step);
+        chain.push(open_insert(node, &root, channels, frames, rate)?);
     }
-    let mut bytes = vec![0; 512 * channels.max(wet_channels) * 4];
+    let mut bytes = vec![0; 512 * channels * 4];
     sink.write_all(b"ready\n")?;
     sink.flush()?;
     for start in (0..frames).step_by(512) {
@@ -174,20 +157,14 @@ pub fn serve_clap(source: impl std::io::BufRead, sink: impl Write) -> Result<()>
             signal.row_mut(i % channels)[i / channels] = f32::from_le_bytes(*sample);
         }
         signal.check()?;
-        for step in &mut chain {
-            match step {
-                Insert::Clap(stream) => signal = stream.process(&signal)?,
-                Insert::Stage(stage) => signal = stage.process(start, count, Some(&signal))?,
-            }
+        for stream in &mut chain {
+            signal = stream.process(&signal)?;
             signal.check()?;
         }
-        ensure!(
-            signal.channels == wet_channels,
-            "invalid monitor output width"
-        );
-        let buf = &mut bytes[..count * wet_channels * 4];
+        ensure!(signal.channels == channels, "invalid monitor output width");
+        let buf = &mut bytes[..count * channels * 4];
         for (i, sample) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *sample = signal.row(i % wet_channels)[i / wet_channels].to_le_bytes();
+            *sample = signal.row(i % channels)[i / channels].to_le_bytes();
         }
         sink.write_all(buf)?;
         sink.flush()?;

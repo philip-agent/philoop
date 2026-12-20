@@ -115,7 +115,6 @@ impl Control {
         actor: String,
         journal: Journal,
         output: Output,
-        grants: philoop::Grants,
     ) -> Self {
         let path = path.to_owned();
         let stop = Stop::default();
@@ -129,9 +128,7 @@ impl Control {
                 ok
             };
             match Session::open_native(&path, &actor, handle.clone()) {
-                Ok(session) => {
-                    Worker::new(session, handle, output, journal, grants).run(token, rx, emit)
-                }
+                Ok(session) => Worker::new(session, handle, output, journal).run(token, rx, emit),
                 Err(e) => {
                     emit(Update {
                         error: Some(format!("Cannot connect to the workspace. {e:#}")),
@@ -272,7 +269,6 @@ impl Control {
 }
 
 struct Worker {
-    grants: philoop::Grants,
     session: Session,
     journal: Journal,
     stop: Stop,
@@ -286,16 +282,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(
-        session: Session,
-        stop: Stop,
-        output: Output,
-        journal: Journal,
-        grants: philoop::Grants,
-    ) -> Self {
+    fn new(session: Session, stop: Stop, output: Output, journal: Journal) -> Self {
         Self {
             session,
-            grants,
             journal,
             stop,
             output,
@@ -525,7 +514,7 @@ impl Worker {
         // Load only that instrument or sample, never the whole song.
         self.session.prepare_audition(128, self.output)?;
         if self.stop.epoch() == epoch {
-            let registry = self.grants.registry();
+            let registry = philoop_music::Registry::default();
             self.session.audition_note(epoch, &note, &registry)?;
         }
         Ok(())
@@ -581,13 +570,18 @@ impl Worker {
                 if !self.session.prepared() || self.session.looping() != Some(pattern) {
                     self.session.release();
                     self.session
-                        .prepare_pattern(pattern, 128, self.output, self.grants.registry())
+                        .prepare_pattern(
+                            pattern,
+                            128,
+                            self.output,
+                            philoop_music::Registry::default(),
+                        )
                         .context("Cannot play that pattern")?;
                 }
             } else if !self.session.prepared() || self.session.looping().is_some() {
                 self.session.release();
                 self.session
-                    .prepare(128, self.output, self.grants.registry())
+                    .prepare(128, self.output, philoop_music::Registry::default())
                     .context("Cannot start song playback")?;
             }
             if epoch != self.stop.epoch() {

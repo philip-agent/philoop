@@ -55,10 +55,7 @@ pub(super) fn controls(edits: &[Value], score: &Value) -> bool {
         let p = &e["path"];
         matches!(p[0].as_str(), Some("instruments" | "effects"))
             && p[2] == "params"
-            && matches!(
-                score[p[0].as_str().unwrap()][p[1].as_str().unwrap()]["op"].as_str(),
-                Some("processor" | "native")
-            )
+            && score[p[0].as_str().unwrap()][p[1].as_str().unwrap()]["op"] == "native"
     })
 }
 

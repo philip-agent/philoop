@@ -34,12 +34,7 @@ fn control(path: &Path, session: &mut Option<Session>, cmd: Value) -> Result<Val
         "status" => Ok(s.status()),
         "poll" => Ok(json!({"events":s.poll(),"status":s.status()})),
         "prepare" => {
-            let mut registry = Registry::default();
-            if let Some(ids) = cmd.get("authorized") {
-                for id in ids.as_array().context("expected identities")? {
-                    registry.authorize(id.as_str().context("identity")?);
-                }
-            }
+            let registry = Registry::default();
             let output = match cmd["output"].as_str().unwrap_or("manual") {
                 "manual" => Output::Manual,
                 "paced" => Output::Paced,
@@ -105,12 +100,7 @@ fn gesture(cmd: &Value) -> Result<&str> {
         .context("gesture")
 }
 fn follower(path: &Path, cmd: &Value) -> Result<Playback> {
-    let mut registry = Registry::default();
-    if let Some(ids) = cmd.get("authorized") {
-        for id in ids.as_array().context("authorized")? {
-            registry.authorize(id.as_str().context("identity")?);
-        }
-    }
+    let registry = Registry::default();
     let expected = cmd["expected"].as_str().context("expected token")?;
     let range = serde_json::from_value(cmd["range"].clone())?;
     let quantum = cmd["quantum"].as_u64().unwrap_or(128);

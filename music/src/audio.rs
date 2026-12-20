@@ -68,20 +68,8 @@ pub struct Levels {
 }
 
 #[derive(Default, Clone)]
-pub struct Registry(BTreeMap<String, Arc<dyn Processor>>, BTreeSet<String>);
+pub struct Registry(BTreeMap<String, Arc<dyn Processor>>);
 impl Registry {
-    /// Allow this exact isolated compiled image and source declaration for preparation.
-    pub fn authorize(&mut self, identity: &str) {
-        self.1.insert(identity.to_owned());
-    }
-    pub(crate) fn check(&self, node: &Value) -> Result<()> {
-        let id = node["identity"].as_str().context("processor identity")?;
-        ensure!(
-            self.1.contains(id),
-            "authorize compiled processor {id} before playback"
-        );
-        Ok(())
-    }
     pub fn register(&mut self, sha256: &str, processor: Arc<dyn Processor>) {
         self.0.insert(sha256.into(), processor);
     }
@@ -120,7 +108,6 @@ pub struct Audio {
     /// Each channel's bus after its instrument or Sampler, with its level.
     channels: BTreeMap<String, (u64, [f32; 2])>,
     instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
-    scheduled: BTreeMap<(String, String), Vec<u64>>,
     racks: BTreeMap<String, Rack>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
@@ -294,7 +281,6 @@ impl Audio {
             custom_sends: false,
             channels: BTreeMap::new(),
             instruments: BTreeMap::new(),
-            scheduled: BTreeMap::new(),
             racks: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
@@ -352,22 +338,6 @@ impl Audio {
             score.output
         );
         score.validate_layout()?;
-        // Bound aggregate memory and fuel before initializing any processor.
-        let mut instances = 0u64;
-        for (id, track) in crate::arrange::rows(raw, "tracks")? {
-            if stem.is_some_and(|(name, _)| name != id) {
-                continue;
-            }
-            for kind in ["instruments", "effects"] {
-                for id in crate::arrange::names(track, kind)? {
-                    let node = &raw[kind][id];
-                    if node["op"] == "processor" {
-                        instances += node["voices"].as_u64().context("voice count")?;
-                        ensure!(instances <= 32, "more than 32 isolated processor instances");
-                    }
-                }
-            }
-        }
         let mut a = Self::reference(score.rate, root, block, output, stop)?;
         let mut edits = vec![];
         let mut tracks = score.track_ids();
@@ -386,10 +356,9 @@ impl Audio {
                 .count()
         };
         // A small reserve for Playlist insertions cannot crowd out any
-        // existing route. Include the sum tree, strip DSP, channel and voice buses.
+        // existing route. Include the sum tree, strip DSP and channel buses.
         let used = tracks.len() * 2
             + dsp_buses
-            + instances as usize
             + tracks
                 .iter()
                 .map(|id| {
@@ -576,10 +545,6 @@ impl Audio {
                     ramp: 0,
                 });
             }
-            if spec["op"] == "processor" {
-                self.install(score, registry, ("effects", key), bus, edits)?;
-                continue;
-            }
             let effect: Box<dyn Effect> = match spec["op"].as_str() {
                 Some("native") => registry
                     .find(score, spec)
@@ -628,9 +593,6 @@ impl Audio {
                 self.channels.insert(key.into(), (dest, level));
             }
             match spec["op"].as_str() {
-                Some("processor") => {
-                    self.install(score, registry, ("instruments", key), dest, edits)?
-                }
                 Some("patch") => edits.push(Edit::Insert {
                     id: dest,
                     effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
@@ -697,41 +659,8 @@ impl Audio {
         }
         Ok(())
     }
-    fn install(
-        &mut self,
-        score: &Score,
-        registry: &Registry,
-        (kind, key): (&str, &str),
-        dest: u64,
-        edits: &mut Vec<Edit>,
-    ) -> Result<()> {
-        let node = &score.raw[kind][key];
-        registry
-            .check(node)
-            .with_context(|| format!("{kind}/{key}"))?;
-        let program = crate::program::restore(node)?;
-        let mut ids = vec![];
-        let voices = crate::program::schedules(score, kind, key, score.horizon())?;
-        for (events, balance) in voices.events.into_iter().zip(voices.balance) {
-            let id = if kind == "effects" {
-                dest
-            } else {
-                self.bus(Some(dest), [1.; 2], edits)
-            };
-            let effect = Box::new(
-                program
-                    .scheduled(score.rate, events)?
-                    .with_balance(balance)?,
-            );
-            edits.push(Edit::Insert { id, effect });
-            ids.push(id);
-        }
-        self.scheduled.insert((kind.into(), key.into()), ids);
-        Ok(())
-    }
-    // Only routed native instruments create individual hits.
-    // Compiled instruments use their schedules. A disconnected alternative
-    // stays in the score and has no destination, even on a live note edit.
+    // Only routed native instruments create individual hits. A disconnected
+    // alternative stays in the score and has no destination on a live edit.
     fn direct_voice(&self, score: &Score, key: &str) -> Result<bool> {
         let inst = score.raw["notes"][key]["instrument"]
             .as_str()
@@ -1027,28 +956,12 @@ impl Audio {
             }
             dsp_updates.push((id.clone(), new_spec));
         }
-        for ((kind, id), buses) in &self.scheduled {
-            if keys.contains(&(kind.clone(), id.clone()))
-                || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
-            {
-                let voices = crate::program::schedules(score, kind, id, score.horizon())?;
-                for ((&id, events), balance) in buses.iter().zip(voices.events).zip(voices.balance)
-                {
-                    edits.push(Edit::VoiceSchedule {
-                        id,
-                        events,
-                        balance,
-                    });
-                }
-            }
-        }
         for (kind, key) in keys {
             if matches!(
                 kind.as_str(),
                 "tracks"
                     | "instruments"
                     | "effects"
-                    | "schedules"
                     | "rack"
                     | "channels"
                     | "dsp"
@@ -1218,8 +1131,7 @@ impl Audio {
             Some("native") => registry
                 .find(score, spec)
                 .with_context(|| format!("instrument {}", n.channel))?,
-            // A compiled instrument plays whole schedules, never one note.
-            _ => bail!("A compiled instrument cannot play a single note yet"),
+            _ => bail!("instrument {} cannot audition a single note", n.channel),
         };
         let row = serde_json::json!({
             "instrument": n.channel,

@@ -34,7 +34,7 @@ The Channel rack (**F6**) lists each channel in FL Studio 2026's order: mute lig
 
 ### Channel settings
 
-Clicking a channel button opens its settings window, titled `<channel> (<insert>)`. The top row holds the ON light, pan, volume and mixer track selector (`Ctrl+L` routes to the selected Mixer insert). A **Sampler** shows its sample's name, length, **Load…**, WAV drop, interactive **waveform display** with trim markers, **Reverse**, **Normalize**, **Swap stereo** and **Reverse polarity** switches, **START**, **LENGTH**, **PITCH** (`±1200 cents`) and **RANGE** (`1–48 st`) controls, plus **Cut / Cut by / Cut itself** and **Swing mix**. An **instrument** has a **Controls** tab (pinned parameters first, then More parameters), a **Graph** tab showing its signal flow with editable effect patch nodes, **Sound source and controls…**, and the same **Cut / Cut by / Cut itself** and **Swing mix** strip.
+Clicking a channel button opens its settings window, titled `<channel> (<insert>)`. The top row holds the ON light, pan, volume and mixer track selector (`Ctrl+L` routes to the selected Mixer insert). A **Sampler** shows its sample's name, length, **Load…**, WAV drop, interactive **waveform display** with trim markers, **Reverse**, **Normalize**, **Swap stereo** and **Reverse polarity** switches, **START**, **LENGTH**, **PITCH** (`±1200 cents`) and **RANGE** (`1–48 st`) controls, plus **Cut / Cut by / Cut itself** and **Swing mix**. An **instrument** has a **Controls** tab (pinned parameters first, then More parameters), a **Graph** tab showing its signal flow with editable effect patch nodes, and the same **Cut / Cut by / Cut itself** and **Swing mix** strip.
 
 ### Playlist
 
@@ -57,7 +57,7 @@ The Piano roll (**F7**) edits the selected channel's notes in the current patter
 
 The Mixer (**F9**) shows the **Current (`C`)** tall stereo peak meter with FL Studio's exact 3 dB scale (`+3` down to `-48 dB`), **Master (`M`)**, **Left-docked** inserts, a scrollable **Middle** lane of persistent inserts (**1–16** by default; **+** persists more up to **500**), and **Right-docked** inserts. The title bar has **+** (insert track), Inspector left/right toggle (**Ctrl+Enter**), and Compact/Wide aspect toggle (**Shift+Enter**).
 
-- **Track inspector:** shows routed **input**, **25 fixed FX slots** (10 visible at once, scrollable to 25) with a per-slot wet/dry **mix knob**, lit green **enable light** (click bypasses/reconnects in place), single-undo **Replace**, **Delete**, **Move up/down**, drag-and-drop and **Shift+wheel** reordering, an interactive **3-band Track EQ** (frequency-response curve with draggable Low/Mid/High nodes, dB sliders, frequency and width knobs, and Reset EQ), and **output** send summary. Click an effect's name while stopped to open **OPTIONS → Sound source and controls…**.
+- **Track inspector:** shows routed **input**, **25 fixed FX slots** (10 visible at once, scrollable to 25) with a per-slot wet/dry **mix knob**, lit green **enable light** (click bypasses/reconnects in place), single-undo **Replace**, **Delete**, **Move up/down**, drag-and-drop and **Shift+wheel** reordering, an interactive **3-band Track EQ** (frequency-response curve with draggable Low/Mid/High nodes, dB sliders, frequency and width knobs, and Reset EQ), and **output** send summary.
 - **Strips and routing:** each strip shows its number, vertical name (with optional color tint and separator), live peak meter, mute light (click mutes; right-click/Ctrl+click or **S** solos by muting while keeping downstream targets; **Alt+click** / **Alt+S** also keeps upstream sources; **Shift+click** mute-locks), pan knob, stereo separation knob (`-100%` merged to `+100%` separated), polarity reverse, stereo swap, master FX enable, track delay compensation (`0–96,000` samples), FL Studio's exact **`+5.6 dB` volume fader** (`0.0 dB` at 80% travel) with right-click value menu, and interactive **DAG routing cables** and **send-level knobs** at the foot (click a target's arrow to route/unroute, right-click for **Route to this track**, **Route to this track only**, **Sidechain**, **Sidechain to this track only** or **Reset routing**; cycles are rejected).
 - **Selection, management and shortcuts:** click a strip to select it (**Ctrl+click** toggles multi-select, **Ctrl+Shift+click** selects a range, **Ctrl+A** selects all). Right-click a strip for **Rename & color…** (**F2** / middle-click), **Dock to Left/Middle/Right**, **Separator**, **Insert track**, **Delete selected**, **Trim unused tracks**, **Reset selected** and routing options. While focused: **Left/Right** step ±1, **Up/Down** step ±4, **Home** selects Master, **Alt+Left/Right** reorder selected inserts, **Del** deletes selected inserts, **1–0** / **Ctrl+1–0** / **Ctrl+`** mute/solo/unmute slots, **Ctrl+L** / **Ctrl+Shift+L** route selected channels from the rack, and **Alt+L** / **Ctrl+Alt+L** select channels routed to the insert.
 
@@ -67,19 +67,15 @@ A Playlist song follows FL Studio. Channels in the Channel rack, each a Sampler 
 
 Philoop opens Playlist songs only. A song without a Playlist, such as a plain score an agent made with `playlist:false`, is refused with the reason, and its file stays as it was. philoop-agent and philoop-score still read and edit it.
 
-Keep your code in your own files and tools. To build it into the song, open **OPTIONS → Sound source and controls…** and paste or load the text there. It shows the sound of the selected insert, which selecting a channel selects too. Patches live in the score. Send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
+Patches live in the score. Send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
 
-The song folder holds the `.phlp` song file, a `Samples` folder with its imported audio, and any processor sources or build drafts. Philoop checks these files by hash, so changing one in place stops the song from playing.
+The song folder holds the `.phlp` song file and a `Samples` folder with its imported audio. Philoop checks these files by hash, so changing one in place stops the song from playing.
 
 The tempo shows in the toolbar beside the clock, on FL Studio's light display, for example `140.000` BPM. Drag it up or down, a BPM for every four points, with Ctrl for thousandths, turn the mouse wheel over it or double-click it and type a tempo from 10 to 522 BPM with up to three decimals. **Esc** cancels a drag. Each gesture is one edit, and **Ctrl+Z** restores the tempo before it. During playback the song pauses while the new tempo saves, then plays on from the same beat. As in FL Studio, everything stays on its bar. Pattern clips, markers, audio clips, the playhead and a selected range keep their beat at the new tempo, and audio clips keep their length. Sections and automation points keep their times.
 
 **OPTIONS → Project settings** opens **Project settings**. Choose the beats per bar and the beat unit under **Time signature**, such as 3/4 or 6/8, and choose the project **Panning law** (**Circular**, FL Studio's default `-3 dB` constant-power pan law, or **Triangular**). Each choice applies immediately. Bar lines, bar numbers, pattern lengths and the **End** follow the time signature. The notes keep their timing, but like FL Studio the song now ends on a bar line of the new signature. **Repeat** starts over there, and the whole song exported with **Cut** or **Wrap** has that length. A song whose only note plays on the first beat lasts four beats in 4/4 and three in 3/4. **Ctrl+Z** restores the previous setting.
 
 The hint bar shows progress during a slow save. Wait for the revised score after Undo, Redo or a file import. If a save fails or another writer gets there first, [review unconfirmed edits](#keep-an-idea) before closing.
-
-Processor builds check the version you submitted. You can continue typing during the check. Your later edits stay in the draft until you explicitly submit them.
-
-Opening instrument and effect source waits for the confirmed score. Keep editing while it loads. Press **Esc** or select another insert or song to cancel. While checking a sound you can change the controls and submit the new settings when the previous check finishes. An edit to a song whose instrument Philoop cannot build is refused with the reason until you replace or approve that instrument.
 
 Inserts run their effects in order, and patch effects connect their nodes. Automation ramps patch controls continuously. Write it, with any jumps and holds, using `arrange` over the CLI or MCP. See [native authoring](agent-api.md#playlist-operations) for the same editing model over CLI and MCP.
 
@@ -109,7 +105,7 @@ Keep media, stores, local workspaces, renders, requests and audio notes out of s
 
 ## Listen
 
-**Use only trusted projects, processors and writers.** Review unfamiliar source before authorizing a build. Local compilers have your file access. Reopening a saved build requires approval of its exact identity in **OPTIONS → Sound source and controls…**. Only authorize builds with independently trusted provenance. The native engine uses isolated, metered processor execution.
+**Use only trusted projects and writers.**
 
 **Space** or the Play button starts and stops playback on the default output, and Stop stops it. In PAT the current pattern loops on its own. In SONG, as in FL Studio, the song, a selection or a section order loops, and reverb, echoes and releases ring on from one pass into the next. A note still held at the loop point fades out quickly. Click Repeat to turn the song's looping off. Like FL Studio, Stop returns the playhead to where playback last started or where you last moved it while playing, also in a selection. During playback, move a fader, a note or a recording to hear the change about 40 ms later. Philoop keeps that much audio ready so a busy computer does not interrupt the music. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. Playback uses no microphone. Only [recording an audio note](#record-audio-notes) opens one.
 
@@ -117,15 +113,13 @@ If the computer falls behind anyway, you hear a brief dropout and playback conti
 
 Starting mid-song, seeking and looping use the preceding audio state, including release tails. A late first start can take seconds. More than 30 minutes into a song, or after its last echo has faded, effects start fresh as in most DAWs. Philoop shows **Preparing selection** while the playback worker reconstructs that state. Press Space to stop at any time. A committed edit affecting audio before a future visit can stop the sequence. Press Space again to hear the changed passage. Mix faders and later notes stay live. A changed or missing asset causes an error.
 
-To write a sound, choose **OPTIONS → Sound source and controls…**. Open the actual source of an existing native processor, or start a new draft. Try a C instrument, a Faust insert, or a **Python (typed)** instrument or insert. The optional Philoop typed Python compiler builds restricted numerical Python directly into the saved processor. Playing it needs neither that compiler nor Python. Edit source and parameters, approve the build and listen using Space. The same source and controls are available to a local agent. See [the walk-through, checked undo and API](agent-api.md).
-
 If Philoop cannot play the arrangement, Philoop shows the reason. Play never renders in the background, substitutes an instrument or freezes the score.
 
 ## Share the score locally
 
 Choose **FILE → Copy song path** and give it to a trusted local client. Use [philoop-agent](agent-api.md) with UTF-8 JSON lines to open, inspect, edit, listen and export the song workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
-The included `philoop-score` plays the same songs, including projects with approved custom processors. Keep the pinned source files alongside the song. Use **Reload current source** to inspect a peer's change in an already-open source panel.
+The included `philoop-score` plays the same songs. Keep the pinned media files alongside the song.
 
 ## Ask for an edit
 
@@ -180,7 +174,7 @@ Use `philoop::harness::verify_request` with the approved workspace path to check
 
 1. Choose a harness. Pick a passage or leave **Whole song** active. A clip or a range sets the listening interval. A channel or notes alone cover the song's duration. The agent hears the **full mix**, including recordings and other sounds in that interval.
 2. Describe an edit, for example “Ease the bass until the kick comes through, then compare both versions.” You can also [record an audio note](#record-audio-notes). Select **Send**.
-3. The run allows repeated requests for audio from the context's time range or passages, including after edits. The chosen harness can send these previews to its model provider. Native listening uses the approved processors. Philoop opens no audio device for this action.
+3. The run allows repeated requests for audio from the context's time range or passages, including after edits. The chosen harness can send these previews to its model provider. Philoop opens no audio device for this action.
 
 Philoop asks the agent to listen before editing, edit through Philoop, then repeat the listening request and refine the result. The Agent window reports how many excerpts Philoop returned and how many included the original. It flags an unheard final edit or a run that requested no previews. Only the harness and provider know whether the model processed the audio. **Save file** stays independent of this feature.
 

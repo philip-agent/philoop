@@ -29,7 +29,7 @@ try {
     .\tools\package.ps1 -Destination $Good
     .\tools\audit.ps1 -Package $Good
     $Binaries = @(Get-ChildItem -LiteralPath $Good -Filter '*.exe' -File -Recurse)
-    if ($Binaries.Count -ne 6) { throw 'Expected six shipped executables.' }
+    if ($Binaries.Count -ne 5) { throw 'Expected five shipped executables.' }
     foreach ($Binary in $Binaries) {
         $Built = Join-Path $env:CARGO_TARGET_DIR "$Triple/release/$($Binary.Name)"
         if ((Get-FileHash -LiteralPath $Built).Hash -ne (Get-FileHash -LiteralPath $Binary.FullName).Hash) {

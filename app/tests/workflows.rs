@@ -214,12 +214,7 @@ fn free_preview_matches_export_and_never_overwrites() -> Result<()> {
 fn visits_short_windows_and_duration_limits_are_checked_before_render() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (d, v) = song(dir.path(), 16)?;
-    let mut l = Listener::new(
-        d.path()?,
-        &v,
-        json!([[80, 90], [0, 768000], [80, 90]]),
-        Default::default(),
-    );
+    let mut l = Listener::new(d.path()?, &v, json!([[80, 90], [0, 768000], [80, 90]]));
     for bad in [
         json!({"visit":0}),
         json!({"visit":4}),
@@ -275,18 +270,8 @@ fn clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
             {"path":["clips","beat"],"value":beat}]}),
         false,
     )?;
-    let mut l = Listener::new(
-        d.path()?,
-        &original,
-        json!([[0, 96000]]),
-        Default::default(),
-    );
-    let mut stale = Listener::new(
-        d.path()?,
-        &original,
-        json!([[0, 96000]]),
-        Default::default(),
-    );
+    let mut l = Listener::new(d.path()?, &original, json!([[0, 96000]]));
+    let mut stale = Listener::new(d.path()?, &original, json!([[0, 96000]]));
     let args = json!({"windows":[{"clip":"beat","after":128},{"clip":id,"before":20,"after":100},{"start":320,"stop":420}]});
     let (a, _) = l.call(&args, None, None)?;
     assert_eq!(meta(&a, 0)["frames"], json!([24000, 24128]));

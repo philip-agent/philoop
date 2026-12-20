@@ -510,24 +510,6 @@ pub struct ChannelChange {
 /// opening or pinning one must not materialize defaults in the signal path.
 pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
     let mut params = BTreeMap::new();
-    if spec["op"] == "processor" {
-        for control in spec["spec"]["controls"].as_array().into_iter().flatten() {
-            if let Some(name) = control["name"]
-                .as_str()
-                .filter(|n| !matches!(*n, "gate" | "freq"))
-            {
-                // Level scales the note's velocity, independently of the free-running default.
-                params.insert(
-                    name.into(),
-                    if name == "level" {
-                        json!(1.0)
-                    } else {
-                        control["default"].clone()
-                    },
-                );
-            }
-        }
-    }
     if let Some(explicit) = spec["params"].as_object() {
         params.extend(explicit.clone());
     }
@@ -536,7 +518,7 @@ pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
 
 /// Whether an instrument declaration plays notes, and so is a channel.
 pub fn plays_notes(spec: &Value) -> bool {
-    matches!(spec["op"].as_str(), Some("native" | "processor"))
+    spec["op"] == "native"
 }
 
 /// The playback speed of a Sampler note, 2^((pitch − 60)/12): one octave

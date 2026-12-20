@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "music", "audio", "audio/python-compiler"]
+members = ["app", "music", "audio"]
 resolver = "2"
 
 [workspace.package]
@@ -11,10 +11,3 @@ publish = false
 [workspace.dependencies]
 philoop-music = { path = "music" }
 philoop-engine = { path = "audio", default-features = false }
-
-[profile.release.package.philoop-python]
-opt-level = 1
-
-# waspy is only used by philoop-python and is the slowest crate to optimize.
-[profile.release.package.waspy]
-opt-level = 1

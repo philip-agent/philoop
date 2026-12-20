@@ -20,6 +20,4 @@ A `native` instrument or effect names a pinned source file. The host supplies a 
 
 The processor receives the declaration with its params. Assigned instruments must validate, including silent ones. Use `edit` on `["instruments","keys","params","color"]` and keep the returned token for selective Undo via `preview_revert` and `revert`.
 
-`source` with `expected`, `kind`, `id` and optional history `offset` returns the pinned relative path in `source`, UTF-8 `text` (up to 4 MiB), `source_digest` and `params`. Optional `previous` must match that source digest. Inspection grants no permission. Compiled processors reserve `files.kernel` and still require explicit identity approval.
-
-Patch, sample and source-backed instruments, patch, mix and isolated effects, and pinned external plugin declarations have different admission limits. Edit routing and channel-dependent repatches together. A playable check verifies the manual path. Use independent Batch for plugins or custom masters.
+Patch, sample and source-backed instruments, patch and mix effects, and pinned external plugin declarations have different admission limits. Edit routing and channel-dependent repatches together. A playable check verifies the manual path. Use independent Batch for plugins or custom masters.

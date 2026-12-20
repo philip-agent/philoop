@@ -26,7 +26,7 @@ version=$(cargo metadata --no-deps --locked --format-version 1 |
     jq -er '.packages[] | select(.name=="philoop") | .version')
 cargo build --workspace --locked --release --bins --message-format=json-render-diagnostics > "$scratch/build.jsonl"
 # The desktop runs alone in MacOS. Every other program is a helper.
-for tool in philoop philoop-agent philoop-output philoop-python philoop-render philoop-score; do
+for tool in philoop philoop-agent philoop-output philoop-render philoop-score; do
     source=$(jq -ers --arg tool "$tool" '.[] | select(.reason=="compiler-artifact" and
         .target.name==$tool and .target.kind==["bin"] and .executable) | .executable' "$scratch/build.jsonl")
     [[ $(lipo -archs "$source") == "$arch" ]]
@@ -35,12 +35,11 @@ for tool in philoop philoop-agent philoop-output philoop-python philoop-render p
     cmp "$source" "$dest"
 done
 
-# Ship the same editable instruments, project guides and licenses as on Windows.
+# Ship the same project guides and licenses as on Windows.
 git ls-files -- README.md AGENTS.md PHILOSOPHY.md LICENSE-APACHE LICENSE-MIT \
     docs/editor.md docs/agent-api.md docs/testing.md \
     {audio,music}/{AGENTS.md,README.md,LICENSE-APACHE,LICENSE-MIT} \
-    'audio/docs/*.md' 'music/docs/*.md' \
-    app/src/templates/{bloom,cross,dusk,lift,rush}.json app/src/templates/{flare,veil}.py > "$scratch/resources"
+    'audio/docs/*.md' 'music/docs/*.md' > "$scratch/resources"
 while IFS= read -r file; do
     mkdir -p "$resources/$(dirname "$file")"
     install -m 644 "$file" "$resources/$file"
@@ -119,7 +118,6 @@ diff -qr "$bundle" "$copy"
 codesign --verify --deep --strict "$copy"
 export PHILOOP_PACKAGE="$copy"
 helpers_copy="$copy/Contents/Helpers"
-export PHILOOP_PYTHON_COMPILER="$helpers_copy/philoop-python"
 (
     cd "$scratch"
     export PHILOOP_HOME="$scratch/Test Songs"
@@ -130,8 +128,7 @@ export PHILOOP_PYTHON_COMPILER="$helpers_copy/philoop-python"
     if message=$("$helpers_copy/philoop-output" philoop-output-v1 2>&1); then exit 1; fi
     [[ $message == "missing device mapping" ]]
 )
-cargo test -p philoop --release --locked --test native -- --include-ignored \
-    --skip native_proof_standalone --skip six_language_project
+cargo test -p philoop --release --locked --test native
 codesign --verify --deep --strict "$copy"
 mv "$archive" "$out/"
 shasum -a 256 "$out/Philoop-macOS-$arch.zip"

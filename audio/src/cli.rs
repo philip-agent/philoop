@@ -8,9 +8,6 @@ use std::{
 };
 
 const USAGE: &str = "philoop-render describe [--section SECTION] [--pretty]
-philoop-render processor-inspect SPEC_OR_CHAIN
-philoop-render processor-build SPEC --authorize SPEC_DIGEST
-philoop-render processor-render CHAIN --authorize CHAIN_DIGEST --wav NEW.wav
 philoop-render inspect PROJECT [--target NODE]
 philoop-render check PROJECT
 philoop-render plan PROJECT [--start FRAME --stop FRAME] [OPTIONS]
@@ -18,8 +15,8 @@ philoop-render preview PROJECT --start FRAME --stop FRAME [--wav NEW.wav] [OPTIO
 philoop-render plan PROJECT --window START STOP [--window START STOP]... [OPTIONS]
 philoop-render preview PROJECT --window START STOP [--window START STOP]... [--wav NEW.wav]... [OPTIONS]
 philoop-render render PROJECT [--wav NEW.wav] [OPTIONS]
-philoop-render batch PROJECT... [--authorize PROJECT_DIGEST]... [--jobs N] [OPTIONS]
-philoop-render sandbox PROJECT [--authorize PROJECT_DIGEST] [--image sha256:ID] [--target NODE] [--start N --stop N] [--wav FILE]
+philoop-render batch PROJECT... [--jobs N] [OPTIONS]
+philoop-render sandbox PROJECT [--image sha256:ID] [--target NODE] [--start N --stop N] [--wav FILE]
 philoop-render analyze WAV
 philoop-render compare LEFT.wav RIGHT.wav
 philoop-render scan [DIR...]
@@ -42,7 +39,7 @@ Preview WAVs:  provide one path per window in request order for the first target
 Live options:  --graph FILE (play, record, rehearse)  --tap NAME (repeatable)
 Capture:       --backing WAV  --backing-gain X  --monitor-gain X
                --output-channels N  --block N  --slots N
-Only render trusted projects. Archived Batch stages require --authorize PROJECT_DIGEST.
+Only render trusted projects.
 philoop-render request FILE [--authorize REQUEST_DIGEST]  (see describe --section api)
 philoop-render digest FILE";
 
@@ -105,9 +102,7 @@ fn options(op: &str) -> Result<&'static str> {
     Ok(match op {
         "describe"=>"section",
         "request"=>"authorize",
-        "digest"|"processor-inspect"=>"",
-        "processor-build"=>"authorize",
-        "processor-render"=>"authorize wav",
+        "digest"=>"",
         "verify"|"checkout"|"analyze"|"compare"|"scan"|"devices"=>"",
         "check"|"inspect"=>"target",
         "inventory"=>"store budget-bytes",
@@ -115,10 +110,10 @@ fn options(op: &str) -> Result<&'static str> {
         "export"=>"node pcm16",
         "probe"=>"index timeout memory-mb",
         "plan"=>"target start stop window base retain store fresh",
-        "render"=>"authorize target base retain store fresh wav timeout memory-mb",
-        "preview"=>"authorize target start stop window base retain store fresh wav timeout memory-mb",
-        "batch"=>"authorize target retain store fresh jobs timeout memory-mb",
-        "sandbox"=>"authorize image start stop target wav timeout memory-mb",
+        "render"=>"target base retain store fresh wav timeout memory-mb",
+        "preview"=>"target start stop window base retain store fresh wav timeout memory-mb",
+        "batch"=>"target retain store fresh jobs timeout memory-mb",
+        "sandbox"=>"image start stop target wav timeout memory-mb",
         "perform"=>"tap frames rate output-device output-channels",
         "play"=>"graph tap gain output-device output-channels",
         "record"=>"graph tap frames rate channels input-device output-device output-channels backing monitor-gain backing-gain block slots",
@@ -170,8 +165,8 @@ fn parse(
             .with_context(|| format!("missing value after {arg}"))?;
         match key {
             "wav" if op != "preview" => r["wav"] = json!([value]),
-            "authorize" if op != "batch" => r["authorize"] = json!(value),
-            "retire" | "tap" | "target" | "wav" | "window" | "authorize" => {
+            "authorize" => r["authorize"] = json!(value),
+            "retire" | "tap" | "target" | "wav" | "window" => {
                 let list = match key {
                     "tap" => "taps",
                     "target" => "targets",
@@ -263,19 +258,6 @@ fn describe(options: &Value) -> Result<Value> {
         "nodes":{"osc":{"op":"patch","graph":info["live"]["example"]}}});
     info["example_files"] = json!({});
     info["usage"] = json!(USAGE);
-    let tools = philoop_engine::processor::Toolchain::discover();
-    info["processors"] = json!({
-        "abi":1,"languages":["c","cpp","rust","faust","cmajor","python"],
-        "tools":tools,
-        "archive_playback":true,
-        "python":{"profile":"typed scalar floats, independent stereo effect state",
-                  "compiler_found":tools.python_compiler.as_ref().is_some_and(|p|p.is_absolute() && p.is_file()),
-                  "interpreter_required":false},
-        "execution":"isolated wasm32; explicit trusted builds only",
-        "chain":"one stereo instrument then up to 15 effects; independent of Batch v1",
-        "controls":32,"latency":0,"events_per_frame":64,"memory_bytes":131072,
-        "example":serde_json::from_str::<Value>(include_str!("processor/reed.json"))?
-    });
     let section = options["section"].as_str();
     if let Some(section) = section {
         ensure!(info.get(section).is_some(), "unknown section {section}");
@@ -356,14 +338,6 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
                         q["wait"] != false && q.get("control").is_none(),
                         "use Rust session API for asynchronous control"
                     );
-                    let chain = if q["effects"].is_object() {
-                        &q["effects"]["chain"]
-                    } else {
-                        &q["effects"]
-                    };
-                    if chain.is_array() {
-                        q["authorize"] = json!(batch::digest(chain)?);
-                    }
                     q["binary"] = json!(audio_binary()?);
                     batch::session::run_cli(&q)
                 }
@@ -379,40 +353,6 @@ fn command(mut args: impl Iterator<Item = String>, pretty: &mut bool) -> Result<
                 | "project_dependencies"
                 | "open_run" => direct(q),
                 _ => bail!("unsupported action, see describe --section api"),
-            }
-        }
-        "processor-inspect" | "processor-build" | "processor-render" => {
-            use philoop_engine::processor::{Chain, Spec, Toolchain};
-            let mut bytes = Vec::new();
-            fs::File::open(&paths[0])?
-                .take(16_777_217)
-                .read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= 16_777_216, "processor JSON exceeds 16 MiB");
-            let bytes = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
-            if op == "processor-render"
-                || (op == "processor-inspect"
-                    && serde_json::from_slice::<Value>(bytes)?
-                        .get("chain")
-                        .is_some())
-            {
-                let chain: Chain = serde_json::from_slice(bytes)?;
-                let digest = chain.inspect()?;
-                if op == "processor-render" {
-                    let path = wavs.first().context("missing --wav")?;
-                    chain.export(get(&r, "authorize")?, path)?;
-                    return Ok(
-                        json!({"digest":digest,"frames":chain.frames,"rate":chain.rate,"wav":path}),
-                    );
-                }
-                Ok(json!({"digest":digest,"document":chain}))
-            } else {
-                let spec: Spec = serde_json::from_slice(bytes)?;
-                spec.validate()?;
-                if op == "processor-build" {
-                    let p = Toolchain::discover().compile(&spec, get(&r, "authorize")?)?;
-                    return Ok(json!({"spec":spec,"artifact":p.archive()?,"events":[]}));
-                }
-                Ok(json!({"digest":spec.digest(),"document":spec}))
             }
         }
         "devices" | "record" | "play" | "perform" | "rehearse" => {

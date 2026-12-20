@@ -178,7 +178,7 @@ fn an_insert_in_the_mixer_is_selected_and_names_the_window() {
     click(&mut d, "mixer-4");
     assert_eq!(d.app.fl.insert, "4");
     assert!(shows(&mut d, "Mixer - Keys (4)"));
-    // Sound source and controls shows the selected insert's sound.
+    // The selected insert matches Keys' mixer strip.
     let s = d.app.song.as_ref().unwrap();
     let strip = &s.tracks[d.app.track(s)];
     assert_eq!((strip.id.as_str(), strip.name.as_str()), ("4", "Keys"));
@@ -246,12 +246,6 @@ fn the_mixer_shows_master_sixteen_inserts_and_the_selected_inspector() {
     d.app.select_channel("keys");
     pause(&mut d);
     assert_eq!(d.app.fl.insert, "4");
-    // FL Studio opens an effect from its name in the slot. Philoop opens
-    // the insert's Sound source and controls, and Esc closes it.
-    click(&mut d, "mixer-slot-1");
-    d.wait(|a| a.dialog == Dialog::Sources && !a.bench.busy);
-    d.key(Key::Escape, Modifiers::NONE);
-    assert!(d.app.dialog == Dialog::None);
     assert_eq!(token(&d), settled_t);
     assert_ne!(t, settled_t);
 }
@@ -1107,7 +1101,7 @@ fn private_loop_bypass_cancel_and_commit() {
                 saved.as_str().unwrap(),
                 4096,
                 8192,
-                desk.grants.registry(),
+                philoop_music::Registry::default(),
             )
             .unwrap();
             assert_ne!(dry, wet[4096..8192]);

@@ -9,11 +9,7 @@ impl Studio {
     }
 
     pub fn editing_paused(&self) -> bool {
-        self.closing
-            || (self.bench.retired.is_some()
-                && self.song.as_ref().is_none_or(|s| s.pages.is_none()))
-            || self.opening()
-            || self.dialog != Dialog::None
+        self.closing || self.opening() || self.dialog != Dialog::None
     }
 
     pub fn refresh_projection(&mut self) {
@@ -25,10 +21,7 @@ impl Studio {
     }
 
     pub fn pending(&self) -> bool {
-        self.pages.saves.active()
-            || self.bench.busy
-            || self.bench.retired.is_some()
-            || self.control.as_ref().is_some_and(Control::busy)
+        self.pages.saves.active() || self.control.as_ref().is_some_and(Control::busy)
     }
 
     /// Playback begins, of the song or a WAV. Each playback counts
@@ -190,12 +183,9 @@ impl Studio {
         let op = cmd["op"].as_str().unwrap_or_default().to_owned();
         let op = op.as_str();
         let load = matches!(op, "new" | "open");
-        if load {
-            self.cancel_inspection();
-            if cmd.get("work_root").is_none() {
-                if let Some(home) = &self.home {
-                    cmd["work_root"] = json!(philoop::untitled::root(home));
-                }
+        if load && cmd.get("work_root").is_none() {
+            if let Some(home) = &self.home {
+                cmd["work_root"] = json!(philoop::untitled::root(home));
             }
         }
         match op {
@@ -231,17 +221,8 @@ impl Studio {
             }
             "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" => {}
             _ => {
-                if matches!(
-                    op,
-                    "new"
-                        | "open"
-                        | "section"
-                        | "import"
-                        | "controls"
-                        | "change"
-                        | "processor_undo"
-                        | "processor_redo"
-                ) && self.control.as_ref().is_some_and(Control::preparing)
+                if matches!(op, "new" | "open" | "section" | "import")
+                    && self.control.as_ref().is_some_and(Control::preparing)
                 {
                     self.stop();
                 }
@@ -278,18 +259,6 @@ impl Studio {
             self.reloading = true;
             self.status = "Opening song…".into();
         }
-        if matches!(
-            op,
-            "source"
-                | "change"
-                | "controls"
-                | "processor_undo"
-                | "processor_redo"
-                | "authorize"
-                | "read_python"
-        ) {
-            self.bench.begin();
-        }
         let export = op == "export";
         let save = op == "save_song";
         let run = op == "run_harness";
@@ -309,7 +278,6 @@ impl Studio {
                 self.after_save = None;
                 self.status = "Save song failed".into();
             }
-            self.bench.busy = false;
             self.reloading = false;
             if run {
                 self.agent.finished(agent::Finished {
@@ -563,15 +531,6 @@ impl Studio {
             self.apply_reply(|app| app.event(event))
         }
         self.settle_pages();
-        if self.control.as_ref().is_none_or(|c| c.blocked)
-            || (!self.reloading
-                && self
-                    .song
-                    .as_ref()
-                    .is_none_or(|s| self.bench.retired.as_ref() != Some(&s.token)))
-        {
-            self.bench.retired = None;
-        }
         if self.playing && self.control.as_ref().is_some_and(Control::preparing) {
             self.status = "Preparing selection… Space stops".into();
         }

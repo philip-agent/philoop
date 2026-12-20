@@ -122,10 +122,6 @@ fn unpack(mut packet: impl Read, source: &Path) -> Result<Value> {
         );
     }
     ensure!(packet.read(&mut [0])? == 0, "trailing sandbox input");
-    let mut request = request;
-    if let Some(auth) = header.get("authorize") {
-        request["authorize"] = auth.clone();
-    }
     Ok(request)
 }
 
@@ -135,7 +131,6 @@ pub(super) fn process(packet: impl Read, mut output: impl Write, job: &Path) -> 
     let mut req = json!({"action":"preview","root":source,"store":job.join("store"),
         "targets":header["targets"],"start":header["start"],"stop":header["stop"],
         "fresh":true,"retain":"targets","destination":job});
-    req["authorize"] = header["authorize"].take();
     req["project"] = header["project"].take();
     // Guest runs are always fresh, with no shared cache or published identity.
     req["job"] = json!(job);

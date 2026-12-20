@@ -4,7 +4,6 @@ pub mod control;
 mod graph;
 pub mod monitor;
 pub mod plan;
-pub mod processor;
 pub mod record;
 pub mod session;
 pub mod transport;
@@ -30,10 +29,9 @@ pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Programs a package keeps in its helper folder, apart from the desktop.
 #[doc(hidden)]
-pub const HELPERS: [&str; 5] = [
+pub const HELPERS: [&str; 4] = [
     "philoop-agent",
     "philoop-output",
-    "philoop-python",
     "philoop-render",
     "philoop-score",
 ];

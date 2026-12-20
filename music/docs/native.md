@@ -173,7 +173,7 @@ receipt lookup, session destruction or polling inside an audio callback.
 ## In-context playback
 
 To hear a selection with the same history as `render`, `listen` or export,
-prepare the authorized song once and send this command to the session
+prepare the song once and send this command to the session
 owner. Substitute the captured Stop epoch, current local version and
 optional expected session token. A direct jump without `context` keeps
 its original fast reset behavior.
@@ -217,7 +217,7 @@ call can delay cancellation. A failed start never substitutes a cold jump.
 * New revision submissions invalidate Philoop’s prepared history cache.
   A new contextual start always uses the current score. It reconstructs
   the score's state, excluding a listener's past live gestures or ramps.
-* Scheduled processors, native Patch and Delay support history. Trusted
+* Native Patch and Delay support history. Trusted
   stateless inserts may implement `Effect::clone_stateless`. Unsupported
   stateful inserts reject nonzero context starts. This engine version
   applies [history limits](../../audio/docs/session.md#selections-with-prior-dsp-history)
@@ -225,9 +225,7 @@ call can delay cancellation. A failed start never substitutes a cold jump.
   time also depends on the graph.
 
 The device-free `contextual_patch_repeats_and_direct_jumps` test runs
-without a toolchain. After reviewing the C and Faust fixtures, run
-`contextual_release_and_edit_invalidation` with `--ignored --nocapture`
-for overlapping notes, releases, cache timing, peer edits and cancellation.
+without a toolchain.
 
 ## Recovery
 
@@ -241,9 +239,8 @@ The recovered bytes must match the recorded SHA-256.
 ## Playback eligibility
 
 Native sessions require a score/mix output and supported routing. Simple sample
-and patch backing, registered native kernels, approved isolated processors,
-static mix inserts and supported patches run directly. Explicit
-patch routing, graph edits, sliced or automated sample instruments, external
-plugins and downstream masters can require [Batch](listening.md). Verify
-all declared files and approved identities. Use a new preparation for
+and patch backing, registered native kernels, static mix inserts and supported
+patches run directly. Explicit patch routing, graph edits, sliced or automated
+sample instruments, external plugins and downstream masters can require
+[Batch](listening.md). Verify all declared files. Use a new preparation for
 structural changes. Keep an external Stop handle during preparation.

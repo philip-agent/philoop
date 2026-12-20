@@ -76,10 +76,7 @@ pub fn import_notes(events: &[Value], instrument: &str, prefix: &str) -> Result<
 /// Unlike graph events, exported MIDI includes releases at the project boundary.
 pub fn note_events(score: &Value, rate: u32, frames: u64, instrument: &str) -> Result<Vec<Value>> {
     ensure!(
-        matches!(
-            score["instruments"][instrument]["op"].as_str(),
-            Some("native" | "processor")
-        ),
+        score["instruments"][instrument]["op"] == "native",
         "unknown note instrument"
     );
     let s = Score::load(

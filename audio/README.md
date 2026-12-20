@@ -18,9 +18,9 @@ cargo build --locked --release --bins
 
 On Windows `.\philoop-render.cmd` forwards to the release binary. Distribute `philoop-render` and `philoop-output` together with both licenses. Device builds include the unmodified [audio_thread_priority](https://github.com/padenot/audio_thread_priority) 0.35 crate under the [MPL-2.0](https://mozilla.org/MPL/2.0/). Its source is available from [crates.io](https://crates.io/crates/audio_thread_priority/0.35.1). No compiler or language runtime is needed at playback. Use a new filename for each WAV. The render result gives a manifest for `verify MANIFEST`, `checkout MANIFEST NEW_DIRECTORY`, `export MANIFEST NEW.wav` or `render PROJECT --base MANIFEST`. Keep manifests inside their store. For older Hound recordings check [24-bit packing](docs/session.md#legacy-24-in-32-wav).
 
-* **Batch** runs [projects](docs/format.md) as fast as possible. Mix, resample, process through graphs, archived processors or native effects, [compare revisions](docs/revisions.md), [preview multiple windows](docs/incremental.md) and [manage storage](docs/storage.md). Repeat `--target NODE` for stems. Run independent renders with `batch A.json B.json --jobs 2`.
+* **Batch** runs [projects](docs/format.md) as fast as possible. Mix, resample, process through graphs or native effects, [compare revisions](docs/revisions.md), [preview multiple windows](docs/incremental.md) and [manage storage](docs/storage.md). Repeat `--target NODE` for stems. Run independent renders with `batch A.json B.json --jobs 2`.
 * **Live** schedules [graphs](docs/live.md) against device time. [Rehearse and replay](docs/transport.md) with synthetic files, then inspect dry and monitor counters independently. A [persistent session](docs/session.md) supports overlapping sources, contextual starts, edits, loop visits and urgent Stop.
-* **Authoring** uses `philoop_engine` in Rust or the CLI. Try `describe`, `--help` and `request FILE.json`. The [processor guide](docs/processors.md) covers C, C++, Rust, Faust, Cmajor and optional typed Python DSP. The separate Rust compiler consumes typed source as data. Archived playback needs neither a builder nor an interpreter. For offline work with arbitrary channels, lookahead, [feedback](docs/feedback.md) or [checkpointed blocks](docs/checkpoints.md), register Rust functions via `batch::local::run`.
+* **Authoring** uses `philoop_engine` in Rust or the CLI. Try `describe`, `--help` and `request FILE.json`. For offline work with arbitrary channels, lookahead, [feedback](docs/feedback.md) or [checkpointed blocks](docs/checkpoints.md), register Rust functions via `batch::local::run`.
 
 ## Try the experiments
 
@@ -48,7 +48,7 @@ Use the platform executable suffix for the audio helper. `revisit` takes authori
 
 ## Trust and verification
 
-Start with `inspect PROJECT` in a trusted checkout. Review all declared inputs. Use a [pinned Linux container](docs/sandbox.md) for isolated previews. Never retry a failed isolated request as trusted. Ordinary rendering, plugins, direct callbacks and explicit compilation retain user permissions. A disposable worker limits crashes and deadlines, without providing filesystem isolation. Only compile reviewed source. Only use independently approved executable identities.
+Start with `inspect PROJECT` in a trusted checkout. Review all declared inputs. Use a [pinned Linux container](docs/sandbox.md) for isolated previews. Never retry a failed isolated request as trusted. Ordinary rendering, plugins and direct callbacks retain user permissions. A disposable worker limits crashes and deadlines, without providing filesystem isolation. Only use independently approved executable identities.
 
 See [validation](docs/validation.md), [architecture](docs/design.md) and [operator guidance](AGENTS.md). Keep original projects, dry takes, references, plugins, manifests and source intact. Edit a checkout and compare fresh output before adopting it.
 

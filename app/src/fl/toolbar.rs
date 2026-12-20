@@ -606,35 +606,6 @@ impl Studio {
                     self.fl.allow_left_resize = left_resize;
                     ui.close_menu();
                 }
-                let ready = !self.playing && !self.pending() && !self.agent.running;
-                if item_if(
-                    ui,
-                    &mut self.pages,
-                    "sound-source",
-                    "Sound source and controls…",
-                    "",
-                    ready,
-                ) {
-                    self.inspect_sound(s);
-                }
-                for (op, key, label, target) in [
-                    (
-                        "processor_undo",
-                        "sound-undo",
-                        "Undo sound change",
-                        self.bench.undo.clone(),
-                    ),
-                    (
-                        "processor_redo",
-                        "sound-redo",
-                        "Redo sound change",
-                        self.bench.redo.clone(),
-                    ),
-                ] {
-                    if target.is_some() && item_if(ui, &mut self.pages, key, label, "", ready) {
-                        self.send(json!({"op":op,"target":target}));
-                    }
-                }
                 if item(ui, &mut self.pages, "harness", "Choose harness", "") {
                     self.scan_harnesses();
                     self.dialog = Dialog::Harness;

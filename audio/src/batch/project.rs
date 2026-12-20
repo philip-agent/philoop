@@ -223,7 +223,6 @@ fn patch(n: &Value, frames: usize) -> Result<()> {
 fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let op = text(n, "op");
     let extra: &[&str] = match op {
-        "processor" => &["stage"],
         "kernel" => &["source", "function", "events", "capabilities"],
         "plugin" => &["path", "index", "binary_sha256"],
         "patch" => &["graph", "edits", "input_gaps"],
@@ -237,7 +236,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
             }
             "op" => {}
             "cache" => ensure!(n[key].is_boolean(), "cache must be boolean"),
-            "params" | "automation" | "files" if !matches!(op, "patch" | "processor") => {
+            "params" | "automation" | "files" if op != "patch" => {
                 object(&n[key])?;
             }
             other => ensure!(extra.contains(&other), "unknown field {other}"),
@@ -278,9 +277,6 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     }
     let mut controls = params.keys().chain(curves.keys());
     match op {
-        "processor" => {
-            stage::check(n, frames)?;
-        }
         "kernel" => {
             relative(&n["source"])?;
             if let Some(c) = n.get("capabilities") {

@@ -110,9 +110,7 @@ impl Studio {
                 self.failures.unseen = true;
                 Dialog::Error(next)
             } else {
-                let resume = self.failures.resume.take().unwrap_or(Dialog::None);
-                self.failures.unseen = resume == Dialog::Sources && !self.bench.error.is_empty();
-                resume
+                self.failures.resume.take().unwrap_or(Dialog::None)
             };
         }
     }
@@ -125,15 +123,13 @@ impl Studio {
         // An Escape or pointer release in this input batch was made before
         // the musician could see a newly arrived failure.
         let first = std::mem::take(&mut self.failures.unseen);
-        let hold = first || current == Dialog::Sources && self.bench.busy;
-        if !hold && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !first && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.dismiss(&current);
             return;
         }
         let title = match current {
             Dialog::Unsaved(_) | Dialog::About => "Philoop",
             Dialog::Export => "Export",
-            Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Harness => "Choose a harness",
             Dialog::Install(_) => "Install a harness",
@@ -144,42 +140,20 @@ impl Studio {
             Dialog::None => return,
         };
         let picker = matches!(current, Dialog::Harness | Dialog::Install(_));
-        let width = if current == Dialog::Sources {
-            660.
-        } else if picker {
-            512.
-        } else {
-            425.
-        };
+        let width = if picker { 512. } else { 425. };
         // Dialogs stay in front of every window.
         let popup = Window::new(title)
             .id(Id::new(("dialog", title)))
             .order(Order::Foreground)
             .collapsible(false)
             .resizable(false)
-            .default_height(if current == Dialog::Sources {
-                (ctx.screen_rect().height() - 100.).max(260.)
-            } else {
-                420.
-            })
-            .vscroll(current == Dialog::Sources)
+            .default_height(420.)
             .max_height((ctx.screen_rect().height() - 100.).max(260.))
-            .anchor(
-                if current == Dialog::Sources {
-                    Align2::CENTER_TOP
-                } else {
-                    Align2::CENTER_CENTER
-                },
-                if current == Dialog::Sources {
-                    vec2(0., 32.)
-                } else {
-                    Vec2::ZERO
-                },
-            )
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .default_width(width);
         let mut stay = true;
         popup.show(ctx, |ui| {
-            if first && current != Dialog::Sources {
+            if first {
                 ui.disable();
                 ctx.request_repaint();
             }
@@ -195,7 +169,7 @@ impl Studio {
                     self.dialog = Dialog::Harness;
                     stay = false;
                 }
-                if ui.add_enabled(!hold, Button::new("Close")).clicked() {
+                if ui.add_enabled(!first, Button::new("Close")).clicked() {
                     stay = false;
                 }
             });
@@ -210,7 +184,6 @@ impl Studio {
     fn panel(&mut self, ui: &mut Ui, song: Option<&Song>, current: &Dialog) -> bool {
         let mut stay = true;
         match current {
-            Dialog::Sources => return song.is_some_and(|s| self.source_panel(ui, s)),
             Dialog::Recovery => {
                 ui.label("Philoop could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
                 let report = serde_json::to_string_pretty(&self.unconfirmed).unwrap();

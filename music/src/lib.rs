@@ -14,7 +14,6 @@ pub use alignment::calibrate;
 pub use listening::{analyze, compare_phrases};
 pub use midi::{export_midi, import_midi, import_midi_track, import_notes, note_events, read_midi};
 pub use takes::{capture, passes, punch};
-mod program;
 mod workspace;
 pub use arrange::{arrange, beat_frame, span};
 pub use meter::Meter;

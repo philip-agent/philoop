@@ -15,7 +15,7 @@ cargo run --release --locked --target-dir ../target/file-only --example producti
 
 For a device-free [capture and comp trial](examples/comp.rs), set `PHILOOP_OUTPUT` to a trusted `philoop-output` executable. Run `cargo run --release --locked --target-dir ../target/file-only --example comp -- comp-trial` with a new destination. It measures a simulated seven-frame delay, rehearses two visits, joins the first attack to the second answer and checks every output sample against the dry source. The workspace retains the input, backing, dry take, monitor and decision evidence.
 
-Put the executable on PATH or invoke it by its full path. No runtime installation, account, DSP compiler, interpreter or audio device is needed to play samples, edit scores, audition arrays or export approved builds. In a shell that supports single-quoted strings, run these in a new project directory. Put a WAV file named `loop.wav` there first and use its SHA-256, for example from `sha256sum loop.wav`, in place of `HASH`.
+Put the executable on PATH or invoke it by its full path. No runtime installation, account, DSP compiler, interpreter or audio device is needed to play samples, edit scores, audition arrays or export mixes. In a shell that supports single-quoted strings, run these in a new project directory. Put a WAV file named `loop.wav` there first and use its SHA-256, for example from `sha256sum loop.wav`, in place of `HASH`.
 
 ~~~sh
 philoop-score describe
@@ -31,11 +31,11 @@ Use the returned token for `expected` below. The CLI reads one JSON object from 
 {"op":"export","expected":"NEW_TOKEN","out":"answer.wav"}
 ~~~
 
-Score notes play through an instrument the song brings: a [native processor](docs/mixer.md#native-instruments) the host registers or a [compiled processor](docs/authoring.md). A Playlist Sampler plays its take for each note.
+Score notes play through a [native processor](docs/mixer.md#native-instruments) the host registers. A Playlist Sampler plays its take for each note.
 
 ## Contracts
 
-* [Authoring](docs/authoring.md) covers Rust `philoop_music::project`, source review, approval, adoption, undo and compiler-free restore. Isolated processors support C, C++, Rust, Faust, Cmajor and optional typed Python DSP compiled by Philoop’s Rust helper.
+* [Authoring](docs/authoring.md) covers Rust `philoop_music::project`, workspaces, edits, receipts and undo.
 * [Arrangement](docs/arrangement.md), [notes](docs/notes.md) and [mixer](docs/mixer.md) explain exact beats, clip fades and speeds, MIDI import, instruments and routing.
 * [Alignment](docs/alignment.md) covers calibration, rehearsal, recorded timing and selecting a take.
 * [Workspaces](docs/workspace.md) cover concurrent editing, history and recovery.
@@ -51,6 +51,6 @@ cargo test --release --locked --target-dir ../target/file-only
 cargo run --release --locked --target-dir ../target/file-only --example music_audit -- ../dist-music
 ~~~
 
-The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution keeps the manual under `music/` and the DSP fixtures at the same paths as the checkout. Code links and Cargo commands refer to the source repository.
+The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution keeps the manual under `music/`. Code links and Cargo commands refer to the source repository.
 
-For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `PHILOOP_OUTPUT` and `PHILOOP_RENDER` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `PHILOOP_RENDER` to its CLI to compare independent execution of the typed instrument and insert.
+For opt-in tests, set `PHILOOP_OUTPUT` and `PHILOOP_RENDER` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial.

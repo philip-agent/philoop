@@ -216,18 +216,6 @@ applies to FL Studio's model, in your window's rehearsal file.
   The second checked the session's journal of classic edits. A fader's edit
   now saves through the page edit queue, so check its receipt across a
   reopen instead.
-- Channel settings: `continued_control_input_during_a_checked_save_is_retained`,
-  `typed_flare_default_control_on_real_panel`, and `inspection::`
-  `a_held_fader_finishes_before_opening_the_updated_sound`,
-  `a_peer_advance_invalidates_the_original_read`,
-  `a_real_slow_read_does_not_block_the_next_hit`,
-  `close_drains_the_cancelled_read_without_opening_a_panel`,
-  `exiting_and_returning_or_clicking_again_cannot_revive_the_old_read`,
-  `inspection_waits_without_a_modal_and_follows_only_the_requested_track`,
-  `leaving_after_dispatch_of_a_deferred_read_keeps_the_next_beat_during_play`,
-  `switching_project_allows_a_new_inspection_with_the_same_track_id`,
-  `the_requested_read_still_reports_a_failure_and_can_be_retried`,
-  `track_switch_on_the_reply_frame_wins`.
 
 The classic timeline's own unit tests checked pointer handling that the
 Piano roll and the Playlist need again: `timeline::tests`

@@ -2,15 +2,13 @@
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn main() -> anyhow::Result<()> {
-    #[cfg(any(windows, target_os = "macos"))]
-    philoop::use_bundled_compiler();
     if let Some(folder) = std::env::args_os().nth(1) {
         if folder == "--mcp" {
             return philoop::mcp::serve(io::stdin().lock(), io::stdout().lock());
         }
         if folder == "--help" || folder == "-h" {
             println!("Use --mcp for a trusted local MCP client with full JSON-lines access. Use op describe for editing commands and playlist:false for direct timeline access.");
-            println!("Philoop agent reads one JSON object per line on stdin. Keep the process open between requests.\nStart with op new (path, optional bpm; the song grows with its content) or open (path to an approved .phlp). Verify token and digest.\nUse inspect, source, edit, section, import, listen, export or handoff.\nFor checked changes see docs/agent-api.md. Never authorize unfamiliar source or builds.");
+            println!("Philoop agent reads one JSON object per line on stdin. Keep the process open between requests.\nStart with op new (path, optional bpm; the song grows with its content) or open (path to an approved .phlp). Verify token and digest.\nUse inspect, edit, section, import, listen, export or handoff.\nFor checked changes see docs/agent-api.md.");
             return Ok(());
         }
         anyhow::ensure!(folder == "--listen", "Use JSON lines on stdin");

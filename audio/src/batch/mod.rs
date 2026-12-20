@@ -31,7 +31,6 @@ pub mod project;
 mod replay;
 pub mod sandbox;
 pub mod session;
-mod stage;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -275,14 +274,6 @@ impl Job {
         let windows = iteration::windows(&request, frames)?;
         let partial = !windows.is_empty();
         let action = text(&request, "action");
-        if matches!(action, "render" | "preview" | "pinned")
-            && order.iter().any(|k| p["nodes"][k]["op"] == "processor")
-        {
-            ensure!(
-                request["authorize"] == digest(p)?,
-                "processor project not authorized"
-            );
-        }
         ensure!(
             action == "plan"
                 || (matches!(action, "render" | "snapshot" | "inspect") && !partial)

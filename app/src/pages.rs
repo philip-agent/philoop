@@ -1,8 +1,7 @@
-//! A Playlist song's editor state: the edit queue, the Undo history, and
-//! sound inspections. FL Studio's windows show the song and make its edits.
+//! A Playlist song's editor state: the edit queue and the Undo history.
+//! FL Studio's windows show the song and make its edits.
 //! Philoop remains the only owner of the music.
 use super::*;
-mod inspection;
 mod saves;
 
 #[derive(Default)]
@@ -10,7 +9,6 @@ pub struct Editor {
     pub(crate) saves: saves::Saves,
     pub(crate) failed: String,
     pub(crate) needs_refresh: bool,
-    inspection: Option<inspection::Inspection>,
     undo: Vec<String>,
     redo: Vec<String>,
     gesture_epoch: u64,
@@ -20,9 +18,6 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub(crate) fn inspecting(&self) -> bool {
-        self.inspection.is_some()
-    }
     pub(super) fn cancel_drag(&mut self) {
         self.gesture_epoch = self.gesture_epoch.wrapping_add(1);
     }

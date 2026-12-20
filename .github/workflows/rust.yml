@@ -46,25 +46,17 @@ jobs:
       - run: cargo clippy -p philoop-engine --locked --all-features --all-targets -- -D warnings
       - run: cargo build -p philoop-engine --locked --release --bins
       - run: cargo test -p philoop-engine --locked --release
-      - run: cargo build -p philoop-python --locked --release
-      - run: cargo test -p philoop-python --locked --release
-      - name: Check headless distribution and reviewed typed DSP
+      - name: Check headless distribution and offline tests
         shell: bash
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
-          export PHILOOP_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
           export PHILOOP_OUTPUT="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
           export PHILOOP_RENDER="$GITHUB_WORKSPACE/target/release/philoop-render$suffix"
           mkdir dist-audio
           cp audio/LICENSE-APACHE audio/LICENSE-MIT "target/release/philoop-render$suffix" "target/release/philoop-output$suffix" dist-audio/
           cargo run -p philoop-engine --locked --release --example audio_audit -- "$GITHUB_WORKSPACE/dist-audio"
-          cargo test -p philoop-engine --locked --release --test python_dsp -- --include-ignored
-          cargo test -p philoop-music --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical --test production -- --ignored
-          cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
-          cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cargo test -p philoop --locked --release --test playlist_agent typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |
@@ -84,9 +76,6 @@ jobs:
         run: |
           if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Remove interpreters from PATH' }
           ./tools/package.ps1 -Destination ./dist/Philoop
-          $env:PHILOOP_PYTHON_COMPILER = (Resolve-Path ./dist/Philoop/bin/philoop-python.exe).Path
-          cargo test --locked --release --bin philoop typed_python -- --ignored
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/package-paths.ps1 -Scratch ./dist/package-regression
       - if: runner.os == 'Linux'
         run: docker build -f audio/sandbox/Dockerfile .

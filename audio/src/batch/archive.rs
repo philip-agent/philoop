@@ -287,7 +287,7 @@ fn declarations(req: &Value) -> Result<Value> {
     for (name, node) in fields(&p["nodes"]) {
         let op = text(node, "op");
         ops.insert(op);
-        if matches!(op, "kernel" | "processor" | "plugin") {
+        if matches!(op, "kernel" | "plugin") {
             code.push(json!({"node":name,"op":op,"selected":selected.contains(name),
                 "path":node.get("source").unwrap_or(&node["path"]), "files":fields(&node["files"])}));
         }

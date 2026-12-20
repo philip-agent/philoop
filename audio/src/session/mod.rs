@@ -60,10 +60,6 @@ pub trait Effect: Send + std::any::Any {
     fn clone_stateless(&self) -> Option<Box<dyn Effect>> {
         None
     }
-    /// If present, must remain the same scheduled instance for this insert's lifetime.
-    fn scheduled(&mut self) -> Option<&mut crate::processor::Scheduled> {
-        None
-    }
     fn tick(&mut self, position: u64, input: Stereo) -> Stereo;
     fn reset(&mut self);
     /// Repeat started over at `position`. Keep ringing, as effects do at a
@@ -158,15 +154,6 @@ pub enum Edit {
         value: f32,
         ramp: u32,
     },
-    VoiceSchedule {
-        id: u64,
-        events: Vec<crate::processor::Event>,
-        balance: Vec<(u64, f32)>,
-    },
-    Schedule {
-        id: u64,
-        events: Vec<crate::processor::Event>,
-    },
     Bypass {
         id: u64,
     },
@@ -210,8 +197,6 @@ pub enum Fault {
     NonFinite,
     Underrun,
     WorkerLost,
-    ProcessorTrap,
-    ProcessorFuel,
 }
 
 /// Consistent snapshot at an output boundary. Position is the next frame.
@@ -585,7 +570,7 @@ impl Engine {
             let bus = &mut buses[i];
             let y = bus.tick(pos);
             if !finite(y) {
-                return Err(bus.fault().unwrap_or(Fault::NonFinite));
+                return Err(Fault::NonFinite);
             }
             if let Some(n) = buses[i].sends.as_ref().map(Vec::len) {
                 for k in 0..n {
@@ -712,10 +697,8 @@ pub struct Session {
     buses: BTreeMap<u64, usize>,
     /// Metered bus IDs and their render-side index.
     metered: BTreeMap<u64, usize>,
-    processor_budget: crate::processor::Budget,
     context: context::Plan,
     rate: u32,
-    schedules: BTreeMap<u64, Option<crate::processor::Spec>>,
     controls: BTreeMap<u64, BTreeMap<String, usize>>,
     media: Bank,
     visits: Arc<[[u64; 2]]>,
@@ -783,10 +766,8 @@ impl Session {
             events: BTreeMap::new(),
             buses: BTreeMap::new(),
             metered: BTreeMap::new(),
-            processor_budget: Default::default(),
             context: Default::default(),
             rate,
-            schedules: BTreeMap::new(),
             controls: BTreeMap::new(),
             media: Bank::new(rate, output != Output::Manual),
             visits: Arc::default(),
@@ -906,7 +887,6 @@ impl Session {
         let mut delta = BTreeMap::new();
         let mut added = BTreeMap::new();
         let mut changes = Vec::new();
-        let mut schedules = BTreeMap::new();
         let mut controls = BTreeMap::new();
         let mut meters = BTreeMap::new();
         let mut count = self.events.len();
@@ -957,26 +937,6 @@ impl Session {
                         .transpose()?;
                     changes.push(Change::Sends(src, resolved));
                 }
-                change @ (Edit::Schedule { .. } | Edit::VoiceSchedule { .. }) => {
-                    let (id, events, balance) = match change {
-                        Edit::Schedule { id, events } => (id, events, vec![]),
-                        Edit::VoiceSchedule {
-                            id,
-                            events,
-                            balance,
-                        } => (id, events, balance),
-                        _ => unreachable!(),
-                    };
-                    let spec = schedules
-                        .get(&id)
-                        .or_else(|| self.schedules.get(&id))
-                        .and_then(Option::as_ref)
-                        .context("no scheduled processor")?;
-                    let mut schedule = crate::processor::Schedule::new(spec, events)?;
-                    schedule.set_balance(balance)?;
-                    schedule.admit(&self.processor_budget)?;
-                    changes.push(Change::Schedule(index(&id)?, schedule));
-                }
                 Edit::Patch {
                     id,
                     previous,
@@ -990,24 +950,14 @@ impl Session {
                                 .context("Unknown previous patch bus")
                         })
                         .transpose()?;
-                    schedules.insert(id, None);
                     controls.insert(id, patch.controls().unwrap().names());
                     changes.push(Change::Insert(index(&id)?, Some(patch), prior));
                 }
                 Edit::Insert { id, mut effect } => {
-                    let scheduled = effect.scheduled();
-                    let spec = if let Some(s) = scheduled {
-                        s.admit(&self.processor_budget, self.rate)?;
-                        Some(s.spec().clone())
-                    } else {
-                        None
-                    };
-                    schedules.insert(id, spec);
                     controls.insert(id, effect.controls().map(|c| c.names()).unwrap_or_default());
                     changes.push(Change::Insert(index(&id)?, Some(effect), None))
                 }
                 Edit::Bypass { id } => {
-                    schedules.insert(id, None);
                     controls.insert(id, BTreeMap::new());
                     changes.push(Change::Insert(index(&id)?, None, None));
                 }
@@ -1072,22 +1022,17 @@ impl Session {
             let replacement = if (state.playing || state.starting)
                 && self.requested == self.stop.epoch()
                 && !self.boundaries.is_empty()
-                && (changes.iter().any(|c| {
-                    matches!(
-                        c,
-                        Change::Insert(..)
-                            | Change::Schedule(..)
-                            | Change::Mix(..)
-                            | Change::Sends(..)
-                    )
-                }) || (!delta.is_empty() && {
-                    let last = *self.boundaries.iter().max().unwrap();
-                    delta.iter().any(|(id, new)| {
-                        new.iter()
-                            .chain(self.events.get(id))
-                            .any(|e| e.start < last)
-                    })
-                })) {
+                && (changes
+                    .iter()
+                    .any(|c| matches!(c, Change::Insert(..) | Change::Mix(..) | Change::Sends(..)))
+                    || (!delta.is_empty() && {
+                        let last = *self.boundaries.iter().max().unwrap();
+                        delta.iter().any(|(id, new)| {
+                            new.iter()
+                                .chain(self.events.get(id))
+                                .any(|e| e.start < last)
+                        })
+                    })) {
                 Some(self.context.prepare(
                     self.rate,
                     &tree,
@@ -1146,7 +1091,6 @@ impl Session {
         self.buses.extend(added);
         self.metered.extend(meters);
         self.controls.extend(controls);
-        self.schedules.extend(schedules);
         for (id, event) in delta {
             if let Some(e) = event {
                 self.events.insert(id, e);

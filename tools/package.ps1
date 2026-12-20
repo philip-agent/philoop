@@ -31,7 +31,7 @@ try {
     # Musicians open philoop.exe. Every other program is a helper in bin.
     New-Item -ItemType Directory -Path (Join-Path $Out 'bin') | Out-Null
     [System.IO.File]::Copy((Join-Path $Release 'philoop.exe'), (Join-Path $Out 'philoop.exe'), $false)
-    foreach ($File in 'philoop-agent.exe', 'philoop-score.exe', 'philoop-render.exe', 'philoop-output.exe', 'philoop-python.exe') {
+    foreach ($File in 'philoop-agent.exe', 'philoop-score.exe', 'philoop-render.exe', 'philoop-output.exe') {
         [System.IO.File]::Copy((Join-Path $Release $File), (Join-Path $Out "bin/$File"), $false)
     }
     New-Item -ItemType Directory -Path (Join-Path $Out 'docs') | Out-Null
@@ -48,26 +48,18 @@ try {
             [System.IO.File]::Copy((Join-Path $Repo "$Component/$File"), (Join-Path $Out "$Component/$File"), $false)
         }
     }
-    $Templates = Join-Path $Out 'app/src/templates'
-    New-Item -ItemType Directory -Path $Templates | Out-Null
-    foreach ($File in 'bloom.json','rush.json','dusk.json','lift.json','cross.json','flare.py','veil.py') {
-        [System.IO.File]::Copy((Join-Path $Repo "app/src/templates/$File"), (Join-Path $Templates $File), $false)
-    }
     & (Join-Path $PSScriptRoot 'audit.ps1') -Package $Out
     foreach ($Tool in 'philoop-score.exe','philoop-render.exe') {
         & (Join-Path $Out "bin/$Tool") describe | Out-Null
         if ($LASTEXITCODE) { throw "Packaged $Tool discovery failed." }
     }
     $PreviousPackage = $env:PHILOOP_PACKAGE
-    $PreviousCompiler = $env:PHILOOP_PYTHON_COMPILER
     try {
         $env:PHILOOP_PACKAGE = $Out
-        $env:PHILOOP_PYTHON_COMPILER = Join-Path $Out 'bin/philoop-python.exe'
-        cargo test --locked --release --target $HostTriple --test native -- --include-ignored --skip native_proof_standalone --skip six_language_project
+        cargo test --locked --release --target $HostTriple --test native
         if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop or agent checks failed.' }
     } finally {
         $env:PHILOOP_PACKAGE = $PreviousPackage
-        $env:PHILOOP_PYTHON_COMPILER = $PreviousCompiler
     }
 } finally {
     if ($Flags) { [Environment]::SetEnvironmentVariable($Flags, $PreviousFlags) }

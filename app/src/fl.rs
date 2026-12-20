@@ -902,17 +902,17 @@ impl Studio {
         }
     }
 
-    /// Selects a mixer insert, `backing` for Master. Sound source and
-    /// controls and the Mixer's inspector show it.
+    /// Selects a mixer insert, `backing` for Master. The Mixer's
+    /// inspector shows it.
     pub(crate) fn select_insert(&mut self, key: &str) {
         if self.fl.insert != key {
             self.fl.insert = key.into();
-            self.cancel_inspection();
         }
     }
 
     /// The selected insert's place among the song's mixer strips, Master
     /// first.
+    #[cfg(test)]
     pub(crate) fn track(&self, s: &Song) -> usize {
         s.tracks
             .iter()

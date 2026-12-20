@@ -519,7 +519,6 @@ mod editing;
 mod fl;
 mod keys;
 mod pages;
-mod processors;
 mod shutdown;
 mod sync;
 mod timing;

@@ -2,7 +2,6 @@
 //! set of immutable visit checkpoints. PCM is never retained or substituted.
 //! Render-side restores use only the current route's preallocated snapshots.
 use super::*;
-use crate::processor::{reserve_budget, Program, Schedule, Scheduled, State};
 use std::{any::Any, collections::BTreeSet, sync::atomic::AtomicUsize};
 
 const MIB: usize = 1024 * 1024;
@@ -13,12 +12,21 @@ const CHUNK: u64 = 128;
 
 // Count snapshots until their last owner retires on the writer, including
 // queued and previous starts. Templates and the one temporary graph are
-// separate. Expensive guest modules and event arrays are shared by reference.
+// separate.
 pub(super) struct Reservation(Arc<AtomicUsize>, usize);
 impl Reservation {
     fn new(used: &Arc<AtomicUsize>, size: usize) -> Option<Self> {
-        reserve_budget(used, size, MAX_TOTAL, SeqCst)?;
-        Some(Self(used.clone(), size))
+        let mut current = used.load(SeqCst);
+        loop {
+            let next = current.checked_add(size)?;
+            if next > MAX_TOTAL {
+                return None;
+            }
+            match used.compare_exchange_weak(current, next, SeqCst, SeqCst) {
+                Ok(_) => return Some(Self(used.clone(), size)),
+                Err(seen) => current = seen,
+            }
+        }
     }
 }
 impl Drop for Reservation {
@@ -29,7 +37,6 @@ impl Drop for Reservation {
 
 pub(super) enum Blueprint {
     None,
-    Program(Program, Schedule),
     Delay(Vec<(usize, Stereo)>, u64, u64),
     Patch(Box<Patch>, Reservation),
     Stateless(Box<dyn Effect>),
@@ -39,10 +46,7 @@ pub(super) enum Blueprint {
 impl Blueprint {
     fn new(effect: &dyn Effect, used: &Arc<AtomicUsize>) -> Self {
         let any = effect as &dyn Any;
-        if let Some(s) = any.downcast_ref::<Scheduled>() {
-            let (program, schedule) = s.template();
-            Self::Program(program, schedule)
-        } else if let Some(d) = any.downcast_ref::<Delay>() {
+        if let Some(d) = any.downcast_ref::<Delay>() {
             let (taps, end, fade) = d.settings();
             Self::Delay(taps, end, fade)
         } else if let Some(p) = any.downcast_ref::<Patch>() {
@@ -61,7 +65,6 @@ impl Blueprint {
     }
     fn size(&self) -> usize {
         match self {
-            Self::Program(..) => 131072,
             Self::Delay(taps, ..) => {
                 std::mem::size_of_val(&taps[..])
                     + taps.iter().map(|p| p.0).max().unwrap_or(1) * size_of::<Stereo>()
@@ -70,13 +73,8 @@ impl Blueprint {
             _ => 0,
         }
     }
-    fn instantiate(&self, rate: u32) -> Result<Option<Box<dyn Effect>>> {
+    fn instantiate(&self, _rate: u32) -> Result<Option<Box<dyn Effect>>> {
         Ok(Some(match self {
-            Self::Program(p, schedule) => {
-                let mut s = p.scheduled(rate, vec![])?;
-                s.replace(&mut schedule.shared());
-                Box::new(s)
-            }
             Self::Delay(taps, end, fade) => Box::new(Delay::new(taps.clone(), *end, *fade)?),
             Self::Patch(p, _) => p.clone(),
             Self::Stateless(kernel) => {
@@ -104,12 +102,10 @@ pub(super) enum Update {
     Mix(usize, f32),
     Sends(usize, Option<Vec<(usize, f32)>>),
     Insert(usize, Blueprint),
-    Schedule(usize, Schedule),
 }
 
 enum Saved {
     Empty,
-    Guest(State),
     Delay(Delay),
     Patch(crate::graph::Graph),
 }
@@ -126,9 +122,7 @@ impl Snapshot {
                 continue;
             };
             let any = effect as &dyn Any;
-            inserts.push(if let Some(s) = any.downcast_ref::<Scheduled>() {
-                Saved::Guest(s.checkpoint()?)
-            } else if let Some(d) = any.downcast_ref::<Delay>() {
+            inserts.push(if let Some(d) = any.downcast_ref::<Delay>() {
                 Saved::Delay(d.clone())
             } else if let Some(p) = any.downcast_ref::<Patch>() {
                 Saved::Patch(p.graph.history())
@@ -152,7 +146,6 @@ impl Snapshot {
                 let any = effect as &mut dyn Any;
                 match state {
                     Saved::Empty => {}
-                    Saved::Guest(s) => any.downcast_mut::<Scheduled>().unwrap().restore(s),
                     Saved::Delay(d) => any.downcast_mut::<Delay>().unwrap().resume(d),
                     Saved::Patch(p) => {
                         let live = any.downcast_mut::<Patch>().unwrap();
@@ -218,7 +211,6 @@ impl Plan {
                         .as_deref()
                         .map_or(Blueprint::None, |e| Blueprint::new(e, &self.templates)),
                 )),
-                Change::Schedule(i, lanes) => Some(Update::Schedule(*i, lanes.shared())),
                 // Control edits are one-shot live changes, not score automation.
                 _ => None,
             })
@@ -247,11 +239,6 @@ impl Plan {
                 Update::Mix(i, mix) => std::mem::swap(&mut self.tracks[*i].wet, mix),
                 Update::Sends(i, sends) => std::mem::swap(&mut self.tracks[*i].sends, sends),
                 Update::Insert(i, insert) => std::mem::swap(&mut self.tracks[*i].insert, insert),
-                Update::Schedule(i, schedule) => {
-                    if let Blueprint::Program(_, current) = &mut self.tracks[*i].insert {
-                        std::mem::swap(current, schedule);
-                    }
-                }
             }
         }
     }

@@ -15,21 +15,7 @@ fn command(root: &Path, bin: &str, args: &[&str]) -> Result<String> {
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = root.parent().context("missing Philoop root")?;
-    let tracked = command(
-        workspace,
-        "git",
-        &[
-            "ls-files",
-            "-z",
-            "--",
-            "music",
-            "audio/src/processor/reed.json",
-            "tests/fixtures/processors/fold.json",
-            "tests/fixtures/processors/pulse.*",
-            "tests/fixtures/processors/shimmer.*",
-        ],
-    )?;
-    let mut retained = vec![];
+    let tracked = command(workspace, "git", &["ls-files", "-z", "--", "music"])?;
     let mut release = vec![];
     for name in tracked.split_terminator('\0') {
         let lower = name.to_ascii_lowercase();
@@ -37,24 +23,9 @@ fn main() -> Result<()> {
         ensure!(!path.is_symlink(), "unexpected symlink {name}");
         let text =
             fs::read_to_string(&path).with_context(|| format!("unexpected binary {name}"))?;
-        if lower.ends_with(".py") {
-            ensure!(
-                matches!(
-                    name,
-                    "tests/fixtures/processors/pulse.py" | "tests/fixtures/processors/shimmer.py"
-                ),
-                "unexpected source {name}"
-            );
-            let spec: Value =
-                serde_json::from_str(&fs::read_to_string(path.with_extension("json"))?)?;
-            ensure!(
-                spec["language"] == "python" && spec["source"] == text.replace("\r\n", "\n"),
-                "fixture mismatch {name}"
-            );
-            retained.push(name);
-        }
         ensure!(
             ![
+                ".py",
                 ".whl",
                 ".pyz",
                 ".pyc",
@@ -74,10 +45,7 @@ fn main() -> Result<()> {
         if !name.ends_with(".md") {
             let folded = text.to_ascii_lowercase();
             ensure!(
-                folded
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .all(|word| !word.contains("philoop_python")
-                        || word == "philoop_python_compiler"),
+                !folded.contains("philoop_python"),
                 "unexpected Python bridge in {name}"
             );
             for bad in [
@@ -103,27 +71,18 @@ fn main() -> Result<()> {
                 || name.ends_with(".toml")
                 || name.ends_with(".lock")
             {
-                for line in folded.lines().filter(|l| l.contains("python")) {
-                    ensure!(
-                        matches!(name, "music/src/program.rs" | "music/src/workspace.rs")
-                            && (line.contains("language::python")
-                                || line.contains("\"python\"")
-                                || line.contains("philoop_python_compiler")),
-                        "review runtime reference {name}: {line}"
-                    );
+                if let Some(line) = folded.lines().find(|l| l.contains("python")) {
+                    anyhow::bail!("review runtime reference {name}: {line}");
                 }
             }
         }
         if name.starts_with("music/docs/")
-            || name == "audio/src/processor/reed.json"
-            || name.starts_with("tests/fixtures/processors/")
             || name.starts_with("music/LICENSE-")
             || name == "music/README.md"
         {
             release.push(name);
         }
     }
-    ensure!(retained.len() == 2, "missing typed fixtures");
     let tree = command(
         root,
         "cargo",
@@ -145,9 +104,18 @@ fn main() -> Result<()> {
         .collect();
     for name in &deps {
         ensure!(
-            !["python", "pyo3", "maturin", "numpy", "pybind"]
-                .iter()
-                .any(|s| name.to_lowercase().contains(s)),
+            ![
+                "python",
+                "pyo3",
+                "maturin",
+                "numpy",
+                "pybind",
+                "waspy",
+                "wasmi",
+                "wasmparser"
+            ]
+            .iter()
+            .any(|s| name.to_lowercase().contains(s)),
             "unexpected dependency {name}"
         );
     }
@@ -202,7 +170,7 @@ fn main() -> Result<()> {
             "discovery failed"
         );
     }
-    let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps,"typed_dsp":retained,"release":files});
+    let report = json!({"tracked":tracked.split_terminator('\0').count(),"dependencies":deps,"release":files});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

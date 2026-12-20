@@ -94,7 +94,6 @@ enum SlotAct {
     Delete,
     Up,
     Down,
-    Open,
 }
 
 /// What a strip's right-click menu asked for.
@@ -442,8 +441,6 @@ fn slot_menu(
         item(ui, "delete", "Delete", true, SlotAct::Delete);
         item(ui, "up", "Move up", up, SlotAct::Up);
         item(ui, "down", "Move down", down, SlotAct::Down);
-        ui.separator();
-        item(ui, "open", "Open controls…", true, SlotAct::Open);
     } else {
         for (kind, label) in EFFECTS {
             item(ui, kind, label, true, SlotAct::Add(kind));
@@ -1509,7 +1506,7 @@ impl Studio {
                 for i in 0..FX_SLOTS {
                     let (at, _) = ui.allocate_exact_size(vec2(w, slot_h), Sense::hover());
                     slot_rects.push((i, at));
-                    self.slot(ui, s, &key, track.slots[i].as_ref(), i, at);
+                    self.slot(ui, &key, track.slots[i].as_ref(), i, at);
                 }
             });
 
@@ -1546,7 +1543,7 @@ impl Studio {
 
     /// One fixed FX slot (`0..25`): `▸` menu, effect name or italic `"Slot N"`,
     /// per-slot wet/dry mix knob, enable light, drag-and-drop & `Shift+wheel`.
-    fn slot(&mut self, ui: &mut Ui, s: &Song, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
+    fn slot(&mut self, ui: &mut Ui, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
         let n = i + 1;
         let id = Id::new(("mixer-slot", key, i));
         let row = ui.interact(r, id, Sense::click_and_drag());
@@ -1714,11 +1711,6 @@ impl Studio {
             self.fl.mixer.slot_drag = Some((key.to_owned(), i));
         }
 
-        // Click a filled slot name to open Sound source & controls while stopped.
-        if row.clicked() && slot.is_some() {
-            self.open_sound_controls(s);
-        }
-
         // Slot `▸` or right-click menu.
         let popup = id.with("popup");
         if open.clicked() || row.secondary_clicked() {
@@ -1777,16 +1769,7 @@ impl Studio {
                     "slot": n
                 }));
             }
-            Some(SlotAct::Open) => self.open_sound_controls(s),
             _ => {}
-        }
-    }
-
-    fn open_sound_controls(&mut self, s: &Song) {
-        if !self.playing && !self.pending() && !self.agent.running {
-            self.inspect_sound(s);
-        } else {
-            self.status = "Stop playback to open the sound's source and controls.".into();
         }
     }
 

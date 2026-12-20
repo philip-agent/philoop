@@ -10,5 +10,5 @@ Follow the [shared editing, verification and review guidance](../AGENTS.md).
 * Verify trusted input hashes and expected tokens before editing. Save standalone copies with `save_workspace` when preserving an earlier state.
 * Use the same expected workspace token throughout a proposal. Never auto-retry a conflict. Follow changes or poll a native Session, inspect peer edits and reconsider. Test selective Undo after reconnecting.
 * Compare identical frame intervals and stems. Test raw preview against fresh render and check unchanged regions. Level matching is for listening. Test Stop during preparation independently from emitted-frame continuity.
-* Prefer manual output and synthetic file-only rehearsal. Devices need explicit intent. Protect private workspaces, archives, builds and recordings. Only build reviewed isolated source. Typed Python is optional DSP input only.
+* Prefer manual output and synthetic file-only rehearsal. Devices need explicit intent. Protect private workspaces, archives, builds and recordings.
 * Keep score edits reversible, call arrange after changing a graph and preserve generated nodes. Record applied visits, calibration uncertainty and reasons for a punch. See the [score contract](docs/arrangement.md) and the music library backlog in `music/TASKS.md` in the source checkout.

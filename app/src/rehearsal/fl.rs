@@ -298,10 +298,6 @@ fn the_view_options_and_help_menus_reach_their_windows_and_dialogs() {
     menu(&mut d, "OPTIONS", "harness");
     assert!(d.app.dialog == Dialog::Harness);
     d.key(Key::Escape, Modifiers::NONE);
-    d.wait(|a| !a.bridge.unsettled());
-    menu(&mut d, "OPTIONS", "sound-source");
-    d.wait(|a| a.dialog == Dialog::Sources);
-    d.key(Key::Escape, Modifiers::NONE);
     // HELP.
     menu(&mut d, "HELP", "about");
     assert!(d.app.dialog == Dialog::About);

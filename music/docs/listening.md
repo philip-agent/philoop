@@ -8,7 +8,7 @@ when comparing the same signal across versions. `analyze` reports
 
 To park an alternative, remove its instrument ID from the track assignment. Its notes, declaration and verified pins stay in the editable revision. Reassign it to hear it again. The native session prepares all assigned instruments including idle ones. Independent Batch playback lowers only the graph reachable from the requested targets (defaulting to the project output). A requested native-only branch still requires native playback. Input verification covers the full revision in either case.
 
-Use a workspace path and expected token or a sealed revision path and expected ID. Native preview warms from frame zero, returns raw frame-major stereo arrays and limits the requested interval to one million frames. Pass authorized identities for isolated processors. Edits in preview are temporary. The following requests use the production example.
+Use a workspace path and expected token or a sealed revision path and expected ID. Native preview warms from frame zero, returns raw frame-major stereo arrays and limits the requested interval to one million frames. Edits in preview are temporary. The following requests use the production example.
 
 ~~~json
 {"op":"preview","expected":"TOKEN","region":"answer","targets":["score/mix","score/stem/lead","score/track/lead"]}
@@ -27,4 +27,4 @@ With `philoop-score`, native `render` or `export` writes a stereo WAV at `out`. 
 
 For independent Batch execution, supply `engine` (the absolute path to the trusted `philoop-render` executable) and `store` (a working directory). Use `render` for a full project and a persistent run manifest. Use `preview` for a frame range. Pass optional targets, fresh or a base manifest for reuse. Inputs are verified and staged in a private temporary directory. Custom masters, graph automation and pinned plugins use this route. Executables and plugins are trusted. Keep untrusted files in declaration-only inspection.
 
-`play_graph` returns an independent project and its authorization digest. It expands a compiled instrument into one processor Stage per lane plus a mix, with source, archive and events. Approve exact processor identities before this operation. Run these stages with the Philoop library and executable built together in the Philoop workspace. Registered native instruments need the native path. Use [`bundle`](authoring.md#listen-save-and-hand-off) to keep a listening copy and the editable revision together.
+`play_graph` returns an independent project containing only the nodes reachable from the requested targets. Registered native instruments need the native path.
