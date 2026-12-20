@@ -88,5 +88,15 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     assert_eq!(updated["token"], edited["token"]);
     assert_eq!(updated["score"]["tracks"]["backing"]["gain"], 0.5);
     same_access(&reopened, &copy_ordinary)?;
+
+    // A rollback journal beside the song belongs to another writer or a
+    // crash. SQLite would roll it back onto a new file, so saving over the
+    // song stops and leaves both as they were.
+    let journal = copy_dir.path().join("saved.phlp-journal");
+    fs::write(&journal, b"another writer's journal")?;
+    let saved = fs::read(&reopened)?;
+    assert!(save_workspace(&db, &reopened, true, true).is_err());
+    assert_eq!(fs::read(&reopened)?, saved);
+    assert_eq!(fs::read(&journal)?, b"another writer's journal");
     Ok(())
 }
