@@ -8,9 +8,10 @@
 //!   the `.pact` bundle so it looks and feels like a bespoke instrument on every OS.
 //! - **OAC (`oac_spec::ViewSpec`)** is strictly for AI agents to inspect/control
 //!   plugins and synthesize temporary focused task surfaces on demand.
-use oac_spec::Manifest;
+use oac_spec::{CapStyle, ControlSkin, Manifest, Palette as OacPalette, ThemeSpec};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 fn default_true() -> bool {
     true
@@ -515,6 +516,113 @@ fn validate_node(node: &FaceplateNode, manifest: &Manifest) -> Result<(), String
     }
 }
 
+fn map_knob_style(style: KnobStyle) -> CapStyle {
+    match style {
+        KnobStyle::Beveled => CapStyle::Beveled,
+        KnobStyle::Hardware | KnobStyle::Vintage => CapStyle::Hardware,
+        KnobStyle::NeonRing => CapStyle::RingOnly,
+        KnobStyle::Flat => CapStyle::Flat,
+    }
+}
+
+fn collect_knob_skins(
+    node: &FaceplateNode,
+    corner_radius: f32,
+    first_knob: &mut Option<ControlSkin>,
+    skins: &mut BTreeMap<String, ControlSkin>,
+) {
+    match node {
+        FaceplateNode::Knob {
+            param,
+            style,
+            color,
+            ticks,
+            ..
+        } => {
+            let skin = ControlSkin {
+                cap: map_knob_style(*style),
+                sweep_degrees: 270.0,
+                arc_width: if matches!(style, KnobStyle::NeonRing) {
+                    3.5
+                } else {
+                    3.0
+                },
+                tick_marks: *ticks || matches!(style, KnobStyle::Vintage),
+                corner_radius,
+                accent_override: color.clone(),
+            };
+            if first_knob.is_none() {
+                *first_knob = Some(ControlSkin {
+                    accent_override: None,
+                    ..skin.clone()
+                });
+            }
+            skins.insert(format!("param:{param}"), skin);
+        }
+        FaceplateNode::Row { children, .. }
+        | FaceplateNode::Column { children, .. }
+        | FaceplateNode::Grid { children, .. }
+        | FaceplateNode::Section { children, .. } => {
+            for child in children {
+                collect_knob_skins(child, corner_radius, first_knob, skins);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl FaceplateSpec {
+    /// Derive a modular OAC Layer 3 [`ThemeSpec`] from this monolithic faceplate's
+    /// palette and knob finishes so any OAC-compatible host can render dynamic
+    /// Agent Views (`ViewSpec`) in this plugin's visual identity.
+    pub fn to_oac_theme(&self, manifest: &Manifest) -> ThemeSpec {
+        let s = &self.style;
+        let corner_radius = s.corner_radius.clamp(0.0, 18.0);
+        let mut first_knob = None;
+        let mut control_skins = BTreeMap::new();
+        collect_knob_skins(
+            &self.body,
+            corner_radius,
+            &mut first_knob,
+            &mut control_skins,
+        );
+        let default_control = first_knob.unwrap_or(ControlSkin {
+            cap: CapStyle::Beveled,
+            sweep_degrees: 270.0,
+            arc_width: 3.0,
+            tick_marks: false,
+            corner_radius,
+            accent_override: None,
+        });
+        control_skins
+            .entry("knob".into())
+            .or_insert_with(|| default_control.clone());
+        ThemeSpec {
+            id: format!("{}.theme", manifest.id),
+            name: manifest.name.clone(),
+            palette: OacPalette {
+                background: s.bg_bottom.clone(),
+                background_top: Some(s.bg_top.clone()),
+                panel: s.surface.clone(),
+                border: s.border.clone(),
+                accent: s.accent.clone(),
+                accent_secondary: s.accent_alt.clone(),
+                text: s.text.clone(),
+                muted: s.muted.clone(),
+                warn: "#e25d5d".into(),
+                meter_low: "#4ec26b".into(),
+                meter_mid: s.accent_alt.clone(),
+                meter_high: "#e25050".into(),
+                glow: s.glow,
+            },
+            spacing: 8.0,
+            font_scale: 1.0,
+            default_control,
+            control_skins,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,6 +736,33 @@ mod tests {
             },
         };
         fp.validate(&manifest).unwrap();
+        let derived = fp.to_oac_theme(&manifest);
+        derived.validate().unwrap();
+        assert_eq!(derived.palette.accent, fp.style.accent);
+        assert_eq!(
+            derived.palette.background_top.as_deref(),
+            Some(fp.style.bg_top.as_str())
+        );
+        assert_eq!(
+            derived.skin_for_control(None, Some("weight/drive")).cap,
+            CapStyle::Hardware
+        );
+        assert!(
+            derived
+                .skin_for_control(None, Some("weight/drive"))
+                .tick_marks
+        );
+        assert_eq!(
+            derived.skin_for_control(None, Some("tail/decay")).cap,
+            CapStyle::RingOnly
+        );
+        assert_eq!(
+            derived
+                .skin_for_control(None, Some("tail/decay"))
+                .accent_override
+                .as_deref(),
+            Some("#ffb84d")
+        );
         let json = serde_json::to_string(&fp).unwrap();
         let parsed: FaceplateSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, fp);

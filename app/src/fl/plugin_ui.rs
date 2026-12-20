@@ -60,6 +60,7 @@ pub(super) fn philoop_oac_theme() -> ThemeSpec {
         name: "Philoop FL Dark".into(),
         palette: Palette {
             background: "#21272b".into(),
+            background_top: None,
             panel: "#2f3539".into(),
             border: "#454d52".into(),
             accent: "#f39c3d".into(),
@@ -70,6 +71,7 @@ pub(super) fn philoop_oac_theme() -> ThemeSpec {
             meter_low: "#4ec26b".into(),
             meter_mid: "#e5b83b".into(),
             meter_high: "#e25050".into(),
+            glow: false,
         },
         spacing: 8.0,
         font_scale: 1.0,
@@ -114,10 +116,11 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Cached manifest and optional monolithic faceplate parsed from a verified
-/// `.pact` bundle on disk.
+/// Cached manifest, mandatory modular OAC theme, and optional monolithic
+/// faceplate parsed from a verified `.pact` bundle on disk.
 struct CachedBundle {
     manifest: Manifest,
+    theme: ResolvedTheme,
     ui: Option<FaceplateSpec>,
 }
 
@@ -145,17 +148,24 @@ impl State {
         self.graph_search.clear();
     }
 
-    /// Load & cache a `.pact` bundle's manifest + optional faceplate by `(song_root, rel_path)`.
+    /// Load & cache a `.pact` bundle's manifest, modular OAC theme, and optional
+    /// faceplate by `(song_root, rel_path)`.
     fn load(&mut self, root: &Path, rel: &str) -> Result<&CachedBundle, String> {
         let key = (root.to_path_buf(), rel.to_owned());
         if !self.bundles.contains_key(&key) {
             let full = root.join(rel);
             let bundle: PluginBundle =
                 pact::load_bundle(&full).map_err(|e| format!("Could not load {rel}: {e:#}"))?;
+            let theme = if bundle.theme.id == "oac.default" {
+                self.theme.clone()
+            } else {
+                ResolvedTheme::from_spec(bundle.theme)
+            };
             self.bundles.insert(
                 key.clone(),
                 CachedBundle {
                     manifest: bundle.manifest,
+                    theme,
                     ui: bundle.ui,
                 },
             );
@@ -222,8 +232,8 @@ impl Studio {
             return;
         };
 
-        let (manifest, faceplate_opt) = match self.fl.plugins.load(root, rel) {
-            Ok(b) => (b.manifest.clone(), b.ui.clone()),
+        let (manifest, plugin_theme, faceplate_opt) = match self.fl.plugins.load(root, rel) {
+            Ok(b) => (b.manifest.clone(), b.theme.clone(), b.ui.clone()),
             Err(err) => {
                 ui.label(RichText::new(err).color(ORANGE));
                 return;
@@ -250,22 +260,42 @@ impl Studio {
         let mut switch_cmd: Option<Value> = None;
 
         // Only show a dismiss banner when an agent OAC View is active —
-        // never clutter monolithic or headless default windows!
+        // styled with the plugin's own mandatory modular OAC theme!
         if let SurfaceMode::AgentOac(av) = &mode {
+            let radius = plugin_theme
+                .spec
+                .default_control
+                .corner_radius
+                .round()
+                .clamp(2.0, 12.0) as u8;
             Frame::NONE
-                .fill(blend(PILL_BG, ORANGE, 0.14))
-                .stroke(Stroke::new(1.0_f32, ORANGE))
-                .corner_radius(CornerRadius::same(4))
+                .fill(blend(plugin_theme.panel, plugin_theme.accent, 0.16))
+                .stroke(Stroke::new(1.0_f32, plugin_theme.accent))
+                .corner_radius(CornerRadius::same(radius.min(6)))
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let badge = format!("✦ {}", av.title);
-                        let lbl = ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
+                        let lbl = ui.label(
+                            RichText::new(&badge)
+                                .strong()
+                                .size(12.0)
+                                .color(plugin_theme.text),
+                        );
                         self.pages
                             .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let back_label = if has_faceplate { "Plugin UI" } else { "Back" };
-                            let back = view_pill(ui, back_label, false, false);
+                            let back = ui.add(
+                                Button::new(
+                                    RichText::new(back_label)
+                                        .size(11.0)
+                                        .color(plugin_theme.text),
+                                )
+                                .fill(plugin_theme.background)
+                                .stroke(Stroke::new(1.0_f32, plugin_theme.border))
+                                .corner_radius(CornerRadius::same(3)),
+                            );
                             self.pages
                                 .probe(&format!("pact-view-{id}-back"), back.rect.center());
                             if back.clicked() {
@@ -307,12 +337,11 @@ impl Studio {
                     telemetry: &telemetry,
                     probe_prefix: &prefix,
                 };
-                let theme = self.fl.plugins.theme.clone();
                 let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
                 let mut probe_cb = |name: &str, at: Pos2| {
                     recorded_probes.push((name.to_owned(), at));
                 };
-                let acts = render_view(ui, view, &state, &theme, Some(&mut probe_cb));
+                let acts = render_view(ui, view, &state, &plugin_theme, Some(&mut probe_cb));
                 for (name, at) in recorded_probes {
                     self.pages.probe(&name, at);
                 }
@@ -770,31 +799,4 @@ impl Studio {
                 });
         }
     }
-}
-
-fn view_pill(ui: &mut Ui, label: &str, active: bool, accent: bool) -> Response {
-    let fill = if active && accent {
-        blend(PILL_ACTIVE, ORANGE, 0.30)
-    } else if active {
-        PILL_ACTIVE
-    } else {
-        PILL_BG
-    };
-    let border = if active && accent {
-        ORANGE
-    } else if active {
-        LIT
-    } else {
-        CARD_LINE
-    };
-    ui.add(
-        Button::new(
-            RichText::new(label)
-                .size(11.0)
-                .color(if active { WHITE } else { CAPTION }),
-        )
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(3)),
-    )
 }

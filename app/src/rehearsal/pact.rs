@@ -65,6 +65,7 @@ fn write_pact(dir: &std::path::Path, file_name: &str, src: &str, ui: Option<Valu
         let fp: philoop_engine::pact::spec::FaceplateSpec =
             serde_json::from_value(raw_ui).expect("parse faceplate fixture");
         fp.validate(&compiled.manifest).expect("validate faceplate");
+        compiled.bundle.theme = fp.to_oac_theme(&compiled.manifest);
         compiled.bundle.ui = Some(fp);
     }
     let path = dir.join(file_name);
@@ -221,7 +222,15 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected brighten tool to add 6 dB drive: {old_drive} -> {new_drive}"
     );
 
-    // 5. Push a custom Agent Just-In-Time OAC View -> window displays `✦ Bass Punch` badge.
+    // 5. Close the channel window first, then push an Agent Just-In-Time OAC View ->
+    // Philoop automatically opens & foregrounds `Win::Channel("acid-sub")` with `✦ Bass Punch`!
+    d.app.close_window(Win::Channel("acid-sub".into()));
+    d.frame(vec![]);
+    assert!(!d
+        .app
+        .fl
+        .windows
+        .is_visible(&Win::Channel("acid-sub".into())));
     let t = token(&d);
     d.app.fl_edit_later(json!({
         "op": "plugin_view",
@@ -239,9 +248,21 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         }
     }));
     settle(&mut d, &t);
-    for _ in 0..3 {
+    for _ in 0..4 {
         d.frame(vec![]);
     }
+    assert!(
+        d.app
+            .fl
+            .windows
+            .is_visible(&Win::Channel("acid-sub".into())),
+        "pushing plugin_view should automatically open the channel window"
+    );
+    assert_eq!(
+        d.app.fl.windows.focused(),
+        Some(&Win::Channel("acid-sub".into())),
+        "pushing plugin_view should bring the channel window to the foreground"
+    );
     let jit_texts = texts(&mut d);
     assert!(
         jit_texts.iter().any(|s| s == "✦ Bass Punch")
@@ -322,6 +343,48 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     assert!(
         new_boost > old_boost + 1.0,
         "expected Stock UI boost knob drag in Win::Effect to raise gain: {old_boost} -> {new_boost}"
+    );
+
+    // 9. Close `Win::Effect("gain-drive")`, then push an Agent OAC View on the effect ->
+    // Philoop automatically opens & foregrounds `Win::Effect("gain-drive")`!
+    d.app.close_window(Win::Effect("gain-drive".into()));
+    d.frame(vec![]);
+    assert!(!d
+        .app
+        .fl
+        .windows
+        .is_visible(&Win::Effect("gain-drive".into())));
+    let t = token(&d);
+    d.app.fl_edit_later(json!({
+        "op": "plugin_view",
+        "effect": "gain-drive",
+        "view": {
+            "id": "fx-boost",
+            "title": "Boost Trim",
+            "root": {
+                "node": "layout",
+                "kind": "row",
+                "children": [
+                    {"node": "control", "kind": "knob", "param": "drive/boost"}
+                ]
+            }
+        }
+    }));
+    settle(&mut d, &t);
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    assert!(
+        d.app
+            .fl
+            .windows
+            .is_visible(&Win::Effect("gain-drive".into())),
+        "pushing plugin_view on an effect should automatically open Win::Effect"
+    );
+    assert_eq!(
+        d.app.fl.windows.focused(),
+        Some(&Win::Effect("gain-drive".into())),
+        "pushing plugin_view on an effect should foreground Win::Effect"
     );
 }
 

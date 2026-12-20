@@ -13,7 +13,7 @@
    - When `redistributable: true` (default for custom, open, vibe-coded, and promo cores), the self-contained `.pact` bundle embeds directly inside a DAW project (e.g., `Plugins/<slug>.pact` inside `.phlp`) and plays bit-identically on Windows, macOS, and Linux with zero installation.
    - When `redistributable: false` (commercial/licensed indie cores installed locally), hosts store a lightweight `CoreRef` (`id`, `version`, `wasm_sha256`, optional `frozen_stem`) instead of copying the binary into shared projects.
 4. **Deterministic & Bit-Identical:** Live playback, offline rendering, and cross-OS project reloads produce bit-identical stereo float output (`NaN` canonicalization + deterministic `"pact_math"` `libm` imports + zero wall-clock/WASI nondeterminism).
-5. **Optional Portable Monolithic Faceplate (`FaceplateSpec`):** DSP cores remain pure sandboxed `.wasm` with zero OS GUI syscalls, while a `.pact` bundle may optionally carry a bespoke plugin-owned monolithic `ui` (`FaceplateSpec` — custom gradient chassis, recessed reactive envelope/waveshaper/filter/meter displays, custom hardware/neon/vintage knobs, LEDs, and typography) loaded deterministically by the host just like VST3/CLAP faceplates. Headless cores without `ui` fall back cleanly to the host's Stock UI, while **OAC** remains strictly the AI-agent control & dynamic micro-UI layer.
+5. **Mandatory Modular Style (`theme`) & Optional Monolithic Faceplate (`FaceplateSpec`):** DSP cores remain pure sandboxed `.wasm` with zero OS GUI syscalls. Every PACT v1 bundle **MUST** include a validated modular OAC Layer 3 `theme` (`ThemeSpec` — palette, gradient stops, and modular knob/control skins) so any OAC-compatible DAW renders dynamic Agent Views (`ViewSpec`) in the plugin's visual identity. Bundles may also optionally carry a bespoke monolithic `ui` (`FaceplateSpec`) loaded deterministically by the host; when `ui` is supplied, `theme` can be derived automatically from it via `FaceplateSpec::to_oac_theme`. Headless cores without `ui` fall back cleanly to the host's Stock UI, while **OAC** remains strictly the AI-agent control & dynamic micro-UI layer.
 
 ---
 
@@ -96,6 +96,12 @@ Events passed to `pact_process` are tightly packed, little-endian 24-byte record
   "redistributable": true,
   "source_language": "pact",
   "source": "plugin \"Acid Sub\" { ... }",
+  "theme": {
+    "id": "org.pact.acid-sub.theme",
+    "name": "Acid Sub",
+    "palette": { "background": "#191e2a", "background_top": "#0f1219", "panel": "#1d2331", "border": "#30394d", "accent": "#ff6b2b", "accent_secondary": "#ffc145", "text": "#eef2f8", "muted": "#8a95aa", "warn": "#e25d5d", "meter_low": "#4ec26b", "meter_mid": "#ffc145", "meter_high": "#e25050", "glow": true },
+    "default_control": { "cap": "hardware", "sweep_degrees": 270, "arc_width": 3.0, "tick_marks": true, "corner_radius": 8.0 }
+  },
   "default_state": { "params": { "filter/cutoff": 2400.0 } },
   "ui": {
     "width": 540,

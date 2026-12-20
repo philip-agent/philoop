@@ -134,6 +134,7 @@ pub fn inspect_bundle(
         "redistributable": bundle.redistributable,
         "wasm_sha256": bundle.wasm_sha256,
         "manifest": &bundle.manifest,
+        "theme": &bundle.theme,
         "params": Value::Object(param_values),
         "state": current_state,
         "has_source": bundle.source.is_some(),

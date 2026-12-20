@@ -8,8 +8,8 @@
 pub mod theme;
 
 use egui::{
-    pos2, vec2, Align, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2,
-    Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2, Align, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout, Margin, Mesh,
+    Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use oac_spec::{
     CapStyle, ControlKind, ControlSize, ControlSkin, Emphasis, LayoutKind, Manifest, ParamKind,
@@ -79,8 +79,42 @@ pub fn render_view(
         seq: 0,
     };
     ui.push_id(("oac-view", &view.id, state.probe_prefix), |ui| {
-        ui.spacing_mut().item_spacing = vec2(theme.spacing, theme.spacing);
-        ctx.node(ui, &view.root);
+        let radius = theme
+            .spec
+            .default_control
+            .corner_radius
+            .round()
+            .clamp(0.0, 18.0) as u8;
+        let bg_fill = theme.background_top.unwrap_or(theme.background);
+        let mut frame = Frame::NONE
+            .fill(bg_fill)
+            .stroke(stroke(1.0, theme.border))
+            .corner_radius(CornerRadius::same(radius))
+            .inner_margin(Margin::same(10))
+            .begin(ui);
+        let grad_slot = frame.content_ui.painter().add(Shape::Noop);
+        {
+            let ui = &mut frame.content_ui;
+            ui.spacing_mut().item_spacing = vec2(theme.spacing, theme.spacing);
+            ctx.node(ui, &view.root);
+        }
+        let resp = frame.end(ui);
+        if let Some(top) = theme.background_top {
+            if top != theme.background {
+                let inner = resp.rect.shrink(1.0);
+                if inner.is_positive() {
+                    let mut mesh = Mesh::default();
+                    let base = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(inner.left_top(), top);
+                    mesh.colored_vertex(inner.right_top(), top);
+                    mesh.colored_vertex(inner.right_bottom(), theme.background);
+                    mesh.colored_vertex(inner.left_bottom(), theme.background);
+                    mesh.add_triangle(base, base + 1, base + 2);
+                    mesh.add_triangle(base, base + 2, base + 3);
+                    ui.painter().set(grad_slot, Shape::mesh(mesh));
+                }
+            }
+        }
     });
     actions
 }
@@ -320,7 +354,7 @@ impl RenderCtx<'_, '_> {
         emphasis: Emphasis,
         skin_slot: Option<&str>,
     ) {
-        let skin = self.theme.skin(skin_slot).clone();
+        let skin = self.theme.skin_for_control(skin_slot, param).clone();
         let accent = self.theme.accent_for(emphasis, &skin);
         match kind {
             ControlKind::Button => {

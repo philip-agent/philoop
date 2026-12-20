@@ -2,11 +2,12 @@
 //! DAW project (such as `.phlp`) and travels cleanly across Windows, macOS, and Linux.
 //!
 //! A bundle ALWAYS carries the compiled `.wasm` binary (and its SHA-256) and
-//! optionally carries editable source, a bespoke monolithic faceplate (`ui`),
-//! baked `default_state`, and small audio assets (e.g., wavetables or impulse
-//! responses). Dynamic AI-managed Views live strictly in the OAC control plane
-//! rather than statically inside `.pact` bundles.
-use crate::{abi::MAX_WASM_BYTES, FaceplateSpec, Manifest};
+//! a mandatory modular OAC Layer 3 style (`theme: ThemeSpec`) so any
+//! OAC-compatible host can render dynamic Agent Views in the plugin's visual
+//! identity. It optionally carries editable source, a bespoke monolithic
+//! faceplate (`ui`), baked `default_state`, and small audio assets (e.g.,
+//! wavetables or impulse responses).
+use crate::{abi::MAX_WASM_BYTES, FaceplateSpec, Manifest, ThemeSpec};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -54,6 +55,12 @@ pub struct PluginBundle {
     pub source_language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Mandatory modular OAC Layer 3 style (`ThemeSpec`) for this PACT plugin.
+    /// Every `.pact` bundle ships a validated modular theme so any OAC host can
+    /// render dynamic Agent Views (`ViewSpec`) matching the plugin's brand palette
+    /// and knob/control skins.
+    #[serde(default)]
+    pub theme: ThemeSpec,
     /// Optional bespoke monolithic plugin UI owned by the plugin itself and
     /// loaded deterministically by hosts (analogous to VST3/CLAP faceplates,
     /// but portable, sandboxed, and embedded in the bundle).
@@ -83,6 +90,11 @@ impl PluginBundle {
                 wasm.len()
             ));
         }
+        let theme = ThemeSpec {
+            id: format!("{}.theme", manifest.id),
+            name: manifest.name.clone(),
+            ..ThemeSpec::default()
+        };
         Ok(Self {
             format: BUNDLE_FORMAT.into(),
             manifest,
@@ -91,6 +103,7 @@ impl PluginBundle {
             redistributable: true,
             source_language: None,
             source: None,
+            theme,
             ui: None,
             default_state: None,
             assets: BTreeMap::new(),
@@ -108,12 +121,14 @@ impl PluginBundle {
         }
     }
 
-    /// Decode and integrity-check the embedded `.wasm` bytes.
+    /// Decode and integrity-check the embedded `.wasm` bytes, manifest, mandatory
+    /// modular `theme`, and optional monolithic `ui`.
     pub fn decode_wasm(&self) -> Result<Vec<u8>, String> {
         if self.format != BUNDLE_FORMAT {
             return Err(format!("unsupported bundle format {:?}", self.format));
         }
         self.manifest.validate()?;
+        self.theme.validate()?;
         if let Some(ui) = &self.ui {
             ui.validate(&self.manifest)?;
         }
@@ -301,9 +316,15 @@ mod tests {
         bundle.default_state = Some(json!({"params": {"filter/cutoff": 2400.0}}));
 
         let text = serde_json::to_string(&bundle).unwrap();
+        assert!(text.contains("\"theme\""));
         let mut parsed: PluginBundle = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed, bundle);
         assert_eq!(parsed.decode_wasm().unwrap(), wasm);
+
+        // Invalid modular theme is rejected on bundle verification.
+        let mut bad_theme = parsed.clone();
+        bad_theme.theme.palette.accent = "bad".into();
+        assert!(bad_theme.decode_wasm().is_err());
 
         // Tampering with checksum fails cleanly.
         parsed.wasm_sha256 = "0".repeat(64);

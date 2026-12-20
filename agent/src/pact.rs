@@ -12,7 +12,7 @@ use philoop_engine::{
     oac,
     pact::{
         self, lang,
-        spec::{FaceplateSpec, PluginBundle, PluginCategory, ViewSpec},
+        spec::{FaceplateSpec, PluginBundle, PluginCategory, ThemeSpec, ViewSpec},
     },
 };
 use serde_json::{json, Value};
@@ -21,36 +21,60 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn attach_faceplate(bundle: &mut PluginBundle, raw_ui: Option<&Value>) -> Result<()> {
-    let Some(raw) = raw_ui.filter(|v| !v.is_null()) else {
-        return Ok(());
-    };
-    let fp: FaceplateSpec = serde_json::from_value(raw.clone())
-        .context("Invalid PACT monolithic faceplate (pact_ui)")?;
-    fp.validate(&bundle.manifest)
-        .map_err(|e| anyhow::anyhow!("Invalid PACT monolithic faceplate: {e}"))?;
-    bundle.ui = Some(fp);
+fn attach_presentation(
+    bundle: &mut PluginBundle,
+    raw_ui: Option<&Value>,
+    raw_theme: Option<&Value>,
+) -> Result<()> {
+    if let Some(raw) = raw_ui.filter(|v| !v.is_null()) {
+        let fp: FaceplateSpec = serde_json::from_value(raw.clone())
+            .context("Invalid PACT monolithic faceplate (pact_ui)")?;
+        fp.validate(&bundle.manifest)
+            .map_err(|e| anyhow::anyhow!("Invalid PACT monolithic faceplate: {e}"))?;
+        // Automatically populate the mandatory modular OAC ThemeSpec from the faceplate.
+        let derived = fp.to_oac_theme(&bundle.manifest);
+        derived
+            .validate()
+            .map_err(|e| anyhow::anyhow!("Invalid faceplate style colors for PACT theme: {e}"))?;
+        bundle.theme = derived;
+        bundle.ui = Some(fp);
+    }
+    if let Some(raw) = raw_theme.filter(|v| !v.is_null()) {
+        let theme: ThemeSpec = serde_json::from_value(raw.clone())
+            .context("Invalid modular OAC ThemeSpec (pact_theme)")?;
+        theme
+            .validate()
+            .map_err(|e| anyhow::anyhow!("Invalid modular OAC ThemeSpec (pact_theme): {e}"))?;
+        bundle.theme = theme;
+    }
+    bundle
+        .theme
+        .validate()
+        .map_err(|e| anyhow::anyhow!("Invalid bundle theme: {e}"))?;
     Ok(())
 }
 
 /// Compile PACT DSP source with zero external toolchains.
-/// Accepts optional `pact_ui` (monolithic `FaceplateSpec`) to embed inside the
-/// portable `.pact` bundle. Returns `{ok: true, manifest, has_monolithic_ui,
-/// wasm_bytes, wasm_sha256, bundle}` on success or `{ok: false, diagnostics: [...]}`
-/// on compiler errors so agents can self-correct in one pass.
+/// Accepts optional `pact_ui` (monolithic `FaceplateSpec`) and `pact_theme`
+/// (explicit modular OAC `ThemeSpec`) to embed inside the portable `.pact`
+/// bundle. Returns `{ok: true, manifest, theme, has_monolithic_ui, wasm_bytes,
+/// wasm_sha256, bundle}` on success or `{ok: false, diagnostics: [...]}` on
+/// compiler errors so agents can self-correct in one pass.
 pub fn compile_op(cmd: &Value) -> Result<Value> {
     let source = field(cmd, "source")?;
     match lang::compile(source) {
         Ok(mut out) => {
-            attach_faceplate(
+            attach_presentation(
                 &mut out.bundle,
                 cmd.get("pact_ui").or_else(|| cmd.get("ui")),
+                cmd.get("pact_theme").or_else(|| cmd.get("theme")),
             )?;
             // Also verify the Cranelift JIT engine accepts the compiled binary.
             let _ = pact::shared_engine()?.compile_bundle(&out.bundle)?;
             Ok(json!({
                 "ok": true,
                 "manifest": out.manifest,
+                "theme": out.bundle.theme,
                 "has_monolithic_ui": out.bundle.ui.is_some(),
                 "wasm_bytes": out.wasm.len(),
                 "wasm_sha256": out.bundle.wasm_sha256,
@@ -72,8 +96,9 @@ pub struct StagedBundle {
 }
 
 /// Compile inline `source` or load/verify `file`, optionally attach a bespoke
-/// monolithic `pact_ui` faceplate, serialize the `.pact` bundle, and choose a
-/// deduplicated `Plugins/<slug>.pact` relative path inside the song.
+/// monolithic `pact_ui` faceplate and/or modular OAC `pact_theme`, serialize
+/// the `.pact` bundle, and choose a deduplicated `Plugins/<slug>.pact` path.
+#[allow(clippy::too_many_arguments)]
 pub fn stage_bundle(
     root: &Path,
     files: &Value,
@@ -81,6 +106,7 @@ pub fn stage_bundle(
     source: Option<&str>,
     file: Option<&Path>,
     pact_ui: Option<&Value>,
+    pact_theme: Option<&Value>,
 ) -> Result<StagedBundle> {
     ensure!(
         source.is_some() ^ file.is_some(),
@@ -96,7 +122,7 @@ pub fn stage_bundle(
     } else {
         pact::load_bundle(file.unwrap())?
     };
-    attach_faceplate(&mut bundle, pact_ui)?;
+    attach_presentation(&mut bundle, pact_ui, pact_theme)?;
 
     // Verify the bundle compiles cleanly in Cranelift JIT before committing to a song.
     pact::shared_engine()?.compile_bundle(&bundle)?;
