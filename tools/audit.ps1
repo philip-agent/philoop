@@ -59,11 +59,13 @@ try {
         'philoop-agent' = 'agent/Cargo.toml'
         'philoop-music' = 'music/Cargo.toml'
         'philoop-engine' = 'audio/Cargo.toml'
-        'openplug-spec' = 'openplug/spec/Cargo.toml'
-        'openplug-host' = 'openplug/host/Cargo.toml'
+        'oac-spec' = 'oac/spec/Cargo.toml'
+        'pact-spec' = 'pact/spec/Cargo.toml'
+        'pact-host' = 'pact/host/Cargo.toml'
+        'pact-lang' = 'pact/lang/Cargo.toml'
     }
     if ($Main.workspace_members.Count -ne $Local.Count -or $Main.workspace_default_members.Count -ne $Local.Count) {
-        throw 'The workspace must build the app, agent, music, audio and openplug crates by default.'
+        throw 'The workspace must build the app, agent, music, audio, oac and pact crates by default.'
     }
     foreach ($Name in $Local.Keys) {
         $Found = @($Main.packages | Where-Object { $_.name -eq $Name })
@@ -71,7 +73,7 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine -p openplug-spec -p openplug-host --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine -p oac-spec -p pact-spec -p pact-host -p pact-lang --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy|wasmi)\S* ')) {
         throw 'Check runtime tree for removed dependencies.'
     }

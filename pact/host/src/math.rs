@@ -1,13 +1,13 @@
-//! Deterministic pure-math host imports (`"openplug_math"`).
+//! Deterministic pure-math host imports (`"pact_math"`).
 //! Uses `libm` so transcendental functions produce identical bits on Windows,
 //! macOS, and Linux across x86_64 and ARM64.
 use crate::wt;
 use anyhow::Result;
-use openplug_spec::abi::math_imports as m;
+use pact_spec::abi::math_imports as m;
 use wasmtime::Linker;
 
 pub(crate) fn register<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    let ctx = "failed to register openplug_math import";
+    let ctx = "failed to register pact_math import";
     wt(
         linker.func_wrap(m::MODULE, m::SIN_F32, |x: f32| libm::sinf(x)),
         ctx,

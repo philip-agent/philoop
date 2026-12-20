@@ -1,7 +1,7 @@
-//! Sandboxed, real-time safe OpenPlug v1 plugin instance.
-use crate::{engine::CompiledPlugin, math, wt};
+//! Sandboxed, real-time safe PACT v1 portable audio core instance.
+use crate::{engine::CompiledCore, math, wt};
 use anyhow::{bail, ensure, Context, Result};
-use openplug_spec::{
+use pact_spec::{
     abi::{
         exports, ERR_BUFFER_TOO_SMALL, ERR_INTERNAL, ERR_INVALID_ARG, ERR_NOT_FOUND,
         ERR_UNSUPPORTED, MAX_BLOCK_FRAMES, MAX_CHANNELS, MAX_EVENTS_PER_BLOCK, MAX_FORMAT_BYTES,
@@ -68,8 +68,8 @@ fn align_up(offset: u32, align: u32) -> Result<u32> {
 type InvokeToolFn = TypedFunc<(u32, u32, u32, u32, u32, u32), i32>;
 type SetTransportFn = TypedFunc<(u32, i64, f64, f64, f64, u32, u32), ()>;
 
-/// An isolated, live OpenPlug v1 plugin instance backed by Cranelift JIT code.
-pub struct OpenPlugInstance {
+/// An isolated, live PACT v1 audio core instance backed by Cranelift JIT code.
+pub struct PactInstance {
     store: Store<SandboxState>,
     memory: Memory,
     allocator: Allocator,
@@ -100,9 +100,9 @@ pub struct OpenPlugInstance {
     fn_set_transport: Option<SetTransportFn>,
 }
 
-impl OpenPlugInstance {
+impl PactInstance {
     pub(crate) fn new(
-        compiled: &CompiledPlugin,
+        compiled: &CompiledCore,
         sample_rate: f64,
         max_block: u32,
         in_channels: Option<u32>,
@@ -110,11 +110,11 @@ impl OpenPlugInstance {
     ) -> Result<Self> {
         ensure!(
             sample_rate.is_finite() && (1.0..=384_000.0).contains(&sample_rate),
-            "invalid OpenPlug sample rate {sample_rate}"
+            "invalid PACT sample rate {sample_rate}"
         );
         ensure!(
             (1..=MAX_BLOCK_FRAMES).contains(&max_block),
-            "invalid OpenPlug max_block {max_block} (must be 1..={MAX_BLOCK_FRAMES})"
+            "invalid PACT max_block {max_block} (must be 1..={MAX_BLOCK_FRAMES})"
         );
 
         let mut linker = Linker::new(&compiled.engine);
@@ -134,21 +134,24 @@ impl OpenPlugInstance {
 
         let inst = wt(
             linker.instantiate(&mut store, &compiled.module),
-            "failed to instantiate OpenPlug module",
+            "failed to instantiate PACT module",
         )?;
 
         let memory = inst
             .get_memory(&mut store, exports::MEMORY)
-            .context("OpenPlug module missing linear memory export `memory`")?;
+            .context("PACT module missing linear memory export `memory`")?;
 
         let fn_abi = wt(
             inst.get_typed_func::<(), u32>(&mut store, exports::ABI_VERSION),
-            "OpenPlug module missing `op_abi_version`",
+            "PACT module missing `pact_abi_version`",
         )?;
-        let version = wt(fn_abi.call(&mut store, ()), "trap inside `op_abi_version`")?;
+        let version = wt(
+            fn_abi.call(&mut store, ()),
+            "trap inside `pact_abi_version`",
+        )?;
         ensure!(
             version == ABI_VERSION,
-            "unsupported OpenPlug ABI version {version} (host expects {ABI_VERSION})"
+            "unsupported PACT ABI version {version} (host expects {ABI_VERSION})"
         );
 
         let allocator =
@@ -157,35 +160,35 @@ impl OpenPlugInstance {
             } else {
                 let io_base = wt(
                     inst.get_typed_func::<(), u32>(&mut store, exports::IO_BASE),
-                    "OpenPlug module must export either `op_io_base` or `op_alloc`",
+                    "PACT module must export either `pact_io_base` or `pact_alloc`",
                 )?;
-                let base = wt(io_base.call(&mut store, ()), "trap inside `op_io_base`")?;
+                let base = wt(io_base.call(&mut store, ()), "trap inside `pact_io_base`")?;
                 Allocator::HostArena { base }
             };
 
         let fn_describe = wt(
             inst.get_typed_func::<(u32, u32), i32>(&mut store, exports::DESCRIBE),
-            "OpenPlug module missing `op_describe`",
+            "PACT module missing `pact_describe`",
         )?;
         let fn_init = wt(
             inst.get_typed_func::<(f64, u32, u32, u32), i32>(&mut store, exports::INIT),
-            "OpenPlug module missing `op_init`",
+            "PACT module missing `pact_init`",
         )?;
         let fn_reset = wt(
             inst.get_typed_func::<(), ()>(&mut store, exports::RESET),
-            "OpenPlug module missing `op_reset`",
+            "PACT module missing `pact_reset`",
         )?;
         let fn_process = wt(
             inst.get_typed_func::<(u32, u32, u32, u32, u32), i32>(&mut store, exports::PROCESS),
-            "OpenPlug module missing `op_process`",
+            "PACT module missing `pact_process`",
         )?;
         let fn_set_param = wt(
             inst.get_typed_func::<(u32, f64), ()>(&mut store, exports::SET_PARAM),
-            "OpenPlug module missing `op_set_param`",
+            "PACT module missing `pact_set_param`",
         )?;
         let fn_get_param = wt(
             inst.get_typed_func::<u32, f64>(&mut store, exports::GET_PARAM),
-            "OpenPlug module missing `op_get_param`",
+            "PACT module missing `pact_get_param`",
         )?;
 
         let fn_format_param = inst
@@ -217,29 +220,29 @@ impl OpenPlugInstance {
         store.set_epoch_deadline(control_ticks);
         let needed = wt(
             fn_describe.call(&mut store, (0, 0)),
-            "trap inside `op_describe`",
+            "trap inside `pact_describe`",
         )?;
         ensure!(
             needed > 0 && (needed as usize) <= MAX_MANIFEST_BYTES,
-            "invalid OpenPlug manifest size {needed}"
+            "invalid PACT manifest size {needed}"
         );
         let desc_cap = needed as u32;
         let desc_ptr = reserve_temp(&mut store, &memory, &allocator, desc_cap)?;
         store.set_epoch_deadline(control_ticks);
         let written = wt(
             fn_describe.call(&mut store, (desc_ptr, desc_cap)),
-            "trap inside `op_describe`",
+            "trap inside `pact_describe`",
         )?;
         ensure!(
             written == needed,
-            "OpenPlug `op_describe` returned inconsistent size {written} (expected {needed})"
+            "PACT `pact_describe` returned inconsistent size {written} (expected {needed})"
         );
         let manifest_bytes = read_guest(&store, &memory, desc_ptr, written as usize)?;
         let manifest: Manifest =
-            serde_json::from_slice(&manifest_bytes).context("invalid OpenPlug manifest JSON")?;
+            serde_json::from_slice(&manifest_bytes).context("invalid PACT manifest JSON")?;
         manifest
             .validate()
-            .map_err(|e| anyhow::anyhow!("invalid OpenPlug manifest: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("invalid PACT manifest: {e}"))?;
 
         let in_ch = in_channels.unwrap_or_else(|| manifest.total_input_channels());
         let out_ch = out_channels.unwrap_or_else(|| manifest.total_output_channels());
@@ -252,9 +255,9 @@ impl OpenPlugInstance {
         store.set_epoch_deadline(control_ticks);
         let status = wt(
             fn_init.call(&mut store, (sample_rate, max_block, in_ch, out_ch)),
-            "trap inside `op_init`",
+            "trap inside `pact_init`",
         )?;
-        check_status("op_init", status)?;
+        check_status("pact_init", status)?;
 
         // 3. Reserve fixed zero-alloc audio + event + control arena.
         let arena = allocate_arena(
@@ -327,7 +330,7 @@ impl OpenPlugInstance {
         self.store.set_epoch_deadline(self.control_ticks);
         self.fn_reset
             .call(&mut self.store, ())
-            .map_err(|e| self.record_trap("op_reset", e))?;
+            .map_err(|e| self.record_trap("pact_reset", e))?;
         self.fault = None;
         Ok(())
     }
@@ -347,7 +350,7 @@ impl OpenPlugInstance {
             ch[..n].fill(0.0);
         }
         if let Some(reason) = &self.fault {
-            bail!("OpenPlug instance faulted: {reason}");
+            bail!("PACT instance faulted: {reason}");
         }
         ensure!(
             frames <= self.max_block as usize,
@@ -427,7 +430,7 @@ impl OpenPlugInstance {
                         transport.time_sig_den,
                     ),
                 )
-                .map_err(|e| self.record_trap("op_set_transport", e))?;
+                .map_err(|e| self.record_trap("pact_set_transport", e))?;
         }
 
         let status = self
@@ -442,9 +445,9 @@ impl OpenPlugInstance {
                     events.len() as u32,
                 ),
             )
-            .map_err(|e| self.record_trap("op_process", e))?;
+            .map_err(|e| self.record_trap("pact_process", e))?;
         if status < 0 {
-            let err = status_message("op_process", status);
+            let err = status_message("pact_process", status);
             self.fault = Some(err.clone());
             bail!("{err}");
         }
@@ -470,7 +473,7 @@ impl OpenPlugInstance {
                 ch[..frames].fill(0.0);
             }
             let msg = format!(
-                "OpenPlug {} emitted non-finite audio sample ({s})",
+                "PACT {} emitted non-finite audio sample ({s})",
                 self.manifest.id
             );
             self.fault = Some(msg.clone());
@@ -490,7 +493,7 @@ impl OpenPlugInstance {
         self.store.set_epoch_deadline(self.control_ticks);
         self.fn_set_param
             .call(&mut self.store, (id, clamped))
-            .map_err(|e| self.record_trap("op_set_param", e))?;
+            .map_err(|e| self.record_trap("pact_set_param", e))?;
         Ok(())
     }
 
@@ -512,7 +515,7 @@ impl OpenPlugInstance {
         let v = self
             .fn_get_param
             .call(&mut self.store, id)
-            .map_err(|e| self.record_trap("op_get_param", e))?;
+            .map_err(|e| self.record_trap("pact_get_param", e))?;
         ensure!(v.is_finite(), "plugin returned non-finite parameter {id}");
         Ok(v)
     }
@@ -528,7 +531,7 @@ impl OpenPlugInstance {
             self.store.set_epoch_deadline(self.control_ticks);
             let n = format_fn
                 .call(&mut self.store, (id, value, self.arena.ctrl_ptr, cap))
-                .map_err(|e| self.record_trap("op_format_param", e))?;
+                .map_err(|e| self.record_trap("pact_format_param", e))?;
             if n > 0 && (n as u32) <= cap {
                 let bytes = read_guest(&self.store, &self.memory, self.arena.ctrl_ptr, n as usize)?;
                 if let Ok(text) = String::from_utf8(bytes) {
@@ -556,7 +559,7 @@ impl OpenPlugInstance {
             self.store.set_epoch_deadline(self.control_ticks);
             let status = parse_fn
                 .call(&mut self.store, (id, text_ptr, raw.len() as u32, val_ptr))
-                .map_err(|e| self.record_trap("op_parse_param", e))?;
+                .map_err(|e| self.record_trap("pact_parse_param", e))?;
             if status >= 0 {
                 let bytes = read_guest(&self.store, &self.memory, val_ptr, 8)?;
                 let val = f64::from_le_bytes(bytes.try_into().unwrap());
@@ -580,11 +583,11 @@ impl OpenPlugInstance {
             self.store.set_epoch_deadline(self.control_ticks);
             let needed = get_state
                 .call(&mut self.store, (0, 0))
-                .map_err(|e| self.record_trap("op_get_state", e))?;
-            check_status("op_get_state", needed)?;
+                .map_err(|e| self.record_trap("pact_get_state", e))?;
+            check_status("pact_get_state", needed)?;
             ensure!(
                 (needed as usize) <= MAX_STATE_BYTES,
-                "OpenPlug state size {needed} exceeds limit {MAX_STATE_BYTES}"
+                "PACT state size {needed} exceeds limit {MAX_STATE_BYTES}"
             );
             if needed == 0 {
                 return Ok(json!({}));
@@ -593,10 +596,10 @@ impl OpenPlugInstance {
             self.store.set_epoch_deadline(self.control_ticks);
             let written = get_state
                 .call(&mut self.store, (self.arena.ctrl_ptr, needed as u32))
-                .map_err(|e| self.record_trap("op_get_state", e))?;
+                .map_err(|e| self.record_trap("pact_get_state", e))?;
             ensure!(
                 written == needed,
-                "OpenPlug `op_get_state` size mismatch ({written} vs {needed})"
+                "PACT `pact_get_state` size mismatch ({written} vs {needed})"
             );
             let bytes = read_guest(
                 &self.store,
@@ -604,8 +607,8 @@ impl OpenPlugInstance {
                 self.arena.ctrl_ptr,
                 written as usize,
             )?;
-            let parsed: Value =
-                serde_json::from_slice(&bytes).context("invalid JSON returned by op_get_state")?;
+            let parsed: Value = serde_json::from_slice(&bytes)
+                .context("invalid JSON returned by pact_get_state")?;
             return Ok(parsed);
         }
 
@@ -631,7 +634,7 @@ impl OpenPlugInstance {
             let encoded = serde_json::to_vec(state)?;
             ensure!(
                 encoded.len() <= MAX_STATE_BYTES,
-                "OpenPlug state size {} exceeds limit {MAX_STATE_BYTES}",
+                "PACT state size {} exceeds limit {MAX_STATE_BYTES}",
                 encoded.len()
             );
             self.ensure_ctrl_cap(encoded.len().max(1) as u32)?;
@@ -639,8 +642,8 @@ impl OpenPlugInstance {
             self.store.set_epoch_deadline(self.control_ticks);
             let status = set_state
                 .call(&mut self.store, (self.arena.ctrl_ptr, encoded.len() as u32))
-                .map_err(|e| self.record_trap("op_set_state", e))?;
-            return check_status("op_set_state", status);
+                .map_err(|e| self.record_trap("pact_set_state", e))?;
+            return check_status("pact_set_state", status);
         }
 
         if let Some(map) = state.get("params").and_then(Value::as_object) {
@@ -670,8 +673,8 @@ impl OpenPlugInstance {
         self.store.set_epoch_deadline(self.control_ticks);
         let count = read_fn
             .call(&mut self.store, (id, self.arena.ctrl_ptr, cap))
-            .map_err(|e| self.record_trap("op_read_telemetry", e))?;
-        check_status("op_read_telemetry", count)?;
+            .map_err(|e| self.record_trap("pact_read_telemetry", e))?;
+        check_status("pact_read_telemetry", count)?;
         let n = (count as usize).min(cap as usize);
         let bytes = read_guest(&self.store, &self.memory, self.arena.ctrl_ptr, n * 4)?;
         let mut out = Vec::with_capacity(n);
@@ -691,7 +694,7 @@ impl OpenPlugInstance {
         let invoke = self
             .fn_invoke_tool
             .clone()
-            .context("plugin declares tools but does not export `op_invoke_tool`")?;
+            .context("plugin declares tools but does not export `pact_invoke_tool`")?;
         let name_bytes = name.as_bytes();
         let args_bytes = serde_json::to_vec(args)?;
         let in_total = name_bytes.len() + args_bytes.len() + 16;
@@ -717,8 +720,8 @@ impl OpenPlugInstance {
                     0,
                 ),
             )
-            .map_err(|e| self.record_trap("op_invoke_tool", e))?;
-        check_status("op_invoke_tool", needed)?;
+            .map_err(|e| self.record_trap("pact_invoke_tool", e))?;
+        check_status("pact_invoke_tool", needed)?;
         ensure!(
             (needed as usize) <= MAX_TOOL_BYTES,
             "tool response size {needed} exceeds limit {MAX_TOOL_BYTES}"
@@ -749,13 +752,13 @@ impl OpenPlugInstance {
                     needed as u32,
                 ),
             )
-            .map_err(|e| self.record_trap("op_invoke_tool", e))?;
+            .map_err(|e| self.record_trap("pact_invoke_tool", e))?;
         ensure!(
             written == needed,
-            "OpenPlug `op_invoke_tool` size mismatch ({written} vs {needed})"
+            "PACT `pact_invoke_tool` size mismatch ({written} vs {needed})"
         );
         let bytes = read_guest(&self.store, &self.memory, out_ptr, written as usize)?;
-        serde_json::from_slice(&bytes).context("invalid JSON returned by op_invoke_tool")
+        serde_json::from_slice(&bytes).context("invalid JSON returned by pact_invoke_tool")
     }
 
     fn ensure_ctrl_cap(&mut self, required: u32) -> Result<()> {
@@ -777,12 +780,12 @@ impl OpenPlugInstance {
                 self.store.set_epoch_deadline(self.control_ticks);
                 let ptr = wt(
                     alloc.call(&mut self.store, next_cap),
-                    "trap inside `op_alloc`",
+                    "trap inside `pact_alloc`",
                 )?;
                 ensure!(
                     ptr != 0
                         && (ptr as usize + next_cap as usize) <= self.memory.data_size(&self.store),
-                    "guest `op_alloc` returned invalid pointer"
+                    "guest `pact_alloc` returned invalid pointer"
                 );
                 self.arena.ctrl_ptr = ptr;
                 self.arena.ctrl_cap = next_cap;
@@ -797,11 +800,11 @@ impl OpenPlugInstance {
             .is_some_and(|t| *t == wasmtime::Trap::Interrupt)
         {
             format!(
-                "OpenPlug {} timed out in {op} (possible infinite loop)",
+                "PACT {} timed out in {op} (possible infinite loop)",
                 self.manifest.id
             )
         } else {
-            format!("OpenPlug {} trapped in {op}: {err:#}", self.manifest.id)
+            format!("PACT {} trapped in {op}: {err:#}", self.manifest.id)
         };
         self.fault = Some(msg.clone());
         anyhow::anyhow!(msg)
@@ -816,7 +819,7 @@ fn grow_to(store: &mut Store<SandboxState>, memory: &Memory, end_bytes: usize) -
     let pages = (end_bytes - cur).div_ceil(WASM_PAGE) as u64;
     wt(
         memory.grow(store, pages),
-        "OpenPlug linear memory limit exceeded",
+        "PACT linear memory limit exceeded",
     )?;
     Ok(())
 }
@@ -834,10 +837,10 @@ fn reserve_temp(
             Ok(ptr)
         }
         Allocator::GuestAlloc(alloc) => {
-            let ptr = wt(alloc.call(&mut *store, size), "trap inside `op_alloc`")?;
+            let ptr = wt(alloc.call(&mut *store, size), "trap inside `pact_alloc`")?;
             ensure!(
                 ptr != 0 && (ptr as usize + size as usize) <= memory.data_size(&*store),
-                "guest `op_alloc` returned invalid pointer"
+                "guest `pact_alloc` returned invalid pointer"
             );
             Ok(ptr)
         }
@@ -887,10 +890,10 @@ fn allocate_arena(
                 .saturating_add(events_bytes)
                 .saturating_add(ctrl_cap)
                 .saturating_add(64);
-            let base = wt(alloc.call(&mut *store, total), "trap inside `op_alloc`")?;
+            let base = wt(alloc.call(&mut *store, total), "trap inside `pact_alloc`")?;
             ensure!(
                 base != 0 && (base as usize + total as usize) <= memory.data_size(&*store),
-                "guest `op_alloc` returned invalid arena pointer"
+                "guest `pact_alloc` returned invalid arena pointer"
             );
             let in_ptr = align_up(base, 16)?;
             let out_ptr = align_up(in_ptr + in_bytes, 16)?;

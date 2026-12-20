@@ -1,16 +1,34 @@
-//! Self-contained portable OpenPlug bundle that can live directly inside a DAW
-//! project (such as `.phlp`) and travel cleanly across Windows, macOS, and Linux.
+//! Self-contained portable PACT (`.pact`) bundle that lives directly inside a
+//! DAW project (such as `.phlp`) and travels cleanly across Windows, macOS, and Linux.
 //!
 //! A bundle ALWAYS carries the compiled `.wasm` binary (and its SHA-256) and
-//! optionally carries editable source, modular Views, optional Theme hints,
-//! and small audio assets (e.g., wavetables or impulse responses).
-use crate::{abi::MAX_WASM_BYTES, Manifest, ThemeSpec, ViewSpec};
+//! optionally carries editable source, modular semantic Views, and small audio
+//! assets (e.g., wavetables or impulse responses). Visual styling is owned by
+//! the host, never embedded in the bundle.
+use crate::{abi::MAX_WASM_BYTES, Manifest, ViewSpec};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const BUNDLE_FORMAT: &str = "openplug.bundle/1";
+pub const BUNDLE_FORMAT: &str = "pact.bundle/1";
+
+fn default_true() -> bool {
+    true
+}
+
+/// Reference stored in a DAW project when a PACT core is installed locally
+/// (`redistributable == false`) instead of embedded directly in the song file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreRef {
+    pub id: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_sha256: Option<String>,
+    /// Optional fallback frozen stem attachment key when opened on a machine without this core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_stem: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleAsset {
@@ -25,16 +43,19 @@ pub struct PluginBundle {
     pub manifest: Manifest,
     pub wasm_sha256: String,
     pub wasm_b64: String,
+    /// When `true` (default for open/custom/vibe-coded cores), hosts may embed
+    /// this bundle directly inside project files. When `false` (licensed indie
+    /// cores installed locally), hosts reference the core by [`CoreRef`] instead
+    /// of copying its `.wasm` binary into shared songs.
+    #[serde(default = "default_true")]
+    pub redistributable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Optional modular views; empty means the host supplies its own stock UI.
+    /// Optional modular semantic views; empty means the host supplies its own stock UI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewSpec>,
-    /// Optional theme hint; hosts/users may honor or override with their DAW theme.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme_hint: Option<ThemeSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, BundleAsset>,
 }
@@ -59,12 +80,23 @@ impl PluginBundle {
             manifest,
             wasm_sha256: sha256_hex(wasm),
             wasm_b64: STANDARD.encode(wasm),
+            redistributable: true,
             source_language: None,
             source: None,
             views: Vec::new(),
-            theme_hint: None,
             assets: BTreeMap::new(),
         })
+    }
+
+    /// Build a lightweight [`CoreRef`] for storing in projects when this core is
+    /// installed locally (`redistributable == false`).
+    pub fn core_ref(&self, frozen_stem: Option<String>) -> CoreRef {
+        CoreRef {
+            id: self.manifest.id.clone(),
+            version: self.manifest.version.clone(),
+            wasm_sha256: Some(self.wasm_sha256.clone()),
+            frozen_stem,
+        }
     }
 
     /// Decode and integrity-check the embedded `.wasm` bytes.
@@ -105,9 +137,9 @@ mod tests {
 
     fn sample_manifest() -> Manifest {
         Manifest {
-            id: "org.openplug.test.synth".into(),
+            id: "org.pact.test.synth".into(),
             name: "Test Synth".into(),
-            vendor: "OpenPlug".into(),
+            vendor: "PACT".into(),
             version: "0.1.0".into(),
             category: PluginCategory::Instrument,
             description: "Synthetic test instrument".into(),
@@ -255,13 +287,12 @@ mod tests {
         assert!(bundle.views.is_empty());
         assert_eq!(bundle.decode_wasm().unwrap(), wasm);
 
-        // Attach a modular View and a separate Theme hint cleanly.
+        // Attach a modular semantic View cleanly.
         bundle.views.push(ViewSpec {
             id: "macro".into(),
             title: "Quick Filter".into(),
             preferred_width: Some(280.0),
             preferred_height: None,
-            theme_hint: None,
             root: ViewNode::Layout {
                 kind: LayoutKind::Row,
                 title: None,

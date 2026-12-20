@@ -115,7 +115,7 @@ pub enum ViewNode {
     },
 }
 
-/// A named modular UI surface bound purely to a plugin's parameters, state,
+/// A named modular UI surface bound purely to a core's parameters, state,
 /// telemetry streams, and tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewSpec {
@@ -125,8 +125,5 @@ pub struct ViewSpec {
     pub preferred_width: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_height: Option<f32>,
-    /// Optional theme hint ID; hosts may ignore or let the user override with DAW theme.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme_hint: Option<String>,
     pub root: ViewNode,
 }

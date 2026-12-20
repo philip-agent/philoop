@@ -2299,6 +2299,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oac-spec"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2651,29 +2659,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openplug-host"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "libm",
- "openplug-spec",
- "serde_json",
- "sha2",
- "wasm-encoder",
- "wasmtime",
-]
-
-[[package]]
-name = "openplug-spec"
-version = "0.3.0"
-dependencies = [
- "base64",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2709,6 +2694,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "pact-host"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "libm",
+ "pact-spec",
+ "serde_json",
+ "sha2",
+ "wasm-encoder",
+ "wasmtime",
+]
+
+[[package]]
+name = "pact-lang"
+version = "0.3.0"
+dependencies = [
+ "libm",
+ "pact-host",
+ "pact-spec",
+ "serde",
+ "serde_json",
+ "wasm-encoder",
+]
+
+[[package]]
+name = "pact-spec"
+version = "0.3.0"
+dependencies = [
+ "base64",
+ "oac-spec",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

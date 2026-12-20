@@ -1,8 +1,13 @@
-//! Self-describing headless DSP manifest returned by `op_describe`.
-use crate::abi::MAX_CHANNELS;
+//! Format-agnostic self-describing audio plugin manifest (OAC v1).
+//! Used natively by PACT cores and bridged from VST3 / CLAP / AU plugins.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
+
+/// Maximum audio channels per direction (in or out) across OAC manifests.
+pub const MAX_CHANNELS: u32 = 64;
+/// Maximum telemetry floats per readout call across OAC manifests.
+pub const MAX_TELEMETRY_FLOATS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,7 +322,7 @@ impl Manifest {
             if !tel_ids.insert(t.id) {
                 return Err(format!("duplicate telemetry id {}", t.id));
             }
-            if t.len == 0 || t.len as usize > crate::abi::MAX_TELEMETRY_FLOATS {
+            if t.len == 0 || t.len as usize > MAX_TELEMETRY_FLOATS {
                 return Err(format!("invalid telemetry length {} for {}", t.len, t.key));
             }
         }

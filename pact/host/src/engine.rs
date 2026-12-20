@@ -1,7 +1,7 @@
 //! Shared Cranelift JIT engine, compiled-module cache, and epoch watchdog.
-use crate::{instance::OpenPlugInstance, math, wt};
+use crate::{instance::PactInstance, math, wt};
 use anyhow::{bail, ensure, Context, Result};
-use openplug_spec::{
+use pact_spec::{
     abi::{DEFAULT_MAX_MEMORY_BYTES, MAX_WASM_BYTES},
     bundle::sha256_hex,
     PluginBundle,
@@ -17,16 +17,16 @@ use std::{
 };
 use wasmtime::{Config, Engine, Module, OptLevel};
 
-/// Safety and execution limits for OpenPlug instances created by an engine.
+/// Safety and execution limits for PACT instances created by an engine.
 #[derive(Debug, Clone, Copy)]
 pub struct HostConfig {
-    /// Maximum linear memory a single plugin instance may allocate (bytes).
+    /// Maximum linear memory a single PACT instance may allocate (bytes).
     pub max_memory_bytes: usize,
     /// Maximum Wasm function table entries per instance.
     pub max_table_elements: usize,
     /// Epoch ticker resolution in milliseconds.
     pub epoch_tick_ms: u64,
-    /// Maximum wall time for a single `op_process` block before epoch-trapping.
+    /// Maximum wall time for a single `pact_process` block before epoch-trapping.
     pub process_timeout_ms: u64,
     /// Maximum wall time for control-plane calls (`describe`, `init`, `state`, `tool`).
     pub control_timeout_ms: u64,
@@ -58,21 +58,21 @@ impl HostConfig {
     }
 }
 
-/// A Cranelift-compiled, import-verified OpenPlug Wasm module ready for fast
+/// A Cranelift-compiled, import-verified PACT Wasm module ready for fast
 /// instantiation without recompiling.
-pub struct CompiledPlugin {
+pub struct CompiledCore {
     pub(crate) engine: Engine,
     pub(crate) module: Module,
     pub(crate) sha256: String,
     pub(crate) config: HostConfig,
 }
 
-impl CompiledPlugin {
+impl CompiledCore {
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
 
-    /// Create a fresh isolated plugin instance, validate its ABI & manifest,
+    /// Create a fresh isolated PACT instance, validate its ABI & manifest,
     /// and pre-allocate its zero-alloc audio I/O arena.
     pub fn instantiate(
         &self,
@@ -80,8 +80,8 @@ impl CompiledPlugin {
         max_block: u32,
         in_channels: Option<u32>,
         out_channels: Option<u32>,
-    ) -> Result<OpenPlugInstance> {
-        OpenPlugInstance::new(self, sample_rate, max_block, in_channels, out_channels)
+    ) -> Result<PactInstance> {
+        PactInstance::new(self, sample_rate, max_block, in_channels, out_channels)
     }
 }
 
@@ -99,15 +99,15 @@ impl Drop for Watchdog {
     }
 }
 
-/// Reusable Cranelift JIT engine shared across all OpenPlug instances in a host.
-pub struct OpenPlugEngine {
+/// Reusable Cranelift JIT engine shared across all PACT instances in a host.
+pub struct PactEngine {
     engine: Engine,
     config: HostConfig,
-    cache: Mutex<BTreeMap<String, Arc<CompiledPlugin>>>,
+    cache: Mutex<BTreeMap<String, Arc<CompiledCore>>>,
     _watchdog: Watchdog,
 }
 
-impl OpenPlugEngine {
+impl PactEngine {
     pub fn new(config: HostConfig) -> Result<Self> {
         let mut wt_cfg = Config::new();
         wt_cfg.cranelift_opt_level(OptLevel::Speed);
@@ -118,7 +118,7 @@ impl OpenPlugEngine {
         wt_cfg.consume_fuel(false);
         let engine = wt(
             Engine::new(&wt_cfg),
-            "failed to initialize OpenPlug Cranelift engine",
+            "failed to initialize PACT Cranelift engine",
         )?;
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -126,14 +126,14 @@ impl OpenPlugEngine {
         let tick_engine = engine.clone();
         let interval = Duration::from_millis(config.epoch_tick_ms.max(1));
         let handle = thread::Builder::new()
-            .name("openplug-epoch".into())
+            .name("pact-epoch".into())
             .spawn(move || {
                 while !tick_stop.load(Ordering::Acquire) {
                     thread::sleep(interval);
                     tick_engine.increment_epoch();
                 }
             })
-            .context("failed to start OpenPlug epoch watchdog")?;
+            .context("failed to start PACT epoch watchdog")?;
 
         Ok(Self {
             engine,
@@ -150,12 +150,12 @@ impl OpenPlugEngine {
         self.config
     }
 
-    /// Compile and validate a raw OpenPlug `.wasm` binary (cached by SHA-256).
+    /// Compile and validate a raw PACT `.wasm` binary (cached by SHA-256).
     /// Rejects any module importing WASI or non-whitelisted host functions.
-    pub fn compile(&self, wasm: &[u8]) -> Result<Arc<CompiledPlugin>> {
+    pub fn compile(&self, wasm: &[u8]) -> Result<Arc<CompiledCore>> {
         ensure!(
             !wasm.is_empty() && wasm.len() <= MAX_WASM_BYTES,
-            "OpenPlug wasm size {} must be in 1..={MAX_WASM_BYTES}",
+            "PACT wasm size {} must be in 1..={MAX_WASM_BYTES}",
             wasm.len()
         );
         let sha256 = sha256_hex(wasm);
@@ -163,21 +163,18 @@ impl OpenPlugEngine {
             return Ok(Arc::clone(existing));
         }
 
-        let module = wt(
-            Module::new(&self.engine, wasm),
-            "invalid OpenPlug WebAssembly",
-        )?;
+        let module = wt(Module::new(&self.engine, wasm), "invalid PACT WebAssembly")?;
         for import in module.imports() {
             if !math::is_allowed_import(import.module(), import.name()) {
                 bail!(
-                    "OpenPlug sandbox forbids host import {}::{} (only pure openplug_math imports are allowed)",
+                    "PACT sandbox forbids host import {}::{} (only pure pact_math imports are allowed)",
                     import.module(),
                     import.name()
                 );
             }
         }
 
-        let compiled = Arc::new(CompiledPlugin {
+        let compiled = Arc::new(CompiledCore {
             engine: self.engine.clone(),
             module,
             sha256: sha256.clone(),
@@ -190,11 +187,11 @@ impl OpenPlugEngine {
         Ok(compiled)
     }
 
-    /// Integrity-check and compile a portable `PluginBundle`.
-    pub fn compile_bundle(&self, bundle: &PluginBundle) -> Result<Arc<CompiledPlugin>> {
+    /// Integrity-check and compile a portable `.pact` `PluginBundle`.
+    pub fn compile_bundle(&self, bundle: &PluginBundle) -> Result<Arc<CompiledCore>> {
         let wasm = bundle
             .decode_wasm()
-            .map_err(|e| anyhow::anyhow!("invalid OpenPlug bundle: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("invalid PACT bundle: {e}"))?;
         self.compile(&wasm)
     }
 }

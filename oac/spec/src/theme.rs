@@ -1,9 +1,8 @@
-//! Layer 3: Modular Themes & Control Skins (`ThemeSpec`).
+//! Layer 3: Host-Native Modular Themes & Control Skins (`ThemeSpec`).
 //!
-//! Styling is completely decoupled from both DSP (`.wasm`) and layout (`ViewSpec`).
-//! Hosts provide a native DAW theme by default, users can swap modular theme
-//! packs or individual control skins, and monolith plugin devs may optionally
-//! attach a theme hint that the host/user can honor or override.
+//! Styling is owned by the host and completely decoupled from both DSP
+//! (`.wasm`) and layout (`ViewSpec`). Hosts provide a native DAW theme by
+//! default and users can swap modular theme packs or control skins freely.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -118,8 +117,8 @@ fn default_font_scale() -> f32 {
 impl Default for ThemeSpec {
     fn default() -> Self {
         Self {
-            id: "openplug.default".into(),
-            name: "OpenPlug Neutral Dark".into(),
+            id: "oac.default".into(),
+            name: "OAC Neutral Dark".into(),
             palette: Palette::default(),
             spacing: default_spacing(),
             font_scale: default_font_scale(),

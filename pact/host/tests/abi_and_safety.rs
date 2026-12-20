@@ -2,13 +2,13 @@
 //! and adversarial vibe-code safety tests (built directly with `wasm-encoder`,
 //! zero external compilers required).
 use anyhow::Result;
-use openplug_host::{
+use pact_host::{
     spec::{
         abi::{exports, math_imports, ABI_VERSION},
         BusSpec, Capabilities, Event, Manifest, ParamCurve, ParamKind, ParamSpec, PluginBundle,
         PluginCategory, TelemetryKind, TelemetrySpec, ToolSpec, Transport,
     },
-    HostConfig, OpenPlugEngine,
+    HostConfig, PactEngine,
 };
 use serde_json::json;
 use std::time::Instant;
@@ -426,7 +426,7 @@ enum Misbehavior {
 
 fn build_adversarial_wasm(kind: Misbehavior) -> Vec<u8> {
     let manifest = Manifest {
-        id: "org.openplug.test.adversarial".into(),
+        id: "org.pact.test.adversarial".into(),
         name: "Adversarial".into(),
         vendor: "Test".into(),
         version: "0.1.0".into(),
@@ -605,9 +605,9 @@ fn build_adversarial_wasm(kind: Misbehavior) -> Vec<u8> {
 /// using `openplug_math::sin_f32` and `openplug_math::exp2_f32`.
 fn build_instrument_wasm() -> Vec<u8> {
     let manifest = Manifest {
-        id: "org.openplug.test.tone".into(),
+        id: "org.pact.test.tone".into(),
         name: "Test Tone".into(),
-        vendor: "OpenPlug".into(),
+        vendor: "PACT".into(),
         version: "0.1.0".into(),
         category: PluginCategory::Instrument,
         description: "0-input note-driven sine instrument".into(),
@@ -917,9 +917,9 @@ fn build_instrument_wasm() -> Vec<u8> {
 #[test]
 fn stereo_effect_params_math_telemetry_state_tool_and_determinism() -> Result<()> {
     let manifest = Manifest {
-        id: "org.openplug.test.sat".into(),
+        id: "org.pact.test.sat".into(),
         name: "Tanh Saturator".into(),
-        vendor: "OpenPlug".into(),
+        vendor: "PACT".into(),
         version: "0.1.0".into(),
         category: PluginCategory::Effect,
         description: "Stereo saturating gain".into(),
@@ -980,12 +980,12 @@ fn stereo_effect_params_math_telemetry_state_tool_and_determinism() -> Result<()
     // No views shipped -> host supplies its own stock UI.
     assert!(bundle.views.is_empty());
 
-    let engine = OpenPlugEngine::new(HostConfig::default())?;
+    let engine = PactEngine::new(HostConfig::default())?;
     let compiled = engine.compile_bundle(&bundle)?;
     let mut inst_a = compiled.instantiate(48_000.0, 256, None, None)?;
     let mut inst_b = compiled.instantiate(48_000.0, 256, None, None)?;
 
-    assert_eq!(inst_a.manifest().id, "org.openplug.test.sat");
+    assert_eq!(inst_a.manifest().id, "org.pact.test.sat");
     assert_eq!(inst_a.format_param(1, 1.5)?, "1.50 x");
     assert_eq!(inst_a.parse_param(1, "2.25")?, Some(2.25));
 
@@ -1067,7 +1067,7 @@ fn stereo_effect_params_math_telemetry_state_tool_and_determinism() -> Result<()
     }
     let elapsed = start.elapsed();
     eprintln!(
-        "OpenPlug Phase A benchmark: stereo tanh saturator wasm = {} bytes, 1s @ 48 kHz processed in {:?}",
+        "PACT Phase A benchmark: stereo tanh saturator wasm = {} bytes, 1s @ 48 kHz processed in {:?}",
         wasm.len(),
         elapsed
     );
@@ -1081,7 +1081,7 @@ fn stereo_effect_params_math_telemetry_state_tool_and_determinism() -> Result<()
 #[test]
 fn instrument_receives_sample_accurate_notes() -> Result<()> {
     let wasm = build_instrument_wasm();
-    let engine = OpenPlugEngine::new(HostConfig::default())?;
+    let engine = PactEngine::new(HostConfig::default())?;
     let compiled = engine.compile(&wasm)?;
     let mut inst = compiled.instantiate(48_000.0, 256, None, None)?;
     assert_eq!(inst.input_channels(), 0);
@@ -1134,7 +1134,7 @@ fn sandbox_forbids_wasi_and_arbitrary_host_imports() -> Result<()> {
     m.section(&imports);
     let wasm = m.finish();
 
-    let engine = OpenPlugEngine::new(HostConfig::default())?;
+    let engine = PactEngine::new(HostConfig::default())?;
     let err = engine
         .compile(&wasm)
         .err()
@@ -1149,7 +1149,7 @@ fn sandbox_forbids_wasi_and_arbitrary_host_imports() -> Result<()> {
 #[test]
 fn sandbox_aborts_infinite_loop_via_epoch_watchdog() -> Result<()> {
     let wasm = build_adversarial_wasm(Misbehavior::InfiniteLoop);
-    let engine = OpenPlugEngine::new(HostConfig {
+    let engine = PactEngine::new(HostConfig {
         epoch_tick_ms: 2,
         process_timeout_ms: 30,
         ..Default::default()
@@ -1187,7 +1187,7 @@ fn sandbox_aborts_infinite_loop_via_epoch_watchdog() -> Result<()> {
 
 #[test]
 fn sandbox_contains_oob_trap_memory_bomb_and_nan_output() -> Result<()> {
-    let engine = OpenPlugEngine::new(HostConfig {
+    let engine = PactEngine::new(HostConfig {
         max_memory_bytes: 1024 * 1024, // strict 1 MiB cap for test
         ..Default::default()
     })?;
