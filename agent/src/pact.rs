@@ -242,7 +242,6 @@ pub fn inspect_op(root: Option<&Path>, view: Option<&Value>, cmd: &Value) -> Res
     let mut report = pact::inspect_bundle(&bundle, spec.get("state"), spec.get("params"))?;
     let has_monolithic = bundle.ui.is_some();
     let (ui_mode, active_view) = match spec.get("view") {
-        Some(Value::String(vid)) if vid == "stock" => ("stock", Value::Null),
         Some(obj @ Value::Object(_)) => ("agent_oac", obj.clone()),
         _ => (
             if has_monolithic {
@@ -324,28 +323,13 @@ pub fn tool_edits(root: &Path, view: &Value, cmd: &Value) -> Result<(Value, Valu
 }
 
 /// Manage an agent OAC dynamic View on a PACT channel or effect:
-/// - `clear: true`: clear any agent OAC View and return to the plugin's default UI
+/// - `clear: true`: clear any agent OAC View and return to the plugin's UI
 ///   (its monolithic faceplate if present, otherwise Philoop's Stock UI).
-/// - `stock: true`: switch to Philoop's Stock UI (all parameters).
 /// - `view`: validate and pin an agent-composed OAC `ViewSpec` micro-surface.
 pub fn view_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> {
     let (collection, id, spec) = resolve_target(&view["score"], cmd)?;
     let bundle = load_verified_bundle(root, view, spec)?;
     if cmd["clear"] == true {
-        if spec.get("view").is_some() {
-            return Ok(vec![json!({"path": [collection, id, "view"]})]);
-        }
-        return Ok(vec![]);
-    }
-    if cmd["stock"] == true {
-        if bundle.ui.is_some() {
-            if spec.get("view") != Some(&json!("stock")) {
-                return Ok(vec![
-                    json!({"path": [collection, id, "view"], "value": "stock"}),
-                ]);
-            }
-            return Ok(vec![]);
-        }
         if spec.get("view").is_some() {
             return Ok(vec![json!({"path": [collection, id, "view"]})]);
         }
@@ -359,7 +343,7 @@ pub fn view_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> 
             json!({"path": [collection, id, "view"], "value": parsed}),
         ]);
     }
-    bail!("Specify clear: true, stock: true, or view (OAC ViewSpec)")
+    bail!("Specify clear: true or view (OAC ViewSpec)")
 }
 
 pub fn ensure_instrument(bundle: &PluginBundle) -> Result<()> {

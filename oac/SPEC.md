@@ -132,7 +132,7 @@ A `ViewSpec` is a pure declarative tree referencing **only** parameter keys, tel
 #### Role of OAC Views vs Plugin UI
 1. **Plugin's own deterministic UI (outside OAC):** Monolithic VST3/CLAP/AU native windows or PACT's portable `FaceplateSpec`. Loaded automatically whenever the musician opens a plugin normally.
 2. **Agent Just-In-Time Micro-Surfaces (OAC Layer 2):** An AI collaborator validates and pins a temporary 2-to-4-control `ViewSpec` tailored to the exact musical task (e.g., `"Bass Punch"`), hiding irrelevant parameters while giving the musician direct hands-on control. Dismissing it returns straight to the plugin's own UI.
-3. **Host Stock UI Fallback (outside OAC):** Whenever a plugin ships no monolithic UI of its own (or the musician opens `"All controls"`), the host renders its own separate Stock UI.
+3. **Host Stock UI Fallback (outside OAC):** Whenever a plugin is headless (ships no monolithic UI of its own), the host renders its own separate Stock UI.
 
 ---
 

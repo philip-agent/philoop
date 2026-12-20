@@ -318,24 +318,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         )
         .is_err());
 
-    // Switch to Host Stock UI (`stock: true`), then clear back to Monolithic UI (`clear: true`).
-    view = desk.request(
-        &json!({
-            "op": "plugin_view",
-            "token": tok(&view),
-            "channel": ch_id,
-            "stock": true
-        }),
-        false,
-    )?;
-    let inspected_stock = desk.request(
-        &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
-        false,
-    )?;
-    assert_eq!(inspected_stock["ui_mode"], "stock");
-    assert_eq!(inspected_stock["stock_ui"], true);
-    assert!(inspected_stock["active_view"].is_null());
-
+    // Dismiss the Agent OAC View (`clear: true`) -> returns cleanly to the plugin's Monolithic UI.
     view = desk.request(
         &json!({
             "op": "plugin_view",
@@ -351,6 +334,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     )?;
     assert_eq!(inspected_mono["ui_mode"], "monolithic");
     assert_eq!(inspected_mono["stock_ui"], false);
+    assert!(inspected_mono["active_view"].is_null());
 
     // 8. Add a headless PACT effect on Master (no View shipped -> stock_ui == true by default)
     let before_fx_digest = view["digest"].clone();

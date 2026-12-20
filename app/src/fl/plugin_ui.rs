@@ -185,36 +185,24 @@ fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
 
 /// Resolved UI mode for a PACT plugin window:
 /// - `Monolithic`: plugin's own deterministic bespoke faceplate (`bundle.ui`)
-/// - `StockDefault`: Philoop's separate FL Stock UI for headless plugins
-/// - `StockOverride`: explicit Stock UI fallback on a plugin that also has a monolithic UI
+/// - `Stock`: Philoop's separate FL Stock UI for headless plugins (no `bundle.ui`)
 /// - `AgentOac`: temporary focused micro-surface pushed by an AI agent via OAC `plugin_view`
 enum SurfaceMode {
     Monolithic(Box<FaceplateSpec>),
-    StockDefault,
-    StockOverride,
+    Stock,
     AgentOac(Box<ViewSpec>),
 }
 
 fn resolve_mode(ui: Option<&FaceplateSpec>, spec: &Value) -> SurfaceMode {
-    match spec.get("view") {
-        Some(Value::Object(_)) => {
-            if let Ok(v) = serde_json::from_value::<ViewSpec>(spec["view"].clone()) {
-                return SurfaceMode::AgentOac(Box::new(v));
-            }
+    if let Some(obj @ Value::Object(_)) = spec.get("view") {
+        if let Ok(v) = serde_json::from_value::<ViewSpec>(obj.clone()) {
+            return SurfaceMode::AgentOac(Box::new(v));
         }
-        Some(Value::String(s)) if s == "stock" => {
-            return if ui.is_some() {
-                SurfaceMode::StockOverride
-            } else {
-                SurfaceMode::StockDefault
-            };
-        }
-        _ => {}
     }
     if let Some(fp) = ui {
         SurfaceMode::Monolithic(Box::new(fp.clone()))
     } else {
-        SurfaceMode::StockDefault
+        SurfaceMode::Stock
     }
 }
 
@@ -261,79 +249,36 @@ impl Studio {
 
         let mut switch_cmd: Option<Value> = None;
 
-        // Only show a switcher banner when an agent OAC View or Stock override is active —
+        // Only show a dismiss banner when an agent OAC View is active —
         // never clutter monolithic or headless default windows!
-        match &mode {
-            SurfaceMode::AgentOac(av) => {
-                Frame::NONE
-                    .fill(blend(PILL_BG, ORANGE, 0.14))
-                    .stroke(Stroke::new(1.0_f32, ORANGE))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let badge = format!("✦ {}", av.title);
-                            let lbl =
-                                ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
+        if let SurfaceMode::AgentOac(av) = &mode {
+            Frame::NONE
+                .fill(blend(PILL_BG, ORANGE, 0.14))
+                .stroke(Stroke::new(1.0_f32, ORANGE))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let badge = format!("✦ {}", av.title);
+                        let lbl = ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
+                        self.pages
+                            .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let back_label = if has_faceplate { "Plugin UI" } else { "Back" };
+                            let back = view_pill(ui, back_label, false, false);
                             self.pages
-                                .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let back_label = if has_faceplate {
-                                    "Plugin UI"
-                                } else {
-                                    "All controls"
-                                };
-                                let back = view_pill(ui, back_label, false, false);
-                                self.pages.probe(
-                                    &format!(
-                                        "pact-view-{id}-{}",
-                                        if has_faceplate { "plugin" } else { "stock" }
-                                    ),
-                                    back.rect.center(),
-                                );
-                                if back.clicked() {
-                                    switch_cmd = Some(json!({
-                                        "op": "plugin_view",
-                                        field: id,
-                                        "clear": true
-                                    }));
-                                }
-                                if has_faceplate {
-                                    let all = view_pill(ui, "All controls", false, false);
-                                    self.pages
-                                        .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                                    if all.clicked() {
-                                        switch_cmd = Some(json!({
-                                            "op": "plugin_view",
-                                            field: id,
-                                            "stock": true
-                                        }));
-                                    }
-                                }
-                            });
+                                .probe(&format!("pact-view-{id}-back"), back.rect.center());
+                            if back.clicked() {
+                                switch_cmd = Some(json!({
+                                    "op": "plugin_view",
+                                    field: id,
+                                    "clear": true
+                                }));
+                            }
                         });
                     });
-                ui.add_space(6.0);
-            }
-            SurfaceMode::StockOverride => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("All controls").size(11.5).color(CAPTION));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let back = view_pill(ui, "Plugin UI", false, false);
-                        self.pages
-                            .probe(&format!("pact-view-{id}-plugin"), back.rect.center());
-                        if back.clicked() {
-                            switch_cmd = Some(json!({
-                                "op": "plugin_view",
-                                field: id,
-                                "clear": true
-                            }));
-                        }
-                    });
                 });
-                ui.add_space(4.0);
-            }
-            SurfaceMode::Monolithic(_) | SurfaceMode::StockDefault => {}
+            ui.add_space(6.0);
         }
 
         // --- Body ---
@@ -373,15 +318,12 @@ impl Studio {
                 }
                 acts
             }
-            SurfaceMode::StockDefault | SurfaceMode::StockOverride => {
-                self.render_stock_ui(ui, id, &manifest, &params)
-            }
+            SurfaceMode::Stock => self.render_stock_ui(ui, id, &manifest, &params),
         };
 
-        // Subtle footer strip: Save to Library… (and All controls escape hatch on monolithic UI).
+        // Subtle footer link: Save to Library…
         ui.add_space(4.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
             let save = ui.add(
                 Button::new(RichText::new("Save to Library…").size(10.5).color(CAPTION))
                     .frame(false),
@@ -410,21 +352,6 @@ impl Studio {
                     Target::Effect(eid) => SavePluginTarget::Effect(eid.to_owned()),
                 };
                 self.open_save_plugin_prompt(save_target, default_name);
-            }
-            if matches!(mode, SurfaceMode::Monolithic(_)) {
-                let all = ui.add(
-                    Button::new(RichText::new("All controls").size(10.5).color(CAPTION))
-                        .frame(false),
-                );
-                self.pages
-                    .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                if all.clicked() {
-                    switch_cmd = Some(json!({
-                        "op": "plugin_view",
-                        field: id,
-                        "stock": true
-                    }));
-                }
             }
         });
 

@@ -1486,7 +1486,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
         ],
         "plugin_set" => &["channel", "effect", "params", "state"],
         "plugin_tool" => &["channel", "effect", "tool", "arguments"],
-        "plugin_view" => &["channel", "effect", "clear", "stock", "view"],
+        "plugin_view" => &["channel", "effect", "clear", "view"],
         "move_effect" => &["insert", "from", "to"],
         "effect_mix" => &["effect", "mix"],
         "remove_effect" => &["insert", "slot"],

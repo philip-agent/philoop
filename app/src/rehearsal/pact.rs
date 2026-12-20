@@ -185,8 +185,8 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         );
     }
     assert!(
-        !shown.iter().any(|s| s == "Stock UI"),
-        "monolithic faceplate should not show redundant Stock UI pill: {shown:?}"
+        !shown.iter().any(|s| s == "Stock UI" || s == "All controls"),
+        "monolithic faceplate should not show Stock UI or All controls clutter: {shown:?}"
     );
 
     // 3. Drag the OAC `filter/cutoff` knob upward -> commits `plugin_set` and changes audio.
@@ -244,42 +244,30 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     }
     let jit_texts = texts(&mut d);
     assert!(
-        jit_texts.iter().any(|s| s == "✦ Bass Punch"),
-        "expected agent JIT View badge in {jit_texts:?}"
+        jit_texts.iter().any(|s| s == "✦ Bass Punch")
+            && jit_texts.iter().any(|s| s == "Plugin UI")
+            && !jit_texts.iter().any(|s| s == "All controls"),
+        "expected agent JIT View badge and single Plugin UI dismiss pill in {jit_texts:?}"
     );
 
-    // 6. Click "All controls" pill -> switches to Philoop's Stock UI fallback ("stock").
-    let t = token(&d);
-    click(&mut d, "pact-view-acid-sub-stock");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["instruments"]["acid-sub"]["view"], "stock");
-    for _ in 0..3 {
-        d.frame(vec![]);
-    }
-    let stock_texts = texts(&mut d);
-    assert!(
-        stock_texts.iter().any(|s| s == "Actions") && stock_texts.iter().any(|s| s == "Plugin UI"),
-        "expected Stock UI Actions strip and Plugin UI return pill in {stock_texts:?}"
-    );
-
-    // Drag a knob inside Philoop's separate Stock UI -> commits via `plugin_set`.
-    let before_stock_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
+    // 6. Drag the knob inside the Agent OAC micro-surface -> commits via `plugin_set`.
+    let before_oac_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
         .as_f64()
         .unwrap();
     let t = token(&d);
     drag(&mut d, "pact-acid-sub-param-tone/drive", vec2(0., -40.));
     settle(&mut d, &t);
-    let after_stock_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
+    let after_oac_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
         .as_f64()
         .unwrap();
     assert!(
-        after_stock_drive > before_stock_drive + 1.0,
-        "expected Stock UI knob drag to raise drive: {before_stock_drive} -> {after_stock_drive}"
+        after_oac_drive > before_oac_drive + 1.0,
+        "expected Agent OAC knob drag to raise drive: {before_oac_drive} -> {after_oac_drive}"
     );
 
     // Click "Plugin UI" -> returns cleanly to the bespoke monolithic faceplate (`view` cleared).
     let t = token(&d);
-    click(&mut d, "pact-view-acid-sub-plugin");
+    click(&mut d, "pact-view-acid-sub-back");
     settle(&mut d, &t);
     assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
 
