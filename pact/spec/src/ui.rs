@@ -8,17 +8,11 @@
 //!   the `.pact` bundle so it looks and feels like a bespoke instrument on every OS.
 //! - **OAC (`oac_spec::ViewSpec`)** is strictly for AI agents to inspect/control
 //!   plugins and synthesize temporary focused task surfaces on demand.
-use oac_spec::{CapStyle, ControlSkin, Manifest, Palette as OacPalette, ThemeSpec};
+use oac_spec::{CapStyle, ControlSkin, Manifest, ThemeSpec};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-fn default_true() -> bool {
-    true
-}
-fn default_corner_radius() -> f32 {
-    8.0
-}
 fn default_gap() -> f32 {
     10.0
 }
@@ -39,79 +33,6 @@ fn default_text_size() -> f32 {
 }
 fn default_spacer() -> f32 {
     8.0
-}
-
-/// Plugin-owned faceplate color palette and finish.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FaceplateStyle {
-    #[serde(default = "default_bg_top")]
-    pub bg_top: String,
-    #[serde(default = "default_bg_bottom")]
-    pub bg_bottom: String,
-    #[serde(default = "default_surface")]
-    pub surface: String,
-    #[serde(default = "default_screen")]
-    pub screen: String,
-    #[serde(default = "default_border")]
-    pub border: String,
-    #[serde(default = "default_accent")]
-    pub accent: String,
-    #[serde(default = "default_accent_alt")]
-    pub accent_alt: String,
-    #[serde(default = "default_text")]
-    pub text: String,
-    #[serde(default = "default_muted")]
-    pub muted: String,
-    #[serde(default = "default_corner_radius")]
-    pub corner_radius: f32,
-    #[serde(default = "default_true")]
-    pub glow: bool,
-}
-
-fn default_bg_top() -> String {
-    "#11141b".into()
-}
-fn default_bg_bottom() -> String {
-    "#1a1f29".into()
-}
-fn default_surface() -> String {
-    "#1f2531".into()
-}
-fn default_screen() -> String {
-    "#080a0f".into()
-}
-fn default_border() -> String {
-    "#323a4a".into()
-}
-fn default_accent() -> String {
-    "#ff6b2b".into()
-}
-fn default_accent_alt() -> String {
-    "#ffc145".into()
-}
-fn default_text() -> String {
-    "#eef2f8".into()
-}
-fn default_muted() -> String {
-    "#8e98ab".into()
-}
-
-impl Default for FaceplateStyle {
-    fn default() -> Self {
-        Self {
-            bg_top: default_bg_top(),
-            bg_bottom: default_bg_bottom(),
-            surface: default_surface(),
-            screen: default_screen(),
-            border: default_border(),
-            accent: default_accent(),
-            accent_alt: default_accent_alt(),
-            text: default_text(),
-            muted: default_muted(),
-            corner_radius: default_corner_radius(),
-            glow: true,
-        }
-    }
 }
 
 /// Optional branded faceplate header strip rendered inside the plugin canvas.
@@ -421,15 +342,16 @@ impl<'de> Deserialize<'de> for FaceplateNode {
     }
 }
 
-/// Plugin-owned monolithic faceplate embedded inside a `.pact` bundle.
+/// Plugin-owned monolithic faceplate layout embedded inside a `.pact` bundle.
+/// Visual styling (palette, gradients, glow, and modular control skins) lives
+/// exclusively in the bundle's mandatory OAC Layer 3 [`ThemeSpec`] so both the
+/// monolithic faceplate and dynamic Agent Views share one single source of truth.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FaceplateSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
-    #[serde(default)]
-    pub style: FaceplateStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<FaceplateHeader>,
     pub body: FaceplateNode,
@@ -572,54 +494,26 @@ fn collect_knob_skins(
 }
 
 impl FaceplateSpec {
-    /// Derive a modular OAC Layer 3 [`ThemeSpec`] from this monolithic faceplate's
-    /// palette and knob finishes so any OAC-compatible host can render dynamic
-    /// Agent Views (`ViewSpec`) in this plugin's visual identity.
-    pub fn to_oac_theme(&self, manifest: &Manifest) -> ThemeSpec {
-        let s = &self.style;
-        let corner_radius = s.corner_radius.clamp(0.0, 18.0);
+    /// Merge any per-knob finishes/colors declared on this faceplate into the
+    /// bundle's modular OAC [`ThemeSpec`] (without overwriting explicitly named
+    /// skins) so dynamic Agent Views inherit the exact same knob styling.
+    pub fn merge_control_skins(&self, theme: &mut ThemeSpec) {
+        let corner_radius = theme.default_control.corner_radius.clamp(0.0, 18.0);
         let mut first_knob = None;
-        let mut control_skins = BTreeMap::new();
-        collect_knob_skins(
-            &self.body,
-            corner_radius,
-            &mut first_knob,
-            &mut control_skins,
-        );
-        let default_control = first_knob.unwrap_or(ControlSkin {
-            cap: CapStyle::Beveled,
-            sweep_degrees: 270.0,
-            arc_width: 3.0,
-            tick_marks: false,
-            corner_radius,
-            accent_override: None,
-        });
-        control_skins
-            .entry("knob".into())
-            .or_insert_with(|| default_control.clone());
-        ThemeSpec {
-            id: format!("{}.theme", manifest.id),
-            name: manifest.name.clone(),
-            palette: OacPalette {
-                background: s.bg_bottom.clone(),
-                background_top: Some(s.bg_top.clone()),
-                panel: s.surface.clone(),
-                border: s.border.clone(),
-                accent: s.accent.clone(),
-                accent_secondary: s.accent_alt.clone(),
-                text: s.text.clone(),
-                muted: s.muted.clone(),
-                warn: "#e25d5d".into(),
-                meter_low: "#4ec26b".into(),
-                meter_mid: s.accent_alt.clone(),
-                meter_high: "#e25050".into(),
-                glow: s.glow,
-            },
-            spacing: 8.0,
-            font_scale: 1.0,
-            default_control,
-            control_skins,
+        let mut skins = BTreeMap::new();
+        collect_knob_skins(&self.body, corner_radius, &mut first_knob, &mut skins);
+        if theme.default_control == ControlSkin::default() {
+            if let Some(knob) = first_knob {
+                theme.default_control = knob;
+            }
         }
+        for (k, skin) in skins {
+            theme.control_skins.entry(k).or_insert(skin);
+        }
+        theme
+            .control_skins
+            .entry("knob".into())
+            .or_insert_with(|| theme.default_control.clone());
     }
 }
 
@@ -691,7 +585,6 @@ mod tests {
         let fp = FaceplateSpec {
             width: Some(540.0),
             height: None,
-            style: FaceplateStyle::default(),
             header: Some(FaceplateHeader {
                 title: "AFTERSHOCK 808".into(),
                 subtitle: Some("SUB-BASS ENGINE".into()),
@@ -736,28 +629,28 @@ mod tests {
             },
         };
         fp.validate(&manifest).unwrap();
-        let derived = fp.to_oac_theme(&manifest);
-        derived.validate().unwrap();
-        assert_eq!(derived.palette.accent, fp.style.accent);
+        let mut theme = ThemeSpec {
+            id: format!("{}.theme", manifest.id),
+            name: manifest.name.clone(),
+            ..ThemeSpec::default()
+        };
+        fp.merge_control_skins(&mut theme);
+        theme.validate().unwrap();
         assert_eq!(
-            derived.palette.background_top.as_deref(),
-            Some(fp.style.bg_top.as_str())
-        );
-        assert_eq!(
-            derived.skin_for_control(None, Some("weight/drive")).cap,
+            theme.skin_for_control(None, Some("weight/drive")).cap,
             CapStyle::Hardware
         );
         assert!(
-            derived
+            theme
                 .skin_for_control(None, Some("weight/drive"))
                 .tick_marks
         );
         assert_eq!(
-            derived.skin_for_control(None, Some("tail/decay")).cap,
+            theme.skin_for_control(None, Some("tail/decay")).cap,
             CapStyle::RingOnly
         );
         assert_eq!(
-            derived
+            theme
                 .skin_for_control(None, Some("tail/decay"))
                 .accent_override
                 .as_deref(),

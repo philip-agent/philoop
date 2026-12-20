@@ -11,9 +11,9 @@ use eframe::egui::{
     Margin, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use oac_spec::{Manifest, ParamKind, ParamSpec};
-use oac_ui::{parse_hex_color, SurfaceAction};
+use oac_ui::{parse_hex_color, ResolvedTheme, SurfaceAction};
 use philoop_engine::pact::spec::{
-    DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, FaceplateStyle, KnobStyle,
+    DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, KnobStyle,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -34,20 +34,24 @@ struct Palette {
 }
 
 impl Palette {
-    fn from_style(s: &FaceplateStyle) -> Self {
+    fn from_theme(t: &ResolvedTheme) -> Self {
         Self {
-            bg_top: parse_hex_color(&s.bg_top).unwrap_or(Color32::from_rgb(0x11, 0x14, 0x1b)),
-            bg_bottom: parse_hex_color(&s.bg_bottom).unwrap_or(Color32::from_rgb(0x1a, 0x1f, 0x29)),
-            surface: parse_hex_color(&s.surface).unwrap_or(Color32::from_rgb(0x1f, 0x25, 0x31)),
-            screen: parse_hex_color(&s.screen).unwrap_or(Color32::from_rgb(0x08, 0x0a, 0x0f)),
-            border: parse_hex_color(&s.border).unwrap_or(Color32::from_rgb(0x32, 0x3a, 0x4a)),
-            accent: parse_hex_color(&s.accent).unwrap_or(Color32::from_rgb(0xff, 0x6b, 0x2b)),
-            accent_alt: parse_hex_color(&s.accent_alt)
-                .unwrap_or(Color32::from_rgb(0xff, 0xc1, 0x45)),
-            text: parse_hex_color(&s.text).unwrap_or(Color32::from_rgb(0xee, 0xf2, 0xf8)),
-            muted: parse_hex_color(&s.muted).unwrap_or(Color32::from_rgb(0x8e, 0x98, 0xab)),
-            radius: s.corner_radius.round().clamp(0.0, 18.0) as u8,
-            glow: s.glow,
+            bg_top: t.background_top.unwrap_or(t.background),
+            bg_bottom: t.background,
+            surface: t.panel,
+            screen: t.screen,
+            border: t.border,
+            accent: t.accent,
+            accent_alt: t.accent_secondary,
+            text: t.text,
+            muted: t.muted,
+            radius: t
+                .spec
+                .default_control
+                .corner_radius
+                .round()
+                .clamp(0.0, 18.0) as u8,
+            glow: t.glow,
         }
     }
 
@@ -109,17 +113,20 @@ fn paint_vertical_gradient(
     }
 }
 
-/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly into `ui`.
+/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly into `ui`,
+/// styled by the bundle's single-source-of-truth modular OAC [`ResolvedTheme`].
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_faceplate(
     ui: &mut Ui,
     spec: &FaceplateSpec,
+    theme: &ResolvedTheme,
     manifest: &Manifest,
     params: &BTreeMap<String, f64>,
     telemetry: &BTreeMap<String, Vec<f32>>,
     probe_prefix: &str,
     mut probe: impl FnMut(&str, Pos2),
 ) -> Vec<SurfaceAction> {
-    let pal = Palette::from_style(&spec.style);
+    let pal = Palette::from_theme(theme);
     let mut actions = Vec::new();
     let mut ctx = Ctx {
         pal: &pal,

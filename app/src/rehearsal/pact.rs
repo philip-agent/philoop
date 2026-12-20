@@ -65,7 +65,7 @@ fn write_pact(dir: &std::path::Path, file_name: &str, src: &str, ui: Option<Valu
         let fp: philoop_engine::pact::spec::FaceplateSpec =
             serde_json::from_value(raw_ui).expect("parse faceplate fixture");
         fp.validate(&compiled.manifest).expect("validate faceplate");
-        compiled.bundle.theme = fp.to_oac_theme(&compiled.manifest);
+        fp.merge_control_skins(&mut compiled.bundle.theme);
         compiled.bundle.ui = Some(fp);
     }
     let path = dir.join(file_name);

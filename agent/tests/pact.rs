@@ -113,8 +113,9 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         .as_str()
         .expect("describe example_instrument");
     let inst_ui = &described["pact_language"]["example_faceplate"];
+    let inst_theme = &described["pact_language"]["example_theme"];
     let inst_res = desk.request(
-        &json!({"op": "pact_compile", "source": inst_src, "pact_ui": inst_ui}),
+        &json!({"op": "pact_compile", "source": inst_src, "pact_ui": inst_ui, "pact_theme": inst_theme}),
         false,
     )?;
     assert_eq!(

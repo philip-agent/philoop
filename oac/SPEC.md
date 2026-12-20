@@ -140,7 +140,7 @@ A `ViewSpec` is a pure declarative tree referencing **only** parameter keys, tel
 
 Styling is modular and decoupled from both DSP and View layout. **PACT v1 plugins MUST ship a validated `ThemeSpec`** (and OAC-enabled VST3/CLAP/AU plugins may optionally export one) so any OAC host renders agent-synthesized dynamic Views in the plugin's own visual identity, falling back to the DAW's host theme when none is supplied:
 
-- `palette`: `#RRGGBB` / `#RRGGBBAA` tokens (`background`, optional `background_top` gradient stop, `panel`, `border`, `accent`, `accent_secondary`, `text`, `muted`, `warn`, `meter_low`, `meter_mid`, `meter_high`, and `glow: bool`).
+- `palette`: `#RRGGBB` / `#RRGGBBAA` tokens (`background`, optional `background_top` gradient stop, `panel`, `screen`, `border`, `accent`, `accent_secondary`, `text`, `muted`, `warn`, `meter_low`, `meter_mid`, `meter_high`, and `glow: bool`).
 - `spacing`, `font_scale`.
 - `default_control` and named `control_skins` map (including automatic `"param:<key>"` per-parameter overrides, with `cap`: `"flat"` | `"beveled"` | `"ring_only"` | `"hardware"`, `sweep_degrees`, `arc_width`, `tick_marks`, `corner_radius`, optional `accent_override`).
 

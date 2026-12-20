@@ -8,21 +8,72 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+fn default_bg() -> String {
+    "#1c1d21".into()
+}
+fn default_panel() -> String {
+    "#25272d".into()
+}
+fn default_screen() -> String {
+    "#080a0f".into()
+}
+fn default_border() -> String {
+    "#383b44".into()
+}
+fn default_accent() -> String {
+    "#f39c3d".into()
+}
+fn default_accent_secondary() -> String {
+    "#5ec47a".into()
+}
+fn default_text() -> String {
+    "#eceef2".into()
+}
+fn default_muted() -> String {
+    "#8f94a3".into()
+}
+fn default_warn() -> String {
+    "#e25d5d".into()
+}
+fn default_meter_low() -> String {
+    "#4ec26b".into()
+}
+fn default_meter_mid() -> String {
+    "#e5b83b".into()
+}
+fn default_meter_high() -> String {
+    "#e25050".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Palette {
+    #[serde(default = "default_bg")]
     pub background: String,
     /// Optional top stop for vertical chassis gradients (`background_top -> background`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_top: Option<String>,
+    #[serde(default = "default_panel")]
     pub panel: String,
+    /// Recessed display/screen backdrop (curves, meters, scopes, analyzers).
+    #[serde(default = "default_screen")]
+    pub screen: String,
+    #[serde(default = "default_border")]
     pub border: String,
+    #[serde(default = "default_accent")]
     pub accent: String,
+    #[serde(default = "default_accent_secondary")]
     pub accent_secondary: String,
+    #[serde(default = "default_text")]
     pub text: String,
+    #[serde(default = "default_muted")]
     pub muted: String,
+    #[serde(default = "default_warn")]
     pub warn: String,
+    #[serde(default = "default_meter_low")]
     pub meter_low: String,
+    #[serde(default = "default_meter_mid")]
     pub meter_mid: String,
+    #[serde(default = "default_meter_high")]
     pub meter_high: String,
     /// Subtle LED/accent glow on active arcs and indicators.
     #[serde(default)]
@@ -32,18 +83,19 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            background: "#1c1d21".into(),
+            background: default_bg(),
             background_top: None,
-            panel: "#25272d".into(),
-            border: "#383b44".into(),
-            accent: "#f39c3d".into(),
-            accent_secondary: "#5ec47a".into(),
-            text: "#eceef2".into(),
-            muted: "#8f94a3".into(),
-            warn: "#e25d5d".into(),
-            meter_low: "#4ec26b".into(),
-            meter_mid: "#e5b83b".into(),
-            meter_high: "#e25050".into(),
+            panel: default_panel(),
+            screen: default_screen(),
+            border: default_border(),
+            accent: default_accent(),
+            accent_secondary: default_accent_secondary(),
+            text: default_text(),
+            muted: default_muted(),
+            warn: default_warn(),
+            meter_low: default_meter_low(),
+            meter_mid: default_meter_mid(),
+            meter_high: default_meter_high(),
             glow: false,
         }
     }
@@ -100,9 +152,18 @@ impl Default for ControlSkin {
     }
 }
 
+fn default_theme_id() -> String {
+    "oac.default".into()
+}
+fn default_theme_name() -> String {
+    "OAC Neutral Dark".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeSpec {
+    #[serde(default = "default_theme_id")]
     pub id: String,
+    #[serde(default = "default_theme_name")]
     pub name: String,
     #[serde(default)]
     pub palette: Palette,
@@ -179,6 +240,7 @@ impl ThemeSpec {
         for (field, val) in [
             ("background", p.background.as_str()),
             ("panel", p.panel.as_str()),
+            ("screen", p.screen.as_str()),
             ("border", p.border.as_str()),
             ("accent", p.accent.as_str()),
             ("accent_secondary", p.accent_secondary.as_str()),

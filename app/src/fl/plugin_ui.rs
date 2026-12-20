@@ -62,6 +62,7 @@ pub(super) fn philoop_oac_theme() -> ThemeSpec {
             background: "#21272b".into(),
             background_top: None,
             panel: "#2f3539".into(),
+            screen: "#080a0f".into(),
             border: "#454d52".into(),
             accent: "#f39c3d".into(),
             accent_secondary: "#8dff7d".into(),
@@ -319,6 +320,7 @@ impl Studio {
                 let acts = faceplate::render_faceplate(
                     ui,
                     fp,
+                    &plugin_theme,
                     &manifest,
                     &params,
                     &telemetry,

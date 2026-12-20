@@ -26,26 +26,27 @@ fn attach_presentation(
     raw_ui: Option<&Value>,
     raw_theme: Option<&Value>,
 ) -> Result<()> {
+    if let Some(raw) = raw_theme.filter(|v| !v.is_null()) {
+        let mut theme: ThemeSpec = serde_json::from_value(raw.clone())
+            .context("Invalid modular OAC ThemeSpec (pact_theme)")?;
+        if theme.id == "oac.default" {
+            theme.id = format!("{}.theme", bundle.manifest.id);
+        }
+        if theme.name == "OAC Neutral Dark" {
+            theme.name = bundle.manifest.name.clone();
+        }
+        theme
+            .validate()
+            .map_err(|e| anyhow::anyhow!("Invalid modular OAC ThemeSpec (pact_theme): {e}"))?;
+        bundle.theme = theme;
+    }
     if let Some(raw) = raw_ui.filter(|v| !v.is_null()) {
         let fp: FaceplateSpec = serde_json::from_value(raw.clone())
             .context("Invalid PACT monolithic faceplate (pact_ui)")?;
         fp.validate(&bundle.manifest)
             .map_err(|e| anyhow::anyhow!("Invalid PACT monolithic faceplate: {e}"))?;
-        // Automatically populate the mandatory modular OAC ThemeSpec from the faceplate.
-        let derived = fp.to_oac_theme(&bundle.manifest);
-        derived
-            .validate()
-            .map_err(|e| anyhow::anyhow!("Invalid faceplate style colors for PACT theme: {e}"))?;
-        bundle.theme = derived;
+        fp.merge_control_skins(&mut bundle.theme);
         bundle.ui = Some(fp);
-    }
-    if let Some(raw) = raw_theme.filter(|v| !v.is_null()) {
-        let theme: ThemeSpec = serde_json::from_value(raw.clone())
-            .context("Invalid modular OAC ThemeSpec (pact_theme)")?;
-        theme
-            .validate()
-            .map_err(|e| anyhow::anyhow!("Invalid modular OAC ThemeSpec (pact_theme): {e}"))?;
-        bundle.theme = theme;
     }
     bundle
         .theme

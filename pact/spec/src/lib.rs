@@ -17,6 +17,4 @@ pub use oac_spec::{
     PluginCategory, TelemetryKind, TelemetrySpec, ThemeSpec, ToolSpec, ViewNode, ViewSpec,
     VisualizerKind,
 };
-pub use ui::{
-    DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, FaceplateStyle, KnobStyle,
-};
+pub use ui::{DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, KnobStyle};

@@ -34,6 +34,7 @@ pub struct ResolvedTheme {
     pub background: Color32,
     pub background_top: Option<Color32>,
     pub panel: Color32,
+    pub screen: Color32,
     pub border: Color32,
     pub accent: Color32,
     pub accent_secondary: Color32,
@@ -62,6 +63,7 @@ impl ResolvedTheme {
                 .unwrap_or(Color32::from_rgb(0x1c, 0x1d, 0x21)),
             background_top: p.background_top.as_deref().and_then(parse_hex_color),
             panel: parse_hex_color(&p.panel).unwrap_or(Color32::from_rgb(0x25, 0x27, 0x2d)),
+            screen: parse_hex_color(&p.screen).unwrap_or(Color32::from_rgb(0x08, 0x0a, 0x0f)),
             border: parse_hex_color(&p.border).unwrap_or(Color32::from_rgb(0x38, 0x3b, 0x44)),
             accent: parse_hex_color(&p.accent).unwrap_or(Color32::from_rgb(0xf3, 0x9c, 0x3d)),
             accent_secondary: parse_hex_color(&p.accent_secondary)
