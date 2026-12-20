@@ -335,6 +335,32 @@ impl PactInstance {
         Ok(())
     }
 
+    /// Exact byte size of guest DSP state in linear memory for contextual seek
+    /// checkpoints (`0..io_base` for host-arena modules).
+    pub fn snapshot_len(&self) -> usize {
+        let total = self.memory.data_size(&self.store);
+        match self.allocator {
+            Allocator::HostArena { base } => (base as usize).min(total),
+            Allocator::GuestAlloc(_) => total,
+        }
+    }
+
+    /// Capture an immutable byte image of guest linear memory (off the audio thread).
+    pub fn snapshot_memory(&self) -> Vec<u8> {
+        let len = self.snapshot_len();
+        self.memory.data(&self.store)[..len].to_vec()
+    }
+
+    /// Restore a previously captured guest linear-memory snapshot in-place with
+    /// zero heap allocation, zero locks, and zero Wasm calls (audio-callback safe).
+    pub fn restore_memory(&mut self, image: &[u8]) {
+        let data = self.memory.data_mut(&mut self.store);
+        if data.len() >= image.len() {
+            data[..image.len()].copy_from_slice(image);
+            self.fault = None;
+        }
+    }
+
     /// Real-time safe block processing. Performs zero heap allocations on the
     /// hot path and latches any Wasm trap, timeout, or non-finite output safely.
     pub fn process(

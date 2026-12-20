@@ -2,6 +2,10 @@
 //! set of immutable visit checkpoints. PCM is never retained or substituted.
 //! Render-side restores use only the current route's preallocated snapshots.
 use super::*;
+use crate::pact::{
+    PactEffect, PactEffectBlueprint, PactEffectSnapshot, PactInstrument, PactInstrumentBlueprint,
+    PactInstrumentSnapshot,
+};
 use std::{any::Any, collections::BTreeSet, sync::atomic::AtomicUsize};
 
 const MIB: usize = 1024 * 1024;
@@ -39,6 +43,8 @@ pub(super) enum Blueprint {
     None,
     Delay(Vec<(usize, Stereo)>, u64, u64),
     Patch(Box<Patch>, Reservation),
+    PactEffect(Box<PactEffectBlueprint>, Reservation),
+    PactInstrument(Box<PactInstrumentBlueprint>, Reservation),
     Stateless(Box<dyn Effect>),
     Unsupported,
 }
@@ -57,6 +63,22 @@ impl Blueprint {
                 }
             }
             Self::Unsupported
+        } else if let Some(p) = any.downcast_ref::<PactEffect>() {
+            let size = p.snapshot_bytes();
+            if size <= MAX_STATE {
+                if let Some(lease) = Reservation::new(used, size) {
+                    return Self::PactEffect(Box::new(p.blueprint()), lease);
+                }
+            }
+            Self::Unsupported
+        } else if let Some(p) = any.downcast_ref::<PactInstrument>() {
+            let size = p.snapshot_bytes();
+            if size <= MAX_STATE {
+                if let Some(lease) = Reservation::new(used, size) {
+                    return Self::PactInstrument(Box::new(p.blueprint()), lease);
+                }
+            }
+            Self::Unsupported
         } else if let Some(copy) = effect.clone_stateless() {
             Self::Stateless(copy)
         } else {
@@ -69,7 +91,9 @@ impl Blueprint {
                 std::mem::size_of_val(&taps[..])
                     + taps.iter().map(|p| p.0).max().unwrap_or(1) * size_of::<Stereo>()
             }
-            Self::Patch(_, lease) => lease.1,
+            Self::Patch(_, lease) | Self::PactEffect(_, lease) | Self::PactInstrument(_, lease) => {
+                lease.1
+            }
             _ => 0,
         }
     }
@@ -77,6 +101,8 @@ impl Blueprint {
         Ok(Some(match self {
             Self::Delay(taps, end, fade) => Box::new(Delay::new(taps.clone(), *end, *fade)?),
             Self::Patch(p, _) => p.clone(),
+            Self::PactEffect(p, _) => Box::new(p.instantiate()?),
+            Self::PactInstrument(p, _) => Box::new(p.instantiate()?),
             Self::Stateless(kernel) => {
                 kernel.clone_stateless().context("missing stateless copy")?
             }
@@ -108,6 +134,8 @@ enum Saved {
     Empty,
     Delay(Delay),
     Patch(crate::graph::Graph),
+    PactEffect(PactEffectSnapshot),
+    PactInstrument(Box<PactInstrumentSnapshot>),
 }
 struct Snapshot {
     inserts: Vec<Saved>,
@@ -126,6 +154,10 @@ impl Snapshot {
                 Saved::Delay(d.clone())
             } else if let Some(p) = any.downcast_ref::<Patch>() {
                 Saved::Patch(p.graph.history())
+            } else if let Some(p) = any.downcast_ref::<PactEffect>() {
+                Saved::PactEffect(p.capture_snapshot())
+            } else if let Some(p) = any.downcast_ref::<PactInstrument>() {
+                Saved::PactInstrument(Box::new(p.capture_snapshot()))
             } else {
                 Saved::Empty
             });
@@ -151,6 +183,16 @@ impl Snapshot {
                         let live = any.downcast_mut::<Patch>().unwrap();
                         live.graph.resume(p);
                         live.cold = false;
+                    }
+                    Saved::PactEffect(snap) => {
+                        any.downcast_mut::<PactEffect>()
+                            .unwrap()
+                            .restore_snapshot(snap);
+                    }
+                    Saved::PactInstrument(snap) => {
+                        any.downcast_mut::<PactInstrument>()
+                            .unwrap()
+                            .restore_snapshot(snap);
                     }
                 }
             }

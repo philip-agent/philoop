@@ -191,7 +191,31 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         );
     }
 
-    // 3. Live `Controls` parameter ride changes audio cleanly without rebuilding Session!
+    // 3. Contextual nonzero seek (e.g., clicking mid-song at frame 600 while a chord is ringing!)
+    // must prepare history cleanly and match the exact offline Batch frames bit-for-bit!
+    let seek_at = 600usize;
+    let seek_len = 800usize;
+    session.play_context_from(epoch, vec![[0, frames as u64]], false, 0, seek_at as u64)?;
+    let mut sought = Vec::with_capacity(seek_len);
+    while sought.len() < seek_len {
+        let want = (seek_len - sought.len()).min(128);
+        sought.extend(session.pull(want)?);
+    }
+    for (i, pair) in sought.iter().enumerate() {
+        let f = seek_at + i;
+        assert_eq!(
+            pair[0].to_bits(),
+            batch_audio.row(0)[f].to_bits(),
+            "contextual seek left mismatch at frame {f}"
+        );
+        assert_eq!(
+            pair[1].to_bits(),
+            batch_audio.row(1)[f].to_bits(),
+            "contextual seek right mismatch at frame {f}"
+        );
+    }
+
+    // 4. Live `Controls` parameter ride changes audio cleanly without rebuilding Session!
     session.submit(
         1,
         2,
