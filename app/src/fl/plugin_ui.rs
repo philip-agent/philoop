@@ -276,9 +276,13 @@ impl Studio {
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let badge = format!("✦ {}", av.title);
+                        ui.label(
+                            RichText::new(ph::SPARKLE)
+                                .size(14.0)
+                                .color(plugin_theme.accent),
+                        );
                         let lbl = ui.label(
-                            RichText::new(&badge)
+                            RichText::new(&av.title)
                                 .strong()
                                 .size(12.0)
                                 .color(plugin_theme.text),

@@ -265,10 +265,10 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     );
     let jit_texts = texts(&mut d);
     assert!(
-        jit_texts.iter().any(|s| s == "✦ Bass Punch")
+        jit_texts.iter().any(|s| s == "Bass Punch")
             && jit_texts.iter().any(|s| s == "Plugin UI")
             && !jit_texts.iter().any(|s| s == "All controls"),
-        "expected agent JIT View badge and single Plugin UI dismiss pill in {jit_texts:?}"
+        "expected agent JIT View title and single Plugin UI dismiss pill in {jit_texts:?}"
     );
 
     // 6. Drag the knob inside the Agent OAC micro-surface -> commits via `plugin_set`.
