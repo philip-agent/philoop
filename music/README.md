@@ -48,9 +48,9 @@ Songs using [Starter v1](docs/mixer.md#starter-v1) play directly with the same k
 cargo fmt --check
 cargo clippy --release --locked --target-dir ../target/file-only --all-targets -- -D warnings
 cargo test --release --locked --target-dir ../target/file-only
-cargo run --release --locked --target-dir ../target/file-only --example music_audit -- ../dist-music
+cargo run --release --locked --target-dir ../target/file-only --example music_audit
 ~~~
 
-The last command audits tracked files and the locked dependency tree, stages a fresh distribution from the built executable and prints file hashes. Omit the destination for a source-only check. Run from a Git checkout. The binary distribution keeps the manual under `music/` and the DSP fixtures at the same paths as the checkout. Code links and Cargo commands refer to the source repository.
+The last command audits tracked files and the locked dependency tree. Run it from a Git checkout.
 
 For opt-in tests, review the fixtures, use the trusted compiler paths in [authoring](docs/authoring.md), set `PHILOOP_OUTPUT` and `PHILOOP_RENDER` to the Philoop audio process and CLI, and append `-- --include-ignored` to the test command. This includes the 50,000-note trial. Set `PHILOOP_RENDER` to its CLI to compare independent execution of the typed instrument and insert.

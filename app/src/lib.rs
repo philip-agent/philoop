@@ -30,7 +30,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Called at startup on packaged platforms, before creating workers. Prefer an explicit
+/// Called at startup on Windows and macOS, before creating workers. Prefer an explicit
 /// compiler path and never look in the opened song or working directory.
 #[cfg(any(windows, target_os = "macos"))]
 pub fn use_bundled_compiler() {

@@ -4,31 +4,21 @@ Philoop is a Rust desktop music editor. Edit songs in FL Studio's workspace alon
 
 ## Build and open
 
-**Windows** — There is no Windows download yet. Build the portable folder as shown under **From source**, then open `philoop.exe` in it. There is no installer. Helper programs for playback and agent work are in its `bin` folder, so move the whole folder if you move Philoop.
-
-**macOS 15 or later** — In [GitHub Actions](https://github.com/philip-roy-jones/philoop/actions/workflows/rust.yml), open a successful run and download `Philoop-macOS-arm64.zip` for Apple Silicon or `Philoop-macOS-x86_64.zip` for Intel. Extract the ZIP and keep `Philoop.app` intact. These development builds use ad hoc signing. macOS may block downloaded copies because they lack Developer ID signing and Apple notarization. You can also [build the app locally](docs/testing.md#macos-application).
-
-**From source** — Use a trusted checkout and stable Rust. Linux device builds need ALSA development headers. Run these commands from the repository root.
+There are no releases yet, so build Philoop from source. Use a trusted checkout and stable Rust. Linux device builds need ALSA development headers. Run these commands from the repository root.
 
 ```sh
 cargo build --workspace --release --locked
 cargo test --workspace --release --locked
 ```
 
-Open `target/release/philoop` (`philoop.exe` on Windows). To build a Windows portable folder with MSVC and the Windows SDK, choose a new destination and run the following in PowerShell.
-
-```powershell
-.\tools\package.ps1 -Destination .\dist\Philoop
-```
-
-The script builds and checks the folder with synthetic music. You can play and edit songs without installing a DSP compiler. The optional typed Python compiler is written in Rust. No Python interpreter is required.
+Open `target/release/philoop` (`philoop.exe` on Windows). The helper programs for playback and agent work are beside it. You can play and edit songs without installing a DSP compiler. The optional typed Python compiler is written in Rust. No Python interpreter is required.
 
 Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to play and edit. It no longer opens **After Hours** at launch. Open desktop songs edit an isolated working copy in `Philoop/Unsaved` so saved songs on disk stay untouched until you choose **FILE → Save** (**Ctrl+S**) or **Save as…** (**Ctrl+Shift+S**), and **FILE → Open demo song** creates or reopens After Hours in `Philoop/Demos/After Hours`. Philoop's home is under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `$XDG_DATA_HOME`, by default `~/.local/share`, on Linux. Like FL Studio, a song's first save starts in `Philoop/Projects` in your Documents folder and gives the song a folder of its own there, and unsaved changes from a session that ended without closing wait in a `Backup` folder for **FILE → Revert to last backup**. Set `PHILOOP_HOME` to choose a different home. It then holds `Projects` too. Playback and agent tools wait for you to start them.
 
 ## Try one change
 
 1. Choose **FILE → Open demo song**. Philoop opens After Hours in FL Studio's workspace, in SONG mode. Press **Space** to hear the beat.
-2. Choose **FILE → Copy song path** and start `philoop-agent` from the `bin` folder. Send `{"op":"open","path":"…"}` with that path, then `{"op":"make_unique","token":"T","placement":"pocket.8"}` and `{"op":"notes","token":"T","pattern":"pocket-2","set":{"snare-4":{"channel":"snare","tick":1080,"duration":240,"pitch":60,"velocity":105}}}`. Replace T with the token each reply returns. Make unique gives the last Pocket clip its own copy, and its snare comes a little later.
+2. Choose **FILE → Copy song path** and start `philoop-agent` from `target/release`. Send `{"op":"open","path":"…"}` with that path, then `{"op":"make_unique","token":"T","placement":"pocket.8"}` and `{"op":"notes","token":"T","pattern":"pocket-2","set":{"snare-4":{"channel":"snare","tick":1080,"duration":240,"pitch":60,"velocity":105}}}`. Replace T with the token each reply returns. Make unique gives the last Pocket clip its own copy, and its snare comes a little later.
 3. Press **Space** again. Only the last bar changed. Send `reverse_edit` with the current token and each edit's token as `target` to hear the original.
 
 Edit by hand in FL Studio's Playlist, Channel rack, Piano roll, Mixer and channel windows, or alongside an agent. The [editor guide](docs/editor.md) covers each window, Playlist songs, saving and recovery.
@@ -44,10 +34,8 @@ Open the **Agent** window on the right, pick a passage or leave **Whole song** a
 | Edit or listen through the CLI, MCP or Rust | [Agent API and philoop-agent](docs/agent-api.md) |
 | Work with notes, arrangements and workspaces | [Music library and philoop-score](music/README.md) |
 | Build processors, run graphs or render audio | [Audio engine and philoop-render](audio/README.md) |
-| Test a change or verify a portable build | [Build and test guide](docs/testing.md) |
+| Build and test a change | [Build and test guide](docs/testing.md) |
 | Contribute to Philoop | [Working on Philoop](AGENTS.md) |
-
-The portable folder includes the guides. Links to source code, test fixtures and build scripts refer to the repository.
 
 ## License
 

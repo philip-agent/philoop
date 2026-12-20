@@ -459,7 +459,7 @@ impl Studio {
             Dialog::About => {
                 ui.label(RichText::new("Philoop").size(18.));
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("FL Studio's workspace for songs you make with an agent. The guides are in the docs folder beside Philoop.");
+                ui.label("FL Studio's workspace for songs you make with an agent.");
             }
             _ => {}
         }

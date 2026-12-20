@@ -27,7 +27,7 @@ Review the paths and device access. Inspect `philoop-render digest request.json`
 Use `philoop-render describe --section transport` to inspect compiled
 `device_support` and the supported `commands`. A headless build offers only
 `rehearse`. The separate `binary_present` flag checks for the sibling helper.
-Ship both executables from the same build.
+Use both executables from the same build.
 
 ## Native protocol
 
