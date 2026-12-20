@@ -125,6 +125,8 @@ struct CachedBundle {
 pub(crate) struct State {
     theme: ResolvedTheme,
     bundles: HashMap<(PathBuf, String), CachedBundle>,
+    /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
+    graph_search: HashMap<String, String>,
 }
 
 impl Default for State {
@@ -132,6 +134,7 @@ impl Default for State {
         Self {
             theme: ResolvedTheme::from_spec(philoop_oac_theme()),
             bundles: HashMap::new(),
+            graph_search: HashMap::new(),
         }
     }
 }
@@ -139,6 +142,7 @@ impl Default for State {
 impl State {
     pub(crate) fn forget_song(&mut self) {
         self.bundles.clear();
+        self.graph_search.clear();
     }
 
     /// Load & cache a `.pact` bundle's manifest + optional faceplate by `(song_root, rel_path)`.
@@ -736,6 +740,20 @@ impl Studio {
                         }
                     });
                 }
+                Some("graph") => {
+                    if let Some(nodes) = spec["graph"]["nodes"].as_object() {
+                        let mut search =
+                            self.fl.plugins.graph_search.remove(id).unwrap_or_default();
+                        ui.add(
+                            TextEdit::singleline(&mut search)
+                                .hint_text("Find a node…")
+                                .desired_width(180.),
+                        );
+                        ui.add_space(6.0);
+                        self.effect_graph_nodes(ui, d, id, nodes, "", &search);
+                        self.fl.plugins.graph_search.insert(id.to_owned(), search);
+                    }
+                }
                 other => {
                     ui.label(
                         RichText::new(format!("Effect {id} ({})", other.unwrap_or("custom")))
@@ -743,6 +761,87 @@ impl Studio {
                     );
                 }
             });
+    }
+
+    /// Direct node editor for raw `graph` (`edit_patch`) Mixer effects inside `Win::Effect`.
+    fn effect_graph_nodes(
+        &mut self,
+        ui: &mut Ui,
+        d: &Pages,
+        id: &str,
+        nodes: &serde_json::Map<String, Value>,
+        prefix: &str,
+        search: &str,
+    ) {
+        let mut groups = std::collections::BTreeSet::new();
+        for (key, node) in nodes {
+            let Some(rest) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some((part, _)) = rest.split_once('/') {
+                groups.insert(part);
+                continue;
+            }
+            if !format!("{key} {node}")
+                .to_lowercase()
+                .contains(&search.to_lowercase())
+            {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{rest} · {}", node["op"].as_str().unwrap_or("")));
+                if node["op"] == "control" {
+                    let mut value = node["value"].as_f64().unwrap_or_default();
+                    let response = ui.add(DragValue::new(&mut value).speed(0.01));
+                    self.pages
+                        .probe(&format!("node-{id}-{key}"), response.rect.center());
+                    if let Some(value) = channel::released(&response, value) {
+                        self.fl_edit(json!({"op":"arrange","edits":[
+                            {"path":["effects",id,"graph","nodes",key,"value"],"value":value}
+                        ]}));
+                    }
+                }
+                if matches!(node["op"].as_str(), Some("tanh" | "sin" | "abs")) {
+                    for op in ["tanh", "sin", "abs"] {
+                        if ui.selectable_label(node["op"] == op, op).clicked() && node["op"] != op {
+                            let mut graph = d.score["effects"][id]["graph"].clone();
+                            graph["nodes"][key]["op"] = json!(op);
+                            self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
+                        }
+                    }
+                }
+                for (pin, value) in node.as_object().into_iter().flatten() {
+                    let Some(input) = value
+                        .as_str()
+                        .filter(|v| pin != "op" && nodes.contains_key(*v))
+                    else {
+                        continue;
+                    };
+                    ui.label(RichText::new(format!("{pin} ←")).color(CAPTION));
+                    ComboBox::from_id_salt((id, key, pin))
+                        .selected_text(input)
+                        .show_ui(ui, |ui| {
+                            for option in nodes.keys().filter(|n| *n != key) {
+                                if ui.selectable_label(option == input, option).clicked()
+                                    && option != input
+                                {
+                                    let mut graph = d.score["effects"][id]["graph"].clone();
+                                    graph["nodes"][key][pin] = json!(option);
+                                    self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
+                                }
+                            }
+                        });
+                }
+            });
+        }
+        for part in groups {
+            let path = format!("{prefix}{part}/");
+            CollapsingHeader::new(part)
+                .id_salt((id, &path))
+                .show(ui, |ui| {
+                    self.effect_graph_nodes(ui, d, id, nodes, &path, search)
+                });
+        }
     }
 }
 

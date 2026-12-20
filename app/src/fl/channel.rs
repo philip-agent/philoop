@@ -8,8 +8,8 @@
 //! Reverse polarity toggles, Start/Length trim and Pitch/Range controls,
 //! a drawn waveform with trim overlays and reversed direction, and takes a
 //! dropped WAV. Both Samplers and instruments share Cut / Cut by / Cut
-//! itself and Swing mix controls. An instrument shows its controls, the
-//! pinned ones first, and its signal flow on the Graph tab.
+//! itself and Swing mix controls. An instrument shows its controls (monolithic
+//! PACT faceplate, Philoop Stock UI, or temporary agent OAC view).
 use super::*;
 use crate::controls::{Knob, Light, Number, GREEN, ORANGE};
 use egui_phosphor::regular as ph;
@@ -37,55 +37,12 @@ pub(crate) struct State {
     /// The root pass each channel's window last drew in. The Channel rack
     /// opens or closes a window by whether it showed.
     pub(super) drawn: HashMap<String, u64>,
-    /// Each instrument window's tab.
-    tabs: HashMap<String, Tab>,
-    /// Each window's node search on its Graph tab.
-    search: HashMap<String, String>,
-}
-
-/// An instrument window's tabs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Controls,
-    Graph,
-}
-
-/// The names in a mixer track's list, as its instruments or effects.
-fn names(row: &Value, kind: &str) -> Vec<String> {
-    row[kind]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.as_str().map(str::to_owned))
-        .collect()
-}
-
-/// A block of the signal flow: a name, and what it is in a color.
-fn node_block(p: &Painter, r: Rect, name: &str, description: &str, tint: Color32) {
-    p.block(r, 7, blend(PANEL, tint, 0.09));
-    p.outline(r, 7, blend(LINE, tint, 0.56));
-    let ink = p.with_clip_rect(r.shrink(4.).intersect(p.clip_rect()));
-    ink.bold(
-        r.min + vec2(10., 18.),
-        Align2::LEFT_CENTER,
-        name,
-        15.,
-        WHITE,
-    );
-    ink.label(
-        r.min + vec2(10., 40.),
-        Align2::LEFT_CENTER,
-        description,
-        12.,
-        tint,
-    );
 }
 
 /// A dragged value is one edit when it lets go, and Esc drops it. A typed
 /// value or a click is an edit of its own. The score stays as it is for
 /// the frame, so keep the last value the widget changed until release.
-fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<T> {
+pub(super) fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<T> {
     let key = r.id.with("widget-gesture");
     let cancel = r.ctx.input(|i| i.key_pressed(Key::Escape));
     let moved = r.drag_delta() != Vec2::ZERO;
@@ -112,12 +69,12 @@ fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<
     })
 }
 
-/// A Sampler's one tab, FL Studio's sample settings, lit.
-fn sampler_tab(ui: &Ui, head: Rect) {
+/// The channel's lit header badge (waveform for Sampler, sliders for instrument).
+fn channel_badge(ui: &Ui, head: Rect, glyph: &str) {
     let r = Rect::from_min_size(head.min + vec2(8., 6.), vec2(36., 34.));
     let p = ui.painter();
     p.block(r, 3, rgb(0x2f363b));
-    p.label(r.center(), Align2::CENTER_CENTER, ph::WAVEFORM, 22., LIT);
+    p.label(r.center(), Align2::CENTER_CENTER, glyph, 22., LIT);
 }
 
 /// What a channel's window calls its insert: Master or the insert's name.
@@ -171,12 +128,15 @@ impl Studio {
         let head = Rect::from_min_size(body.min, vec2(body.width(), STRIP));
         p.block(head, 0, HEAD);
         let rest = Rect::from_min_max(pos2(body.left(), head.bottom()), body.max);
-        let tab = if c.sampler {
-            sampler_tab(ui, head);
-            Tab::Controls
-        } else {
-            self.channel_tabs(ui, head, id)
-        };
+        channel_badge(
+            ui,
+            head,
+            if c.sampler {
+                ph::WAVEFORM
+            } else {
+                ph::SLIDERS_HORIZONTAL
+            },
+        );
         self.channel_controls(ui, d, c, head);
         let mut inner = ui.new_child(
             UiBuilder::new()
@@ -185,52 +145,11 @@ impl Studio {
                 .layout(Layout::top_down(Align::Min)),
         );
         inner.set_clip_rect(rest.intersect(ui.clip_rect()));
-        match (c.sampler, tab) {
-            (true, _) => self.sampler_body(&mut inner, s, d, c),
-            (false, Tab::Controls) => self.instrument_body(&mut inner, s, d, c),
-            (false, Tab::Graph) => self.graph_tab(&mut inner, s, d, c),
+        if c.sampler {
+            self.sampler_body(&mut inner, s, d, c);
+        } else {
+            self.instrument_body(&mut inner, s, d, c);
         }
-    }
-
-    /// An instrument's tabs: its controls and its signal flow.
-    fn channel_tabs(&mut self, ui: &Ui, head: Rect, id: &str) -> Tab {
-        let now = self.fl.channels.tabs.get(id).copied().unwrap_or_default();
-        for (i, (tab, glyph, tip, key)) in [
-            (
-                Tab::Controls,
-                ph::SLIDERS_HORIZONTAL,
-                "Controls",
-                "controls",
-            ),
-            (Tab::Graph, ph::GRAPH, "Signal flow", "graph"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = Rect::from_min_size(head.min + vec2(8. + 40. * i as f32, 6.), vec2(36., 34.));
-            let response = target(ui, r, ("channel-tab", id, key)).on_hover_text(tip);
-            self.pages.probe(&format!("tab-{key}-{id}"), r.center());
-            let p = ui.painter();
-            if tab == now {
-                p.block(r, 3, rgb(0x2f363b));
-            } else if response.hovered() {
-                p.block(r, 3, rgb(0x2a3136));
-            }
-            p.label(
-                r.center(),
-                Align2::CENTER_CENTER,
-                glyph,
-                20.,
-                if tab == now { LIT } else { rgb(0xc0c7cc) },
-            );
-            if response.hovered() {
-                self.hint(tip);
-            }
-            if response.clicked() && tab != now {
-                self.fl.channels.tabs.insert(id.into(), tab);
-            }
-        }
-        now
     }
 
     /// FL Studio's ON light, PAN and VOL knobs and TRACK, at the right of
@@ -979,189 +898,6 @@ impl Studio {
                 self.fl_edit(json!({"op":"arrange","edits":[edit]}));
             }
         });
-    }
-
-    /// The Graph tab: the channel's signal flow through its insert to
-    /// Master, as the earlier Graph page drew it, and each effect's patch
-    /// with its controls.
-    fn graph_tab(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
-        let key = c.insert.as_str();
-        let master = key == "backing";
-        let row = &d.score["tracks"][key];
-        let effects = names(row, "effects");
-        let named = |id: &str| {
-            d.view
-                .rack
-                .iter()
-                .find(|r| r.id == id)
-                .map_or(id.to_owned(), |r| r.name.clone())
-        };
-        let mut sources: Vec<(String, String)> = names(row, "instruments")
-            .into_iter()
-            .map(|id| {
-                let op = d.score["instruments"][&id]["op"]
-                    .as_str()
-                    .unwrap_or("Instrument");
-                (named(&id), op.to_owned())
-            })
-            .collect();
-        sources.extend(
-            d.playlist
-                .samplers
-                .iter()
-                .filter(|(_, sampler)| sampler.track == key)
-                .map(|(id, _)| (named(id), "Sampler".to_owned())),
-        );
-        let strip = s.tracks.iter().find(|t| t.id == key);
-        sources.extend(
-            strip
-                .into_iter()
-                .flat_map(|t| &t.clips)
-                .map(|clip| (clip.name.clone(), "Audio clip".to_owned())),
-        );
-        let mut search = self.fl.channels.search.remove(&c.id).unwrap_or_default();
-        ui.add(
-            TextEdit::singleline(&mut search)
-                .hint_text("Find a node…")
-                .desired_width(160.),
-        );
-        ScrollArea::both()
-            .id_salt(("channel-graph", &c.id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let columns = 1 + effects.len() + if master { 1 } else { 2 };
-                let height = sources.len().max(1) as f32 * 68. + 16.;
-                let (r, _) = ui.allocate_exact_size(
-                    vec2((columns as f32 * 168.).max(ui.available_width()), height),
-                    Sense::hover(),
-                );
-                let p = ui.painter().clone();
-                let block = |col: usize, y: f32| {
-                    rect(r.left() + col as f32 * 168. + 2., y - 28., 141., 56.)
-                };
-                let middle = r.center().y;
-                let link = |a: Rect, b: Rect| {
-                    p.line_segment(
-                        [a.right_center(), b.left_center()],
-                        Stroke::new(1.6_f32, COLORS[2]),
-                    );
-                    p.circle_filled(a.right_center(), 3., WHITE);
-                    p.circle_filled(b.left_center(), 3., COLORS[2]);
-                };
-                for (i, (name, op)) in sources.iter().enumerate() {
-                    let r = block(0, r.top() + 39. + 68. * i as f32);
-                    node_block(&p, r, name, op, COLORS[0]);
-                    link(r, block(1, middle));
-                }
-                for (i, id) in effects.iter().enumerate() {
-                    let r = block(i + 1, middle);
-                    let op = d.score["effects"][id]["op"].as_str().unwrap_or("Effect");
-                    node_block(&p, r, id, op, COLORS[1]);
-                    link(r, block(i + 2, middle));
-                }
-                let gain = strip.map_or(1., |t| t.gain);
-                let fader = block(columns - if master { 1 } else { 2 }, middle);
-                node_block(&p, fader, &insert_name(d, key), &db(gain), COLORS[2]);
-                if !master {
-                    link(fader, block(columns - 1, middle));
-                    node_block(
-                        &p,
-                        block(columns - 1, middle),
-                        "Master",
-                        "Stereo out",
-                        WHITE,
-                    );
-                }
-                for id in &effects {
-                    if let Some(nodes) = d.score["effects"][id]["graph"]["nodes"].as_object() {
-                        CollapsingHeader::new(format!("{}  /  {id}", insert_name(d, key)))
-                            .id_salt(("channel-patch", &c.id, id))
-                            .default_open(true)
-                            .show(ui, |ui| self.patch_group(ui, d, id, nodes, "", &search));
-                    }
-                }
-            });
-        self.fl.channels.search.insert(c.id.clone(), search);
-    }
-
-    /// A patch's nodes, grouped by their path: each control's value, each
-    /// shaper's curve and each input's source.
-    fn patch_group(
-        &mut self,
-        ui: &mut Ui,
-        d: &Pages,
-        id: &str,
-        nodes: &serde_json::Map<String, Value>,
-        prefix: &str,
-        search: &str,
-    ) {
-        let mut groups = std::collections::BTreeSet::new();
-        for (key, node) in nodes {
-            let Some(rest) = key.strip_prefix(prefix) else {
-                continue;
-            };
-            if let Some((part, _)) = rest.split_once('/') {
-                groups.insert(part);
-                continue;
-            }
-            if !format!("{key} {node}")
-                .to_lowercase()
-                .contains(&search.to_lowercase())
-            {
-                continue;
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{rest} · {}", node["op"].as_str().unwrap_or("")));
-                if node["op"] == "control" {
-                    let mut value = node["value"].as_f64().unwrap_or_default();
-                    let response = ui.add(DragValue::new(&mut value).speed(0.01));
-                    self.pages
-                        .probe(&format!("node-{id}-{key}"), response.rect.center());
-                    if let Some(value) = released(&response, value) {
-                        self.fl_edit(json!({"op":"arrange","edits":[
-                            {"path":["effects",id,"graph","nodes",key,"value"],"value":value}
-                        ]}));
-                    }
-                }
-                if matches!(node["op"].as_str(), Some("tanh" | "sin" | "abs")) {
-                    for op in ["tanh", "sin", "abs"] {
-                        if ui.selectable_label(node["op"] == op, op).clicked() && node["op"] != op {
-                            let mut graph = d.score["effects"][id]["graph"].clone();
-                            graph["nodes"][key]["op"] = json!(op);
-                            self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
-                        }
-                    }
-                }
-                for (pin, value) in node.as_object().into_iter().flatten() {
-                    let Some(input) = value
-                        .as_str()
-                        .filter(|v| pin != "op" && nodes.contains_key(*v))
-                    else {
-                        continue;
-                    };
-                    ui.label(RichText::new(format!("{pin} ←")).color(CAPTION));
-                    ComboBox::from_id_salt((id, key, pin))
-                        .selected_text(input)
-                        .show_ui(ui, |ui| {
-                            for option in nodes.keys().filter(|n| *n != key) {
-                                if ui.selectable_label(option == input, option).clicked()
-                                    && option != input
-                                {
-                                    let mut graph = d.score["effects"][id]["graph"].clone();
-                                    graph["nodes"][key][pin] = json!(option);
-                                    self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
-                                }
-                            }
-                        });
-                }
-            });
-        }
-        for part in groups {
-            let path = format!("{prefix}{part}/");
-            CollapsingHeader::new(part)
-                .id_salt((id, &path))
-                .show(ui, |ui| self.patch_group(ui, d, id, nodes, &path, search));
-        }
     }
 
     /// WAVs dropped on a Sampler's window: the first becomes its sample.
