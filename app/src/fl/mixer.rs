@@ -1506,10 +1506,10 @@ impl Studio {
             .show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing.y = slot_gap;
                 let w = (ui.available_width() - 2.).max(40.);
-                for i in 0..FX_SLOTS {
+                for (i, slot) in track.slots.iter().enumerate().take(FX_SLOTS) {
                     let (at, _) = ui.allocate_exact_size(vec2(w, slot_h), Sense::hover());
                     slot_rects.push((i, at));
-                    self.slot(ui, s, &key, track.slots[i].as_ref(), i, at);
+                    self.slot(ui, s, &key, slot.as_ref(), i, at);
                 }
             });
 

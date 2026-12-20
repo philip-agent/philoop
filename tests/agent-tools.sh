@@ -296,7 +296,8 @@ if windows; then
     for bash in "$(cygpath -w /)bin\\bash.exe" "$(cygpath -w /usr/bin/bash)"; do
         for line in 'tools/run.sh pwd' 'cd . && tools/run.sh pwd'; do
             out=$(MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -Command "& '$bash' -c '$line'" 2>&1 | tr -d '\r')
-            [ "$out" = "$(pwd)" ] || fail "$bash -c '$line' from Windows gave: $out"
+            # Git Bash can name the same folder /d/a or D:/a.
+            [ "$(cd "$out" 2>/dev/null && pwd -P)" = "$(pwd -P)" ] || fail "$bash -c '$line' from Windows gave: $out"
         done
     done
 fi
@@ -318,9 +319,11 @@ if ! windows; then
     # Earlier copies that list their desktop: one nothing runs, one that runs,
     # one just written and one that holds a file of its own. Beside them are
     # a home, which lists nothing, a folder whose list is a link, and a link
-    # to a copy elsewhere.
+    # to a copy elsewhere. Each desktop is a copy of bash, which runs under any
+    # name, unlike a coreutils built as one program that goes by its name.
+    stand=$(command -v bash)
     for old in "$dev/idle" "$dev/busy" "$dev/fresh" "$dev/extra" "$scratch/elsewhere"; do
-        cp "$(command -v sleep)" "$old/philoop"
+        cp "$stand" "$old/philoop"
         echo philoop > "$old/.dev-window"
     done
     echo song > "$dev/extra/song"
@@ -332,7 +335,8 @@ if ! windows; then
     # Only copies older than a minute can go.
     touch -t 202001010000 "$dev/idle" "$dev/busy" "$dev/extra" "$dev/home" "$dev/listed" "$scratch/elsewhere"
     # It ends by itself, so nothing ever signals an ID that may be reused.
-    "$dev/busy/philoop" 20 &
+    # The : keeps bash running rather than handing over to sleep.
+    "$dev/busy/philoop" -c 'sleep 20; :' &
     busy=$!
     sleep 1
     # dev-window.sh relies on Linux refusing to open a running program for writing.
@@ -388,7 +392,7 @@ if ! windows; then
     # Where lsof decides, a copy stays when lsof can't say what is open.
     if [ ! -d /proc/self ]; then
         mkdir "$dev/unsure" "$scratch/bin"
-        cp "$(command -v sleep)" "$dev/unsure/philoop"
+        cp "$stand" "$dev/unsure/philoop"
         echo philoop > "$dev/unsure/.dev-window"
         touch -t 202001010000 "$dev/unsure"
         printf '#!/bin/sh\nexit 1\n' > "$scratch/bin/lsof"
@@ -399,7 +403,7 @@ if ! windows; then
     fi
     # Nor does it work through a link to its folder of copies.
     mkdir -p "$scratch/archive/old"
-    cp "$(command -v sleep)" "$scratch/archive/old/philoop"
+    cp "$stand" "$scratch/archive/old/philoop"
     echo philoop > "$scratch/archive/old/.dev-window"
     touch -t 202001010000 "$scratch/archive/old"
     mv "$dev" "$scratch/moved"
