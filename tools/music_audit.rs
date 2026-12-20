@@ -16,7 +16,11 @@ fn command(root: &Path, bin: &str, args: &[&str]) -> Result<String> {
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = root.parent().context("missing Philoop root")?;
-    let tracked = command(workspace, "git", &["ls-files", "-z", "--", "music"])?;
+    let tracked = command(
+        workspace,
+        "git",
+        &["ls-files", "-z", "--", "music", "docs/arrangement.md"],
+    )?;
     for name in tracked.split_terminator('\0') {
         let lower = name.to_ascii_lowercase();
         let path = workspace.join(name);

@@ -4,7 +4,7 @@ Philoop is a Rust desktop music editor. Edit songs in FL Studio's workspace alon
 
 ## Build and open
 
-There are no releases yet, so build Philoop from source. Use a trusted checkout and stable Rust. Linux device builds need ALSA development headers. Run these commands from the repository root.
+There are no releases yet, so build Philoop from source. Use a trusted checkout and stable Rust. Linux desktop/device builds need ALSA, Wayland and xkbcommon development headers (`philoop-agent` alone does not). Run these commands from the repository root.
 
 ```sh
 cargo build --workspace --release --locked
@@ -12,6 +12,16 @@ cargo test --workspace --release --locked
 ```
 
 Open `target/release/philoop` (`philoop.exe` on Windows). The helper programs for playback and agent work are beside it. No DSP compiler or Python interpreter is required.
+
+**Headless / Linux servers** — For agent training, scripts or servers without a display or sound card, build or install the standalone `philoop-agent` package in `agent/` from source with zero GUI or ALSA packages:
+
+```sh
+cargo build -p philoop-agent --release --locked
+# or install directly from Git:
+cargo install --git https://github.com/philip-roy-jones/philoop --locked philoop-agent
+```
+
+Run `philoop-agent` for JSON lines on stdin/stdout or `philoop-agent --mcp` for MCP over stdio. See [Headless setup](docs/agent-api.md#headless-setup).
 
 Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to play and edit. Open desktop songs edit an isolated working copy in `Philoop/Unsaved` so saved songs on disk stay untouched until you choose **FILE → Save** (**Ctrl+S**) or **Save as…** (**Ctrl+Shift+S**). Philoop has no built-in instruments or demo song: its sounds come from your own WAV and AIFF files. Philoop's home is under `LOCALAPPDATA` on Windows, `~/Library/Application Support` on macOS or `$XDG_DATA_HOME`, by default `~/.local/share`, on Linux. Like FL Studio, a song's first save starts in `Philoop/Projects` in your Documents folder and gives the song a folder of its own there, and unsaved changes from a session that ended without closing wait in a `Backup` folder for **FILE → Revert to last backup**. Set `PHILOOP_HOME` to choose a different home. It then holds `Projects` too. Playback and agent tools wait for you to start them.
 
@@ -32,13 +42,12 @@ The browser on the left lists Philoop's instruments and effects, your sample fol
 | Goal | Guide |
 | --- | --- |
 | Edit or listen through the CLI, MCP or Rust | [Agent API and philoop-agent](docs/agent-api.md) |
-| Work with notes, arrangements and workspaces | [Music library and philoop-score](music/README.md) |
-| Run graphs or render audio | [Audio engine and philoop-render](audio/README.md) |
+| Inspect the score, Playlist and song-length model | [Arrangement contract](docs/arrangement.md) |
 | Build and test a change | [Build and test guide](docs/testing.md) |
 | Contribute to Philoop | [Working on Philoop](AGENTS.md) |
 
 ## License
 
-You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`). Keep the [music](music/LICENSE-MIT) and [audio](audio/LICENSE-MIT) notices and their Apache licenses with the distribution.
+You may use Philoop under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).
 
 Philoop programs built with audio device support include the unmodified [audio_thread_priority](https://github.com/padenot/audio_thread_priority) 0.35 crate, which raises the audio threads to real-time priority. It is licensed under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/) and its source code is available from [crates.io](https://crates.io/crates/audio_thread_priority/0.35.1).

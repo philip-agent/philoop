@@ -1,6 +1,6 @@
 # Project format and processor API
 
-Run `philoop-render describe --section schema` for the [JSON schema](../schema/project.schema.json). `check PROJECT` validates even unused routing. `inspect PROJECT` reports declarations and the canonical project digest without following them. File and layout checks follow at render time.
+See the [JSON schema](../audio/schema/project.schema.json). `batch::run` with `action: "validate"` checks even unused routing, and `action: "declarations"` reports declarations and the canonical project digest without following them. File and layout checks follow at render time.
 
 ## Editable state
 
@@ -29,13 +29,13 @@ node dependencies. Review private material before sharing a checkout.
 
 ## Registered kernels
 
-The [Pulse score](../examples/pulse/project.json) uses `op: "kernel"`. Supply `source` relative to the project, an optional `function`, arbitrary JSON `params`, `files`, named `inputs`, `automation`, and an `events` array of objects containing integer `frame`. The source is archived and hashed as data. A trusted caller supplies its compiled function to [batch::local::run](../src/batch/local.rs). Verify the source matches the binary as in [studio](../examples/studio.rs). Set `kernel_identity` to distinguish external settings or dependencies. Use `cache:false` when they cannot be captured.
+The [Pulse score](../audio/examples/pulse/project.json) uses `op: "kernel"`. Supply `source` relative to the project, an optional `function`, arbitrary JSON `params`, `files`, named `inputs`, `automation`, and an `events` array of objects containing integer `frame`. The source is archived and hashed as data. A trusted caller supplies its compiled function to [batch::local::run](../audio/src/batch/local.rs). Verify the source matches the binary as in [studio](../audio/examples/studio.rs). Set `kernel_identity` to distinguish external settings or dependencies. Use `cache:false` when they cannot be captured.
 
-The callback receives `Block` and returns `Result<Signal>`. Read planar f32 rows by port, use `curve(key,default)` for f64 controls and `uniform(index)` for deterministic seeded noise. Allocate the exact channel count and `stop-start` frames. Events are stably ordered. Whole and range kernels receive all events. For range, history and state promises see [planning](incremental.md) and [checkpoints](checkpoints.md).
+The callback receives `Block` and returns `Result<Signal>`. Read planar f32 rows by port, use `curve(key,default)` for f64 controls and `uniform(index)` for deterministic seeded noise. Allocate the exact channel count and `stop-start` frames. Events are stably ordered. Whole and range kernels receive all events.
 
 ## Other nodes
 
-These entries form a node map for a project with at least 24,001 frames. Substitute actual asset and module paths. The plugin entry assumes the [stereo CLAP gain fixture](clap.md) and a stereo WAV.
+These entries form a node map for a project with at least 24,001 frames. Substitute actual asset and module paths. The plugin entry assumes the [stereo CLAP gain fixture](../tests/fixtures/gain.clap.c) and a stereo WAV.
 
 ```json
 {
@@ -57,8 +57,8 @@ These entries form a node map for a project with at least 24,001 frames. Substit
 
 * **sample** reads PCM or IEEE float WAV. Destination frame `start + i` reads source frame `offset + i * source_rate * speed / rate` using linear interpolation. Positions outside the file are silent. Defaults are zero for start and offset and one for speed and gain. Set a negative speed and an appropriate offset for reverse playback. Zero speed holds the offset. Pitch follows playback speed. The [persistent session](session.md#playback-rate) shares these position and endpoint rules. Only gain accepts automation. Use a custom processor for band-limited resampling.
 * **mix** sums one or more inputs in sorted port order with linear gain controls named after the ports. Unspecified gains are one. Mono broadcasts to match the other channels. All non-mono widths must match. There is no automatic normalization.
-* **patch** runs a [Rust signal graph](live.md) from frame zero. Put the graph in `graph` and route upstream nodes to its optional `input` and `backing` ports. Each output entry becomes one channel. Control nodes support static automation. Optional [`edits`](live.md#reopen-a-spontaneous-performance) replay control sets and graph replacements in applied order. The Rust project validator checks the wrapper, names, output references and edit sequence. The graph compiler checks the internal routing, resources and event timeline when executing.
-* **plugin** hosts an effect in [Batch mode](design.md#execution-modes) with one graph input named `audio`. Use `philoop-render scan` to locate binary files and `philoop-render probe MODULE --index 0` to inspect a class. Use decimal ID strings without leading zeroes. [CLAP](clap.md) accepts plain values at sample offsets within blocks. Windows x64 VST3 takes normalized values in [0, 1] and splits blocks so each step lands at offset zero. Both support step automation only, in blocks of up to 512 frames. Plugins may smooth or delay the changes internally. Handle latency explicitly. CLAP accepts compatible packed buses or the main port. VST3 requires one matching input and output bus.
+* **patch** runs a Rust signal graph from frame zero. Put the graph in `graph` and route upstream nodes to its optional `input` and `backing` ports. Each output entry becomes one channel. Control nodes support static automation. Optional `edits` replay control sets and graph replacements in applied order. The Rust project validator checks the wrapper, names, output references and edit sequence. The graph compiler checks the internal routing, resources and event timeline when executing.
+* **plugin** hosts a native CLAP or VST3 instrument (0 inputs + optional `events` MIDI array) or effect (one graph input named `audio`) directly in pure Rust. Use `philoop_engine::plugin::catalog::PluginCatalog` (which probes modules out of process via `philoop-output plugin-probe`) to scan installed binaries and `philoop_engine::plugin::probe` or `batch::jobs::probe` to inspect a class. Use decimal ID strings without leading zeroes. CLAP accepts plain values at sample offsets within blocks. VST3 takes normalized values in [0, 1] and splits blocks so each step lands at offset zero. Both support step automation only, in blocks of up to 512 frames. Plugins may smooth or delay the changes internally. Handle latency explicitly. CLAP and VST3 accept compatible packed buses or the main port.
 
 Use an absolute module **file** path, including the inner binary for bundles. `index` defaults to zero. The snapshot pins `binary_sha256` and checks an existing pin. Initial `files.state` bytes load before parameter overrides. `batch::local::state(manifest, "wet", None)?` returns the final opaque state if available. To start a subsequent revision there, write those bytes under the project root and declare the file. A plugin may omit live DSP memory or external samples from state.
 
@@ -75,11 +75,11 @@ span and the reader loads only the requested slices.
 On a `patch` with an input port, optional `input_gaps` lists up to 65,536
 ordered disjoint output intervals `[start, stop]`, end exclusive. Supply
 silence there and pause consumption of input frames. Backing, controls and
-DSP state continue. [Performance replay](transport.md#play-order-and-replay)
+DSP state continue. Performance replay
 uses these fields together with the applied graph edits.
 
 ## Reproduction and cache boundaries
 
-Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. The worker freezes these files and processor sources in a content-addressed snapshot. Files may be hard-linked across revisions. Never edit inside the store. Use `philoop-render checkout MANIFEST DIRECTORY` for a writable copy. Keep plugins installed separately.
+Use forward slashes in `source` and `files` values relative to the project file's parent, or `root` for a dict (default working directory). Empty, dot and parent components, backslashes, colons and root `project.json` are reserved. All declared dependencies, even on unused branches, must be available. Batch freezes these files and processor sources in a content-addressed snapshot. Files may be hard-linked across revisions. Never edit inside the store. Use `batch::checkout` for a writable copy. Keep plugins installed separately.
 
-Recipes include runtime identity, rate, frames, seed, node identity and definition, declared file hashes and upstream keys. Plugins default to uncached. `--fresh` bypasses reuse. Archive undeclared dependencies separately. Read retained buffers with `batch::local::audio(manifest,name,[start,stop])`. See [storage](storage.md).
+Recipes include runtime identity, rate, frames, seed, node identity and definition, declared file hashes and upstream keys. Plugins default to uncached. `fresh: true` bypasses reuse. Archive undeclared dependencies separately. Read retained buffers with `batch::local::audio(manifest,name,[start,stop])`.

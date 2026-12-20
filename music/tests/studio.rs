@@ -816,56 +816,24 @@ fn meters_follow_inserts_and_channels_as_they_come_and_go() -> Result<()> {
 }
 
 #[test]
-fn the_session_protocol_reads_the_meters() -> Result<()> {
-    use std::{io::Write, process::Stdio};
+fn session_reads_the_meters() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
     let v = create(&db, &trio(dir.path())?)?;
-    let steps = [
-        json!({"op":"prepare"}),
-        json!({"op":"play","epoch":0}),
-        json!({"op":"pull","frames":4800}),
-        json!({"op":"levels"}),
-        json!({"op":"stop"}),
-        json!({"op":"levels"}),
-    ];
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(&db)
-        .arg("--session")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    writeln!(
-        input,
-        "{}",
-        json!({"op":"open","expected":v["token"],"actor":"agent"})
-    )?;
-    for step in &steps {
-        writeln!(input, "{step}")?;
-    }
-    drop(input);
-    let out = child.wait_with_output()?;
-    let replies = std::str::from_utf8(&out.stdout)?
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<Result<Vec<Value>, _>>()?;
-    // The same steps on a Session in this process read the same.
     let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    assert_eq!(s.status()["token"], v["token"]);
     s.prepare(128, Output::Manual, Registry::default())?;
     s.command(json!({"op":"play","epoch":0}))?;
     s.pull(4800)?;
     let heard = s.levels();
     assert!(heard.channels["kick"][0] > 0.);
-    assert_eq!(replies[4], json!(heard));
     s.command(json!({"op":"stop"}))?;
     assert_eq!(
-        replies[6],
-        json!(silent(&["1", "2", "backing"], &["bass", "glass", "kick"]))
+        s.levels(),
+        silent(&["1", "2", "backing"], &["bass", "glass", "kick"])
     );
-    assert_eq!(replies[6], json!(s.levels()));
     let help = project(&db, json!({"op":"describe"}))?;
-    assert!(help["commands"]["--session"]["levels"].is_object());
+    assert!(help["commands"]["session"]["levels"].is_object());
     Ok(())
 }
 

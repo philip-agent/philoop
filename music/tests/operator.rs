@@ -1,10 +1,6 @@
 use anyhow::Result;
 use philoop_music::{analyze, compare_phrases, project, Session, Stop};
 use serde_json::{json, Value};
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
 
 #[test]
 fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
@@ -45,7 +41,7 @@ fn cold_drag_is_one_cursor_step_and_three_replayable_events() -> Result<()> {
 }
 
 #[test]
-fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
+fn session_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
     let d = tempfile::tempdir()?;
     let path = d.path().join("recovery.phlp");
     project(
@@ -62,30 +58,13 @@ fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
     }
     drop(s);
     let token = project(&path, json!({"op":"token"}))?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(&path)
-        .arg("--session")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    for cmd in [
-        json!({"op":"open","expected":token["token"],"actor":"person"}),
-        json!({"op":"operation_id","gesture":"fader"}),
-        json!({"op":"receipt","gesture":"fader"}),
-        json!({"op":"receipt","id":id}),
-    ] {
-        writeln!(input, "{cmd}")?;
-    }
-    drop(input);
-    let out = child.wait_with_output()?;
-    let replies = std::str::from_utf8(&out.stdout)?
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<Result<Vec<Value>, _>>()?;
-    assert_eq!(replies[1]["operation"], id);
-    assert_eq!(replies[2], replies[3]);
-    assert_eq!(replies[2]["token"], token["token"]);
+    let reopened = Session::open_native(&path, "person", Stop::default())?;
+    assert_eq!(reopened.status()["token"], token["token"]);
+    let recovered_id = reopened.operation_id("fader");
+    assert_eq!(recovered_id, id);
+    let receipt = reopened.receipt(&recovered_id)?;
+    assert_eq!(receipt, reopened.receipt(&id)?);
+    assert_eq!(receipt["token"], token["token"]);
     let help = project(&path, json!({"op":"describe"}))?;
     let cold = &help["commands"]["cold"];
     assert_eq!(
@@ -96,7 +75,7 @@ fn cli_recovers_a_lost_reply_from_actor_and_gesture() -> Result<()> {
         assert!(cold[op.as_str().unwrap()]["path"].is_string(), "{op}");
     }
     assert_eq!(
-        help["commands"]["--session"]["operation_id"]["required"],
+        help["commands"]["session"]["operation_id"]["required"],
         json!(["gesture"])
     );
     Ok(())

@@ -30,12 +30,7 @@ pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Philoop's other programs, which Cargo builds beside the desktop.
 #[doc(hidden)]
-pub const HELPERS: [&str; 4] = [
-    "philoop-agent",
-    "philoop-output",
-    "philoop-render",
-    "philoop-score",
-];
+pub const HELPERS: [&str; 2] = ["philoop-agent", "philoop-output"];
 
 /// Locate another Philoop program in this program's own folder.
 #[doc(hidden)]

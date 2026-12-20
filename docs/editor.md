@@ -77,7 +77,7 @@ The Mixer (**F9**) shows the **Current (`C`)** tall stereo peak meter with FL St
 
 A Playlist song follows FL Studio. Channels in the Channel rack, each a Sampler or an instrument, play the notes of patterns. A pattern clip places a pattern on one of the Playlist's tracks, and every clip of a pattern plays its notes, until **Make unique** gives one clip its own copy. Each channel plays through a mixer insert or straight into Master, and every insert plays into Master.
 
-Philoop opens Playlist songs only. A song without a Playlist, such as a plain score an agent made with `playlist:false`, is refused with the reason, and its file stays as it was. philoop-agent and philoop-score still read and edit it.
+Philoop opens Playlist songs only. A song without a Playlist, such as a plain score an agent made with `playlist:false`, is refused with the reason, and its file stays as it was. `philoop-agent` still reads and edits it.
 
 Patches live in the score. Send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
 
@@ -109,7 +109,7 @@ If Philoop ends without closing, after a crash, a forced quit or a power cut, yo
 
 New databases, saved copies and imported media copies use the destination folder's ordinary file access rules, including the Unix umask. Existing files retain their permissions. **Anyone who can read the database can access retained audio and processor files.** Use a folder whose readers and writers you trust. For a second editor to participate on a workspace, check access to inputs as well as permission to update the database and create SQLite journals. Its own sandbox still applies.
 
-Philoop verifies each checkpoint against its embedded base graph and committed edits. A valid interrupted write can roll back on open. Missing media can be recovered from the verified workspace using the [score tools](../music/docs/workspace.md).
+Philoop verifies each checkpoint against its embedded base graph and committed edits. A valid interrupted write can roll back on open. Missing media can be recovered from the verified workspace with `philoop_music::project` (`op: "recover"`).
 
 If you close during a pending write or save, Philoop stays open until you can review the result. Close again after it finishes. On a failed write, use **FILE → Review unconfirmed edits…** to copy the details before exiting. Check the workspace before reapplying an edit. The recovery list lasts for this window.
 
@@ -131,11 +131,11 @@ If Philoop cannot play the arrangement, Philoop shows the reason. Play never ren
 
 Choose **FILE → Copy song path** and give it to a trusted local client. Use [philoop-agent](agent-api.md) with UTF-8 JSON lines to open, inspect, edit, listen and export the song workspace. Check the path independently and require the token of the version you reviewed. A stale request must be reconsidered against the latest score. There is no network listener.
 
-The included `philoop-score` plays the same songs. Keep the pinned media files alongside the song.
+`philoop-agent` plays the same songs. Keep the pinned media files alongside the song.
 
 ## Ask for an edit
 
-The browser opens on **Sounds** with no empty agent session. Click **New session** under **Agents** to open the **New session** modal and choose a harness (or **Save file only (offline)**), model, reasoning effort and an optional name, then click **Create** (or press **Ctrl+Enter**). Each created session appears under **Agents** with its own harness choice, messages, composer and audio notes, for example one about the drums and one about the bass. Click a session in the list to switch back to it. Without a custom name, a session shows its harness and model until its first message names it. One session runs at a time. While it works you can write in the others, and **Send** there asks you to wait for it or stop it. Right-click a session and choose **Delete session** to remove it, unless it is running. Deleting the last one returns the browser to **Sounds**. Sessions last until you open another song or quit and never enter the song.
+The browser opens on **Instruments** with no empty agent session. Click **New session** under **Agents** to open the **New session** modal and choose a harness (or **Save file only (offline)**), model, reasoning effort and an optional name, then click **Create** (or press **Ctrl+Enter**). Each created session appears under **Agents** with its own harness choice, messages, composer and audio notes, for example one about the drums and one about the bass. Click a session in the list to switch back to it. Without a custom name, a session shows its harness and model until its first message names it. One session runs at a time. While it works you can write in the others, and **Send** there asks you to wait for it or stop it. Right-click a session and choose **Delete session** to remove it, unless it is running. Deleting the last one returns the browser to **Instruments**. Sessions last until you open another song or quit and never enter the song.
 
 A request starts with the **Whole song**. What you pick in FL Studio's windows focuses it: a channel picked in the Channel rack, notes picked in the Piano roll, a pattern or audio clip picked on the Playlist, or a range dragged on the ruler with Ctrl. Selecting a window or the playhead doesn't narrow it. Ranges include every channel. The context card shows what **Send** and **Save file** will use. To keep a pick while asking about the whole song, switch **Selection** to **Whole song** in the session. The next pick becomes the context automatically. **Current project → Changes** in the browser summarizes recent local and external edits in this session.
 
@@ -211,4 +211,4 @@ The first window stays put. The second follows the clip to frames `[92160, 10656
 
 One call previews up to 64 windows totaling at most 15 seconds per version, including repeats. Windows can be as short as a single frame. Results stay in request order. Each JSON block lists the absolute frames and labels the WAVs immediately following it. A matching original comes first, with `original_frames` identifying its position. The in-memory cache retains up to 32 MiB and 1,024 original excerpts for this run. Temporary files stay outside the song. Closing the run revokes the tool. The harness still has its own folder permissions.
 
-To compare versions without a harness, use the [local listening guide](../music/docs/listening.md). The [production example](../music/README.md#first-song) writes two mixes to WAV and checks that the isolated bass stays unchanged.
+To compare versions without a harness, use `philoop-agent` `preview` / `listen` (see the [agent API guide](agent-api.md)) or `philoop_music::compare_phrases`. The [production example](../music/examples/production.rs) writes two mixes to WAV and checks that the isolated bass stays unchanged.

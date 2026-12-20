@@ -300,18 +300,16 @@ fn mixed_rate_varispeed_and_immutable_inputs() -> Result<()> {
 }
 
 #[test]
-#[ignore = "trusted PHILOOP_RENDER executable"]
 fn independent_graph_preview_and_render() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
     let v = media(&db)?;
-    let binary = std::env::var("PHILOOP_RENDER")?;
     let store = dir.path().join("store");
     let rendered = project(
         &db,
-        json!({"op":"render","engine":binary,"store":store,"expected":v["token"],"fresh":true}),
+        json!({"op":"render","store":store,"expected":v["token"],"fresh":true}),
     )?;
-    let request = json!({"op":"preview","engine":binary,"store":store,"expected":v["token"],"start":63,"stop":500,"targets":["score/mix","score/stem/backing"]});
+    let request = json!({"op":"preview","store":store,"expected":v["token"],"start":63,"stop":500,"targets":["score/mix","score/stem/backing"]});
     let mut cached = request.clone();
     cached["base"] = rendered["manifest"].clone();
     let independent = project(&db, request)?;
@@ -492,41 +490,38 @@ fn continuous(bounded: bool) -> Result<()> {
 }
 
 #[test]
-fn raw_cli_matches_playback_without_runtime() -> Result<()> {
-    raw_cli(json!({"range":[57,1703]}))?;
-    raw_cli(json!({"range":[57,1703],"bounded":31}))
+fn playback_matches_render_unbounded_and_bounded() -> Result<()> {
+    check_playback(None)?;
+    check_playback(Some(31))
 }
 
-fn raw_cli(mut plan: Value) -> Result<()> {
-    use std::io::Write;
+fn check_playback(bounded: Option<usize>) -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("s.phlp");
     let v = song(&db)?;
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(&db)
-        .arg("--pcm")
-        .env("PATH", "")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()?;
-    plan["expected"] = v["token"].clone();
-    writeln!(child.stdin.take().unwrap(), "{plan}")?;
-    let result = child.wait_with_output()?;
-    assert!(result.status.success());
-    let raw = render(
-        &db,
-        v["token"].as_str().unwrap(),
-        57,
-        1703,
-        Registry::default(),
-    )?;
-    assert_eq!(
-        result.stdout,
-        raw.into_iter()
-            .flatten()
-            .flat_map(f32::to_le_bytes)
-            .collect::<Vec<_>>()
-    );
+    let token = v["token"].as_str().unwrap();
+    let mut listener = match bounded {
+        Some(size) => {
+            Playback::open_bounded(&db, token, [57, 1703], 128, 128, Registry::default(), size)?
+        }
+        None => Playback::open(&db, token, [57, 1703], 128, 128, Registry::default())?,
+    };
+    listener.play(false);
+    let mut heard = Vec::new();
+    loop {
+        let block = listener.read(1024);
+        if block.is_empty() {
+            assert!(
+                listener.status()["error"].is_null(),
+                "{}",
+                listener.status()["error"]
+            );
+            break;
+        }
+        heard.extend(block);
+    }
+    let raw = render(&db, token, 57, 1703, Registry::default())?;
+    assert_eq!(heard, raw);
     Ok(())
 }
 

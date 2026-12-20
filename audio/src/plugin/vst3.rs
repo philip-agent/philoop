@@ -14,11 +14,11 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::BTreeMap,
     ffi::{c_char, c_void, CStr, CString},
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::{
         atomic::{AtomicI32, AtomicU32, Ordering},
-        Mutex,
+        Arc, LazyLock, Mutex, Weak,
     },
 };
 use vst3::{
@@ -778,25 +778,36 @@ fn speaker_arrangement(channels: usize) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// Module lifetime
+// Module lifetime (process-wide ref-counted per binary path)
 // ---------------------------------------------------------------------------
 
+static MODULES: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Module>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
 struct Module {
+    key: PathBuf,
     #[cfg(target_os = "windows")]
     _library: libloading::Library,
+    #[cfg(target_os = "windows")]
+    get_factory: unsafe extern "system" fn() -> *mut IPluginFactory,
     #[cfg(target_os = "windows")]
     exit_dll: Option<unsafe extern "system" fn() -> bool>,
     #[cfg(unix)]
     handle: *mut c_void,
+    #[cfg(unix)]
+    get_factory: unsafe extern "C" fn() -> *mut IPluginFactory,
     #[cfg(all(unix, not(target_os = "macos")))]
     module_exit: Option<unsafe extern "C" fn() -> bool>,
 }
 
-// SAFETY: OS dynamic library handle is owned solely by `Module` and closed in Drop.
+// SAFETY: OS dynamic library handle and symbol pointers are immutable after
+// load and serialized via `MODULES` during unload in Drop.
 unsafe impl Send for Module {}
+unsafe impl Sync for Module {}
 
 impl Drop for Module {
     fn drop(&mut self) {
+        let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(target_os = "windows")]
         if let Some(exit) = self.exit_dll {
             unsafe {
@@ -815,11 +826,23 @@ impl Drop for Module {
                 libc::dlclose(self.handle);
             }
         }
+        if cache
+            .get(&self.key)
+            .is_some_and(|weak| weak.strong_count() == 0)
+        {
+            cache.remove(&self.key);
+        }
     }
 }
 
 impl Module {
-    fn load(path: &Path) -> Result<(Self, ComPtr<IPluginFactory>)> {
+    fn load(path: &Path) -> Result<Arc<Self>> {
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = cache.get(&key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+
         unsafe {
             #[cfg(target_os = "windows")]
             {
@@ -841,16 +864,14 @@ impl Module {
                     .get::<unsafe extern "system" fn() -> bool>(b"ExitDll\0")
                     .ok()
                     .map(|f| *f);
-                let raw_factory = get_factory();
-                let factory =
-                    ComPtr::from_raw(raw_factory).context("missing VST3 IPluginFactory")?;
-                Ok((
-                    Self {
-                        _library: lib,
-                        exit_dll,
-                    },
-                    factory,
-                ))
+                let module = Arc::new(Self {
+                    key: key.clone(),
+                    _library: lib,
+                    get_factory,
+                    exit_dll,
+                });
+                cache.insert(key, Arc::downgrade(&module));
+                Ok(module)
             }
 
             #[cfg(unix)]
@@ -891,25 +912,22 @@ impl Module {
                 }
                 let get_factory: unsafe extern "C" fn() -> *mut IPluginFactory =
                     std::mem::transmute(factory_ptr);
-                let raw_factory = get_factory();
-                let Some(factory) = ComPtr::from_raw(raw_factory) else {
+                let module = Arc::new(Self {
+                    key: key.clone(),
+                    handle,
+                    get_factory,
                     #[cfg(not(target_os = "macos"))]
-                    if let Some(exit) = module_exit {
-                        let _ = exit();
-                    }
-                    libc::dlclose(handle);
-                    bail!("missing VST3 IPluginFactory");
-                };
-                Ok((
-                    Self {
-                        handle,
-                        #[cfg(not(target_os = "macos"))]
-                        module_exit,
-                    },
-                    factory,
-                ))
+                    module_exit,
+                });
+                cache.insert(key, Arc::downgrade(&module));
+                Ok(module)
             }
         }
+    }
+
+    fn factory(&self) -> Result<ComPtr<IPluginFactory>> {
+        let raw = unsafe { (self.get_factory)() };
+        unsafe { ComPtr::from_raw(raw) }.context("missing VST3 IPluginFactory")
     }
 }
 
@@ -1007,7 +1025,7 @@ pub struct Vst3Plugin {
     writable_params: BTreeMap<u32, ParameterInfo>,
     program_change_params: BTreeMap<i32, u32>,
     /// Keep the OS shared library loaded until AFTER every COM object drops.
-    _module: Option<Module>,
+    _module: Option<Arc<Module>>,
 }
 
 // SAFETY: `Vst3Plugin` holds exclusive ownership of its COM pointers and host
@@ -1045,8 +1063,9 @@ impl Drop for Vst3Plugin {
 impl Vst3Plugin {
     /// Load a VST3 module binary from disk and instantiate audio class `index`.
     pub fn open(path: &Path, index: u32) -> Result<Self> {
-        let (module, factory) = Module::load(path)?;
-        let mut plugin = Self::open_with_factory(factory, index, Some(module))?;
+        let module = Module::load(path)?;
+        let factory = module.factory()?;
+        let mut plugin = Self::open_with_factory(Some(module), factory, index)?;
         plugin.descriptor.path = Some(path.to_path_buf());
         Ok(plugin)
     }
@@ -1055,13 +1074,15 @@ impl Vst3Plugin {
     /// Used by in-process synthetic VST3 tests on every OS.
     #[cfg(test)]
     pub(crate) fn from_factory(factory: ComPtr<IPluginFactory>, index: u32) -> Result<Self> {
-        Self::open_with_factory(factory, index, None)
+        Self::open_with_factory(None, factory, index)
     }
 
+    // IMPORTANT: `module` MUST precede `factory` so Rust's reverse-order
+    // parameter teardown drops `factory` BEFORE `module` on every error path.
     fn open_with_factory(
+        module: Option<Arc<Module>>,
         factory: ComPtr<IPluginFactory>,
         index: u32,
-        module: Option<Module>,
     ) -> Result<Self> {
         let host = ComWrapper::new(HostApp);
         let handler = ComponentHandler::new();

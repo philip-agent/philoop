@@ -101,7 +101,7 @@ fn cli_and_mcp_change_the_tempo_and_keep_things_on_their_bars() -> Result<()> {
     let wav = dir.path().join("hit.wav");
     std::fs::write(
         &wav,
-        philoop::listen::wav(48000, &[[0.25, -0.5]; 12000], false)?,
+        philoop_agent::listen::wav(48000, &[[0.25, -0.5]; 12000], false)?,
     )?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
@@ -230,7 +230,7 @@ fn cli_and_mcp_build_a_song_like_fl_studio() -> Result<()> {
     let wav = dir.path().join("Clap.wav");
     std::fs::write(
         &wav,
-        philoop::listen::wav(48000, &[[0.5, 0.25]; 4800], false)?,
+        philoop_agent::listen::wav(48000, &[[0.5, 0.25]; 4800], false)?,
     )?;
     let bass_wav = dir.path().join("Sub Bass.wav");
     let bass_frames = fixture::write_sound(&bass_wav, "Bass")?;
@@ -677,7 +677,7 @@ fn two_processes_one_playlist() -> Result<()> {
     let wav = dir.path().join("direct.wav");
     std::fs::write(
         &wav,
-        philoop::listen::wav(48000, &[[0.25, -0.5]; 12000], false)?,
+        philoop_agent::listen::wav(48000, &[[0.25, -0.5]; 12000], false)?,
     )?;
     let mut cli = Caller::start(false)?;
     let mut mcp = Caller::start(true)?;
@@ -755,7 +755,7 @@ fn a_new_song_follows_its_placements_hits_and_recordings() -> Result<()> {
     let wav = dir.path().join("long.wav");
     std::fs::write(
         &wav,
-        philoop::listen::wav(48000, &[[0.25, -0.5]; 300_000], false)?,
+        philoop_agent::listen::wav(48000, &[[0.25, -0.5]; 300_000], false)?,
     )?;
     let kick_wav = dir.path().join("Kick.wav");
     fixture::write_sound(&kick_wav, "Kick")?;
@@ -959,7 +959,7 @@ fn cli_and_mcp_listen_to_bars_added_after_the_first_listen() -> Result<()> {
             philoop_music::Registry::default(),
         )?;
         assert!(fresh.iter().flatten().any(|x| x.abs() > 0.001));
-        assert!(heard == [philoop::listen::wav(48000, &fresh, true)?]);
+        assert!(heard == [philoop_agent::listen::wav(48000, &fresh, true)?]);
         // The first window still pairs the original with the new note.
         let (info, paired) = listen(&mut client, &outro["token"], 0)?;
         assert_eq!(info["audio"], json!(["original", "current"]));
@@ -1116,7 +1116,7 @@ fn neutral_sequence_never_claims_the_musicians_receipt() -> Result<()> {
         fixture::create(&path)?;
         let mut c = Caller::start(mcp)?;
         let v = c.call(json!({"op":"open","path":path}))?;
-        let mut desk = philoop::Desk::default();
+        let mut desk = philoop_agent::Desk::default();
         desk.request(&json!({"op":"open","path":path}), false)?;
         let mut snare = v["score"]["playlist"]["patterns"]["pocket"]["events"]["snare-4"].clone();
         snare["velocity"] = json!(75);
@@ -1215,12 +1215,12 @@ fn bypass_and_edit_a_nested_distortion() -> Result<()> {
     {"path":["playlist","placements","beat"],"value":{"pattern":"pattern-1","tick":0,"track":1}},
     {"path":["playlist","placements","bass1"],"value":{"pattern":"answer","tick":0,"track":2}}
  ]}))?;
-    let task = philoop::harness::task(
+    let task = philoop_agent::harness::task(
         &path,
         &song,
         &json!({"track":"2","text":"Make the bass grittier."}),
     )?;
-    let verified = philoop::harness::verify_request(&path, &task)?;
+    let verified = philoop_agent::harness::verify_request(&path, &task)?;
     let mut mcp = Caller::start(true)?;
     let open = mcp.call(json!({"op":"open","path":path}))?;
     assert_eq!(open["token"], verified["token"]);
@@ -1356,7 +1356,7 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
             let preview = json!({"op":"audition","token":token,"gesture":gesture,"edits":edits});
             writer.call(preview.clone())?;
             writer.call(json!({"op":"cancel","token":token,"gesture":gesture}))?;
-            assert_eq!(philoop::snapshot(&path, None)?["token"], *token);
+            assert_eq!(philoop_agent::snapshot(&path, None)?["token"], *token);
             writer.call(preview)?;
             let after = writer.call(json!({"op":"commit","token":token,"gesture":gesture}))?;
             let changed = hear(&after)?;
@@ -1379,7 +1379,7 @@ fn live_compound_receipts_restore_exact_sound_through_both_clients() -> Result<(
             assert!(peer
                 .call(json!({"op":"undo","token":end,"checked":after["digest"]}))
                 .is_err());
-            assert_eq!(philoop::snapshot(&path, None)?["token"], *end);
+            assert_eq!(philoop_agent::snapshot(&path, None)?["token"], *end);
             let undo = peer.call(json!({"op":"undo","token":end,"checked":before["digest"]}))?;
             assert_eq!(undo["score"], before["score"]);
             assert_eq!(hear(&undo)?, original);

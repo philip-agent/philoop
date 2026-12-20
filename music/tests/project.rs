@@ -2,36 +2,15 @@
 use anyhow::{ensure, Result};
 use philoop_music::{project, render, save_workspace, Output, Registry, Session, Stop};
 use serde_json::{json, Value};
-use std::{io::Write, path::Path, process::Stdio, time::Instant};
-
-fn cli(path: &Path, request: Value) -> Result<Value> {
-    let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(path)
-        .env("PATH", "")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())?;
-    let out = child.wait_with_output()?;
-    ensure!(
-        out.status.success(),
-        "CLI {}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    Ok(serde_json::from_slice(&out.stdout)?)
-}
+use std::time::Instant;
 #[test]
 fn two_writers_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.phlp");
-    let v = cli(&db, json!({"op":"create"}))?;
+    let v = project(&db, json!({"op":"create"}))?;
     let mut human = Session::open_native(&db, "human", Stop::default())?;
     let req = json!({"op":"edit","expected":v["token"],"actor":"producer","edits":[{"path":["tracks","left"],"value":{"gain":0.5,"pan":-0.5}},{"path":["regions","a"],"value":[0,1024]}]});
-    let next = cli(&db, req.clone())?;
+    let next = project(&db, req.clone())?;
     assert!(project(&db, req).is_err());
     let start = Instant::now();
     while human.status()["token"] != next["token"] {
@@ -195,7 +174,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     let exact: Value = serde_json::from_str("0.0088124999999999992")?;
     let js = json!(0.0088125);
     assert_eq!(exact.as_f64(), js.as_f64());
-    let initial = cli(
+    let initial = project(
         &db,
         json!({"op":"create","files":{"tap.wav":philoop_engine::batch::sha(&wav)?},
         "score":{"tracks":{"clicks":{}},"takes":{"dry":"tap.wav"},
@@ -208,7 +187,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     };
     let check = |s: &mut Session, beat: &Value, frame: usize| -> Result<()> {
         drain(s)?;
-        let v = cli(&db, json!({"op":"inspect"}))?;
+        let v = project(&db, json!({"op":"inspect"}))?;
         assert_eq!(v["token"], s.status()["token"]);
         assert_eq!(
             s.object("clips", "tap")["value"],
@@ -238,7 +217,7 @@ fn neutral_number_edits_preserve_exact_timing_for_every_writer() -> Result<()> {
     check(&mut s, &exact, 211)?;
     let span = |beat: &Value, stop: u64| json!({"path":["clips","tap","span"],"value":[{"beat":beat},stop]});
     let peer = |edits: Value| {
-        cli(
+        project(
             &db,
             json!({"op":"edit","actor":"peer","expected":initial["token"],"edits":edits}),
         )
@@ -379,40 +358,26 @@ fn media_is_pinned_across_undo_and_external_changes() -> Result<()> {
 }
 
 #[test]
-fn session_cli_and_saved_copy() -> Result<()> {
+fn session_and_saved_copy() -> Result<()> {
     let d = tempfile::tempdir()?;
     let db = d.path().join("song.phlp");
-    let v = cli(&db, json!({"op":"create"}))?;
+    let v = project(&db, json!({"op":"create"}))?;
     let copy = d.path().join("copy.phlp");
     let saved = save_workspace(&db, &copy, false, false)?;
     assert_eq!(saved["digest"], v["digest"]);
-    let mut child = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-score"))
-        .arg(&db)
-        .arg("--session")
-        .env("PATH", "")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut pipe = child.stdin.take().unwrap();
-    for cmd in [
-        json!({"op":"open","expected":v["token"],"actor":"pianist"}),
-        json!({"op":"prepare"}),
-        json!({"op":"play","epoch":0,"visits":[[40,1024]]}),
-        json!({"op":"pull","frames":128}),
-        json!({"op":"stop"}),
-        json!({"op":"play","epoch":0}),
-    ] {
-        writeln!(pipe, "{cmd}")?;
-    }
-    drop(pipe);
-    let out = child.wait_with_output()?;
-    let replies = String::from_utf8(out.stdout)?
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(replies[3]["status"]["frame"], 168);
-    assert_eq!(replies[3]["audio"].as_array().unwrap().len(), 128);
-    assert!(replies[5]["error"].as_str().unwrap().contains("stale"));
+    let mut s = Session::open_native(&db, "pianist", Stop::default())?;
+    assert_eq!(s.status()["token"], v["token"]);
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0,"visits":[[40,1024]]}))?;
+    let audio = s.pull(128)?;
+    assert_eq!(s.status()["frame"], 168);
+    assert_eq!(audio.len(), 128);
+    s.command(json!({"op":"stop"}))?;
+    assert!(s
+        .command(json!({"op":"play","epoch":0}))
+        .unwrap_err()
+        .to_string()
+        .contains("stale"));
     Ok(())
 }
 

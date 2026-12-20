@@ -1,4 +1,5 @@
 //! Exercise the desktop and agent executables copied out of the checkout.
+#[path = "../../agent/tests/fixture/mod.rs"]
 mod fixture;
 
 use anyhow::{ensure, Result};
@@ -45,10 +46,14 @@ fn app(root: &Path, name: &str) -> Command {
 fn isolated() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let _copy = EXECUTABLES.write().unwrap();
-    for (name, built) in [
-        ("philoop", env!("CARGO_BIN_EXE_philoop")),
-        ("philoop-agent", env!("CARGO_BIN_EXE_philoop-agent")),
-    ] {
+    let philoop = PathBuf::from(env!("CARGO_BIN_EXE_philoop"));
+    let agent = philoop.with_file_name(format!("philoop-agent{}", std::env::consts::EXE_SUFFIX));
+    for (name, built) in [("philoop", philoop), ("philoop-agent", agent)] {
+        ensure!(
+            built.is_file(),
+            "Build the workspace first. Missing {}",
+            built.display()
+        );
         fs::copy(built, program(dir.path(), name))?;
     }
     Ok(dir)
@@ -196,20 +201,18 @@ fn desktop_finds_helpers_beside_it() -> Result<()> {
     {
         // Stand-ins mark the helpers this check never starts.
         let _copy = EXECUTABLES.write().unwrap();
-        for name in ["philoop-output", "philoop-render", "philoop-score"] {
-            fs::write(program(root, name), b"")?;
-        }
+        fs::write(program(root, "philoop-output"), b"")?;
     }
     let song = root.join("song.phlp");
     fixture::create(&song)?;
     let helpers = || -> Result<Value> { Ok(desktop(root, &song, false)?["helpers"].clone()) };
-    let mut expected = json!({"philoop-agent":true,"philoop-output":true,"philoop-render":true,"philoop-score":true});
+    let mut expected = json!({"philoop-agent":true,"philoop-output":true});
     assert_eq!(helpers()?, expected);
     // A helper elsewhere, even in a folder beside the desktop, doesn't count.
-    let render = program(root, "philoop-render");
+    let helper = program(root, "philoop-output");
     fs::create_dir(root.join("bin"))?;
-    fs::rename(&render, program(&root.join("bin"), "philoop-render"))?;
-    expected["philoop-render"] = json!(false);
+    fs::rename(&helper, program(&root.join("bin"), "philoop-output"))?;
+    expected["philoop-output"] = json!(false);
     assert_eq!(helpers()?, expected);
     Ok(())
 }

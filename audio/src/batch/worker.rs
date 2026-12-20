@@ -146,60 +146,6 @@ pub(crate) fn supervise(
     Ok((status, bytes))
 }
 
-pub(super) fn launch(
-    mut cmd: Command,
-    dir: &Path,
-    request: Value,
-    timeout: Duration,
-    memory: Option<usize>,
-) -> Result<Value> {
-    ensure!(
-        !timeout.is_zero() && memory != Some(0),
-        "limits must be positive"
-    );
-    serde_json::to_writer(fs::File::create_new(dir.join("request.json"))?, &request)?;
-    cmd.arg(dir);
-    let (status, bytes) = supervise(cmd, timeout, memory)?;
-    let tail = String::from_utf8_lossy(&bytes);
-    let stage = fs::read_to_string(dir.join("stage")).unwrap_or_else(|_| "startup".into());
-    let Some(status) = status else {
-        bail!(
-            "{stage}: worker timeout after {}s (deadline exceeded)\n{tail}",
-            timeout.as_secs_f64()
-        );
-    };
-    if !status.success() {
-        let code = status
-            .code()
-            .map_or_else(|| status.to_string(), |x| x.to_string());
-        if request["standalone"] == true {
-            bail!("{stage}: Batch worker exited with {code}\n{tail}");
-        }
-        bail!("{stage}: worker exit {code}\n{tail}");
-    }
-    let mut response = read_request(&dir.join("result.json"))
-        .with_context(|| format!("{stage}: worker exited without a complete result\n{tail}"))?;
-    if let Some(error) = response["error"].as_str() {
-        bail!("{stage}: {error}\n{tail}");
-    }
-    let mut result = response["result"].take();
-    ensure!(result.is_object(), "invalid worker response");
-    if !bytes.is_empty() {
-        result["log_tail"] = json!(tail);
-    }
-    Ok(result)
-}
-
-#[derive(Debug)]
-pub struct Failure;
-
-impl std::fmt::Display for Failure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("worker failed")
-    }
-}
-impl std::error::Error for Failure {}
-
 pub(super) fn selected(req: &Value) -> Result<Vec<String>> {
     let p = &req["project"];
     let targets = if req["targets"].is_null() {
@@ -211,17 +157,17 @@ pub(super) fn selected(req: &Value) -> Result<Vec<String>> {
 }
 
 pub(super) fn prepare(req: &mut Value) -> Result<()> {
-    let config = &req["_host"];
-    let mut patch = None;
     if req["action"] != "plugin_probe"
         && selected(req)?
             .iter()
             .any(|n| req["project"]["nodes"][n]["op"] == "patch")
     {
-        patch = Some(sha(Path::new(text(config, "patch_binary")))?);
-    }
-    if let Some(hash) = patch {
-        req["environment"]["patch_sha256"] = json!(hash);
+        let binary = req["_host"]["patch_binary"]
+            .as_str()
+            .map(PathBuf::from)
+            .map(Ok)
+            .unwrap_or_else(std::env::current_exe)?;
+        req["environment"]["patch_sha256"] = json!(sha(&binary)?);
     }
     Ok(())
 }
@@ -255,43 +201,12 @@ pub(super) fn limits(config: &Value) -> Result<(Duration, Option<usize>)> {
     Ok((timeout, memory))
 }
 
-/// Resolve a worker based on the selected dependency closure. The host
-/// configuration is removed before writing the request to the private job.
+/// Execute a native Batch job in-process.
 pub(super) fn host(mut request: Value, base: Option<planning::Baseline>) -> Result<Value> {
-    let (timeout, memory) = limits(&request["_host"])?;
+    let _ = limits(&request["_host"])?;
     prepare(&mut request)?;
-
-    let config = request
-        .as_object_mut()
-        .and_then(|m| m.remove("_host"))
-        .context("missing host")?;
+    request.as_object_mut().and_then(|m| m.remove("_host"));
     let dir = tempfile::tempdir()?;
-    // The standalone CLI may execute pure native graphs directly unless
-    // explicit limits were requested. A plugin always needs crash containment.
-    if request["standalone"] == true
-        && config["timeout"].is_null()
-        && memory.is_none()
-        && request["action"] != "plugin_probe"
-        && !selected(&request)?
-            .iter()
-            .any(|n| request["project"]["nodes"][n]["op"] == "plugin")
-    {
-        request["job"] = json!(dir.path());
-        return super::run_with_base(request, &mut |_| bail!("processor host unavailable"), base);
-    }
-    let mut cmd = {
-        let binary = Path::new(text(&config, "binary"));
-        ensure!(
-            request["environment"]["worker_sha256"] == sha(binary)?,
-            "Batch worker binary changed"
-        );
-        let mut cmd = crate::helper(binary);
-        cmd.arg("--philoop-render-worker-v1");
-        cmd
-    };
     request["job"] = json!(dir.path());
-    for (name, value) in fields(&config["env"]) {
-        cmd.env(name, value.as_str().context("invalid worker environment")?);
-    }
-    launch(cmd, dir.path(), request, timeout, memory).context(Failure)
+    super::run_with_base(request, &mut |_| bail!("processor host unavailable"), base)
 }

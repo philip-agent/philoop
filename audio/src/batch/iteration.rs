@@ -171,15 +171,6 @@ fn audition(r: &mut Value, directory: &Path) -> Result<(Option<Value>, Value)> {
 pub fn dispatch(request: &Value, host: &mut Host) -> Result<Value> {
     let start = Instant::now();
     let pinned = match text(request, "action") {
-        // Do not send downloads through the trusted path resolver, planner,
-        // audition or worker selection. Only verified output handling is shared.
-        "host_sandbox" => {
-            let temp = tempfile::tempdir()?;
-            let mut sandbox = request.clone();
-            sandbox["destination"] = json!(temp.path());
-            let manifest = sandbox::run(&sandbox)?;
-            return deliver(manifest, json!({}), temp.path(), start, host);
-        }
         "host_audition" if request.get("manifest").is_some() => return baseline(request),
         "host_audition" => true,
         "host_plan" | "host_preview" => false,

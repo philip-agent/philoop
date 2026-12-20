@@ -5,7 +5,7 @@ use philoop_engine::batch::{
     local::{self, Block},
     Signal,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{fs, path::Path};
 
 #[test]
@@ -190,53 +190,14 @@ fn fixed_block_score_views_survive_late_edits_and_short_tail() -> Result<()> {
 }
 
 #[test]
-fn discovery_and_midi_round_trip() -> Result<()> {
+fn midi_round_trip() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let request = tmp.path().join("q.json");
-    let call = |args: &[&str]| -> Result<Value> {
-        let result = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-render"))
-            .env("PATH", "")
-            .current_dir(tmp.path())
-            .args(args)
-            .output()?;
-        anyhow::ensure!(result.status.success(), "{result:?}");
-        Ok(serde_json::from_slice(&result.stdout)?)
-    };
-    assert!(call(&["describe", "--section", "api"])?["actions"]["session"].is_string());
-    let transport = call(&["describe", "--section", "transport"])?;
-    assert_eq!(transport["binary_present"], true);
-    assert_eq!(transport["device_support"], cfg!(feature = "devices"));
-    let commands = if cfg!(feature = "devices") {
-        json!(["devices", "record", "play", "perform", "rehearse"])
-    } else {
-        assert_eq!(
-            transport["build_working_directory"],
-            "Philoop workspace root (parent of audio/)"
-        );
-        assert!(transport["build"]
-            .as_str()
-            .unwrap()
-            .contains("--no-default-features --target-dir target/file-only"));
-        json!(["rehearse"])
-    };
-    assert_eq!(transport["commands"], commands);
-    let standalone = tmp
-        .path()
-        .join(format!("cli{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_philoop-render"), &standalone)?;
-    let report = philoop_engine::helper(standalone)
-        .args(["describe", "--section", "transport"])
-        .output()?;
-    let missing: Value = serde_json::from_slice(&report.stdout)?;
-    assert_eq!(missing["binary_present"], false);
-    assert_eq!(missing["device_support"], transport["device_support"]);
-    let mut q = json!({"action":"media","op":"midi_write","rate":48000,"path":"notes.mid","events":[{"frame":24000,"track":0,"midi":[144,60,99]}]});
-    fs::write(&request, serde_json::to_vec(&q)?)?;
-    call(&["request", "q.json"])?;
-    assert!(call(&["request", "q.json"]).is_err());
+    let midi = tmp.path().join("notes.mid");
+    let mut q = json!({"action":"media","op":"midi_write","rate":48000,"path":midi,"events":[{"frame":24000,"track":0,"midi":[144,60,99]}]});
+    batch::run(q.clone(), &mut |_| anyhow::bail!("unexpected callback"))?;
+    assert!(batch::run(q.clone(), &mut |_| anyhow::bail!("unexpected callback")).is_err());
     q["op"] = json!("midi_read");
-    fs::write(&request, serde_json::to_vec(&q)?)?;
-    let events = call(&["request", "q.json"])?;
+    let events = batch::run(q, &mut |_| anyhow::bail!("unexpected callback"))?;
     assert_eq!(events[0]["midi"], json!([144, 60, 99]));
     assert_eq!(events[0]["frame"], 24000);
     Ok(())

@@ -169,7 +169,7 @@ pub(super) fn route<'a>(v: &Value, target: &'a str) -> Result<Option<(&'a str, b
 }
 
 // Stage exact bytes to close the interval between revision verification and
-// the independent Batch engine reading a file. Never run a project-chosen helper.
+// the independent Batch engine reading a file.
 fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let base = root(path)?;
@@ -184,10 +184,9 @@ fn offline(path: &Path, v: &Value, r: &Value, range: Option<[u64; 2]>) -> Result
         )?;
         ensure!(*hash == philoop_engine::batch::sha(&to)?, "changed input");
     }
-    let binary = Path::new(string(r, "engine")?).canonicalize()?;
+    let exe = philoop_engine::batch::sha(&std::env::current_exe()?)?;
     let mut job = json!({"action":"host_render","project":v["project"],"root":dir.path(),
-        "standalone":false,"_host":{"binary":binary,"patch_binary":binary},
-        "environment":{"worker_sha256":philoop_engine::batch::sha(&binary)?}});
+        "environment":{"runtime":exe,"mix":{"backend":"rust"}}});
     for k in ["store", "base", "fresh", "targets", "retain"] {
         if let Some(x) = r.get(k) {
             job[k] = x.clone();
@@ -268,10 +267,11 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         v = view(p, files)?;
     }
     let op = string(r, "op")?;
-    if r.get("engine").is_some() || op == "play_graph" {
+    let batch = r.get("store").is_some();
+    if batch || op == "play_graph" {
         ensure!(
             matches!(op, "render" | "preview" | "play_graph"),
-            "engine is for Batch preview/render only"
+            "store is for Batch preview/render only"
         );
         let graph = playable_graph(&v["project"], r)?;
         if op == "play_graph" {
@@ -280,7 +280,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         v["project"] = graph;
     }
     if op == "render" {
-        if r.get("engine").is_some() {
+        if batch {
             ensure!(
                 ["start", "stop", "region"]
                     .iter()
@@ -420,7 +420,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         );
     }
     ensure!(b - a <= 1_000_000, "preview limit 1000000 frames");
-    if r.get("engine").is_some() {
+    if batch {
         return offline(path, &v, r, Some([a, b]));
     }
     let default = json!([v["project"]["output"]]);

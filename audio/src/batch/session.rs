@@ -4,16 +4,12 @@ use super::*;
 use std::{
     io::{BufRead, BufReader, Seek},
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Condvar, LazyLock, Mutex,
-    },
+    sync::{mpsc, Arc, Condvar, LazyLock, Mutex},
     thread,
     time::Duration,
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
-const INTERRUPT_POLL: Duration = Duration::from_millis(100);
 
 fn default(body: &mut Value, key: &str, value: Value) {
     if body[key].is_null() {
@@ -488,68 +484,6 @@ pub fn run(request: &Value) -> Result<Value> {
             Ok(session.wait(timeout)?.unwrap_or(json!(false)))
         }
         _ => bail!("unknown session control"),
-    }
-}
-
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-#[cfg(windows)]
-fn monitor_interrupts() -> Result<impl Drop> {
-    use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_C_EVENT};
-    unsafe extern "system" fn handle(event: u32) -> i32 {
-        if event != CTRL_C_EVENT {
-            return 0;
-        }
-        INTERRUPTED.store(true, Ordering::Relaxed);
-        1
-    }
-    // SAFETY: the handler uses only a static atomic and lives in the CLI binary.
-    if unsafe { SetConsoleCtrlHandler(Some(handle), 1) } == 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(scopeguard::guard((), |_| unsafe {
-        SetConsoleCtrlHandler(Some(handle), 0);
-    }))
-}
-
-#[cfg(unix)]
-fn monitor_interrupts() -> Result<impl Drop> {
-    extern "C" fn handle(_: libc::c_int) {
-        INTERRUPTED.store(true, Ordering::Relaxed);
-    }
-    // SAFETY: the handler uses only a lock-free static atomic. Restore the
-    // previous disposition when the CLI is done waiting for the session.
-    unsafe {
-        let mut previous: libc::sigaction = std::mem::zeroed();
-        let mut handler: libc::sigaction = std::mem::zeroed();
-        handler.sa_sigaction = handle as *const () as libc::sighandler_t;
-        libc::sigemptyset(&mut handler.sa_mask);
-        handler.sa_flags = libc::SA_RESTART;
-        if libc::sigaction(libc::SIGINT, &handler, &mut previous) != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(scopeguard::guard(previous, |previous| {
-            libc::sigaction(libc::SIGINT, &previous, std::ptr::null_mut());
-        }))
-    }
-}
-
-/// Wait with a transient Ctrl+C handler in the standalone CLI only. Embedded
-/// callers own their application's signal policy and use the token API.
-pub fn run_cli(request: &Value) -> Result<Value> {
-    if request["mode"] == "devices" {
-        return devices(text(request, "binary"));
-    }
-    INTERRUPTED.store(false, Ordering::Relaxed);
-    let _signals = monitor_interrupts()?;
-    let session = Session::start(request)?;
-    loop {
-        if INTERRUPTED.swap(false, Ordering::Relaxed) {
-            session.stop();
-        }
-        if let Some(report) = session.wait(Some(INTERRUPT_POLL))? {
-            return Ok(report);
-        }
     }
 }
 

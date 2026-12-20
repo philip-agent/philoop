@@ -1,6 +1,6 @@
 # Working on Philoop
 
-Read [PHILOSOPHY.md](PHILOSOPHY.md) and [README.md](README.md). Follow [the build and test guide](docs/testing.md#integration-build) and the component guidance under `music/` and `audio/` when working there. Use the shared root lockfile. Apply all five principles to each change. Check that the musician can inspect and adjust individual choices, hear what each contributes, return to the original and reuse what they learn.
+Read [PHILOSOPHY.md](PHILOSOPHY.md) and [README.md](README.md). Follow [the build and test guide](docs/testing.md#integration-build). Use the shared root lockfile. Apply all five principles to each change. Check that the musician can inspect and adjust individual choices, hear what each contributes, return to the original and reuse what they learn.
 
 Start with a musical question and a small reversible experiment. Keep notation, search, listening tests and creative judgment open to musicians and programs. A new collaborator should be able to hear the contribution of a change, substitute another method and reproduce the original from the saved project.
 

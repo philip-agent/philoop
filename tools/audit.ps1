@@ -41,8 +41,7 @@ try {
         throw 'Expected only the root workspace lockfile.'
     }
     $LanguageFiles = @('.gitattributes','.gitignore','.github/workflows/rust.yml','README.md',
-        'docs/testing.md','audio/docs/agents-research.md','audio/docs/engines.md',
-        'music/tests/project.rs') + $Audits
+        'docs/testing.md','music/tests/project.rs') + $Audits
     foreach ($File in $Files) {
         if ($File -cnotin $LanguageFiles -and
             (Select-String -LiteralPath $File -Pattern 'python|\.py\b|\bpip\b|pybind|pyo3|^#!.*\bpy\b')) {
@@ -57,11 +56,12 @@ try {
     $Main = Test-LockedGraph
     $Local = @{
         'philoop' = 'app/Cargo.toml'
+        'philoop-agent' = 'agent/Cargo.toml'
         'philoop-music' = 'music/Cargo.toml'
         'philoop-engine' = 'audio/Cargo.toml'
     }
     if ($Main.workspace_members.Count -ne $Local.Count -or $Main.workspace_default_members.Count -ne $Local.Count) {
-        throw 'The workspace must build the app, music and audio crates by default.'
+        throw 'The workspace must build the app, agent, music and audio crates by default.'
     }
     foreach ($Name in $Local.Keys) {
         $Found = @($Main.packages | Where-Object { $_.name -eq $Name })
@@ -69,8 +69,12 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-music -p philoop-engine --all-features -e normal,build,dev --prefix none
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine --all-features -e normal,build,dev --prefix none
     if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy|wasmi|wasmparser)\S* ')) {
         throw 'Check runtime tree for removed dependencies.'
+    }
+    $Headless = cargo tree --locked --target $Triple -p philoop-agent -e normal,build --prefix none
+    if ($LASTEXITCODE -or ($Headless -match '^(eframe|egui|rfd|cpal|audio_thread_priority|alsa|wayland|x11)\S* ')) {
+        throw 'Check philoop-agent tree for desktop or audio-device dependencies.'
     }
 } finally { Pop-Location }

@@ -40,7 +40,7 @@ struct Desktop {
     dir: TempDir,
 }
 // The song the integration tests share, laid out as the After Hours demo was.
-#[path = "../tests/fixture/mod.rs"]
+#[path = "../../agent/tests/fixture/mod.rs"]
 mod fixture;
 mod fixtures;
 

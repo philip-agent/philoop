@@ -16,10 +16,6 @@ crate-type = ["rlib"]
 name = "philoop-output"
 path = "src/main.rs"
 
-[[bin]]
-name = "philoop-render"
-path = "src/cli.rs"
-
 [[example]]
 name = "studio"
 path = "examples/studio.rs"

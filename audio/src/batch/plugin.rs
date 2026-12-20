@@ -369,50 +369,6 @@ pub(super) fn render_vst3(
     Ok((output, saved))
 }
 
-pub(super) fn isolated(req: &Value) -> Result<Value> {
-    let work = Path::new(text(req, "job"));
-    let (_, path) = module(req)?;
-    let expected = text(req, "binary_sha256");
-    ensure!(sha(&path)? == expected, "plugin binary changed");
-    let frames = num(&req["frames"]);
-    let channels = num(&req["channels"]);
-    let input = if channels > 0 {
-        Some(store::read_npy(
-            &work.join("input.npy"),
-            channels,
-            frames,
-            [0, frames],
-        )?)
-    } else {
-        None
-    };
-    let preset = work.join("preset");
-    let initial = if preset.try_exists()? {
-        Some(read_state(&preset)?)
-    } else {
-        None
-    };
-    let pcm = input.as_ref().map_or(&[][..], |s| s.data.as_slice());
-    let (data, out_channels, state) =
-        insert::process_with_events(req.clone(), pcm, initial.as_deref())?;
-    ensure!(
-        sha(&path)? == expected,
-        "plugin binary changed during processing"
-    );
-    store::write_npy(
-        &work.join("output.npy"),
-        &Signal {
-            channels: out_channels,
-            frames,
-            data,
-        },
-    )?;
-    if let Some(bytes) = &state {
-        fs::File::create_new(work.join("state.bin"))?.write_all(bytes)?;
-    }
-    Ok(json!({"state": state.is_some(), "channels": out_channels}))
-}
-
 pub fn process(j: &Job, n: &Value, source: &Path, input: Option<&Signal>) -> Result<Product> {
     let (format, path) = module(n)?;
     ensure!(
@@ -427,50 +383,7 @@ pub fn process(j: &Job, n: &Value, source: &Path, input: Option<&Signal>) -> Res
     let changes = changes(n)?;
     let idx = index(n)?;
     let frames = input.map_or(j.frames, |s| s.frames);
-    let in_channels = input.map_or(0, |s| s.channels);
     let extra_events = midi_events(&n["events"], frames)?;
-    if let Some(binary) = j.request["plugin_worker"].as_str() {
-        let dir = tempfile::tempdir_in(&j.work)?;
-        let work = dir.path();
-        if let Some(sig) = input {
-            store::write_npy(&work.join("input.npy"), sig)?;
-        }
-        if let Some(bytes) = &state {
-            fs::write(work.join("preset"), bytes)?;
-        }
-        let req = json!({
-            "action": "plugin_insert",
-            "job": work,
-            "environment": j.environment,
-            "op": "process",
-            "path": path,
-            "binary_sha256": n["binary_sha256"],
-            "index": idx,
-            "changes": changes,
-            "events": n.get("events").cloned().unwrap_or(Value::Null),
-            "channels": in_channels,
-            "frames": frames,
-            "rate": j.rate
-        });
-        let mut command = crate::helper(binary);
-        command.arg("--philoop-render-worker-v1");
-        let (timeout, memory) = worker::limits(&j.request)?;
-        let result = worker::launch(command, work, req, timeout, memory)?;
-        let out_channels = result["channels"]
-            .as_u64()
-            .map_or(in_channels.max(2), |c| c as usize);
-        let signal = store::read_npy(&work.join("output.npy"), out_channels, frames, [0, frames])?;
-        let state = if result["state"] == true {
-            Some(read_state(&work.join("state.bin"))?)
-        } else {
-            None
-        };
-        return Ok(Product {
-            signal,
-            state,
-            checkpoints: None,
-        });
-    }
     let (signal, state) = match format {
         PluginFormat::Clap => super::clap::render(
             &path,

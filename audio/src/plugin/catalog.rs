@@ -1,17 +1,16 @@
 //! Crash-safe out-of-process plugin scanner and persistent catalog cache.
 //!
 //! Each discovered `.clap` or `.vst3` binary is probed inside a disposable
-//! `philoop-render` worker process with timeout and memory limits so a crashing
-//! or misbehaving third-party plugin never takes down Philoop.
+//! `philoop-output` worker subprocess with timeout and memory limits so a
+//! crashing or misbehaving third-party plugin never takes down Philoop.
 use super::{scan_paths, PluginCapabilities, PluginCategory, PluginDescriptor, PluginFormat};
-use anyhow::{Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, UNIX_EPOCH},
 };
 
 pub const CATALOG_VERSION: u32 = 1;
@@ -237,18 +236,41 @@ fn probe_module_isolated(
     timeout_secs: f64,
     memory_mb: Option<u64>,
 ) -> Result<Vec<PluginDescriptor>> {
+    let timeout = Duration::try_from_secs_f64(timeout_secs)
+        .ok()
+        .filter(|d| !d.is_zero())
+        .context("scan timeout must be positive")?;
+    let memory = memory_mb
+        .map(|mb| {
+            (mb as usize)
+                .checked_mul(1024 * 1024)
+                .context("invalid scan memory limit")
+        })
+        .transpose()?;
+    let work = tempfile::tempdir()?;
     let probe_index = |index: u32| -> Result<PluginDescriptor> {
-        let mut req = json!({
-            "path": path,
-            "index": index,
-            "timeout": timeout_secs,
-        });
-        if let Some(mb) = memory_mb {
-            req["memory_mb"] = json!(mb);
+        let out_file = work.path().join(format!("probe-{index}.json"));
+        let mut cmd = crate::helper(worker_binary);
+        cmd.arg("plugin-probe")
+            .arg(path)
+            .arg(index.to_string())
+            .arg(&out_file);
+        let (status, logs) = crate::batch::worker::supervise(cmd, timeout, memory)?;
+        let Some(status) = status else {
+            bail!("plugin probe timed out after {timeout_secs:.1}s");
+        };
+        if !status.success() {
+            let tail = String::from_utf8_lossy(&logs);
+            bail!("plugin probe worker failed ({status}): {tail}");
         }
-        crate::batch::jobs::configure(&mut req, worker_binary, true)?;
-        let raw = crate::batch::jobs::probe(req)?;
-        descriptor_from_probe_json(raw)
+        let body = fs::read(&out_file).context("plugin probe produced no result")?;
+        let reply: serde_json::Value =
+            serde_json::from_slice(&body).context("invalid plugin probe result")?;
+        if let Some(err) = reply["error"].as_str() {
+            bail!("{err}");
+        }
+        ensure!(reply["ok"].is_object(), "missing plugin probe payload");
+        descriptor_from_probe_json(reply["ok"].clone())
     };
     let first = probe_index(0)?;
     let count = first.count.min(64);

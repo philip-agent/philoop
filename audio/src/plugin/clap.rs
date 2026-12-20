@@ -26,11 +26,11 @@ use clap_sys::{
 use std::{
     collections::BTreeMap,
     ffi::{c_char, c_void, CStr, CString},
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, Mutex,
+        Arc, LazyLock, Mutex, Weak,
     },
     thread::ThreadId,
 };
@@ -439,14 +439,63 @@ unsafe fn descriptor_features(desc: &clap_plugin_descriptor) -> Vec<String> {
     features
 }
 
+static MODULES: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Module>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
 struct Module {
+    key: PathBuf,
     _library: libloading::Library,
+    entry: *const clap_plugin_entry,
     deinit: unsafe extern "C" fn(),
 }
 
+// SAFETY: OS shared library handle and immutable `clap_plugin_entry` pointer
+// live until Drop, serialized by `MODULES`.
+unsafe impl Send for Module {}
+unsafe impl Sync for Module {}
+
 impl Drop for Module {
     fn drop(&mut self) {
+        let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { (self.deinit)() };
+        if cache
+            .get(&self.key)
+            .is_some_and(|weak| weak.strong_count() == 0)
+        {
+            cache.remove(&self.key);
+        }
+    }
+}
+
+impl Module {
+    fn load(path: &Path) -> Result<Arc<Self>> {
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = cache.get(&key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        let path_str = path.to_str().context("invalid CLAP module path")?;
+        let c_path = CString::new(path_str)?;
+        unsafe {
+            let lib = libloading::Library::new(path)
+                .with_context(|| format!("failed to load CLAP binary {}", path.display()))?;
+            let entry_ptr = *lib.get::<*const clap_plugin_entry>(b"clap_entry\0")?;
+            let entry = entry_ptr.as_ref().context("missing CLAP clap_entry")?;
+            let deinit = entry.deinit.context("missing CLAP deinit")?;
+            ensure!(
+                entry.clap_version.major == 1
+                    && entry.init.context("missing CLAP init")?(c_path.as_ptr()),
+                "CLAP module initialization failed"
+            );
+            let module = Arc::new(Self {
+                key: key.clone(),
+                _library: lib,
+                entry: entry_ptr,
+                deinit,
+            });
+            cache.insert(key, Arc::downgrade(&module));
+            Ok(module)
+        }
     }
 }
 
@@ -468,13 +517,13 @@ pub struct ClapPlugin {
     param_meta: BTreeMap<u32, clap_param_info>,
     prefers_midi_notes: bool,
     // Keep drop order strictly after `destroy` in `Drop::drop`:
-    _module: Module,
+    _module: Arc<Module>,
     _host: Box<clap_host>,
     state: Arc<HostState>,
 }
 
 // SAFETY: `ClapPlugin` has exclusive ownership of its `clap_plugin`, pinned
-// `clap_host`, and `Module`. Moving it between threads (e.g., UI -> audio
+// `clap_host`, and `Arc<Module>`. Moving it between threads (e.g., UI -> audio
 // render thread) transfers exclusive access without aliasing.
 unsafe impl Send for ClapPlugin {}
 
@@ -488,8 +537,6 @@ impl Drop for ClapPlugin {
 
 impl ClapPlugin {
     pub fn open(path: &Path, index: u32) -> Result<Self> {
-        let path_str = path.to_str().context("invalid CLAP module path")?;
-        let c_path = CString::new(path_str)?;
         let state = Arc::new(HostState::new());
         let host = Box::new(clap_host {
             clap_version: CLAP_VERSION,
@@ -505,21 +552,8 @@ impl ClapPlugin {
         });
 
         unsafe {
-            let lib = libloading::Library::new(path)
-                .with_context(|| format!("failed to load CLAP binary {}", path.display()))?;
-            let entry = (*lib.get::<*const clap_plugin_entry>(b"clap_entry\0")?)
-                .as_ref()
-                .context("missing CLAP clap_entry")?;
-            let deinit = entry.deinit.context("missing CLAP deinit")?;
-            ensure!(
-                entry.clap_version.major == 1
-                    && entry.init.context("missing CLAP init")?(c_path.as_ptr()),
-                "CLAP module initialization failed"
-            );
-            let module = Module {
-                _library: lib,
-                deinit,
-            };
+            let module = Module::load(path)?;
+            let entry = &*module.entry;
             let factory = entry.get_factory.context("missing CLAP get_factory")?(
                 CLAP_PLUGIN_FACTORY_ID.as_ptr(),
             )
