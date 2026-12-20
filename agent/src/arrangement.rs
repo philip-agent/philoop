@@ -1391,6 +1391,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "file",
             "pact_source",
             "pact_file",
+            "pact_ui",
             "params",
             "state",
             "id",
@@ -1468,6 +1469,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "kind",
             "pact_source",
             "pact_file",
+            "pact_ui",
             "params",
             "state",
             "slot",
@@ -1478,12 +1480,13 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "kind",
             "pact_source",
             "pact_file",
+            "pact_ui",
             "params",
             "state",
         ],
         "plugin_set" => &["channel", "effect", "params", "state"],
         "plugin_tool" => &["channel", "effect", "tool", "arguments"],
-        "plugin_view" => &["channel", "effect", "stock", "view_id", "view"],
+        "plugin_view" => &["channel", "effect", "clear", "stock", "view_id", "view"],
         "move_effect" => &["insert", "from", "to"],
         "effect_mix" => &["effect", "mix"],
         "remove_effect" => &["insert", "slot"],
@@ -1893,6 +1896,7 @@ impl Desk {
                         &self.folders(root),
                         pact_source.as_deref(),
                         pact_file.as_deref(),
+                        cmd.get("pact_ui"),
                     )?;
                     crate::pact::ensure_instrument(&staged.bundle)?;
                     let name = named.unwrap_or_else(|| staged.bundle.manifest.name.clone());
@@ -2072,6 +2076,7 @@ impl Desk {
                         &self.folders(root),
                         pact_source.as_deref(),
                         pact_file.as_deref(),
+                        cmd.get("pact_ui"),
                     )?;
                     crate::pact::ensure_effect(&staged.bundle)?;
                     let spec = crate::pact::node_spec(
@@ -2144,6 +2149,7 @@ impl Desk {
                         &self.folders(root),
                         pact_source.as_deref(),
                         pact_file.as_deref(),
+                        cmd.get("pact_ui"),
                     )?;
                     crate::pact::ensure_effect(&staged.bundle)?;
                     let spec = crate::pact::node_spec(

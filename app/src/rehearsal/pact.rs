@@ -72,8 +72,14 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 }
 "#;
 
-fn write_pact(dir: &std::path::Path, file_name: &str, src: &str) -> PathBuf {
-    let compiled = philoop_engine::pact::lang::compile(src).expect("compile PACT fixture");
+fn write_pact(dir: &std::path::Path, file_name: &str, src: &str, ui: Option<Value>) -> PathBuf {
+    let mut compiled = philoop_engine::pact::lang::compile(src).expect("compile PACT fixture");
+    if let Some(raw_ui) = ui {
+        let fp: philoop_engine::pact::spec::FaceplateSpec =
+            serde_json::from_value(raw_ui).expect("parse faceplate fixture");
+        fp.validate(&compiled.manifest).expect("validate faceplate");
+        compiled.bundle.ui = Some(fp);
+    }
     let path = dir.join(file_name);
     std::fs::write(&path, serde_json::to_vec(&compiled.bundle).unwrap()).unwrap();
     path
@@ -105,8 +111,30 @@ fn rms(frames: &[[f32; 2]]) -> f32 {
 #[test]
 fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audio() {
     let mut d = super::untitled::launch();
-    let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC);
-    let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC);
+    let synth_ui = json!({
+        "width": 520,
+        "header": {"title": "ACID SUB", "subtitle": "SUB-BASS SYNTH", "badge": "4-VOICE", "meter": "peak"},
+        "body": {
+            "type": "column",
+            "gap": 10,
+            "children": [
+                {"type": "display", "kind": "waveshaper", "title": "SATURATION", "params": ["tone/drive"], "height": 72},
+                {"type": "row", "gap": 12, "children": [
+                    {"type": "section", "title": "FILTER", "children": [
+                        {"type": "knob", "param": "filter/cutoff", "radius": 24, "style": "hardware", "ticks": true}
+                    ]},
+                    {"type": "section", "title": "TONE", "children": [
+                        {"type": "row", "gap": 10, "children": [
+                            {"type": "knob", "param": "tone/drive", "radius": 24, "style": "neon_ring"},
+                            {"type": "button", "tool": "brighten", "label": "Brighten"}
+                        ]}
+                    ]}
+                ]}
+            ]
+        }
+    });
+    let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, Some(synth_ui));
+    let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
 
     // 1. Drop `acid-sub.pact` onto the Channel rack -> creates PACT instrument channel.
     d.app.open_window(Win::ChannelRack);
@@ -149,25 +177,30 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected audible PACT synth output"
     );
 
-    // 2. Open the PACT instrument's Channel settings window -> renders bundled OAC View.
+    // 2. Open the PACT instrument's Channel settings window -> loads bespoke monolithic faceplate
+    // directly with zero redundant "Stock UI" pill clutter!
     d.app.open_window(Win::Channel("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
     }
     let shown = texts(&mut d);
     for expected in [
-        "Acid Sub",
-        "PACT · Embedded",
-        "Filter",
-        "Tone",
+        "ACID SUB",
+        "SUB-BASS SYNTH",
+        "SATURATION",
+        "FILTER",
+        "TONE",
         "Brighten",
-        "Stock UI",
     ] {
         assert!(
             shown.iter().any(|s| s == expected),
             "missing {expected:?} in {shown:?}"
         );
     }
+    assert!(
+        !shown.iter().any(|s| s == "Stock UI"),
+        "monolithic faceplate should not show redundant Stock UI pill: {shown:?}"
+    );
 
     // 3. Drag the OAC `filter/cutoff` knob upward -> commits `plugin_set` and changes audio.
     let old_cutoff = score(&d)["instruments"]["acid-sub"]["params"]["filter/cutoff"]
@@ -228,18 +261,18 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected agent JIT View badge in {jit_texts:?}"
     );
 
-    // 6. Click "Stock UI" pill -> switches cleanly to Philoop's separate FL-styled Stock UI.
+    // 6. Click "All controls" pill -> switches to Philoop's Stock UI fallback ("stock").
     let t = token(&d);
     click(&mut d, "pact-view-acid-sub-stock");
     settle(&mut d, &t);
-    assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
+    assert_eq!(score(&d)["instruments"]["acid-sub"]["view"], "stock");
     for _ in 0..3 {
         d.frame(vec![]);
     }
     let stock_texts = texts(&mut d);
     assert!(
-        stock_texts.iter().any(|s| s == "Actions"),
-        "expected Stock UI semantic Actions strip in {stock_texts:?}"
+        stock_texts.iter().any(|s| s == "Actions") && stock_texts.iter().any(|s| s == "Plugin UI"),
+        "expected Stock UI Actions strip and Plugin UI return pill in {stock_texts:?}"
     );
 
     // Drag a knob inside Philoop's separate Stock UI -> commits via `plugin_set`.
@@ -256,6 +289,12 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         after_stock_drive > before_stock_drive + 1.0,
         "expected Stock UI knob drag to raise drive: {before_stock_drive} -> {after_stock_drive}"
     );
+
+    // Click "Plugin UI" -> returns cleanly to the bespoke monolithic faceplate (`view` cleared).
+    let t = token(&d);
+    click(&mut d, "pact-view-acid-sub-plugin");
+    settle(&mut d, &t);
+    assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
 
     // Close the channel window so Mixer is clearly visible.
     d.app.close_window(Win::Channel("acid-sub".into()));
@@ -289,8 +328,12 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     );
     let fx_texts = texts(&mut d);
     assert!(
-        fx_texts.iter().any(|s| s == "Gain Drive"),
-        "expected Gain Drive header in floating FX window: {fx_texts:?}"
+        fx_texts.iter().any(|s| s == "Drive") && fx_texts.iter().any(|s| s == "Boost"),
+        "expected headless Gain Drive Stock UI controls in floating FX window: {fx_texts:?}"
+    );
+    assert!(
+        !fx_texts.iter().any(|s| s == "Stock UI"),
+        "headless Stock UI should not display a redundant Stock UI switcher: {fx_texts:?}"
     );
     let old_boost = score(&d)["effects"]["gain-drive"]["params"]["drive/boost"]
         .as_f64()
@@ -312,8 +355,8 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
     let mut d = super::untitled::launch();
     let library = d.dir.path().join("PactLibrary");
     std::fs::create_dir_all(&library).unwrap();
-    let _ = write_pact(&library, "acid-sub.pact", SYNTH_SRC);
-    let _ = write_pact(&library, "gain-drive.pact", FX_SRC);
+    let _ = write_pact(&library, "acid-sub.pact", SYNTH_SRC, None);
+    let _ = write_pact(&library, "gain-drive.pact", FX_SRC, None);
 
     // Add the library folder to Browser Places and let the background indexer scan it.
     d.app.fl.browser.folders.push(library);

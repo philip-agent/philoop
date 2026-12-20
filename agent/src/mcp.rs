@@ -14,7 +14,7 @@ pub fn describe() -> Value {
         "ids":"add_channel, clone_channel, new_pattern, clone_pattern, make_unique, place, slice_clip, merge_clips, split_pattern, add_effect, replace_effect and import return the new ID as id."
     });
     let ops = [
-        ("add_channel", "A Sampler (optional file WAV/AIFF; else empty Sampler) OR a portable PACT instrument (pact_source compiled with zero external compilers, or pact_file path to a .pact bundle; optional params/state). Optional name, id, at (0-based rack index) and group. Plays into Master at FL's default 78% (-5.2 dB) volume, centred."),
+        ("add_channel", "A Sampler (optional file WAV/AIFF; else empty Sampler) OR a portable PACT instrument (pact_source compiled with zero external compilers, or pact_file path to a .pact bundle; optional pact_ui monolithic FaceplateSpec JSON for a custom bespoke instrument UI, plus optional params/state). Optional name, id, at (0-based rack index) and group. Plays into Master at FL's default 78% (-5.2 dB) volume, centred."),
         ("channel", "channel and any of name, volume, pan, mute, solo, locked, color, cut_self, cut_by, swing_mix, group (filter group name or null for Unsorted) and insert (\"master\" or 1 to 500). One edit."),
         ("clone_channel", "channel and optional id. Duplicates a Sampler or instrument right after the original with its settings and insert, without notes."),
         ("reorder_channels", "channels: ordered list of every channel ID."),
@@ -55,13 +55,13 @@ pub fn describe() -> Value {
         ("reorder_inserts", "inserts array and delta (-1 or 1). Moves mixer tracks left or right."),
         ("trim_inserts", "Trims trailing unused mixer inserts."),
         ("set_inserts", "count (1..500). Sets persistent visible mixer insert count."),
-        ("add_effect", "insert, either kind (gain or lowpass) OR pact_source/pact_file (portable PACT effect, with optional params/state), and optional slot (1 to 25). Adds the effect in that fixed slot or the next free one."),
-        ("replace_effect", "insert, slot (1 to 25), and either kind (gain or lowpass) OR pact_source/pact_file. Replaces the slot's effect in one undoable edit."),
-        ("pact_compile", "source (PACT DSP source text). Compiles directly to a sandboxed PACT v1 .wasm bundle in milliseconds with zero installed compilers, returning ok:true with manifest/views/bundle or ok:false with structured line/col diagnostics."),
-        ("plugin_inspect", "channel or effect (for PACT cores in the open song), or plugin_path (optional index) for local CLAP/VST3 plugins. Returns unified OAC manifest, current param values, structured JSON state, bundled views, active_view, stock_ui flag, and auto_view."),
+        ("add_effect", "insert, either kind (gain or lowpass) OR pact_source/pact_file (portable PACT effect, with optional pact_ui monolithic FaceplateSpec JSON and params/state), and optional slot (1 to 25). Adds the effect in that fixed slot or the next free one."),
+        ("replace_effect", "insert, slot (1 to 25), and either kind (gain or lowpass) OR pact_source/pact_file (with optional pact_ui monolithic FaceplateSpec JSON and params/state). Replaces the slot's effect in one undoable edit."),
+        ("pact_compile", "source (PACT DSP source text) and optional pact_ui (monolithic FaceplateSpec JSON). Compiles directly to a sandboxed PACT v1 .wasm bundle in milliseconds with zero installed compilers, returning ok:true with manifest/has_monolithic_ui/bundle or ok:false with structured line/col diagnostics."),
+        ("plugin_inspect", "channel or effect (for PACT cores in the open song), or plugin_path (optional index) for local CLAP/VST3 plugins. Returns unified OAC manifest, current param values, structured JSON state, has_monolithic_ui, ui_mode (monolithic|agent_oac|stock), active_view, stock_ui flag, and auto_view."),
         ("plugin_set", "channel or effect, plus params {key: value} and/or state JSON object. Validates against the OAC manifest and updates parameters/state in one atomic undoable edit."),
         ("plugin_tool", "channel or effect, tool (semantic tool name), and optional arguments object. Runs the sandboxed PACT tool and commits the resulting state in one atomic undoable edit."),
-        ("plugin_view", "channel or effect, plus stock:true (Host Stock UI), view_id (bundled view), or view (custom just-in-time OAC ViewSpec validated against the manifest). One undoable edit."),
+        ("plugin_view", "Agent-only OAC dynamic UI surface control: channel or effect, plus view (custom focused OAC ViewSpec for the musician to dial in a specific task), clear:true (dismiss agent OAC view back to the plugin's monolithic UI or Stock UI), or stock:true (Philoop Stock UI fallback). Do not use plugin_view as a plugin's static faceplate—use pact_ui for that."),
         ("move_effect", "insert, from (1 to 25) and to (1 to 25). Moves or swaps fixed FX slots."),
         ("effect_mix", "effect (ID) and mix (0 to 1 wet/dry blend)."),
         ("remove_effect", "insert and slot (1 to 25). Deletes the effect in that slot from the insert and the song."),
@@ -83,6 +83,77 @@ pub fn describe() -> Value {
     for (k, v) in ops {
         map.insert(k.into(), json!(v));
     }
+    let example_faceplate: Value = serde_json::from_str(
+        r##"{
+            "width": 520,
+            "style": {
+                "bg_top": "#0f1219",
+                "bg_bottom": "#191e2a",
+                "surface": "#1d2331",
+                "screen": "#07090e",
+                "border": "#30394d",
+                "accent": "#ff6b2b",
+                "accent_alt": "#ffc145",
+                "text": "#eef2f8",
+                "muted": "#8a95aa",
+                "corner_radius": 8,
+                "glow": true
+            },
+            "header": {
+                "title": "WARM SUB",
+                "subtitle": "ANALOG BASS SYNTHESIZER",
+                "badge": "8-VOICE",
+                "meter": "peak"
+            },
+            "body": {
+                "type": "column",
+                "gap": 10,
+                "children": [
+                    {
+                        "type": "row",
+                        "gap": 10,
+                        "children": [
+                            {"type": "display", "kind": "filter", "title": "LOWPASS RESPONSE", "params": ["filter/cutoff", "filter/res"], "height": 84, "color": "#ff6b2b"},
+                            {"type": "display", "kind": "waveshaper", "title": "SATURATION", "params": ["tone/drive"], "height": 84, "color": "#ffc145"}
+                        ]
+                    },
+                    {
+                        "type": "row",
+                        "gap": 10,
+                        "children": [
+                            {
+                                "type": "section",
+                                "title": "FILTER",
+                                "accent": "#ff6b2b",
+                                "children": [{
+                                    "type": "row",
+                                    "gap": 12,
+                                    "children": [
+                                        {"type": "knob", "param": "filter/cutoff", "radius": 26, "style": "hardware", "ticks": true},
+                                        {"type": "knob", "param": "filter/res", "radius": 22, "style": "beveled"}
+                                    ]
+                                }]
+                            },
+                            {
+                                "type": "section",
+                                "title": "DRIVE & ENV",
+                                "accent": "#ffc145",
+                                "children": [{
+                                    "type": "row",
+                                    "gap": 12,
+                                    "children": [
+                                        {"type": "knob", "param": "tone/drive", "radius": 26, "style": "neon_ring", "color": "#ffc145"},
+                                        {"type": "knob", "param": "env/release", "radius": 22, "style": "beveled"}
+                                    ]
+                                }]
+                            }
+                        ]
+                    }
+                ]
+            }
+        }"##,
+    )
+    .expect("valid example faceplate JSON");
     json!({
         "formats":{"workspace":"philoop.workspace/1","graph":"philoop.graph/1"},
         "session":"New starts a Playlist song at path like FL Studio's empty project: 140 BPM, one empty Sampler named Sampler on Master, an empty Pattern 1 and nothing on the Playlist. Supply bpm (10 to 522, up to three decimals) for another tempo. Use playlist:false for an empty plain score with the direct timeline or open with path. Inspect before writing. Mutations require the current token. Concurrent writes are rejected.",
@@ -104,11 +175,13 @@ pub fn describe() -> Value {
         "monitor":"start_monitor with token, visits and optional repeat, or with pattern instead of visits to loop one pattern from its start through the normal mixer, as FL Studio's pattern mode (PAT) does. audition with gesture and edits, pull with frames, commit or cancel with gesture. For repeated gestures use release with a unique gesture to enqueue a write and monitor_status for receipts. All monitor requests require token. Each response carries levels: the loudest sample on each side of Master (backing), each insert and each channel since the last response, as linear gain, as FL Studio's Mixer meters show them. Manual output only.",
         "handoff":"token, path (new request JSON), text and optional focus: frames or regions, a selection {pattern,event,events?,placement?} of notes, or track (insert) with notes or clips. Optional audio_notes lists 1 to 16 WAV paths in order. Philoop saves each beside the request as <name>.note-1.wav, <name>.note-2.wav and so on, mono 16-bit at 48 kHz or less and up to 2 minutes each, and records each file, sha256 and seconds. With notes, text may be empty. References the open workspace directly. Never runs a harness.",
         "pact_language": {
-            "summary": "Zero-install pure-Rust DSP compiler targeting sandboxed portable PACT v1 .wasm bundles. Test syntax with {op:'pact_compile', source:'...'} (returns structured line/col diagnostics on error), then load into the open song with add_channel {pact_source} (instruments) or add_effect/replace_effect {pact_source} (effects). Customize UI anytime with plugin_view.",
-            "syntax": "plugin \"Name\" { id: \"org.me.slug\", kind: instrument|effect|utility, voices: 8, tail: 4800 } | param key: hz|ms|db|pct|st|ratio|int|bool|enum = default (min..max, log|exp|linear, group: \"Group\", labels: [\"A\",\"B\"]) | telemetry key: meter[2]|scope[64]|spectrum[32] (\"Label\") | state { let x: f32 = 0.0; let filt: Svf; let buf: [f32; 64]; } | voice { let phase: f32 = 0.0; let env: Adsr; fn render(note: Note) -> (f32, f32) { ... } } (note fields: note.hz, note.key, note.velocity, note.gate, note.active, note.age) | fn process(l: f32, r: f32) -> (f32, f32) { ... } | tool \"name\" (\"Description\") { let a = arg(\"k\", 1.0); cutoff = clamp(...); } | view \"main\" (\"Title\") { row { group \"G\" { knob cutoff; fader drive; toggle bypass; select wave; button \"name\" \"Label\"; meter peak } } }",
+            "summary": "Zero-install pure-Rust DSP compiler targeting sandboxed portable PACT v1 .wasm bundles. Put DSP in pact_source and give the plugin its own bespoke monolithic faceplate via pact_ui (FaceplateSpec JSON)—loaded deterministically just like VST3/CLAP. Reserve OAC plugin_view strictly for temporary agent-managed focused micro-surfaces.",
+            "syntax": "plugin \"Name\" { id: \"org.me.slug\", kind: instrument|effect|utility, voices: 8, tail: 4800 } | param key: hz|ms|db|pct|st|ratio|int|bool|enum = default (min..max, log|exp|linear, group: \"Group\", labels: [\"A\",\"B\"]) | telemetry key: meter[2]|scope[64]|spectrum[32] (\"Label\") | state { let x: f32 = 0.0; let filt: Svf; let buf: [f32; 64]; } | voice { let phase: f32 = 0.0; let env: Adsr; fn render(note: Note) -> (f32, f32) { ... } } (note fields: note.hz, note.key, note.velocity, note.gate, note.active, note.age) | fn process(l: f32, r: f32) -> (f32, f32) { ... } | tool \"name\" (\"Description\") { let a = arg(\"k\", 1.0); cutoff = clamp(...); }",
             "stdlib": "Constants/math: sample_rate, inv_sample_rate, pi, tau, saw_blep(phase,dt), square_blep(phase,dt,pw), tri(phase), sine(phase), noise(), wrap(x), clamp(x,lo,hi), lerp(a,b,t), db_to_lin(db), lin_to_db(x), midi_to_hz(m), sin, cos, tan, tanh, exp, exp2, ln, log2, pow, sqrt, abs, min, max, floor, ceil, emit(telemetry_key, v0, ...). Stateful types (in state{} or voice{}): Svf (.lowpass/.highpass/.bandpass/.notch(x,hz,res)), Biquad (.lowpass/.highpass/.bandpass(x,hz,q), .peak/.lowshelf/.highshelf(x,hz,q,db)), OnePole (.lowpass/.highpass(x,hz)), Adsr (.tick(gate,a_ms,d_ms,sustain,r_ms), .is_active()), Smooth (.tick(target,ms)), EnvFollower (.tick(x,a_ms,r_ms)), Delay(N) (.write(x), .read(samples), .process(x,samples,fb)), Allpass(N) (.tick(x,samples,coeff)).",
-            "example_instrument": "plugin \"Warm Sub\" { id: \"org.pact.warm-sub\", kind: instrument, voices: 8, tail: 4800 }\nparam cutoff: hz = 900.0 (40.0..18000.0, log, group: \"Filter\")\nparam res: pct = 0.25 (0.0..0.9, group: \"Filter\")\nparam drive: db = 2.0 (0.0..24.0, group: \"Tone\")\nparam release: ms = 180.0 (5.0..2000.0, log, group: \"Env\")\ntelemetry peak: meter[2] (\"Peak\")\nvoice {\n    let phase: f32 = 0.0;\n    let env: Adsr;\n    let filt: Svf;\n    fn render(note: Note) -> (f32, f32) {\n        let dt = note.hz * inv_sample_rate;\n        phase = wrap(phase + dt);\n        let osc = saw_blep(phase, dt) * 0.7 + sine(phase * 0.5) * 0.35;\n        let g = env.tick(note.gate, 4.0, 40.0, 0.75, release);\n        let y = filt.lowpass(tanh(osc * db_to_lin(drive)), cutoff, res) * g * note.velocity * 0.4;\n        (y, y)\n    }\n}\nfn process(l: f32, r: f32) -> (f32, f32) { emit(peak, l, r); (l, r) }\nview \"main\" (\"Warm Sub\") { row { group \"Filter\" { knob cutoff; knob res } group \"Tone\" { knob drive; knob release; meter peak } } }",
-            "example_effect": "plugin \"Tape Glow\" { id: \"org.pact.tape-glow\", kind: effect, tail: 2400 }\nparam drive: db = 4.0 (0.0..24.0, group: \"Tape\")\nparam tone: hz = 6500.0 (400.0..18000.0, log, group: \"Tape\")\nparam mix: pct = 1.0 (0.0..1.0, group: \"Output\")\nstate {\n    let lp_l: OnePole;\n    let lp_r: OnePole;\n}\nfn process(l: f32, r: f32) -> (f32, f32) {\n    let g = db_to_lin(drive);\n    let wl = lp_l.lowpass(tanh(l * g), tone);\n    let wr = lp_r.lowpass(tanh(r * g), tone);\n    (lerp(l, wl, mix), lerp(r, wr, mix))\n}\nview \"main\" (\"Tape Glow\") { row { group \"Tape\" { knob drive; knob tone; knob mix } } }"
+            "monolithic_ui_schema": "Pass pact_ui JSON on pact_compile / add_channel / add_effect / replace_effect: {width?, style:{bg_top,bg_bottom,surface,screen,border,accent,accent_alt,text,muted,corner_radius,glow}, header?:{title,subtitle?,badge?,meter?}, body:<node>}. Nodes (tag 'type'): row{gap,children}, column{gap,children}, grid{columns,gap,children}, section{title?,accent?,fill?,children}, display{kind:'envelope'|'waveshaper'|'filter'|'meter'|'scope'|'spectrum'|'led', title?, params:[...], telemetry?, height?, color?}, knob{param,label?,radius?,style:'beveled'|'hardware'|'neon_ring'|'vintage'|'flat',color?,ticks?,bipolar?}, fader{param,label?,height?,color?}, toggle{param,label?,color?}, select{param,label?}, xy_pad{x_param,y_param,label?,size?,color?}, button{tool,args?,label?,color?}, text{text,size?,bold?,color?}, divider{color?}, spacer{size?}. Param keys use 'group_slug/name' when param has a group (e.g. 'filter/cutoff'), or 'name' when ungrouped.",
+            "example_instrument": "plugin \"Warm Sub\" { id: \"org.pact.warm-sub\", kind: instrument, voices: 8, tail: 4800 }\nparam cutoff: hz = 900.0 (40.0..18000.0, log, group: \"Filter\")\nparam res: pct = 0.25 (0.0..0.9, group: \"Filter\")\nparam drive: db = 2.0 (0.0..24.0, group: \"Tone\")\nparam release: ms = 180.0 (5.0..2000.0, log, group: \"Env\")\ntelemetry peak: meter[2] (\"Peak\")\nvoice {\n    let phase: f32 = 0.0;\n    let env: Adsr;\n    let filt: Svf;\n    fn render(note: Note) -> (f32, f32) {\n        let dt = note.hz * inv_sample_rate;\n        phase = wrap(phase + dt);\n        let osc = saw_blep(phase, dt) * 0.7 + sine(phase * 0.5) * 0.35;\n        let g = env.tick(note.gate, 4.0, 40.0, 0.75, release);\n        let y = filt.lowpass(tanh(osc * db_to_lin(drive)), cutoff, res) * g * note.velocity * 0.4;\n        (y, y)\n    }\n}\nfn process(l: f32, r: f32) -> (f32, f32) { emit(peak, l, r); (l, r) }",
+            "example_faceplate": example_faceplate,
+            "example_effect": "plugin \"Tape Glow\" { id: \"org.pact.tape-glow\", kind: effect, tail: 2400 }\nparam drive: db = 4.0 (0.0..24.0, group: \"Tape\")\nparam tone: hz = 6500.0 (400.0..18000.0, log, group: \"Tape\")\nparam mix: pct = 1.0 (0.0..1.0, group: \"Output\")\nstate {\n    let lp_l: OnePole;\n    let lp_r: OnePole;\n}\nfn process(l: f32, r: f32) -> (f32, f32) {\n    let g = db_to_lin(drive);\n    let wl = lp_l.lowpass(tanh(l * g), tone);\n    let wr = lp_r.lowpass(tanh(r * g), tone);\n    (lerp(l, wl, mix), lerp(r, wr, mix))\n}"
         },
         "playlist": playlist
     })

@@ -14,7 +14,10 @@ use oac_spec::{
     CapStyle, ControlSkin, Manifest, Palette, ParamKind, ParamSpec, ThemeSpec, ViewSpec,
 };
 use oac_ui::{render_view, ResolvedTheme, SurfaceAction, SurfaceState};
-use philoop_engine::pact::{self, spec::PluginBundle};
+use philoop_engine::pact::{
+    self,
+    spec::{FaceplateSpec, PluginBundle},
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -111,11 +114,12 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Cached manifest + bundled views parsed from a verified `.pact` bundle on disk.
+/// Cached manifest, optional monolithic faceplate, and legacy bundled views
+/// parsed from a verified `.pact` bundle on disk.
 struct CachedBundle {
     manifest: Manifest,
+    ui: Option<FaceplateSpec>,
     views: Vec<ViewSpec>,
-    redistributable: bool,
 }
 
 /// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
@@ -149,8 +153,8 @@ impl State {
                 key.clone(),
                 CachedBundle {
                     manifest: bundle.manifest,
+                    ui: bundle.ui,
                     views: bundle.views,
-                    redistributable: bundle.redistributable,
                 },
             );
         }
@@ -173,26 +177,53 @@ fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
     out
 }
 
-/// Resolve which View (if any) is active on this score node:
-/// - `Some((view, is_custom_jit))` -> render via `oac-ui`
-/// - `None` -> render Philoop's separate Stock UI
-fn active_view(views: &[ViewSpec], spec: &Value) -> Option<(ViewSpec, bool)> {
+/// Resolved UI mode for a PACT plugin window:
+/// - `Monolithic`: plugin's own deterministic bespoke faceplate (`bundle.ui`)
+/// - `StockDefault`: Philoop's separate FL Stock UI for headless plugins
+/// - `StockOverride`: explicit Stock UI fallback on a plugin that also has a monolithic UI
+/// - `AgentOac`: temporary focused micro-surface pushed by an AI agent via OAC `plugin_view`
+/// - `LegacyView`: backwards-compatible bundled view from pre-faceplate `.pact` bundles
+enum SurfaceMode {
+    Monolithic(Box<FaceplateSpec>),
+    StockDefault,
+    StockOverride,
+    AgentOac(Box<ViewSpec>),
+    LegacyView(Box<ViewSpec>),
+}
+
+fn resolve_mode(ui: Option<&FaceplateSpec>, views: &[ViewSpec], spec: &Value) -> SurfaceMode {
     match spec.get("view") {
-        Some(Value::String(vid)) => views
-            .iter()
-            .find(|v| v.id == *vid)
-            .cloned()
-            .map(|v| (v, false)),
-        Some(obj @ Value::Object(_)) => serde_json::from_value::<ViewSpec>(obj.clone())
-            .ok()
-            .map(|v| (v, true)),
-        _ => None,
+        Some(Value::Object(_)) => {
+            if let Ok(v) = serde_json::from_value::<ViewSpec>(spec["view"].clone()) {
+                return SurfaceMode::AgentOac(Box::new(v));
+            }
+        }
+        Some(Value::String(s)) if s == "stock" => {
+            return if ui.is_some() {
+                SurfaceMode::StockOverride
+            } else {
+                SurfaceMode::StockDefault
+            };
+        }
+        Some(Value::String(vid)) => {
+            if let Some(v) = views.iter().find(|v| v.id == *vid) {
+                return SurfaceMode::LegacyView(Box::new(v.clone()));
+            }
+        }
+        _ => {}
+    }
+    if let Some(fp) = ui {
+        SurfaceMode::Monolithic(Box::new(fp.clone()))
+    } else {
+        SurfaceMode::StockDefault
     }
 }
 
 impl Studio {
-    /// Render a PACT channel or effect surface: header with View switcher +
-    /// either the active OAC modular/agent View OR Philoop's separate Stock UI.
+    /// Render a PACT channel or effect surface:
+    /// - Monolithic faceplate when the plugin ships `ui` (loaded deterministically, zero chrome clutter)
+    /// - Philoop's separate Stock UI when headless (zero useless switcher bar)
+    /// - Sleek `✦ Agent View` switcher ONLY when an AI agent actively pins an OAC micro-surface
     pub(super) fn pact_surface(&mut self, ui: &mut Ui, s: &Song, d: &Pages, target: Target<'_>) {
         let spec = target.spec(d);
         let Some(rel) = spec["files"]["bundle"].as_str() else {
@@ -204,16 +235,16 @@ impl Studio {
             return;
         };
 
-        let cached = match self.fl.plugins.load(root, rel) {
-            Ok(b) => (b.manifest.clone(), b.views.clone(), b.redistributable),
+        let (manifest, faceplate_opt, views) = match self.fl.plugins.load(root, rel) {
+            Ok(b) => (b.manifest.clone(), b.ui.clone(), b.views.clone()),
             Err(err) => {
                 ui.label(RichText::new(err).color(ORANGE));
                 return;
             }
         };
-        let (manifest, views, redistributable) = cached;
         let params = current_params(&manifest, spec);
-        let active = active_view(&views, spec);
+        let mode = resolve_mode(faceplate_opt.as_ref(), &views, spec);
+        let has_faceplate = faceplate_opt.is_some();
         let id = target.id();
         let field = target.cmd_field();
 
@@ -229,109 +260,162 @@ impl Studio {
             }
         }
 
-        // --- Header: plugin identity + View switcher pills (Bundled / Agent JIT / Stock UI) ---
         let mut switch_cmd: Option<Value> = None;
-        Frame::NONE
-            .fill(PILL_BG)
-            .stroke(Stroke::new(1.0_f32, CARD_LINE))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::symmetric(8, 5))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(&manifest.name)
-                            .strong()
-                            .size(13.0)
-                            .color(WHITE),
-                    );
-                    if !manifest.version.is_empty() {
-                        ui.label(
-                            RichText::new(format!("v{}", manifest.version))
-                                .size(11.0)
-                                .color(CAPTION),
-                        );
-                    }
-                    let badge = if redistributable {
-                        "PACT · Embedded"
-                    } else {
-                        "PACT · Local"
-                    };
-                    ui.label(RichText::new(badge).size(10.5).color(LIT));
 
+        // Only show a switcher banner when an agent OAC View, Stock override, or
+        // legacy view is active — never clutter monolithic or headless default windows!
+        match &mode {
+            SurfaceMode::AgentOac(av) => {
+                Frame::NONE
+                    .fill(blend(PILL_BG, ORANGE, 0.14))
+                    .stroke(Stroke::new(1.0_f32, ORANGE))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let badge = format!("✦ {}", av.title);
+                            let lbl =
+                                ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
+                            self.pages
+                                .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let back_label = if has_faceplate {
+                                    "Plugin UI"
+                                } else {
+                                    "All controls"
+                                };
+                                let back = view_pill(ui, back_label, false, false);
+                                self.pages.probe(
+                                    &format!(
+                                        "pact-view-{id}-{}",
+                                        if has_faceplate { "plugin" } else { "stock" }
+                                    ),
+                                    back.rect.center(),
+                                );
+                                if back.clicked() {
+                                    switch_cmd = Some(json!({
+                                        "op": "plugin_view",
+                                        field: id,
+                                        "clear": true
+                                    }));
+                                }
+                                if has_faceplate {
+                                    let all = view_pill(ui, "All controls", false, false);
+                                    self.pages
+                                        .probe(&format!("pact-view-{id}-stock"), all.rect.center());
+                                    if all.clicked() {
+                                        switch_cmd = Some(json!({
+                                            "op": "plugin_view",
+                                            field: id,
+                                            "stock": true
+                                        }));
+                                    }
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            SurfaceMode::StockOverride => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("All controls").size(11.5).color(CAPTION));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Stock UI toggle pill (always available).
-                        let stock_on = active.is_none();
-                        let stock_btn = view_pill(ui, "Stock UI", stock_on, false);
+                        let back = view_pill(ui, "Plugin UI", false, false);
                         self.pages
-                            .probe(&format!("pact-view-{id}-stock"), stock_btn.rect.center());
-                        if stock_btn.clicked() && !stock_on {
+                            .probe(&format!("pact-view-{id}-plugin"), back.rect.center());
+                        if back.clicked() {
+                            switch_cmd = Some(json!({
+                                "op": "plugin_view",
+                                field: id,
+                                "clear": true
+                            }));
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            SurfaceMode::LegacyView(_) => {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let all = view_pill(ui, "All controls", false, false);
+                        self.pages
+                            .probe(&format!("pact-view-{id}-stock"), all.rect.center());
+                        if all.clicked() {
                             switch_cmd = Some(json!({
                                 "op": "plugin_view",
                                 field: id,
                                 "stock": true
                             }));
                         }
-
-                        // Bundled View pills (in reverse order because of right-to-left layout).
-                        for v in views.iter().rev() {
-                            let is_on = active
-                                .as_ref()
-                                .is_some_and(|(av, custom)| !*custom && av.id == v.id);
-                            let btn = view_pill(ui, &v.title, is_on, false);
-                            self.pages.probe(
-                                &format!("pact-view-{id}-{}", v.id),
-                                btn.rect.center(),
-                            );
-                            if btn.clicked() && !is_on {
-                                switch_cmd = Some(json!({
-                                    "op": "plugin_view",
-                                    field: id,
-                                    "view_id": v.id
-                                }));
-                            }
-                        }
-
-                        // Agent-pushed Just-In-Time OAC View pill (highlighted in amber!).
-                        if let Some((av, true)) = &active {
-                            let label = format!("✦ {}", av.title);
-                            let btn = view_pill(ui, &label, true, true);
-                            self.pages
-                                .probe(&format!("pact-view-{id}-jit"), btn.rect.center());
-                            if btn.hovered() {
-                                self.hint("Focused OAC View created for this session · Click Stock UI or another View to switch");
-                            }
-                        }
                     });
                 });
-            });
-        ui.add_space(6.0);
+                ui.add_space(4.0);
+            }
+            SurfaceMode::Monolithic(_) | SurfaceMode::StockDefault => {}
+        }
+
+        // --- Body ---
+        let prefix = format!("pact-{id}");
+        let actions = match &mode {
+            SurfaceMode::Monolithic(fp) => {
+                let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
+                let acts = faceplate::render_faceplate(
+                    ui,
+                    fp,
+                    &manifest,
+                    &params,
+                    &telemetry,
+                    &prefix,
+                    |name, at| recorded_probes.push((name.to_owned(), at)),
+                );
+                for (name, at) in recorded_probes {
+                    self.pages.probe(&name, at);
+                }
+                // Subtle single-click escape hatch tucked quietly below the monolithic faceplate.
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let all = ui.add(
+                        Button::new(RichText::new("All controls").size(10.5).color(CAPTION))
+                            .frame(false),
+                    );
+                    self.pages
+                        .probe(&format!("pact-view-{id}-stock"), all.rect.center());
+                    if all.clicked() {
+                        switch_cmd = Some(json!({
+                            "op": "plugin_view",
+                            field: id,
+                            "stock": true
+                        }));
+                    }
+                });
+                acts
+            }
+            SurfaceMode::AgentOac(view) | SurfaceMode::LegacyView(view) => {
+                let state = SurfaceState {
+                    manifest: &manifest,
+                    params: &params,
+                    telemetry: &telemetry,
+                    probe_prefix: &prefix,
+                };
+                let theme = self.fl.plugins.theme.clone();
+                let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
+                let mut probe_cb = |name: &str, at: Pos2| {
+                    recorded_probes.push((name.to_owned(), at));
+                };
+                let acts = render_view(ui, view, &state, &theme, Some(&mut probe_cb));
+                for (name, at) in recorded_probes {
+                    self.pages.probe(&name, at);
+                }
+                acts
+            }
+            SurfaceMode::StockDefault | SurfaceMode::StockOverride => {
+                self.render_stock_ui(ui, id, &manifest, &params)
+            }
+        };
 
         if let Some(cmd) = switch_cmd {
             self.fl_edit_later(cmd);
         }
-
-        // --- Body: OAC Modular/Agent View (`oac-ui`) OR Philoop's Separate Stock UI ---
-        let actions = if let Some((view, _)) = &active {
-            let prefix = format!("pact-{id}");
-            let state = SurfaceState {
-                manifest: &manifest,
-                params: &params,
-                telemetry: &telemetry,
-                probe_prefix: &prefix,
-            };
-            let theme = self.fl.plugins.theme.clone();
-            let mut recorded_probes: Vec<(String, Pos2)> = Vec::new();
-            let mut probe_cb = |name: &str, at: Pos2| {
-                recorded_probes.push((name.to_owned(), at));
-            };
-            let acts = render_view(ui, view, &state, &theme, Some(&mut probe_cb));
-            for (name, at) in recorded_probes {
-                self.pages.probe(&name, at);
-            }
-            acts
-        } else {
-            self.render_stock_ui(ui, id, &manifest, &params)
-        };
 
         // Dispatch pure OAC surface actions through Philoop's atomic edit service.
         for act in actions {

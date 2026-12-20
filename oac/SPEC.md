@@ -9,12 +9,11 @@
 
 Traditional audio plugin formats (VST3, AU, CLAP) couple DSP execution with monolithic vendor-owned GUIs and expose flat numeric parameter tables that lack rich curves, semantic tools, or modular layout decomposition. When an AI collaborator wants to help a musician dial in a sound, it is forced to either overwhelm the user with hundreds of raw sliders or resort to brittle foreground screen-clicking.
 
-**OAC (Open Audio Control)** is an optional, format-agnostic control standard that sits **across** VST3, CLAP, AU, and PACT:
+**OAC (Open Audio Control)** is an optional, format-agnostic **AI-agent control plane and dynamic UI standard** that sits **across** VST3, CLAP, AU, and PACT:
 
-- **Commercial native plugins** (e.g., Serum, Kontakt, FabFilter) keep their native binaries, copy protection, sample libraries, and monolithic GUIs completely untouched. A host can automatically bridge their parameters into an OAC `Manifest` (or a vendor can ship an optional `.oac.json` sidecar/extension to expose richer parameter curves, structured state, telemetry, modular Views, and semantic tools).
-- **PACT cores** implement OAC natively.
-- **Zero styling lock-in:** Visual styling (`ThemeSpec`) belongs strictly to the host (or user-selected theme pack). Plugins never ship hardcoded CSS, pixel bitmaps, or custom draw callbacks inside OAC.
-- **Host Stock UI fallback:** If a plugin ships zero modular Views (or the musician chooses Stock UI), the host renders its own separate Stock UI (e.g., Philoop's FL-styled grouped knobs).
+- **Plugins own their own deterministic UI:** Commercial native plugins (Serum, Kontakt, FabFilter) keep their native VST3/CLAP binaries, DRM, sample libraries, and monolithic GUIs untouched, and PACT plugins may ship their own portable monolithic `FaceplateSpec` inside `.pact`.
+- **OAC belongs to AI agents:** Agents use OAC Layer 1 to inspect parameters, telemetry, state, and semantic tools headlessly across every format — and OAC Layer 2 (`ViewSpec`) to synthesize focused, temporary task surfaces on demand (hiding 100 irrelevant knobs or combining controls across multiple plugins/tracks) without fighting monolithic plugin UIs or clicking pixels.
+- **Zero styling lock-in:** OAC dynamic surfaces always adopt the host's `ThemeSpec` (Layer 3), while headless plugins without a monolithic UI fall back to the host's separate Stock UI.
 
 ---
 
@@ -130,10 +129,10 @@ A `ViewSpec` is a pure declarative tree referencing **only** parameter keys, tel
 4. `"label"` — `text`, `emphasis`.
 5. `"spacer"` — `size`.
 
-#### Three Ways a View Appears
-1. **Plugin-bundled Views:** A plugin may ship 0, 1, or several named Views (e.g., `"macro"`, `"full"`).
-2. **Agent Just-In-Time Micro-Surfaces:** An AI collaborator can validate and pin a temporary 2-to-4-control `ViewSpec` tailored to the exact musical task (e.g., `"Bass Punch"`), hiding 200 irrelevant parameters while giving the musician direct hands-on control.
-3. **Host Stock UI Fallback:** Whenever `active_view` is absent (plugin shipped no Views or user selected Stock UI), the host renders its own separate Stock UI.
+#### Role of OAC Views vs Plugin UI
+1. **Plugin's own deterministic UI (outside OAC):** Monolithic VST3/CLAP/AU native windows or PACT's portable `FaceplateSpec`. Loaded automatically whenever the musician opens a plugin normally.
+2. **Agent Just-In-Time Micro-Surfaces (OAC Layer 2):** An AI collaborator validates and pins a temporary 2-to-4-control `ViewSpec` tailored to the exact musical task (e.g., `"Bass Punch"`), hiding irrelevant parameters while giving the musician direct hands-on control. Dismissing it returns straight to the plugin's own UI.
+3. **Host Stock UI Fallback (outside OAC):** Whenever a plugin ships no monolithic UI of its own (or the musician opens `"All controls"`), the host renders its own separate Stock UI.
 
 ---
 

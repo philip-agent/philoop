@@ -6,6 +6,7 @@
 pub mod abi;
 pub mod bundle;
 pub mod events;
+pub mod ui;
 
 pub use abi::ABI_VERSION;
 pub use bundle::{BundleAsset, CoreRef, PluginBundle};
@@ -15,4 +16,7 @@ pub use oac_spec::{
     ControlSkin, Emphasis, LayoutKind, Manifest, Palette, ParamCurve, ParamKind, ParamSpec,
     PluginCategory, TelemetryKind, TelemetrySpec, ThemeSpec, ToolSpec, ViewNode, ViewSpec,
     VisualizerKind,
+};
+pub use ui::{
+    DisplayKind, FaceplateHeader, FaceplateNode, FaceplateSpec, FaceplateStyle, KnobStyle,
 };

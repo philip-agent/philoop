@@ -5,7 +5,7 @@
 //! optionally carries editable source, modular semantic Views, and small audio
 //! assets (e.g., wavetables or impulse responses). Visual styling is owned by
 //! the host, never embedded in the bundle.
-use crate::{abi::MAX_WASM_BYTES, Manifest, ViewSpec};
+use crate::{abi::MAX_WASM_BYTES, FaceplateSpec, Manifest, ViewSpec};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,7 +53,13 @@ pub struct PluginBundle {
     pub source_language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Optional modular semantic views; empty means the host supplies its own stock UI.
+    /// Optional bespoke monolithic plugin UI owned by the plugin itself and
+    /// loaded deterministically by hosts (analogous to VST3/CLAP faceplates,
+    /// but portable, sandboxed, and embedded in the bundle).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<FaceplateSpec>,
+    /// Legacy/optional bundled OAC views (kept for backwards compatibility;
+    /// dynamic modular Views are normally managed by AI agents via OAC).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -83,6 +89,7 @@ impl PluginBundle {
             redistributable: true,
             source_language: None,
             source: None,
+            ui: None,
             views: Vec::new(),
             assets: BTreeMap::new(),
         })
@@ -105,6 +112,9 @@ impl PluginBundle {
             return Err(format!("unsupported bundle format {:?}", self.format));
         }
         self.manifest.validate()?;
+        if let Some(ui) = &self.ui {
+            ui.validate(&self.manifest)?;
+        }
         let bytes = STANDARD
             .decode(&self.wasm_b64)
             .map_err(|e| format!("invalid wasm base64: {e}"))?;

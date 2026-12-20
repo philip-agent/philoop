@@ -119,15 +119,27 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     assert_eq!(good["manifest"]["id"], "org.pact.test.acid-sub");
     assert!(good["wasm_bytes"].as_u64().unwrap() < 10_000);
 
-    // Also verify both `describe()["pact_language"]` examples compile cleanly out of the box.
+    // Also verify `describe()["pact_language"]` examples (including monolithic `example_faceplate`) compile cleanly.
     let described = desk.request(&json!({"op": "describe"}), false)?;
-    for key in ["example_instrument", "example_effect"] {
-        let src = described["pact_language"][key]
-            .as_str()
-            .expect("describe pact_language example");
-        let res = desk.request(&json!({"op": "pact_compile", "source": src}), false)?;
-        assert_eq!(res["ok"], true, "{key} failed to compile: {res}");
-    }
+    let inst_src = described["pact_language"]["example_instrument"]
+        .as_str()
+        .expect("describe example_instrument");
+    let inst_ui = &described["pact_language"]["example_faceplate"];
+    let inst_res = desk.request(
+        &json!({"op": "pact_compile", "source": inst_src, "pact_ui": inst_ui}),
+        false,
+    )?;
+    assert_eq!(
+        inst_res["ok"], true,
+        "example_instrument+faceplate failed: {inst_res}"
+    );
+    assert_eq!(inst_res["has_monolithic_ui"], true);
+    let fx_src = described["pact_language"]["example_effect"]
+        .as_str()
+        .expect("describe example_effect");
+    let fx_res = desk.request(&json!({"op": "pact_compile", "source": fx_src}), false)?;
+    assert_eq!(fx_res["ok"], true, "example_effect failed: {fx_res}");
+    assert_eq!(fx_res["has_monolithic_ui"], false);
 
     // 2. Create a fresh Playlist song and add our PACT synth directly from source.
     let dir = tempfile::tempdir()?;
@@ -135,11 +147,29 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     std::fs::create_dir_all(song_a.parent().unwrap())?;
     let mut view = desk.request(&json!({"op": "new", "path": song_a, "bpm": 120}), false)?;
 
+    let faceplate = json!({
+        "width": 520,
+        "header": {"title": "ACID SUB", "subtitle": "SUB-BASS SYNTH", "meter": "peak"},
+        "body": {
+            "type": "column",
+            "gap": 10,
+            "children": [
+                {"type": "display", "kind": "filter", "title": "FILTER", "params": ["filter/cutoff", "filter/res"], "height": 80},
+                {"type": "row", "gap": 12, "children": [
+                    {"type": "knob", "param": "filter/cutoff", "radius": 26, "style": "hardware", "ticks": true},
+                    {"type": "knob", "param": "tone/drive", "radius": 24, "style": "neon_ring"},
+                    {"type": "button", "tool": "brighten", "label": "Brighten"}
+                ]}
+            ]
+        }
+    });
+
     view = desk.request(
         &json!({
             "op": "add_channel",
             "token": tok(&view),
             "pact_source": SYNTH_SRC,
+            "pact_ui": faceplate,
             "name": "Acid Sub",
         }),
         false,
@@ -192,7 +222,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         "expected audible PACT synth chord, rms={rms_base}"
     );
 
-    // 4. `plugin_inspect` returns OAC manifest, formatted params, structured state & active view.
+    // 4. `plugin_inspect` reports monolithic UI active by default (no OAC view override).
     let info = desk.request(
         &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
         false,
@@ -200,8 +230,10 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     assert_eq!(info["format"], "pact");
     assert_eq!(info["manifest"]["id"], "org.pact.test.acid-sub");
     assert_eq!(info["params"]["filter/cutoff"]["value"], 500.0);
+    assert_eq!(info["has_monolithic_ui"], true);
+    assert_eq!(info["ui_mode"], "monolithic");
     assert_eq!(info["stock_ui"], false);
-    assert_eq!(info["active_view"]["id"], "main");
+    assert!(info["active_view"].is_null());
 
     // 5. `plugin_set` rejects typo keys loudly and applies valid OAC params cleanly.
     assert!(desk
@@ -300,7 +332,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         )
         .is_err());
 
-    // Switch to Host Stock UI (`stock: true`)
+    // Switch to Host Stock UI (`stock: true`), then clear back to Monolithic UI (`clear: true`).
     view = desk.request(
         &json!({
             "op": "plugin_view",
@@ -314,8 +346,25 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
         false,
     )?;
+    assert_eq!(inspected_stock["ui_mode"], "stock");
     assert_eq!(inspected_stock["stock_ui"], true);
     assert!(inspected_stock["active_view"].is_null());
+
+    view = desk.request(
+        &json!({
+            "op": "plugin_view",
+            "token": tok(&view),
+            "channel": ch_id,
+            "clear": true
+        }),
+        false,
+    )?;
+    let inspected_mono = desk.request(
+        &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
+        false,
+    )?;
+    assert_eq!(inspected_mono["ui_mode"], "monolithic");
+    assert_eq!(inspected_mono["stock_ui"], false);
 
     // 8. Add a headless PACT effect on Master (no View shipped -> stock_ui == true by default)
     let before_fx_digest = view["digest"].clone();

@@ -178,7 +178,7 @@ impl RenderCtx<'_, '_> {
         let salt = self.next_salt();
         match kind {
             LayoutKind::Row => {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = vec2(self.theme.spacing, self.theme.spacing);
                     for child in children {
                         self.node(ui, child);
@@ -215,21 +215,23 @@ impl RenderCtx<'_, '_> {
                     .corner_radius(CornerRadius::same(radius))
                     .inner_margin(Margin::same(self.theme.spacing.round() as i8))
                     .show(ui, |ui| {
-                        if let Some(t) = title.filter(|s| !s.is_empty()) {
-                            ui.label(
-                                RichText::new(t)
-                                    .font(self.font(11.5))
-                                    .strong()
-                                    .color(self.theme.muted),
-                            );
-                            ui.add_space(2.0);
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing =
-                                vec2(self.theme.spacing, self.theme.spacing);
-                            for child in children {
-                                self.node(ui, child);
+                        ui.vertical(|ui| {
+                            if let Some(t) = title.filter(|s| !s.is_empty()) {
+                                ui.label(
+                                    RichText::new(t)
+                                        .font(self.font(11.5))
+                                        .strong()
+                                        .color(self.theme.muted),
+                                );
+                                ui.add_space(4.0);
                             }
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing =
+                                    vec2(self.theme.spacing, self.theme.spacing);
+                                for child in children {
+                                    self.node(ui, child);
+                                }
+                            });
                         });
                     });
             }

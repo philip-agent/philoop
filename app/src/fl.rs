@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 
 mod browser;
 mod channel;
+mod faceplate;
 mod mixer;
 mod playlist;
 mod plugin_ui;

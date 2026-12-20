@@ -65,7 +65,7 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 
 | Command | Fields and result |
 | --- | --- |
-| `add_channel` | A Sampler or a portable PACT instrument: optional `file` (WAV/AIFF for a Sampler), OR `pact_source` (inline PACT DSP source compiled with zero external compilers) or `pact_file` (`.pact` bundle path) plus optional initial `params`/`state`, else an empty Sampler. Optional `name`, `id`, `at` (0-based rack index) and `group` (filter group name). Plays into Master at FL's 78% default volume, centred. |
+| `add_channel` | A Sampler or a portable PACT instrument: optional `file` (WAV/AIFF for a Sampler), OR `pact_source` (inline PACT DSP source compiled with zero external compilers) or `pact_file` (`.pact` bundle path) plus optional `pact_ui` (monolithic `FaceplateSpec` JSON for a bespoke plugin UI) and initial `params`/`state`, else an empty Sampler. Optional `name`, `id`, `at` (0-based rack index) and `group` (filter group name). Plays into Master at FL's 78% default volume, centred. |
 | `channel` | `channel` and any of `name`, `volume` (`0..=1.90328`), `pan`, `mute`, `solo`, `locked`, `color`, `cut_self`, `cut_by`, `swing_mix`, `group` (filter group name or `null` for Unsorted) and `insert` (`"master"` or `1..=500`). |
 | `solo_channel` | `channel`. FL Studio solo-by-muting (mutes other unlocked channels and restores the prior mute mask on toggle). |
 | `add_filter_group` | `name`. Creates a custom Channel rack filter group (sorted alphabetically; rejects `"All"` and `"Unsorted"`). |
@@ -106,8 +106,8 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 | `reorder_inserts` | `inserts` and `delta` (`-1` or `+1`). Reorders inserts and remaps all references. |
 | `trim_inserts` | Trims trailing unused mixer inserts back toward the default 16. |
 | `set_inserts` | `count` (`1..=500`). Persists the Mixer's visible insert count in the project. |
-| `add_effect` | `insert`, optional `slot` (`1..=25`), and either `kind` (`gain` or `lowpass`), `pact_source` (inline PACT DSP source), or `pact_file` (`.pact` bundle path) with optional `params`/`state`. Adds an effect to the requested or next free slot. |
-| `replace_effect` | `insert`, `slot` (`1..=25`), and either `kind`, `pact_source`, or `pact_file` (with optional `params`/`state`). Replaces an existing slot's effect as one edit. |
+| `add_effect` | `insert`, optional `slot` (`1..=25`), and either `kind` (`gain` or `lowpass`), `pact_source` (inline PACT DSP source), or `pact_file` (`.pact` bundle path) with optional `pact_ui` (monolithic `FaceplateSpec` JSON) and `params`/`state`. Adds an effect to the requested or next free slot. |
+| `replace_effect` | `insert`, `slot` (`1..=25`), and either `kind`, `pact_source`, or `pact_file` (with optional `pact_ui`, `params`, `state`). Replaces an existing slot's effect as one edit. |
 | `move_effect` | `insert`, `from` (`1..=25`) and `to` (`1..=25`). Moves an effect between fixed slots. |
 | `effect_mix` | `effect` (ID) and `mix` (`0..=1` wet/dry blend). |
 | `remove_effect` | `insert` and `slot` (`1..=25`). Deletes the effect from the insert and the song. |
@@ -117,11 +117,11 @@ The editor rejects deleting the Playlist itself. Before saving an edit, Philoop 
 | `pan_law` | `pan_law`: `circular` (default) or `triangular`. |
 | `tempo` | `bpm`, 10 to 522 with up to three decimals. Sets the tempo from the start of the song as one edit. Audio clips move to their beats at the new tempo and keep their length. |
 | `import` | A mono or stereo WAV or AIFF `path` (Playlist songs preserve any valid sample rate natively and scale the clip span to song frames), `start` frame, optional Playlist `track` and `insert`. An audio clip and take named after the file, through Master unless you name an insert. |
-| `pact_compile` | Standalone (no open song required): `source` (PACT DSP source text). Compiles via the embedded pure-Rust compiler and validates in Cranelift JIT; returns `{ok:true, manifest, views, wasm_bytes, wasm_sha256, bundle}` or `{ok:false, diagnostics:[...]}` with line/column/suggestion for self-correction. See [PACT v1 Spec](../pact/SPEC.md). |
-| `plugin_inspect` | Inspect a PACT channel (`channel`), PACT effect (`effect`), or local native CLAP/VST3 binary (`plugin_path`, optional `index`). Returns a unified OAC v1 inspection document (`format`, `redistributable`, `manifest`, formatted `params`, `state`, `views`, `active_view`, `stock_ui`, `auto_view`). See [OAC v1 Spec](../oac/SPEC.md). |
+| `pact_compile` | Standalone (no open song required): `source` (PACT DSP source text) and optional `pact_ui` (monolithic `FaceplateSpec` JSON). Compiles via the embedded pure-Rust compiler and validates in Cranelift JIT; returns `{ok:true, manifest, has_monolithic_ui, views, wasm_bytes, wasm_sha256, bundle}` or `{ok:false, diagnostics:[...]}` with line/column/suggestion for self-correction. See [PACT v1 Spec](../pact/SPEC.md). |
+| `plugin_inspect` | Inspect a PACT channel (`channel`), PACT effect (`effect`), or local native CLAP/VST3 binary (`plugin_path`, optional `index`). Returns a unified OAC v1 inspection document (`format`, `redistributable`, `manifest`, formatted `params`, `state`, `has_monolithic_ui`, `ui_mode`, `active_view`, `stock_ui`, `auto_view`). See [OAC v1 Spec](../oac/SPEC.md). |
 | `plugin_set` | `channel` or `effect` and `params` (validated map of OAC parameter keys to plain values) and/or structured JSON `state`. Persists atomically with Undo/Redo. |
 | `plugin_tool` | `channel` or `effect`, `tool` (semantic OAC tool name), and optional `arguments` JSON object. Executes the plugin's semantic tool and commits the updated state and parameters atomically. |
-| `plugin_view` | `channel` or `effect`, and one of `stock:true` (switch to Philoop's separate FL-styled Stock UI), `view_id` (select a bundled OAC View), or `view` (validate and pin a custom just-in-time OAC `ViewSpec`). |
+| `plugin_view` | Agent-only OAC dynamic UI surface control on `channel` or `effect`: pass `view` (custom focused OAC `ViewSpec` for the musician to dial in a specific task), `clear:true` (dismiss the agent OAC view back to the plugin's monolithic UI or Stock UI), or `stock:true` (switch to Philoop's Stock UI fallback). |
 
 The desktop shows a Playlist song in FL Studio's windows. Set `playlist:false` on `new` for a plain score without a Playlist, with direct note and clip editing for agents and the library. The desktop refuses to open one and leaves it as it was. See the [score contract](arrangement.md#playlist).
 
