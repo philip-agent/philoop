@@ -835,7 +835,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
         host.clone()
     };
     data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":agent_host,
-        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op open and absolute path. Check token and digest, call listen before editing. Use inspect and edit with token and Philoop edits [{path,value}]. Preserve IDs. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
+        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op describe (for Playlist ops and PACT DSP language syntax) and op open with the absolute path. Check token and digest, call listen before editing. You can synthesize portable PACT instruments and effects directly via pact_compile, add_channel (pact_source), add_effect (pact_source), plugin_set, plugin_tool, and plugin_view (OAC modular Views or Stock UI), or edit notes/mixer with token. Preserve IDs. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
     } else {

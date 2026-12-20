@@ -119,6 +119,16 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     assert_eq!(good["manifest"]["id"], "org.pact.test.acid-sub");
     assert!(good["wasm_bytes"].as_u64().unwrap() < 10_000);
 
+    // Also verify both `describe()["pact_language"]` examples compile cleanly out of the box.
+    let described = desk.request(&json!({"op": "describe"}), false)?;
+    for key in ["example_instrument", "example_effect"] {
+        let src = described["pact_language"][key]
+            .as_str()
+            .expect("describe pact_language example");
+        let res = desk.request(&json!({"op": "pact_compile", "source": src}), false)?;
+        assert_eq!(res["ok"], true, "{key} failed to compile: {res}");
+    }
+
     // 2. Create a fresh Playlist song and add our PACT synth directly from source.
     let dir = tempfile::tempdir()?;
     let song_a = dir.path().join("StudioA").join("track.phlp");
