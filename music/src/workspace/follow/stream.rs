@@ -77,16 +77,15 @@ impl Stream {
                         }
                         let frame = start + position as u64;
                         if cursor != Some(position) {
-                            if frame == 0 {
-                                audio.engine.play(epoch, vec![[0, end]], false)?;
-                            } else {
-                                audio.engine.play_context_from(
-                                    epoch,
-                                    vec![[frame, end]],
-                                    false,
-                                    0,
-                                    frame,
-                                )?;
+                            // Like a fresh render, play from the song's
+                            // start, so echoes ring into the range.
+                            audio.engine.play(epoch, vec![[0, end]], false)?;
+                            let mut skip = frame;
+                            while skip > 0 {
+                                ensure!(handle.epoch() == epoch, "stream stopped");
+                                let n = skip.min(1 << 16);
+                                audio.engine.pull(n as usize)?;
+                                skip -= n;
                             }
                         }
                         let count = size.min(frames - position);

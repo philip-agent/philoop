@@ -6,15 +6,10 @@
 //! offline `Batch` renders match bit-for-bit.
 use crate::session::{Controls, Effect};
 use anyhow::{ensure, Context, Result};
-use pact_host::{CompiledCore, HostConfig, PactEngine, PactInstance};
+use pact_host::{HostConfig, PactEngine, PactInstance};
 use pact_spec::{Event, Manifest, PluginBundle, PluginCategory, Transport};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
 
 pub use pact_lang as lang;
 pub use pact_spec as spec;
@@ -263,6 +258,18 @@ fn param_table(manifest: &Manifest) -> (BTreeMap<String, usize>, Vec<u32>) {
 }
 
 const INSTRUMENT_CHUNK: usize = 64;
+/// Notes an instrument keeps track of at once.
+const HELD: usize = 64;
+
+/// Whether a note-off or choke for `channel` and `key` ends `note`, by its
+/// ID if it has one.
+fn ends(note: (u8, u8, i32), channel: u8, key: u8, note_id: i32) -> bool {
+    if note_id >= 0 {
+        note.2 == note_id
+    } else {
+        note.0 == channel && note.1 == key
+    }
+}
 
 fn with_event_frame(ev: Event, frame: u32) -> Event {
     match ev {
@@ -333,52 +340,9 @@ fn with_event_frame(ev: Event, frame: u32) -> Event {
     }
 }
 
-/// Blueprint kept by `session::context` so PACT effects can be instantiated off
-/// the audio thread for contextual seek preparation without touching disk.
-#[derive(Clone)]
-pub(crate) struct PactEffectBlueprint {
-    compiled: Arc<CompiledCore>,
-    sample_rate: u32,
-    initial_state: Option<Value>,
-    initial_params: Option<Value>,
-    tempo: f64,
-    bypassed: bool,
-}
-
-impl PactEffectBlueprint {
-    pub(crate) fn instantiate(&self) -> Result<PactEffect> {
-        let mut inst =
-            self.compiled
-                .instantiate(f64::from(self.sample_rate), 128, Some(2), Some(2))?;
-        apply_spec_state(
-            &mut inst,
-            self.initial_state.as_ref(),
-            self.initial_params.as_ref(),
-        )?;
-        let (control_names, control_ids) = param_table(inst.manifest());
-        Ok(PactEffect {
-            inst,
-            blueprint: self.clone(),
-            bypassed: self.bypassed,
-            control_names,
-            control_ids,
-            transport: Transport {
-                playing: true,
-                tempo: self.tempo,
-                ..Transport::default()
-            },
-        })
-    }
-}
-
-pub(crate) struct PactEffectSnapshot {
-    memory: Vec<u8>,
-}
-
 /// Real-time safe stereo PACT effect plugged directly into `session::Session`.
 pub struct PactEffect {
     inst: PactInstance,
-    blueprint: PactEffectBlueprint,
     bypassed: bool,
     control_names: BTreeMap<String, usize>,
     control_ids: Vec<u32>,
@@ -400,33 +364,20 @@ impl PactEffect {
             bundle.manifest.name
         );
         let compiled = shared_engine()?.compile_bundle(bundle)?;
-        let blueprint = PactEffectBlueprint {
-            compiled,
-            sample_rate,
-            initial_state: state.cloned(),
-            initial_params: params.cloned(),
-            tempo,
+        let mut inst = compiled.instantiate(f64::from(sample_rate), 128, Some(2), Some(2))?;
+        apply_spec_state(&mut inst, state, params)?;
+        let (control_names, control_ids) = param_table(inst.manifest());
+        Ok(Self {
+            inst,
             bypassed,
-        };
-        blueprint.instantiate()
-    }
-
-    pub(crate) fn snapshot_bytes(&self) -> usize {
-        self.inst.snapshot_len()
-    }
-
-    pub(crate) fn blueprint(&self) -> PactEffectBlueprint {
-        self.blueprint.clone()
-    }
-
-    pub(crate) fn capture_snapshot(&self) -> PactEffectSnapshot {
-        PactEffectSnapshot {
-            memory: self.inst.snapshot_memory(),
-        }
-    }
-
-    pub(crate) fn restore_snapshot(&mut self, snap: &PactEffectSnapshot) {
-        self.inst.restore_memory(&snap.memory);
+            control_names,
+            control_ids,
+            transport: Transport {
+                playing: true,
+                tempo,
+                ..Transport::default()
+            },
+        })
     }
 }
 
@@ -478,75 +429,17 @@ impl Effect for PactEffect {
     }
 }
 
-/// Blueprint kept by `session::context` so PACT instruments can be instantiated
-/// off the audio thread for contextual seek preparation without touching disk.
-#[derive(Clone)]
-pub(crate) struct PactInstrumentBlueprint {
-    compiled: Arc<CompiledCore>,
-    sample_rate: u32,
-    events: Arc<Vec<TimelineEvent>>,
-    initial_state: Option<Value>,
-    initial_params: Option<Value>,
-    tempo: f64,
-}
-
-impl PactInstrumentBlueprint {
-    pub(crate) fn instantiate(&self) -> Result<PactInstrument> {
-        let mut inst =
-            self.compiled
-                .instantiate(f64::from(self.sample_rate), 128, Some(0), Some(2))?;
-        apply_spec_state(
-            &mut inst,
-            self.initial_state.as_ref(),
-            self.initial_params.as_ref(),
-        )?;
-        let (control_names, control_ids) = param_table(inst.manifest());
-        Ok(PactInstrument {
-            inst,
-            blueprint: self.clone(),
-            events: self.events.clone(),
-            cursor: 0,
-            ringing: false,
-            held: Vec::with_capacity(64),
-            frame_events: Vec::with_capacity(64),
-            buf_l: [0.0; INSTRUMENT_CHUNK],
-            buf_r: [0.0; INSTRUMENT_CHUNK],
-            buf_start: 0,
-            buf_len: 0,
-            buf_pos: 0,
-            control_names,
-            control_ids,
-            transport: Transport {
-                playing: true,
-                tempo: self.tempo,
-                ..Transport::default()
-            },
-        })
-    }
-}
-
-pub(crate) struct PactInstrumentSnapshot {
-    memory: Vec<u8>,
-    cursor: usize,
-    ringing: bool,
-    held: Vec<(u8, u8, i32)>,
-    buf_l: [f32; INSTRUMENT_CHUNK],
-    buf_r: [f32; INSTRUMENT_CHUNK],
-    buf_start: u64,
-    buf_len: usize,
-    buf_pos: usize,
-}
-
 /// Real-time safe polyphonic PACT instrument plugged directly onto a channel bus
 /// in `session::Session`, rendering in 64-frame Wasm blocks for high-speed live
-/// playback and fast contextual seeks while staying bit-identical to Batch.
+/// playback while staying bit-identical to Batch.
 pub struct PactInstrument {
     inst: PactInstance,
-    blueprint: PactInstrumentBlueprint,
-    events: Arc<Vec<TimelineEvent>>,
+    events: Vec<TimelineEvent>,
     cursor: usize,
     ringing: bool,
     held: Vec<(u8, u8, i32)>,
+    /// Scratch for a relocation: the note-ons still sounding there.
+    sounding: Vec<usize>,
     frame_events: Vec<Event>,
     buf_l: [f32; INSTRUMENT_CHUNK],
     buf_r: [f32; INSTRUMENT_CHUNK],
@@ -574,61 +467,38 @@ impl PactInstrument {
         );
         sort_timeline_events(&mut events);
         let compiled = shared_engine()?.compile_bundle(bundle)?;
-        let blueprint = PactInstrumentBlueprint {
-            compiled,
-            sample_rate,
-            events: Arc::new(events),
-            initial_state: state.cloned(),
-            initial_params: params.cloned(),
-            tempo,
-        };
-        blueprint.instantiate()
-    }
-
-    pub(crate) fn snapshot_bytes(&self) -> usize {
-        self.inst.snapshot_len() + std::mem::size_of::<PactInstrumentSnapshot>()
-    }
-
-    pub(crate) fn blueprint(&self) -> PactInstrumentBlueprint {
-        self.blueprint.clone()
-    }
-
-    pub(crate) fn capture_snapshot(&self) -> PactInstrumentSnapshot {
-        PactInstrumentSnapshot {
-            memory: self.inst.snapshot_memory(),
-            cursor: self.cursor,
-            ringing: self.ringing,
-            held: self.held.clone(),
-            buf_l: self.buf_l,
-            buf_r: self.buf_r,
-            buf_start: self.buf_start,
-            buf_len: self.buf_len,
-            buf_pos: self.buf_pos,
-        }
-    }
-
-    pub(crate) fn restore_snapshot(&mut self, snap: &PactInstrumentSnapshot) {
-        self.inst.restore_memory(&snap.memory);
-        self.cursor = snap.cursor;
-        self.ringing = snap.ringing;
-        self.held.clear();
-        for &h in &snap.held {
-            if self.held.len() < self.held.capacity() {
-                self.held.push(h);
-            }
-        }
-        self.frame_events.clear();
-        self.buf_l = snap.buf_l;
-        self.buf_r = snap.buf_r;
-        self.buf_start = snap.buf_start;
-        self.buf_len = snap.buf_len;
-        self.buf_pos = snap.buf_pos;
+        let mut inst = compiled.instantiate(f64::from(sample_rate), 128, Some(0), Some(2))?;
+        apply_spec_state(&mut inst, state, params)?;
+        let (control_names, control_ids) = param_table(inst.manifest());
+        Ok(Self {
+            inst,
+            events,
+            cursor: 0,
+            ringing: false,
+            held: Vec::with_capacity(HELD),
+            sounding: Vec::with_capacity(HELD),
+            // A chunk's own events, after a relocation's note-offs and
+            // struck notes.
+            frame_events: Vec::with_capacity(3 * HELD),
+            buf_l: [0.0; INSTRUMENT_CHUNK],
+            buf_r: [0.0; INSTRUMENT_CHUNK],
+            buf_start: 0,
+            buf_len: 0,
+            buf_pos: 0,
+            control_names,
+            control_ids,
+            transport: Transport {
+                playing: true,
+                tempo,
+                ..Transport::default()
+            },
+        })
     }
 
     fn render_chunk(&mut self, position: u64) -> bool {
         let chunk_end = position.saturating_add(INSTRUMENT_CHUNK as u64);
+        // A relocation or ring-out may have queued events for this chunk.
         if !self.ringing {
-            self.frame_events.clear();
             while let Some(te) = self.events.get(self.cursor) {
                 if te.frame >= chunk_end {
                     break;
@@ -657,13 +527,7 @@ impl PactInstrument {
                             note_id,
                             ..
                         } => {
-                            self.held.retain(|&(c, k, nid)| {
-                                if note_id >= 0 {
-                                    nid != note_id
-                                } else {
-                                    !(c == channel && k == key)
-                                }
-                            });
+                            self.held.retain(|&note| !ends(note, channel, key, note_id));
                         }
                         _ => {}
                     }
@@ -687,9 +551,7 @@ impl PactInstrument {
                 &self.transport,
             )
             .is_ok();
-        if self.ringing {
-            self.frame_events.clear();
-        }
+        self.frame_events.clear();
         if ok {
             self.buf_start = position;
             self.buf_len = INSTRUMENT_CHUNK;
@@ -739,12 +601,75 @@ impl Effect for PactInstrument {
         self.buf_pos = 0;
     }
 
+    /// Repeat started over, or playback jumped, at `position`. End the
+    /// notes still held, as a note-off does, and like FL Studio's Play
+    /// truncated notes on transport, strike the notes that started earlier
+    /// and still sound there.
     fn relocate(&mut self, position: u64) {
         self.ringing = false;
         self.frame_events.clear();
         self.buf_len = 0;
         self.buf_pos = 0;
+        for (channel, key, note_id) in self.held.drain(..) {
+            if self.frame_events.len() < self.frame_events.capacity() {
+                self.frame_events.push(Event::NoteOff {
+                    frame: 0,
+                    channel,
+                    key,
+                    note_id,
+                    velocity: 0.0,
+                });
+            }
+        }
         self.cursor = self.events.partition_point(|te| te.frame < position);
+        let earlier = &self.events[..self.cursor];
+        for (i, te) in earlier.iter().enumerate() {
+            match te.event {
+                Event::NoteOn { .. } => {
+                    if self.sounding.len() < self.sounding.capacity() {
+                        self.sounding.push(i);
+                    }
+                }
+                Event::NoteOff {
+                    channel,
+                    key,
+                    note_id,
+                    ..
+                }
+                | Event::NoteChoke {
+                    channel,
+                    key,
+                    note_id,
+                    ..
+                } => self.sounding.retain(|&j| match earlier[j].event {
+                    Event::NoteOn {
+                        channel: c,
+                        key: k,
+                        note_id: n,
+                        ..
+                    } => !ends((c, k, n), channel, key, note_id),
+                    _ => true,
+                }),
+                _ => {}
+            }
+        }
+        for j in self.sounding.drain(..) {
+            if let Event::NoteOn {
+                channel,
+                key,
+                note_id,
+                ..
+            } = earlier[j].event
+            {
+                if self.held.len() < self.held.capacity() {
+                    self.held.push((channel, key, note_id));
+                }
+                if self.frame_events.len() < self.frame_events.capacity() {
+                    self.frame_events
+                        .push(with_event_frame(earlier[j].event, 0));
+                }
+            }
+        }
     }
 
     fn ring_out(&mut self) {

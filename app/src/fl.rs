@@ -1015,10 +1015,10 @@ impl Studio {
     }
 
     /// While playing, what plays follows PAT/SONG and the current pattern,
-    /// as in FL Studio: L switches between the song and the pattern, a new
-    /// current pattern loops from its start, and a pattern that changes
-    /// length starts over at its new length. The song goes on from its
-    /// position.
+    /// as in FL Studio: L switches between the song and the pattern and a
+    /// new current pattern loops from its start. A pattern that changes
+    /// length loops on from where it is at its new length, as the session
+    /// moves it there. The song goes on from its position.
     pub(crate) fn follow_mode(&mut self) {
         if !self.playing || self.playing_file || self.pages.saves.play.is_some() {
             return;
@@ -1027,10 +1027,10 @@ impl Studio {
             Mode::Pattern => self.current_pattern(),
             Mode::Song => None,
         };
-        let resized = want.is_some()
-            && want == self.looping
-            && self.looping_length() != Some(self.loop_length);
-        if want == self.looping && !resized {
+        if want == self.looping {
+            if let Some(length) = self.looping_length() {
+                self.loop_length = length;
+            }
             return;
         }
         let at = self.position;

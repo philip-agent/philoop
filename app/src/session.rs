@@ -8,7 +8,6 @@ use std::{
     collections::BTreeSet,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc,
     },
@@ -55,19 +54,16 @@ pub struct Control {
     pub pending: usize,
     pub blocked: bool,
     pub ready: bool,
+    /// The last Play or move of the song position. A status from before
+    /// the worker took it still shows the old position.
+    pub moved: u64,
+    /// What the session was last asked to have on standby.
+    standby: Option<Option<String>>,
     save_serial: u64,
-    // This flag lives for the duration of one queued/active pre-roll only.
-    // It never represents ordinary playback or playback after an edit.
-    priming: Option<Arc<AtomicBool>>,
 }
 
 type Inspect = Box<dyn FnOnce(&mut Session) + Send>;
 
-fn needs_history(input: &Value) -> bool {
-    input["op"] == "seek"
-        || (input["op"] == "play"
-            && (input.get("visits").is_some() || input["frame"].as_u64().unwrap_or(0) > 0))
-}
 struct Request {
     input: Value,
     epoch: u64,
@@ -75,7 +71,6 @@ struct Request {
     serial: u64,
     sent: Instant,
     inspect: Option<Inspect>,
-    priming: Option<Arc<AtomicBool>>,
 }
 
 pub struct Change {
@@ -148,22 +143,19 @@ impl Control {
             pending: 0,
             blocked: false,
             ready: false,
+            moved: 0,
+            standby: None,
             save_serial: 0,
-            priming: None,
         }
     }
 
     pub fn send(&mut self, input: Value) -> Result<()> {
         let serial = self.sent + 1;
-        let selection = needs_history(&input);
-        let priming = selection.then(|| Arc::new(AtomicBool::new(true)));
-        if selection {
-            self.priming = priming.clone();
-        }
         let durable = matches!(
             input["op"].as_str(),
             Some("track" | "notes" | "note" | "clip" | "erase" | "nudge" | "undo" | "redo")
         ) && input["preview"] != true;
+        let moves = matches!(input["op"].as_str(), Some("play" | "seek"));
         self.tx
             .send(Request {
                 input,
@@ -172,37 +164,28 @@ impl Control {
                 serial,
                 sent: Instant::now(),
                 inspect: None,
-                priming,
             })
             .map_err(|_| anyhow::anyhow!("The session closed. Reopen this song."))?;
         if durable {
             self.save_serial = serial;
         }
+        if moves {
+            self.moved = serial;
+        }
         self.sent = serial;
         Ok(())
     }
-    pub fn preparing(&self) -> bool {
-        self.priming
-            .as_ref()
-            .is_some_and(|p| p.load(Ordering::Acquire))
-    }
-    pub fn cancel_priming(&self) -> bool {
-        if self
-            .priming
-            .as_ref()
-            .is_some_and(|p| p.swap(false, Ordering::AcqRel))
-        {
-            self.stop.stop();
-            true
-        } else {
-            false
-        }
-    }
     pub fn stop(&self) {
-        if let Some(p) = &self.priming {
-            p.store(false, Ordering::Release);
-        }
         self.stop.stop();
+    }
+    /// Like a DAW, have the song, or the pattern PAT loops, ready while
+    /// stopped, so Play starts at once. Only a change is sent.
+    pub fn standby(&mut self, pattern: Option<String>) {
+        if self.standby.as_ref() != Some(&pattern)
+            && self.send(json!({"op":"standby","pattern":pattern})).is_ok()
+        {
+            self.standby = Some(pattern);
+        }
     }
     pub fn epoch(&self) -> u64 {
         self.stop.epoch()
@@ -219,7 +202,6 @@ impl Control {
                 generation: 0,
                 serial: 0,
                 sent: Instant::now(),
-                priming: None,
                 inspect: Some(Box::new(move |_| block())),
             })
             .unwrap()
@@ -236,7 +218,6 @@ impl Control {
                 generation: 0,
                 serial: 0,
                 sent: Instant::now(),
-                priming: None,
                 inspect: Some(Box::new(move |s| {
                     let _ = tx.send(inspect(s));
                 })),
@@ -276,6 +257,8 @@ struct Worker {
     generation: u64,
     serial: u64,
     route: Option<u64>,
+    /// The song, or the pattern PAT loops, to have on standby once stopped.
+    standby: Option<Option<String>>,
     // A release can have an empty diff against the last transient.
     touched: BTreeSet<(String, String)>,
     created: Vec<String>,
@@ -291,23 +274,42 @@ impl Worker {
             generation: 0,
             serial: 0,
             route: None,
+            standby: None,
             touched: BTreeSet::new(),
             created: vec![],
         }
     }
 
-    fn release_stopped_loop(&mut self, status: &Value) {
+    /// Forget the route once it stops, and put the standby in place.
+    fn settle_route(&mut self, status: &Value) {
         let stopped = (status["starting"] != true && status["playing"] != true)
             || self.route.is_some_and(|epoch| epoch != self.stop.epoch());
         if self.route.is_some() && stopped {
             self.route = None;
         }
-        // A pattern that looped on its own lets go of its audio once it
-        // stops, so an edit made while stopped never has to fit the
-        // loop. The next Space in PAT prepares it again.
-        if self.route.is_none() && self.session.looping().is_some() {
-            self.session.release();
+        self.settle_standby();
+    }
+
+    /// Like a DAW, keep the output open and the song, or the pattern PAT
+    /// loops, loaded while stopped, so Play starts at once. A failure
+    /// waits for Play to report it.
+    fn settle_standby(&mut self) {
+        if self.route.is_some() {
+            return;
         }
+        let Some(pattern) = self.standby.take() else {
+            return;
+        };
+        let registry = philoop_music::Registry::default();
+        let _ = match pattern.as_deref() {
+            Some(p) if !self.session.prepared() || self.session.looping() != Some(p) => {
+                self.session.prepare_pattern(p, 128, self.output, registry)
+            }
+            None if !self.session.prepared() || self.session.looping().is_some() => {
+                self.session.prepare(128, self.output, registry)
+            }
+            _ => Ok(()),
+        };
     }
 
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
@@ -327,7 +329,7 @@ impl Worker {
             update.serial = self.serial;
             update.status = self.session.status();
             update.transport = self.route;
-            self.release_stopped_loop(&update.status);
+            self.settle_route(&update.status);
             let active = self.route.is_some();
             if active {
                 update.levels = Some(self.session.levels());
@@ -362,6 +364,25 @@ impl Worker {
                         }
                         req = after;
                     }
+                    // Only the latest standby matters.
+                    while req.input["op"] == "standby" {
+                        let Ok(after) = rx.try_recv() else { break };
+                        if after.input["op"] != "standby" {
+                            next = Some(after);
+                            break;
+                        }
+                        req = after;
+                    }
+                    // The song position goes where it was moved last, so
+                    // a drag on the ruler never falls behind the pointer.
+                    while req.input["jump"] == true {
+                        let Ok(after) = rx.try_recv() else { break };
+                        if after.input["jump"] != true {
+                            next = Some(after);
+                            break;
+                        }
+                        req = after;
+                    }
                     if let Some(inspect) = req.inspect {
                         inspect(&mut self.session);
                         continue;
@@ -372,15 +393,6 @@ impl Worker {
                     let note = req.input["op"] == "play_note";
                     let file = req.input["op"] == "play_file";
                     let handled = self.handle(req.input, req.generation, req.epoch, &mut update);
-                    if let Some(active) = req.priming {
-                        active.store(false, Ordering::Release);
-                        if req.epoch != self.stop.epoch() {
-                            // Superseded during preparation. Ignore the old result and
-                            // continue with the next gesture at its captured epoch.
-                            self.route = None;
-                            continue;
-                        }
-                    }
                     if let Err(e) = handled {
                         if pitch || note || (file && !self.touched.is_empty()) {
                             // Reference listening is optional. Preserve a concurrent
@@ -405,10 +417,6 @@ impl Worker {
                 let mut changed = update.queued != Duration::ZERO;
                 if tick.elapsed() >= Duration::from_millis(5) || !changed {
                     tick = Instant::now();
-                    if self.session.looping().is_some() {
-                        let status = self.session.status();
-                        self.release_stopped_loop(&status);
-                    }
                     for receipt in self.session.poll() {
                         changed = true;
                         match receipt["kind"].as_str() {
@@ -537,6 +545,11 @@ impl Worker {
                     .unwrap_or_default(),
             );
         }
+        if op == "standby" {
+            self.standby = Some(input["pattern"].as_str().map(Into::into));
+            self.settle_standby();
+            return Ok(());
+        }
         if op == "cancel" {
             self.cancel();
             return Ok(());
@@ -551,8 +564,9 @@ impl Worker {
             if matches!(op, "play" | "play_file" | "seek") {
                 self.route = Some(epoch)
             }
+            // A jump only moves the playing song, whatever changed in it.
             ensure!(
-                self.generation == generation,
+                self.generation == generation || input["jump"] == true,
                 "Song changed. Review the selection before playing."
             );
             if op == "pitch" {
@@ -566,9 +580,8 @@ impl Worker {
                 self.session.prepare_audition(128, self.output)?;
             } else if let Some(pattern) = input["pattern"].as_str() {
                 // Like FL Studio's pattern mode (PAT), the pattern loops through
-                // the normal mixer.
+                // the normal mixer. An open output stays open.
                 if !self.session.prepared() || self.session.looping() != Some(pattern) {
-                    self.session.release();
                     self.session
                         .prepare_pattern(
                             pattern,
@@ -579,7 +592,6 @@ impl Worker {
                         .context("Cannot play that pattern")?;
                 }
             } else if !self.session.prepared() || self.session.looping().is_some() {
-                self.session.release();
                 self.session
                     .prepare(128, self.output, philoop_music::Registry::default())
                     .context("Cannot start song playback")?;
@@ -589,13 +601,6 @@ impl Worker {
             }
             let mut cmd = input;
             cmd["epoch"] = json!(epoch);
-            if cmd["op"] == "play" || cmd["op"] == "seek" {
-                // Resolve the current session version only on this serial owner.
-                let state = self.session.status();
-                cmd["context"] = json!(true);
-                cmd["version"] = state["version"].clone();
-                cmd["expected"] = state["token"].clone();
-            }
             match cmd["op"].as_str().unwrap() {
                 "play_file" => self.session.audition_wav(
                     epoch,

@@ -60,8 +60,10 @@ pub fn desktop() -> Result<()> {
         bail!("No song")
     };
     let status = control.inspect(|s| s.status());
+    // Like a DAW, the output is open and the song loaded. Nothing plays.
+    let heard = control.inspect(|s| s.pull(128).unwrap_or_default());
     ensure!(
-        status["playing"] == false && !control.inspect(|s| s.prepared()),
+        status["playing"] == false && heard.iter().flatten().all(|&x| x == 0.),
         "Unexpected playback on open"
     );
     let mut result = json!({"silent_open":true,"token":status["token"],"frames":status["frames"]});

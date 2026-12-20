@@ -95,6 +95,44 @@ fn tok(v: &Value) -> &str {
     v["token"].as_str().unwrap()
 }
 
+/// A plugin knob saves at once. Like every other Playlist edit it checks
+/// that the mix builds, without rendering the whole song first, so a fault
+/// later in the song shows when it plays instead of holding up the knob.
+#[test]
+fn a_plugin_knob_saves_without_rendering_the_song() -> Result<()> {
+    let mut desk = Desk::default();
+    let dir = tempfile::tempdir()?;
+    let song = dir.path().join("knob.phlp");
+    let mut view = desk.request(&json!({"op": "new", "path": song, "bpm": 120}), false)?;
+    view = desk.request(
+        &json!({"op": "add_channel", "token": tok(&view), "pact_source": SYNTH_SRC, "name": "Acid Sub"}),
+        false,
+    )?;
+    let channel = view["id"].as_str().unwrap().to_owned();
+    // Master gets an effect that blows up half a bar in. The mix builds,
+    // and only playing or rendering that far meets it.
+    view = desk.request(
+        &json!({"op": "arrange", "token": tok(&view), "edits": [
+            {"path": ["effects", "late"], "value": {"op": "patch", "graph": {"nodes": {
+                "x": {"op": "control", "value": 0.0, "events": [{"frame": 48000, "value": 1e30}]},
+                "y": {"op": "mul", "a": "x", "b": "x"}}, "outputs": ["y", "y"]}}},
+            {"path": ["tracks", "backing", "effects"], "value": ["late"]}
+        ]}),
+        false,
+    )?;
+    assert!(desk.preview(tok(&view), &json!([0, 96000])).is_err());
+    view = desk.request(
+        &json!({"op": "plugin_set", "token": tok(&view), "channel": channel,
+            "params": {"filter/cutoff": 2500.0}}),
+        false,
+    )?;
+    assert_eq!(
+        view["score"]["instruments"][&channel]["params"]["filter/cutoff"],
+        2500.0
+    );
+    Ok(())
+}
+
 #[test]
 fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_song() -> Result<()> {
     let mut desk = Desk::default();

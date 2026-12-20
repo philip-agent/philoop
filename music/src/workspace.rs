@@ -936,7 +936,7 @@ pub fn project_with_registry(path: &Path, r: Value, registry: Registry) -> Resul
                     "create","inspect","listen","route","changes","recover","edit","undo","redo","preview_revert","revert",
                     "export","span","beat_frame","arrange","calibrate","passes","punch","import_notes","note_events","read_midi","import_midi","export_midi","capture","performance_project","monitor_project","backing_slices","compare_phrases","analyze","analyze_wav","compare_wav","apply_edits","retime","preview","render","prepare_mix","mix_graph","mix_route","mix_sync","play_graph","token"],
                     "receipt":["preview_revert","revert"],
-                    "transport":{"context":["play","seek"],"requires":["epoch","version"],"history":"refresh at discontinuity"},
+                    "transport":{"jump":["play","seek"],"requires":["epoch"],"start":"at once, like a DAW: effects start fresh and instruments strike the notes that sound there","jump_history":"a playing mix rings on, as at the loop point"},
                     "commands":help::commands(),
                     "bank":{"max_stereo_pairs":128,"includes_backing":true,"order":"sorted track IDs","frames_per_block":1024},
                     "tools":{"read_midi":["rate"],"import_midi":["rate","instrument"],"note_events":["score","rate","frames","instrument"],"calibrate":["reference","recorded","windows","max_lag"],"passes":["report","take","region"],"punch":["report","take","region","visit"],"preview":["expected","region","targets"],"compare_phrases":["clips","target","match"],"capture":["plan"],"prepare_mix":["expected","out"]},
