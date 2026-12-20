@@ -105,6 +105,9 @@ impl Studio {
     }
 
     fn dismiss(&mut self, current: &Dialog) {
+        if matches!(current, Dialog::NewSession) {
+            self.agent.draft_session.installing = false;
+        }
         if matches!(current, Dialog::Error(_)) {
             self.dialog = if let Some(next) = self.failures.waiting.pop_front() {
                 self.failures.unseen = true;
@@ -126,16 +129,13 @@ impl Studio {
         // the musician could see a newly arrived failure.
         let first = std::mem::take(&mut self.failures.unseen);
         let hold = first || current == Dialog::Sources && self.bench.busy;
-        if !hold && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.dismiss(&current);
-            return;
-        }
         let title = match current {
             Dialog::Unsaved(_) | Dialog::About => "Philoop",
             Dialog::Export => "Export",
             Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Harness => "Choose a harness",
+            Dialog::NewSession => "New session",
             Dialog::Install(_) => "Install a harness",
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Settings => "Project settings",
@@ -148,58 +148,54 @@ impl Studio {
             660.
         } else if picker {
             512.
+        } else if current == Dialog::NewSession {
+            460.
         } else {
             425.
         };
-        // Dialogs stay in front of every window.
-        let popup = Window::new(title)
-            .id(Id::new(("dialog", title)))
-            .order(Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .default_height(if current == Dialog::Sources {
-                (ctx.screen_rect().height() - 100.).max(260.)
-            } else {
-                420.
-            })
-            .vscroll(current == Dialog::Sources)
-            .max_height((ctx.screen_rect().height() - 100.).max(260.))
-            .anchor(
-                if current == Dialog::Sources {
-                    Align2::CENTER_TOP
-                } else {
-                    Align2::CENTER_CENTER
-                },
-                if current == Dialog::Sources {
-                    vec2(0., 32.)
-                } else {
-                    Vec2::ZERO
-                },
+        let (align, offset, max_height) = if current == Dialog::Sources {
+            (
+                Align2::CENTER_TOP,
+                vec2(0., 16.),
+                (ctx.screen_rect().height() - 32.).max(260.),
             )
-            .default_width(width);
-        let mut stay = true;
-        popup.show(ctx, |ui| {
-            if first && current != Dialog::Sources {
-                ui.disable();
-                ctx.request_repaint();
-            }
-            ui.set_width(width);
-            stay = self.panel(ui, song, &current);
-            // The save question has its own Cancel.
-            if matches!(current, Dialog::Unsaved(_)) {
-                return;
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if matches!(current, Dialog::Install(_)) && ui.button("Back").clicked() {
-                    self.dialog = Dialog::Harness;
-                    stay = false;
+        } else {
+            (
+                Align2::CENTER_CENTER,
+                Vec2::ZERO,
+                (ctx.screen_rect().height() - 100.).max(260.),
+            )
+        };
+        let resp = modal::Modal::new(Id::new(("dialog", title)), title)
+            .width(width)
+            .max_height(max_height)
+            .anchor(align, offset)
+            .vscroll(current == Dialog::Sources)
+            .dismissible(!hold)
+            .disable_body(first && current != Dialog::Sources)
+            .show(ctx, |ui| {
+                let mut stay = self.panel(ui, song, &current);
+                // The save question and New session modal draw their own footers.
+                if matches!(current, Dialog::Unsaved(_) | Dialog::NewSession) {
+                    return stay;
                 }
-                if ui.add_enabled(!hold, Button::new("Close")).clicked() {
-                    stay = false;
-                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if matches!(current, Dialog::Install(_)) && ui.button("Back").clicked() {
+                        self.dialog = if self.agent.draft_session.installing {
+                            Dialog::NewSession
+                        } else {
+                            Dialog::Harness
+                        };
+                        stay = false;
+                    }
+                    if ui.add_enabled(!hold, Button::new("Close")).clicked() {
+                        stay = false;
+                    }
+                });
+                stay
             });
-        });
+        let stay = resp.inner && !resp.dismissed;
         if stay {
             self.dialog = current;
         } else {
@@ -239,6 +235,7 @@ impl Studio {
                 });
             }
             Dialog::Harness => return self.harness_dialog(ui),
+            Dialog::NewSession => return self.new_session_dialog(ui),
             Dialog::Install(key) => return self.install_dialog(ui, key),
             Dialog::Settings => {
                 let Some(s) = song else { return false };

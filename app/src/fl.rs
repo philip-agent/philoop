@@ -1,24 +1,29 @@
 //! FL Studio's workspace, as Philip uses it: the toolbar with its menus,
-//! transport and pattern selector, and below it the floating windows, any
-//! of which can be detached to an OS window of its own. The windows share
-//! the current pattern, the selected channel and insert, PAT/SONG, the hint
-//! bar and the agent's focus, kept here with the helpers every window
-//! uses. Each window module draws one window in a file of its own: `rack`
-//! the Channel rack, `playlist` the Playlist, `roll` the Piano roll,
-//! `mixer` the Mixer and `channel` a channel's settings. `fl/README.md`
-//! says how a window module works.
+//! transport and pattern selector, the browser docked on the left, and
+//! beside it the floating windows, any of which can be detached to an OS
+//! window of its own. The windows share the current pattern, the selected
+//! channel and insert, PAT/SONG, the hint bar and the agent's focus, kept
+//! here with the helpers every window uses. Each window module draws one
+//! window in a file of its own: `rack` the Channel rack, `playlist` the
+//! Playlist, `roll` the Piano roll, `mixer` the Mixer and `channel` a
+//! channel's settings. `browser` draws the browser, whose Agents section
+//! holds the agent sessions. `fl/README.md` says how a window module works.
 use super::*;
 use crate::controls::Live;
-use crate::windows::{Dropped, State as WinState, TitleBar, Win, Windows};
+use crate::windows::{Dropped, TitleBar, Win, Windows};
 use bridge::Pages;
 use std::collections::{HashMap, VecDeque};
 
+mod browser;
 mod channel;
 mod mixer;
 mod playlist;
 mod rack;
 mod roll;
 mod toolbar;
+// Rehearsals name the browser's labels.
+#[cfg(test)]
+pub(crate) use browser::Label;
 
 /// FL Studio's PAT/SONG switch. Space loops the current pattern in PAT and
 /// plays the song in SONG.
@@ -201,6 +206,8 @@ pub(crate) struct Fl {
     later: VecDeque<Value>,
     /// The Mixer's meters and the Channel rack's lights as they show.
     pub(crate) meters: Meters,
+    /// The browser on the left, with the agent sessions.
+    pub(crate) browser: browser::State,
     // Each window's own state.
     rack: rack::State,
     playlist: playlist::State,
@@ -236,6 +243,7 @@ impl Default for Fl {
             roll_alt_wheel: 0.,
             later: VecDeque::new(),
             meters: Default::default(),
+            browser: Default::default(),
             rack: Default::default(),
             playlist: Default::default(),
             roll: Default::default(),
@@ -580,13 +588,8 @@ impl Studio {
                 RenameTarget::Insert(_) => "Rename, color mixer track",
                 RenameTarget::Track(_) => "Rename, color Playlist track",
             };
-            Window::new(title)
-                .id(Id::new("fl-rename-color"))
-                .order(Order::Foreground)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
+            let modal =
+                crate::modal::Modal::new(Id::new("fl-rename-color"), title).show(ctx, |ui| {
                     let resp = ui.add(
                         TextEdit::singleline(&mut self.fl.rename.text)
                             .desired_width(220.)
@@ -598,9 +601,6 @@ impl Studio {
                     }
                     if ui.input(|i| i.key_pressed(Key::Enter)) {
                         save = true;
-                        open = false;
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
                         open = false;
                     }
                     ui.add_space(6.);
@@ -657,6 +657,9 @@ impl Studio {
                         });
                     });
                 });
+            if modal.dismissed {
+                open = false;
+            }
             if save {
                 let text = self.fl.rename.text.trim().to_owned();
                 let color = self.fl.rename.color.clone();
@@ -690,58 +693,56 @@ impl Studio {
         if !self.fl.type_value.path.is_empty() {
             let mut open = true;
             let mut commit = None;
-            Window::new(format!("Type in value — {}", self.fl.type_value.label))
-                .id(Id::new("fl-type-value"))
-                .order(Order::Foreground)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut self.fl.type_value.text).desired_width(140.),
-                    );
-                    if self.fl.type_value.focus {
-                        resp.request_focus();
-                        self.fl.type_value.focus = false;
-                    }
-                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+            let modal = crate::modal::Modal::new(
+                Id::new("fl-type-value"),
+                format!("Type in value — {}", self.fl.type_value.label),
+            )
+            .min_width(240.)
+            .show(ctx, |ui| {
+                let resp =
+                    ui.add(TextEdit::singleline(&mut self.fl.type_value.text).desired_width(180.));
+                if self.fl.type_value.focus {
+                    resp.request_focus();
+                    self.fl.type_value.focus = false;
+                }
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() || enter {
+                        let raw = self.fl.type_value.text.trim();
+                        let lower = raw.to_ascii_lowercase();
+                        let parsed = if let Some(db_str) = lower.strip_suffix("db") {
+                            db_str
+                                .trim()
+                                .parse::<f64>()
+                                .ok()
+                                .map(|d| 10.0_f64.powf(d / 20.0))
+                        } else {
+                            raw.trim_end_matches('%')
+                                .trim()
+                                .parse::<f64>()
+                                .ok()
+                                .map(|v| {
+                                    if self.fl.type_value.percent {
+                                        v / 100.
+                                    } else {
+                                        v
+                                    }
+                                })
+                        };
+                        if let Some(v) = parsed {
+                            commit = Some(v.clamp(self.fl.type_value.min, self.fl.type_value.max));
+                        }
                         open = false;
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() || enter {
-                            let raw = self.fl.type_value.text.trim();
-                            let lower = raw.to_ascii_lowercase();
-                            let parsed = if let Some(db_str) = lower.strip_suffix("db") {
-                                db_str
-                                    .trim()
-                                    .parse::<f64>()
-                                    .ok()
-                                    .map(|d| 10.0_f64.powf(d / 20.0))
-                            } else {
-                                raw.trim_end_matches('%')
-                                    .trim()
-                                    .parse::<f64>()
-                                    .ok()
-                                    .map(|v| {
-                                        if self.fl.type_value.percent {
-                                            v / 100.
-                                        } else {
-                                            v
-                                        }
-                                    })
-                            };
-                            if let Some(v) = parsed {
-                                commit =
-                                    Some(v.clamp(self.fl.type_value.min, self.fl.type_value.max));
-                            }
-                            open = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            open = false;
-                        }
-                    });
+                    if ui.button("Cancel").clicked() {
+                        open = false;
+                    }
                 });
+            });
+            if modal.dismissed {
+                open = false;
+            }
             if let Some(v) = commit {
                 let owned = self.fl.type_value.path.clone();
                 let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -772,17 +773,13 @@ impl Studio {
                 FilterGroupAction::GroupSelected(_) => "Filter group name (empty = Unsorted)",
                 _ => "Filter group name",
             };
-            Window::new(title)
-                .id(Id::new("fl-filter-group-prompt"))
-                .order(Order::Foreground)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            let modal = crate::modal::Modal::new(Id::new("fl-filter-group-prompt"), title)
+                .min_width(260.)
                 .show(ctx, |ui| {
                     if let Some(prompt) = &mut self.fl.filter_group_prompt {
                         let resp = ui.add(
                             TextEdit::singleline(&mut prompt.text)
-                                .desired_width(220.)
+                                .desired_width(240.)
                                 .hint_text(hint),
                         );
                         self.pages.probe("filter-group-input", resp.rect.center());
@@ -793,9 +790,6 @@ impl Studio {
                     }
                     if ui.input(|i| i.key_pressed(Key::Enter)) {
                         save = true;
-                        open = false;
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
                         open = false;
                     }
                     ui.add_space(6.);
@@ -816,6 +810,9 @@ impl Studio {
                         });
                     });
                 });
+            if modal.dismissed {
+                open = false;
+            }
             if save {
                 let text = self
                     .fl
@@ -1098,6 +1095,7 @@ impl Studio {
     /// Philoop's songs do not.
     pub(crate) fn fl_opened(&mut self, s: &Song) {
         self.fl.focus = Focus::None;
+        self.fl.browser.forget_song();
         self.fl.later.clear();
         self.fl.pattern.clear();
         self.fl.channel.clear();
@@ -1118,14 +1116,25 @@ impl Studio {
         }
     }
 
-    /// The toolbar and the workspace with its windows.
+    /// The toolbar, the browser and the workspace with its windows.
     pub(crate) fn studio(&mut self, ui: &mut Ui, s: &Song) {
         let r = ui.max_rect();
         let bar = Rect::from_min_max(r.min, pos2(r.right(), r.top() + TOP));
         self.toolbar(ui, s, bar);
-        let space = Rect::from_min_max(pos2(r.left(), bar.bottom() + 1.), r.max);
+        let mut space = Rect::from_min_max(pos2(r.left(), bar.bottom() + 1.), r.max);
         match &s.pages {
-            Some(d) => self.workspace(ui.ctx(), s, d, space),
+            Some(d) => {
+                if self.fl.browser.open {
+                    let width = self.fl.browser.width_in(space.width()).round();
+                    let side =
+                        Rect::from_min_max(space.min, pos2(space.left() + width, space.bottom()));
+                    space.min.x = side.right() + 1.;
+                    self.browser(ui, s, d, side);
+                } else {
+                    self.fl.browser.rect = Rect::NOTHING;
+                }
+                self.workspace(ui.ctx(), s, d, space)
+            }
             None => {
                 ui.painter().label(
                     space.center(),
@@ -1162,31 +1171,38 @@ impl Studio {
                 self.dropped(s, d, &win, paths, at);
             }
         }
-        // Dropping a `.phlp` song onto the workspace background opens it, as
-        // dropping one on FL Studio does. Otherwise an unplaced drop, as
-        // Windows sends during some drags, joins the Agent message.
+        // Files dropped on the browser: a folder joins Places, and audio
+        // the shown session's message. Dropping a `.phlp` song onto the
+        // workspace background opens it, as dropping one on FL Studio does.
+        // An unplaced drop, as Windows sends during some drags, joins the
+        // shown session's message: attaching changes nothing in the song.
+        let session = self.fl.browser.shows_session() && self.agent.shown().is_some();
         if !self.fl.windows.paused && !had_window_drop {
-            let raw: Vec<PathBuf> = ctx.input(|i| {
+            let files: Vec<PathBuf> = ctx.input(|i| {
                 i.raw
                     .dropped_files
                     .iter()
                     .filter_map(|f| f.path.clone())
                     .collect()
             });
-            if raw.len() == 1 && philoop::is_song_path(&raw[0]) {
-                self.prompt_open(raw.into_iter().next().unwrap());
-            } else if !raw.is_empty()
-                && crate::drop_point(ctx).is_none()
-                && self.fl.windows.is_visible(&Win::Agent)
-            {
-                self.agent.changes = false;
-                self.attach(raw);
+            match crate::drop_point(ctx) {
+                _ if files.is_empty() => {}
+                Some(at) if !self.fl.browser.collapsed && self.fl.browser.rect.contains(at) => {
+                    if files.len() == 1 && philoop::is_song_path(&files[0]) {
+                        self.prompt_open(files.into_iter().next().unwrap());
+                    } else {
+                        self.browser_files(files);
+                    }
+                }
+                _ if files.len() == 1 && philoop::is_song_path(&files[0]) => {
+                    self.prompt_open(files.into_iter().next().unwrap());
+                }
+                None if session => self.attach(files),
+                _ => {}
             }
         }
         // The microphone never records out of view.
-        let hidden = !self.fl.windows.is_visible(&Win::Agent)
-            || self.fl.windows.state(&Win::Agent) == Some(WinState::Minimized);
-        if hidden && self.agent.recording() {
+        if !session && self.agent.recording() {
             if let Some(e) = self.agent.finish_recording() {
                 self.dialog = Dialog::Error(e);
             }
@@ -1214,29 +1230,19 @@ impl Studio {
             Win::ChannelRack => self.rack(ui, bar, s, d),
             Win::PianoRoll => self.roll(ui, bar, s, d),
             Win::Mixer => self.mixer(ui, bar, s, d),
-            Win::Agent => {
-                bar.title("Agent");
-                let r = ui.max_rect();
-                self.agent_pane(ui, s, r);
-            }
             Win::Channel(id) => self.channel(ui, bar, s, d, id),
         }
     }
 
-    /// Files dropped on a window: a `.phlp` song outside the Agent asks to
-    /// open it; WAVs on the Agent join the message, on the Channel rack become
-    /// Samplers, on the Playlist audio clips, and on a Sampler's window its
-    /// sample.
+    /// Files dropped on a window: a `.phlp` song asks to open it; WAVs on the
+    /// Channel rack become Samplers, on the Playlist audio clips, and on a
+    /// Sampler's window its sample.
     fn dropped(&mut self, s: &Song, d: &Pages, win: &Win, files: Vec<PathBuf>, at: Option<Pos2>) {
-        if *win != Win::Agent && files.len() == 1 && philoop::is_song_path(&files[0]) {
+        if files.len() == 1 && philoop::is_song_path(&files[0]) {
             self.prompt_open(files.into_iter().next().unwrap());
             return;
         }
         match win {
-            Win::Agent => {
-                self.agent.changes = false;
-                self.attach(files);
-            }
             Win::ChannelRack => self.rack_drop(s, d, files, at),
             Win::Playlist => self.playlist_drop(s, d, files, at),
             Win::Channel(id) => self.channel_drop(s, d, id, files),
@@ -1252,10 +1258,13 @@ impl Studio {
         }
     }
 
-    /// FL Studio's default layout, every window back in the workspace.
+    /// FL Studio's default layout, every window back in the workspace,
+    /// and the browser open at its first width.
     pub(crate) fn default_layout(&mut self) {
         self.fl.windows = Windows::default();
+        self.fl.browser.default_layout();
         self.remember_layout();
+        self.remember_browser();
     }
 
     /// Edits waiting for a file come one at a time, and each frame the
@@ -1269,6 +1278,7 @@ impl Studio {
         self.fl_send_later();
         self.fl_follow();
         self.follow_mode();
+        self.stop_preview();
     }
 }
 

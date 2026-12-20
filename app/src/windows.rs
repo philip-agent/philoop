@@ -67,7 +67,6 @@ pub enum Win {
     ChannelRack,
     PianoRoll,
     Mixer,
-    Agent,
     /// One channel's settings, by channel.
     Channel(String),
 }
@@ -79,21 +78,19 @@ impl Win {
             Win::ChannelRack => "Channel rack",
             Win::PianoRoll => "Piano roll",
             Win::Mixer => "Mixer",
-            Win::Agent => "Agent",
             Win::Channel(name) => name,
         }
     }
-    /// Where the window first opens, as fractions of the workspace. The
-    /// four editors sit as in Philip's FL Studio, the Playlist and the
-    /// Piano roll narrowed to leave the Agent on the right uncovered.
+    /// Where the window first opens, as fractions of the workspace, which
+    /// starts right of the browser. The four editors sit as in Philip's FL
+    /// Studio.
     fn home(&self) -> Rect {
         let [l, t, r, b] = match self {
-            Win::ChannelRack => [0.003, 0., 0.24, 0.12],
+            Win::ChannelRack => [0.003, 0., 0.335, 0.12],
             Win::Mixer => [0.003, 0.51, 0.997, 1.],
-            Win::Playlist => [0.3, 0., 0.767, 0.98],
-            Win::PianoRoll => [0.39, 0.1, 0.73, 0.89],
-            Win::Agent => [0.77, 0., 0.997, 0.98],
-            Win::Channel(_) => [0.25, 0.13, 0.53, 0.6],
+            Win::Playlist => [0.345, 0., 0.997, 0.98],
+            Win::PianoRoll => [0.42, 0.1, 0.95, 0.89],
+            Win::Channel(_) => [0.35, 0.13, 0.85, 0.6],
         };
         Rect::from_min_max(pos2(l, t), pos2(r, b))
     }
@@ -101,7 +98,6 @@ impl Win {
         match self {
             Win::ChannelRack => vec2(220., 70.),
             Win::Mixer => vec2(320., 140.),
-            Win::Agent => vec2(260., 200.),
             Win::Channel(_) => vec2(240., 120.),
             _ => vec2(300., 140.),
         }
@@ -407,12 +403,11 @@ pub struct Windows {
 }
 
 impl Default for Windows {
-    /// Every window open, back to front, the Agent above the Mixer, which
-    /// would cover its lower half, and the Piano roll in front with focus.
+    /// Every window open, back to front, and the Piano roll in front with
+    /// focus.
     fn default() -> Self {
         let list = [
             (Win::Mixer, true),
-            (Win::Agent, true),
             (Win::Playlist, true),
             (Win::ChannelRack, true),
             (Win::PianoRoll, true),
@@ -484,6 +479,15 @@ impl Windows {
 
     pub fn is_visible(&self, win: &Win) -> bool {
         self.place(win).is_some_and(|p| p.open)
+    }
+    /// The open window in the workspace at a point, as drawn last, for
+    /// what the browser drops there.
+    pub fn at(&self, ctx: &Context, pos: Pos2) -> Option<Win> {
+        let layer = ctx.layer_id_at(pos)?;
+        self.list
+            .iter()
+            .find(|p| p.open && !self.floats(p) && p.win.layer() == layer)
+            .map(|p| p.win.clone())
     }
     pub fn focused(&self) -> Option<&Win> {
         self.list.iter().rev().find(|p| p.open).map(|p| &p.win)

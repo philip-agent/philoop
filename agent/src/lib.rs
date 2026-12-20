@@ -393,7 +393,11 @@ impl Desk {
         cmd: &Value,
         desktop: bool,
     ) -> Result<Value> {
-        let mut view = snapshot(&path, None)?;
+        let (mut view, history) = if desktop {
+            music::inspect_history(&path, Some("musician"))?
+        } else {
+            (snapshot(&path, None)?, None)
+        };
         ensure!(
             !desktop || view["score"].get("playlist").is_some(),
             NO_PLAYLIST
@@ -407,12 +411,8 @@ impl Desk {
             if let Some(saved) = &saved_path {
                 song["saved_path"] = json!(saved);
             }
-            if view["score"].get("playlist").is_some() {
-                song["history"] = json!(music::edit_history(
-                    &path,
-                    field(&view, "token")?,
-                    Some("musician")
-                )?);
+            if let Some(history) = history {
+                song["history"] = json!(history);
             }
             json!({"song":song,"opened":true,"load_id":cmd["load_id"],"status":"Song opened"})
         } else {
@@ -631,14 +631,10 @@ impl Desk {
             "inspect" => return snapshot(self.path()?, None),
             "refresh" => {
                 let path = self.path()?;
-                let v = snapshot(path, None)?;
+                let (v, history) = music::inspect_history(path, Some("musician"))?;
                 let mut song = display::song(path, &v)?;
-                if v["score"].get("playlist").is_some() {
-                    song["history"] = json!(music::edit_history(
-                        path,
-                        field(&v, "token")?,
-                        Some("musician")
-                    )?);
+                if let Some(history) = history {
+                    song["history"] = json!(history);
                 }
                 return Ok(json!({"song":song,"status":"Shared edit received"}));
             }

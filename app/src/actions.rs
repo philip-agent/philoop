@@ -17,11 +17,18 @@ impl Studio {
     }
 
     pub fn refresh_projection(&mut self) {
-        if let Some(song) = &self.song {
-            self.projection_token = song.token.clone();
-            self.reloading = true;
-            self.send(json!({"op":"refresh"}));
+        let Some(song) = &self.song else {
+            return;
+        };
+        self.projection_token = song.token.clone();
+        self.reloading = true;
+        if self.refresh_in_flight || self.closing {
+            self.refresh_queued = true;
+            return;
         }
+        self.refresh_in_flight = true;
+        self.refresh_queued = false;
+        self.send(json!({"op":"refresh"}));
     }
 
     pub fn pending(&self) -> bool {
@@ -267,7 +274,7 @@ impl Studio {
                         });
                     }
                     if op == "review" {
-                        self.agent.sending = false;
+                        self.agent.unsend();
                     }
                     self.dialog = Dialog::Error(message.into());
                     return;
@@ -276,6 +283,7 @@ impl Studio {
         }
         if load {
             self.projection_token.clear();
+            self.refresh_queued = false;
             self.reloading = true;
             self.status = "Opening song…".into();
         }
@@ -312,6 +320,10 @@ impl Studio {
             }
             self.bench.busy = false;
             self.reloading = false;
+            if op == "refresh" {
+                self.refresh_in_flight = false;
+                self.refresh_queued = false;
+            }
             if run {
                 self.agent.finished(agent::Finished {
                     error: Some(e.to_string()),
@@ -319,7 +331,7 @@ impl Studio {
                 });
             }
             if check {
-                self.agent.sending = false;
+                self.agent.unsend();
             }
             self.dialog = Dialog::Error(e.to_string());
         }

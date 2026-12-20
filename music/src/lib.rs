@@ -21,9 +21,9 @@ pub use arrange::{arrange, beat_frame, span};
 pub use meter::Meter;
 pub use time::Clock;
 pub use workspace::{
-    advance_history, apply_edits, difference, edit_history, insert_channels, mix_graph, project,
-    project_edits, project_with_registry, render, save_workspace, vacant_workspace, write_stem,
-    Playback,
+    advance_history, apply_edits, difference, edit_history, insert_channels, inspect_history,
+    mix_graph, project, project_edits, project_with_registry, render, save_workspace,
+    vacant_workspace, write_stem, Playback,
 };
 mod audio;
 mod evidence;

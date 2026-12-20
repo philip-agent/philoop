@@ -2331,6 +2331,7 @@ impl Studio {
     /// Keyboard shortcuts while the Channel rack has focus.
     fn rack_keys(&mut self, ui: &mut Ui, bar: &TitleBar, d: &Pages, pattern_steps: usize) {
         if !bar.focused()
+            || self.editing_paused()
             || ui.ctx().wants_keyboard_input()
             || self.fl.filter_group_prompt.is_some()
             || self.fl.rename.target.is_some()
@@ -2608,6 +2609,21 @@ impl Studio {
             self.fl_edit_later(cmd);
             self.fl.rack.arriving.push(id);
         }
+    }
+
+    /// Where a channel dropped on the rack at `at` goes, as a rack index: in
+    /// the gap nearest the drop, or after the row it lands on.
+    pub(super) fn rack_drop_index(&self, d: &Pages, at: Pos2) -> usize {
+        match rack_drop_target(&self.fl.rack.rows, d, Some(at)) {
+            RackDropTarget::Replace { index, .. } => index + 1,
+            RackDropTarget::Insert { index, .. } => index,
+        }
+    }
+
+    /// The filter group a channel added now joins: the custom group the
+    /// rack shows, if any.
+    pub(super) fn rack_group(&self) -> Option<String> {
+        self.fl.rack.filter.custom_group().map(str::to_owned)
     }
 }
 

@@ -4490,7 +4490,11 @@ impl Studio {
         self.roll_note_prop_dialog(ui.ctx(), id, pattern, channel);
         self.roll_score_tool_dialog(ui.ctx(), id, pattern, channel, &own);
 
-        if focused && !ui.ctx().wants_keyboard_input() && !self.fl.roll.has_dialog() {
+        if focused
+            && !self.editing_paused()
+            && !ui.ctx().wants_keyboard_input()
+            && !self.fl.roll.has_dialog()
+        {
             self.roll_keys(
                 ui,
                 d,
@@ -4519,17 +4523,15 @@ impl Studio {
         };
         let mut accept = false;
         let mut close = false;
-        Window::new(format!(
-            "Note properties — {}",
-            style::note_name(i32::from(dialog.draft.pitch))
-        ))
-        .id(Id::new("roll-note-prop"))
-        .order(Order::Foreground)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        let modal = crate::modal::Modal::new(
+            Id::new("roll-note-prop"),
+            format!(
+                "Note properties — {}",
+                style::note_name(i32::from(dialog.draft.pitch))
+            ),
+        )
+        .min_width(300.)
         .show(ctx, |ui| {
-            ui.set_min_width(290.);
             Grid::new("note-prop-grid")
                 .num_columns(2)
                 .spacing(vec2(10., 6.))
@@ -4613,9 +4615,6 @@ impl Studio {
                 });
 
             ui.add_space(8.);
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
             if !ctx.wants_keyboard_input() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 accept = true;
                 close = true;
@@ -4645,6 +4644,9 @@ impl Studio {
                 });
             });
         });
+        if modal.dismissed {
+            close = true;
+        }
         if accept {
             let note = dialog.draft.note(&dialog.channel);
             self.roll_commit(
@@ -4672,14 +4674,11 @@ impl Studio {
         };
         let mut accept = false;
         let mut close = false;
-        Window::new(state.tool.title())
-            .id(Id::new("roll-score-tool"))
-            .order(Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
+        let modal = crate::modal::Modal::new(Id::new("roll-score-tool"), state.tool.title())
+            .min_width(290.)
             .anchor(Align2::RIGHT_TOP, vec2(-24., 96.))
+            .dim(false)
             .show(ctx, |ui| {
-                ui.set_min_width(280.);
                 match &mut state.tool {
                     ScoreTool::Quantize {
                         grid,
@@ -4921,9 +4920,6 @@ impl Studio {
                     }
                 }
                 ui.add_space(8.);
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    close = true;
-                }
                 if !ctx.wants_keyboard_input() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     accept = true;
                     close = true;
@@ -4949,6 +4945,9 @@ impl Studio {
                     });
                 });
             });
+        if modal.dismissed {
+            close = true;
+        }
         if accept {
             let preview = preview_score_tool(
                 &state.tool,
