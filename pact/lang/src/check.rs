@@ -1,12 +1,11 @@
-//! Semantic checking, type validation, Manifest/ViewSpec synthesis, and
+//! Semantic checking, type validation, Manifest synthesis, and
 //! deterministic linear-memory layout for PACT DSP programs.
 use crate::{
     ast::*,
     diag::{Diagnostic, SourceMap, Span},
 };
 use pact_spec::{
-    BusSpec, Capabilities, ControlKind, ControlSize, Emphasis, LayoutKind, Manifest, ParamKind,
-    ParamSpec, PluginCategory, TelemetrySpec, ToolSpec, ViewNode, ViewSpec, VisualizerKind,
+    BusSpec, Capabilities, Manifest, ParamKind, ParamSpec, PluginCategory, TelemetrySpec, ToolSpec,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,7 +102,6 @@ pub struct CheckedProgram {
     pub manifest: Manifest,
     pub manifest_bytes: Vec<u8>,
     pub manifest_offset: u32,
-    pub views: Vec<ViewSpec>,
 
     pub params: Vec<CheckedParam>,
     pub param_by_name: BTreeMap<String, usize>,
@@ -544,7 +542,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // 5. Build Manifest & validate optional declarative Views.
+        // 5. Build and validate Manifest.
         let audio_inputs = if in_ch > 0 {
             vec![BusSpec {
                 name: "Main".into(),
@@ -646,23 +644,6 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // Convert optional declarative `view` blocks into `openplug_spec::ViewSpec`.
-        let mut views = Vec::new();
-        let mut seen_views = BTreeSet::new();
-        for v in &program.views {
-            if !seen_views.insert(v.id.clone()) {
-                self.error(v.span, format!("duplicate view id `{}`", v.id), None);
-            }
-            let root = self.lower_view_stmt(&env, &manifest_params, &seen_tools, &v.root);
-            views.push(ViewSpec {
-                id: v.id.clone(),
-                title: v.title.clone(),
-                preferred_width: None,
-                preferred_height: None,
-                root,
-            });
-        }
-
         if !self.errors.is_empty() {
             return Err(std::mem::take(&mut self.errors));
         }
@@ -724,7 +705,6 @@ impl<'a> Checker<'a> {
             manifest,
             manifest_bytes,
             manifest_offset,
-            views,
             params,
             param_by_name,
             telemetry,
@@ -1654,142 +1634,6 @@ impl<'a> Checker<'a> {
                 }
                 t1
             }
-        }
-    }
-
-    fn lower_view_stmt(
-        &mut self,
-        env: &TypeEnv<'_>,
-        manifest_params: &[ParamSpec],
-        tools: &BTreeSet<String>,
-        stmt: &ViewStmt,
-    ) -> ViewNode {
-        match stmt {
-            ViewStmt::Row { children, .. } => ViewNode::Layout {
-                kind: LayoutKind::Row,
-                title: None,
-                columns: None,
-                children: children
-                    .iter()
-                    .map(|c| self.lower_view_stmt(env, manifest_params, tools, c))
-                    .collect(),
-            },
-            ViewStmt::Col { children, .. } => ViewNode::Layout {
-                kind: LayoutKind::Column,
-                title: None,
-                columns: None,
-                children: children
-                    .iter()
-                    .map(|c| self.lower_view_stmt(env, manifest_params, tools, c))
-                    .collect(),
-            },
-            ViewStmt::Grid { cols, children, .. } => ViewNode::Layout {
-                kind: LayoutKind::Grid,
-                title: None,
-                columns: Some(*cols),
-                children: children
-                    .iter()
-                    .map(|c| self.lower_view_stmt(env, manifest_params, tools, c))
-                    .collect(),
-            },
-            ViewStmt::Group {
-                title, children, ..
-            } => ViewNode::Layout {
-                kind: LayoutKind::Group,
-                title: Some(title.clone()),
-                columns: None,
-                children: children
-                    .iter()
-                    .map(|c| self.lower_view_stmt(env, manifest_params, tools, c))
-                    .collect(),
-            },
-            ViewStmt::Knob { param, label, span }
-            | ViewStmt::Fader { param, label, span }
-            | ViewStmt::Toggle { param, label, span }
-            | ViewStmt::Select { param, label, span } => {
-                let kind = match stmt {
-                    ViewStmt::Knob { .. } => ControlKind::Knob,
-                    ViewStmt::Fader { .. } => ControlKind::Fader,
-                    ViewStmt::Toggle { .. } => ControlKind::Toggle,
-                    _ => ControlKind::Select,
-                };
-                let key = if let Some(&idx) = env.param_by_name.get(param) {
-                    manifest_params[idx].key.clone()
-                } else {
-                    self.error(
-                        *span,
-                        format!("view references unknown parameter `{param}`"),
-                        None,
-                    );
-                    param.clone()
-                };
-                ViewNode::Control {
-                    kind,
-                    param: Some(key),
-                    params: vec![],
-                    tool: None,
-                    tool_args: None,
-                    label: label.clone(),
-                    size: ControlSize::Md,
-                    emphasis: Emphasis::Normal,
-                    skin: None,
-                }
-            }
-            ViewStmt::Meter {
-                telemetry,
-                label,
-                span,
-            }
-            | ViewStmt::Scope {
-                telemetry,
-                label,
-                span,
-            } => {
-                if !env.telemetry_by_name.contains_key(telemetry) {
-                    self.error(
-                        *span,
-                        format!("view references unknown telemetry `{telemetry}`"),
-                        None,
-                    );
-                }
-                ViewNode::Visualizer {
-                    kind: if matches!(stmt, ViewStmt::Meter { .. }) {
-                        VisualizerKind::Meter
-                    } else {
-                        VisualizerKind::Scope
-                    },
-                    telemetry: telemetry.clone(),
-                    label: label.clone(),
-                    height: Some(64.0),
-                }
-            }
-            ViewStmt::Button { tool, label, span } => {
-                if !tools.contains(tool) {
-                    self.error(
-                        *span,
-                        format!("view button references unknown tool `{tool}`"),
-                        None,
-                    );
-                }
-                ViewNode::Control {
-                    kind: ControlKind::Button,
-                    param: None,
-                    params: vec![],
-                    tool: Some(tool.clone()),
-                    tool_args: None,
-                    label: Some(label.clone()),
-                    size: ControlSize::Md,
-                    emphasis: Emphasis::Normal,
-                    skin: None,
-                }
-            }
-            ViewStmt::Label { text, .. } => ViewNode::Label {
-                text: text.clone(),
-                emphasis: Emphasis::Normal,
-            },
-            ViewStmt::Spacer { .. } => ViewNode::Spacer {
-                size: ControlSize::Md,
-            },
         }
     }
 }

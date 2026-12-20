@@ -43,19 +43,6 @@ tool "brighten" ("Boost cutoff and drive") {
     cutoff = clamp(cutoff * 2.0, 40.0, 18000.0);
     drive = clamp(drive + 6.0, 0.0, 24.0);
 }
-
-view "main" ("Acid Sub") {
-    row {
-        group "Filter" {
-            knob cutoff
-        }
-        group "Tone" {
-            knob drive
-            button "brighten" "Brighten"
-            meter peak
-        }
-    }
-}
 "#;
 
 const FX_SRC: &str = r#"
@@ -198,8 +185,8 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         );
     }
     assert!(
-        !shown.iter().any(|s| s == "Stock UI"),
-        "monolithic faceplate should not show redundant Stock UI pill: {shown:?}"
+        !shown.iter().any(|s| s == "Stock UI" || s == "All controls"),
+        "monolithic faceplate should not show Stock UI or All controls clutter: {shown:?}"
     );
 
     // 3. Drag the OAC `filter/cutoff` knob upward -> commits `plugin_set` and changes audio.
@@ -257,42 +244,30 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     }
     let jit_texts = texts(&mut d);
     assert!(
-        jit_texts.iter().any(|s| s == "✦ Bass Punch"),
-        "expected agent JIT View badge in {jit_texts:?}"
+        jit_texts.iter().any(|s| s == "✦ Bass Punch")
+            && jit_texts.iter().any(|s| s == "Plugin UI")
+            && !jit_texts.iter().any(|s| s == "All controls"),
+        "expected agent JIT View badge and single Plugin UI dismiss pill in {jit_texts:?}"
     );
 
-    // 6. Click "All controls" pill -> switches to Philoop's Stock UI fallback ("stock").
-    let t = token(&d);
-    click(&mut d, "pact-view-acid-sub-stock");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["instruments"]["acid-sub"]["view"], "stock");
-    for _ in 0..3 {
-        d.frame(vec![]);
-    }
-    let stock_texts = texts(&mut d);
-    assert!(
-        stock_texts.iter().any(|s| s == "Actions") && stock_texts.iter().any(|s| s == "Plugin UI"),
-        "expected Stock UI Actions strip and Plugin UI return pill in {stock_texts:?}"
-    );
-
-    // Drag a knob inside Philoop's separate Stock UI -> commits via `plugin_set`.
-    let before_stock_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
+    // 6. Drag the knob inside the Agent OAC micro-surface -> commits via `plugin_set`.
+    let before_oac_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
         .as_f64()
         .unwrap();
     let t = token(&d);
     drag(&mut d, "pact-acid-sub-param-tone/drive", vec2(0., -40.));
     settle(&mut d, &t);
-    let after_stock_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
+    let after_oac_drive = score(&d)["instruments"]["acid-sub"]["params"]["tone/drive"]
         .as_f64()
         .unwrap();
     assert!(
-        after_stock_drive > before_stock_drive + 1.0,
-        "expected Stock UI knob drag to raise drive: {before_stock_drive} -> {after_stock_drive}"
+        after_oac_drive > before_oac_drive + 1.0,
+        "expected Agent OAC knob drag to raise drive: {before_oac_drive} -> {after_oac_drive}"
     );
 
     // Click "Plugin UI" -> returns cleanly to the bespoke monolithic faceplate (`view` cleared).
     let t = token(&d);
-    click(&mut d, "pact-view-acid-sub-plugin");
+    click(&mut d, "pact-view-acid-sub-back");
     settle(&mut d, &t);
     assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
 
@@ -405,4 +380,197 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
     d.button(pos, false);
     settle(&mut d, &t);
     assert_eq!(score(&d)["effects"]["gain-drive"]["op"], "pact");
+}
+
+#[test]
+fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_deletes_cleanly() {
+    let mut d = super::untitled::launch();
+    let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, None);
+    let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+
+    // Zero Places folders configured!
+    assert!(d.app.fl.browser.folders.is_empty());
+
+    // 1. Load synth onto Channel rack, open its window, and raise cutoff.
+    d.app.open_window(Win::ChannelRack);
+    d.frame(vec![]);
+    let rack_pt = d.on(&Win::ChannelRack);
+    let t = token(&d);
+    d.files(Some(rack_pt), &[synth_pact], true);
+    settle(&mut d, &t);
+
+    d.app.open_window(Win::Channel("acid-sub".into()));
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    let orig_cutoff = score(&d)["instruments"]["acid-sub"]["params"]["filter/cutoff"]
+        .as_f64()
+        .unwrap();
+    let t = token(&d);
+    drag(&mut d, "pact-acid-sub-param-filter/cutoff", vec2(0., -60.));
+    settle(&mut d, &t);
+    let tweaked_cutoff = score(&d)["instruments"]["acid-sub"]["params"]["filter/cutoff"]
+        .as_f64()
+        .unwrap();
+    assert!(tweaked_cutoff > orig_cutoff * 1.5);
+
+    // 2. Click "Save to Library…" right inside the plugin window -> rename & confirm!
+    click(&mut d, "pact-save-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.fl.save_plugin_prompt.is_some());
+    d.app.fl.save_plugin_prompt.as_mut().unwrap().name = "Acid Sub Custom".into();
+    d.frame(vec![]);
+    click(&mut d, "save-plugin-confirm");
+    d.wait(|a| !a.bridge.unsettled());
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+
+    let expected_inst = d.dir.path().join("Plugins").join("acid-sub-custom.pact");
+    assert!(
+        expected_inst.is_file(),
+        "expected saved instrument at {}",
+        expected_inst.display()
+    );
+    assert!(
+        d.app
+            .pages
+            .probes
+            .contains_key("browser-item-acid-sub-custom.pact"),
+        "saved plugin should appear immediately in Browser Instruments without any Places folder"
+    );
+
+    // 3. Double-click the User Library item in Browser -> loads a new channel with baked cutoff!
+    d.app.close_window(Win::Channel("acid-sub".into()));
+    d.frame(vec![]);
+    let t = token(&d);
+    let pos = at(&d, "browser-item-acid-sub-custom.pact");
+    d.motion(pos);
+    d.button(pos, true);
+    d.button(pos, false);
+    d.frame(vec![]);
+    d.button(pos, true);
+    d.button(pos, false);
+    settle(&mut d, &t);
+    assert_eq!(score(&d)["instruments"]["acid-sub-custom"]["op"], "pact");
+    let loaded_cutoff = score(&d)["instruments"]["acid-sub-custom"]["params"]["filter/cutoff"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (loaded_cutoff - tweaked_cutoff).abs() < 1e-3,
+        "loaded Library instrument should inherit baked cutoff {tweaked_cutoff}, got {loaded_cutoff}"
+    );
+
+    // 4. Load PACT effect onto Mixer Master, save it via Mixer FX slot menu -> appears in Audio effects!
+    d.app.open_window(Win::Mixer);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let mixer_pt = d.on(&Win::Mixer);
+    let t = token(&d);
+    d.files(Some(mixer_pt), &[fx_pact], true);
+    settle(&mut d, &t);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    click(&mut d, "mixer-slot-menu-1");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    click(&mut d, "mixer-item-save-library");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.fl.save_plugin_prompt.is_some());
+    click(&mut d, "save-plugin-confirm");
+    d.wait(|a| !a.bridge.unsettled());
+    d.app.browse(crate::fl::Label::Effects);
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    let expected_fx = d.dir.path().join("Plugins").join("gain-drive.pact");
+    assert!(expected_fx.is_file());
+    assert!(
+        d.app
+            .pages
+            .probes
+            .contains_key("browser-item-gain-drive.pact"),
+        "saved PACT effect should appear immediately in Browser Audio effects"
+    );
+
+    // 5. Right-click User Library effect -> "Delete from Library" removes file & Browser entry!
+    let fx_pos = at(&d, "browser-item-gain-drive.pact");
+    d.motion(fx_pos);
+    d.frame(vec![Input::PointerButton {
+        pos: fx_pos,
+        button: PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]);
+    d.frame(vec![Input::PointerButton {
+        pos: fx_pos,
+        button: PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    click(&mut d, "browser-delete-library");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    d.app.pages.probes.clear();
+    d.frame(vec![]);
+    assert!(
+        !expected_fx.exists(),
+        "Delete from Library should delete the .pact file from home/Plugins"
+    );
+    assert!(
+        !d.app
+            .pages
+            .probes
+            .contains_key("browser-item-gain-drive.pact"),
+        "deleted Library plugin should disappear immediately from Browser"
+    );
+
+    // 6. Channel rack right-click "Save to Library…" -> "Export .pact…" writes to chosen path!
+    d.app.open_window(Win::ChannelRack);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let ch_btn = at(&d, "rack-button-acid-sub");
+    d.motion(ch_btn);
+    d.frame(vec![Input::PointerButton {
+        pos: ch_btn,
+        button: PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]);
+    d.frame(vec![Input::PointerButton {
+        pos: ch_btn,
+        button: PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    click(&mut d, "rack-menu-save-library");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    assert!(d.app.fl.save_plugin_prompt.is_some());
+    let exported = d.dir.path().join("Exported").join("shared-acid.pact");
+    d.app.probes.save_path = Some(exported.clone());
+    click(&mut d, "save-plugin-export");
+    d.wait(|a| !a.bridge.unsettled());
+    d.frame(vec![]);
+    assert!(
+        exported.is_file(),
+        "Export .pact… should write the standalone bundle to {}",
+        exported.display()
+    );
 }

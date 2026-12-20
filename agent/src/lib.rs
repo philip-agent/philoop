@@ -566,6 +566,16 @@ impl Desk {
                 let root = path.parent().context("Missing folder")?;
                 return pact::inspect_op(Some(root), Some(&view), cmd);
             }
+            "save_plugin" => {
+                let path = self.path()?;
+                let view = if let Some(tok) = cmd.get("token").and_then(Value::as_str) {
+                    snapshot(path, Some(tok))?
+                } else {
+                    snapshot(path, None)?
+                };
+                let root = path.parent().context("Missing folder")?;
+                return pact::save_op(root, &view, cmd);
+            }
             "refresh" => {
                 let path = self.path()?;
                 let (v, history) = music::inspect_history(path, Some("musician"))?;

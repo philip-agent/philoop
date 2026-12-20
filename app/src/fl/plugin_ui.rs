@@ -114,18 +114,19 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Cached manifest, optional monolithic faceplate, and legacy bundled views
-/// parsed from a verified `.pact` bundle on disk.
+/// Cached manifest and optional monolithic faceplate parsed from a verified
+/// `.pact` bundle on disk.
 struct CachedBundle {
     manifest: Manifest,
     ui: Option<FaceplateSpec>,
-    views: Vec<ViewSpec>,
 }
 
 /// Per-session cache so UI frames never hit disk repeatedly or run Wasm.
 pub(crate) struct State {
     theme: ResolvedTheme,
     bundles: HashMap<(PathBuf, String), CachedBundle>,
+    /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
+    graph_search: HashMap<String, String>,
 }
 
 impl Default for State {
@@ -133,6 +134,7 @@ impl Default for State {
         Self {
             theme: ResolvedTheme::from_spec(philoop_oac_theme()),
             bundles: HashMap::new(),
+            graph_search: HashMap::new(),
         }
     }
 }
@@ -140,9 +142,10 @@ impl Default for State {
 impl State {
     pub(crate) fn forget_song(&mut self) {
         self.bundles.clear();
+        self.graph_search.clear();
     }
 
-    /// Load & cache a `.pact` bundle's manifest + Views by `(song_root, rel_path)`.
+    /// Load & cache a `.pact` bundle's manifest + optional faceplate by `(song_root, rel_path)`.
     fn load(&mut self, root: &Path, rel: &str) -> Result<&CachedBundle, String> {
         let key = (root.to_path_buf(), rel.to_owned());
         if !self.bundles.contains_key(&key) {
@@ -154,11 +157,14 @@ impl State {
                 CachedBundle {
                     manifest: bundle.manifest,
                     ui: bundle.ui,
-                    views: bundle.views,
                 },
             );
         }
         Ok(self.bundles.get(&key).unwrap())
+    }
+
+    pub(super) fn display_name(&mut self, root: &Path, rel: &str) -> Option<String> {
+        self.load(root, rel).ok().map(|b| b.manifest.name.clone())
     }
 }
 
@@ -179,43 +185,24 @@ fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
 
 /// Resolved UI mode for a PACT plugin window:
 /// - `Monolithic`: plugin's own deterministic bespoke faceplate (`bundle.ui`)
-/// - `StockDefault`: Philoop's separate FL Stock UI for headless plugins
-/// - `StockOverride`: explicit Stock UI fallback on a plugin that also has a monolithic UI
+/// - `Stock`: Philoop's separate FL Stock UI for headless plugins (no `bundle.ui`)
 /// - `AgentOac`: temporary focused micro-surface pushed by an AI agent via OAC `plugin_view`
-/// - `LegacyView`: backwards-compatible bundled view from pre-faceplate `.pact` bundles
 enum SurfaceMode {
     Monolithic(Box<FaceplateSpec>),
-    StockDefault,
-    StockOverride,
+    Stock,
     AgentOac(Box<ViewSpec>),
-    LegacyView(Box<ViewSpec>),
 }
 
-fn resolve_mode(ui: Option<&FaceplateSpec>, views: &[ViewSpec], spec: &Value) -> SurfaceMode {
-    match spec.get("view") {
-        Some(Value::Object(_)) => {
-            if let Ok(v) = serde_json::from_value::<ViewSpec>(spec["view"].clone()) {
-                return SurfaceMode::AgentOac(Box::new(v));
-            }
+fn resolve_mode(ui: Option<&FaceplateSpec>, spec: &Value) -> SurfaceMode {
+    if let Some(obj @ Value::Object(_)) = spec.get("view") {
+        if let Ok(v) = serde_json::from_value::<ViewSpec>(obj.clone()) {
+            return SurfaceMode::AgentOac(Box::new(v));
         }
-        Some(Value::String(s)) if s == "stock" => {
-            return if ui.is_some() {
-                SurfaceMode::StockOverride
-            } else {
-                SurfaceMode::StockDefault
-            };
-        }
-        Some(Value::String(vid)) => {
-            if let Some(v) = views.iter().find(|v| v.id == *vid) {
-                return SurfaceMode::LegacyView(Box::new(v.clone()));
-            }
-        }
-        _ => {}
     }
     if let Some(fp) = ui {
         SurfaceMode::Monolithic(Box::new(fp.clone()))
     } else {
-        SurfaceMode::StockDefault
+        SurfaceMode::Stock
     }
 }
 
@@ -235,15 +222,15 @@ impl Studio {
             return;
         };
 
-        let (manifest, faceplate_opt, views) = match self.fl.plugins.load(root, rel) {
-            Ok(b) => (b.manifest.clone(), b.ui.clone(), b.views.clone()),
+        let (manifest, faceplate_opt) = match self.fl.plugins.load(root, rel) {
+            Ok(b) => (b.manifest.clone(), b.ui.clone()),
             Err(err) => {
                 ui.label(RichText::new(err).color(ORANGE));
                 return;
             }
         };
         let params = current_params(&manifest, spec);
-        let mode = resolve_mode(faceplate_opt.as_ref(), &views, spec);
+        let mode = resolve_mode(faceplate_opt.as_ref(), spec);
         let has_faceplate = faceplate_opt.is_some();
         let id = target.id();
         let field = target.cmd_field();
@@ -262,96 +249,36 @@ impl Studio {
 
         let mut switch_cmd: Option<Value> = None;
 
-        // Only show a switcher banner when an agent OAC View, Stock override, or
-        // legacy view is active — never clutter monolithic or headless default windows!
-        match &mode {
-            SurfaceMode::AgentOac(av) => {
-                Frame::NONE
-                    .fill(blend(PILL_BG, ORANGE, 0.14))
-                    .stroke(Stroke::new(1.0_f32, ORANGE))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let badge = format!("✦ {}", av.title);
-                            let lbl =
-                                ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
+        // Only show a dismiss banner when an agent OAC View is active —
+        // never clutter monolithic or headless default windows!
+        if let SurfaceMode::AgentOac(av) = &mode {
+            Frame::NONE
+                .fill(blend(PILL_BG, ORANGE, 0.14))
+                .stroke(Stroke::new(1.0_f32, ORANGE))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let badge = format!("✦ {}", av.title);
+                        let lbl = ui.label(RichText::new(&badge).strong().size(12.0).color(WHITE));
+                        self.pages
+                            .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let back_label = if has_faceplate { "Plugin UI" } else { "Back" };
+                            let back = view_pill(ui, back_label, false, false);
                             self.pages
-                                .probe(&format!("pact-view-{id}-jit"), lbl.rect.center());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let back_label = if has_faceplate {
-                                    "Plugin UI"
-                                } else {
-                                    "All controls"
-                                };
-                                let back = view_pill(ui, back_label, false, false);
-                                self.pages.probe(
-                                    &format!(
-                                        "pact-view-{id}-{}",
-                                        if has_faceplate { "plugin" } else { "stock" }
-                                    ),
-                                    back.rect.center(),
-                                );
-                                if back.clicked() {
-                                    switch_cmd = Some(json!({
-                                        "op": "plugin_view",
-                                        field: id,
-                                        "clear": true
-                                    }));
-                                }
-                                if has_faceplate {
-                                    let all = view_pill(ui, "All controls", false, false);
-                                    self.pages
-                                        .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                                    if all.clicked() {
-                                        switch_cmd = Some(json!({
-                                            "op": "plugin_view",
-                                            field: id,
-                                            "stock": true
-                                        }));
-                                    }
-                                }
-                            });
+                                .probe(&format!("pact-view-{id}-back"), back.rect.center());
+                            if back.clicked() {
+                                switch_cmd = Some(json!({
+                                    "op": "plugin_view",
+                                    field: id,
+                                    "clear": true
+                                }));
+                            }
                         });
                     });
-                ui.add_space(6.0);
-            }
-            SurfaceMode::StockOverride => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("All controls").size(11.5).color(CAPTION));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let back = view_pill(ui, "Plugin UI", false, false);
-                        self.pages
-                            .probe(&format!("pact-view-{id}-plugin"), back.rect.center());
-                        if back.clicked() {
-                            switch_cmd = Some(json!({
-                                "op": "plugin_view",
-                                field: id,
-                                "clear": true
-                            }));
-                        }
-                    });
                 });
-                ui.add_space(4.0);
-            }
-            SurfaceMode::LegacyView(_) => {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let all = view_pill(ui, "All controls", false, false);
-                        self.pages
-                            .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                        if all.clicked() {
-                            switch_cmd = Some(json!({
-                                "op": "plugin_view",
-                                field: id,
-                                "stock": true
-                            }));
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-            }
-            SurfaceMode::Monolithic(_) | SurfaceMode::StockDefault => {}
+            ui.add_space(6.0);
         }
 
         // --- Body ---
@@ -371,26 +298,9 @@ impl Studio {
                 for (name, at) in recorded_probes {
                     self.pages.probe(&name, at);
                 }
-                // Subtle single-click escape hatch tucked quietly below the monolithic faceplate.
-                ui.add_space(4.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let all = ui.add(
-                        Button::new(RichText::new("All controls").size(10.5).color(CAPTION))
-                            .frame(false),
-                    );
-                    self.pages
-                        .probe(&format!("pact-view-{id}-stock"), all.rect.center());
-                    if all.clicked() {
-                        switch_cmd = Some(json!({
-                            "op": "plugin_view",
-                            field: id,
-                            "stock": true
-                        }));
-                    }
-                });
                 acts
             }
-            SurfaceMode::AgentOac(view) | SurfaceMode::LegacyView(view) => {
+            SurfaceMode::AgentOac(view) => {
                 let state = SurfaceState {
                     manifest: &manifest,
                     params: &params,
@@ -408,10 +318,42 @@ impl Studio {
                 }
                 acts
             }
-            SurfaceMode::StockDefault | SurfaceMode::StockOverride => {
-                self.render_stock_ui(ui, id, &manifest, &params)
-            }
+            SurfaceMode::Stock => self.render_stock_ui(ui, id, &manifest, &params),
         };
+
+        // Subtle footer link: Save to Library…
+        ui.add_space(4.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let save = ui.add(
+                Button::new(RichText::new("Save to Library…").size(10.5).color(CAPTION))
+                    .frame(false),
+            );
+            self.pages
+                .probe(&format!("pact-save-{id}"), save.rect.center());
+            if save.hovered() {
+                self.hint(format!(
+                    "Save {} to your Philoop Library for use in any project",
+                    manifest.name
+                ));
+            }
+            if save.clicked() {
+                let default_name = match target {
+                    Target::Channel(cid) => d
+                        .view
+                        .rack
+                        .iter()
+                        .find(|c| c.id == cid)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| manifest.name.clone()),
+                    Target::Effect(_) => manifest.name.clone(),
+                };
+                let save_target = match target {
+                    Target::Channel(cid) => SavePluginTarget::Channel(cid.to_owned()),
+                    Target::Effect(eid) => SavePluginTarget::Effect(eid.to_owned()),
+                };
+                self.open_save_plugin_prompt(save_target, default_name);
+            }
+        });
 
         if let Some(cmd) = switch_cmd {
             self.fl_edit_later(cmd);
@@ -725,6 +667,20 @@ impl Studio {
                         }
                     });
                 }
+                Some("graph") => {
+                    if let Some(nodes) = spec["graph"]["nodes"].as_object() {
+                        let mut search =
+                            self.fl.plugins.graph_search.remove(id).unwrap_or_default();
+                        ui.add(
+                            TextEdit::singleline(&mut search)
+                                .hint_text("Find a node…")
+                                .desired_width(180.),
+                        );
+                        ui.add_space(6.0);
+                        self.effect_graph_nodes(ui, d, id, nodes, "", &search);
+                        self.fl.plugins.graph_search.insert(id.to_owned(), search);
+                    }
+                }
                 other => {
                     ui.label(
                         RichText::new(format!("Effect {id} ({})", other.unwrap_or("custom")))
@@ -732,6 +688,87 @@ impl Studio {
                     );
                 }
             });
+    }
+
+    /// Direct node editor for raw `graph` (`edit_patch`) Mixer effects inside `Win::Effect`.
+    fn effect_graph_nodes(
+        &mut self,
+        ui: &mut Ui,
+        d: &Pages,
+        id: &str,
+        nodes: &serde_json::Map<String, Value>,
+        prefix: &str,
+        search: &str,
+    ) {
+        let mut groups = std::collections::BTreeSet::new();
+        for (key, node) in nodes {
+            let Some(rest) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some((part, _)) = rest.split_once('/') {
+                groups.insert(part);
+                continue;
+            }
+            if !format!("{key} {node}")
+                .to_lowercase()
+                .contains(&search.to_lowercase())
+            {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{rest} · {}", node["op"].as_str().unwrap_or("")));
+                if node["op"] == "control" {
+                    let mut value = node["value"].as_f64().unwrap_or_default();
+                    let response = ui.add(DragValue::new(&mut value).speed(0.01));
+                    self.pages
+                        .probe(&format!("node-{id}-{key}"), response.rect.center());
+                    if let Some(value) = channel::released(&response, value) {
+                        self.fl_edit(json!({"op":"arrange","edits":[
+                            {"path":["effects",id,"graph","nodes",key,"value"],"value":value}
+                        ]}));
+                    }
+                }
+                if matches!(node["op"].as_str(), Some("tanh" | "sin" | "abs")) {
+                    for op in ["tanh", "sin", "abs"] {
+                        if ui.selectable_label(node["op"] == op, op).clicked() && node["op"] != op {
+                            let mut graph = d.score["effects"][id]["graph"].clone();
+                            graph["nodes"][key]["op"] = json!(op);
+                            self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
+                        }
+                    }
+                }
+                for (pin, value) in node.as_object().into_iter().flatten() {
+                    let Some(input) = value
+                        .as_str()
+                        .filter(|v| pin != "op" && nodes.contains_key(*v))
+                    else {
+                        continue;
+                    };
+                    ui.label(RichText::new(format!("{pin} ←")).color(CAPTION));
+                    ComboBox::from_id_salt((id, key, pin))
+                        .selected_text(input)
+                        .show_ui(ui, |ui| {
+                            for option in nodes.keys().filter(|n| *n != key) {
+                                if ui.selectable_label(option == input, option).clicked()
+                                    && option != input
+                                {
+                                    let mut graph = d.score["effects"][id]["graph"].clone();
+                                    graph["nodes"][key][pin] = json!(option);
+                                    self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
+                                }
+                            }
+                        });
+                }
+            });
+        }
+        for part in groups {
+            let path = format!("{prefix}{part}/");
+            CollapsingHeader::new(part)
+                .id_salt((id, &path))
+                .show(ui, |ui| {
+                    self.effect_graph_nodes(ui, d, id, nodes, &path, search)
+                });
+        }
     }
 }
 

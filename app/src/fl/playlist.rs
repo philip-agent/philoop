@@ -5535,6 +5535,7 @@ impl Studio {
             || self.fl.playlist.props.is_some()
             || self.fl.rename.target.is_some()
             || self.fl.filter_group_prompt.is_some()
+            || self.fl.save_plugin_prompt.is_some()
         {
             return;
         }

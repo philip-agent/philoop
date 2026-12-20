@@ -977,8 +977,8 @@ fn stereo_effect_params_math_telemetry_state_tool_and_determinism() -> Result<()
     // Size check: full stereo saturator + telemetry + tool + JSON manifest fits in < 2 KB!
     assert!(wasm.len() < 2048, "unexpected wasm size {}", wasm.len());
     let bundle = PluginBundle::from_wasm(manifest, &wasm).unwrap();
-    // No views shipped -> host supplies its own stock UI.
-    assert!(bundle.views.is_empty());
+    // No monolithic UI attached -> headless core, host supplies its Stock UI.
+    assert!(bundle.ui.is_none());
 
     let engine = PactEngine::new(HostConfig::default())?;
     let compiled = engine.compile_bundle(&bundle)?;

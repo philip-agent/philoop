@@ -96,6 +96,7 @@ Events passed to `pact_process` are tightly packed, little-endian 24-byte record
   "redistributable": true,
   "source_language": "pact",
   "source": "plugin \"Acid Sub\" { ... }",
+  "default_state": { "params": { "filter/cutoff": 2400.0 } },
   "ui": {
     "width": 540,
     "style": { "bg_top": "#0f1219", "bg_bottom": "#191e2a", "accent": "#ff6b2b", "glow": true },
@@ -160,13 +161,6 @@ fn process(l: f32, r: f32) -> (f32, f32) {
 tool "brighten" ("Open filter and boost drive") {
     cutoff = clamp(cutoff * arg("multiplier", 2.0), 40.0, 18000.0);
     drive = clamp(drive + arg("drive_db", 6.0), 0.0, 24.0);
-}
-
-view "main" ("Warm Sub") {
-    row {
-        group "Filter" { knob cutoff }
-        group "Tone" { knob drive; button "brighten" "Brighten"; meter peak }
-    }
 }
 ```
 

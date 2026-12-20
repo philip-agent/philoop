@@ -2,10 +2,11 @@
 //! DAW project (such as `.phlp`) and travels cleanly across Windows, macOS, and Linux.
 //!
 //! A bundle ALWAYS carries the compiled `.wasm` binary (and its SHA-256) and
-//! optionally carries editable source, modular semantic Views, and small audio
-//! assets (e.g., wavetables or impulse responses). Visual styling is owned by
-//! the host, never embedded in the bundle.
-use crate::{abi::MAX_WASM_BYTES, FaceplateSpec, Manifest, ViewSpec};
+//! optionally carries editable source, a bespoke monolithic faceplate (`ui`),
+//! baked `default_state`, and small audio assets (e.g., wavetables or impulse
+//! responses). Dynamic AI-managed Views live strictly in the OAC control plane
+//! rather than statically inside `.pact` bundles.
+use crate::{abi::MAX_WASM_BYTES, FaceplateSpec, Manifest};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -58,10 +59,11 @@ pub struct PluginBundle {
     /// but portable, sandboxed, and embedded in the bundle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<FaceplateSpec>,
-    /// Legacy/optional bundled OAC views (kept for backwards compatibility;
-    /// dynamic modular Views are normally managed by AI agents via OAC).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub views: Vec<ViewSpec>,
+    /// Optional baked default structured JSON state (for example, dialed-in
+    /// parameter values and custom patch state captured when saving a plugin
+    /// to a User Library). Hosts apply this before song-specific state/params.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_state: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, BundleAsset>,
 }
@@ -90,7 +92,7 @@ impl PluginBundle {
             source_language: None,
             source: None,
             ui: None,
-            views: Vec::new(),
+            default_state: None,
             assets: BTreeMap::new(),
         })
     }
@@ -139,9 +141,8 @@ impl PluginBundle {
 mod tests {
     use super::*;
     use crate::{
-        BusSpec, Capabilities, ControlKind, ControlSize, Emphasis, Event, LayoutKind,
-        NoteExpression, ParamCurve, ParamKind, ParamSpec, PluginCategory, TelemetryKind,
-        TelemetrySpec, ToolSpec, ViewNode, EVENT_SIZE,
+        BusSpec, Capabilities, Event, NoteExpression, ParamCurve, ParamKind, ParamSpec,
+        PluginCategory, TelemetryKind, TelemetrySpec, ToolSpec, EVENT_SIZE,
     };
     use serde_json::json;
 
@@ -291,35 +292,14 @@ mod tests {
     }
 
     #[test]
-    fn bundle_verifies_wasm_checksum_and_supports_headless_or_modular_views() {
+    fn bundle_verifies_wasm_checksum_and_default_state() {
         let wasm = b"\0asm\x01\0\0\0";
         let mut bundle = PluginBundle::from_wasm(sample_manifest(), wasm).unwrap();
-        assert!(bundle.views.is_empty());
+        assert!(bundle.ui.is_none());
+        assert!(bundle.default_state.is_none());
         assert_eq!(bundle.decode_wasm().unwrap(), wasm);
+        bundle.default_state = Some(json!({"params": {"filter/cutoff": 2400.0}}));
 
-        // Attach a modular semantic View cleanly.
-        bundle.views.push(ViewSpec {
-            id: "macro".into(),
-            title: "Quick Filter".into(),
-            preferred_width: Some(280.0),
-            preferred_height: None,
-            root: ViewNode::Layout {
-                kind: LayoutKind::Row,
-                title: None,
-                columns: None,
-                children: vec![ViewNode::Control {
-                    kind: ControlKind::Knob,
-                    param: Some("filter/cutoff".into()),
-                    params: vec![],
-                    tool: None,
-                    tool_args: None,
-                    label: None,
-                    size: ControlSize::Md,
-                    emphasis: Emphasis::Accent,
-                    skin: Some("knob".into()),
-                }],
-            },
-        });
         let text = serde_json::to_string(&bundle).unwrap();
         let mut parsed: PluginBundle = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed, bundle);

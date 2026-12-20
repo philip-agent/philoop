@@ -97,6 +97,7 @@ enum SlotAct {
     AddPact,
     Replace(&'static str),
     ReplacePact,
+    SaveLibrary,
     Delete,
     Up,
     Down,
@@ -407,6 +408,7 @@ fn sends_summary(d: &Pages, key: &str, sends: &BTreeMap<String, f64>) -> String 
 fn slot_menu(
     ui: &mut Ui,
     filled: bool,
+    is_pact: bool,
     up: bool,
     down: bool,
 ) -> (Option<SlotAct>, Vec<(String, Pos2)>) {
@@ -451,6 +453,16 @@ fn slot_menu(
         }
     };
     if filled {
+        if is_pact {
+            item(
+                ui,
+                "save-library",
+                "Save to Library…",
+                true,
+                SlotAct::SaveLibrary,
+            );
+            ui.separator();
+        }
         item(ui, "delete", "Delete", true, SlotAct::Delete);
         item(ui, "up", "Move up", up, SlotAct::Up);
         item(ui, "down", "Move down", down, SlotAct::Down);
@@ -1059,6 +1071,7 @@ impl Studio {
             || ui.ctx().wants_keyboard_input()
             || self.fl.rename.target.is_some()
             || self.fl.filter_group_prompt.is_some()
+            || self.fl.save_plugin_prompt.is_some()
             || !self.fl.type_value.path.is_empty()
             || self.fl.mixer.delay_dialog.is_some()
         {
@@ -1526,7 +1539,7 @@ impl Studio {
                     if shown.is_positive() {
                         self.fl.mixer.drops.push((shown, key.clone(), Some(i)));
                     }
-                    self.slot(ui, &key, slot.as_ref(), i, at);
+                    self.slot(ui, d, &key, slot.as_ref(), i, at);
                 }
             });
 
@@ -1563,7 +1576,7 @@ impl Studio {
 
     /// One fixed FX slot (`0..25`): `▸` menu, effect name or italic `"Slot N"`,
     /// per-slot wet/dry mix knob, enable light, drag-and-drop & `Shift+wheel`.
-    fn slot(&mut self, ui: &mut Ui, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
+    fn slot(&mut self, ui: &mut Ui, d: &Pages, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
         let n = i + 1;
         let id = Id::new(("mixer-slot", key, i));
         let row = ui.interact(r, id, Sense::click_and_drag());
@@ -1749,12 +1762,15 @@ impl Studio {
         if open.clicked() || row.secondary_clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
+        let is_pact = slot
+            .as_ref()
+            .is_some_and(|fx| d.score["effects"][&fx.id]["op"] == "pact");
         let shown = popup_below_widget(
             ui,
             popup,
             &row,
             PopupCloseBehavior::CloseOnClickOutside,
-            |ui| slot_menu(ui, slot.is_some(), i > 0, i + 1 < FX_SLOTS),
+            |ui| slot_menu(ui, slot.is_some(), is_pact, i > 0, i + 1 < FX_SLOTS),
         );
         let Some((act, probes)) = shown else {
             return;
@@ -1811,6 +1827,21 @@ impl Studio {
                         "slot": n,
                         "pact_file": file
                     }));
+                }
+            }
+            Some(SlotAct::SaveLibrary) => {
+                if let Some(fx) = slot {
+                    let default_name = self
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.workspace.parent())
+                        .zip(d.score["effects"][&fx.id]["files"]["bundle"].as_str())
+                        .and_then(|(root, rel)| self.fl.plugins.display_name(root, rel))
+                        .unwrap_or_else(|| fx.id.clone());
+                    self.open_save_plugin_prompt(
+                        SavePluginTarget::Effect(fx.id.clone()),
+                        default_name,
+                    );
                 }
             }
             Some(SlotAct::Up) if i > 0 => {

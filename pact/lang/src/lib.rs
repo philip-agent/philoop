@@ -9,7 +9,7 @@ pub mod parser;
 pub mod stdlib;
 
 pub use diag::{CompileDiagnostics, Diagnostic, Span};
-use pact_spec::{Manifest, PluginBundle, ViewSpec};
+use pact_spec::{Manifest, PluginBundle};
 
 /// Result of compiling a PACT DSP source file directly into a portable `.pact`
 /// bundle and standalone `.wasm` binary (with zero external toolchains).
@@ -17,12 +17,11 @@ use pact_spec::{Manifest, PluginBundle, ViewSpec};
 pub struct CompileOutput {
     pub wasm: Vec<u8>,
     pub manifest: Manifest,
-    pub views: Vec<ViewSpec>,
     pub bundle: PluginBundle,
 }
 
 /// Compile PACT DSP source text into a PACT ABI v1 `.wasm` binary and
-/// self-contained `PluginBundle` (carrying source + optional semantic views).
+/// self-contained `PluginBundle`.
 pub fn compile(source: &str) -> Result<CompileOutput, CompileDiagnostics> {
     let map = diag::SourceMap::new(source);
     let tokens =
@@ -44,12 +43,10 @@ pub fn compile(source: &str) -> Result<CompileOutput, CompileDiagnostics> {
     })?;
     bundle.source_language = Some("pact".into());
     bundle.source = Some(source.to_string());
-    bundle.views = checked.views.clone();
 
     Ok(CompileOutput {
         wasm,
         manifest: checked.manifest,
-        views: checked.views,
         bundle,
     })
 }
