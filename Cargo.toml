@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "agent", "music", "audio"]
+members = ["app", "agent", "music", "audio", "openplug/spec", "openplug/host"]
 resolver = "2"
 
 [workspace.package]
@@ -9,6 +9,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+openplug-spec = { path = "openplug/spec" }
+openplug-host = { path = "openplug/host" }
 philoop-agent = { path = "agent" }
 philoop-music = { path = "music" }
 philoop-engine = { path = "audio", default-features = false }

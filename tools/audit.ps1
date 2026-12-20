@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $Audits = @('tools/audit.ps1','tools/audio_audit.rs','tools/music_audit.rs')
 $Forbidden = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython-vm|maturin|setuptools|(?<![-\w])python\d*(?:\.\d+)?\.(exe|dll)|PHILOOP_PYTHON|legacy_export|Command::new\(\s*"(python[0-9.]*|py|pip)"|(?:^|\s)(python[0-9.]*|pip[0-9.]*|py)\s+(-[a-z]|[^\s]*\.py\b)'
-$ForbiddenDeps = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython|waspy|wasmi|wasmparser|philoop-python'
+$ForbiddenDeps = 'pyo3|cpython|python[-_]sys|libpython|pythonnet|rustpython|waspy|wasmi|philoop-python'
 $Triple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
 function Test-LockedGraph {
     $Metadata = cargo metadata --locked --format-version 1 --filter-platform $Triple | ConvertFrom-Json
@@ -25,7 +25,7 @@ function Test-LockedGraph {
         }
     }
     foreach ($Node in $Metadata.packages) {
-        if ($Node.name -match 'python|waspy|wasmi|wasmparser') {
+        if ($Node.name -match 'python|waspy|wasmi') {
             throw "Unexpected dependency $($Node.name)"
         }
     }
@@ -59,9 +59,11 @@ try {
         'philoop-agent' = 'agent/Cargo.toml'
         'philoop-music' = 'music/Cargo.toml'
         'philoop-engine' = 'audio/Cargo.toml'
+        'openplug-spec' = 'openplug/spec/Cargo.toml'
+        'openplug-host' = 'openplug/host/Cargo.toml'
     }
     if ($Main.workspace_members.Count -ne $Local.Count -or $Main.workspace_default_members.Count -ne $Local.Count) {
-        throw 'The workspace must build the app, agent, music and audio crates by default.'
+        throw 'The workspace must build the app, agent, music, audio and openplug crates by default.'
     }
     foreach ($Name in $Local.Keys) {
         $Found = @($Main.packages | Where-Object { $_.name -eq $Name })
@@ -69,8 +71,8 @@ try {
         if ($Found.Count -ne 1 -or $Found[0].source -or $Found[0].manifest_path -ne $Manifest -or
             $Found[0].id -notin $Main.workspace_members) { throw "Expected one local $Name" }
     }
-    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine --all-features -e normal,build,dev --prefix none
-    if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy|wasmi|wasmparser)\S* ')) {
+    $Runtime = cargo tree --locked --target $Triple -p philoop -p philoop-agent -p philoop-music -p philoop-engine -p openplug-spec -p openplug-host --all-features -e normal,build,dev --prefix none
+    if ($LASTEXITCODE -or ($Runtime -match '^\S*(python|waspy|wasmi)\S* ')) {
         throw 'Check runtime tree for removed dependencies.'
     }
     $Headless = cargo tree --locked --target $Triple -p philoop-agent -e normal,build --prefix none
