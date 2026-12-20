@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Keep development tools available via cargo run --example without shipping extra binaries.
+# Keep development tools available via cargo run --example without adding binaries.
 [[example]]
 name = "music_audit"
 path = "../tools/music_audit.rs"

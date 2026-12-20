@@ -28,7 +28,7 @@ pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
-/// Programs a package keeps in its helper folder, apart from the desktop.
+/// Philoop's other programs, which Cargo builds beside the desktop.
 #[doc(hidden)]
 pub const HELPERS: [&str; 5] = [
     "philoop-agent",
@@ -38,37 +38,12 @@ pub const HELPERS: [&str; 5] = [
     "philoop-score",
 ];
 
-/// Locate another Philoop program. A portable folder keeps the helpers in
-/// `bin` beside the desktop and a Mac app keeps them in `Contents/Helpers`.
-/// Cargo builds and the helpers themselves find programs in their own folder.
+/// Locate another Philoop program in this program's own folder.
 #[doc(hidden)]
 pub fn bundled(name: &str) -> std::io::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or(std::io::ErrorKind::NotFound)?;
-    Ok(helpers(dir).join(executable(name)))
-}
-
-fn executable(name: &str) -> String {
-    format!("{name}{}", std::env::consts::EXE_SUFFIX)
-}
-
-// A folder counts only when it holds a Philoop helper, so an unrelated `bin`
-// is ignored. Then an older copy beside the desktop never stands in for a
-// missing helper.
-fn helpers(dir: &std::path::Path) -> std::path::PathBuf {
-    #[cfg(target_os = "macos")]
-    let folder = dir
-        .ends_with("Contents/MacOS")
-        .then(|| dir.with_file_name("Helpers"));
-    #[cfg(not(target_os = "macos"))]
-    let folder = Some(dir.join("bin"));
-    folder
-        .filter(|f| {
-            HELPERS
-                .iter()
-                .any(|name| f.join(executable(name)).is_file())
-        })
-        .unwrap_or_else(|| dir.to_owned())
+    Ok(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn accumulate(src: &[f32], frames: usize, gain: f64, curve: Option<&[f64]>, out: &mut [f64]) {
@@ -84,32 +59,5 @@ fn accumulate(src: &[f32], frames: usize, gain: f64, curve: Option<&[f64]>, out:
                 *y += f64::from(*x) * gain;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn helpers_move_to_their_folder_once_it_exists() -> std::io::Result<()> {
-        let root = tempfile::tempdir()?;
-        #[cfg(target_os = "macos")]
-        let (desktop, folder) = (
-            root.path().join("Contents/MacOS"),
-            root.path().join("Contents/Helpers"),
-        );
-        #[cfg(not(target_os = "macos"))]
-        let (desktop, folder) = (root.path().to_owned(), root.path().join("bin"));
-        std::fs::create_dir_all(&desktop)?;
-        // A Cargo build keeps every program side by side.
-        assert_eq!(super::helpers(&desktop), desktop);
-        // A folder of unrelated programs is not Philoop's helper folder.
-        std::fs::create_dir(&folder)?;
-        std::fs::write(folder.join("unrelated"), b"")?;
-        assert_eq!(super::helpers(&desktop), desktop);
-        std::fs::write(folder.join(super::executable("philoop-render")), b"")?;
-        assert_eq!(super::helpers(&desktop), folder);
-        // Helpers find each other in their own folder.
-        assert_eq!(super::helpers(&folder), folder);
-        Ok(())
     }
 }

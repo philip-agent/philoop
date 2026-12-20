@@ -1,10 +1,6 @@
-# Rust builds, local tools and packages
+# Rust builds and local tools
 target/
 build/
-dist/
-/release/
-/dist-music/
-/dist-audio/
 /.cargo/config.toml
 .deps/
 *.exe
@@ -63,8 +59,11 @@ philoop-*.revision.json
 *.pem
 *.pfx
 .aws/
-.codex/
-.claude/
+# Agents share only the hook that refuses kills by process name.
+**/.codex/*
+!/.codex/hooks.json
+**/.claude/*
+!/.claude/settings.json
 .idea/
 .vscode/
 .DS_Store

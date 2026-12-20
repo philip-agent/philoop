@@ -10,4 +10,4 @@ Follow the [shared editing, verification and review guidance](../AGENTS.md).
 * Inspect downloads first. Use a pinned image for isolated previews. Never fall back to trusted execution. Only use trusted native modules. Use `rehearse` for file-only tests. Recording touches real input and playback can produce sound.
 * Keep dry sources separate from monitor output. Check applied mappings and gaps, including `backing_slices`. Use `checkout` before changes. Store files can share hard links. Keep manifests with their store. Collection is a dry run unless explicitly applied.
 * Inspect `plan` and compare excerpts against fresh renders before declaring range support. Pass the same `--base` to plan, preview and render. Inspect checkpoint resume positions. Keep personal projects, renders, caches, absolute paths and plugin state out of commits.
-* Re-run formatting, locked tests, lint and the native audit. Review release contents and all staged files. Use synthetic inputs.
+* Re-run formatting, locked tests, lint and the native audit. Review all staged files. Use synthetic inputs.

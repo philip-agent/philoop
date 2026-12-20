@@ -89,7 +89,7 @@ A song grows with its content. It ends on the bar line after its last pattern cl
 
 Like FL Studio, Philoop starts without arguments on a new untitled song at 140 BPM, ready at once, like FL Studio's empty project: one empty Sampler playing into Master and an empty Pattern 1. **FILE → New** (Ctrl+N) starts another the same way. **FILE → Open demo song** creates or reopens **After Hours**. Supply an explicit `.sqlite` path or use **FILE → Open…** to open an existing song. An unreadable or unsupported file leaves its folder alone.
 
-Keep the whole song directory together. Each `.sqlite` song embeds its base graph and carries its history of changes, source and media pins. Use **FILE → Save as…** (**Ctrl+Shift+S**) to save a standalone copy under a new name. Use the matching archived application for a project from a discontinued format.
+Keep the whole song directory together. Each `.sqlite` song embeds its base graph and carries its history of changes, source and media pins. Use **FILE → Save as…** (**Ctrl+Shift+S**) to save a standalone copy under a new name.
 
 ## Keep an idea
 
