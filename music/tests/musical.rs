@@ -133,7 +133,7 @@ fn input_glitch_leaves_the_take_without_exact_clips() -> Result<()> {
 fn midi_file_and_boundary_retrigger() -> Result<()> {
     let d = tempfile::tempdir()?;
     let file = d.path().join("song.mid");
-    let score = json!({"instruments":{"keys":{"op":"stock"}},"notes":{
+    let score = json!({"instruments":{"keys":{"op":"native","source":"keys.rs"}},"notes":{
  "z":{"instrument":"keys","pitch":62,"channel":2,"velocity":85,"span":[0,4000]},
  "a":{"instrument":"keys","pitch":62,"channel":2,"velocity":43,"release":19,"span":[4000,8000]}}});
     let events = note_events(&score, 8000, 8000, "keys")?;
@@ -150,6 +150,32 @@ fn midi_file_and_boundary_retrigger() -> Result<()> {
     assert_eq!(data["notes"]["line-2"]["release"], 19);
     Ok(())
 }
+/// A caller-supplied test instrument. Each note holds its velocity as a level.
+struct Level;
+struct Held(f32);
+impl Voice for Held {
+    fn sample(&self, _: u64) -> [f32; 2] {
+        [self.0; 2]
+    }
+}
+impl Processor for Level {
+    fn voice(
+        &self,
+        _: &Value,
+        _: &str,
+        note: &Value,
+        _: [u64; 2],
+        _: u32,
+        _: u64,
+    ) -> Result<(std::sync::Arc<dyn Voice>, u64)> {
+        let velocity = note["velocity"].as_f64().unwrap_or_default();
+        Ok((std::sync::Arc::new(Held(velocity as f32 / 127.)), 0))
+    }
+    fn effect(&self, _: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
+        Ok(None)
+    }
+}
+
 #[test]
 fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Result<()> {
     let d = tempfile::tempdir()?;
@@ -168,10 +194,17 @@ fn midi_unisons_keep_independent_tracks_and_selection_precedes_pairing() -> Resu
     let notes = import_midi(&file, 48000, "duo", "n")?["notes"].clone();
     assert_eq!(notes["n-1"]["midi_track"], 1);
     assert_eq!(notes["n-2"]["midi_track"], 2);
-    let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"stock"}},"notes":notes});
-    project(
+    // A caller-supplied instrument plays the imported unisons.
+    let source = d.path().join("duo.rs");
+    std::fs::write(&source, "caller-supplied test instrument")?;
+    let digest = philoop_engine::batch::sha(&source)?;
+    let mut registry = Registry::default();
+    registry.register(&digest, std::sync::Arc::new(Level));
+    let score = json!({"tracks":{"main":{"instruments":["duo"]}},"instruments":{"duo":{"op":"native","source":"duo.rs"}},"notes":notes});
+    project_with_registry(
         &d.path().join("duo.phlp"),
-        json!({"op":"create","score":score,"playable":true}),
+        json!({"op":"create","files":{"duo.rs":digest},"score":score,"playable":true}),
+        registry,
     )?;
     let mut saved = note_events(&score, 48000, 256, "duo")?;
     let copy = d.path().join("second.mid");

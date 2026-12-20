@@ -113,9 +113,7 @@ impl Studio {
                 self.failures.unseen = true;
                 Dialog::Error(next)
             } else {
-                let resume = self.failures.resume.take().unwrap_or(Dialog::None);
-                self.failures.unseen = resume == Dialog::Sources && !self.bench.error.is_empty();
-                resume
+                self.failures.resume.take().unwrap_or(Dialog::None)
             };
         }
     }
@@ -128,11 +126,10 @@ impl Studio {
         // An Escape or pointer release in this input batch was made before
         // the musician could see a newly arrived failure.
         let first = std::mem::take(&mut self.failures.unseen);
-        let hold = first || current == Dialog::Sources && self.bench.busy;
+        let hold = first;
         let title = match current {
             Dialog::Unsaved(_) | Dialog::About => "Philoop",
             Dialog::Export => "Export",
-            Dialog::Sources => "Sound source and controls",
             Dialog::Open(..) => "Open trusted project",
             Dialog::Harness => "Choose a harness",
             Dialog::NewSession => "New session",
@@ -144,35 +141,21 @@ impl Studio {
             Dialog::None => return,
         };
         let picker = matches!(current, Dialog::Harness | Dialog::Install(_));
-        let width = if current == Dialog::Sources {
-            660.
-        } else if picker {
+        let width = if picker {
             512.
         } else if current == Dialog::NewSession {
             460.
         } else {
             425.
         };
-        let (align, offset, max_height) = if current == Dialog::Sources {
-            (
-                Align2::CENTER_TOP,
-                vec2(0., 16.),
-                (ctx.screen_rect().height() - 32.).max(260.),
-            )
-        } else {
-            (
-                Align2::CENTER_CENTER,
-                Vec2::ZERO,
-                (ctx.screen_rect().height() - 100.).max(260.),
-            )
-        };
+        let max_height = (ctx.screen_rect().height() - 100.).max(260.);
         let resp = modal::Modal::new(Id::new(("dialog", title)), title)
             .width(width)
             .max_height(max_height)
-            .anchor(align, offset)
-            .vscroll(current == Dialog::Sources)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .vscroll(false)
             .dismissible(!hold)
-            .disable_body(first && current != Dialog::Sources)
+            .disable_body(first)
             .show(ctx, |ui| {
                 let mut stay = self.panel(ui, song, &current);
                 // The save question and New session modal draw their own footers.
@@ -206,7 +189,6 @@ impl Studio {
     fn panel(&mut self, ui: &mut Ui, song: Option<&Song>, current: &Dialog) -> bool {
         let mut stay = true;
         match current {
-            Dialog::Sources => return song.is_some_and(|s| self.source_panel(ui, s)),
             Dialog::Recovery => {
                 ui.label("Philoop could not confirm these edits were saved. Check the current workspace before applying them again. This list lasts until you close this window.");
                 let report = serde_json::to_string_pretty(&self.unconfirmed).unwrap();

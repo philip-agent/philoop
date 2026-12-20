@@ -199,20 +199,20 @@ impl Agent {
 mod tests {
     use super::*;
 
-    /// After Hours in FL Studio's model, as the desktop shows it, without
-    /// its media: a Kick Sampler and Glass Keys on inserts 1 and 4, the
+    /// A song in FL Studio's model, as the desktop shows it, without its
+    /// media: a Kick Sampler and a Keys instrument on inserts 1 and 4, the
     /// Glass pattern on the Playlist and a recording on track 3.
     fn pages() -> Pages {
         let score = json!({
             "tempo":[[0,120]],
             "tracks":{"backing":{},"1":{},"4":{"instruments":["keys"]}},
-            "instruments":{"keys":{"op":"native","source":"Starter.rs","params":{"voice":"Keys"}}},
+            "instruments":{"keys":{"op":"native","source":"Keys.rs"}},
             "takes":{"take":"take.wav"},
             "clips":{"vox":{"take":"take","span":[0,24000],"lane":3,"track":"1"}},
             "playlist":{
                 "channels":{
                     "kick":{"name":"Kick","position":0,"volume":1.0,"pan":0.0,"mute":false,"solo":false},
-                    "keys":{"name":"Glass Keys","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}
+                    "keys":{"name":"Keys","position":1,"volume":1.0,"pan":0.0,"mute":false,"solo":false}
                 },
                 "samplers":{"kick":{"track":"1"}},
                 "patterns":{"glass":{"name":"Glass","events":{

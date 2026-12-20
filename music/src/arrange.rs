@@ -44,7 +44,7 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
         ensure!(
             matches!(
                 node["op"].as_str(),
-                Some("sample" | "mix" | "patch" | "plugin" | "processor" | "stock" | "native")
+                Some("sample" | "mix" | "patch" | "plugin" | "native" | "pact")
             ),
             "unsupported graph operation {}",
             node["op"]
@@ -52,7 +52,7 @@ pub(crate) fn validate(graph: &Value) -> Result<()> {
     }
     let target = graph["output"].as_str().context("output")?.to_string();
     project::validate_nodes(graph, &[target], |id, n| {
-        let owned = matches!(n["op"].as_str(), Some("processor" | "native" | "stock"));
+        let owned = n["op"] == "native";
         ensure!(
             !owned || id.starts_with("score/instrument/") || id.starts_with("score/effect/"),
             "processor outside arrangement"
@@ -434,9 +434,6 @@ fn compile_tracks(
     for (id, n) in rows(raw, "notes")? {
         score.validate("notes", id)?;
         let inst = n["instrument"].as_str().unwrap();
-        if raw["instruments"][inst]["op"] == "processor" {
-            continue;
-        }
         let [a, b] = score.span(&n["span"])?;
         let chan = n["channel"].as_u64().unwrap_or(0);
         let pitch = n["pitch"].as_u64().unwrap();
@@ -457,13 +454,13 @@ fn compile_tracks(
                 "explicit processor inputs"
             );
             let mut spec = node.clone();
+            let relative = |p: &str| {
+                !p.is_empty()
+                    && !p.contains(['\\', ':'])
+                    && p.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            };
             if op == "native" {
                 let source = node["source"].as_str().context("native source")?;
-                let relative = |p: &str| {
-                    !p.is_empty()
-                        && !p.contains(['\\', ':'])
-                        && p.split('/').all(|part| !matches!(part, "" | "." | ".."))
-                };
                 ensure!(relative(source), "invalid source");
                 if let Some(files) = node.get("files") {
                     let files = object(files)?;
@@ -475,20 +472,15 @@ fn compile_tracks(
                 }
                 spec["files"]["kernel"] = json!(source);
             }
-            if op == "stock" {
-                crate::stock::validate(node)?;
-            }
-            if op == "processor" {
-                crate::program::verify(node, kind)?;
-                let voices = crate::program::schedules(score, kind, id, score.frames)?;
-                spec["schedules"] = serde_json::to_value(voices.events)?;
-                if voices.balance.iter().any(|b| !b.is_empty()) {
-                    spec["voice_balance"] = json!(voices.balance);
-                }
+            if op == "pact" {
+                let bundle = node["files"]["bundle"]
+                    .as_str()
+                    .context("pact bundle file")?;
+                ensure!(relative(bundle), "invalid pact bundle path");
             }
             if kind == "effects" {
                 ensure!(
-                    matches!(op, "native" | "plugin" | "patch" | "mix" | "processor"),
+                    matches!(op, "native" | "plugin" | "patch" | "mix" | "pact"),
                     "invalid insert"
                 );
                 if op == "plugin" {
@@ -501,7 +493,7 @@ fn compile_tracks(
                 spec["inputs"] = json!({port:inserts.get(id).map_or(zero,String::as_str)});
             } else {
                 ensure!(
-                    matches!(op, "native" | "stock" | "sample" | "patch" | "processor"),
+                    matches!(op, "native" | "sample" | "patch" | "pact"),
                     "invalid instrument"
                 );
                 if let Some(mut events) = midi.remove(id.as_str()) {

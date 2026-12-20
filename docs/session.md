@@ -85,8 +85,6 @@ retain their separate applied journals and dry capture.
 | `Patch` | Bus ID, optional previous slot and prepared patch | Carry compatible state through a move or [temporary bypass](#bypassing-an-insert). |
 | `Bypass` | `bypass` with the bus ID | Remove the insert and discard its history. |
 | `Meter` | Bus ID | Measure the bus for [meters](#meters) from now on. |
-| `Schedule` | Bus ID and processor events | Replace the complete [processor schedule](processors.md#rust-authoring-and-playback). |
-| `VoiceSchedule` | Bus ID, events and balance points | Replace the schedule with per-voice left and right gains, which the music library works out from each note's pan with the project's pan law. Supply strictly increasing frame positions, each with a `[left, right]` pair from 0 to 1. |
 
 ### Playback rate
 
@@ -302,11 +300,7 @@ alternative to a cold seek. It needs the same authorized, prepared session.
   Preparation uses committed target levels, scheduled events
   and the patch's declared automation. It cannot reconstruct earlier live
   gestures, transient control overrides or in-progress fader ramps.
-* Supported inserts are [scheduled processors](processors.md), `Delay` and
-  `Patch`. Trusted stateless effects can implement `clone_stateless` to
-  provide an equivalent independent instance. Custom stateful effects cannot
-  supply history yet. A nonzero contextual start fails explicitly in that
-  case. Effect objects are owned, static and downcastable via Rust `Any`.
+* Supported inserts are `Delay` and `Patch`. Trusted stateless effects can implement `clone_stateless` to provide an equivalent independent instance. Custom stateful effects cannot supply history yet. A nonzero contextual start fails explicitly in that case. Effect objects are owned, static and downcastable via Rust `Any`.
 * For stateful routes the limits are 30 minutes of prefix, 128 distinct
   nonzero entry points, 12 MiB of estimated state per point and 64 MiB
   total snapshot storage including caches and pending routes. After a
@@ -321,9 +315,7 @@ alternative to a cold seek. It needs the same authorized, prepared session.
 
 Run `cargo test --locked --test context`
 for device-free patch, delay, streaming, cancellation and cold-compatibility
-checks. The [optional typed tests](processors.md#verification) compare
-post-release and sustained windows with full-song slices, check paced
-capture and report cold and cached start latency 30 seconds into four voices.
+checks.
 
 Call `stop.stop()`. It increments the epoch
 independently of the queue and writer. The next writable block is silent.

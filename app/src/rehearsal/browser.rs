@@ -155,8 +155,8 @@ fn sample_catalog() -> bridge::Catalog {
 #[test]
 fn agent_sessions_live_under_agents_with_their_own_drafts() {
     let mut d = super::untitled::launch();
-    // Launch starts on Sounds with zero sessions and no empty chat UI.
-    assert_eq!(d.app.fl.browser.label, Label::Sounds);
+    // Launch starts on Instruments with zero sessions and no empty chat UI.
+    assert_eq!(d.app.fl.browser.label, Label::Instruments);
     assert!(d.app.agent.sessions().is_empty());
     assert!(d.app.agent.shown().is_none());
     assert!(shows(&mut d, "New session") && !shows(&mut d, "Send"));
@@ -175,7 +175,7 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     click(&mut d, "browser-new-session");
     assert!(d.app.dialog == Dialog::NewSession);
     assert!(d.app.agent.sessions().is_empty());
-    assert_eq!(d.app.fl.browser.label, Label::Sounds);
+    assert_eq!(d.app.fl.browser.label, Label::Instruments);
     d.wait(|a| !a.bridge.unsettled());
     d.frame(vec![]);
     // Click outside dismisses the modal.
@@ -209,7 +209,7 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     click(&mut d, "new-session-cancel");
     assert!(d.app.dialog == Dialog::None);
     assert!(d.app.agent.sessions().is_empty());
-    assert_eq!(d.app.fl.browser.label, Label::Sounds);
+    assert_eq!(d.app.fl.browser.label, Label::Instruments);
 
     // Creating a session from the modal picks harness, model and reasoning
     // effort inside the unified Harness popover, lists it under Agents and
@@ -298,7 +298,7 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     );
     assert!(shows(&mut d, "The kick is tighter."));
     // Choosing a category leaves the session; clicking its row brings it back.
-    click(&mut d, "browser-drums");
+    click(&mut d, "browser-audio effects");
     assert!(!shows(&mut d, "Send"));
     click(&mut d, &format!("browser-session-{second}"));
     assert_eq!(d.app.agent.shown().unwrap().id, second);
@@ -321,7 +321,7 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert!(d.app.agent.shown().unwrap().provider.is_none());
     assert!(shows(&mut d, "Offline session"));
 
-    // Deleting sessions removes them; deleting the last returns to Sounds.
+    // Deleting sessions removes them; deleting the last returns to Instruments.
     for id in [third, second] {
         right_click(&mut d, &format!("browser-session-{id}"));
         click(&mut d, &format!("browser-delete-session-{id}"));
@@ -333,54 +333,45 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     click(&mut d, &format!("browser-delete-session-{first}"));
     assert!(d.app.agent.sessions().is_empty());
     assert!(d.app.agent.shown().is_none());
-    assert_eq!(d.app.fl.browser.label, Label::Sounds);
+    assert_eq!(d.app.fl.browser.label, Label::Instruments);
     assert!(!shows(&mut d, "Send"));
 
-    // Another song starts with no sessions on Sounds.
+    // Another song starts with no sessions on Instruments.
     d.app.create_session("Temp".into(), None);
     d.frame(vec![]);
     assert_eq!(d.app.fl.browser.label, Label::Session);
     menu(&mut d, "FILE", "new");
     d.wait(|a| a.agent.sessions().is_empty() && !a.opening() && !a.reloading);
     d.frame(vec![]);
-    assert_eq!(d.app.fl.browser.label, Label::Sounds);
+    assert_eq!(d.app.fl.browser.label, Label::Instruments);
     assert_eq!(d.app.agent.draft(), ("", 0));
 }
 
 #[test]
-fn sounds_drums_and_effects_load_by_double_click_or_a_drag_onto_a_window() {
+fn instruments_and_effects_load_by_double_click_or_a_drag_onto_a_window() {
     let mut d = super::untitled::launch();
-    let rack =
-        |d: &Desktop| -> Vec<String> { data(d).view.rack.iter().map(|c| c.name.clone()).collect() };
-    assert_eq!(rack(&d), ["Sampler"]);
-    // Drums lists the Kick, Snare and Hat. A double-click adds one after
-    // the others, as ADD › Channel does.
-    click(&mut d, "browser-drums");
-    for name in ["Kick", "Snare", "Hat"] {
-        assert!(lists(&mut d, name), "{name}");
-    }
-    double_click(&mut d, "browser-item-Kick");
+    let rack_ids =
+        |d: &Desktop| -> Vec<String> { data(d).view.rack.iter().map(|c| c.id.clone()).collect() };
+    assert_eq!(rack_ids(&d), ["sampler"]);
+    // Instruments lists the empty Sampler. A double-click adds one after
+    // the others, as ADD › Channel › Sampler does.
+    assert!(lists(&mut d, "Sampler"));
+    double_click(&mut d, "browser-item-Sampler");
     d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 2);
-    assert_eq!(rack(&d), ["Sampler", "Kick"]);
-    // Instruments holds the Sampler and the Starter instrument's voices.
-    click(&mut d, "browser-instruments");
-    assert!(lists(&mut d, "Starter") && lists(&mut d, "Ripple Arp"));
-    click(&mut d, "browser-item-Starter");
-    assert!(!lists(&mut d, "Ripple Arp"));
-    // A sound dragged onto the Channel rack's first row goes in after it.
-    click(&mut d, "browser-sounds");
+    assert_eq!(rack_ids(&d), ["sampler", "sampler-2"]);
+    // A Sampler dragged onto the Channel rack's first row goes in after it.
     let rows = &d.app.fl.windows.rect(&Win::ChannelRack).unwrap();
     let sampler = at(&d, "rack-button-sampler");
     assert!(rows.contains(sampler));
-    let from = at(&d, "browser-item-Sub Bass");
+    let from = at(&d, "browser-item-Sampler");
     drag(&mut d, from, sampler);
     d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 3);
-    assert_eq!(rack(&d), ["Sampler", "Sub Bass", "Kick"]);
+    assert_eq!(rack_ids(&d), ["sampler", "sampler-3", "sampler-2"]);
     // Off the windows, a drop loads nothing.
-    let from = at(&d, "browser-item-Glass Keys");
+    let from = at(&d, "browser-item-Sampler");
     drag(&mut d, from, pos2(600., 400.));
     saved(&mut d);
-    assert_eq!(rack(&d).len(), 3);
+    assert_eq!(rack_ids(&d).len(), 3);
     // An effect dragged onto an FX slot of the Mixer loads there.
     click(&mut d, "browser-audio effects");
     let slot = at(&d, "mixer-slot-3");
@@ -498,14 +489,7 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
 fn the_current_project_lists_patterns_channels_and_changes() {
     let mut d = super::pages::open();
     click(&mut d, "browser-project");
-    for name in [
-        "Patterns",
-        "Channels",
-        "Changes",
-        "Glass",
-        "Pocket",
-        "Velvet Pad",
-    ] {
+    for name in ["Patterns", "Channels", "Changes", "Glass", "Pocket", "Pad"] {
         assert!(lists(&mut d, name), "{name}");
     }
     // A click makes a pattern current and selects a channel, and a
@@ -529,16 +513,16 @@ fn the_current_project_lists_patterns_channels_and_changes() {
 }
 
 #[test]
-fn ctrl_f_searches_sessions_sounds_the_project_and_places() {
+fn ctrl_f_searches_sessions_instruments_the_project_and_places() {
     let mut d = super::untitled::launch();
     let library = tempfile::tempdir().unwrap();
     let deep = library.path().join("Drums").join("Acoustic");
     std::fs::create_dir_all(&deep).unwrap();
-    wav(&deep.join("Kick Room.wav"));
+    wav(&deep.join("Sampler Room.wav"));
     d.app.add_place(library.path().to_owned());
     d.app.create_session(String::new(), None);
     d.frame(vec![]);
-    answered(&mut d, "Make the kick punchier", "Done.");
+    answered(&mut d, "Make the sampler punchier", "Done.");
     // Ctrl+F puts the keys in the search field, even with the browser
     // hidden.
     d.key(Key::F8, Modifiers::ALT);
@@ -546,35 +530,37 @@ fn ctrl_f_searches_sessions_sounds_the_project_and_places() {
     d.key(Key::F, Modifiers::COMMAND);
     d.frame(vec![]);
     assert!(d.app.fl.browser.open);
-    d.frame(vec![Input::Text("kick".into())]);
-    assert_eq!(d.app.fl.browser.search, "kick");
-    // It finds the session, the Kick drum and, once the folders are read,
-    // the sample deep in Places, each with where it is from.
-    d.wait(|a| a.fl.browser.search == "kick" && !a.opening());
+    d.frame(vec![Input::Text("sampler".into())]);
+    assert_eq!(d.app.fl.browser.search, "sampler");
+    // It finds the session, the Sampler category, the song's Sampler channel
+    // and, once the folders are read, the sample deep in Places, each with
+    // where it is from.
+    d.wait(|a| a.fl.browser.search == "sampler" && !a.opening());
     let start = Instant::now();
-    while !shows(&mut d, "Kick Room") {
+    while !shows(&mut d, "Sampler Room") {
         assert!(start.elapsed() < Duration::from_secs(30));
         thread::sleep(Duration::from_millis(5));
     }
     for text in [
-        "Make the kick punchier",
+        "Make the sampler punchier",
         "Agents",
-        "Kick",
-        "Drums",
-        "Kick Room",
+        "Sampler",
+        "Instruments",
+        "Current project",
+        "Sampler Room",
     ] {
         assert!(shows(&mut d, text), "{text}");
     }
-    assert!(!shows(&mut d, "Snare"));
-    // A found sound loads as it would from its label.
-    double_click(&mut d, "browser-item-Kick");
+    assert!(!shows(&mut d, "Lowpass"));
+    // A found item loads as it would from its label.
+    double_click(&mut d, "browser-item-Sampler");
     d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 2);
     // Esc in the field clears the search, and the label shows again.
     click(&mut d, "browser-search");
     d.key(Key::Escape, Modifiers::NONE);
     d.frame(vec![]);
     assert!(d.app.fl.browser.search.is_empty());
-    assert!(!shows(&mut d, "Kick Room"));
+    assert!(!shows(&mut d, "Sampler Room"));
     // A found session shows when clicked.
     let session = d.app.agent.shown().unwrap().id;
     d.app.create_session("Other".into(), None);
@@ -654,11 +640,11 @@ fn the_browser_keeps_its_places_width_and_label_across_launches() {
     let split = at(&d, "browser-split");
     drag(&mut d, split, split + vec2(20., 0.));
     let sidebar = at(&d, "browser-split").x - d.app.fl.browser.rect.left();
-    click(&mut d, "browser-drums");
+    click(&mut d, "browser-audio effects");
     drop(d);
     let mut again = start(home.path());
     assert_eq!(again.app.fl.browser.folders, [library.path().to_owned()]);
-    assert_eq!(again.app.fl.browser.label, Label::Drums);
+    assert_eq!(again.app.fl.browser.label, Label::Effects);
     assert_eq!(again.app.fl.browser.rect.width(), width + 60.);
     assert_eq!(
         at(&again, "browser-split").x - again.app.fl.browser.rect.left(),
@@ -717,7 +703,7 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     assert!(d.app.fl.browser.open);
     assert!(d.app.fl.browser.rect.width() <= 8.);
     assert!(!d.app.fl.browser.shows_session());
-    assert!(!shows(&mut d, "Glass Keys"));
+    assert!(!shows(&mut d, "Audio effects"));
     let expanded = d.app.fl.windows.rect(&Win::Playlist).unwrap();
     assert!(expanded.left() < beside.left() && expanded.width() > beside.width());
     // Reversing right within the same drag snaps back open at 300, then
@@ -757,7 +743,7 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     right_click(&mut again, "browser-edge");
     assert!(!again.app.fl.browser.collapsed);
     assert_eq!(again.app.fl.browser.rect.width(), initial);
-    assert!(shows(&mut again, "Glass Keys"));
+    assert!(shows(&mut again, "Audio effects"));
     right_click(&mut again, "browser-edge");
     assert!(again.app.fl.browser.collapsed);
 
@@ -806,8 +792,8 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
 #[test]
 fn film_the_browser() {
     // Stills of the browser for review, with PHILOOP_TRACE_DIR: a session
-    // with a reply, Drums, After Hours' current project, a Places folder
-    // and a search.
+    // with a reply, Audio effects, the fixture song's current project, a
+    // Places folder and a search.
     let mut d = super::pages::open();
     d.app.create_session(String::new(), None);
     d.frame(vec![]);
@@ -819,7 +805,7 @@ fn film_the_browser() {
     d.frame(vec![Input::PointerGone]);
     let mut film = super::pages::motion::Film("browser", 0);
     film.snap(&mut d, "");
-    click(&mut d, "browser-drums");
+    click(&mut d, "browser-audio effects");
     d.frame(vec![Input::PointerGone]);
     film.snap(&mut d, "");
     click(&mut d, "browser-project");

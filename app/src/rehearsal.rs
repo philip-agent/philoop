@@ -15,8 +15,6 @@ pub struct Probes {
     pub save_path: Option<PathBuf>,
     /// What Open chooses, in place of the file picker.
     pub open_path: Option<PathBuf>,
-    /// Where Open demo song makes After Hours, in place of Philoop's home.
-    pub demo_path: Option<PathBuf>,
     /// What the browser's Add folder… chooses, in place of the folder picker.
     pub folder_path: Option<PathBuf>,
     pub queues: Vec<Duration>,
@@ -30,7 +28,6 @@ impl Default for Probes {
             wav_path: None,
             save_path: None,
             open_path: None,
-            demo_path: None,
             folder_path: None,
             queues: vec![],
             saved: None,
@@ -42,6 +39,9 @@ struct Desktop {
     app: Studio,
     dir: TempDir,
 }
+// The song the integration tests share, laid out as the After Hours demo was.
+#[path = "../../agent/tests/fixture/mod.rs"]
+mod fixture;
 mod fixtures;
 
 /// Where a hand holds the mouse button while a test turns a knob or fader
@@ -255,7 +255,7 @@ impl Desktop {
         let path = &self.app.song.as_ref().unwrap().workspace;
         let mut s =
             Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
-        s.prepare(128, Output::Manual, philoop::starter::registry())
+        s.prepare(128, Output::Manual, philoop_music::Registry::default())
             .unwrap();
         let v = s.status();
         s.command(json!({"op":"play","context":true,"epoch":v["epoch"],"version":v["version"],"expected":v["token"],"visits":[range],"repeat":true}))
@@ -267,8 +267,13 @@ impl Desktop {
     fn pattern_loop(&self, pattern: &str, frames: usize) -> Vec<[f32; 2]> {
         let path = &self.app.song.as_ref().unwrap().workspace;
         let mut s = Session::open_native(path, "check", philoop_music::Stop::default()).unwrap();
-        s.prepare_pattern(pattern, 128, Output::Manual, philoop::starter::registry())
-            .unwrap();
+        s.prepare_pattern(
+            pattern,
+            128,
+            Output::Manual,
+            philoop_music::Registry::default(),
+        )
+        .unwrap();
         let state = s.status();
         s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
             "version":state["version"],"expected":state["token"]}))
@@ -284,7 +289,7 @@ impl Desktop {
             v["token"].as_str().unwrap(),
             0,
             stop,
-            philoop::starter::registry(),
+            philoop_music::Registry::default(),
         )
         .unwrap()
     }
@@ -298,43 +303,6 @@ fn compare(actual: &[[f32; 2]], reference: &[[f32; 2]]) {
         peak = peak.max(error);
     }
     eprintln!("{} frames, maximum absolute error {peak}", actual.len());
-}
-
-#[test]
-fn starter_instrument_and_track_insert_use_their_own_inputs() {
-    let mut dry = Desktop::open("starter-dry", Output::Manual);
-    let before = dry.reference();
-    assert!(before.iter().all(|f| f[0] == 0.375));
-    assert!(before.iter().any(|f| f[1].abs() > 0.1));
-    dry.space();
-    compare(&dry.pull(before.len()), &before);
-
-    let mut d = Desktop::open("starter-insert", Output::Manual);
-    let expected = d.reference();
-    assert!(expected.iter().all(|f| f[0] == 0.));
-    assert!(expected.iter().zip(&before).all(|(a, b)| a[1] == b[1]));
-    d.space();
-    compare(&d.pull(expected.len()), &expected);
-}
-
-#[test]
-fn starter_insert_with_events_never_silently_drops_the_performance() {
-    let mut d = Desktop::open("starter-events", Output::Manual);
-    assert_eq!(
-        d.inspect(|s| s.snapshot()["score"]["effects"]["insert"]["events"]
-            .as_array()
-            .unwrap()
-            .len()),
-        2
-    );
-    d.space();
-    let error = d.wait_for_error();
-    assert!(
-        error.contains("effect insert") && error.contains("events"),
-        "{error}"
-    );
-    assert!(!d.app.playing);
-    assert!(!d.inspect(|s| s.prepared()));
 }
 
 #[test]
@@ -566,7 +534,6 @@ mod editing;
 mod fl;
 mod keys;
 mod pages;
-mod processors;
 mod shutdown;
 mod sync;
 mod timing;
@@ -574,6 +541,7 @@ mod untitled;
 // One file for each window module's rehearsals.
 mod channel;
 mod mixer;
+mod pact;
 mod playlist;
 mod rack;
 mod roll;
@@ -618,8 +586,8 @@ fn tail_survives_unrelated_level_and_erase_undo_keeps_waveform() {
     let reference = d.reference();
     d.space();
     compare(&d.pull(46800), &reference[..46800]);
-    // The Keys' echo rings on, hard left, while the musician rides the
-    // Reference insert, hard right.
+    // The Keys Sampler's tone rings on past its note, hard left, while the
+    // musician rides the Reference insert, hard right.
     d.grab();
     d.ride("2", 0.32);
     let tail = d.pull(19200);
@@ -661,8 +629,9 @@ fn a_clip_after_the_end_extends_a_growing_song() {
     let song = d.app.song.as_ref().unwrap();
     assert_eq!((song.frames, song.room), (96000, 16 * 96000));
     // A kick in Pattern 1, and its clip on bar 12, well after the end.
-    d.app
-        .fl_edit_later(json!({"op":"add_channel","kind":"sampler","voice":"Kick"}));
+    let kick = d.dir.path().join("Kick.wav");
+    fixture::write_sound(&kick, "Kick").unwrap();
+    d.app.fl_edit_later(json!({"op":"add_channel","file":kick}));
     d.saved();
     for cmd in [
         json!({"op":"notes","pattern":"pattern-1","set":{"one":

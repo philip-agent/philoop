@@ -375,6 +375,29 @@ fn execute() -> Result<String> {
             let req = serde_json::from_str(&first_message(LINE_LIMIT)?)?;
             run(req)
         }
+        Some("plugin-probe") => {
+            // Bounded disposable probe worker used by PluginCatalog::scan_with_worker.
+            // Wait for EOF on stdin so the parent's job object / rlimits are active
+            // before loading any third-party dynamic library.
+            let mut sink = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut sink);
+            let mut args = std::env::args_os().skip(2);
+            let module = std::path::PathBuf::from(args.next().context("missing plugin path")?);
+            let index: u32 = args
+                .next()
+                .context("missing plugin index")?
+                .to_string_lossy()
+                .parse()
+                .context("invalid plugin index")?;
+            let result_path =
+                std::path::PathBuf::from(args.next().context("missing probe result path")?);
+            let payload = match philoop_engine::plugin::probe(&module, index) {
+                Ok(desc) => json!({ "ok": desc.to_probe_json() }),
+                Err(err) => json!({ "error": format!("{err:#}") }),
+            };
+            std::fs::write(&result_path, serde_json::to_vec(&payload)?)?;
+            Ok(String::new())
+        }
         _ => bail!("expected devices, run or process"),
     }
 }

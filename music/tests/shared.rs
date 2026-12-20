@@ -1,8 +1,24 @@
 //! A shared request applies only to newly created workspace and saved files.
 use anyhow::Result;
-use philoop_music::{project, render, save_workspace, starter, Registry};
+use philoop_music::{project, render, save_workspace, Registry};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
+
+/// A synthetic mono take: a rising ramp at 48 kHz.
+fn take(path: &Path) -> Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(path, spec)?;
+    for i in 0..1024 {
+        w.write_sample((i + 1) as f32 / 1024.)?;
+    }
+    w.finalize()?;
+    Ok(())
+}
 
 fn same_access(path: &Path, reference: &Path) -> Result<()> {
     let permissions = fs::metadata(path)?.permissions();
@@ -26,8 +42,9 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let d = tempfile::tempdir()?;
     let root = d.path();
     let db = root.join("session.phlp");
-    let source = root.join("Starter.rs");
-    fs::write(&source, starter::SOURCE)?;
+    let source = root.join("take.wav");
+    take(&source)?;
+    let bytes = fs::read(&source)?;
     let ordinary = root.join("ordinary");
     fs::write(&ordinary, "new file")?;
     let before = fs::metadata(&source)?.permissions();
@@ -35,10 +52,10 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let v = project(
         &db,
         json!({"op":"create","shared":true,
-            "files":{"Starter.rs":philoop_engine::batch::sha(&source)?},"score":{
-            "tracks":{"backing":{"instruments":["01"]}},
-            "instruments":{"01":{"op":"native","source":"Starter.rs","params":{"voice":"Keys","delay":20000}}},
-            "notes":{"n":{"instrument":"01","pitch":69,"velocity":110,"span":[{"beat":beat},512]}}
+            "files":{"take.wav":philoop_engine::batch::sha(&source)?},"score":{
+            "tracks":{"backing":{}},
+            "takes":{"t":"take.wav"},
+            "clips":{"n":{"take":"t","span":[{"beat":beat},512]}}
         }}),
     )?;
     // No loose origin JSON files are created beside the workspace.
@@ -52,14 +69,16 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     let reopened = copy_dir.path().join("saved.phlp");
     let b = save_workspace(&db, &reopened, false, true)?;
     assert_eq!(b["score"], v["score"]);
+    let heard = render(
+        &db,
+        v["token"].as_str().unwrap(),
+        0,
+        1024,
+        Registry::default(),
+    )?;
+    assert!(heard.iter().flatten().any(|x| *x != 0.));
     assert_eq!(
-        render(
-            &db,
-            v["token"].as_str().unwrap(),
-            0,
-            1024,
-            Registry::default()
-        )?,
+        heard,
         render(
             &reopened,
             b["token"].as_str().unwrap(),
@@ -70,12 +89,12 @@ fn new_shared_workspace_and_saved_copy_leave_existing_files_alone() -> Result<()
     );
     same_access(&db, &ordinary)?;
     same_access(&reopened, &copy_ordinary)?;
-    same_access(&copy_dir.path().join("Starter.rs"), &copy_ordinary)?;
+    same_access(&copy_dir.path().join("take.wav"), &copy_ordinary)?;
 
     // Refuses to clobber an occupied file when overwrite is false.
     assert!(save_workspace(&db, &source, false, true).is_err());
     assert_eq!(before, fs::metadata(&source)?.permissions());
-    assert_eq!(fs::read_to_string(&source)?, starter::SOURCE);
+    assert_eq!(fs::read(&source)?, bytes);
 
     // Overwriting an existing saved song succeeds atomically and preserves access.
     let edited = project(

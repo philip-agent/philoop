@@ -198,6 +198,24 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                 // Never copy compiler artifacts and executable bytes to the GUI.
                 data["score"][kind][id] =
                     json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
+                if kind == "effects" {
+                    for k in ["gain", "cutoff_hz"] {
+                        if let Some(v) = node.get(k) {
+                            data["score"][kind][id][k] = v.clone();
+                        }
+                    }
+                }
+                if node["op"] == "pact" {
+                    if let Some(s) = node.get("state") {
+                        data["score"][kind][id]["state"] = s.clone();
+                    }
+                    if let Some(v) = node.get("view") {
+                        data["score"][kind][id]["view"] = v.clone();
+                    }
+                    if let Some(f) = node.get("files") {
+                        data["score"][kind][id]["files"] = f.clone();
+                    }
+                }
                 if kind == "instruments" && node["op"] == "processor" {
                     // Pass through only the UI's numeric control declarations.
                     // Scheduled pitch and gate are written by the note lane.
@@ -236,6 +254,11 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                         let missing = inst["source"]
                             .as_str()
                             .is_none_or(|src| !root.join(src).is_file());
+                        row.missing = missing;
+                    } else if inst["op"] == "pact" {
+                        let missing = inst["files"]["bundle"]
+                            .as_str()
+                            .is_none_or(|b| !root.join(b).is_file());
                         row.missing = missing;
                     }
                 }
@@ -857,7 +880,7 @@ fn the_playlist_view_follows_the_tempo_map_and_fl_studios_model() -> Result<()> 
             "2":{"mute":true,"gain":0.5}
         },
         "effects":{"warm":{"op":"patch","graph":{"nodes":{},"outputs":[]}}},
-        "instruments":{"keys":{"op":"stock"}},
+        "instruments":{"keys":{"op":"native","source":"Keys.rs"}},
         "takes":{"Kick":"kick.wav"},
         "clips":{"loop":{"take":"Kick","span":[0,24000],"lane":3,"track":"2"}},
         "playlist":{

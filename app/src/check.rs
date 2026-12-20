@@ -7,18 +7,14 @@ use std::time::{Duration, Instant};
 pub fn desktop() -> Result<()> {
     let mut args = std::env::args_os().skip(2);
     let Some(workspace) = args.next() else {
-        bail!("Supply a workspace or --demo")
+        bail!("Supply a workspace")
     };
-    let open = if workspace == "--demo" {
-        json!({"op":"demo","playlist":true})
-    } else {
-        let path = PathBuf::from(workspace);
-        ensure!(
-            path.is_file() && philoop::is_song_path(&path),
-            "Supply a workspace"
-        );
-        json!({"op":"open","path":path})
-    };
+    let path = PathBuf::from(workspace);
+    ensure!(
+        path.is_file() && philoop::is_song_path(&path),
+        "Supply a workspace"
+    );
+    let open = json!({"op":"open","path":path});
     let ctx = Context::default();
     let mut app = Studio::start(&ctx, open, philoop_music::Output::Manual)?;
     let mut play = false;
@@ -35,11 +31,6 @@ pub fn desktop() -> Result<()> {
                     .parse()?)
             };
             repeat = Some([next()?, next()?]);
-        } else if option == "--authorize" {
-            let Some(id) = args.next() else {
-                bail!("Missing approved identity")
-            };
-            app.bridge.grants.allow(&id.to_string_lossy())?
         } else {
             bail!("Unexpected option")
         }

@@ -37,6 +37,44 @@ impl Processor for Kernel {
     }
 }
 
+/// A caller-supplied test instrument for a channel. Each note holds its
+/// velocity as a level and rings on for a twentieth of a second after it.
+struct Synth;
+impl Processor for Synth {
+    fn voice(
+        &self,
+        _: &Value,
+        _: &str,
+        n: &Value,
+        _: [u64; 2],
+        rate: u32,
+        _: u64,
+    ) -> Result<(Arc<dyn Voice>, u64)> {
+        let velocity = n["velocity"].as_f64().unwrap_or_default();
+        Ok((Arc::new(Tone(velocity as f32 / 127.)), u64::from(rate / 20)))
+    }
+    fn effect(&self, _: &Value, _: u32, _: u64) -> Result<Option<Box<dyn Effect>>> {
+        Ok(None)
+    }
+}
+
+/// A mono 48 kHz WAV and its pin.
+fn wav(dir: &Path, name: &str, samples: impl IntoIterator<Item = f32>) -> Result<String> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let path = dir.join(name);
+    let mut w = hound::WavWriter::create(&path, spec)?;
+    for x in samples {
+        w.write_sample(x)?;
+    }
+    w.finalize()?;
+    philoop_engine::batch::sha(&path)
+}
+
 fn fixture(root: &Path, n: usize) -> Result<()> {
     std::fs::write(root.join("tone.txt"), PROCESSOR)?;
     let mut notes = json!({});
@@ -235,20 +273,25 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
         "{:x}",
         Sha256::digest(std::fs::read(root.join("kick.wav"))?)
     );
+    // The piano is a caller-supplied instrument, as a host registers one.
+    std::fs::write(root.join("piano.rs"), "caller-supplied test piano")?;
+    let piano = philoop_engine::batch::sha(&root.join("piano.rs"))?;
+    let mut registry = Registry::default();
+    registry.register(&piano, Arc::new(Synth));
     let path = root.join("w.phlp");
     let channel = |name: &str, position: u64, volume: f64, pan: f64| json!({"name":name,"position":position,"volume":volume,"pan":pan,"mute":false,"solo":false});
     // At 120 BPM a bar lasts 96000 frames. The riff's note lasts a quarter
     // second, and the kick lands an octave up on the second bar.
     let view = philoop_music::project(
         &path,
-        json!({"op":"create","files":{"kick.wav":kick},"score":{
+        json!({"op":"create","files":{"kick.wav":kick,"piano.rs":piano},"score":{
             "tempo":[[0,120]],
             "tracks":{
                 "1":{"name":"Keys","instruments":["piano"],"gain":0.5,"pan":0.25},
                 "2":{"name":"Drums","gain":0.8},
                 "backing":{"gain":0.9}
             },
-            "instruments":{"piano":{"op":"stock","params":{"wave":"triangle","release":0.05}}},
+            "instruments":{"piano":{"op":"native","source":"piano.rs"}},
             "takes":{"Kick":"kick.wav"},
             "playlist":{
                 "channels":{
@@ -274,7 +317,7 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
         }}),
     )?;
     let token = view["token"].as_str().unwrap();
-    let song = philoop_music::render(&path, token, 0, 192000, Registry::default())?;
+    let song = philoop_music::render(&path, token, 0, 192000, registry.clone())?;
     let same = |heard: &[[f32; 2]], played: &[[f32; 2]]| {
         assert_eq!(heard.len(), played.len());
         for (i, (a, b)) in heard.iter().zip(played).enumerate() {
@@ -293,12 +336,11 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
         pan: -40,
         ..Default::default()
     };
-    let registry = Registry::default();
     assert!(s.audition_note(0, &riff, &registry).is_err());
     // A sink is enough. Only the note's instrument or sample loads.
     s.prepare_audition(128, Output::Manual)?;
-    // The synth: a quarter second and its release, at the channel's level
-    // and the faders of its insert and Master.
+    // The instrument: a quarter second and its release, at the channel's
+    // level and the faders of its insert and Master.
     assert!(s.audition_note(0, &riff, &registry)?);
     assert!(!s.prepared());
     same(&s.pull(14400)?, &song[..14400]);
@@ -329,7 +371,7 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
     };
     assert!(s.audition_note(0, &stray, &registry).is_err());
     // A song prepared for playback plays the same note.
-    s.prepare(128, Output::Manual, Registry::default())?;
+    s.prepare(128, Output::Manual, registry.clone())?;
     assert!(s.audition_note(0, &riff, &registry)?);
     same(&s.pull(14400)?, &song[..14400]);
     // A fresh Session hears the same Sampler note via prepare_audition alone.
@@ -354,21 +396,27 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
 fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     use std::time::Duration;
     let dir = tempfile::tempdir()?;
+    // Synthetic takes: a falling ramp for the Piano, a square burst for Low.
+    let files = json!({
+        "piano.wav":wav(dir.path(), "piano.wav", (0..2400).map(|i| 0.5 - i as f32 / 4800.))?,
+        "low.wav":wav(dir.path(), "low.wav", (0..4800).map(|i| if i % 100 < 50 { 0.3 } else { -0.3 }))?
+    });
     let score = |placements: Value, pitch: u8, volume: f64, lanes: Value| {
         let channel = |name: &str, position: u64, volume: f64| json!({"name":name,"position":position,"volume":volume,"pan":0.0,"mute":false,"solo":false});
         json!({
             "tempo":[[0,120]],
             "tracks":{
-                "1":{"name":"Keys","instruments":["piano"],"gain":0.5},
-                "2":{"name":"Bass","instruments":["low"],"gain":0.4,"mute":true},
+                "1":{"name":"Keys","gain":0.5},
+                "2":{"name":"Bass","gain":0.4,"mute":true},
                 "backing":{"gain":0.8}
             },
-            "instruments":{
-                "piano":{"op":"stock","params":{"wave":"triangle"}},
-                "low":{"op":"stock","params":{"wave":"square"}}
-            },
+            "takes":{"Piano":"piano.wav","Low":"low.wav"},
             "playlist":{
                 "channels":{"piano":channel("Piano", 0, volume),"low":channel("Low", 1, 1.0)},
+                "samplers":{
+                    "piano":{"track":"1","take":"Piano","frames":2400},
+                    "low":{"track":"2","take":"Low","frames":4800}
+                },
                 "patterns":{
                     // A pattern holds notes for any channels.
                     "riff":{"name":"Riff","events":{
@@ -384,7 +432,10 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
         })
     };
     let create = |name: &str, score: Value| {
-        philoop_music::project(&dir.path().join(name), json!({"op":"create","score":score}))
+        philoop_music::project(
+            &dir.path().join(name),
+            json!({"op":"create","files":files,"score":score}),
+        )
     };
     let render = |name: &str, token: &Value| {
         philoop_music::render(

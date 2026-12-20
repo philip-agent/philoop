@@ -68,20 +68,8 @@ pub struct Levels {
 }
 
 #[derive(Default, Clone)]
-pub struct Registry(BTreeMap<String, Arc<dyn Processor>>, BTreeSet<String>);
+pub struct Registry(BTreeMap<String, Arc<dyn Processor>>);
 impl Registry {
-    /// Allow this exact isolated compiled image and source declaration for preparation.
-    pub fn authorize(&mut self, identity: &str) {
-        self.1.insert(identity.to_owned());
-    }
-    pub(crate) fn check(&self, node: &Value) -> Result<()> {
-        let id = node["identity"].as_str().context("processor identity")?;
-        ensure!(
-            self.1.contains(id),
-            "authorize compiled processor {id} before playback"
-        );
-        Ok(())
-    }
     pub fn register(&mut self, sha256: &str, processor: Arc<dyn Processor>) {
         self.0.insert(sha256.into(), processor);
     }
@@ -94,7 +82,6 @@ impl Registry {
             .0
             .get(digest)
             .cloned()
-            .or_else(|| crate::starter::resolve(digest))
             .with_context(|| format!("no native processor registered for {name} ({digest})"))?;
         processor.admit(spec, &score.files)?;
         Ok(processor)
@@ -121,7 +108,7 @@ pub struct Audio {
     /// Each channel's bus after its instrument or Sampler, with its level.
     channels: BTreeMap<String, (u64, [f32; 2])>,
     instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
-    scheduled: BTreeMap<(String, String), Vec<u64>>,
+    pact_instruments: BTreeSet<String>,
     racks: BTreeMap<String, Rack>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
@@ -182,6 +169,80 @@ pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<Patch>> {
 }
 
 impl Audio {
+    fn load_pact_bundle(
+        &self,
+        score: &Score,
+        spec: &Value,
+    ) -> Result<philoop_engine::pact::spec::PluginBundle> {
+        let name = spec["files"]["bundle"]
+            .as_str()
+            .context("expected PACT bundle path")?;
+        let expected = score.files[name]
+            .as_str()
+            .with_context(|| format!("unverified PACT bundle pin for {name}"))?;
+        let source = self.root.join(name).canonicalize()?;
+        ensure!(
+            source.starts_with(&self.root),
+            "PACT bundle escapes workspace"
+        );
+        let actual = philoop_engine::batch::sha(&source)?;
+        ensure!(actual == expected, "workspace PACT bundle changed: {name}");
+        philoop_engine::pact::load_bundle(&source)
+    }
+
+    fn pact_timeline_events(
+        &self,
+        score: &Score,
+        instrument_key: &str,
+        spec: &Value,
+    ) -> Result<Vec<philoop_engine::pact::TimelineEvent>> {
+        use philoop_engine::pact::{spec::Event, TimelineEvent};
+        let mut events = if let Some(raw) = spec.get("events") {
+            philoop_engine::pact::parse_midi_events(raw)?
+        } else {
+            Vec::new()
+        };
+        let mut next_nid = 1i32;
+        if let Some(notes) = score.raw["notes"].as_object() {
+            for (_, v) in notes {
+                if v["instrument"].as_str() != Some(instrument_key) {
+                    continue;
+                }
+                let [start, stop] = score.span(&v["span"])?;
+                let pitch = v["pitch"].as_u64().context("note pitch")? as u8;
+                let velocity = v["velocity"].as_u64().context("note velocity")? as u8;
+                let release = v["release"].as_u64().unwrap_or(0) as u8;
+                let channel = v["channel"].as_u64().unwrap_or(0) as u8;
+                let note_id = next_nid;
+                next_nid = next_nid.saturating_add(1);
+                events.push(TimelineEvent {
+                    frame: start,
+                    event: Event::NoteOn {
+                        frame: 0,
+                        channel,
+                        key: pitch,
+                        note_id,
+                        velocity: f64::from(velocity) / 127.0,
+                    },
+                });
+                if stop < score.horizon() {
+                    events.push(TimelineEvent {
+                        frame: stop,
+                        event: Event::NoteOff {
+                            frame: 0,
+                            channel,
+                            key: pitch,
+                            note_id,
+                            velocity: f64::from(release) / 127.0,
+                        },
+                    });
+                }
+            }
+        }
+        philoop_engine::pact::sort_timeline_events(&mut events);
+        Ok(events)
+    }
+
     fn id(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -295,7 +356,7 @@ impl Audio {
             custom_sends: false,
             channels: BTreeMap::new(),
             instruments: BTreeMap::new(),
-            scheduled: BTreeMap::new(),
+            pact_instruments: BTreeSet::new(),
             racks: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
@@ -353,22 +414,6 @@ impl Audio {
             score.output
         );
         score.validate_layout()?;
-        // Bound aggregate memory and fuel before initializing any processor.
-        let mut instances = 0u64;
-        for (id, track) in crate::arrange::rows(raw, "tracks")? {
-            if stem.is_some_and(|(name, _)| name != id) {
-                continue;
-            }
-            for kind in ["instruments", "effects"] {
-                for id in crate::arrange::names(track, kind)? {
-                    let node = &raw[kind][id];
-                    if node["op"] == "processor" {
-                        instances += node["voices"].as_u64().context("voice count")?;
-                        ensure!(instances <= 32, "more than 32 isolated processor instances");
-                    }
-                }
-            }
-        }
         let mut a = Self::reference(score.rate, root, block, output, stop)?;
         let mut edits = vec![];
         let mut tracks = score.track_ids();
@@ -387,10 +432,9 @@ impl Audio {
                 .count()
         };
         // A small reserve for Playlist insertions cannot crowd out any
-        // existing route. Include the sum tree, strip DSP, channel and voice buses.
+        // existing route. Include the sum tree, strip DSP and channel buses.
         let used = tracks.len() * 2
             + dsp_buses
-            + instances as usize
             + tracks
                 .iter()
                 .map(|id| {
@@ -577,10 +621,6 @@ impl Audio {
                     ramp: 0,
                 });
             }
-            if spec["op"] == "processor" {
-                self.install(score, registry, ("effects", key), bus, edits)?;
-                continue;
-            }
             let effect: Box<dyn Effect> = match spec["op"].as_str() {
                 Some("native") => registry
                     .find(score, spec)
@@ -593,6 +633,23 @@ impl Audio {
                         p.bypass();
                     }
                     p
+                }
+                Some("pact") => {
+                    let bundle = self
+                        .load_pact_bundle(score, spec)
+                        .with_context(|| format!("effect {key}"))?;
+                    let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+                    Box::new(
+                        philoop_engine::pact::PactEffect::open(
+                            &bundle,
+                            score.rate,
+                            spec.get("state"),
+                            spec.get("params"),
+                            bpm,
+                            !fx_on,
+                        )
+                        .with_context(|| format!("effect {key}"))?,
+                    )
                 }
                 _ => bail!("effect {key}: unsupported {}", spec["op"]),
             };
@@ -629,17 +686,10 @@ impl Audio {
                 self.channels.insert(key.into(), (dest, level));
             }
             match spec["op"].as_str() {
-                Some("processor") => {
-                    self.install(score, registry, ("instruments", key), dest, edits)?
-                }
                 Some("patch") => edits.push(Edit::Insert {
                     id: dest,
                     effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
                 }),
-                Some("stock") => {
-                    self.instruments
-                        .insert(key.into(), (dest, Arc::new(crate::stock::Stock)));
-                }
                 Some("native") => {
                     ensure!(
                         spec.get("events")
@@ -660,6 +710,29 @@ impl Audio {
                 Some("sample") => self
                     .sample(score, spec, dest, 1., edits)
                     .with_context(|| format!("instrument {key}"))?,
+                Some("pact") => {
+                    let bundle = self
+                        .load_pact_bundle(score, spec)
+                        .with_context(|| format!("instrument {key}"))?;
+                    let events = self
+                        .pact_timeline_events(score, key, spec)
+                        .with_context(|| format!("instrument {key}"))?;
+                    let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+                    let inst = philoop_engine::pact::PactInstrument::open(
+                        &bundle,
+                        score.rate,
+                        events,
+                        spec.get("state"),
+                        spec.get("params"),
+                        bpm,
+                    )
+                    .with_context(|| format!("instrument {key}"))?;
+                    edits.push(Edit::Insert {
+                        id: dest,
+                        effect: Box::new(inst),
+                    });
+                    self.pact_instruments.insert(key.into());
+                }
                 _ => bail!("instrument {key}: unsupported {}", spec["op"]),
             }
         }
@@ -702,41 +775,8 @@ impl Audio {
         }
         Ok(())
     }
-    fn install(
-        &mut self,
-        score: &Score,
-        registry: &Registry,
-        (kind, key): (&str, &str),
-        dest: u64,
-        edits: &mut Vec<Edit>,
-    ) -> Result<()> {
-        let node = &score.raw[kind][key];
-        registry
-            .check(node)
-            .with_context(|| format!("{kind}/{key}"))?;
-        let program = crate::program::restore(node)?;
-        let mut ids = vec![];
-        let voices = crate::program::schedules(score, kind, key, score.horizon())?;
-        for (events, balance) in voices.events.into_iter().zip(voices.balance) {
-            let id = if kind == "effects" {
-                dest
-            } else {
-                self.bus(Some(dest), [1.; 2], edits)
-            };
-            let effect = Box::new(
-                program
-                    .scheduled(score.rate, events)?
-                    .with_balance(balance)?,
-            );
-            edits.push(Edit::Insert { id, effect });
-            ids.push(id);
-        }
-        self.scheduled.insert((kind.into(), key.into()), ids);
-        Ok(())
-    }
-    // Only routed native and stock instruments create individual hits.
-    // Compiled instruments use their schedules. A disconnected alternative
-    // stays in the score and has no destination, even on a live note edit.
+    // Only routed native instruments create individual hits. A disconnected
+    // alternative stays in the score and has no destination on a live edit.
     fn direct_voice(&self, score: &Score, key: &str) -> Result<bool> {
         let inst = score.raw["notes"][key]["instrument"]
             .as_str()
@@ -844,6 +884,12 @@ impl Audio {
             }),
             "dsp" => self.dsp.contains_key(id) || !self.tracks.contains_key(id),
             "sends" => self.custom_sends || !self.tracks.contains_key(id),
+            "notes" => {
+                self.pact_instruments.is_empty()
+                    || score.raw["notes"][id]["instrument"]
+                        .as_str()
+                        .is_some_and(|inst| !self.pact_instruments.contains(inst))
+            }
             _ => true,
         })
     }
@@ -1040,44 +1086,12 @@ impl Audio {
             }
             dsp_updates.push((id.clone(), new_spec));
         }
-        for ((kind, id), buses) in &self.scheduled {
-            if keys.contains(&(kind.clone(), id.clone()))
-                || (kind == "instruments" && keys.contains(&("schedules".into(), id.clone())))
-            {
-                let voices = crate::program::schedules(score, kind, id, score.horizon())?;
-                for ((&id, events), balance) in buses.iter().zip(voices.events).zip(voices.balance)
-                {
-                    edits.push(Edit::VoiceSchedule {
-                        id,
-                        events,
-                        balance,
-                    });
-                }
-            }
-        }
-        // Stock voices are stateless functions of note age. Replace the
-        // affected hits at their original spans, including active releases.
-        // The control thread builds the replacement once per affected hit.
-        for (kind, inst) in keys {
-            if kind == "instruments"
-                && score.raw[kind][inst]["op"] == "stock"
-                && self.instruments.contains_key(inst)
-            {
-                for (note, row) in crate::arrange::rows(&score.raw, "notes")? {
-                    if row["instrument"] == *inst && !keys.contains(&("notes".into(), note.clone()))
-                    {
-                        edits.push(Edit::Put(self.hit(score, "notes", note)?));
-                    }
-                }
-            }
-        }
         for (kind, key) in keys {
             if matches!(
                 kind.as_str(),
                 "tracks"
                     | "instruments"
                     | "effects"
-                    | "schedules"
                     | "rack"
                     | "channels"
                     | "dsp"
@@ -1243,13 +1257,69 @@ impl Audio {
         let stop = crate::playlist::frame(&score.raw, score.rate, end)?;
         ensure!(start < stop, "That note is shorter than a frame");
         let spec = &score.raw["instruments"][&n.channel];
+        if spec["op"] == "pact" {
+            let bundle = self
+                .load_pact_bundle(score, spec)
+                .with_context(|| format!("instrument {}", n.channel))?;
+            let dur = stop - start;
+            let tail = u64::from(bundle.manifest.tail_samples)
+                .min(u64::from(score.rate) * 2)
+                .max(u64::from(score.rate) / 10);
+            let total = dur.saturating_add(tail).min(u64::from(score.rate) * 8) as usize;
+            let events = vec![
+                philoop_engine::pact::TimelineEvent {
+                    frame: 0,
+                    event: philoop_engine::pact::spec::Event::NoteOn {
+                        frame: 0,
+                        channel: n.color,
+                        key: n.pitch,
+                        note_id: 1,
+                        velocity: f64::from(n.velocity) / 127.0,
+                    },
+                },
+                philoop_engine::pact::TimelineEvent {
+                    frame: dur,
+                    event: philoop_engine::pact::spec::Event::NoteOff {
+                        frame: 0,
+                        channel: n.color,
+                        key: n.pitch,
+                        note_id: 1,
+                        velocity: f64::from(n.release) / 127.0,
+                    },
+                },
+            ];
+            let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+            let mut inst = philoop_engine::pact::PactInstrument::open(
+                &bundle,
+                score.rate,
+                events,
+                spec.get("state"),
+                spec.get("params"),
+                bpm,
+            )?;
+            let mut samples = Vec::with_capacity(total);
+            for frame in 0..total {
+                samples.push(inst.tick(frame as u64, [0.0, 0.0]));
+            }
+            struct RenderedVoice(Vec<[f32; 2]>);
+            impl Voice for RenderedVoice {
+                fn sample(&self, age: u64) -> [f32; 2] {
+                    self.0.get(age as usize).copied().unwrap_or([0.0, 0.0])
+                }
+            }
+            self.solo(
+                epoch,
+                Source::Voice(Arc::new(RenderedVoice(samples))),
+                total as u64,
+                level(1.),
+            )?;
+            return Ok(true);
+        }
         let p: Arc<dyn Processor> = match spec["op"].as_str() {
-            Some("stock") => Arc::new(crate::stock::Stock),
             Some("native") => registry
                 .find(score, spec)
                 .with_context(|| format!("instrument {}", n.channel))?,
-            // A compiled instrument plays whole schedules, never one note.
-            _ => bail!("A compiled instrument cannot play a single note yet"),
+            _ => bail!("instrument {} cannot audition a single note", n.channel),
         };
         let row = serde_json::json!({
             "instrument": n.channel,

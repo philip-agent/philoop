@@ -102,15 +102,9 @@ fn menu_item(d: &mut Desktop, channel: &str, item: &str) {
     click(d, &format!("rack-menu-{item}"));
 }
 
-pub(super) fn lock_writer(d: &Desktop) -> rusqlite::Connection {
-    let db = rusqlite::Connection::open(d.workspace()).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    db
-}
-
 /// Drags the Channel rack's corner as a musician does in FL Studio, so
 /// it is `width` by `height` points.
-pub(super) fn grow(d: &mut Desktop, width: f32, height: f32) {
+fn grow(d: &mut Desktop, width: f32, height: f32) {
     d.frame(vec![]);
     let r = d.app.fl.windows.rect(&Win::ChannelRack).unwrap();
     let from = r.max - vec2(3., 3.);
@@ -134,7 +128,7 @@ pub(super) fn grow(d: &mut Desktop, width: f32, height: f32) {
     );
 }
 
-/// After Hours with Pocket current and a rack showing all its channels.
+/// The fixture song with Pocket current and a rack showing all its channels.
 fn pocket() -> Desktop {
     let mut d = pages::open();
     d.app.select_pattern("pocket");
@@ -156,7 +150,7 @@ fn auditioned(d: &Desktop, channel: &str, frames: usize) -> Vec<[f32; 2]> {
         pan: 0,
         ..Default::default()
     };
-    let registry = philoop::starter::registry();
+    let registry = philoop_music::Registry::default();
     assert!(s.audition_note(0, &note, &registry).unwrap());
     let audio = s.pull(frames).unwrap();
     assert!(audio.iter().any(|x| x[0].abs() > 0.01));
@@ -209,9 +203,9 @@ fn each_row_is_laid_out_as_in_fl_studio() {
         assert!(points[0].y > last, "{id}");
         last = points[0].y;
     }
-    // Each channel's mixer track: 1 to 7, as After Hours routes them.
+    // Each channel's mixer track: 1 to 7, as the fixture song routes them.
     let shown = texts(&mut d);
-    for (name, insert) in [("Kick", "1"), ("Glass Keys", "4"), ("Ripple Arp", "7")] {
+    for (name, insert) in [("Kick", "1"), ("Keys", "4"), ("Pluck", "7")] {
         assert!(shown.iter().any(|t| t == name), "{name}");
         assert!(shown.iter().any(|t| t == insert), "{insert}");
     }
@@ -567,7 +561,7 @@ fn the_mute_light_mutes_and_solos_like_fl_studio() {
     assert_eq!((row(&d, "kick").mute, row(&d, "kick").solo), (true, false));
     let muted = d.reference();
     assert!(muted != original);
-    // Shift+click locks Velvet Pad so solo-by-muting leaves it untouched.
+    // Shift+click locks Pad so solo-by-muting leaves it untouched.
     let t = token(&d);
     pause(&mut d);
     shift_click(&mut d, "rack-light-pad");
@@ -601,7 +595,7 @@ fn the_mute_light_mutes_and_solos_like_fl_studio() {
     settle(&mut d, &t);
     assert_eq!(mutes(&d), [true, false, false, false, false, false, false]);
     assert!(d.reference() == muted);
-    // Shift+click unlocks Velvet Pad.
+    // Shift+click unlocks Pad.
     let t = token(&d);
     pause(&mut d);
     shift_click(&mut d, "rack-light-pad");
@@ -793,24 +787,6 @@ fn the_channel_button_opens_previews_and_has_fl_studios_menu() {
     );
     d.frame(vec![]);
     assert_eq!(d.app.fl.channel, "big-kick-2");
-    // Cloning an instrument works too via clone_channel.
-    pause(&mut d);
-    let t = token(&d);
-    menu_item(&mut d, "keys", "clone");
-    settle(&mut d, &t);
-    let keys_copy = row(&d, "glass-keys-2");
-    assert_eq!(
-        (
-            keys_copy.name.as_str(),
-            keys_copy.sampler,
-            keys_copy.insert.as_str()
-        ),
-        ("Glass Keys #2", false, "4")
-    );
-    let t = token(&d);
-    d.key(Key::Z, Modifiers::COMMAND);
-    settle(&mut d, &t);
-    assert!(data(&d).view.rack.iter().all(|c| c.id != "glass-keys-2"));
     // Fill each 4 steps lights steps 1, 5, 9 and 13 and puts out the rest.
     pause(&mut d);
     let t = token(&d);
@@ -861,7 +837,7 @@ fn the_selector_and_up_down_choose_the_channel_the_piano_roll_shows() {
     let shown = texts(&mut d);
     assert!(shown
         .iter()
-        .any(|t| t.contains("Ripple Arp") && t.contains("Piano roll")));
+        .any(|t| t.contains("Pluck") && t.contains("Piano roll")));
     // Not while another window has it.
     d.app.open_window(Win::Mixer);
     d.frame(vec![]);
@@ -872,18 +848,22 @@ fn the_selector_and_up_down_choose_the_channel_the_piano_roll_shows() {
 #[test]
 fn the_plus_adds_a_channel_at_the_end_and_selects_it() {
     let mut d = super::untitled::launch();
-    for (item, id, sampler) in [("Glass Keys", "glass-keys", false), ("Kick", "kick", true)] {
+    // Its one item is FL Studio's empty Sampler. Philoop has no built-in
+    // instruments.
+    for id in ["sampler-2", "sampler-3"] {
         click(&mut d, "rack-add");
         d.frame(vec![]);
         d.frame(vec![]);
-        click(&mut d, &format!("rack-add-{item}"));
+        click(&mut d, "rack-add-Sampler");
         d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == id);
         let rack = &data(&d).view.rack;
         let last = rack.last().unwrap();
-        assert_eq!((last.id.as_str(), last.sampler), (id, sampler));
+        assert_eq!(
+            (last.id.as_str(), last.sampler, last.sample.as_deref()),
+            (id, true, None)
+        );
         assert_eq!(last.insert, "backing");
     }
-    assert_eq!(row(&d, "kick").sample.as_deref(), Some("Kick"));
     // The window menu adds one too.
     d.app.pages.probes.clear();
     click(&mut d, "rack-select-sampler");
@@ -895,9 +875,10 @@ fn the_plus_adds_a_channel_at_the_end_and_selects_it() {
     d.button(arrow, false);
     d.frame(vec![]);
     d.frame(vec![]);
-    click(&mut d, "rack-menu-add-Snare");
-    d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == "snare");
+    click(&mut d, "rack-menu-add-Sampler");
+    d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == "sampler-4");
     assert_eq!(data(&d).view.rack.len(), 4);
+    assert!(row(&d, "sampler-4").sampler);
 }
 
 #[test]
@@ -917,20 +898,17 @@ fn drops_load_a_samplers_row_or_make_a_new_sampler() {
                 == Some("Clap")
     });
     assert_eq!(data(&d).view.rack.len(), 7);
-    // On Glass Keys' row, an instrument, and below the rows, a new Sampler
-    // at the end, selected.
+    // Below the rows, a new Sampler at the end, selected.
     let shaker = d.dir.path().join("Shaker.wav");
     wav(&shaker, 1200);
-    let keys = at(&d, "rack-button-keys");
-    d.files(Some(keys), std::slice::from_ref(&shaker), true);
-    d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == "shaker");
     let rack = d.app.fl.windows.rect(&Win::ChannelRack).unwrap();
     let below = pos2(rack.left() + 120., rack.bottom() - 12.);
     d.files(Some(below), std::slice::from_ref(&shaker), true);
-    d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == "shaker-2");
+    d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == "shaker");
     let last = data(&d).view.rack.last().unwrap().clone();
+    assert_eq!(last.id, "shaker");
     assert!(last.sampler && last.sample.is_some());
-    assert_eq!(data(&d).view.rack.len(), 9);
+    assert_eq!(data(&d).view.rack.len(), 8);
 
     // Dropping a 44.1 kHz stereo WAV below the rows (re-querying the
     // auto-sized rack rect) preserves its native sample rate like FL Studio
@@ -960,7 +938,7 @@ fn drops_load_a_samplers_row_or_make_a_new_sampler() {
     d.wait(|a| !a.pending() && !a.reloading && a.fl.channel == "bright-pop-key-pack");
     assert!(d.app.pages.failed.is_empty(), "{}", d.app.pages.failed);
     assert!(d.app.unconfirmed.is_empty());
-    assert_eq!(data(&d).view.rack.len(), 10);
+    assert_eq!(data(&d).view.rack.len(), 9);
     let smp = &data(&d).playlist.samplers["bright-pop-key-pack"];
     assert_eq!((smp.frames, smp.rate), (4410, Some(44_100)));
 
@@ -991,7 +969,7 @@ fn the_selector_lights_while_its_channel_plays() {
     d.app.pages.probes.clear();
     d.frame(vec![]);
     assert!(d.app.pages.probes.contains_key("rack-active-kick"));
-    // Glass Keys plays nothing in Pocket.
+    // Keys plays nothing in Pocket.
     assert!(!d.app.pages.probes.contains_key("rack-active-keys"));
     d.space();
     d.wait(|a| a.fl_level_channel("kick") == [0.; 2]);
@@ -1082,7 +1060,7 @@ fn multi_select_reorder_route_and_clone_shortcuts() {
     settle(&mut d, &t);
     assert_eq!(row(&d, "kick").insert, "1");
     assert_eq!(row(&d, "snare").insert, "9");
-    // Alt+C clones both a Sampler (kick) and an instrument (keys).
+    // Alt+C clones the selected Sampler.
     let t = token(&d);
     d.key(Key::C, Modifiers::ALT);
     settle(&mut d, &t);
@@ -1091,16 +1069,6 @@ fn multi_select_reorder_route_and_clone_shortcuts() {
         .rack
         .iter()
         .any(|c| c.id == "kick-2" && c.sampler));
-    pause(&mut d);
-    click(&mut d, "rack-select-keys");
-    let t = token(&d);
-    d.key(Key::C, Modifiers::ALT);
-    settle(&mut d, &t);
-    assert!(data(&d)
-        .view
-        .rack
-        .iter()
-        .any(|c| c.id == "glass-keys-2" && !c.sampler));
 }
 
 #[test]
@@ -1140,8 +1108,8 @@ fn step_clipboard_shift_digit_mute_unmute_all_and_home_shortcuts() {
     d.key(Key::Num2, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert!(!row(&d, "snare").mute && row(&d, "kick").mute && row(&d, "pad").mute);
-    // Lock muted Velvet Pad, then Ctrl+` unmutes every unlocked channel while
-    // leaving locked Velvet Pad muted.
+    // Lock muted Pad, then Ctrl+` unmutes every unlocked channel while
+    // leaving locked Pad muted.
     let t = token(&d);
     pause(&mut d);
     shift_click(&mut d, "rack-light-pad");
@@ -1340,7 +1308,7 @@ fn filter_groups_create_assign_rename_delete_and_filter_rows() {
     assert!(!d.app.pages.probes.contains_key("rack-button-hat"));
     assert!(!d.app.pages.probes.contains_key("rack-button-keys"));
 
-    // PageUp cycles back to Unsorted (showing Hat & instruments, hiding Kick & Snare).
+    // PageUp cycles back to Unsorted (showing Hat and the tones, hiding Kick & Snare).
     d.key(Key::PageUp, Modifiers::NONE);
     d.app.pages.probes.clear();
     d.frame(vec![]);
@@ -1416,7 +1384,7 @@ fn filter_groups_create_assign_rename_delete_and_filter_rows() {
 #[test]
 fn film_the_channel_rack() {
     // Stills of the Channel rack for review with PHILOOP_TRACE_DIR: FL
-    // Studio's empty project, as in Philip's FL, then After Hours with
+    // Studio's empty project, as in Philip's FL, then the fixture song with
     // Pocket's steps and with Glass's notes.
     let mut d = super::untitled::launch();
     d.frame(vec![Input::PointerGone]);

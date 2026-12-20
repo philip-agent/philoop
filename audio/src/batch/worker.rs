@@ -157,7 +157,6 @@ pub(super) fn selected(req: &Value) -> Result<Vec<String>> {
 }
 
 pub(super) fn prepare(req: &mut Value) -> Result<()> {
-    let vst3 = req["_host"]["vst3"].clone();
     if req["action"] != "plugin_probe"
         && selected(req)?
             .iter()
@@ -170,7 +169,6 @@ pub(super) fn prepare(req: &mut Value) -> Result<()> {
             .unwrap_or_else(std::env::current_exe)?;
         req["environment"]["patch_sha256"] = json!(sha(&binary)?);
     }
-    req["vst3"] = vst3;
     Ok(())
 }
 

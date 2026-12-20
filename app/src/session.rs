@@ -2,8 +2,7 @@
 //! Stop bypasses both queues, including during cold open and output admission.
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
-use philoop::starter;
-use philoop_music::{Output, Session, Stop};
+use philoop_music::{Output, Session, Stop, Voice};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -116,7 +115,6 @@ impl Control {
         actor: String,
         journal: Journal,
         output: Output,
-        grants: philoop::Grants,
     ) -> Self {
         let path = path.to_owned();
         let stop = Stop::default();
@@ -130,9 +128,7 @@ impl Control {
                 ok
             };
             match Session::open_native(&path, &actor, handle.clone()) {
-                Ok(session) => {
-                    Worker::new(session, handle, output, journal, grants).run(token, rx, emit)
-                }
+                Ok(session) => Worker::new(session, handle, output, journal).run(token, rx, emit),
                 Err(e) => {
                     emit(Update {
                         error: Some(format!("Cannot connect to the workspace. {e:#}")),
@@ -273,7 +269,6 @@ impl Control {
 }
 
 struct Worker {
-    grants: philoop::Grants,
     session: Session,
     journal: Journal,
     stop: Stop,
@@ -287,16 +282,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(
-        session: Session,
-        stop: Stop,
-        output: Output,
-        journal: Journal,
-        grants: philoop::Grants,
-    ) -> Self {
+    fn new(session: Session, stop: Stop, output: Output, journal: Journal) -> Self {
         Self {
             session,
-            grants,
             journal,
             stop,
             output,
@@ -505,7 +493,7 @@ impl Worker {
         if self.stop.epoch() == epoch {
             self.session.audition_voice(
                 epoch,
-                Arc::new(starter::Reference(pitch, rate)),
+                Arc::new(Reference(pitch, rate)),
                 rate * 18 / 100,
             )?;
         }
@@ -526,7 +514,7 @@ impl Worker {
         // Load only that instrument or sample, never the whole song.
         self.session.prepare_audition(128, self.output)?;
         if self.stop.epoch() == epoch {
-            let registry = self.grants.registry();
+            let registry = philoop_music::Registry::default();
             self.session.audition_note(epoch, &note, &registry)?;
         }
         Ok(())
@@ -582,13 +570,18 @@ impl Worker {
                 if !self.session.prepared() || self.session.looping() != Some(pattern) {
                     self.session.release();
                     self.session
-                        .prepare_pattern(pattern, 128, self.output, self.grants.registry())
+                        .prepare_pattern(
+                            pattern,
+                            128,
+                            self.output,
+                            philoop_music::Registry::default(),
+                        )
                         .context("Cannot play that pattern")?;
                 }
             } else if !self.session.prepared() || self.session.looping().is_some() {
                 self.session.release();
                 self.session
-                    .prepare(128, self.output, self.grants.registry())
+                    .prepare(128, self.output, philoop_music::Registry::default())
                     .context("Cannot start song playback")?;
             }
             if epoch != self.stop.epoch() {
@@ -760,5 +753,16 @@ impl Worker {
             _ => bail!("Unknown edit"),
         }
         Ok(edits)
+    }
+}
+
+/// A short sine at a MIDI pitch, played on its own to preview a pitch.
+struct Reference(f64, u64);
+impl Voice for Reference {
+    fn sample(&self, age: u64) -> [f32; 2] {
+        let t = age as f64 / self.1 as f64;
+        let envelope = (t * 200.).min(1.).min(((0.18 - t) * 100.).max(0.));
+        let hz = 440. * 2f64.powf((self.0 - 69.) / 12.);
+        [(0.08 * envelope * (std::f64::consts::TAU * hz * t).sin()) as f32; 2]
     }
 }

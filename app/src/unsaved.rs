@@ -74,7 +74,7 @@ impl Studio {
     /// Before another song replaces a song with unsaved changes, ask whether
     /// to save it. Returns whether the request waits for that answer.
     pub(crate) fn ask_to_save(&mut self, cmd: &Value) -> bool {
-        if !matches!(cmd["op"].as_str(), Some("new" | "open" | "demo")) {
+        if !matches!(cmd["op"].as_str(), Some("new" | "open")) {
             return false;
         }
         if self.dirty() {

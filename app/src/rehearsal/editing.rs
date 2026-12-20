@@ -172,3 +172,133 @@ fn missing_erase_hit_never_partially_removes_a_clip() {
     assert!(score["clips"]["moving"].is_object());
     assert!(score["playlist"]["patterns"]["keys"]["events"]["hit"].is_object());
 }
+
+#[test]
+fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
+    let request = |agent: &mut philoop::Desk, cmd: Value| {
+        agent
+            .request(&cmd, false)
+            .unwrap_or_else(|e| panic!("{} failed: {e:#}", cmd["op"]))
+    };
+    let open = |dir: TempDir| {
+        let app = Studio::start(
+            &Context::default(),
+            json!({
+                "op": "open",
+                "path": dir.path().join("test.phlp"),
+                "work_root": dir.path().join("Working"),
+            }),
+            Output::Manual,
+        )
+        .unwrap();
+        let mut d = Desktop { app, dir };
+        d.wait(|a| !a.opening());
+        d.app.fl.mode = crate::fl::Mode::Song;
+        assert!(!d.inspect(|s| s.prepared()));
+        d
+    };
+    let hear = |d: &mut Desktop| {
+        d.space();
+        let pcm = d.pull(48000);
+        d.space();
+        d.inspect(|_| ());
+        d.frame(vec![]);
+        if d.app.playing {
+            d.space();
+        }
+        d.frame(vec![]);
+        d.check();
+        pcm
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.phlp");
+    let mut agent = philoop::Desk::default();
+    let first = request(&mut agent, json!({"op":"new","bpm":120,"path":path}));
+    let keys = dir.path().join("Keys.wav");
+    super::fixture::write_sound(&keys, "Keys").unwrap();
+    let first = request(
+        &mut agent,
+        json!({"op":"add_channel","token":first["token"],"file":keys}),
+    );
+    let wav = dir.path().join("pulse.wav");
+    std::fs::write(
+        &wav,
+        philoop::listen::wav(48000, &[[0.375; 2]; 1024], false).unwrap(),
+    )
+    .unwrap();
+    let imported = request(
+        &mut agent,
+        json!({"op":"import","path":wav,"start":0,"token":first["token"]}),
+    );
+    let id = imported["score"]["clips"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    // Binary64 rounds this to 0.0088125, across the half-frame boundary.
+    let beat: Value = serde_json::from_str("0.0088124999999999992").unwrap();
+    // At 120 BPM a tick is 25 frames, so tick 60 starts at frame 1500,
+    // past the clip's [211, 500] span and inside [1400, 3000].
+    let saved = request(
+        &mut agent,
+        json!({"op":"edit","token":imported["token"],"edits":[
+            {"path":["clips",id,"span"],"value":[{"beat":beat},500]},
+            {"path":["playlist","patterns","pattern-1","events","later"],
+             "value":{"channel":"keys","tick":60,"duration":240,"velocity":86,"pitch":64}},
+            {"path":["playlist","placements","pattern-1.1"],
+             "value":{"pattern":"pattern-1","tick":0,"track":2}}
+        ]}),
+    );
+    let mut d = open(dir);
+    request(&mut agent, json!({"op":"open","path":d.workspace()}));
+    let original = hear(&mut d);
+    assert_eq!(original.iter().position(|s| s[0] != 0.), Some(211));
+    let neutral = json!({"path":["clips",id,"span"],"value":[{"beat":0.0088125},500]});
+    let mixed = request(
+        &mut agent,
+        json!({"op":"edit","token":saved["token"],"edits":[
+            neutral,
+            {"path":["playlist","patterns","pattern-1","events","later","pitch"],"value":69}
+        ]}),
+    );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == mixed["token"]);
+    let after = hear(&mut d);
+    assert_eq!(original[..1024], after[..1024]);
+    assert_ne!(original[1400..3000], after[1400..3000]);
+    // Let go of the clip where it is, as a drag on the Playlist that ends
+    // where it began: the onset keeps its spelling, and nothing is saved.
+    d.app
+        .fl_edit(json!({"op":"arrange","edits":[{"path":["clips",id,"span"],"frames":[211,500]}]}));
+    d.saved();
+    let viewed = request(&mut agent, json!({"op":"inspect"}));
+    assert_eq!(viewed["token"], mixed["token"]);
+    assert_eq!(viewed["score"]["clips"][&id]["span"][0]["beat"], beat);
+    let undone = request(
+        &mut agent,
+        json!({"op":"undo","token":mixed["token"],"checked":saved["digest"]}),
+    );
+    let no_op = request(
+        &mut agent,
+        json!({"op":"edit","token":undone["token"],"edits":[neutral]}),
+    );
+    assert_eq!(no_op["token"], undone["token"]);
+    assert_eq!(
+        request(&mut agent, json!({"op":"inspect"}))["can_redo"],
+        true
+    );
+    d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == undone["token"]);
+    d.save_song();
+    drop(d.app);
+    let mut reopened = open(d.dir);
+    request(&mut agent, json!({"op":"open","path":reopened.workspace()}));
+    assert!(hear(&mut reopened) == original);
+    let redone = request(
+        &mut agent,
+        json!({"op":"redo","token":undone["token"],"checked":mixed["digest"]}),
+    );
+    reopened.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == redone["token"]);
+    assert!(hear(&mut reopened) == after);
+}

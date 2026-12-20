@@ -1,4 +1,6 @@
 //! File-only artist and agent regressions, with no compiler or output device.
+mod fixture;
+
 use anyhow::Result;
 use philoop_agent::{
     harness,
@@ -65,19 +67,25 @@ fn rejects_wrong_destination_and_keeps_the_open_workspace() -> Result<()> {
 }
 
 #[test]
-fn save_workspace_is_independent_and_preserves_starter_pins() -> Result<()> {
+fn save_workspace_is_independent_and_preserves_pins() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let (mut d, v) = song(root, 2)?;
-    assert_eq!(v["frames"], 96000);
-    assert_eq!(v["score"]["regions"], json!({}));
+    let (mut d, empty) = song(root, 2)?;
+    assert_eq!(empty["frames"], 96000);
+    assert_eq!(empty["score"]["regions"], json!({}));
+    assert_eq!(empty["files"], json!({}));
     let original = d.path()?.to_owned();
-    for name in v["files"].as_object().unwrap().keys() {
-        assert!(name.ends_with("Starter.rs"));
-        assert_eq!(
-            fs::read_to_string(root.join(name))?,
-            philoop_agent::starter::SOURCE
-        );
+    // A recording is the song's one pinned file.
+    let tap = root.join("tap.wav");
+    fixture::write_sound(&tap, "Hat")?;
+    let v = d.request(
+        &json!({"op":"import","token":empty["token"],"path":tap,"start":0}),
+        false,
+    )?;
+    let pins = v["files"].as_object().unwrap();
+    assert_eq!(pins.len(), 1);
+    for (name, pin) in pins {
+        assert_eq!(philoop_agent::hash(&root.join(name))?, *pin);
     }
     let a = d.request(
         &json!({"op":"section","token":v["token"],"name":"Late","span":[16000,49000]}),
@@ -181,7 +189,12 @@ fn free_preview_matches_export_and_never_overwrites() -> Result<()> {
     let root = dir.path();
     let (mut d, v) = song(root, 1)?;
     assert!(!root.join("song - original.json").exists());
-    let changed=d.request(&json!({"op":"edit","token":v["token"],"edits":[{"path":["notes","n"],"value":{"instrument":"01","pitch":62,"velocity":73,"span":[0,2400]}}]}),false)?;
+    let tone = root.join("tone.wav");
+    fixture::write_sound(&tone, "Keys")?;
+    let changed = d.request(
+        &json!({"op":"import","token":v["token"],"path":tone,"start":0}),
+        false,
+    )?;
     let span = json!([2489, 7201]);
     let preview = d.preview(changed["token"].as_str().unwrap(), &span)?;
     assert!(preview.iter().flatten().any(|v| v.abs() > 0.05));
@@ -207,12 +220,7 @@ fn free_preview_matches_export_and_never_overwrites() -> Result<()> {
 fn visits_short_windows_and_duration_limits_are_checked_before_render() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (d, v) = song(dir.path(), 16)?;
-    let mut l = Listener::new(
-        d.path()?,
-        &v,
-        json!([[80, 90], [0, 768000], [80, 90]]),
-        Default::default(),
-    );
+    let mut l = Listener::new(d.path()?, &v, json!([[80, 90], [0, 768000], [80, 90]]));
     for bad in [
         json!({"visit":0}),
         json!({"visit":4}),
@@ -241,8 +249,10 @@ fn visits_short_windows_and_duration_limits_are_checked_before_render() -> Resul
     Ok(())
 }
 
+/// A clip on a beat, a clip on a frame and a fixed window each follow
+/// their own edits.
 #[test]
-fn note_clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
+fn clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut d, v) = song(dir.path(), 2)?;
     let input = dir.path().join("tap.wav");
@@ -257,21 +267,18 @@ fn note_clip_and_fixed_windows_follow_distinct_edits() -> Result<()> {
         .keys()
         .next()
         .unwrap();
-    let original=d.request(&json!({"op":"edit","token":imported["token"],"edits":[
- {"path":["notes",id],"value":{"instrument":"01","pitch":60,"velocity":99,"span":[{"beat":1},{"beat":2}]}}]}),false)?;
-    let mut l = Listener::new(
-        d.path()?,
-        &original,
-        json!([[0, 96000]]),
-        Default::default(),
-    );
-    let mut stale = Listener::new(
-        d.path()?,
-        &original,
-        json!([[0, 96000]]),
-        Default::default(),
-    );
-    let args = json!({"windows":[{"note":id,"after":128},{"clip":id,"before":20,"after":100},{"start":320,"stop":420}]});
+    // The same recording again from beat 1 to beat 2, which moves with the
+    // tempo.
+    let mut beat = imported["score"]["clips"][id].clone();
+    beat["span"] = json!([{"beat":1},{"beat":2}]);
+    let original = d.request(
+        &json!({"op":"edit","token":imported["token"],"edits":[
+            {"path":["clips","beat"],"value":beat}]}),
+        false,
+    )?;
+    let mut l = Listener::new(d.path()?, &original, json!([[0, 96000]]));
+    let mut stale = Listener::new(d.path()?, &original, json!([[0, 96000]]));
+    let args = json!({"windows":[{"clip":"beat","after":128},{"clip":id,"before":20,"after":100},{"start":320,"stop":420}]});
     let (a, _) = l.call(&args, None, None)?;
     assert_eq!(meta(&a, 0)["frames"], json!([24000, 24128]));
     let updated = d.request(
@@ -330,11 +337,15 @@ fn verify_sibling_access(playlist: bool) -> Result<()> {
     let root = dir.path();
     fs::write(root.join("sibling.txt"), b"")?;
     let mut d = Desk::default();
-    // After Hours with its media, or a plain score with its Starter.rs.
-    let created = d.request(
-        &json!({"op":"new","demo":playlist,"playlist":playlist,"path":root.join("song.phlp")}),
-        false,
-    )?;
+    // The test song with its media, or an empty plain score whose only
+    // media is the recording below.
+    let path = root.join("song.phlp");
+    let created = if playlist {
+        fixture::create(&path)?;
+        d.request(&json!({"op":"open","path":path}), false)?
+    } else {
+        d.request(&json!({"op":"new","playlist":false,"path":path}), false)?
+    };
     let input = tempfile::NamedTempFile::new_in(root)?;
     fs::write(input.path(), listen::wav(48000, &[[0.125; 2]; 500], false)?)?;
     let before = input.as_file().metadata()?.permissions();

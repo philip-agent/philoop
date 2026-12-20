@@ -1,9 +1,8 @@
 //! The browser, docked on the left of the workspace as in FL Studio and
 //! Ableton Live. The search field sits on top. Below it the sidebar lists
 //! the labels in three sections: Agents, the open song's agent sessions;
-//! Categories, Philoop's own sounds, drums, instruments and effects; and
-//! Places, the current project and the folders the musician added. The
-//! content pane beside it shows what the selected label holds. An agent
+//! Categories, Philoop's instruments and effects; and Places, the current
+//! project and the folders the musician added. The content pane beside it shows what the selected label holds. An agent
 //! session shows its conversation there. Anything else is a list to drag
 //! onto a window, or to double-click, as both DAWs load browser items.
 //! Alt+F8 shows or hides the browser, as FL Studio's, and Ctrl+F searches
@@ -51,8 +50,6 @@ pub(crate) enum Label {
     /// An agent session created for the open song.
     Session,
     #[default]
-    Sounds,
-    Drums,
     Instruments,
     Effects,
     /// The open song: its patterns, channels and changes.
@@ -62,10 +59,8 @@ pub(crate) enum Label {
 }
 
 /// The Categories, as Ableton's library labels, with their icons.
-fn categories() -> [(Label, &'static str, &'static str); 4] {
+fn categories() -> [(Label, &'static str, &'static str); 2] {
     [
-        (Label::Sounds, "Sounds", ph::MUSIC_NOTES),
-        (Label::Drums, "Drums", ph::SQUARES_FOUR),
         (Label::Instruments, "Instruments", ph::PIANO_KEYS),
         (Label::Effects, "Audio effects", ph::WAVEFORM),
     ]
@@ -74,12 +69,15 @@ fn categories() -> [(Label, &'static str, &'static str); 4] {
 /// What the content pane lists.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
-    /// A channel as ADD › Channel adds it, by its name there.
-    Voice(&'static str),
+    /// An empty Sampler channel, as ADD › Channel › Sampler adds it.
+    Sampler,
+    /// A portable PACT instrument bundle (`.pact`).
+    PactInstrument(PathBuf),
     /// A Mixer effect, by kind.
     Effect(&'static str),
-    /// A heading that folds: the Starter instrument's voices, or a part of
-    /// the current project.
+    /// A portable PACT effect bundle (`.pact`).
+    PactEffect(PathBuf),
+    /// A heading that folds, such as a part of the current project.
     Group(&'static str),
     Pattern(String),
     Channel(String),
@@ -95,15 +93,26 @@ pub(crate) enum Item {
 impl Item {
     /// Whether dragging it onto a window loads it there.
     fn loads(&self) -> bool {
-        matches!(self, Item::Voice(_) | Item::Effect(_) | Item::Sample(_))
+        matches!(
+            self,
+            Item::Sampler
+                | Item::PactInstrument(_)
+                | Item::Effect(_)
+                | Item::PactEffect(_)
+                | Item::Sample(_)
+        )
     }
     fn probe(&self) -> String {
         match self {
-            Item::Voice(name) | Item::Group(name) => format!("browser-item-{name}"),
+            Item::Sampler => "browser-item-Sampler".into(),
+            Item::Group(name) => format!("browser-item-{name}"),
             Item::Effect(kind) => format!("browser-item-{kind}"),
             Item::Pattern(id) => format!("browser-pattern-{id}"),
             Item::Channel(id) => format!("browser-channel-{id}"),
-            Item::Sample(path) | Item::Folder(path) => format!(
+            Item::Sample(path)
+            | Item::Folder(path)
+            | Item::PactInstrument(path)
+            | Item::PactEffect(path) => format!(
                 "browser-item-{}",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ),
@@ -159,13 +168,30 @@ enum Divider {
     Split(f32, f32),
 }
 
-/// The audio files in the Places folders and theirs, with their names in
-/// lower case, which a search looks through. A thread of its own reads
+/// Indexed file inside Places folders (audio sample or `.pact` plugin bundle).
+#[derive(Clone)]
+struct IndexedFile {
+    path: PathBuf,
+    display: String,
+    lower: String,
+    kind: EntryKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Dir,
+    Sample,
+    PactInstrument,
+    PactEffect,
+}
+
+/// The audio and PACT files in the Places folders and theirs, with their names
+/// in lower case, which a search looks through. A thread of its own reads
 /// them, so a slow disk never holds up the window.
 #[derive(Default)]
 struct Index {
     folders: Vec<PathBuf>,
-    files: Arc<Mutex<Vec<(PathBuf, String)>>>,
+    files: Arc<Mutex<Vec<IndexedFile>>>,
     stop: Arc<AtomicBool>,
     /// The thread has read every folder it will.
     done: Arc<AtomicBool>,
@@ -203,8 +229,33 @@ impl Index {
                             queue.push_back((path, depth + 1))
                         }
                         Ok(t) if t.is_file() && audio(&path) => {
-                            let name = stem(&path).to_lowercase();
-                            files.lock().unwrap().push((path, name));
+                            let display = stem(&path);
+                            let lower = display.to_lowercase();
+                            files.lock().unwrap().push(IndexedFile {
+                                path,
+                                display,
+                                lower,
+                                kind: EntryKind::Sample,
+                            });
+                        }
+                        Ok(t) if t.is_file() && is_pact(&path) => {
+                            if let Some((display, is_inst)) = pact_meta(&path) {
+                                let lower = format!(
+                                    "{} {}",
+                                    display.to_lowercase(),
+                                    stem(&path).to_lowercase()
+                                );
+                                files.lock().unwrap().push(IndexedFile {
+                                    path,
+                                    display,
+                                    lower,
+                                    kind: if is_inst {
+                                        EntryKind::PactInstrument
+                                    } else {
+                                        EntryKind::PactEffect
+                                    },
+                                });
+                            }
                         }
                         _ => {}
                     }
@@ -224,15 +275,23 @@ impl Index {
         !self.folders.is_empty() && !self.done.load(Ordering::Relaxed)
     }
 
-    /// The audio files whose names hold the words, ignoring case.
-    fn find(&self, words: &str) -> Vec<PathBuf> {
+    /// The indexed files whose names hold the words, ignoring case.
+    fn find(&self, words: &str) -> Vec<IndexedFile> {
         let files = self.files.lock().unwrap();
         files
             .iter()
-            .filter(|(_, name)| name.contains(words))
+            .filter(|f| f.lower.contains(words))
             .take(RESULTS)
-            .map(|(path, _)| path.clone())
+            .cloned()
             .collect()
+    }
+
+    /// Indexed PACT plugins matching `kind` (instruments or effects).
+    fn pact_plugins(&self, kind: EntryKind) -> Vec<IndexedFile> {
+        let files = self.files.lock().unwrap();
+        let mut out: Vec<IndexedFile> = files.iter().filter(|f| f.kind == kind).cloned().collect();
+        out.sort_by_key(|a| a.display.to_lowercase());
+        out
     }
 }
 
@@ -254,11 +313,37 @@ fn channel_glyph(c: &philoop::RackRow) -> &'static str {
     }
 }
 
-/// Whether Philoop can load the file, by its extension.
+/// Whether Philoop can load the file as audio, by its extension.
 fn audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Whether the file is a portable PACT plugin bundle (`.pact`).
+fn is_pact(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pact"))
+}
+
+/// Lightweight manifest header peek for `.pact` bundles (no Wasm decoding).
+fn pact_meta(path: &Path) -> Option<(String, bool)> {
+    #[derive(Deserialize)]
+    struct PeekManifest {
+        name: String,
+        category: oac_spec::PluginCategory,
+    }
+    #[derive(Deserialize)]
+    struct PeekBundle {
+        manifest: PeekManifest,
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let peek: PeekBundle = serde_json::from_slice(&bytes).ok()?;
+    Some((
+        peek.manifest.name,
+        peek.manifest.category == oac_spec::PluginCategory::Instrument,
+    ))
 }
 
 /// A file's name without its extension, as FL Studio's browser shows it.
@@ -279,13 +364,13 @@ fn folder(path: &Path) -> String {
 
 /// One thing a folder holds that the browser lists.
 struct Entry {
-    dir: bool,
+    kind: EntryKind,
     path: PathBuf,
     name: String,
 }
 
 /// What a folder holds that the browser lists: folders first, then audio
-/// files, each by name.
+/// files and `.pact` plugins, each by name.
 fn listing(dir: &Path) -> Arc<Vec<Entry>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Arc::default();
@@ -304,14 +389,25 @@ fn listing(dir: &Path) -> Arc<Vec<Entry>> {
             if kind.is_dir() {
                 let name = folder(&path);
                 Some(Entry {
-                    dir: true,
+                    kind: EntryKind::Dir,
                     path,
                     name,
                 })
             } else if kind.is_file() && audio(&path) {
                 let name = stem(&path);
                 Some(Entry {
-                    dir: false,
+                    kind: EntryKind::Sample,
+                    path,
+                    name,
+                })
+            } else if kind.is_file() && is_pact(&path) {
+                let (name, is_inst) = pact_meta(&path)?;
+                Some(Entry {
+                    kind: if is_inst {
+                        EntryKind::PactInstrument
+                    } else {
+                        EntryKind::PactEffect
+                    },
                     path,
                     name,
                 })
@@ -320,7 +416,7 @@ fn listing(dir: &Path) -> Arc<Vec<Entry>> {
             }
         })
         .collect();
-    list.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
+    list.sort_by_key(|e| (e.kind != EntryKind::Dir, e.name.to_lowercase()));
     Arc::new(list)
 }
 
@@ -364,14 +460,12 @@ impl Default for State {
             width: WIDTH,
             alternate: None,
             split: SPLIT,
-            label: Label::Sounds,
+            label: Label::Instruments,
             search: String::new(),
             find: false,
             folders: vec![],
-            // The current project's parts and the Starter voices start open.
-            unfolded: ["Starter", "Patterns", "Channels", "Changes"]
-                .map(Item::Group)
-                .into(),
+            // The current project's parts start open.
+            unfolded: ["Patterns", "Channels", "Changes"].map(Item::Group).into(),
             listings: HashMap::new(),
             picked: None,
             clicked: None,
@@ -395,7 +489,8 @@ struct Kept {
     alternate: Option<Size>,
     split: f32,
     folders: Vec<PathBuf>,
-    label: Label,
+    #[serde(default)]
+    label: Value,
 }
 
 impl State {
@@ -408,7 +503,7 @@ impl State {
             alternate: self.alternate,
             split: self.split,
             folders: self.folders.clone(),
-            label: self.label.clone(),
+            label: serde_json::to_value(&self.label).unwrap_or_default(),
         })
         .unwrap_or_default()
     }
@@ -425,9 +520,9 @@ impl State {
             });
             self.split = kept.split.max(LEAST_SIDEBAR);
             self.folders = kept.folders;
-            self.label = match kept.label {
-                Label::Session => Label::Sounds,
-                other => other,
+            self.label = match serde_json::from_value::<Label>(kept.label) {
+                Ok(Label::Session) | Err(_) => Label::Instruments,
+                Ok(other) => other,
             };
         }
     }
@@ -465,7 +560,7 @@ impl State {
         self.clicked = None;
         self.dragging = None;
         if self.label == Label::Session {
-            self.label = Label::Sounds;
+            self.label = Label::Instruments;
         }
     }
 }
@@ -579,7 +674,7 @@ impl Studio {
             return;
         }
         if self.fl.browser.label == Label::Session && self.agent.shown().is_none() {
-            self.fl.browser.label = Label::Sounds;
+            self.fl.browser.label = Label::Instruments;
         }
         let p = ui.painter().clone();
         p.block(r, 0, PANEL);
@@ -824,7 +919,7 @@ impl Studio {
                 if self.agent.delete_session(id) && self.fl.browser.label == Label::Session {
                     self.fl.browser.search.clear();
                     if self.agent.shown().is_none() {
-                        self.browse(Label::Sounds);
+                        self.browse(Label::Instruments);
                     }
                 }
             }
@@ -1043,43 +1138,40 @@ impl Studio {
 
     /// What the selected label holds, as rows.
     fn rows(&mut self, d: &Pages) -> Vec<Row> {
-        let open = |b: &State, item: &Item| b.unfolded.contains(item);
-        let voice = |name: &'static str, glyph: &'static str, depth: u8| {
-            Row::new(Item::Voice(name), name, glyph, depth)
-        };
-        let voices = || toolbar::VOICES.iter();
         match self.fl.browser.label.clone() {
             Label::Session => vec![],
-            Label::Sounds => voices()
-                .filter(|(_, kind, _)| *kind == "instrument")
-                .map(|(name, ..)| voice(name, ph::MUSIC_NOTES, 0))
-                .collect(),
-            Label::Drums => voices()
-                .filter(|(_, kind, voice)| *kind == "sampler" && voice.is_some())
-                .map(|(name, ..)| voice(name, ph::SQUARES_FOUR, 0))
-                .collect(),
             Label::Instruments => {
-                // As Ableton's Instruments, by device: the Sampler, and the
-                // Starter instrument with its four voices.
-                let mut rows = vec![voice("Sampler", ph::WAVEFORM, 0)];
-                let starter = Item::Group("Starter");
-                let unfolded = open(&self.fl.browser, &starter);
-                let mut group = Row::new(starter, "Starter", ph::PIANO_KEYS, 0);
-                group.open = Some(unfolded);
-                rows.push(group);
-                if unfolded {
-                    rows.extend(
-                        voices()
-                            .filter(|(_, kind, _)| *kind == "instrument")
-                            .map(|(name, ..)| voice(name, ph::MUSIC_NOTES, 1)),
-                    );
+                let mut rows = vec![Row::new(Item::Sampler, "Sampler", ph::WAVEFORM, 0)];
+                for f in self
+                    .fl
+                    .browser
+                    .index
+                    .pact_plugins(EntryKind::PactInstrument)
+                {
+                    let mut row =
+                        Row::new(Item::PactInstrument(f.path), f.display, ph::PIANO_KEYS, 0);
+                    row.note = "PACT".into();
+                    rows.push(row);
                 }
                 rows
             }
-            Label::Effects => mixer::EFFECTS
-                .iter()
-                .map(|(kind, name)| Row::new(Item::Effect(kind), *name, ph::WAVEFORM, 0))
-                .collect(),
+            Label::Effects => {
+                let mut rows: Vec<Row> = mixer::EFFECTS
+                    .iter()
+                    .map(|(kind, name)| Row::new(Item::Effect(kind), *name, ph::WAVEFORM, 0))
+                    .collect();
+                for f in self.fl.browser.index.pact_plugins(EntryKind::PactEffect) {
+                    let mut row = Row::new(
+                        Item::PactEffect(f.path),
+                        f.display,
+                        ph::SLIDERS_HORIZONTAL,
+                        0,
+                    );
+                    row.note = "PACT".into();
+                    rows.push(row);
+                }
+                rows
+            }
             Label::Project => self.project_rows(d),
             Label::Folder(dir) => {
                 let mut rows = vec![];
@@ -1162,22 +1254,45 @@ impl Studio {
             .or_insert_with(|| listing(dir))
             .clone();
         for entry in list.iter() {
-            if entry.dir {
-                let item = Item::Folder(entry.path.clone());
-                let open = self.fl.browser.unfolded.contains(&item);
-                let mut row = Row::new(item, &entry.name, ph::FOLDER, depth);
-                row.open = Some(open);
-                rows.push(row);
-                if open && depth < DEPTH as u8 {
-                    self.folder_rows(&entry.path, depth + 1, rows);
+            match entry.kind {
+                EntryKind::Dir => {
+                    let item = Item::Folder(entry.path.clone());
+                    let open = self.fl.browser.unfolded.contains(&item);
+                    let mut row = Row::new(item, &entry.name, ph::FOLDER, depth);
+                    row.open = Some(open);
+                    rows.push(row);
+                    if open && depth < DEPTH as u8 {
+                        self.folder_rows(&entry.path, depth + 1, rows);
+                    }
                 }
-            } else {
-                rows.push(Row::new(
-                    Item::Sample(entry.path.clone()),
-                    &entry.name,
-                    ph::FILE_AUDIO,
-                    depth,
-                ));
+                EntryKind::Sample => {
+                    rows.push(Row::new(
+                        Item::Sample(entry.path.clone()),
+                        &entry.name,
+                        ph::FILE_AUDIO,
+                        depth,
+                    ));
+                }
+                EntryKind::PactInstrument => {
+                    let mut row = Row::new(
+                        Item::PactInstrument(entry.path.clone()),
+                        &entry.name,
+                        ph::PIANO_KEYS,
+                        depth,
+                    );
+                    row.note = "PACT".into();
+                    rows.push(row);
+                }
+                EntryKind::PactEffect => {
+                    let mut row = Row::new(
+                        Item::PactEffect(entry.path.clone()),
+                        &entry.name,
+                        ph::SLIDERS_HORIZONTAL,
+                        depth,
+                    );
+                    row.note = "PACT".into();
+                    rows.push(row);
+                }
             }
         }
     }
@@ -1203,13 +1318,8 @@ impl Studio {
             row.brand = Some(s.provider.as_ref().map(|p| p.id.clone()));
             rows.push(row);
         }
-        for (name, kind, voice) in toolbar::VOICES.iter().filter(|(n, ..)| has(n)) {
-            let (glyph, note) = match (*kind, voice) {
-                ("instrument", _) => (ph::MUSIC_NOTES, "Sounds"),
-                (_, Some(_)) => (ph::SQUARES_FOUR, "Drums"),
-                _ => (ph::WAVEFORM, "Instruments"),
-            };
-            rows.push(found(Item::Voice(name), name, glyph, note));
+        if has("Sampler") {
+            rows.push(found(Item::Sampler, "Sampler", ph::WAVEFORM, "Instruments"));
         }
         for (kind, name) in mixer::EFFECTS.iter().filter(|(_, n)| has(n)) {
             rows.push(found(
@@ -1241,15 +1351,30 @@ impl Studio {
                 .browser
                 .folders
                 .iter()
-                .find(|f| file.starts_with(f))
+                .find(|f| file.path.starts_with(f))
                 .map(|f| folder(f))
                 .unwrap_or_default();
-            rows.push(found(
-                Item::Sample(file.clone()),
-                &stem(&file),
-                ph::FILE_AUDIO,
-                &place,
-            ));
+            match file.kind {
+                EntryKind::Sample => rows.push(found(
+                    Item::Sample(file.path),
+                    &file.display,
+                    ph::FILE_AUDIO,
+                    &place,
+                )),
+                EntryKind::PactInstrument => rows.push(found(
+                    Item::PactInstrument(file.path),
+                    &file.display,
+                    ph::PIANO_KEYS,
+                    "PACT Instrument",
+                )),
+                EntryKind::PactEffect => rows.push(found(
+                    Item::PactEffect(file.path),
+                    &file.display,
+                    ph::SLIDERS_HORIZONTAL,
+                    "PACT Effect",
+                )),
+                EntryKind::Dir => {}
+            }
         }
         rows
     }
@@ -1281,10 +1406,15 @@ impl Studio {
                 self.open_window(Win::Channel(id));
             }
             (_, Item::Session(id)) => self.show_session(id),
-            (Use::Load, Item::Voice(name)) => self.add_voice(d, name, None),
+            (Use::Load, Item::Sampler) => self.add_sampler(d, None),
+            (Use::Load, Item::PactInstrument(path)) => self.add_pact_channel(d, path, None),
             (Use::Load, Item::Effect(kind)) => {
                 let insert = self.fl.insert.clone();
                 self.add_effect(d, &insert, kind, None);
+            }
+            (Use::Load, Item::PactEffect(path)) => {
+                let insert = self.fl.insert.clone();
+                self.add_pact_effect(d, &insert, path, None);
             }
             // FL Studio's Enter: the selected Sampler takes the sample, or
             // a new Sampler does.
@@ -1305,16 +1435,22 @@ impl Studio {
         }
     }
 
-    /// A channel from Sounds, Drums or Instruments, as ADD › Channel adds
-    /// it, at a rack index or after the others.
-    fn add_voice(&mut self, d: &Pages, name: &str, at: Option<usize>) {
-        let Some((_, kind, voice)) = toolbar::VOICES.iter().find(|(n, ..)| *n == name) else {
-            return;
-        };
-        let mut cmd = json!({"op":"add_channel","kind":kind});
-        if let Some(voice) = voice {
-            cmd["voice"] = json!(voice);
+    /// An empty Sampler channel, as ADD › Channel › Sampler adds it, at a
+    /// rack index or after the others.
+    fn add_sampler(&mut self, d: &Pages, at: Option<usize>) {
+        let mut cmd = json!({"op":"add_channel"});
+        if let Some(at) = at.filter(|at| *at < d.view.rack.len()) {
+            cmd["at"] = json!(at);
         }
+        if let Some(group) = self.rack_group() {
+            cmd["group"] = json!(group);
+        }
+        self.fl_edit_later(cmd);
+    }
+
+    /// Load a portable `.pact` instrument bundle into the Channel rack.
+    fn add_pact_channel(&mut self, d: &Pages, path: PathBuf, at: Option<usize>) {
+        let mut cmd = json!({"op":"add_channel","pact_file":path});
         if let Some(at) = at.filter(|at| *at < d.view.rack.len()) {
             cmd["at"] = json!(at);
         }
@@ -1342,6 +1478,27 @@ impl Studio {
             ),
             Some(i) => self
                 .fl_edit_later(json!({"op":"add_effect","insert":insert,"kind":kind,"slot":i + 1})),
+            None => self.status = format!("{} has no empty effect slot", insert_label(d, insert)),
+        }
+    }
+
+    /// Load a portable `.pact` effect bundle into a Mixer insert's FX slot.
+    fn add_pact_effect(&mut self, d: &Pages, insert: &str, path: PathBuf, slot: Option<usize>) {
+        let slots = d
+            .view
+            .mixer
+            .iter()
+            .find(|m| m.key == insert)
+            .map(|m| m.slots.clone())
+            .unwrap_or_default();
+        let filled = |i: usize| slots.get(i).is_some_and(Option::is_some);
+        match slot.or_else(|| (0..FX_SLOTS).find(|i| !filled(*i))) {
+            Some(i) if filled(i) => self.fl_edit_later(
+                json!({"op":"replace_effect","insert":insert,"slot":i + 1,"pact_file":path}),
+            ),
+            Some(i) => self.fl_edit_later(
+                json!({"op":"add_effect","insert":insert,"pact_file":path,"slot":i + 1}),
+            ),
             None => self.status = format!("{} has no empty effect slot", insert_label(d, insert)),
         }
     }
@@ -1591,12 +1748,12 @@ impl Studio {
     fn drop_target(&self, d: &Pages, item: &Item, at: Pos2) -> Option<Win> {
         let win = self.fl.windows.at(&self.ctx, at)?;
         let takes = match (item, &win) {
-            (Item::Voice(_), Win::ChannelRack) => true,
+            (Item::Sampler | Item::PactInstrument(_), Win::ChannelRack) => true,
             (Item::Sample(_), Win::ChannelRack | Win::Playlist) => true,
             (Item::Sample(_), Win::Channel(id)) => {
                 d.view.rack.iter().any(|c| c.id == *id && c.sampler)
             }
-            (Item::Effect(_), Win::Mixer) => {
+            (Item::Effect(_) | Item::PactEffect(_), Win::Mixer) => {
                 self.fl.mixer.drops.iter().any(|(r, ..)| r.contains(at))
             }
             _ => false,
@@ -1606,9 +1763,13 @@ impl Studio {
 
     fn browser_drop(&mut self, s: &Song, d: &Pages, item: Item, win: Win, at: Pos2) {
         match (item, win) {
-            (Item::Voice(name), Win::ChannelRack) => {
+            (Item::Sampler, Win::ChannelRack) => {
                 let index = self.rack_drop_index(d, at);
-                self.add_voice(d, name, Some(index));
+                self.add_sampler(d, Some(index));
+            }
+            (Item::PactInstrument(path), Win::ChannelRack) => {
+                let index = self.rack_drop_index(d, at);
+                self.add_pact_channel(d, path, Some(index));
             }
             (Item::Sample(path), Win::ChannelRack) => self.rack_drop(s, d, vec![path], Some(at)),
             (Item::Sample(path), Win::Playlist) => self.playlist_drop(s, d, vec![path], Some(at)),
@@ -1623,6 +1784,18 @@ impl Studio {
                     .map(|(_, insert, slot)| (insert.clone(), *slot));
                 if let Some((insert, slot)) = spot {
                     self.add_effect(d, &insert, kind, slot);
+                }
+            }
+            (Item::PactEffect(path), Win::Mixer) => {
+                let spot = self
+                    .fl
+                    .mixer
+                    .drops
+                    .iter()
+                    .find(|(r, ..)| r.contains(at))
+                    .map(|(_, insert, slot)| (insert.clone(), *slot));
+                if let Some((insert, slot)) = spot {
+                    self.add_pact_effect(d, &insert, path, slot);
                 }
             }
             _ => {}

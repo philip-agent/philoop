@@ -1,0 +1,12 @@
+[package]
+name = "oac-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Host-native egui renderer for Open Audio Control (OAC) modular Views and Themes"
+
+[dependencies]
+oac-spec.workspace = true
+egui = { version = "0.31.1", default-features = false }
+serde_json = "1"

@@ -45,13 +45,7 @@ pub(super) fn project_request(req: &Value) -> Result<Value> {
     } else {
         serde_json::from_value(req["targets"].clone()).context("targets must be a nonempty list")?
     };
-    let order = project::validate(p, &targets)?;
-    if let Some(adapter) = req["_host"]["vst3"]
-        .as_str()
-        .filter(|_| project::uses_vst3(p, &order))
-    {
-        r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
-    }
+    let _order = project::validate(p, &targets)?;
     let p = &r["project"];
     let plan = matches!(text(req, "action"), "plan" | "host_plan");
     let window = !windows(req, num(&p["frames"]))?.is_empty();

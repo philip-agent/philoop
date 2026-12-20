@@ -91,18 +91,17 @@ fn channel(name: &str, position: u64) -> Value {
     json!({"name":name,"position":position,"volume":1.0,"pan":0.0,"mute":false,"solo":false})
 }
 /// A synthetic Playlist song in `root`, as FL Studio's model has it: the
-/// mixer's Master and inserts, audio clips on Playlist tracks, and each
-/// instrument a channel whose notes are in a pattern on the Playlist.
+/// mixer's Master and inserts, audio clips on Playlist tracks, and channels
+/// whose notes are in a pattern on the Playlist.
 ///
 /// The default, "0" or a number of extra notes, has a mono ramp, "moving",
 /// on insert 1 (Tape, hard left), a guide, "guide", on insert 2
 /// (Reference, hard right), and the Keys channel on insert 3 (hard left)
-/// with a note, "hit", on beat 2 in the Keys pattern. "implicit" lacks
-/// Master's row. "offline" has an instrument that never compiles.
-/// "starter-*" has a dry clip on insert 1 and the Keys starter voice on
-/// insert 2, with the voice as an insert effect too unless "dry". "layout"
-/// and "wide" have short clips on insert 1, and "varispeed" a half-speed
-/// clip on Master.
+/// with a note, "hit", on beat 2 in the Keys pattern. Keys is a Sampler
+/// playing the fixture song's Keys tone, 72,000 frames at C5. "implicit"
+/// lacks Master's row. In "offline" Keys is an instrument whose Rust source
+/// Philoop does not know, so it never compiles. "layout" and "wide" have
+/// short clips on insert 1, and "varispeed" a half-speed clip on Master.
 pub fn create(root: &Path, mode: &str) -> Result<()> {
     let path = root.join("test.phlp");
     let count = mode.parse::<usize>().unwrap_or_default();
@@ -147,78 +146,57 @@ pub fn create(root: &Path, mode: &str) -> Result<()> {
             score["clips"] = json!({"Bass Breakdown":{"take":"bass","span":[0,24000],"speed":0.5,"offset":5,"gain":0.5,"fade_in":32,"fade_out":32}});
         }
         _ => {
-            let source = if mode == "offline" {
-                "// Unknown Rust instrument. Never compile on open."
-            } else {
-                philoop::starter::SOURCE
-            };
-            fs::write(root.join("sound.rs"), source)?;
-            files["sound.rs"] = json!(philoop::hash(&root.join("sound.rs"))?);
-            if mode.starts_with("starter-") {
-                let frames = 16384;
-                // One bar is exactly the dry clip. 703.125 BPM, so a beat
-                // is 4,096 frames.
-                score["tempo"] = json!([[0, "5625/8"]]);
-                wave(root, "dry.wav", 48000, 1, vec![0.375; frames])?;
-                let keys = json!({"op":"native","source":"sound.rs","params":{"voice":"Keys","delay":137}});
-                // Master wraps every insert, so the dry clip and the voice
-                // have inserts of their own.
-                score["tracks"]["1"] = json!({"name":"Dry","pan":-1});
-                score["tracks"]["2"] = json!({"name":"Melody","pan":1,"instruments":["keys"]});
-                score["instruments"]["keys"] = keys.clone();
-                score["playlist"]["channels"]["keys"] = channel("Keys", 0);
-                score["playlist"]["patterns"]["melody"] = json!({"name":"Melody","events":{
-                    "hit":{"channel":"keys","tick":8,"duration":232,"pitch":69,"velocity":100}}});
-                score["playlist"]["placements"]["melody.1"] =
-                    json!({"pattern":"melody","tick":0,"track":1});
-                score["takes"]["dry"] = json!("dry.wav");
-                score["clips"]["dry"] =
-                    json!({"take":"dry","track":"1","lane":2,"span":[0,frames]});
-                if mode != "starter-dry" {
-                    score["tracks"]["1"]["effects"] = json!(["insert"]);
-                    score["effects"]["insert"] = keys;
-                    if mode == "starter-events" {
-                        score["effects"]["insert"]["events"] = json!([{"frame":0,"midi":[144,60,100],"note_id":"voice"},{"frame":512,"midi":[128,60,0],"note_id":"voice"}]);
-                    }
-                }
-            } else {
-                wave(
-                    root,
-                    "left.wav",
-                    48000,
-                    1,
-                    (0..24000).map(|i| 0.25 + i as f32 / 96000.),
+            wave(
+                root,
+                "left.wav",
+                48000,
+                1,
+                (0..24000).map(|i| 0.25 + i as f32 / 96000.),
+            )?;
+            wave(
+                root,
+                "right.wav",
+                48000,
+                1,
+                (0..96000).map(|i| (i % 256 + 1) as f32 / 1024.),
+            )?;
+            score["tracks"]["1"] = json!({"name":"Tape","pan":-1});
+            score["tracks"]["2"] = json!({"name":"Reference","pan":1});
+            score["tracks"]["3"] = json!({"name":"Keys","pan":-1});
+            score["takes"] = json!({"a":"left.wav","b":"right.wav"});
+            score["clips"] = json!({"moving":{"take":"a","track":"1","span":[0,24000]},"guide":{"take":"b","track":"2","lane":2,"span":[0,96000]}});
+            if mode == "offline" {
+                fs::write(
+                    root.join("sound.rs"),
+                    "// Unknown Rust instrument. Never compile on open.",
                 )?;
-                wave(
-                    root,
-                    "right.wav",
-                    48000,
-                    1,
-                    (0..96000).map(|i| (i % 256 + 1) as f32 / 1024.),
-                )?;
-                score["tracks"]["1"] = json!({"name":"Tape","pan":-1});
-                score["tracks"]["2"] = json!({"name":"Reference","pan":1});
-                score["tracks"]["3"] = json!({"name":"Keys","pan":-1,"instruments":["p"]});
-                score["takes"] = json!({"a":"left.wav","b":"right.wav"});
-                score["clips"] = json!({"moving":{"take":"a","track":"1","span":[0,24000]},"guide":{"take":"b","track":"2","lane":2,"span":[0,96000]}});
-                score["instruments"]["p"] = json!({"op":"native","source":"sound.rs","params":{"voice":"Pluck","delay":4800,"depth":0.05}});
-                score["playlist"]["channels"]["p"] = channel("Keys", 0);
-                let mut events = json!({"hit":{"channel":"p","tick":960,"duration":240,"pitch":60,"velocity":95}});
-                // Each further note is 4,800 frames after the one before,
-                // from bar 2, and half as long.
-                for i in 0..count {
-                    events[format!("other{i}")] = json!({"channel":"p","tick":3840 + 192 * i,"duration":96,"pitch":48 + i % 24,"velocity":85});
-                }
-                score["playlist"]["patterns"]["keys"] = json!({"name":"Keys","events":events});
-                score["playlist"]["placements"]["keys.1"] =
-                    json!({"pattern":"keys","tick":0,"track":3});
-                score["regions"] = json!({"head":[0,4096],"turn":[4096,8192],"all":[0,96000]});
-                if mode == "implicit" {
-                    score["tracks"].as_object_mut().unwrap().remove("backing");
-                }
-                if mode == "double" {
-                    double(root)?;
-                }
+                files["sound.rs"] = json!(philoop::hash(&root.join("sound.rs"))?);
+                score["tracks"]["3"]["instruments"] = json!(["p"]);
+                score["instruments"]["p"] =
+                    json!({"op":"native","source":"sound.rs","params":{"depth":0.05}});
+            } else {
+                let frames = super::fixture::write_sound(&root.join("keys.wav"), "Keys")?;
+                score["takes"]["keys"] = json!("keys.wav");
+                score["playlist"]["samplers"]["p"] =
+                    json!({"track":"3","take":"keys","frames":frames});
+            }
+            score["playlist"]["channels"]["p"] = channel("Keys", 0);
+            let mut events =
+                json!({"hit":{"channel":"p","tick":960,"duration":240,"pitch":60,"velocity":95}});
+            // Each further note is 4,800 frames after the one before,
+            // from bar 2, and half as long.
+            for i in 0..count {
+                events[format!("other{i}")] = json!({"channel":"p","tick":3840 + 192 * i,"duration":96,"pitch":48 + i % 24,"velocity":85});
+            }
+            score["playlist"]["patterns"]["keys"] = json!({"name":"Keys","events":events});
+            score["playlist"]["placements"]["keys.1"] =
+                json!({"pattern":"keys","tick":0,"track":3});
+            score["regions"] = json!({"head":[0,4096],"turn":[4096,8192],"all":[0,96000]});
+            if mode == "implicit" {
+                score["tracks"].as_object_mut().unwrap().remove("backing");
+            }
+            if mode == "double" {
+                double(root)?;
             }
         }
     }

@@ -1,0 +1,18 @@
+[package]
+name = "pact-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "High-performance, sandboxed Cranelift JIT runtime for PACT v1 portable audio cores"
+
+[dependencies]
+anyhow = "1"
+libm = "0.2"
+pact-spec = { path = "../spec" }
+serde_json = "1"
+sha2 = "0.10"
+wasmtime = { version = "51.0", default-features = false, features = ["cranelift", "runtime"] }
+
+[dev-dependencies]
+wasm-encoder = "0.263"

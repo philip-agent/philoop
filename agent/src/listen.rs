@@ -48,7 +48,6 @@ struct Original {
 pub struct Listener {
     path: PathBuf,
     scope: Value,
-    grants: Grants,
     cache: VecDeque<Original>,
     count: u64,
 }
@@ -136,12 +135,11 @@ fn check_harness(scope: &Value) -> Result<()> {
 }
 
 impl Listener {
-    pub fn new(path: &Path, view: &Value, spans: Value, grants: Grants) -> Self {
-        let scope = json!({"workspace":path,"token":view["token"],"digest":view["digest"],"rate":view["rate"],"spans":spans,"authorized":grants.identities()});
+    pub fn new(path: &Path, view: &Value, spans: Value) -> Self {
+        let scope = json!({"workspace":path,"token":view["token"],"digest":view["digest"],"rate":view["rate"],"spans":spans});
         Self {
             path: path.into(),
             scope,
-            grants,
             cache: VecDeque::new(),
             count: 0,
         }
@@ -371,7 +369,7 @@ impl Listener {
                 rendered.push((info, vec![]));
                 continue;
             };
-            let samples = render(&self.path, token, a, b, self.grants.registry())?;
+            let samples = render(&self.path, token, a, b, philoop_music::Registry::default())?;
             ensure!(samples.len() as u64 == b - a, "Unexpected audio length");
             let bytes = wav(rate as u32, &samples, true)?;
             n += 1;
@@ -458,12 +456,22 @@ impl Listener {
 fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.phlp");
+    let take = dir.path().join("tone.wav");
+    fs::write(&take, wav(48000, &vec![[0.5, 0.5]; 12000], false)?)?;
     let mut desk = Desk::default();
     let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
-    let view = desk.request(&json!({"op":"edit","token":v["token"],"edits":[
-        {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
-    ]}),false)?;
-    let mut listener = Listener::new(&path, &view, json!([[555, 795]]), Default::default());
+    let view = desk.request(
+        &json!({"op":"import","token":v["token"],"path":take,"start":0}),
+        false,
+    )?;
+    let clip = view["score"]["clips"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let mut listener = Listener::new(&path, &view, json!([[555, 795]]));
     let file = dir.path().join("scope.json");
     let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
     owner.try_lock()?;
@@ -491,7 +499,7 @@ fn revoked_and_superseded_batches_leave_only_heard_originals() -> Result<()> {
                         music::project(
                             p,
                             json!({"op":"edit","expected":t,"actor":"peer",
-                        "edits":[{"path":["notes","n","pitch"],"value":64}]}),
+                        "edits":[{"path":["clips",&clip,"gain"],"value":0.25}]}),
                         )?;
                     }
                 }
@@ -534,7 +542,7 @@ fn audio_notes_require_the_reviewed_bytes_and_a_live_lease() -> Result<()> {
         samples: vec![100; 4800],
     };
     let notes = [hum.wav()?, tap.wav()?];
-    let mut listener = Listener::new(&path, &view, json!([[0, 4800]]), Default::default());
+    let mut listener = Listener::new(&path, &view, json!([[0, 4800]]));
     let file = dir.path().join("scope.json");
     let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
     owner.try_lock()?;
@@ -585,12 +593,12 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
 ) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.phlp");
+    let take = dir.path().join("tone.wav");
+    fs::write(&take, wav(48000, &vec![[0.5, 0.5]; 12000], false)?)?;
     let mut desk = Desk::default();
     let v = desk.request(&json!({"op":"new","playlist":false,"path":path}), false)?;
     let view = desk.request(
-        &json!({"op":"edit","token":v["token"],"edits":[
-            {"path":["notes","n"],"value":{"instrument":"01","pitch":60,"velocity":96,"span":[0,12000]}}
-        ]}),
+        &json!({"op":"import","token":v["token"],"path":take,"start":0}),
         false,
     )?;
     let staged_dir = dir.path().join("mcp/audio");
@@ -599,7 +607,7 @@ fn audio_dir_stages_verified_wavs_for_listen_and_notes_and_leaves_nothing_on_rev
         samples: vec![0, 4096, -4096, 32767],
     };
     let hum_bytes = hum.wav()?;
-    let mut listener = Listener::new(&path, &view, json!([[555, 795]]), Default::default());
+    let mut listener = Listener::new(&path, &view, json!([[555, 795]]));
     let file = dir.path().join("scope.json");
     let owner = fs::File::create_new(dir.path().join("owner.lock"))?;
     owner.try_lock()?;
@@ -694,14 +702,9 @@ pub fn serve(folder: &Path) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     };
-    let grants = Grants::default();
-    for id in serde_json::from_value::<Vec<String>>(scope["authorized"].clone())? {
-        grants.allow(&id)?
-    }
     let mut listener = Listener {
         path: field(&scope, "workspace")?.into(),
         scope,
-        grants,
         cache: VecDeque::new(),
         count: 0,
     };

@@ -6,19 +6,6 @@ use egui_phosphor::regular as ph;
 
 const MENUS: [&str; 7] = ["FILE", "EDIT", "ADD", "PATTERNS", "VIEW", "OPTIONS", "HELP"];
 
-/// The voices of ADD › Channel, as `add_channel` takes them: Philoop's
-/// empty Sampler, the four Starter instruments and the synthetic drums.
-pub(super) const VOICES: [(&str, &str, Option<&str>); 8] = [
-    ("Sampler", "sampler", None),
-    ("Glass Keys", "instrument", Some("Glass Keys")),
-    ("Velvet Pad", "instrument", Some("Velvet Pad")),
-    ("Sub Bass", "instrument", Some("Sub Bass")),
-    ("Ripple Arp", "instrument", Some("Ripple Arp")),
-    ("Kick", "sampler", Some("Kick")),
-    ("Snare", "sampler", Some("Snare")),
-    ("Hat", "sampler", Some("Hat")),
-];
-
 /// The windows the toolbar's buttons and VIEW toggle, with their keys.
 const WINDOWS: [(Win, &str, &str, &str); 4] = [
     (Win::Playlist, "Playlist", ph::ROWS, "F5"),
@@ -478,16 +465,6 @@ impl Studio {
                 if item(ui, &mut self.pages, "open", "Open…", &keys("O")) {
                     self.open();
                 }
-                if item(ui, &mut self.pages, "demo", "Open demo song", "") {
-                    let demo = json!({"op":"demo","playlist":true});
-                    // Rehearsals make the demo in their own folder, never in
-                    // Philoop's home.
-                    #[cfg(test)]
-                    let demo = self.probes.demo_path.take().map_or(demo, |path| {
-                        json!({"op":"new","demo":true,"playlist":true,"bpm":120,"path":path})
-                    });
-                    self.send(demo);
-                }
                 ui.separator();
                 if item(ui, &mut self.pages, "save", "Save", &keys("S")) {
                     self.save_song(None);
@@ -538,25 +515,36 @@ impl Studio {
                 }
             }
             "ADD" => {
-                let mut chosen = None;
+                let mut sampler = false;
+                let mut pact = false;
                 let channel = ui.menu_button("Channel", |ui| {
-                    for (name, kind, voice) in VOICES {
-                        if item(ui, &mut self.pages, &format!("channel-{name}"), name, "") {
-                            chosen = Some((kind, voice));
-                        }
-                    }
+                    sampler = item(ui, &mut self.pages, "channel-Sampler", "Sampler", "");
+                    pact = item(ui, &mut self.pages, "channel-pact", "Load PACT plugin…", "");
                 });
                 self.pages
                     .probe("item-channel", channel.response.rect.center());
-                if let Some((kind, voice)) = chosen {
-                    let mut cmd = json!({"op":"add_channel","kind":kind});
-                    if let Some(voice) = voice {
-                        cmd["voice"] = json!(voice);
-                    }
+                if sampler {
+                    let mut cmd = json!({"op":"add_channel"});
                     if let Some(group) = self.fl.rack.filter.custom_group() {
                         cmd["group"] = json!(group);
                     }
                     self.fl_edit_later(cmd);
+                }
+                if pact {
+                    #[cfg(not(test))]
+                    let picked = rfd::FileDialog::new()
+                        .set_title("Load PACT instrument")
+                        .add_filter("PACT plugins", &["pact"])
+                        .pick_file();
+                    #[cfg(test)]
+                    let picked = self.probes.wav_path.take();
+                    if let Some(file) = picked {
+                        let mut cmd = json!({"op":"add_channel","pact_file":file});
+                        if let Some(group) = self.fl.rack.filter.custom_group() {
+                            cmd["group"] = json!(group);
+                        }
+                        self.fl_edit_later(cmd);
+                    }
                 }
                 if let Some(d) = pages {
                     if item(ui, &mut self.pages, "add-pattern", "Pattern", "") {
@@ -654,35 +642,6 @@ impl Studio {
                 {
                     self.fl.allow_left_resize = left_resize;
                     ui.close_menu();
-                }
-                let ready = !self.playing && !self.pending() && !self.agent.running;
-                if item_if(
-                    ui,
-                    &mut self.pages,
-                    "sound-source",
-                    "Sound source and controls…",
-                    "",
-                    ready,
-                ) {
-                    self.inspect_sound(s);
-                }
-                for (op, key, label, target) in [
-                    (
-                        "processor_undo",
-                        "sound-undo",
-                        "Undo sound change",
-                        self.bench.undo.clone(),
-                    ),
-                    (
-                        "processor_redo",
-                        "sound-redo",
-                        "Redo sound change",
-                        self.bench.redo.clone(),
-                    ),
-                ] {
-                    if target.is_some() && item_if(ui, &mut self.pages, key, label, "", ready) {
-                        self.send(json!({"op":op,"target":target}));
-                    }
                 }
                 if item(ui, &mut self.pages, "harness", "Choose harness", "") {
                     self.scan_harnesses();

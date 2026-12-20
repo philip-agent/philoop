@@ -2071,26 +2071,41 @@ impl Studio {
         }
     }
 
-    /// The channels FL Studio's Add menu makes, at the end of the rack. A
-    /// new channel is selected once it arrives.
+    /// The channels FL Studio's Add menu makes, at the end of the rack:
+    /// an empty Sampler or a portable `.pact` instrument bundle.
     pub(super) fn add_items(&mut self, ui: &mut Ui, d: &Pages, prefix: &str) {
-        for (name, kind, voice) in toolbar::VOICES {
-            let item = ui.button(name);
-            self.pages
-                .probe(&format!("{prefix}-{name}"), item.rect.center());
-            if item.clicked() {
-                let id = channel_id(d, name, &self.fl.rack.arriving);
-                let mut cmd = json!({"op":"add_channel","kind":kind,"id":id});
-                if let Some(voice) = voice {
-                    cmd["voice"] = json!(voice);
-                }
+        let item = ui.button("Sampler");
+        self.pages
+            .probe(&format!("{prefix}-Sampler"), item.rect.center());
+        if item.clicked() {
+            let id = channel_id(d, "Sampler", &self.fl.rack.arriving);
+            let mut cmd = json!({"op":"add_channel","id":id});
+            if let Some(group) = self.fl.rack.filter.custom_group() {
+                cmd["group"] = json!(group);
+            }
+            self.fl_edit_later(cmd);
+            self.fl.rack.arriving.push(id);
+            ui.close_menu();
+        }
+        let pact = ui.button("Load PACT plugin…");
+        self.pages
+            .probe(&format!("{prefix}-pact"), pact.rect.center());
+        if pact.clicked() {
+            #[cfg(not(test))]
+            let picked = rfd::FileDialog::new()
+                .set_title("Load PACT instrument")
+                .add_filter("PACT plugins", &["pact"])
+                .pick_file();
+            #[cfg(test)]
+            let picked = self.probes.wav_path.take();
+            if let Some(file) = picked {
+                let mut cmd = json!({"op":"add_channel","pact_file":file});
                 if let Some(group) = self.fl.rack.filter.custom_group() {
                     cmd["group"] = json!(group);
                 }
                 self.fl_edit_later(cmd);
-                self.fl.rack.arriving.push(id);
-                ui.close_menu();
             }
+            ui.close_menu();
         }
     }
 
@@ -2580,26 +2595,39 @@ impl Studio {
         files: Vec<PathBuf>,
         at: Option<Pos2>,
     ) {
+        let is_pact = |p: &std::path::Path| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pact"))
+        };
         let target = rack_drop_target(&self.fl.rack.rows, d, at);
         let rack_len = d.view.rack.len();
-        let mut files = files.into_iter();
+        let mut files = files.into_iter().peekable();
         let insert_start = match target {
-            RackDropTarget::Replace { id, index, .. } => {
+            RackDropTarget::Replace { id, index, .. }
+                if files.peek().is_some_and(|f| !is_pact(f)) =>
+            {
                 if let Some(file) = files.next() {
                     self.fl_edit_later(json!({"op":"load_sample","channel":id,"file":file}));
                 }
                 index + 1
             }
+            RackDropTarget::Replace { index, .. } => index + 1,
             RackDropTarget::Insert { index, .. } => index,
         };
         let append = insert_start >= rack_len;
         let active_group = self.fl.rack.filter.custom_group().map(str::to_owned);
         for (offset, file) in files.enumerate() {
-            let name = file
-                .file_stem()
-                .map_or_else(|| "Sampler".into(), |n| n.to_string_lossy().into_owned());
-            let id = channel_id(d, &name, &self.fl.rack.arriving);
-            let mut cmd = json!({"op":"add_channel","kind":"sampler","file":file,"id":id});
+            let mut cmd = if is_pact(&file) {
+                json!({"op":"add_channel","pact_file":file})
+            } else {
+                let name = file
+                    .file_stem()
+                    .map_or_else(|| "Sampler".into(), |n| n.to_string_lossy().into_owned());
+                let id = channel_id(d, &name, &self.fl.rack.arriving);
+                self.fl.rack.arriving.push(id.clone());
+                json!({"op":"add_channel","file":file,"id":id})
+            };
             if !append {
                 cmd["at"] = json!(insert_start + offset);
             }
@@ -2607,7 +2635,6 @@ impl Studio {
                 cmd["group"] = json!(group);
             }
             self.fl_edit_later(cmd);
-            self.fl.rack.arriving.push(id);
         }
     }
 

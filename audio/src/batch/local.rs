@@ -166,9 +166,6 @@ pub fn run(
     let mut r = iteration::project_request(request)?;
     let targets: Vec<String> = serde_json::from_value(r["targets"].clone())?;
     let order = project::validate(&r["project"], &targets)?;
-    let plugins = order
-        .iter()
-        .any(|id| r["project"]["nodes"][id]["op"] == "plugin");
     let root = PathBuf::from(text(&r, "store"));
     let render = r["action"] == "render";
     let preview = r["action"] == "preview" && r["retain"] != "metrics";
@@ -183,18 +180,6 @@ pub fn run(
         .any(|id| r["project"]["nodes"][id]["capabilities"]["block"].is_u64())
     {
         r["environment"]["block_events"] = json!("local-v1");
-    }
-    if plugins {
-        if let Some(adapter) = request["vst3"]
-            .as_str()
-            .filter(|_| project::uses_vst3(&r["project"], &order))
-        {
-            ensure!(
-                Path::new(adapter).is_absolute(),
-                "vst3 adapter must be absolute"
-            );
-            r["environment"]["vst3_sha256"] = json!(sha(Path::new(adapter))?);
-        }
     }
     let (base, _guard) = iteration::locks(&r, render)?;
     let mut result = super::run_with_base(r, &mut |task| kernel(task, &mut process), base)?;

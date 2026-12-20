@@ -16,8 +16,10 @@ use std::collections::{HashMap, VecDeque};
 
 mod browser;
 mod channel;
+mod faceplate;
 mod mixer;
 mod playlist;
+mod plugin_ui;
 mod rack;
 mod roll;
 mod toolbar;
@@ -214,6 +216,7 @@ pub(crate) struct Fl {
     roll: roll::State,
     mixer: mixer::State,
     channels: channel::State,
+    plugins: plugin_ui::State,
 }
 
 impl Default for Fl {
@@ -249,6 +252,7 @@ impl Default for Fl {
             roll: Default::default(),
             mixer: Default::default(),
             channels: Default::default(),
+            plugins: Default::default(),
         }
     }
 }
@@ -899,17 +903,17 @@ impl Studio {
         }
     }
 
-    /// Selects a mixer insert, `backing` for Master. Sound source and
-    /// controls and the Mixer's inspector show it.
+    /// Selects a mixer insert, `backing` for Master. The Mixer's
+    /// inspector shows it.
     pub(crate) fn select_insert(&mut self, key: &str) {
         if self.fl.insert != key {
             self.fl.insert = key.into();
-            self.cancel_inspection();
         }
     }
 
     /// The selected insert's place among the song's mixer strips, Master
     /// first.
+    #[cfg(test)]
     pub(crate) fn track(&self, s: &Song) -> usize {
         s.tracks
             .iter()
@@ -1062,13 +1066,20 @@ impl Studio {
         {
             self.fl.insert = "backing".into();
         }
-        let gone: Vec<Win> = self
+        let mut gone: Vec<Win> = self
             .fl
             .windows
             .channels()
             .into_iter()
             .filter(|w| matches!(w, Win::Channel(id) if !view.rack.iter().any(|c| c.id == *id)))
             .collect();
+        gone.extend(
+            self.fl
+                .windows
+                .effects()
+                .into_iter()
+                .filter(|w| matches!(w, Win::Effect(id) if d.score["effects"].get(id).is_none())),
+        );
         let focus_gone = match &self.fl.focus {
             Focus::None => false,
             Focus::Channel(id) => !view.rack.iter().any(|c| c.id == *id),
@@ -1096,6 +1107,7 @@ impl Studio {
     pub(crate) fn fl_opened(&mut self, s: &Song) {
         self.fl.focus = Focus::None;
         self.fl.browser.forget_song();
+        self.fl.plugins.forget_song();
         self.fl.later.clear();
         self.fl.pattern.clear();
         self.fl.channel.clear();
@@ -1112,6 +1124,10 @@ impl Studio {
         }
         let channels = self.fl.windows.channels();
         for win in channels {
+            self.window_do(Act::Forget, win);
+        }
+        let effects = self.fl.windows.effects();
+        for win in effects {
             self.window_do(Act::Forget, win);
         }
     }
@@ -1231,12 +1247,13 @@ impl Studio {
             Win::PianoRoll => self.roll(ui, bar, s, d),
             Win::Mixer => self.mixer(ui, bar, s, d),
             Win::Channel(id) => self.channel(ui, bar, s, d, id),
+            Win::Effect(id) => self.effect_window(ui, bar, s, d, id),
         }
     }
 
     /// Files dropped on a window: a `.phlp` song asks to open it; WAVs on the
     /// Channel rack become Samplers, on the Playlist audio clips, and on a
-    /// Sampler's window its sample.
+    /// Sampler's window its sample. `.pact` bundles load on the Channel rack or Mixer.
     fn dropped(&mut self, s: &Song, d: &Pages, win: &Win, files: Vec<PathBuf>, at: Option<Pos2>) {
         if files.len() == 1 && philoop::is_song_path(&files[0]) {
             self.prompt_open(files.into_iter().next().unwrap());
@@ -1246,7 +1263,8 @@ impl Studio {
             Win::ChannelRack => self.rack_drop(s, d, files, at),
             Win::Playlist => self.playlist_drop(s, d, files, at),
             Win::Channel(id) => self.channel_drop(s, d, id, files),
-            Win::PianoRoll | Win::Mixer => {}
+            Win::Mixer => self.mixer_drop(d, files, at),
+            Win::PianoRoll | Win::Effect(_) => {}
         }
     }
 

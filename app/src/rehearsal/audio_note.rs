@@ -97,7 +97,7 @@ fn text_at(d: &mut Desktop, s: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("Missing {s}"))
 }
 
-/// Opens After Hours with a fresh offline session showing in the browser.
+/// Opens the fixture song with a fresh offline session showing in the browser.
 fn open_session() -> Desktop {
     let mut d = open();
     d.app.create_session(String::new(), None);

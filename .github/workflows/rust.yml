@@ -43,22 +43,14 @@ jobs:
       - run: cargo clippy -p philoop-engine --locked --all-features --all-targets -- -D warnings
       - run: cargo build -p philoop-engine --locked --release --bins
       - run: cargo test -p philoop-engine --locked --release
-      - run: cargo build -p philoop-python --locked --release
-      - run: cargo test -p philoop-python --locked --release
-      - name: Check the audio sources and reviewed typed DSP
+      - name: Check the audio sources and offline tests
         shell: bash
         run: |
           suffix=""
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
-          export PHILOOP_PYTHON_COMPILER="$GITHUB_WORKSPACE/target/release/philoop-python$suffix"
           export PHILOOP_OUTPUT="$GITHUB_WORKSPACE/target/release/philoop-output$suffix"
           cargo run -p philoop-engine --locked --release --example audio_audit
-          cargo test -p philoop-engine --locked --release --test python_dsp -- --include-ignored
-          cargo test -p philoop-music --target-dir target/file-only --locked --release --test typed_python -- --include-ignored --nocapture
           cargo test -p philoop-music --target-dir target/file-only --locked --release --test bank --test musical -- --ignored
-          cargo test -p philoop --locked --release --bin philoop typed_python -- --ignored
-          cargo test -p philoop --locked --release --test native typed_python -- --ignored
-          cargo test -p philoop-agent --locked --release --test playlist_agent typed_python -- --ignored
       - name: Keep file-only tests separate from desktop playback
         shell: bash
         run: |
@@ -108,11 +100,16 @@ jobs:
               exit 1
             fi
           }
+          # Write a tiny 48 kHz mono 16-bit PCM WAV (256 samples of 0.5) without external tools.
+          {
+            printf 'RIFF\x24\x02\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x00\x02\x00\x00'
+            for _ in $(seq 1 256); do printf '\x00\x40'; done
+          } > "$tmp/hit.wav"
           send "{\"op\":\"new\",\"path\":\"$tmp/Beat.phlp\"}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
-          send "{\"op\":\"add_channel\",\"token\":\"$tok\",\"kind\":\"instrument\",\"voice\":\"Sub Bass\"}"
+          send "{\"op\":\"add_channel\",\"token\":\"$tok\",\"file\":\"$tmp/hit.wav\"}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
-          send "{\"op\":\"notes\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"set\":{\"n1\":{\"channel\":\"sub-bass\",\"tick\":0,\"duration\":960,\"pitch\":36,\"velocity\":100}}}"
+          send "{\"op\":\"notes\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"set\":{\"n1\":{\"channel\":\"hit\",\"tick\":0,\"duration\":960,\"pitch\":60,\"velocity\":100}}}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
           send "{\"op\":\"place\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"track\":1,\"tick\":0}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')

@@ -94,11 +94,12 @@ struct Slot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SlotAct {
     Add(&'static str),
+    AddPact,
     Replace(&'static str),
+    ReplacePact,
     Delete,
     Up,
     Down,
-    Open,
 }
 
 /// What a strip's right-click menu asked for.
@@ -431,6 +432,13 @@ fn slot_menu(
                     ui.memory_mut(|m| m.close_popup());
                 }
             }
+            let pact_btn = ui.button("Load PACT plugin…");
+            probes.push(("mixer-item-replace-pact".into(), pact_btn.rect.center()));
+            if pact_btn.clicked() {
+                act = Some(SlotAct::ReplacePact);
+                ui.close_menu();
+                ui.memory_mut(|m| m.close_popup());
+            }
         });
         probes.push(("mixer-item-replace".into(), rep.response.rect.center()));
     }
@@ -446,12 +454,11 @@ fn slot_menu(
         item(ui, "delete", "Delete", true, SlotAct::Delete);
         item(ui, "up", "Move up", up, SlotAct::Up);
         item(ui, "down", "Move down", down, SlotAct::Down);
-        ui.separator();
-        item(ui, "open", "Open controls…", true, SlotAct::Open);
     } else {
         for (kind, label) in EFFECTS {
             item(ui, kind, label, true, SlotAct::Add(kind));
         }
+        item(ui, "pact", "Load PACT plugin…", true, SlotAct::AddPact);
     }
     (act, probes)
 }
@@ -1519,7 +1526,7 @@ impl Studio {
                     if shown.is_positive() {
                         self.fl.mixer.drops.push((shown, key.clone(), Some(i)));
                     }
-                    self.slot(ui, s, &key, slot.as_ref(), i, at);
+                    self.slot(ui, &key, slot.as_ref(), i, at);
                 }
             });
 
@@ -1556,7 +1563,7 @@ impl Studio {
 
     /// One fixed FX slot (`0..25`): `▸` menu, effect name or italic `"Slot N"`,
     /// per-slot wet/dry mix knob, enable light, drag-and-drop & `Shift+wheel`.
-    fn slot(&mut self, ui: &mut Ui, s: &Song, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
+    fn slot(&mut self, ui: &mut Ui, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
         let n = i + 1;
         let id = Id::new(("mixer-slot", key, i));
         let row = ui.interact(r, id, Sense::click_and_drag());
@@ -1585,12 +1592,15 @@ impl Studio {
             self.hint(match slot {
                 Some(fx) if fx.enabled => {
                     format!(
-                        "Slot {n}: {} · Click light to bypass, Shift+wheel or drag to move",
+                        "Slot {n}: {} · Click to open, light to bypass, Shift+wheel or drag to move",
                         fx.id
                     )
                 }
                 Some(fx) => {
-                    format!("Slot {n}: {} (bypassed) · Click light to enable", fx.id)
+                    format!(
+                        "Slot {n}: {} (bypassed) · Click to open, light to enable",
+                        fx.id
+                    )
                 }
                 None => format!("Slot {n}: empty · Click ▸ to choose an effect"),
             });
@@ -1719,14 +1729,19 @@ impl Studio {
             }
         }
 
-        // Drag-and-drop reorder start on a filled slot.
-        if slot.is_some() && row.drag_started() {
-            self.fl.mixer.slot_drag = Some((key.to_owned(), i));
-        }
-
-        // Click a filled slot name to open Sound source & controls while stopped.
-        if row.clicked() && slot.is_some() {
-            self.open_sound_controls(s);
+        // Drag-and-drop reorder start on a filled slot, or primary click on its name to open its window.
+        if let Some(fx) = slot {
+            if row.drag_started() {
+                self.fl.mixer.slot_drag = Some((key.to_owned(), i));
+            }
+            if row.clicked()
+                && !open.clicked()
+                && row
+                    .interact_pointer_pos()
+                    .is_some_and(|pt| name_rect.contains(pt))
+            {
+                self.toggle_window(Win::Effect(fx.id.clone()));
+            }
         }
 
         // Slot `▸` or right-click menu.
@@ -1756,6 +1771,23 @@ impl Studio {
                     "slot": n
                 }));
             }
+            Some(SlotAct::AddPact) => {
+                #[cfg(not(test))]
+                let picked = rfd::FileDialog::new()
+                    .set_title("Load PACT effect")
+                    .add_filter("PACT plugins", &["pact"])
+                    .pick_file();
+                #[cfg(test)]
+                let picked = self.probes.wav_path.take();
+                if let Some(file) = picked {
+                    self.fl_edit_later(json!({
+                        "op": "add_effect",
+                        "insert": key,
+                        "pact_file": file,
+                        "slot": n
+                    }));
+                }
+            }
             Some(SlotAct::Replace(kind)) => {
                 self.fl_edit_later(json!({
                     "op": "replace_effect",
@@ -1763,6 +1795,23 @@ impl Studio {
                     "slot": n,
                     "kind": kind
                 }));
+            }
+            Some(SlotAct::ReplacePact) => {
+                #[cfg(not(test))]
+                let picked = rfd::FileDialog::new()
+                    .set_title("Replace with PACT effect")
+                    .add_filter("PACT plugins", &["pact"])
+                    .pick_file();
+                #[cfg(test)]
+                let picked = self.probes.wav_path.take();
+                if let Some(file) = picked {
+                    self.fl_edit_later(json!({
+                        "op": "replace_effect",
+                        "insert": key,
+                        "slot": n,
+                        "pact_file": file
+                    }));
+                }
             }
             Some(SlotAct::Up) if i > 0 => {
                 self.fl_edit(json!({
@@ -1787,16 +1836,7 @@ impl Studio {
                     "slot": n
                 }));
             }
-            Some(SlotAct::Open) => self.open_sound_controls(s),
             _ => {}
-        }
-    }
-
-    fn open_sound_controls(&mut self, s: &Song) {
-        if !self.playing && !self.pending() && !self.agent.running {
-            self.inspect_sound(s);
-        } else {
-            self.status = "Stop playback to open the sound's source and controls.".into();
         }
     }
 
@@ -3303,6 +3343,59 @@ impl Studio {
                 self.fl_edit(json!({"op":"route_insert","insert":sel,"mode":"unroute_incoming"}));
             }
             None => {}
+        }
+    }
+
+    /// `.pact` effect bundles dropped onto the Mixer: loads into the hovered
+    /// insert or FX slot, or the selected insert's first empty slot.
+    pub(super) fn mixer_drop(&mut self, d: &Pages, files: Vec<PathBuf>, at: Option<Pos2>) {
+        let spot = at.and_then(|pt| {
+            self.fl
+                .mixer
+                .drops
+                .iter()
+                .find(|(r, ..)| r.contains(pt))
+                .map(|(_, insert, slot)| (insert.clone(), *slot))
+        });
+        let (insert, slot) = spot.unwrap_or_else(|| (self.fl.insert.clone(), None));
+        let slots = d
+            .view
+            .mixer
+            .iter()
+            .find(|m| m.key == insert)
+            .map(|m| m.slots.clone())
+            .unwrap_or_default();
+        let filled = |i: usize| slots.get(i).is_some_and(Option::is_some);
+        let mut next_slot = slot;
+        for file in files {
+            let is_pact = file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pact"));
+            if !is_pact {
+                continue;
+            }
+            let chosen = next_slot
+                .take()
+                .or_else(|| (0..FX_SLOTS).find(|i| !filled(*i)));
+            match chosen {
+                Some(i) if filled(i) => self.fl_edit_later(json!({
+                    "op": "replace_effect",
+                    "insert": insert,
+                    "slot": i + 1,
+                    "pact_file": file,
+                })),
+                Some(i) => self.fl_edit_later(json!({
+                    "op": "add_effect",
+                    "insert": insert,
+                    "slot": i + 1,
+                    "pact_file": file,
+                })),
+                None => {
+                    self.status = format!("{} has no empty effect slot", insert_label(d, &insert));
+                    break;
+                }
+            }
         }
     }
 }

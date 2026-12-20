@@ -12,6 +12,8 @@ devices = ["philoop-music/devices"]
 
 [dependencies]
 anyhow = "1"
+oac-spec.workspace = true
+oac-ui.workspace = true
 philoop-agent.workspace = true
 philoop-music.workspace = true
 uuid = { version = "1", features = ["v4"] }

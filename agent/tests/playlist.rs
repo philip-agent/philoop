@@ -1,8 +1,10 @@
 //! A single project, exercised through the same requests as the desktop.
-//! After Hours follows FL Studio: the Kick, Snare and Hat Samplers and the
-//! Glass Keys, Velvet Pad, Sub Bass and Ripple Arp voices each play through
-//! inserts 1 to 7, and the Pocket and Glass patterns play on Playlist
-//! tracks 1 and 2 for eight bars of 96,000 frames.
+//! The test song follows FL Studio: the Kick, Snare, Hat, Keys, Pad, Bass
+//! and Pluck Samplers each play through inserts 1 to 7, and the Pocket and
+//! Glass patterns play on Playlist tracks 1 and 2 for eight bars of 96,000
+//! frames.
+mod fixture;
+
 use anyhow::{Context, Result};
 use philoop_agent::Desk;
 use serde_json::{json, Value};
@@ -12,11 +14,9 @@ const BAR: usize = 96000;
 
 fn song(dir: &Path) -> Result<(Desk, Value)> {
     let path = dir.join("song.phlp");
+    fixture::create(&path)?;
     let mut desk = Desk::default();
-    let v = desk.request(
-        &json!({"op":"new","playlist":true,"demo":true,"bpm":120,"path":path}),
-        false,
-    )?;
+    let v = desk.request(&json!({"op":"open","path":path}), false)?;
     Ok((desk, v))
 }
 fn hear(desk: &Desk, v: &Value) -> Result<Vec<[f32; 2]>> {
@@ -82,16 +82,19 @@ fn a_pattern_plays_its_channels_on_any_playlist_track() -> Result<()> {
     let shared = desk.preview(edited["token"].as_str().unwrap(), &json!([0, 9 * BAR]))?;
     assert_ne!(late[..BAR], shared[..BAR]);
     assert_ne!(late[8 * BAR..], shared[8 * BAR..]);
-    // Glass Keys sent straight to Master skips insert 4 and its Colour.
+    // Keys sent straight to Master skips insert 4 and its Colour.
     let routed = act(
         &mut desk,
         json!({"op":"channel","channel":"keys","insert":"master"}),
         &edited,
     )?;
-    assert_eq!(routed["score"]["tracks"]["4"]["instruments"], json!([]));
     assert_eq!(
-        routed["score"]["tracks"]["backing"]["instruments"],
-        json!(["keys"])
+        routed["score"]["playlist"]["samplers"]["keys"]["track"],
+        "backing"
+    );
+    assert_eq!(
+        routed["score"]["tracks"]["4"],
+        edited["score"]["tracks"]["4"]
     );
     let direct = desk.preview(routed["token"].as_str().unwrap(), &json!([0, 9 * BAR]))?;
     assert_ne!(direct[..BAR], shared[..BAR]);
@@ -186,7 +189,7 @@ fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
         "glass",
         128,
         philoop_music::Output::Manual,
-        philoop_agent::starter::registry(),
+        philoop_music::Registry::default(),
     )?;
     let state = s.status();
     s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
@@ -477,17 +480,7 @@ fn streaming_limits_are_checked_in_both_edit_orders() -> Result<()> {
 fn playlist_refuses_destructive_or_unplayable_edits() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, state) = song(dir.path())?;
-    let source = &state["score"]["instruments"]["keys"]["source"];
-    assert!(source.is_string());
     for (edit, reason) in [
-        (
-            json!({"path":["takes","idle"],"value":source}),
-            "mono or stereo WAV",
-        ),
-        (
-            json!({"path":["takes","Kick"],"value":source}),
-            "mono or stereo WAV",
-        ),
         (json!({"path":["playlist"]}), "Keep the Playlist"),
         (
             json!({"path":["clips","extra"],"value":{"take":"Kick","span":[0,12000],"gain":1e100}}),
@@ -702,6 +695,8 @@ fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
         &wav,
         philoop_agent::listen::wav(48000, &[[0.5; 2]; 4800], false)?,
     )?;
+    let kick = dir.path().join("Kick.wav");
+    fixture::write_sound(&kick, "Kick")?;
     // FL Studio's empty project needs no takes or clips at all.
     let a = act(
         &mut desk,
@@ -711,7 +706,7 @@ fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
     assert!(a["score"].get("clips").is_none() && a["score"].get("takes").is_none());
     for cmd in [
         json!({"op":"load_sample","channel":"sampler","file":wav}),
-        json!({"op":"add_channel","kind":"sampler","voice":"Kick"}),
+        json!({"op":"add_channel","file":kick}),
         json!({"op":"import","path":wav,"start":1000}),
     ] {
         let now = desk.request(&json!({"op":"inspect"}), false)?;
@@ -864,11 +859,9 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
         false,
     )?;
-    let v = act(
-        &mut desk,
-        json!({"op":"add_channel","kind":"instrument","voice":"Sub Bass"}),
-        &v,
-    )?;
+    let bass = dir.path().join("Sub Bass.wav");
+    fixture::write_sound(&bass, "Bass")?;
+    let v = act(&mut desk, json!({"op":"add_channel","file":bass}), &v)?;
     let mut edits = vec![
         json!({"path":["playlist","patterns","bass"],"value":{"name":"Answer","events":{
         "a":{"channel":"sub-bass","tick":0,"duration":960,"velocity":88,"pitch":36},
@@ -945,10 +938,9 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
 
 #[test]
 fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
-    for (kind, voice, insert, pitch) in [
-        ("instrument", "Sub Bass", "6", 36),
-        ("sampler", "Kick", "1", 60),
-    ] {
+    // A Sampler repitched two octaves down on insert 6, and one at C5 on
+    // insert 1.
+    for (sound, insert, pitch) in [("Bass", "6", 36), ("Kick", "1", 60)] {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("song.phlp");
         let mut d = Desk::default();
@@ -956,9 +948,11 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
             &json!({"op":"new","playlist":true,"path":path,"bpm":120}),
             false,
         )?;
+        let file = dir.path().join(format!("{sound}.wav"));
+        fixture::write_sound(&file, sound)?;
         let added = act(
             &mut d,
-            json!({"op":"add_channel","kind":kind,"voice":voice,"id":"part"}),
+            json!({"op":"add_channel","file":file,"id":"part"}),
             &new,
         )?;
         let routed = act(
@@ -980,7 +974,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
             philoop_music::project_with_registry(
                 &path,
                 json!({"op":"prepare_mix","expected":v["token"],"out":dir.path().join(name),"start":0,"stop":8192}),
-                philoop_agent::starter::registry(),
+                philoop_music::Registry::default(),
             )
         };
         let check = |v: &Value, b: &Value, valid: bool| {
@@ -989,7 +983,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
                     &path,
                     json!({"op":op,"expected":v["token"],"bank":b,"visits":[[0,8192]]}),
                 );
-                assert_eq!(r.is_ok(), valid, "{voice} {op} {r:?}");
+                assert_eq!(r.is_ok(), valid, "{sound} {op} {r:?}");
             }
         };
         let before = prepare(&initial, "center.wav")?;
@@ -1041,7 +1035,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
                 false,
             )?;
             assert_eq!(v["score"], initial["score"]);
-            eprintln!("{voice} {pan}: rejected stale bank, checked 8192 frames, reused on gain and marker, restored after Undo");
+            eprintln!("{sound} {pan}: rejected stale bank, checked 8192 frames, reused on gain and marker, restored after Undo");
         }
     }
     Ok(())
@@ -1126,7 +1120,7 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
     let back = reverse(&mut desk, &removed, &removed)?;
     assert_eq!(back["score"]["tracks"]["4"]["effects"], json!(["colour"]));
     assert_eq!(bar(&desk, &back)?, original);
-    // The 25th effect fills Glass Keys' insert. FL Studio 2026 has 25 FX slots.
+    // The 25th effect fills Keys' insert. FL Studio 2026 has 25 FX slots.
     let mut full = back;
     for _ in 0..24 {
         full = act(
@@ -1192,10 +1186,10 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
     Ok(())
 }
 
-/// The built-in voices play into Master, and a Sampler plays its whole
-/// sample from C5 like FL Studio's Sampler in Resample mode.
+/// A Sampler plays its whole sample from C5 like FL Studio's Sampler in
+/// Resample mode, and a WAV added to the rack plays into Master.
 #[test]
-fn the_built_in_voices_and_samplers_play_like_fl_studio() -> Result<()> {
+fn samplers_play_like_fl_studio() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("voices.phlp");
     let mut desk = Desk::default();
@@ -1251,37 +1245,23 @@ fn the_built_in_voices_and_samplers_play_like_fl_studio() -> Result<()> {
     // Velocity sets the level.
     let soft = play(&mut desk, hit(60, 64))?;
     assert!((soft[100][0] - expected_c5 * 64. / 127.).abs() < 1e-6);
-    // Each built-in voice and sample joins the rack and sounds.
-    for (kind, voice) in [
-        ("instrument", "Glass Keys"),
-        ("instrument", "Velvet Pad"),
-        ("instrument", "Sub Bass"),
-        ("instrument", "Ripple Arp"),
-        ("sampler", "Kick"),
-        ("sampler", "Snare"),
-        ("sampler", "Hat"),
-    ] {
+    // Each WAV joins the rack, named after its file, and sounds.
+    for (name, _) in fixture::sounds() {
+        let file = dir.path().join(format!("{name}.wav"));
+        fixture::write_sound(&file, name)?;
         let now = desk.request(&json!({"op":"inspect"}), false)?;
-        let added = act(
-            &mut desk,
-            json!({"op":"add_channel","kind":kind,"voice":voice}),
-            &now,
-        )?;
+        let added = act(&mut desk, json!({"op":"add_channel","file":file}), &now)?;
         let id = added["id"].as_str().context("channel")?;
-        assert_eq!(added["score"]["playlist"]["channels"][id]["name"], voice);
+        assert_eq!(added["score"]["playlist"]["channels"][id]["name"], name);
         let n = json!({"channel":id,"tick":0,"duration":960,"pitch":60,"velocity":100});
         assert!(
             play(&mut desk, n)?.iter().any(|f| f[0].abs() > 0.001),
-            "{voice}"
+            "{name}"
         );
     }
     // An empty Sampler is silent, as in FL Studio's empty project.
     let now = desk.request(&json!({"op":"inspect"}), false)?;
-    let empty = act(
-        &mut desk,
-        json!({"op":"add_channel","kind":"sampler","name":"Empty"}),
-        &now,
-    )?;
+    let empty = act(&mut desk, json!({"op":"add_channel","name":"Empty"}), &now)?;
     assert_eq!(empty["id"], "empty");
     assert_eq!(
         empty["score"]["playlist"]["samplers"]["empty"],
@@ -1289,112 +1269,6 @@ fn the_built_in_voices_and_samplers_play_like_fl_studio() -> Result<()> {
     );
     let n = json!({"channel":"empty","tick":0,"duration":240,"pitch":60,"velocity":127});
     assert!(silent(&play(&mut desk, n)?));
-    Ok(())
-}
-
-#[test]
-fn reversing_either_panel_preserves_the_other_and_later_music() -> Result<()> {
-    for (local, incoming) in [("keys", "bass"), ("bass", "keys")] {
-        let dir = tempfile::tempdir()?;
-        let (mut player, base) = song(dir.path())?;
-        let path = player.path()?.to_owned();
-        assert!(base["score"]["playlist"].get("panels").is_none());
-        let pin = |v: &Value, id: &str, name: &str| json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","panels",id],"value":{"name":name,"pins":["delay"]}}]});
-        let first = player.request(&pin(&base, local, "Local"), true)?;
-        let second = player.request(&pin(&first, incoming, "Agent"), true)?;
-        let changed = player.request(
-            &json!({"op":"arrange","token":second["token"],"edits":[
-                {"path":["playlist","patterns","pocket","events","kick-0","velocity"],"value":77}
-            ]}),
-            true,
-        )?;
-        let frames =
-            |d: &Desk, v: &Value| d.preview(v["token"].as_str().unwrap(), &json!([0, 2048]));
-        let audio = frames(&player, &changed)?;
-        let reverse = |receipt: &Value, expected: &Value| -> Result<Value> {
-            let mut d = Desk::default();
-            let opened = d.request(&json!({"op":"open","path":path}), false)?;
-            let result = d.request(
-                &json!({"op":"reverse_edit","token":opened["token"],"target":receipt["edit_token"]}),
-                true,
-            )?;
-            let mut fresh = Desk::default();
-            let read = fresh.request(&json!({"op":"open","path":path}), false)?;
-            assert_eq!(read["score"], *expected);
-            assert_eq!(frames(&fresh, &read)?, audio);
-            Ok(result)
-        };
-        let mut only_local = changed["score"].clone();
-        only_local["playlist"]["panels"] = first["score"]["playlist"]["panels"].clone();
-        let mut only_agent = changed["score"].clone();
-        only_agent["playlist"]["panels"] = json!({incoming: {"name": "Agent", "pins": ["delay"]}});
-        let mut neither = base["score"].clone();
-        neither["playlist"]["patterns"]["pocket"]["events"]["kick-0"]["velocity"] = json!(77);
-        let undo_first = reverse(&first, &only_agent)?;
-        let undo_second = reverse(&second, &neither)?;
-        let redo_first = reverse(&undo_first, &only_local)?;
-        let redo_second = reverse(&undo_second, &changed["score"])?;
-        let undo_second = reverse(&redo_second, &only_local)?;
-        let undo_first = reverse(&redo_first, &neither)?;
-        reverse(&undo_second, &only_agent)?;
-        let restored = reverse(&undo_first, &changed["score"])?;
-        let amended = player.request(&pin(&restored, local, "New name"), true)?;
-        let err = player.request(
-            &json!({"op":"reverse_edit","token":amended["token"],"target":restored["edit_token"]}),
-            true,
-        ).unwrap_err();
-        assert!(format!("{err:#}").contains("reversal conflict"));
-        assert_eq!(
-            philoop_agent::snapshot(player.path()?, None)?["score"],
-            amended["score"]
-        );
-        eprintln!("{local} + {incoming} reversed and restored in both orders, 2048 frames unchanged per reopen");
-    }
-    Ok(())
-}
-
-#[test]
-fn optional_panel_history_replays_exactly_and_keeps_explicit_empty_maps() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut d, initial) = song(dir.path())?;
-    let created = d.request(
-        &json!({"op":"arrange","token":initial["token"],"edits":[
-            {"path":["playlist","panels"],"value":{}}
-        ]}),
-        true,
-    )?;
-    let mut v = created.clone();
-    let mut receipts = vec![];
-    for id in ["bass", "keys"] {
-        v = d.request(
-            &json!({"op":"arrange","token":v["token"],"edits":[
-                {"path":["playlist","panels",id],"value":{"name":"Echo","pins":["delay"]}}
-            ]}),
-            true,
-        )?;
-        receipts.push(v["edit_token"].clone());
-    }
-    for (from, to) in [
-        (&initial, &v),
-        (&v, &initial),
-        (&v, &created),
-        (&created, &v),
-    ] {
-        let diff = philoop_music::difference(&from["score"], &to["score"]);
-        assert_eq!(diff[0]["path"], json!(["playlist", "panels", "bass"]));
-        assert_eq!(diff[1]["path"], json!(["playlist", "panels", "keys"]));
-        assert_eq!(
-            philoop_music::apply_edits(&from["score"], &diff)?,
-            to["score"]
-        );
-    }
-    for receipt in receipts {
-        v = d.request(
-            &json!({"op":"reverse_edit","token":v["token"],"target":receipt}),
-            true,
-        )?;
-    }
-    assert_eq!(v["score"], created["score"]);
     Ok(())
 }
 
@@ -1530,11 +1404,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     let aiff44_before = std::fs::read(&aiff44)?;
 
     // 1. add_channel with 44.1 kHz WAV preserves the original WAV verbatim (native rate).
-    let added = act(
-        &mut desk,
-        json!({"op":"add_channel","kind":"sampler","file":wav44}),
-        &v,
-    )?;
+    let added = act(&mut desk, json!({"op":"add_channel","file":wav44}), &v)?;
     let ch = added["id"].as_str().unwrap().to_owned();
     assert_eq!(
         added["score"]["playlist"]["samplers"][&ch]["frames"],
@@ -1581,7 +1451,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         placed["token"].as_str().unwrap(),
         0,
         12_500,
-        philoop_agent::starter::registry(),
+        philoop_music::Registry::default(),
     )?;
     assert_eq!(audio, batch);
 
@@ -1628,7 +1498,7 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     // 4. AIFF at 44.1 kHz imports losslessly at native 44.1 kHz into both Channel rack (with `at`) and Playlist.
     let inserted = act(
         &mut desk,
-        json!({"op":"add_channel","kind":"sampler","file":aiff44,"at":1}),
+        json!({"op":"add_channel","file":aiff44,"at":1}),
         &imported,
     )?;
     let aiff_ch = inserted["id"].as_str().unwrap().to_owned();
@@ -1758,7 +1628,7 @@ fn channel_rack_filter_groups_create_assign_rename_delete_and_undo() -> Result<(
     // Add a new channel directly into "Drums".
     let v5 = act(
         &mut desk,
-        json!({"op":"add_channel","kind":"sampler","name":"Rim","group":"Drums"}),
+        json!({"op":"add_channel","name":"Rim","group":"Drums"}),
         &v4,
     )?;
     let rim = v5["id"].as_str().unwrap().to_owned();

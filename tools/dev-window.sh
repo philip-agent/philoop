@@ -112,10 +112,9 @@ if [ -z "$home" ]; then
     *) home="$HOME/.local/share/Philoop-${repo##*/}" ;;
     esac
 fi
-# The window plays and compiles with its own helpers, even where the caller
-# points Philoop at others, such as the ones a rebuild replaces.
+# The window plays with its own helper, even where the caller
+# points Philoop at another, such as the one a rebuild replaces.
 if [ -x "$copy/philoop-output" ]; then PHILOOP_OUTPUT=$copy/philoop-output; export PHILOOP_OUTPUT; fi
-if [ -x "$copy/philoop-python" ]; then PHILOOP_PYTHON_COMPILER=$copy/philoop-python; export PHILOOP_PYTHON_COMPILER; fi
 # A process group of its own keeps the window out of the agent's task.
 cd "$copy"
 PHILOOP_HOME=$home bash -c 'set -m; nohup "$1" </dev/null >"$2" 2>&1 &' _ "$copy/philoop" "$copy/window.log"

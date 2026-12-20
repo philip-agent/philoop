@@ -1,0 +1,11 @@
+[package]
+name = "oac-spec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "OAC (Open Audio Control) — format-agnostic modular UI views, typed params, telemetry, structured state, and AI tool contracts for VST3, CLAP, AU, and PACT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

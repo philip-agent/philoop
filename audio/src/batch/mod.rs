@@ -24,12 +24,12 @@ pub mod media;
 pub mod network;
 pub use audio::{write_wave, Signal};
 pub use store::read_npy;
+mod pact;
 mod planning;
 mod plugin;
 pub mod project;
 mod replay;
 pub mod session;
-mod stage;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -273,14 +273,6 @@ impl Job {
         let windows = iteration::windows(&request, frames)?;
         let partial = !windows.is_empty();
         let action = text(&request, "action");
-        if matches!(action, "render" | "preview" | "pinned")
-            && order.iter().any(|k| p["nodes"][k]["op"] == "processor")
-        {
-            ensure!(
-                request["authorize"] == digest(p)?,
-                "processor project not authorized"
-            );
-        }
         ensure!(
             action == "plan"
                 || (matches!(action, "render" | "snapshot" | "inspect") && !partial)

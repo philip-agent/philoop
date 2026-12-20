@@ -69,6 +69,8 @@ pub enum Win {
     Mixer,
     /// One channel's settings, by channel.
     Channel(String),
+    /// One mixer effect's plugin window, by effect id.
+    Effect(String),
 }
 
 impl Win {
@@ -78,7 +80,7 @@ impl Win {
             Win::ChannelRack => "Channel rack",
             Win::PianoRoll => "Piano roll",
             Win::Mixer => "Mixer",
-            Win::Channel(name) => name,
+            Win::Channel(name) | Win::Effect(name) => name,
         }
     }
     /// Where the window first opens, as fractions of the workspace, which
@@ -91,6 +93,7 @@ impl Win {
             Win::Playlist => [0.345, 0., 0.997, 0.98],
             Win::PianoRoll => [0.42, 0.1, 0.95, 0.89],
             Win::Channel(_) => [0.35, 0.13, 0.85, 0.6],
+            Win::Effect(_) => [0.40, 0.16, 0.86, 0.58],
         };
         Rect::from_min_max(pos2(l, t), pos2(r, b))
     }
@@ -98,7 +101,7 @@ impl Win {
         match self {
             Win::ChannelRack => vec2(220., 70.),
             Win::Mixer => vec2(320., 140.),
-            Win::Channel(_) => vec2(240., 120.),
+            Win::Channel(_) | Win::Effect(_) => vec2(240., 120.),
             _ => vec2(300., 140.),
         }
     }
@@ -108,7 +111,7 @@ impl Win {
         *self != Win::ChannelRack
     }
     fn maximizes(&self) -> bool {
-        !matches!(self, Win::ChannelRack | Win::Channel(_))
+        !matches!(self, Win::ChannelRack | Win::Channel(_) | Win::Effect(_))
     }
     fn layer(&self) -> LayerId {
         LayerId::new(Order::Middle, Id::new(("window", self)))
@@ -118,10 +121,11 @@ impl Win {
         ViewportId::from_hash_of(("philoop-window", self))
     }
     /// The title of its own OS window. Philoop finds the window by it, so
-    /// no two are the same: a channel's says so.
+    /// no two are the same: a channel's or effect's says so.
     fn os_title(&self) -> String {
         match self {
             Win::Channel(name) => format!("{name} - Channel - Philoop"),
+            Win::Effect(name) => format!("{name} - Effect - Philoop"),
             win => format!("{} - Philoop", win.name()),
         }
     }
@@ -503,6 +507,14 @@ impl Windows {
             .map(|p| p.win.clone())
             .collect()
     }
+    /// The floating mixer effect windows known, open or not.
+    pub fn effects(&self) -> Vec<Win> {
+        self.list
+            .iter()
+            .filter(|p| matches!(p.win, Win::Effect(_)))
+            .map(|p| p.win.clone())
+            .collect()
+    }
     /// Whether the window has its own OS window, as FL's Detached.
     pub fn is_detached(&self, win: &Win) -> bool {
         self.place(win).is_some_and(|p| p.detached.is_some())
@@ -579,11 +591,11 @@ impl Windows {
     /// channel's window opens the first time near the Channel rack.
     pub fn open(&mut self, win: &Win) {
         if self.index(win).is_none() {
-            // Channel windows cascade, like FL's plugin windows.
+            // Channel and effect windows cascade, like FL's plugin windows.
             let n = self
                 .list
                 .iter()
-                .filter(|p| matches!(p.win, Win::Channel(_)))
+                .filter(|p| matches!(p.win, Win::Channel(_) | Win::Effect(_)))
                 .count();
             let step = 0.02 * (n % 8) as f32;
             self.list.push(Place {
@@ -785,9 +797,12 @@ impl Windows {
             self.detach(win)
         }
     }
-    /// Removes a channel's window, as when the channel is deleted.
+    /// Removes a channel or effect window, as when it is deleted.
     pub fn forget(&mut self, win: &Win) {
-        if let Some(i) = self.index(win).filter(|_| matches!(win, Win::Channel(_))) {
+        if let Some(i) = self
+            .index(win)
+            .filter(|_| matches!(win, Win::Channel(_) | Win::Effect(_)))
+        {
             self.close(win);
             self.list.remove(i);
             self.dirty = true;

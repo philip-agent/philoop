@@ -143,11 +143,10 @@ pub fn capture(binary: &Path, request: &Value) -> Result<Value> {
     if let Some(effects) = plan.get("effects") {
         let chain = effects.get("chain").unwrap_or(effects);
         ensure!(
-            chain.as_array().is_some_and(|nodes| !nodes.is_empty()
-                && nodes
-                    .iter()
-                    .all(|n| matches!(n["op"].as_str(), Some("processor" | "plugin")))),
-            "expected archived stages or pinned plugins"
+            chain
+                .as_array()
+                .is_some_and(|nodes| !nodes.is_empty() && nodes.iter().all(|n| n["op"] == "plugin")),
+            "expected pinned plugins"
         );
     }
     for k in ["take", "monitor_file"] {

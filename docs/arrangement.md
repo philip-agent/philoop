@@ -4,13 +4,13 @@ Call `arrange(project, score)` or send `{"op":"arrange","project":...,"score":..
 
 ## Playlist
 
-The optional `score.playlist` object holds an FL Studio song: the Channel rack, patterns, the Playlist and markers. Score `tracks` are the mixer: `"1"` to `"125"` are inserts and `backing` is Master. This fragment assumes a take named Kick, a stock instrument named glass on insert 1 and a mixer track `"2"`.
+The optional `score.playlist` object holds an FL Studio song: the Channel rack, patterns, the Playlist and markers. Score `tracks` are the mixer: `"1"` to `"125"` are inserts and `backing` is Master. This fragment assumes a take named Kick, an instrument named glass that plays notes on insert 1 and a mixer track `"2"`.
 
 ```json
 {
   "channels":{
     "kick":{"name":"Kick","position":0,"volume":1.0,"pan":0.0,"mute":false,"solo":false},
-    "glass":{"name":"Glass Keys","position":1,"volume":0.8,"pan":-0.2,"mute":false,"solo":false}
+    "glass":{"name":"Keys","position":1,"volume":0.8,"pan":-0.2,"mute":false,"solo":false}
   },
   "samplers":{"kick":{"track":"2","take":"Kick","frames":19200}},
   "patterns":{"pocket":{"name":"Pattern 1","events":{
@@ -24,7 +24,7 @@ The optional `score.playlist` object holds an FL Studio song: the Channel rack, 
 
 Use 960 ticks per quarter note. Event ticks are relative to the pattern. Placement and marker ticks are absolute. The tempo map resolves them at playback and export, so a marker stays on its bar when the tempo changes.
 
-* **Channels.** Every instrument that plays notes (`native`, `stock` or `processor`) and every Sampler is a channel, keyed by its ID. `position` orders the rack, and ties go by ID. `volume` is a linear gain from 0 to 1.90328 (FL Studio's +5.6 dB), `pan` runs from -1 to 1. They act after the instrument or Sampler, before its insert, with the mixer's pan law. Like FL's channel light, `mute` silences a channel and any soloed channel silences the others. Volume, pan, mute and solo play live, like faders: a session edits `["playlist","channels",id,field]` without rebuilding playback, and holds volume and pan with `ride`. An instrument channel plays through the one insert whose `instruments` list holds it, or through Master when that is `backing`. A Sampler names its insert in `track`.
+* **Channels.** Every `native` instrument and every Sampler is a channel, keyed by its ID. `position` orders the rack, and ties go by ID. `volume` is a linear gain from 0 to 1.90328 (FL Studio's +5.6 dB), `pan` runs from -1 to 1. They act after the instrument or Sampler, before its insert, with the mixer's pan law. Like FL's channel light, `mute` silences a channel and any soloed channel silences the others. Volume, pan, mute and solo play live, like faders: a session edits `["playlist","channels",id,field]` without rebuilding playback, and holds volume and pan with `ride`. An instrument channel plays through the one insert whose `instruments` list holds it, or through Master when that is `backing`. A Sampler names its insert in `track`.
 * **Samplers.** Like FL's Sampler in Resample mode, a note plays the take from its start at speed 2^((pitch − 60)/12), so C5 (MIDI 60) is the original pitch, C6 doubles the speed and C4 halves it. The note's duration doesn't cut it, because FL steps have no note-off: the take plays `frames / speed` frames, at the note's velocity over 127. Past the end of the song it rings on like a release. A Sampler without a `take` is silent, like the one in FL's empty project. `frames` is the take's length in project frames.
 * **Patterns.** A pattern holds notes for any channels. Like FL's automatic length, it reaches to the end of the last bar that holds a note, at least one bar, so a new `meter` changes it.
 * **Pattern clips.** Each placement plays a pattern at a tick on a Playlist track from 1 to 500. A clip is as long as its pattern, and every clip of a pattern shares its notes. Make unique gives one clip a copy of its own. Deleting a pattern deletes every clip of it.

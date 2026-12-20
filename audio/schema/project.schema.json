@@ -24,7 +24,7 @@
       "propertyNames": {"$ref": "#/$defs/name"},
       "additionalProperties": {
         "oneOf": [
-          {"$ref": "#/$defs/kernel"}, {"$ref": "#/$defs/processor"},
+          {"$ref": "#/$defs/kernel"},
           {"$ref": "#/$defs/sample"},
           {"$ref": "#/$defs/mix"},
           {"$ref": "#/$defs/patch"},
@@ -83,17 +83,6 @@
     },
     "empty": {"type": "object", "maxProperties": 0},
     "cache": {"type": "boolean", "description": "Allow reuse of a deterministic result. False also invalidates downstream keys for this render."},
-    "processor": {
-      "type": "object", "additionalProperties": false, "required": ["op", "stage"],
-      "properties": {
-        "op": {"const":"processor"},
-        "inputs": {"type":"object","additionalProperties":false,"properties":{"audio":{"$ref":"#/$defs/name"}}},
-        "stage": {"type":"object","additionalProperties":false,"required":["spec","artifact"],"properties":{
-          "spec":{"type":"object"}, "artifact":{"type":"object"}, "events":{"type":"array","items":{"type":"object","required":["index","frame","value"]}}
-        }},
-        "cache":{"$ref":"#/$defs/cache"}
-      }
-    },
     "kernel": {
       "title": "Registered Rust callback",
       "description": "Source is archived as data. Rust callers supply a matching kernel for each declared function.",
@@ -332,25 +321,31 @@
     },
     "parameterId": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$", "description": "Parameter ID as a canonical unsigned decimal string from probe."},
     "plugin": {
-      "title": "Native audio effect in Batch mode",
-      "description": "CLAP takes plain values. VST3 takes normalized [0, 1] values. Restore optional state before applying parameter changes.",
+      "title": "Native CLAP or VST3 instrument or effect in Batch mode",
+      "description": "CLAP takes plain values. VST3 takes normalized [0, 1] values. Omit inputs.audio for 0-input instruments and pass note/MIDI events in events. Restore optional state before applying parameter changes.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "path", "inputs"],
+      "required": ["op", "path"],
       "properties": {
         "op": {"const": "plugin"},
         "path": {
           "type": "string",
-          "description": "Absolute path to a .clap or .vst3 binary file on the render host.",
-          "pattern": "^([A-Za-z]:[/\\\\]|[/\\\\]{2}|/).+\\.([Cc][Ll][Aa][Pp]|[Vv][Ss][Tt]3)$"
+          "description": "Absolute path to a .clap or .vst3 module or bundle on the render host."
         },
         "index": {"$ref": "#/$defs/nonnegative", "default": 0, "description": "Zero-based factory or audio class index."},
         "binary_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Expected module SHA-256. Added to the snapshot when absent."},
         "inputs": {
           "type": "object",
-          "required": ["audio"],
           "additionalProperties": false,
           "properties": {"audio": {"$ref": "#/$defs/name"}}
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["frame"],
+            "properties": {"frame": {"$ref": "#/$defs/nonnegative"}}
+          }
         },
         "files": {
           "type": "object",

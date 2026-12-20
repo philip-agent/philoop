@@ -53,12 +53,8 @@ fn timing(p: &Value) -> Result<Value> {
 }
 
 pub(super) fn view(p: Value, files: Value) -> Result<Value> {
-    let mut identities = BTreeSet::new();
     let mut external_nodes = vec![];
     for (id, n) in rows(&p, "nodes")? {
-        if n["op"] == "processor" {
-            identities.insert(string(n, "identity")?);
-        }
         if matches!(n["op"].as_str(), Some("native" | "plugin")) {
             external_nodes.push(id);
         }
@@ -69,7 +65,7 @@ pub(super) fn view(p: Value, files: Value) -> Result<Value> {
         review["timing"] = timing.clone();
     }
     let mut v = json!({"rate":p["rate"],"frames":p["frames"],"score":p["metadata"]["arrangement"].get("score").cloned().unwrap_or(json!({})),
-    "authorizations":identities,"external_nodes":external_nodes,"digest":digest(&review)?,"files":files,"timing":timing});
+    "external_nodes":external_nodes,"digest":digest(&review)?,"files":files,"timing":timing});
     v["file_names"] = json!(graph::files(&p));
     v["project_sha256"] = if v["timing"].is_null() {
         json!(digest(&p)?)
@@ -108,9 +104,7 @@ pub(super) fn base_view(raw_project: &str, raw_files: &str) -> Result<Value> {
         );
     } else {
         ensure!(
-            !object(&p["nodes"])?
-                .values()
-                .any(|n| matches!(n["op"].as_str(), Some("processor" | "native" | "stock"))),
+            !object(&p["nodes"])?.values().any(|n| n["op"] == "native"),
             "processor requires arrangement"
         );
     }

@@ -474,7 +474,7 @@ pub struct RackChannel {
 /// What a new channel plays.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NewChannel {
-    /// An instrument declaration that plays notes, such as a starter voice.
+    /// An instrument declaration that plays notes, such as a native processor.
     Instrument(Value),
     /// A Sampler, empty or with a take `frames` long at native `rate` Hz
     /// (`None` means the song's sample rate).
@@ -510,28 +510,6 @@ pub struct ChannelChange {
 /// opening or pinning one must not materialize defaults in the signal path.
 pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
     let mut params = BTreeMap::new();
-    match spec["op"].as_str() {
-        Some("stock") => params.extend(crate::stock::defaults().as_object().unwrap().clone()),
-        Some("processor") => {
-            for control in spec["spec"]["controls"].as_array().into_iter().flatten() {
-                if let Some(name) = control["name"]
-                    .as_str()
-                    .filter(|n| !matches!(*n, "gate" | "freq"))
-                {
-                    // Level scales the note's velocity, independently of the free-running default.
-                    params.insert(
-                        name.into(),
-                        if name == "level" {
-                            json!(1.0)
-                        } else {
-                            control["default"].clone()
-                        },
-                    );
-                }
-            }
-        }
-        _ => {}
-    }
     if let Some(explicit) = spec["params"].as_object() {
         params.extend(explicit.clone());
     }
@@ -540,7 +518,7 @@ pub fn instrument_controls(spec: &Value) -> BTreeMap<String, Value> {
 
 /// Whether an instrument declaration plays notes, and so is a channel.
 pub fn plays_notes(spec: &Value) -> bool {
-    matches!(spec["op"].as_str(), Some("native" | "stock" | "processor"))
+    matches!(spec["op"].as_str(), Some("native" | "pact"))
 }
 
 /// The playback speed of a Sampler note, 2^((pitch − 60)/12): one octave
@@ -2588,8 +2566,8 @@ mod tests {
                 "backing":{"instruments":["sub"]}
             },
             "instruments":{
-                "glass":{"op":"stock","params":{"wave":"sine"}},
-                "sub":{"op":"stock","params":{"wave":"square"}}
+                "glass":{"op":"native","source":"glass.rs"},
+                "sub":{"op":"native","source":"sub.rs"}
             },
             "takes":{"Kick":"kick.wav"},
             "playlist":{
@@ -2640,7 +2618,7 @@ mod tests {
                 score["playlist"]["samplers"] =
                     json!({"kit":{"track":"1","take":"Kick","frames":12000}});
             } else {
-                score["instruments"] = json!({"kit":{"op":"stock"}});
+                score["instruments"] = json!({"kit":{"op":"native","source":"kit.rs"}});
                 score["tracks"]["1"]["instruments"] = json!(["kit"]);
             }
             let live = Score::load(
@@ -2840,7 +2818,7 @@ mod tests {
             "needs one instrument or Sampler",
         );
         broken(
-            json!({"path":["instruments","kick"],"value":{"op":"stock"}}),
+            json!({"path":["instruments","kick"],"value":{"op":"native","source":"kick.rs"}}),
             "needs one instrument or Sampler",
         );
         broken(
@@ -3174,7 +3152,7 @@ mod tests {
         let score = studio();
         let list = Playlist::read(&score)?;
         // A new instrument and an empty Sampler join the rack on Master.
-        let spec = json!({"op":"stock","params":{"wave":"saw"}});
+        let spec = json!({"op":"native","source":"lead.rs"});
         let mut edits =
             list.add_channel_edits(&score, "lead", "Lead", NewChannel::Instrument(spec.clone()))?;
         let added = apply(&score, &edits)?;

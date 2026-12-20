@@ -102,12 +102,6 @@ fn prepare(request: &Value) -> Result<Value> {
             (&effects, &root)
         };
         let root = std::path::absolute(root.as_str().unwrap_or("."))?;
-        if list(chain).iter().any(|node| node["op"] == "processor") {
-            ensure!(
-                request["authorize"] == digest(chain)?,
-                "monitor chain not authorized"
-            );
-        }
         let chain = replay::dispatch(&json!({"action":"pin_effects","chain":chain}))?;
         body["effects"] = json!({"root":root,"chain":chain});
     } else {

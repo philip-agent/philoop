@@ -111,11 +111,11 @@ impl Desk {
                     pattern,
                     128,
                     music::Output::Manual,
-                    self.grants.registry(),
+                    music::Registry::default(),
                 )?;
                 play["repeat"] = json!(true);
             } else {
-                session.prepare(128, music::Output::Manual, self.grants.registry())?;
+                session.prepare(128, music::Output::Manual, music::Registry::default())?;
                 play["visits"] = cmd["visits"].clone();
                 play["repeat"] = json!(cmd["repeat"] == true);
             }

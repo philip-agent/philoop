@@ -9,8 +9,7 @@
 //! a drawn waveform with trim overlays and reversed direction, and takes a
 //! dropped WAV. Both Samplers and instruments share Cut / Cut by / Cut
 //! itself and Swing mix controls. An instrument shows its controls, the
-//! pinned ones first, its signal flow on the Graph tab, and Sound source
-//! and controls….
+//! pinned ones first, and its signal flow on the Graph tab.
 use super::*;
 use crate::controls::{Knob, Light, Number, GREEN, ORANGE};
 use egui_phosphor::regular as ph;
@@ -193,8 +192,7 @@ impl Studio {
         }
     }
 
-    /// An instrument's tabs: its controls and its signal flow. Leaving the
-    /// controls drops a sound inspection asked for there.
+    /// An instrument's tabs: its controls and its signal flow.
     fn channel_tabs(&mut self, ui: &Ui, head: Rect, id: &str) -> Tab {
         let now = self.fl.channels.tabs.get(id).copied().unwrap_or_default();
         for (i, (tab, glyph, tip, key)) in [
@@ -229,9 +227,6 @@ impl Studio {
                 self.hint(tip);
             }
             if response.clicked() && tab != now {
-                if self.pages.inspecting() {
-                    self.cancel_inspection();
-                }
                 self.fl.channels.tabs.insert(id.into(), tab);
             }
         }
@@ -862,8 +857,8 @@ impl Studio {
         }
     }
 
-    /// An instrument: its controls, the pinned ones first, then Sound
-    /// source and controls… and Cut & Swing controls.
+    /// An instrument: PACT OAC/Stock surface when `op == "pact"`, else legacy
+    /// parameter rows, followed by Cut & Swing controls.
     fn instrument_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
         ScrollArea::vertical()
             .id_salt(("channel-controls", &c.id))
@@ -872,9 +867,11 @@ impl Studio {
                 let sp = ui.spacing_mut();
                 sp.item_spacing.y = 6.;
                 sp.interact_size.y = 22.;
-                self.instrument_panel(ui, d, &c.id);
-                ui.add_space(8.);
-                self.inspect_button(ui, s, &c.id);
+                if d.score["instruments"][&c.id]["op"] == "pact" {
+                    self.pact_surface(ui, s, d, plugin_ui::Target::Channel(&c.id));
+                } else {
+                    self.instrument_panel(ui, d, &c.id);
+                }
                 ui.add_space(8.);
                 self.misc_row(ui, d, c);
             });
@@ -969,14 +966,6 @@ impl Studio {
                 self.pages
                     .probe(&format!("param-{id}-{key}"), response.rect.center());
                 released(&response, number).map(Value::from)
-            } else if key == "wave" && spec["op"] == "stock" {
-                let mut next = None;
-                for wave in ["sine", "triangle", "saw", "square", "noise"] {
-                    if ui.selectable_label(value == wave, wave).clicked() {
-                        next = Some(json!(wave))
-                    }
-                }
-                next
             } else {
                 ui.monospace(value.to_string());
                 None
@@ -990,35 +979,6 @@ impl Studio {
                 self.fl_edit(json!({"op":"arrange","edits":[edit]}));
             }
         });
-    }
-
-    /// OPTIONS › Sound source and controls… for this channel: it selects
-    /// the channel and its insert, waits for edits to save, then opens the
-    /// sound's source. A click while it waits cancels it.
-    fn inspect_button(&mut self, ui: &mut Ui, s: &Song, id: &str) {
-        let queued = self.pages.inspecting();
-        let can_read = !self.pending() && !self.reloading && !self.pages.needs_refresh;
-        let inspect = ui
-            .add_enabled(
-                queued || self.pages.saves.active() || can_read,
-                Button::new("Sound source and controls…").selected(queued),
-            )
-            .on_hover_text(if queued {
-                "Waiting for the saved sound. Click again to cancel."
-            } else if self.pages.saves.active() {
-                "Open this sound after the pending edits are saved."
-            } else {
-                "Inspect the saved instrument and effects."
-            });
-        self.pages.probe("inspect-sound", inspect.rect.center());
-        if inspect.clicked() {
-            if queued {
-                self.cancel_inspection();
-            } else {
-                self.select_channel(id);
-                self.inspect_sound(s);
-            }
-        }
     }
 
     /// The Graph tab: the channel's signal flow through its insert to

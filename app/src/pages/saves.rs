@@ -97,15 +97,10 @@ impl Editor {
 
 impl Studio {
     pub(crate) fn queue_page(&mut self, cmd: Value) {
-        // Release first. If the same view still wants to inspect the
-        // sound, it needs a fresh read after this edit is confirmed.
-        self.defer_inspection();
         let history = matches!(cmd["op"].as_str(), Some("undo" | "redo"));
         let saves = &mut self.pages.saves;
         if self.reloading
             || self.pages.needs_refresh
-            || self.bench.busy
-            || self.bench.retired.is_some()
             || self.control.as_ref().is_none_or(|c| c.blocked || !c.ready)
             || (!saves.active() && self.control.as_ref().is_some_and(session::Control::busy))
             || (!history && saves.commands.iter().any(|c| !immediate(c)))
@@ -161,7 +156,6 @@ impl Studio {
         self.gesture = None;
         self.native(json!({"op":"ride","phase":"reject"}));
         let saves = std::mem::take(&mut self.pages.saves);
-        self.cancel_inspection();
         self.pages.cancel_drag();
         self.pages.needs_refresh = true;
         if saves.play.is_some() {
@@ -255,7 +249,6 @@ impl Studio {
             // A peer followed our last commit before the next poll.
             *saves = Saves::default();
             self.native(json!({"op":"ride","phase":"reject"}));
-            self.cancel_inspection();
             self.stop();
             self.abort();
             self.refresh_projection();
