@@ -427,6 +427,8 @@ fn double_click_opens_the_pattern_in_the_piano_roll_or_the_channel_rack() {
 #[test]
 fn ctrl_drag_box_selects_for_the_agent_and_delete_removes_the_selection() {
     let mut d = open();
+    d.app.create_session(String::new(), None);
+    d.frame(vec![]);
     // Ctrl+drag a box over bars 2 and 3 of Tracks 1 and 2.
     d.sweep(
         spot(&d, 1, 1.5 * TICKS) - vec2(0., 20.),
@@ -887,6 +889,8 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
 #[test]
 fn exact_range_uses_the_tempo_change_inside_a_step() {
     let mut d = open();
+    d.app.create_session(String::new(), None);
+    d.frame(vec![]);
     let t = token(&d);
     d.app.send(json!({"op":"arrange","edits":[
         {"path":["tempo"],"value":[[0,120],["1/8",240]]},
@@ -1183,6 +1187,8 @@ fn an_audio_clip_moves_copies_and_deletes_like_a_pattern_clip() {
     settle(&mut d, &t);
     assert_eq!(data(&d).view.audio.len(), 1);
     // Ctrl+click picks the clip for the agent.
+    d.app.create_session(String::new(), None);
+    d.frame(vec![]);
     d.tap_with(at(&d, "audio-sound"), Modifiers::COMMAND);
     assert_eq!(d.app.fl.focus, Focus::Audio("sound".into()));
     assert!(texts(&mut d).iter().any(|t| t == "Audio clip selected"));

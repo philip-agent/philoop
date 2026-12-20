@@ -20,13 +20,15 @@ pub(super) const VOICES: [(&str, &str, Option<&str>); 8] = [
 ];
 
 /// The windows the toolbar's buttons and VIEW toggle, with their keys.
-const WINDOWS: [(Win, &str, &str, &str); 5] = [
+const WINDOWS: [(Win, &str, &str, &str); 4] = [
     (Win::Playlist, "Playlist", ph::ROWS, "F5"),
     (Win::ChannelRack, "Channel rack", ph::DOTS_NINE, "F6"),
     (Win::PianoRoll, "Piano roll", ph::PIANO_KEYS, "F7"),
     (Win::Mixer, "Mixer", ph::FADERS, "F9"),
-    (Win::Agent, "Agent", ph::CHAT_CIRCLE_DOTS, ""),
 ];
+
+/// FL Studio's key for the browser, which holds the agent sessions.
+pub(crate) const BROWSER_KEY: &str = "Alt+F8";
 
 /// A menu item with its shortcut, found by tests as `item-<key>`. A click
 /// closes the menu.
@@ -250,6 +252,21 @@ impl Studio {
             }
             x += 32.;
         }
+        // FL Studio's browser button, lit while the browser shows.
+        let response = Toggle::new(ph::SIDEBAR_SIMPLE, self.fl.browser.visible())
+            .probe("button-Browser")
+            .show(
+                ui,
+                Id::new(("window-button", "Browser")),
+                rect(x, two.top() + 3., 30., 26.),
+            );
+        if response.hovered() {
+            self.hint(format!("Browser and agent sessions   {BROWSER_KEY}"));
+        }
+        if response.clicked() {
+            self.toggle_browser();
+        }
+        x += 32.;
         let pat_rect = rect(x + 10., two.top() + 3., 200., 26.);
         self.pattern_selector(ui, s, pat_rect);
         // Global snap selector (magnet), beside the pattern selector.
@@ -596,6 +613,9 @@ impl Studio {
                     if item(ui, &mut self.pages, &format!("view-{name}"), name, key) {
                         self.toggle_window(win);
                     }
+                }
+                if item(ui, &mut self.pages, "view-Browser", "Browser", BROWSER_KEY) {
+                    self.toggle_browser();
                 }
                 ui.separator();
                 if item(ui, &mut self.pages, "close-all", "Close all", "F12") {

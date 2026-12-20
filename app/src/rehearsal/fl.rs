@@ -1,6 +1,6 @@
 //! FL Studio's workspace through the real frame: the toolbar and its menus,
 //! the windows and their keys, PAT/SONG and Space, detached windows, the
-//! layout across launches, the Agent window and the songs it refuses.
+//! layout across launches, the browser and the songs it refuses.
 use super::pages::{self, at, click, menu, settle, token};
 use super::*;
 use crate::fl::Mode;
@@ -32,19 +32,16 @@ fn wav(path: &std::path::Path, frames: usize) {
     .unwrap();
 }
 
-const WINDOWS: [Win; 5] = [
-    Win::Playlist,
-    Win::ChannelRack,
-    Win::PianoRoll,
-    Win::Mixer,
-    Win::Agent,
-];
+const WINDOWS: [Win; 4] = [Win::Playlist, Win::ChannelRack, Win::PianoRoll, Win::Mixer];
 
 #[test]
 fn launch_shows_fl_studios_workspace_with_an_untitled_song() {
     let mut d = super::untitled::launch();
-    // Every window is open, the agent's on the right, and the Piano roll
-    // in front.
+    // Every window is open, the browser on the left opens on Sounds (with no
+    // empty agent session yet), and the Piano roll is in front.
+    assert!(d.app.fl.browser.open);
+    assert_eq!(d.app.fl.browser.label, crate::fl::Label::Sounds);
+    assert!(d.app.agent.sessions().is_empty());
     let w = &d.app.fl.windows;
     for win in &WINDOWS {
         assert!(w.is_visible(win), "{win:?}");
@@ -78,11 +75,16 @@ fn launch_shows_fl_studios_workspace_with_an_untitled_song() {
         "Channel rack",
         "Piano roll - Sampler",
         "Mixer - Master",
-        "Agent",
-        "Send",
+        "Agents",
+        "New session",
+        "Categories",
+        "Places",
+        "Current project",
+        "Glass Keys",
     ] {
         assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
     }
+    assert!(!shown.iter().any(|t| t == "Send"));
     // No footer: the status shows in the hint bar, under the menus.
     let hint = at(&d, "hint-bar");
     assert!(hint.y < crate::fl::TOP && hint.x < 400., "{hint:?}");
@@ -318,29 +320,27 @@ fn f5_f6_f7_f9_and_the_toolbar_buttons_toggle_windows() {
 }
 
 #[test]
-fn the_agent_window_opens_closes_and_reopens() {
+fn alt_f8_view_and_the_toolbar_button_show_and_hide_the_browser() {
     let mut d = super::untitled::launch();
-    assert!(d.app.fl.windows.is_visible(&Win::Agent));
-    // Its × closes it.
-    let r = d.app.fl.windows.rect(&Win::Agent).unwrap();
-    d.app.fl.windows.raise(&Win::Agent);
-    d.frame(vec![]);
-    d.frame(vec![]);
-    let close = pos2(r.right() - 18., r.top() + 13.);
-    d.click(close);
-    assert!(!d.app.fl.windows.is_visible(&Win::Agent));
-    assert!(!texts(&mut d).iter().any(|t| t == "Send"));
-    // VIEW brings it back where it was.
-    menu(&mut d, "VIEW", "view-Agent");
-    assert!(d.app.fl.windows.is_visible(&Win::Agent));
-    assert_eq!(d.app.fl.windows.rect(&Win::Agent), Some(r));
-    assert!(texts(&mut d).iter().any(|t| t == "Send"));
+    assert!(texts(&mut d).iter().any(|t| t == "Glass Keys"));
+    let beside = d.app.fl.windows.rect(&Win::Playlist).unwrap();
+    // FL Studio's Alt+F8 hides it, and the windows take its room.
+    d.key(Key::F8, Modifiers::ALT);
+    assert!(!d.app.fl.browser.open);
+    assert!(!texts(&mut d).iter().any(|t| t == "Glass Keys"));
+    let wider = d.app.fl.windows.rect(&Win::Playlist).unwrap();
+    assert!(wider.left() < beside.left() && wider.width() > beside.width());
+    // VIEW › Browser brings it back with the label it showed.
+    menu(&mut d, "VIEW", "view-Browser");
+    assert!(d.app.fl.browser.open);
+    assert!(texts(&mut d).iter().any(|t| t == "Glass Keys"));
+    assert_eq!(d.app.fl.windows.rect(&Win::Playlist), Some(beside));
     // So does the toolbar's button, after hiding it.
-    click(&mut d, "button-Agent");
-    assert!(!d.app.fl.windows.is_visible(&Win::Agent));
-    click(&mut d, "button-Agent");
-    assert!(d.app.fl.windows.is_visible(&Win::Agent));
-    assert!(texts(&mut d).iter().any(|t| t == "Send"));
+    click(&mut d, "button-Browser");
+    assert!(!d.app.fl.browser.open);
+    click(&mut d, "button-Browser");
+    assert!(d.app.fl.browser.open);
+    assert!(texts(&mut d).iter().any(|t| t == "Glass Keys"));
 }
 
 #[test]
@@ -365,17 +365,21 @@ fn the_layout_survives_a_restart_through_settings_json() {
         d
     };
     let mut d = start(home.path());
-    // F9 raises the Mixer and hides it, and Enter fills the workspace with
-    // the Playlist.
+    // F9 raises the Mixer and hides it, Enter fills the workspace with
+    // the Playlist, and Alt+F8 hides the browser.
     d.key(Key::F9, Modifiers::NONE);
     d.key(Key::F9, Modifiers::NONE);
     d.key(Key::Enter, Modifiers::NONE);
+    d.key(Key::F8, Modifiers::ALT);
     let saved: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     let layout = saved["windows"]["windows"].as_array().unwrap();
-    assert_eq!(layout.len(), 5);
+    assert_eq!(layout.len(), 4);
+    assert_eq!(saved["browser"]["open"], false);
+    d.frame(vec![]);
     let playlist = d.app.fl.windows.rect(&Win::Playlist);
     drop(d);
     let mut again = start(home.path());
+    assert!(!again.app.fl.browser.open);
     let w = &again.app.fl.windows;
     assert!(!w.is_visible(&Win::Mixer));
     assert_eq!(w.state(&Win::Playlist), Some(windows::State::Maximized));
@@ -571,7 +575,7 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
     let mut d = super::untitled::launch();
     let os = Rc::new(RefCell::new(Os::default()));
     play(&d.app.ctx, &os);
-    let gone = [Win::Mixer, Win::Agent, Win::ChannelRack];
+    let gone = [Win::Mixer, Win::ChannelRack];
     for win in &gone {
         d.app.fl.windows.detach(win);
     }
@@ -617,7 +621,6 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
     d.frame(vec![]);
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "140");
-    // A WAV dropped on the detached Agent window joins the message.
     let take = d.dir.path().join("Riff.wav");
     wav(&take, 4800);
     let drop_on = |win: &Win| {
@@ -630,11 +633,6 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
                 ..Default::default()
             })
     };
-    drop_on(&Win::Agent);
-    send(&Win::Agent, vec![Input::PointerMoved(pos2(120., 300.))]);
-    d.frame(vec![]);
-    assert_eq!(d.app.agent.notes.len(), 1);
-    assert_eq!(d.app.agent.notes[0].name.as_deref(), Some("Riff.wav"));
     // On the detached Channel rack, off its Sampler's row, it becomes a new
     // Sampler playing it.
     drop_on(&Win::ChannelRack);
@@ -644,7 +642,8 @@ fn detached_windows_take_keys_and_drops_as_the_main_window_does() {
     let sampler = &data(&d).view.rack[1];
     assert!(sampler.sampler && sampler.sample.is_some());
     // On the Playlist in the workspace it becomes an audio clip there.
-    d.files(Some(pos2(520., 400.)), std::slice::from_ref(&take), true);
+    let playlist = d.on(&Win::Playlist);
+    d.files(Some(playlist), std::slice::from_ref(&take), true);
     d.wait(|a| !a.pending() && data_of(a).view.audio.len() == 1);
     assert_eq!(data(&d).view.audio[0].lane, 1);
     // VIEW › Arrange windows › Into workspace brings them all back.
