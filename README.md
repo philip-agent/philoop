@@ -4,7 +4,7 @@ Philoop is a Rust desktop music editor. Edit songs in FL Studio's workspace alon
 
 ## Build and open
 
-There are no desktop releases yet, so build Philoop from source. Use a trusted checkout and stable Rust. Linux desktop/device builds need ALSA, Wayland and xkbcommon development headers (`philoop-agent` alone does not). Run these commands from the repository root.
+There are no releases yet, so build Philoop from source. Use a trusted checkout and stable Rust. Linux desktop/device builds need ALSA, Wayland and xkbcommon development headers (`philoop-agent` alone does not). Run these commands from the repository root.
 
 ```sh
 cargo build --workspace --release --locked
@@ -13,7 +13,7 @@ cargo test --workspace --release --locked
 
 Open `target/release/philoop` (`philoop.exe` on Windows). The helper programs for playback and agent work are beside it. You can play and edit songs without installing a DSP compiler. The optional typed Python compiler is written in Rust. No Python interpreter is required.
 
-**Headless / Linux servers** — For agent training, scripts or servers without a display or sound card, use the standalone `philoop-agent` package in `agent/`. Download `Philoop-headless-linux-x86_64.tar.gz` from [GitHub Actions](https://github.com/philip-roy-jones/philoop/actions/workflows/rust.yml), or build and install it directly from source with zero GUI or ALSA packages:
+**Headless / Linux servers** — For agent training, scripts or servers without a display or sound card, build or install the standalone `philoop-agent` package in `agent/` from source with zero GUI or ALSA packages:
 
 ```sh
 cargo build -p philoop-agent --release --locked

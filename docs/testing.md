@@ -19,7 +19,7 @@ cargo test -p philoop-engine --release --locked --no-default-features --target-d
 
 With default Cargo settings, `target/release/philoop-output philoop-output-v1` should reject with `missing device mapping`, while `target/file-only/release/philoop-output devices` should report `built without audio device support`.
 
-The [root workflow](../.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, source audits and typed DSP on Windows, Linux and both Mac architectures. A separate `headless-linux` job builds, tests and smoke-checks `philoop-agent` on bare `ubuntu-latest` with zero `apt-get` packages and uploads `Philoop-headless-linux-x86_64.tar.gz`. The native workflow points the rehearsal tests at the workspace audio helper.
+The [root workflow](../.github/workflows/rust.yml) runs independent engine checks, a synthetic production example, source audits and typed DSP on Windows, Linux and both Mac architectures. A separate `headless-linux` job builds, tests and smoke-checks `philoop-agent` on bare `ubuntu-latest` with zero `apt-get` packages. The native workflow points the rehearsal tests at the workspace audio helper.
 
 ## Workflow checks
 

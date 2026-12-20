@@ -17,7 +17,7 @@ cargo test -p philoop-agent --release --locked
 cargo install --git https://github.com/philip-roy-jones/philoop --locked philoop-agent
 ```
 
-Prebuilt Linux x86_64 archives (`Philoop-headless-linux-x86_64.tar.gz`) are also uploaded by the `headless-linux` job in CI. Launch `philoop-agent` for one-JSON-object-per-line stdin/stdout control, or `philoop-agent --mcp` for MCP over stdio, and send `{"op":"describe"}` to inspect the live command schema.
+Launch `philoop-agent` for one-JSON-object-per-line stdin/stdout control, or `philoop-agent --mcp` for MCP over stdio, and send `{"op":"describe"}` to inspect the live command schema.
 
 ## Live audition and tailored controls
 

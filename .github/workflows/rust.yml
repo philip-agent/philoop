@@ -128,20 +128,3 @@ jobs:
             '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' |
             "$GITHUB_WORKSPACE/target/release/philoop-agent" --mcp |
             jq -es '.[0].result.serverInfo.name == "philoop" and .[1].result.tools[0].name == "philoop"' >/dev/null
-      - name: Package headless Linux archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="dist/headless/philoop-headless-linux-x86_64"
-          mkdir -p "$stage/docs"
-          install -m 755 target/release/philoop-agent "$stage/philoop-agent"
-          cp LICENSE-MIT LICENSE-APACHE "$stage/"
-          cp docs/agent-api.md docs/arrangement.md "$stage/docs/"
-          tar -C dist/headless -czf dist/Philoop-headless-linux-x86_64.tar.gz philoop-headless-linux-x86_64
-          sha256sum dist/Philoop-headless-linux-x86_64.tar.gz
-      - name: Upload the headless Linux archive
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/Philoop-headless-linux-x86_64.tar.gz
-          archive: false
-          if-no-files-found: error
