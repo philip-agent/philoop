@@ -15,7 +15,13 @@ struct Caller {
 }
 impl Caller {
     fn start(mcp: bool) -> Result<Self> {
+        Self::start_in(mcp, None)
+    }
+    fn start_in(mcp: bool, home: Option<&std::path::Path>) -> Result<Self> {
         let mut cmd = philoop_engine::helper(env!("CARGO_BIN_EXE_philoop-agent"));
+        if let Some(home) = home {
+            cmd.env("PHILOOP_HOME", home);
+        }
         if mcp {
             cmd.arg("--mcp");
         }
@@ -2165,7 +2171,8 @@ fn preset_requests_validate_every_field_before_writing() -> Result<()> {
     for mcp in [false, true] {
         let dir = tempfile::tempdir()?;
         let song = dir.path().join("test.phlp");
-        let mut client = Caller::start(mcp)?;
+        let home = dir.path().join("private");
+        let mut client = Caller::start_in(mcp, Some(&home))?;
         let src =
             client.call(json!({"op":"describe"}))?["pact_language"]["example_instrument"].clone();
         let new = client.call(json!({"op":"new","path":song}))?;
@@ -2189,6 +2196,8 @@ fn preset_requests_validate_every_field_before_writing() -> Result<()> {
             }
         }
         for args in [
+            json!({"library_dir":123}),
+            json!({"library_dir":" "}),
             json!({"path":123}),
             json!({"path":" "}),
             json!({"path":dir.path().join("other")}),
@@ -2210,6 +2219,9 @@ fn preset_requests_validate_every_field_before_writing() -> Result<()> {
         assert!(invalid.is_empty(), "{invalid:?}");
         assert_eq!(before, client.call(json!({"op":"inspect"}))?);
         assert!(!lib.exists() && !dir.path().join("other.pact").exists());
+        assert!(!home.join("Plugins").exists());
+        client.call(json!({"op":"save_plugin","track":id}))?;
+        assert_eq!(std::fs::read_dir(home.join("Plugins"))?.count(), 1);
         client.call(
             json!({"op":"save_plugin","track":id,"token":valid["token"],"library_dir":lib}),
         )?;
