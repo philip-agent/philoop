@@ -407,6 +407,9 @@ impl Desk {
             "describe" => return Ok(mcp::describe()),
             "pact_compile" => return pact::compile_op(cmd),
             "plugin_inspect" if cmd.get("plugin_path").is_some() => {
+                if cmd.get("token").is_some() {
+                    snapshot(self.path()?, Some(field(cmd, "token")?))?;
+                }
                 return pact::inspect_op(None, None, cmd);
             }
             "new" | "open" => {
@@ -590,11 +593,8 @@ impl Desk {
             "inspect" => return snapshot(self.path()?, None),
             "plugin_inspect" => {
                 let path = self.path()?;
-                let view = if let Some(tok) = cmd.get("token").and_then(Value::as_str) {
-                    snapshot(path, Some(tok))?
-                } else {
-                    snapshot(path, None)?
-                };
+                let expected = cmd.get("token").map(|_| field(cmd, "token")).transpose()?;
+                let view = snapshot(path, expected)?;
                 let root = path.parent().context("Missing folder")?;
                 return pact::inspect_op(Some(root), Some(&view), cmd);
             }

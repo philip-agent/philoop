@@ -2216,6 +2216,16 @@ fn preset_requests_validate_every_field_before_writing() -> Result<()> {
                 invalid.push(args);
             }
         }
+        client.call(json!({"op":"plugin_inspect","track":id}))?;
+        client.call(json!({"op":"plugin_inspect","track":id,"token":valid["token"]}))?;
+        for token in [json!(1), Value::Null, track["token"].clone()] {
+            if client
+                .call(json!({"op":"plugin_inspect","track":id,"token":token}))
+                .is_ok()
+            {
+                invalid.push(token);
+            }
+        }
         assert!(invalid.is_empty(), "{invalid:?}");
         assert_eq!(before, client.call(json!({"op":"inspect"}))?);
         assert!(!lib.exists() && !dir.path().join("other.pact").exists());

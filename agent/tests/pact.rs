@@ -831,6 +831,17 @@ fn preset_protects_working_saved_and_retained_inputs() -> Result<()> {
     };
     reject(&mut desktop, saved, true)?;
     reject(&mut desktop, &working, true)?;
+    let export = dir.path().join("independent.pact");
+    let save = json!({"op":"save_plugin","track":id,"overwrite":true,"path":export});
+    desktop.request(&save, true)?;
+    let moved = dir.path().join("moved.phlp");
+    std::fs::rename(&song, &moved)?;
+    reject(&mut desktop, &working, true)?;
+    desktop.request(&save, true)?;
+    std::fs::write(&song, b"unknown song")?;
+    assert!(desktop.request(&save, true).is_err());
+    std::fs::remove_file(&song)?;
+    std::fs::rename(&moved, &song)?;
     reject(&mut cli, saved, false)?;
     let fresh = cli.request(&json!({"op":"open","path":song}), false)?;
     assert_eq!(pcm, cli.preview(tok(&fresh), &json!([0, 24000]))?);

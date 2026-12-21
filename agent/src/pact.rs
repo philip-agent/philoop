@@ -510,7 +510,14 @@ pub fn save_op(root: &Path, view: &Value, cmd: &Value, songs: &[&Path]) -> Resul
     if overwrite && dest.try_exists()? {
         let resolved = dest.canonicalize()?;
         philoop_engine::batch::project::editable(&resolved)?;
-        for song in songs {
+        for (index, song) in songs.iter().enumerate() {
+            // The working copy is mandatory. A saved copy may have moved
+            // away. An unreadable file or dangling link still blocks export.
+            if index != 0
+                && matches!(song.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
             let folder = song.parent().context("Missing song folder")?;
             for name in philoop_music::retained_inputs(song)? {
                 let input = folder.join(name);
