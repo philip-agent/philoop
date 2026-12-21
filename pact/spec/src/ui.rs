@@ -8,16 +8,11 @@
 //!   the `.pact` bundle so it looks and feels like a bespoke instrument on every OS.
 //! - **OAC (`oac_spec::ViewSpec`)** is strictly for AI agents to inspect/control
 //!   plugins and synthesize temporary focused task surfaces on demand.
-use oac_spec::Manifest;
+use oac_spec::{CapStyle, ControlSkin, Manifest, ThemeSpec};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
-fn default_true() -> bool {
-    true
-}
-fn default_corner_radius() -> f32 {
-    8.0
-}
 fn default_gap() -> f32 {
     10.0
 }
@@ -38,79 +33,6 @@ fn default_text_size() -> f32 {
 }
 fn default_spacer() -> f32 {
     8.0
-}
-
-/// Plugin-owned faceplate color palette and finish.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FaceplateStyle {
-    #[serde(default = "default_bg_top")]
-    pub bg_top: String,
-    #[serde(default = "default_bg_bottom")]
-    pub bg_bottom: String,
-    #[serde(default = "default_surface")]
-    pub surface: String,
-    #[serde(default = "default_screen")]
-    pub screen: String,
-    #[serde(default = "default_border")]
-    pub border: String,
-    #[serde(default = "default_accent")]
-    pub accent: String,
-    #[serde(default = "default_accent_alt")]
-    pub accent_alt: String,
-    #[serde(default = "default_text")]
-    pub text: String,
-    #[serde(default = "default_muted")]
-    pub muted: String,
-    #[serde(default = "default_corner_radius")]
-    pub corner_radius: f32,
-    #[serde(default = "default_true")]
-    pub glow: bool,
-}
-
-fn default_bg_top() -> String {
-    "#11141b".into()
-}
-fn default_bg_bottom() -> String {
-    "#1a1f29".into()
-}
-fn default_surface() -> String {
-    "#1f2531".into()
-}
-fn default_screen() -> String {
-    "#080a0f".into()
-}
-fn default_border() -> String {
-    "#323a4a".into()
-}
-fn default_accent() -> String {
-    "#ff6b2b".into()
-}
-fn default_accent_alt() -> String {
-    "#ffc145".into()
-}
-fn default_text() -> String {
-    "#eef2f8".into()
-}
-fn default_muted() -> String {
-    "#8e98ab".into()
-}
-
-impl Default for FaceplateStyle {
-    fn default() -> Self {
-        Self {
-            bg_top: default_bg_top(),
-            bg_bottom: default_bg_bottom(),
-            surface: default_surface(),
-            screen: default_screen(),
-            border: default_border(),
-            accent: default_accent(),
-            accent_alt: default_accent_alt(),
-            text: default_text(),
-            muted: default_muted(),
-            corner_radius: default_corner_radius(),
-            glow: true,
-        }
-    }
 }
 
 /// Optional branded faceplate header strip rendered inside the plugin canvas.
@@ -420,15 +342,17 @@ impl<'de> Deserialize<'de> for FaceplateNode {
     }
 }
 
-/// Plugin-owned monolithic faceplate embedded inside a `.pact` bundle.
+/// Plugin-owned monolithic faceplate layout embedded inside a `.pact` bundle.
+/// Visual styling (palette, gradients, glow, and modular control skins) lives
+/// exclusively in the bundle's mandatory OAC Layer 3 [`ThemeSpec`] so both the
+/// monolithic faceplate and dynamic Agent Views share one single source of truth.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FaceplateSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
-    #[serde(default)]
-    pub style: FaceplateStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<FaceplateHeader>,
     pub body: FaceplateNode,
@@ -515,6 +439,85 @@ fn validate_node(node: &FaceplateNode, manifest: &Manifest) -> Result<(), String
     }
 }
 
+fn map_knob_style(style: KnobStyle) -> CapStyle {
+    match style {
+        KnobStyle::Beveled => CapStyle::Beveled,
+        KnobStyle::Hardware | KnobStyle::Vintage => CapStyle::Hardware,
+        KnobStyle::NeonRing => CapStyle::RingOnly,
+        KnobStyle::Flat => CapStyle::Flat,
+    }
+}
+
+fn collect_knob_skins(
+    node: &FaceplateNode,
+    corner_radius: f32,
+    first_knob: &mut Option<ControlSkin>,
+    skins: &mut BTreeMap<String, ControlSkin>,
+) {
+    match node {
+        FaceplateNode::Knob {
+            param,
+            style,
+            color,
+            ticks,
+            ..
+        } => {
+            let skin = ControlSkin {
+                cap: map_knob_style(*style),
+                sweep_degrees: 270.0,
+                arc_width: if matches!(style, KnobStyle::NeonRing) {
+                    3.5
+                } else {
+                    3.0
+                },
+                tick_marks: *ticks || matches!(style, KnobStyle::Vintage),
+                corner_radius,
+                accent_override: color.clone(),
+            };
+            if first_knob.is_none() {
+                *first_knob = Some(ControlSkin {
+                    accent_override: None,
+                    ..skin.clone()
+                });
+            }
+            skins.insert(format!("param:{param}"), skin);
+        }
+        FaceplateNode::Row { children, .. }
+        | FaceplateNode::Column { children, .. }
+        | FaceplateNode::Grid { children, .. }
+        | FaceplateNode::Section { children, .. } => {
+            for child in children {
+                collect_knob_skins(child, corner_radius, first_knob, skins);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl FaceplateSpec {
+    /// Merge any per-knob finishes/colors declared on this faceplate into the
+    /// bundle's modular OAC [`ThemeSpec`] (without overwriting explicitly named
+    /// skins) so dynamic Agent Views inherit the exact same knob styling.
+    pub fn merge_control_skins(&self, theme: &mut ThemeSpec) {
+        let corner_radius = theme.default_control.corner_radius.clamp(0.0, 18.0);
+        let mut first_knob = None;
+        let mut skins = BTreeMap::new();
+        collect_knob_skins(&self.body, corner_radius, &mut first_knob, &mut skins);
+        if theme.default_control == ControlSkin::default() {
+            if let Some(knob) = first_knob {
+                theme.default_control = knob;
+            }
+        }
+        for (k, skin) in skins {
+            theme.control_skins.entry(k).or_insert(skin);
+        }
+        theme
+            .control_skins
+            .entry("knob".into())
+            .or_insert_with(|| theme.default_control.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,7 +586,6 @@ mod tests {
         let fp = FaceplateSpec {
             width: Some(540.0),
             height: None,
-            style: FaceplateStyle::default(),
             header: Some(FaceplateHeader {
                 title: "AFTERSHOCK 808".into(),
                 subtitle: Some("SUB-BASS ENGINE".into()),
@@ -628,8 +630,40 @@ mod tests {
             },
         };
         fp.validate(&manifest).unwrap();
+        let mut theme = ThemeSpec {
+            id: format!("{}.theme", manifest.id),
+            name: manifest.name.clone(),
+            ..ThemeSpec::default()
+        };
+        fp.merge_control_skins(&mut theme);
+        theme.validate().unwrap();
+        assert_eq!(
+            theme.skin_for_control(None, Some("weight/drive")).cap,
+            CapStyle::Hardware
+        );
+        assert!(
+            theme
+                .skin_for_control(None, Some("weight/drive"))
+                .tick_marks
+        );
+        assert_eq!(
+            theme.skin_for_control(None, Some("tail/decay")).cap,
+            CapStyle::RingOnly
+        );
+        assert_eq!(
+            theme
+                .skin_for_control(None, Some("tail/decay"))
+                .accent_override
+                .as_deref(),
+            Some("#ffb84d")
+        );
         let json = serde_json::to_string(&fp).unwrap();
         let parsed: FaceplateSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, fp);
+
+        // Legacy `style` field inside `FaceplateSpec` is strictly rejected (use bundle `theme`).
+        let mut legacy: Value = serde_json::from_str(&json).unwrap();
+        legacy["style"] = serde_json::json!({"accent": "#ff6b2b"});
+        assert!(serde_json::from_value::<FaceplateSpec>(legacy).is_err());
     }
 }

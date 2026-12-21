@@ -1273,6 +1273,40 @@ impl Studio {
         }
     }
 
+    /// When an edit (such as an AI agent calling `plugin_view`) pushes or
+    /// updates a temporary OAC Agent View on a PACT channel or effect, open
+    /// and raise that plugin window to the foreground automatically.
+    pub(crate) fn follow_agent_views(&mut self, previous: &Song, next: &Song) {
+        let (Some(prev), Some(curr)) = (previous.pages.as_ref(), next.pages.as_ref()) else {
+            return;
+        };
+        if let Some(instruments) = curr.score["instruments"].as_object() {
+            for (id, spec) in instruments {
+                let next_view = spec.get("view").filter(|v| v.is_object());
+                let prev_view = prev.score["instruments"]
+                    .get(id)
+                    .and_then(|s| s.get("view"))
+                    .filter(|v| v.is_object());
+                if next_view.is_some() && next_view != prev_view {
+                    self.select_channel(id);
+                    self.open_window(Win::Channel(id.clone()));
+                }
+            }
+        }
+        if let Some(effects) = curr.score["effects"].as_object() {
+            for (id, spec) in effects {
+                let next_view = spec.get("view").filter(|v| v.is_object());
+                let prev_view = prev.score["effects"]
+                    .get(id)
+                    .and_then(|s| s.get("view"))
+                    .filter(|v| v.is_object());
+                if next_view.is_some() && next_view != prev_view {
+                    self.open_window(Win::Effect(id.clone()));
+                }
+            }
+        }
+    }
+
     /// A song that opened in place of another starts as FL Studio's would:
     /// with its first pattern, channel and Master selected, in PAT when
     /// nothing plays in it yet, as FL Studio's empty project, and in SONG
@@ -1282,6 +1316,7 @@ impl Studio {
         self.fl.focus = Focus::None;
         self.fl.browser.forget_song();
         self.fl.plugins.forget_song();
+        self.fl.channels.settings_open.clear();
         self.fl.later.clear();
         self.fl.pattern.clear();
         self.fl.channel.clear();

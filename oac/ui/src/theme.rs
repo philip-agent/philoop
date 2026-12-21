@@ -1,7 +1,8 @@
 //! Theme & modular control-skin resolution for OAC Layer 3 (`ThemeSpec`).
 //!
-//! Styling belongs strictly to the host (or user-selected theme pack); plugins
-//! and modular Views never hardcode colors or custom draw code.
+//! Styling is decoupled from DSP and View layout: hosts resolve a plugin's
+//! modular `ThemeSpec` (mandatory on PACT v1 bundles) or fall back to a host
+//! DAW theme pack when none is provided.
 use egui::Color32;
 use oac_spec::{ControlSkin, Emphasis, ThemeSpec};
 
@@ -31,7 +32,9 @@ pub fn parse_hex_color(hex: &str) -> Option<Color32> {
 pub struct ResolvedTheme {
     pub spec: ThemeSpec,
     pub background: Color32,
+    pub background_top: Option<Color32>,
     pub panel: Color32,
+    pub screen: Color32,
     pub border: Color32,
     pub accent: Color32,
     pub accent_secondary: Color32,
@@ -41,6 +44,7 @@ pub struct ResolvedTheme {
     pub meter_low: Color32,
     pub meter_mid: Color32,
     pub meter_high: Color32,
+    pub glow: bool,
     pub spacing: f32,
     pub font_scale: f32,
 }
@@ -57,7 +61,9 @@ impl ResolvedTheme {
         Self {
             background: parse_hex_color(&p.background)
                 .unwrap_or(Color32::from_rgb(0x1c, 0x1d, 0x21)),
+            background_top: p.background_top.as_deref().and_then(parse_hex_color),
             panel: parse_hex_color(&p.panel).unwrap_or(Color32::from_rgb(0x25, 0x27, 0x2d)),
+            screen: parse_hex_color(&p.screen).unwrap_or(Color32::from_rgb(0x08, 0x0a, 0x0f)),
             border: parse_hex_color(&p.border).unwrap_or(Color32::from_rgb(0x38, 0x3b, 0x44)),
             accent: parse_hex_color(&p.accent).unwrap_or(Color32::from_rgb(0xf3, 0x9c, 0x3d)),
             accent_secondary: parse_hex_color(&p.accent_secondary)
@@ -69,6 +75,7 @@ impl ResolvedTheme {
             meter_mid: parse_hex_color(&p.meter_mid).unwrap_or(Color32::from_rgb(0xe5, 0xb8, 0x3b)),
             meter_high: parse_hex_color(&p.meter_high)
                 .unwrap_or(Color32::from_rgb(0xe2, 0x50, 0x50)),
+            glow: p.glow,
             spacing: spec.spacing.clamp(2.0, 24.0),
             font_scale: spec.font_scale.clamp(0.7, 2.0),
             spec,
@@ -77,6 +84,10 @@ impl ResolvedTheme {
 
     pub fn skin(&self, slot: Option<&str>) -> &ControlSkin {
         self.spec.skin_for(slot)
+    }
+
+    pub fn skin_for_control(&self, slot: Option<&str>, param: Option<&str>) -> &ControlSkin {
+        self.spec.skin_for_control(slot, param)
     }
 
     pub fn accent_for(&self, emphasis: Emphasis, skin: &ControlSkin) -> Color32 {

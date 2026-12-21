@@ -8,8 +8,8 @@
 pub mod theme;
 
 use egui::{
-    pos2, vec2, Align, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2,
-    Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2, Align, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout, Margin, Mesh,
+    Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextWrapMode, Ui, Vec2,
 };
 use oac_spec::{
     CapStyle, ControlKind, ControlSize, ControlSkin, Emphasis, LayoutKind, Manifest, ParamKind,
@@ -22,6 +22,25 @@ pub use theme::{parse_hex_color, ResolvedTheme};
 
 fn stroke(w: f32, color: Color32) -> Stroke {
     Stroke::new(w, color)
+}
+
+fn alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+/// Host rendering options for [`render_view_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    /// Whether `oac-ui` wraps the view in its own bordered background frame.
+    /// Set `false` when the host already paints the plugin's full-bleed themed
+    /// backdrop edge-to-edge (such as a flush DAW plugin window).
+    pub framed: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self { framed: true }
+    }
 }
 
 /// Pure user interaction emitted by [`render_view`] for the host to apply.
@@ -68,6 +87,19 @@ pub fn render_view(
     view: &ViewSpec,
     state: &SurfaceState<'_>,
     theme: &ResolvedTheme,
+    probe: Option<ProbeFn<'_>>,
+) -> Vec<SurfaceAction> {
+    render_view_with_options(ui, view, state, theme, RenderOptions::default(), probe)
+}
+
+/// Render an OAC [`ViewSpec`] into `ui` under `theme` with explicit
+/// [`RenderOptions`], returning every interaction performed this frame.
+pub fn render_view_with_options(
+    ui: &mut Ui,
+    view: &ViewSpec,
+    state: &SurfaceState<'_>,
+    theme: &ResolvedTheme,
+    options: RenderOptions,
     mut probe: Option<ProbeFn<'_>>,
 ) -> Vec<SurfaceAction> {
     let mut actions = Vec::new();
@@ -79,8 +111,47 @@ pub fn render_view(
         seq: 0,
     };
     ui.push_id(("oac-view", &view.id, state.probe_prefix), |ui| {
-        ui.spacing_mut().item_spacing = vec2(theme.spacing, theme.spacing);
-        ctx.node(ui, &view.root);
+        if !options.framed {
+            ui.spacing_mut().item_spacing = vec2(theme.spacing.max(10.0), theme.spacing.max(10.0));
+            ctx.node(ui, &view.root);
+            return;
+        }
+        let radius = theme
+            .spec
+            .default_control
+            .corner_radius
+            .round()
+            .clamp(0.0, 18.0) as u8;
+        let bg_fill = theme.background_top.unwrap_or(theme.background);
+        let mut frame = Frame::NONE
+            .fill(bg_fill)
+            .stroke(stroke(1.0, theme.border))
+            .corner_radius(CornerRadius::same(radius))
+            .inner_margin(Margin::same(12))
+            .begin(ui);
+        let grad_slot = frame.content_ui.painter().add(Shape::Noop);
+        {
+            let ui = &mut frame.content_ui;
+            ui.spacing_mut().item_spacing = vec2(theme.spacing.max(10.0), theme.spacing.max(10.0));
+            ctx.node(ui, &view.root);
+        }
+        let resp = frame.end(ui);
+        if let Some(top) = theme.background_top {
+            if top != theme.background {
+                let inner = resp.rect.shrink(1.0);
+                if inner.is_positive() {
+                    let mut mesh = Mesh::default();
+                    let base = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(inner.left_top(), top);
+                    mesh.colored_vertex(inner.right_top(), top);
+                    mesh.colored_vertex(inner.right_bottom(), theme.background);
+                    mesh.colored_vertex(inner.left_bottom(), theme.background);
+                    mesh.add_triangle(base, base + 1, base + 2);
+                    mesh.add_triangle(base, base + 2, base + 3);
+                    ui.painter().set(grad_slot, Shape::mesh(mesh));
+                }
+            }
+        }
     });
     actions
 }
@@ -150,11 +221,22 @@ impl RenderCtx<'_, '_> {
                 height,
             } => self.visualizer(ui, *kind, telemetry, label.as_deref(), *height),
             ViewNode::Label { text, emphasis } => {
-                ui.label(
-                    RichText::new(text)
-                        .font(self.font(12.5))
-                        .color(self.theme.text_for(*emphasis)),
-                );
+                let size = match emphasis {
+                    Emphasis::Muted => 10.5,
+                    Emphasis::Accent => 12.0,
+                    _ => 11.5,
+                };
+                let mut rt = RichText::new(text)
+                    .font(self.font(size))
+                    .color(self.theme.text_for(*emphasis));
+                if *emphasis == Emphasis::Accent {
+                    rt = rt.strong();
+                }
+                let mut lbl = egui::Label::new(rt);
+                if text.chars().count() <= 30 && !text.contains('\n') {
+                    lbl = lbl.wrap_mode(TextWrapMode::Extend);
+                }
+                ui.add(lbl);
             }
             ViewNode::Spacer { size } => {
                 let px = match size {
@@ -176,27 +258,59 @@ impl RenderCtx<'_, '_> {
         children: &[ViewNode],
     ) {
         let salt = self.next_salt();
+        let gap = self.theme.spacing.max(10.0);
         match kind {
             LayoutKind::Row => {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(self.theme.spacing, self.theme.spacing);
+                    ui.spacing_mut().item_spacing = vec2(gap + 4.0, gap);
                     for child in children {
                         self.node(ui, child);
                     }
                 });
             }
             LayoutKind::Column => {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(self.theme.spacing, self.theme.spacing);
-                    for child in children {
-                        self.node(ui, child);
-                    }
-                });
+                let leaf_stack = !children.is_empty()
+                    && !children
+                        .iter()
+                        .any(|c| matches!(c, ViewNode::Layout { .. }));
+                if leaf_stack {
+                    let est_w = children
+                        .iter()
+                        .map(|c| match c {
+                            ViewNode::Label { text, .. } => {
+                                (text.chars().count() as f32 * 6.4 + 14.0).clamp(84.0, 168.0)
+                            }
+                            ViewNode::Control { size, .. } => match size {
+                                ControlSize::Sm => 78.0,
+                                ControlSize::Md => 88.0,
+                                ControlSize::Lg => 100.0,
+                            },
+                            _ => 84.0,
+                        })
+                        .fold(96.0_f32, f32::max);
+                    ui.vertical(|ui| {
+                        ui.set_min_width(est_w);
+                        ui.set_max_width(est_w);
+                        ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                            for child in children {
+                                self.node(ui, child);
+                            }
+                        });
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(gap, gap);
+                        for child in children {
+                            self.node(ui, child);
+                        }
+                    });
+                }
             }
             LayoutKind::Grid => {
                 let cols = columns.unwrap_or(4).clamp(1, 16) as usize;
                 egui::Grid::new(("oac-grid", salt))
-                    .spacing(vec2(self.theme.spacing, self.theme.spacing))
+                    .spacing(vec2(gap + 4.0, gap))
                     .show(ui, |ui| {
                         for (i, child) in children.iter().enumerate() {
                             self.node(ui, child);
@@ -208,32 +322,46 @@ impl RenderCtx<'_, '_> {
             }
             LayoutKind::Group => {
                 let skin = self.theme.skin(None);
-                let radius = skin.corner_radius.round().clamp(0.0, 16.0) as u8;
-                Frame::NONE
+                let radius = skin.corner_radius.round().clamp(3.0, 12.0) as u8;
+                let resp = Frame::NONE
                     .fill(self.theme.panel)
                     .stroke(stroke(1.0, self.theme.border))
                     .corner_radius(CornerRadius::same(radius))
-                    .inner_margin(Margin::same(self.theme.spacing.round() as i8))
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 12,
+                        bottom: 14,
+                    })
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             if let Some(t) = title.filter(|s| !s.is_empty()) {
                                 ui.label(
-                                    RichText::new(t)
-                                        .font(self.font(11.5))
+                                    RichText::new(t.to_uppercase())
+                                        .font(self.font(10.0))
                                         .strong()
                                         .color(self.theme.muted),
                                 );
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                             }
                             ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing =
-                                    vec2(self.theme.spacing, self.theme.spacing);
+                                ui.spacing_mut().item_spacing = vec2(gap + 4.0, gap);
                                 for child in children {
                                     self.node(ui, child);
                                 }
                             });
                         });
-                    });
+                    })
+                    .response;
+                let top_bar = Rect::from_min_max(
+                    pos2(resp.rect.left() + radius as f32, resp.rect.top() + 0.5),
+                    pos2(resp.rect.right() - radius as f32, resp.rect.top() + 2.5),
+                );
+                ui.painter().rect_filled(
+                    top_bar,
+                    CornerRadius::same(1),
+                    alpha(self.theme.accent, 210),
+                );
             }
             LayoutKind::Tabs => {
                 if children.is_empty() {
@@ -320,7 +448,7 @@ impl RenderCtx<'_, '_> {
         emphasis: Emphasis,
         skin_slot: Option<&str>,
     ) {
-        let skin = self.theme.skin(skin_slot).clone();
+        let skin = self.theme.skin_for_control(skin_slot, param).clone();
         let accent = self.theme.accent_for(emphasis, &skin);
         match kind {
             ControlKind::Button => {
@@ -442,11 +570,11 @@ impl RenderCtx<'_, '_> {
         skin: &ControlSkin,
     ) {
         let dia: f32 = match size {
-            ControlSize::Sm => 30.0,
-            ControlSize::Md => 40.0,
-            ControlSize::Lg => 52.0,
+            ControlSize::Sm => 34.0,
+            ControlSize::Md => 46.0,
+            ControlSize::Lg => 58.0,
         };
-        let cell_w = (dia + 28.0).max(66.0);
+        let cell_w = (dia + 36.0).max(84.0);
         let title = label.unwrap_or(&spec.name);
         let saved = self.state.param_value(spec);
 
@@ -454,6 +582,7 @@ impl RenderCtx<'_, '_> {
             ui.set_min_width(cell_w);
             ui.set_max_width(cell_w);
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
                 let (rect, resp) = ui.allocate_exact_size(vec2(dia, dia), Sense::click_and_drag());
                 let key = resp.id.with("oac-knob-drag");
                 let (display_val, changed, commit) =
@@ -473,16 +602,30 @@ impl RenderCtx<'_, '_> {
                 );
                 let formatted = spec.format_default(display_val);
                 let _ = resp.on_hover_text(format!("{title}: {formatted}"));
-                ui.label(
-                    RichText::new(title)
-                        .font(self.font(10.5))
-                        .color(self.theme.text),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(self.font(11.0))
+                            .strong()
+                            .color(self.theme.text),
+                    )
+                    .wrap_mode(TextWrapMode::Extend),
                 );
-                ui.label(
-                    RichText::new(formatted)
-                        .font(self.font(9.5))
-                        .color(self.theme.muted),
-                );
+                Frame::NONE
+                    .fill(alpha(self.theme.screen, 195))
+                    .stroke(stroke(1.0, alpha(self.theme.border, 125)))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(formatted)
+                                    .font(self.font(9.5))
+                                    .color(self.theme.muted),
+                            )
+                            .wrap_mode(TextWrapMode::Extend),
+                        );
+                    });
                 if changed || commit {
                     self.actions.push(SurfaceAction::SetParam {
                         key: spec.key.clone(),
@@ -511,7 +654,8 @@ impl RenderCtx<'_, '_> {
         let title = label.unwrap_or(&spec.name);
         let saved = self.state.param_value(spec);
         ui.vertical(|ui| {
-            ui.set_min_width(58.0);
+            ui.set_min_width(64.0);
+            ui.set_max_width(68.0);
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(24.0, track_h), Sense::click_and_drag());
@@ -523,7 +667,7 @@ impl RenderCtx<'_, '_> {
                 let norm = spec.normalize(display_val) as f32;
                 let p = ui.painter();
                 let groove = Rect::from_center_size(rect.center(), vec2(6.0, rect.height() - 10.0));
-                p.rect_filled(groove, CornerRadius::same(3), self.theme.background);
+                p.rect_filled(groove, CornerRadius::same(3), self.theme.screen);
                 p.rect_stroke(
                     groove,
                     CornerRadius::same(3),
@@ -532,6 +676,9 @@ impl RenderCtx<'_, '_> {
                 );
                 let fill_top = groove.bottom() - groove.height() * norm;
                 let fill = Rect::from_min_max(pos2(groove.left(), fill_top), groove.max);
+                if self.theme.glow {
+                    p.rect_filled(fill.expand(1.5), CornerRadius::same(2), alpha(accent, 52));
+                }
                 p.rect_filled(fill, CornerRadius::same(2), accent);
 
                 let thumb_y = fill_top.clamp(groove.top() + 5.0, groove.bottom() - 5.0);
@@ -562,13 +709,21 @@ impl RenderCtx<'_, '_> {
                 ui.label(
                     RichText::new(title)
                         .font(self.font(10.5))
+                        .strong()
                         .color(self.theme.text),
                 );
-                ui.label(
-                    RichText::new(formatted)
-                        .font(self.font(9.5))
-                        .color(self.theme.muted),
-                );
+                Frame::NONE
+                    .fill(alpha(self.theme.screen, 195))
+                    .stroke(stroke(1.0, alpha(self.theme.border, 125)))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(5, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(formatted)
+                                .font(self.font(9.5))
+                                .color(self.theme.muted),
+                        );
+                    });
                 if changed || commit {
                     self.actions.push(SurfaceAction::SetParam {
                         key: spec.key.clone(),
@@ -711,7 +866,7 @@ impl RenderCtx<'_, '_> {
             let commit = resp.drag_stopped() || resp.clicked();
             let p = ui.painter();
             let radius = skin.corner_radius.round().clamp(0.0, 12.0) as u8;
-            p.rect_filled(rect, CornerRadius::same(radius), self.theme.background);
+            p.rect_filled(rect, CornerRadius::same(radius), self.theme.screen);
             p.rect_stroke(
                 rect,
                 CornerRadius::same(radius),
@@ -722,10 +877,7 @@ impl RenderCtx<'_, '_> {
                 rect.left() + nx * rect.width(),
                 rect.bottom() - ny * rect.height(),
             );
-            let grid_stroke = stroke(
-                1.0,
-                theme::blend(self.theme.border, self.theme.background, 0.5),
-            );
+            let grid_stroke = stroke(1.0, alpha(accent, 85));
             p.line_segment(
                 [pos2(dot.x, rect.top()), pos2(dot.x, rect.bottom())],
                 grid_stroke,
@@ -734,6 +886,9 @@ impl RenderCtx<'_, '_> {
                 [pos2(rect.left(), dot.y), pos2(rect.right(), dot.y)],
                 grid_stroke,
             );
+            if self.theme.glow {
+                p.circle_filled(dot, 10.0, alpha(accent, 52));
+            }
             p.circle_filled(dot, 5.5, accent);
             p.circle_stroke(dot, 5.5, stroke(1.2, self.theme.text));
 
@@ -781,7 +936,7 @@ impl RenderCtx<'_, '_> {
             }
             let (rect, _) = ui.allocate_exact_size(vec2(170.0, 56.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(4), self.theme.background);
+            p.rect_filled(rect, CornerRadius::same(4), self.theme.screen);
             p.rect_stroke(
                 rect,
                 CornerRadius::same(4),
@@ -796,6 +951,12 @@ impl RenderCtx<'_, '_> {
             let p2 = pos2(p1.x + w * (0.28 * d), inner.bottom() - h * s);
             let p3 = pos2(inner.right() - w * (0.30 * r), p2.y);
             let p4 = pos2(inner.right(), inner.bottom());
+            if self.theme.glow {
+                p.add(Shape::line(
+                    vec![p0, p1, p2, p3, p4],
+                    stroke(5.0, alpha(accent, 48)),
+                ));
+            }
             p.add(Shape::line(vec![p0, p1, p2, p3, p4], stroke(2.0, accent)));
 
             ui.horizontal_wrapped(|ui| {
@@ -824,7 +985,7 @@ impl RenderCtx<'_, '_> {
             }
             let (rect, _) = ui.allocate_exact_size(vec2(180.0, 52.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(4), self.theme.background);
+            p.rect_filled(rect, CornerRadius::same(4), self.theme.screen);
             p.rect_stroke(
                 rect,
                 CornerRadius::same(4),
@@ -851,6 +1012,9 @@ impl RenderCtx<'_, '_> {
                     inner.left() + x * inner.width(),
                     inner.bottom() - y * inner.height(),
                 ));
+            }
+            if self.theme.glow {
+                p.add(Shape::line(pts.clone(), stroke(4.5, alpha(accent, 48))));
             }
             p.add(Shape::line(pts, stroke(1.8, accent)));
             if !specs.is_empty() {
@@ -896,7 +1060,7 @@ impl RenderCtx<'_, '_> {
                     let w = (channels as f32 * 12.0 + 8.0).max(32.0);
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(3), self.theme.background);
+                    p.rect_filled(rect, CornerRadius::same(3), self.theme.screen);
                     p.rect_stroke(
                         rect,
                         CornerRadius::same(3),
@@ -928,7 +1092,7 @@ impl RenderCtx<'_, '_> {
                 VisualizerKind::Scope | VisualizerKind::ResponseCurve => {
                     let (rect, _) = ui.allocate_exact_size(vec2(160.0, h), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(4), self.theme.background);
+                    p.rect_filled(rect, CornerRadius::same(4), self.theme.screen);
                     p.rect_stroke(
                         rect,
                         CornerRadius::same(4),
@@ -948,6 +1112,12 @@ impl RenderCtx<'_, '_> {
                                 pos2(x, y)
                             })
                             .collect();
+                        if self.theme.glow {
+                            p.add(Shape::line(
+                                pts.clone(),
+                                stroke(4.5, alpha(self.theme.accent, 45)),
+                            ));
+                        }
                         p.add(Shape::line(pts, stroke(1.6, self.theme.accent)));
                     } else {
                         p.line_segment(
@@ -962,7 +1132,7 @@ impl RenderCtx<'_, '_> {
                 VisualizerKind::Spectrum => {
                     let (rect, _) = ui.allocate_exact_size(vec2(160.0, h), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(4), self.theme.background);
+                    p.rect_filled(rect, CornerRadius::same(4), self.theme.screen);
                     p.rect_stroke(
                         rect,
                         CornerRadius::same(4),
@@ -1094,71 +1264,112 @@ fn paint_knob(
         for i in 0..=10 {
             let a = start_angle + sweep * (i as f32 / 10.0);
             let dir = Vec2::angled(a);
+            let major = i % 5 == 0;
+            let len = if major { 3.5 } else { 2.2 };
             p.line_segment(
-                [center + dir * (radius + 0.5), center + dir * (radius + 3.0)],
-                stroke(1.0, theme.muted),
+                [
+                    center + dir * (radius + 0.8),
+                    center + dir * (radius + 0.8 + len),
+                ],
+                stroke(
+                    if major { 1.3 } else { 1.0 },
+                    alpha(theme.muted, if major { 190 } else { 115 }),
+                ),
             );
         }
     }
 
-    // Track arc + active arc.
+    // Track arc + active arc (with subtle glow halo when theme.glow is enabled).
     let arc_r = radius - 1.5;
+    let arc_w = skin.arc_width.max(2.2);
     paint_arc(
         p,
         center,
         arc_r,
         start_angle,
         start_angle + sweep,
-        stroke(skin.arc_width.max(1.5), theme.border),
+        stroke(arc_w, alpha(theme.border, 200)),
     );
     if norm > 0.002 {
+        if theme.glow {
+            paint_arc(
+                p,
+                center,
+                arc_r,
+                start_angle,
+                cur_angle,
+                stroke(arc_w + 3.5, alpha(accent, 46)),
+            );
+        }
         paint_arc(
             p,
             center,
             arc_r,
             start_angle,
             cur_angle,
-            stroke(skin.arc_width.max(1.5), accent),
+            stroke(arc_w, accent),
         );
     }
 
     // Cap styling from ControlSkin.
-    let cap_r = (radius - skin.arc_width - 2.0).max(4.0);
+    let cap_r = (radius - arc_w - 2.0).max(5.0);
     match skin.cap {
-        CapStyle::RingOnly => {}
-        CapStyle::Flat => {
-            p.circle_filled(center, cap_r, theme.background);
+        CapStyle::RingOnly => {
+            p.circle_filled(center, cap_r, theme.screen);
             p.circle_stroke(
                 center,
                 cap_r,
-                stroke(1.0, if hot { accent } else { theme.border }),
+                stroke(1.4, alpha(accent, if hot { 240 } else { 145 })),
+            );
+        }
+        CapStyle::Flat => {
+            p.circle_filled(center, cap_r, theme.screen);
+            p.circle_stroke(
+                center,
+                cap_r,
+                stroke(1.1, if hot { accent } else { theme.border }),
             );
         }
         CapStyle::Beveled => {
+            p.circle_filled(center + vec2(0.0, 1.0), cap_r, alpha(Color32::BLACK, 90));
+            p.circle_filled(center, cap_r, theme::blend(theme.screen, theme.panel, 0.65));
+            p.circle_stroke(
+                center,
+                cap_r,
+                stroke(1.2, if hot { accent } else { theme.border }),
+            );
+            p.circle_filled(center, (cap_r - 2.5).max(3.0), theme.panel);
+        }
+        CapStyle::Hardware => {
+            p.circle_filled(center + vec2(0.0, 1.5), cap_r, alpha(Color32::BLACK, 110));
             p.circle_filled(
                 center,
                 cap_r,
-                theme::blend(theme.panel, theme.background, 0.4),
+                theme::blend(
+                    theme.background_top.unwrap_or(theme.background),
+                    theme.panel,
+                    0.5,
+                ),
             );
             p.circle_stroke(
                 center,
                 cap_r,
-                stroke(1.2, if hot { accent } else { theme.muted }),
+                stroke(1.5, if hot { accent } else { theme.border }),
             );
-            p.circle_filled(center, (cap_r - 2.5).max(2.0), theme.panel);
-        }
-        CapStyle::Hardware => {
-            p.circle_filled(center, cap_r, theme.background);
-            p.circle_stroke(center, cap_r, stroke(1.5, theme.border));
-            p.circle_filled(center, (cap_r * 0.72).max(2.0), theme.panel);
+            p.circle_filled(center, (cap_r * 0.72).max(3.0), theme.panel);
+            p.circle_stroke(
+                center,
+                (cap_r * 0.72).max(3.0),
+                stroke(1.0, alpha(Color32::WHITE, 28)),
+            );
         }
     }
 
     // Pointer notch.
     let dir = Vec2::angled(cur_angle);
     p.line_segment(
-        [center + dir * (cap_r * 0.28), center + dir * (cap_r * 0.92)],
-        stroke(2.0, if hot { theme.text } else { accent }),
+        [center + dir * (cap_r * 0.25), center + dir * (cap_r * 0.88)],
+        stroke(2.2, if hot { theme.text } else { accent }),
     );
 }
 
@@ -1456,6 +1667,113 @@ mod tests {
                 tool: "brighten".into(),
                 args: json!({"amount": 2.0}),
             }]
+        );
+    }
+
+    #[test]
+    fn flush_row_of_labeled_knob_columns_stays_compact_and_side_by_side() {
+        let manifest = test_manifest();
+        let view = ViewSpec {
+            id: "impact".into(),
+            title: "808 Impact".into(),
+            preferred_width: None,
+            preferred_height: None,
+            root: ViewNode::Layout {
+                kind: LayoutKind::Row,
+                title: None,
+                columns: None,
+                children: vec![
+                    ViewNode::Layout {
+                        kind: LayoutKind::Column,
+                        title: None,
+                        columns: None,
+                        children: vec![
+                            ViewNode::Control {
+                                kind: ControlKind::Knob,
+                                param: Some("filter/cutoff".into()),
+                                params: vec![],
+                                tool: None,
+                                tool_args: None,
+                                label: Some("Punch".into()),
+                                size: ControlSize::Md,
+                                emphasis: Emphasis::Normal,
+                                skin: None,
+                            },
+                            ViewNode::Label {
+                                text: "Initial pitch drop".into(),
+                                emphasis: Emphasis::Muted,
+                            },
+                        ],
+                    },
+                    ViewNode::Layout {
+                        kind: LayoutKind::Column,
+                        title: None,
+                        columns: None,
+                        children: vec![
+                            ViewNode::Control {
+                                kind: ControlKind::Toggle,
+                                param: Some("tone/bypass".into()),
+                                params: vec![],
+                                tool: None,
+                                tool_args: None,
+                                label: Some("Bypass".into()),
+                                size: ControlSize::Md,
+                                emphasis: Emphasis::Normal,
+                                skin: None,
+                            },
+                            ViewNode::Label {
+                                text: "High-note slide".into(),
+                                emphasis: Emphasis::Muted,
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+        let theme = ResolvedTheme::from_spec(ThemeSpec::default());
+        let params = BTreeMap::from([
+            ("filter/cutoff".into(), 1000.0),
+            ("tone/bypass".into(), 0.0),
+        ]);
+        let telemetry = BTreeMap::new();
+        let ctx = egui::Context::default();
+        let mut probes: BTreeMap<String, Pos2> = BTreeMap::new();
+        let mut rect_w = 0.0;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 260.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let state = SurfaceState {
+                        manifest: &manifest,
+                        params: &params,
+                        telemetry: &telemetry,
+                        probe_prefix: "impact",
+                    };
+                    let mut record = |k: &str, p: Pos2| {
+                        probes.insert(k.to_owned(), p);
+                    };
+                    let resp = ui.scope(|ui| {
+                        render_view_with_options(
+                            ui,
+                            &view,
+                            &state,
+                            &theme,
+                            RenderOptions { framed: false },
+                            Some(&mut record),
+                        )
+                    });
+                    rect_w = resp.response.rect.width();
+                });
+            },
+        );
+        let p1 = probes["impact-param-filter/cutoff"];
+        let p2 = probes["impact-param-tone/bypass"];
+        assert!(
+            p2.x > p1.x + 60.0 && p2.x < 340.0,
+            "expected compact side-by-side columns, got p1={p1:?}, p2={p2:?}, rect_w={rect_w}"
         );
     }
 }

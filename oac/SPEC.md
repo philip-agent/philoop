@@ -136,13 +136,13 @@ A `ViewSpec` is a pure declarative tree referencing **only** parameter keys, tel
 
 ---
 
-### Layer 3 — Host-Owned Themes & Control Skins (`ThemeSpec`)
+### Layer 3 — Modular Themes & Control Skins (`ThemeSpec`)
 
-Styling belongs exclusively to the DAW or user theme pack:
+Styling is modular and decoupled from both DSP and View layout. **PACT v1 plugins MUST ship a validated `ThemeSpec`** (and OAC-enabled VST3/CLAP/AU plugins may optionally export one) so any OAC host renders agent-synthesized dynamic Views in the plugin's own visual identity, falling back to the DAW's host theme when none is supplied:
 
-- `palette`: `#RRGGBB` / `#RRGGBBAA` tokens (`background`, `panel`, `border`, `accent`, `accent_secondary`, `text`, `muted`, `warn`, `meter_low`, `meter_mid`, `meter_high`).
+- `palette`: `#RRGGBB` / `#RRGGBBAA` tokens (`background`, optional `background_top` gradient stop, `panel`, `screen`, `border`, `accent`, `accent_secondary`, `text`, `muted`, `warn`, `meter_low`, `meter_mid`, `meter_high`, and `glow: bool`).
 - `spacing`, `font_scale`.
-- `default_control` and named `control_skins` map (`cap`: `"flat"` | `"beveled"` | `"ring_only"` | `"hardware"`, `sweep_degrees`, `arc_width`, `tick_marks`, `corner_radius`, optional `accent_override`).
+- `default_control` and named `control_skins` map (including automatic `"param:<key>"` per-parameter overrides, with `cap`: `"flat"` | `"beveled"` | `"ring_only"` | `"hardware"`, `sweep_degrees`, `arc_width`, `tick_marks`, `corner_radius`, optional `accent_override`).
 
 Reference crates:
 - `oac/spec` (`oac-spec`): zero-GUI Rust data model, curve math, formatting, and validation.

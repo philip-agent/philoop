@@ -16,9 +16,12 @@ use egui_phosphor::regular as ph;
 use philoop::RackRow;
 use philoop_music::mixer::default_channel_volume;
 use philoop_music::playlist::{Panel, Sampler};
+use std::collections::HashSet;
 
 /// The height of the window's top row.
 const STRIP: f32 = 46.;
+/// Height of the compact Cut/Swing wrapper row when the FL gear panel is open.
+const MISC_STRIP: f32 = 38.;
 
 // FL Studio's channel window colors.
 const BACK: Color32 = rgb(0x272d31);
@@ -37,6 +40,8 @@ pub(crate) struct State {
     /// The root pass each channel's window last drew in. The Channel rack
     /// opens or closes a window by whether it showed.
     pub(super) drawn: HashMap<String, u64>,
+    /// PACT instrument windows whose FL-style wrapper gear panel is currently expanded.
+    pub(super) settings_open: HashSet<String>,
 }
 
 /// A dragged value is one edit when it lets go, and Esc drops it. A typed
@@ -123,6 +128,99 @@ impl Studio {
             }
         }
         let body = ui.max_rect();
+        let is_pact = !c.sampler && d.score["instruments"][id]["op"] == "pact";
+        if is_pact {
+            let mut open = self.fl.channels.settings_open.contains(id);
+            if self.wrapper_gear_tool(
+                bar,
+                &format!("channel-gear-{id}"),
+                open,
+                "Wrapper settings (channel controls, Cut/Swing, Save to Library)",
+            ) {
+                open = !open;
+                if open {
+                    self.fl.channels.settings_open.insert(id.into());
+                } else {
+                    self.fl.channels.settings_open.remove(id);
+                }
+            }
+            let mut save_clicked = false;
+            let mut toggle_settings = false;
+            bar.menu(|ui| {
+                let save_btn = ui.button("Save to Library…");
+                self.pages
+                    .probe(&format!("channel-menu-save-{id}"), save_btn.rect.center());
+                if save_btn.clicked() {
+                    save_clicked = true;
+                    ui.close_menu();
+                }
+                let mut checked = open;
+                if ui.checkbox(&mut checked, "Wrapper settings").changed() {
+                    toggle_settings = true;
+                    ui.close_menu();
+                }
+            });
+            if toggle_settings {
+                open = !open;
+                if open {
+                    self.fl.channels.settings_open.insert(id.into());
+                } else {
+                    self.fl.channels.settings_open.remove(id);
+                }
+            }
+            let canvas = if open {
+                let p = ui.painter().clone();
+                let head = Rect::from_min_size(body.min, vec2(body.width(), STRIP));
+                p.block(head, 0, HEAD);
+                channel_badge(ui, head, ph::SLIDERS_HORIZONTAL);
+                let save_r = Rect::from_min_size(
+                    pos2(head.left() + 52., head.center().y - 11.),
+                    vec2(104., 22.),
+                );
+                if self.wrapper_save_button(
+                    ui,
+                    save_r,
+                    &format!("pact-save-{id}"),
+                    &format!("Save {} to your Philoop Library", c.name),
+                ) {
+                    save_clicked = true;
+                }
+                self.channel_controls(ui, d, c, head);
+
+                let misc_band = Rect::from_min_size(
+                    pos2(body.left(), head.bottom()),
+                    vec2(body.width(), MISC_STRIP),
+                );
+                p.block(misc_band, 0, rgb(0x1c2226));
+                let mut misc_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("channel-wrapper-misc", id))
+                        .max_rect(misc_band.shrink2(vec2(8., 3.)))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                misc_ui.set_clip_rect(misc_band.intersect(ui.clip_rect()));
+                self.misc_row(&mut misc_ui, d, c);
+                p.line_segment(
+                    [
+                        pos2(body.left(), misc_band.bottom()),
+                        pos2(body.right(), misc_band.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, rgb(0x13171a)),
+                );
+                Rect::from_min_max(pos2(body.left(), misc_band.bottom() + 1.0), body.max)
+            } else {
+                body
+            };
+            if save_clicked {
+                self.open_save_plugin_prompt(
+                    SavePluginTarget::Channel(id.to_owned()),
+                    c.name.clone(),
+                );
+            }
+            self.pact_surface(ui, s, d, plugin_ui::Target::Channel(id), canvas);
+            return;
+        }
+
         let p = ui.painter().clone();
         p.block(body, 0, BACK);
         let head = Rect::from_min_size(body.min, vec2(body.width(), STRIP));
@@ -148,7 +246,7 @@ impl Studio {
         if c.sampler {
             self.sampler_body(&mut inner, s, d, c);
         } else {
-            self.instrument_body(&mut inner, s, d, c);
+            self.instrument_body(&mut inner, d, c);
         }
     }
 
@@ -776,9 +874,8 @@ impl Studio {
         }
     }
 
-    /// An instrument: PACT OAC/Stock surface when `op == "pact"`, else legacy
-    /// parameter rows, followed by Cut & Swing controls.
-    fn instrument_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
+    /// A legacy non-PACT instrument: parameter rows followed by Cut & Swing controls.
+    fn instrument_body(&mut self, ui: &mut Ui, d: &Pages, c: &RackRow) {
         ScrollArea::vertical()
             .id_salt(("channel-controls", &c.id))
             .auto_shrink([false, false])
@@ -786,11 +883,7 @@ impl Studio {
                 let sp = ui.spacing_mut();
                 sp.item_spacing.y = 6.;
                 sp.interact_size.y = 22.;
-                if d.score["instruments"][&c.id]["op"] == "pact" {
-                    self.pact_surface(ui, s, d, plugin_ui::Target::Channel(&c.id));
-                } else {
-                    self.instrument_panel(ui, d, &c.id);
-                }
+                self.instrument_panel(ui, d, &c.id);
                 ui.add_space(8.);
                 self.misc_row(ui, d, c);
             });

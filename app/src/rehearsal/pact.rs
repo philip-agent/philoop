@@ -65,6 +65,7 @@ fn write_pact(dir: &std::path::Path, file_name: &str, src: &str, ui: Option<Valu
         let fp: philoop_engine::pact::spec::FaceplateSpec =
             serde_json::from_value(raw_ui).expect("parse faceplate fixture");
         fp.validate(&compiled.manifest).expect("validate faceplate");
+        fp.merge_control_skins(&mut compiled.bundle.theme);
         compiled.bundle.ui = Some(fp);
     }
     let path = dir.join(file_name);
@@ -165,7 +166,7 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     );
 
     // 2. Open the PACT instrument's Channel settings window -> loads bespoke monolithic faceplate
-    // directly with zero redundant "Stock UI" pill clutter!
+    // flush edge-to-edge with zero redundant "Stock UI" or wrapper header clutter (gear OFF)!
     d.app.open_window(Win::Channel("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
@@ -185,8 +186,44 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         );
     }
     assert!(
-        !shown.iter().any(|s| s == "Stock UI" || s == "All controls"),
-        "monolithic faceplate should not show Stock UI or All controls clutter: {shown:?}"
+        !shown.iter().any(|s| s == "Stock UI"
+            || s == "All controls"
+            || s == "TRACK"
+            || s == "Cut itself"
+            || s == "Save to Library…"),
+        "flush monolithic faceplate should hide wrapper controls until gear is toggled: {shown:?}"
+    );
+
+    // Toggle the FL-style title-bar gear ON -> reveals wrapper strip (ON/PAN/VOL/TRACK, Cut/Swing, Save to Library…),
+    // then toggle OFF -> returns to pure flush plugin canvas!
+    click(&mut d, "channel-gear-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let expanded = texts(&mut d);
+    for expected in [
+        "ON",
+        "PAN",
+        "VOL",
+        "TRACK",
+        "Cut itself",
+        "Save to Library…",
+    ] {
+        assert!(
+            expanded.iter().any(|s| s == expected),
+            "gear ON should reveal {expected:?} in {expanded:?}"
+        );
+    }
+    click(&mut d, "channel-gear-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let collapsed = texts(&mut d);
+    assert!(
+        !collapsed
+            .iter()
+            .any(|s| s == "Cut itself" || s == "Save to Library…"),
+        "gear OFF should collapse wrapper controls back to flush mode: {collapsed:?}"
     );
 
     // 3. Drag the OAC `filter/cutoff` knob upward -> commits `plugin_set` and changes audio.
@@ -221,7 +258,15 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected brighten tool to add 6 dB drive: {old_drive} -> {new_drive}"
     );
 
-    // 5. Push a custom Agent Just-In-Time OAC View -> window displays `✦ Bass Punch` badge.
+    // 5. Close the channel window first, then push an Agent Just-In-Time OAC View ->
+    // Philoop automatically opens & foregrounds `Win::Channel("acid-sub")` with `✦ Bass Punch`!
+    d.app.close_window(Win::Channel("acid-sub".into()));
+    d.frame(vec![]);
+    assert!(!d
+        .app
+        .fl
+        .windows
+        .is_visible(&Win::Channel("acid-sub".into())));
     let t = token(&d);
     d.app.fl_edit_later(json!({
         "op": "plugin_view",
@@ -239,15 +284,28 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         }
     }));
     settle(&mut d, &t);
-    for _ in 0..3 {
+    for _ in 0..4 {
         d.frame(vec![]);
     }
+    assert!(
+        d.app
+            .fl
+            .windows
+            .is_visible(&Win::Channel("acid-sub".into())),
+        "pushing plugin_view should automatically open the channel window"
+    );
+    assert_eq!(
+        d.app.fl.windows.focused(),
+        Some(&Win::Channel("acid-sub".into())),
+        "pushing plugin_view should bring the channel window to the foreground"
+    );
     let jit_texts = texts(&mut d);
     assert!(
-        jit_texts.iter().any(|s| s == "✦ Bass Punch")
+        jit_texts.iter().any(|s| s == "Bass Punch")
+            && jit_texts.iter().any(|s| s == "AGENT VIEW")
             && jit_texts.iter().any(|s| s == "Plugin UI")
-            && !jit_texts.iter().any(|s| s == "All controls"),
-        "expected agent JIT View badge and single Plugin UI dismiss pill in {jit_texts:?}"
+            && !jit_texts.iter().any(|s| s == "All controls" || s == "Save to Library…"),
+        "expected polished Agent View bar with title, AGENT VIEW badge, and Plugin UI dismiss button in {jit_texts:?}"
     );
 
     // 6. Drag the knob inside the Agent OAC micro-surface -> commits via `plugin_set`.
@@ -307,9 +365,26 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected headless Gain Drive Stock UI controls in floating FX window: {fx_texts:?}"
     );
     assert!(
-        !fx_texts.iter().any(|s| s == "Stock UI"),
-        "headless Stock UI should not display a redundant Stock UI switcher: {fx_texts:?}"
+        !fx_texts
+            .iter()
+            .any(|s| s == "Stock UI" || s == "Save to Library…"),
+        "headless flush PACT effect should not display redundant Stock UI or wrapper clutter: {fx_texts:?}"
     );
+    click(&mut d, "effect-gear-gain-drive");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let fx_expanded = texts(&mut d);
+    for expected in ["ON", "MIX", "SLOT", "Save to Library…"] {
+        assert!(
+            fx_expanded.iter().any(|s| s == expected),
+            "effect gear ON should reveal {expected:?} in {fx_expanded:?}"
+        );
+    }
+    click(&mut d, "effect-gear-gain-drive");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
     let old_boost = score(&d)["effects"]["gain-drive"]["params"]["drive/boost"]
         .as_f64()
         .unwrap();
@@ -322,6 +397,48 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     assert!(
         new_boost > old_boost + 1.0,
         "expected Stock UI boost knob drag in Win::Effect to raise gain: {old_boost} -> {new_boost}"
+    );
+
+    // 9. Close `Win::Effect("gain-drive")`, then push an Agent OAC View on the effect ->
+    // Philoop automatically opens & foregrounds `Win::Effect("gain-drive")`!
+    d.app.close_window(Win::Effect("gain-drive".into()));
+    d.frame(vec![]);
+    assert!(!d
+        .app
+        .fl
+        .windows
+        .is_visible(&Win::Effect("gain-drive".into())));
+    let t = token(&d);
+    d.app.fl_edit_later(json!({
+        "op": "plugin_view",
+        "effect": "gain-drive",
+        "view": {
+            "id": "fx-boost",
+            "title": "Boost Trim",
+            "root": {
+                "node": "layout",
+                "kind": "row",
+                "children": [
+                    {"node": "control", "kind": "knob", "param": "drive/boost"}
+                ]
+            }
+        }
+    }));
+    settle(&mut d, &t);
+    for _ in 0..4 {
+        d.frame(vec![]);
+    }
+    assert!(
+        d.app
+            .fl
+            .windows
+            .is_visible(&Win::Effect("gain-drive".into())),
+        "pushing plugin_view on an effect should automatically open Win::Effect"
+    );
+    assert_eq!(
+        d.app.fl.windows.focused(),
+        Some(&Win::Effect("gain-drive".into())),
+        "pushing plugin_view on an effect should foreground Win::Effect"
     );
 }
 
@@ -414,7 +531,11 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         .unwrap();
     assert!(tweaked_cutoff > orig_cutoff * 1.5);
 
-    // 2. Click "Save to Library…" right inside the plugin window -> rename & confirm!
+    // 2. Toggle the FL wrapper gear ON, then click "Save to Library…" -> rename & confirm!
+    click(&mut d, "channel-gear-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
     click(&mut d, "pact-save-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);
