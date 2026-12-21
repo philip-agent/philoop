@@ -948,6 +948,11 @@ impl Session {
     pub fn wav(&mut self, id: u64, path: &Path) -> Result<u64> {
         self.media.wav(id, path)
     }
+    /// Release the registration after an audition. Active routes own
+    /// their PCM or stream cursor until the writer retires them.
+    pub fn forget_media(&mut self, id: u64) {
+        self.media.forget(id);
+    }
     /// Duration in session frames at unit speed, rounded up.
     pub fn media_duration(&self, id: u64) -> Result<u64> {
         self.media.duration(id)

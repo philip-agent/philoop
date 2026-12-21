@@ -1804,7 +1804,41 @@ impl Audio {
     pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {
         let id = self.id();
         self.engine.wav(id, path)?;
-        let frames = self.engine.media_duration(id)?;
-        self.audition(epoch, Source::Media(id), frames)
+        let result = self
+            .engine
+            .media_duration(id)
+            .and_then(|frames| self.audition(epoch, Source::Media(id), frames));
+        self.engine.forget_media(id);
+        result
     }
+}
+
+#[test]
+fn wav_previews_outlive_the_stream_pool_without_losing_song_samples() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("preview.wav");
+    let mut wav = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    for _ in 0..262145 {
+        wav.write_sample(0.25f32)?;
+    }
+    wav.finalize()?;
+    let stop = Stop::default();
+    let epoch = stop.epoch();
+    let mut audio = Audio::reference(48000, dir.path(), 128, Output::Manual, stop)?;
+    audio.engine.pcm(999, vec![[0.5; 2]; 64])?;
+    for _ in 0..130 {
+        audio.wav(epoch, &path)?;
+        assert_eq!(audio.engine.pull(32)?[31], [0.25; 2]);
+    }
+    audio.audition(epoch, Source::Media(999), 64)?;
+    assert_eq!(audio.engine.pull(32)?[31], [0.5; 2]);
+    Ok(())
 }

@@ -447,6 +447,11 @@ impl Bank {
         self.assets.insert(id, Asset::Pcm(data.into(), self.rate));
         Ok(())
     }
+    pub fn forget(&mut self, id: u64) {
+        if let Some(Asset::Pcm(data, _)) = self.assets.remove(&id) {
+            self.resident -= data.len();
+        }
+    }
     pub fn duration(&self, id: u64) -> Result<u64> {
         let (frames, rate) = match self.assets.get(&id).context("unknown media")? {
             Asset::Pcm(pcm, rate) => (pcm.len() as u64, *rate),
