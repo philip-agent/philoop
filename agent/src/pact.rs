@@ -305,7 +305,11 @@ pub fn set_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> {
 
     // Validate parameter keys up front so typos fail loudly instead of silently ignoring.
     if let Some(map) = new_params.and_then(Value::as_object) {
-        for k in map.keys() {
+        for (k, value) in map {
+            ensure!(
+                value.is_number() || value.is_boolean(),
+                "Parameter {k:?} must be a number or boolean"
+            );
             let ok = bundle.manifest.param_by_key(k).is_some()
                 || k.parse::<u32>()
                     .ok()
@@ -401,7 +405,25 @@ pub fn ensure_effect(bundle: &PluginBundle) -> Result<()> {
 /// parameter settings and structured JSON state are baked into the bundle's
 /// `default_state` and `manifest.params[*].default` so the plugin opens with
 /// those exact dialed-in settings in any future project.
-pub fn save_op(root: &Path, view: &Value, cmd: &Value) -> Result<Value> {
+pub fn save_op(root: &Path, view: &Value, cmd: &Value, songs: &[&Path]) -> Result<Value> {
+    for field in ["path", "library_dir", "name"] {
+        if let Some(value) = cmd.get(field) {
+            ensure!(
+                value.as_str().is_some_and(|s| !s.trim().is_empty()),
+                "Expected nonblank {field}"
+            );
+        }
+    }
+    ensure!(
+        cmd.get("path").is_none() || cmd.get("library_dir").is_none(),
+        "Choose path or library_dir"
+    );
+    for field in ["overwrite", "bake_state"] {
+        ensure!(
+            cmd.get(field).is_none_or(Value::is_boolean),
+            "Expected boolean {field}"
+        );
+    }
     let (collection, id, spec) = resolve_target(&view["score"], cmd)?;
     let mut bundle = load_verified_bundle(root, view, spec)?;
 
@@ -470,53 +492,68 @@ pub fn save_op(root: &Path, view: &Value, cmd: &Value) -> Result<Value> {
             os.push(".pact");
             dest = PathBuf::from(os);
         }
-        if !overwrite && dest.exists() {
-            bail!(
-                "Destination {} already exists (pass overwrite: true to replace)",
-                dest.display()
-            );
-        }
-        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
         (dest, false)
     } else {
-        let lib_dir = if let Some(raw) = cmd
-            .get("library_dir")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            PathBuf::from(raw)
-        } else {
-            crate::home()?.join("Plugins")
+        let folder = match cmd["library_dir"].as_str() {
+            Some(dir) => PathBuf::from(dir.trim()),
+            None => crate::home()?.join("Plugins"),
         };
-        std::fs::create_dir_all(&lib_dir)?;
         let slug = key(&bundle.manifest.name, "plugin", |_| false);
-        let dest = if overwrite {
-            lib_dir.join(format!("{slug}.pact"))
-        } else {
-            (1..)
-                .map(|n| match n {
-                    1 => lib_dir.join(format!("{slug}.pact")),
-                    n => lib_dir.join(format!("{slug}_{n}.pact")),
-                })
-                .find(|candidate| !candidate.exists())
-                .unwrap()
-        };
-        (dest, true)
+        (folder.join(format!("{slug}.pact")), true)
     };
-
+    philoop_engine::batch::project::editable(&dest)?;
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let bytes = serde_json::to_vec(&bundle)?;
+    // A replacement must never break a retained undo or redo checkpoint.
+    if overwrite && dest.try_exists()? {
+        let resolved = dest.canonicalize()?;
+        philoop_engine::batch::project::editable(&resolved)?;
+        for song in songs {
+            let folder = song.parent().context("Missing song folder")?;
+            for name in philoop_music::retained_inputs(song)? {
+                let input = folder.join(name);
+                if input.try_exists()? {
+                    ensure!(
+                        input.canonicalize()? != resolved,
+                        "Cannot replace a pinned song input"
+                    );
+                }
+            }
+        }
+    }
+    std::fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(&bytes)?;
+    tmp.write_all(&serde_json::to_vec(&bundle)?)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(&dest)
-        .map_err(|e| anyhow::anyhow!("Could not write {}: {}", dest.display(), e.error))?;
+    let mut candidate = dest.clone();
+    let mut number = 1u64;
+    loop {
+        let published = if overwrite {
+            tmp.persist(&candidate)
+        } else {
+            tmp.persist_noclobber(&candidate)
+        };
+        match published {
+            Ok(_) => break,
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists && !overwrite => {
+                ensure!(
+                    to_library,
+                    "Destination {} already exists (pass overwrite: true to replace)",
+                    candidate.display()
+                );
+                tmp = e.file;
+                number += 1;
+                candidate = parent.join(format!(
+                    "{}_{number}.pact",
+                    dest.file_stem().unwrap().to_string_lossy()
+                ));
+            }
+            Err(e) => bail!("Could not write {}: {}", candidate.display(), e.error),
+        }
+    }
+    let dest = candidate;
 
     let status = if to_library {
         format!("Saved {} to Library", bundle.manifest.name)

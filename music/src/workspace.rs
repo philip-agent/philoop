@@ -506,6 +506,13 @@ fn new_workspace(path: &Path, v: &Value, shared: bool) -> Result<Value> {
     Ok(read(path, 0)?.0)
 }
 
+/// All immutable input names, including inactive history retained for undo.
+pub fn retained_inputs(path: &Path) -> Result<Vec<String>> {
+    let mut db = admission::open(path, false)?;
+    let tx = db.transaction()?;
+    Ok(object(&evidence::pins(&tx)?)?.keys().cloned().collect())
+}
+
 /// Save a verified snapshot of workspace `src` to `dest`, syncing any pinned
 /// relative files referenced by the snapshot into `dest`'s folder.
 ///

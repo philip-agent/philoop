@@ -2159,3 +2159,62 @@ fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
     assert!(t.fresh(&path, &back, 4 * BAR)? == original);
     Ok(())
 }
+
+#[test]
+fn preset_requests_validate_every_field_before_writing() -> Result<()> {
+    for mcp in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let song = dir.path().join("test.phlp");
+        let mut client = Caller::start(mcp)?;
+        let src =
+            client.call(json!({"op":"describe"}))?["pact_language"]["example_instrument"].clone();
+        let new = client.call(json!({"op":"new","path":song}))?;
+        let track=client.call(json!({"op":"add_track","kind":"instrument","name":"Warm Sub","token":new["token"],"pact_source":src}))?;
+        let id = &track["id"];
+        let mut peer = Caller::start(!mcp)?;
+        peer.call(json!({"op":"open","path":song}))?;
+        let valid=peer.call(json!({"op":"plugin_set","track":id,"token":track["token"],"params":{"filter/cutoff":1200}}))?;
+        let before = client.call(json!({"op":"inspect"}))?;
+        let lib = dir.path().join("missing");
+        let mut invalid = vec![];
+        for params in [
+            json!({"filter/cutoff":900,"tone/drive":"bad"}),
+            json!({"tone/drive":null}),
+        ] {
+            if client
+                .call(json!({"op":"plugin_set","track":id,"token":valid["token"],"params":params}))
+                .is_ok()
+            {
+                invalid.push(params);
+            }
+        }
+        for args in [
+            json!({"path":123}),
+            json!({"path":" "}),
+            json!({"path":dir.path().join("other")}),
+            json!({"overwrite":0}),
+            json!({"bake_state":null}),
+            json!({"name":1}),
+            json!({"token":false}),
+            json!({"token":null}),
+            json!({"token":track["token"]}),
+        ] {
+            let mut cmd = json!({"op":"save_plugin","track":id,"library_dir":lib});
+            cmd.as_object_mut()
+                .unwrap()
+                .extend(args.as_object().unwrap().clone());
+            if client.call(cmd).is_ok() {
+                invalid.push(args);
+            }
+        }
+        assert!(invalid.is_empty(), "{invalid:?}");
+        assert_eq!(before, client.call(json!({"op":"inspect"}))?);
+        assert!(!lib.exists() && !dir.path().join("other.pact").exists());
+        client.call(
+            json!({"op":"save_plugin","track":id,"token":valid["token"],"library_dir":lib}),
+        )?;
+        client.call(json!({"op":"save_plugin","track":id,"library_dir":lib,"overwrite":true}))?;
+        assert_eq!(std::fs::read_dir(lib)?.count(), 1);
+    }
+    Ok(())
+}

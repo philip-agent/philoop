@@ -569,13 +569,11 @@ impl Desk {
             }
             "save_plugin" => {
                 let path = self.path()?;
-                let view = if let Some(tok) = cmd.get("token").and_then(Value::as_str) {
-                    snapshot(path, Some(tok))?
-                } else {
-                    snapshot(path, None)?
-                };
+                let expected = cmd.get("token").map(|_| field(cmd, "token")).transpose()?;
+                let view = snapshot(path, expected)?;
                 let root = path.parent().context("Missing folder")?;
-                return pact::save_op(root, &view, cmd);
+                let songs: Vec<_> = std::iter::once(path).chain(self.saved.as_deref()).collect();
+                return pact::save_op(root, &view, cmd, &songs);
             }
             "refresh" => {
                 let path = self.path()?;

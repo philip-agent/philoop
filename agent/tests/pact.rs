@@ -752,3 +752,118 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
         .is_err());
     Ok(())
 }
+
+fn preset_song(path: &std::path::Path) -> Result<(Desk, Value)> {
+    let mut desk = Desk::default();
+    let new = desk.request(&json!({"op":"new","path":path}), false)?;
+    let track=desk.request(&json!({"op":"add_track","token":tok(&new),"kind":"instrument","name":"Acid Sub","pact_source":SYNTH_SRC}),false)?;
+    Ok((desk, track))
+}
+
+#[test]
+fn preset_publication_races() -> Result<()> {
+    use std::sync::Barrier;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("song.phlp");
+    let (_, track) = preset_song(&path)?;
+    let mut failures = [0; 2];
+    for (mode, field) in ["library_dir", "path"].into_iter().enumerate() {
+        for i in 0..8 {
+            let dest = dir.path().join(format!("trial-{mode}-{i}.pact"));
+            let barrier = Barrier::new(3);
+            let writers=["Heavy Sub","HEAVY SUB","heavy sub"].map(|name|json!({"op":"save_plugin","track":track["id"],"name":name,field:dest,"bake_state":false}));
+            let results = std::thread::scope(|scope| {
+                let threads = writers.each_ref().map(|cmd| {
+                    let path = &path;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        let mut desk = Desk::default();
+                        desk.request(&json!({"op":"open","path":path}), false)
+                            .unwrap();
+                        barrier.wait();
+                        desk.request(cmd, false)
+                    })
+                });
+                threads.map(|t| t.join().unwrap())
+            });
+            let mut wrong =
+                results.iter().filter(|r| r.is_ok()).count() != if mode == 0 { 3 } else { 1 };
+            for (cmd, result) in writers.iter().zip(results) {
+                if let Ok(saved) = result {
+                    let payload: Value =
+                        serde_json::from_slice(&std::fs::read(saved["path"].as_str().unwrap())?)?;
+                    wrong |= payload["manifest"]["name"] != cmd["name"];
+                }
+            }
+            failures[mode] += usize::from(wrong);
+        }
+    }
+    assert_eq!(failures, [0, 0], "library and explicit path race losses");
+    Ok(())
+}
+
+#[test]
+fn preset_protects_working_saved_and_retained_inputs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let song = dir.path().join("song.phlp");
+    let (mut cli, track) = preset_song(&song)?;
+    let id = track["id"].clone();
+    let played = play_a_note(&mut cli, track, id.as_str().unwrap())?;
+    let pcm = cli.preview(tok(&played), &json!([0, 24000]))?;
+    let mut desktop = Desk::default();
+    desktop.request(
+        &json!({"op":"open","path":song,"work_root":dir.path().join("work")}),
+        true,
+    )?;
+    let pin = "Plugins/acid-sub.pact";
+    let working = desktop.path()?.parent().unwrap().to_owned();
+    let saved = dir.path();
+    let reject = |desk: &mut Desk, root: &std::path::Path, desktop: bool| -> Result<()> {
+        let original = std::fs::read(root.join(pin))?;
+        for path in [
+            root.join(pin),
+            root.join("Plugins/../Plugins/acid-sub.pact"),
+        ] {
+            assert!(desk.request(&json!({"op":"save_plugin","track":id,"name":"Changed","overwrite":true,"path":path}),desktop).is_err());
+            assert_eq!(std::fs::read(root.join(pin))?, original);
+        }
+        Ok(())
+    };
+    reject(&mut desktop, saved, true)?;
+    reject(&mut desktop, &working, true)?;
+    reject(&mut cli, saved, false)?;
+    let fresh = cli.request(&json!({"op":"open","path":song}), false)?;
+    assert_eq!(pcm, cli.preview(tok(&fresh), &json!([0, 24000]))?);
+    let changed=cli.request(&json!({"op":"instrument","track":id,"token":tok(&fresh),"pact_source":SYNTH_SRC.replace("Acid Sub","Other Sub")}),false)?;
+    assert!(changed["files"].get(pin).is_none());
+    reject(&mut cli, saved, false)?;
+    let undo = cli.request(
+        &json!({"op":"undo","token":tok(&changed),"checked":fresh["digest"]}),
+        false,
+    )?;
+    assert_eq!(pcm, cli.preview(tok(&undo), &json!([0, 24000]))?);
+    Ok(())
+}
+
+#[test]
+fn preset_archive_markers_precede_directory_creation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, track) = preset_song(&dir.path().join("song.phlp"))?;
+    for marker in [".philoop", "marked"] {
+        let root = dir.path().join(marker);
+        std::fs::create_dir(&root)?;
+        if marker == "marked" {
+            std::fs::write(root.join(".philoop.lock"), "")?;
+        }
+        for field in ["library_dir", "path"] {
+            assert!(desk
+                .request(
+                    &json!({"op":"save_plugin","track":track["id"],field:root.join("missing/new")}),
+                    false
+                )
+                .is_err());
+            assert!(!root.join("missing").exists());
+        }
+    }
+    Ok(())
+}
