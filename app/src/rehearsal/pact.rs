@@ -1,8 +1,6 @@
-//! Desktop rehearsals for PACT plugins, OAC modular & agent just-in-time Views,
-//! Philoop's separate FL-styled Stock UI, floating Mixer FX windows (`Win::Effect`),
-//! and Browser `.pact` discovery & loading.
+//! PACT faceplates, temporary agent views, stock controls, floating
+//! effects, browser discovery and the User Library.
 use super::pages::{at, click, settle, token};
-use super::rack::texts;
 use super::*;
 use crate::windows::Win;
 
@@ -124,38 +122,25 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, Some(synth_ui));
     let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
 
-    // 1. Drop `acid-sub.pact` onto the Channel rack -> creates PACT instrument channel.
-    d.app.open_window(Win::ChannelRack);
+    // A PACT instrument on empty Mixer space creates its own strip.
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
-    let rack_pt = d.on(&Win::ChannelRack);
+    let mixer_pt = at(&d, "mixer-empty");
     let t = token(&d);
-    d.files(Some(rack_pt), &[synth_pact], true);
+    d.files(Some(mixer_pt), &[synth_pact], true);
     settle(&mut d, &t);
     assert_eq!(score(&d)["instruments"]["acid-sub"]["op"], "pact");
-
-    // Place a note in Pattern 1 on Playlist Track 1 so audio is audible.
-    let pat = score(&d)["playlist"]["patterns"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
     let t = token(&d);
-    d.app.fl_edit_later(json!({
-        "op": "notes",
-        "pattern": pat,
-        "set": {
-            "n1": {"channel": "acid-sub", "tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
-        }
-    }));
+    d.app
+        .fl_edit(json!({"op":"add_clip","track":"acid-sub","tick":0}));
     settle(&mut d, &t);
     let t = token(&d);
-    d.app.fl_edit_later(json!({
-        "op": "place",
-        "pattern": pat,
-        "track": 1,
-        "tick": 0
+    d.app.fl_edit(json!({
+        "op": "notes", "clip":"acid-sub.1",
+        "set": {
+            "n1": {"tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
+        }
     }));
     settle(&mut d, &t);
 
@@ -165,9 +150,8 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected audible PACT synth output"
     );
 
-    // 2. Open the PACT instrument's Channel settings window -> loads bespoke monolithic faceplate
-    // flush edge-to-edge with zero redundant "Stock UI" or wrapper header clutter (gear OFF)!
-    d.app.open_window(Win::Channel("acid-sub".into()));
+    // The Instrument window opens on the full faceplate. Wrapper settings start hidden.
+    d.app.open_window(Win::Instrument("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
     }
@@ -194,27 +178,25 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "flush monolithic faceplate should hide wrapper controls until gear is toggled: {shown:?}"
     );
 
-    // Toggle the FL-style title-bar gear ON -> reveals wrapper strip (ON/PAN/VOL/TRACK, Cut/Swing, Save to Library…),
-    // then toggle OFF -> returns to pure flush plugin canvas!
-    click(&mut d, "channel-gear-acid-sub");
+    // The gear reveals instrument settings. Pan and gain live on the track strip.
+    click(&mut d, "instrument-gear-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);
     }
     let expanded = texts(&mut d);
-    for expected in [
-        "ON",
-        "PAN",
-        "VOL",
-        "TRACK",
-        "Cut itself",
-        "Save to Library…",
-    ] {
+    for removed in ["PAN", "VOL", "TRACK"] {
+        assert!(
+            !expanded.iter().any(|s| s == removed),
+            "{removed} in {expanded:?}"
+        );
+    }
+    for expected in ["Cut itself", "Swing", "Save to Library…"] {
         assert!(
             expanded.iter().any(|s| s == expected),
             "gear ON should reveal {expected:?} in {expanded:?}"
         );
     }
-    click(&mut d, "channel-gear-acid-sub");
+    click(&mut d, "instrument-gear-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);
     }
@@ -258,19 +240,19 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected brighten tool to add 6 dB drive: {old_drive} -> {new_drive}"
     );
 
-    // 5. Close the channel window first, then push an Agent Just-In-Time OAC View ->
-    // Philoop automatically opens & foregrounds `Win::Channel("acid-sub")` with `✦ Bass Punch`!
-    d.app.close_window(Win::Channel("acid-sub".into()));
+    // An Agent View selects its track and opens the floating Instrument window.
+    d.app.select_track("backing");
+    d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
     assert!(!d
         .app
         .fl
         .windows
-        .is_visible(&Win::Channel("acid-sub".into())));
+        .is_visible(&Win::Instrument("acid-sub".into())));
     let t = token(&d);
     d.app.fl_edit_later(json!({
         "op": "plugin_view",
-        "channel": "acid-sub",
+        "track": "acid-sub",
         "view": {
             "id": "agent-punch",
             "title": "Bass Punch",
@@ -291,14 +273,15 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         d.app
             .fl
             .windows
-            .is_visible(&Win::Channel("acid-sub".into())),
-        "pushing plugin_view should automatically open the channel window"
+            .is_visible(&Win::Instrument("acid-sub".into())),
+        "pushing plugin_view should automatically open the Instrument window"
     );
     assert_eq!(
         d.app.fl.windows.focused(),
-        Some(&Win::Channel("acid-sub".into())),
-        "pushing plugin_view should bring the channel window to the foreground"
+        Some(&Win::Instrument("acid-sub".into())),
+        "pushing plugin_view should bring the Instrument window to the foreground"
     );
+    assert_eq!(d.app.fl.track, "acid-sub");
     let jit_texts = texts(&mut d);
     assert!(
         jit_texts.iter().any(|s| s == "Bass Punch")
@@ -329,16 +312,41 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     settle(&mut d, &t);
     assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
 
-    // Close the channel window so Mixer is clearly visible.
-    d.app.close_window(Win::Channel("acid-sub".into()));
+    // A dropped WAV replaces the instrument alone. Undo restores the plugin,
+    // including its parameter edits, on the very same clip.
+    let before = score(&d).clone();
+    let file = d.dir.path().join("Kick.wav");
+    fixture::write_sound(&file, "Kick").unwrap();
+    let target = d
+        .app
+        .fl
+        .windows
+        .rect(&Win::Instrument("acid-sub".into()))
+        .unwrap()
+        .center();
+    let t = token(&d);
+    d.files(Some(target), &[file], true);
+    settle(&mut d, &t);
+    assert!(score(&d)["playlist"]["samplers"]["acid-sub"].is_object());
+    assert_eq!(
+        score(&d)["playlist"]["placements"],
+        before["playlist"]["placements"]
+    );
+    super::mixer::undo(&mut d);
+    assert_eq!(score(&d), &before);
+
+    // Close the Instrument window so Mixer is clearly visible.
+    d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
 
     // 7. Raise Mixer and drop headless `gain-drive.pact` onto it -> loads into Master Slot 1.
-    d.app.open_window(Win::Mixer);
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     for _ in 0..3 {
         d.frame(vec![]);
     }
-    let mixer_pt = d.on(&Win::Mixer);
+    click(&mut d, "mixer-backing");
+    let mixer_pt = at(&d, "mixer-slot-1");
     let t = token(&d);
     d.files(Some(mixer_pt), &[fx_pact], true);
     settle(&mut d, &t);
@@ -440,6 +448,70 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         Some(&Win::Effect("gain-drive".into())),
         "pushing plugin_view on an effect should foreground Win::Effect"
     );
+    let view = texts(&mut d);
+    for expected in ["Boost Trim", "AGENT VIEW", "Back"] {
+        assert!(view.iter().any(|s| s == expected), "{expected} in {view:?}");
+    }
+    super::mixer::hear(&mut d);
+    d.app.close_window(Win::Effect("gain-drive".into()));
+    // Five instrument edits plus the effect, its boost adjustment and its Agent View.
+    for _ in 0..8 {
+        super::mixer::undo(&mut d);
+    }
+    compare(&d.render(16_000), &before_audio);
+    for _ in 0..3 {
+        super::mixer::undo(&mut d);
+    }
+    assert!(score(&d)["tracks"].get("acid-sub").is_none());
+}
+
+#[test]
+fn dropping_pact_effects_on_a_strip_fills_its_first_free_slot() {
+    let mut d = super::pages::open();
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let original = score(&d).clone();
+    let dry = super::mixer::hear(&mut d);
+    let path = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+    let target = at(&d, "mixer-keys");
+    let t = token(&d);
+    d.files(Some(target), &[path], true);
+    settle(&mut d, &t);
+    assert_eq!(
+        score(&d)["tracks"]["keys"]["effects"],
+        json!(["colour", "gain-drive"])
+    );
+    let wet = super::mixer::hear(&mut d);
+    assert!(wet != dry);
+    click(&mut d, "mixer-keys");
+    click(&mut d, "mixer-slot-2");
+    d.app.select_track("backing");
+    d.frame(vec![]);
+    assert!(texts(&mut d).iter().any(|s| s == "gain-drive (Keys)"));
+    // With Master selected the floating controls still change Keys, slot 2.
+    click(&mut d, "effect-gear-gain-drive");
+    assert!(texts(&mut d).iter().any(|s| s == "S2"));
+    let t = token(&d);
+    click(&mut d, "effect-light-gain-drive");
+    settle(&mut d, &t);
+    assert_eq!(score(&d)["playlist"]["bypassed"]["gain-drive"][0], "keys");
+    compare(&super::mixer::hear(&mut d), &dry);
+    super::mixer::undo(&mut d);
+    let t = token(&d);
+    drag(&mut d, "effect-mix-gain-drive", vec2(0., 65.));
+    settle(&mut d, &t);
+    let mix = score(&d)["playlist"]["fx"]["gain-drive"]["mix"]
+        .as_f64()
+        .unwrap();
+    assert!((0.0..1.).contains(&mix));
+    assert_ne!(super::mixer::hear(&mut d), wet);
+    super::mixer::undo(&mut d);
+    compare(&super::mixer::hear(&mut d), &wet);
+    super::mixer::undo(&mut d);
+    assert_eq!(score(&d), &original);
+    compare(&super::mixer::hear(&mut d), &dry);
 }
 
 #[test]
@@ -470,7 +542,7 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    // Double-click `acid-sub.pact` in Browser -> loads PACT synth into Channel rack!
+    // Double-click `acid-sub.pact` in Browser -> adds an instrument track.
     let t = token(&d);
     let pos = at(&d, "browser-item-acid-sub.pact");
     d.motion(pos);
@@ -497,6 +569,71 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
     d.button(pos, false);
     settle(&mut d, &t);
     assert_eq!(score(&d)["effects"]["gain-drive"]["op"], "pact");
+    super::mixer::undo(&mut d);
+    super::mixer::undo(&mut d);
+    assert!(score(&d)["tracks"].get("acid-sub").is_none());
+}
+
+#[test]
+fn wrong_category_pact_drops_on_mixer_are_refused_without_unconfirmed_edits() {
+    let mut d = super::pages::open();
+    d.app.fl.browser.collapsed = true;
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let synth = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, None);
+    let fx = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+    let before = score(&d).clone();
+    let t = token(&d);
+
+    // 1. Dropping a PACT effect onto empty Mixer space must be refused cleanly.
+    let empty = at(&d, "mixer-empty");
+    d.files(Some(empty), &[fx], true);
+    super::pages::saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert_eq!(score(&d), &before);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "effect on mixer-empty must not create unconfirmed edits: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(
+        d.app.pages.failed.is_empty(),
+        "effect on mixer-empty must not fail pages: {}",
+        d.app.pages.failed
+    );
+    assert!(matches!(d.app.dialog, Dialog::None));
+
+    // 2. Dropping a PACT instrument onto a Mixer strip must be refused cleanly.
+    let strip = at(&d, "mixer-keys");
+    d.files(Some(strip), std::slice::from_ref(&synth), true);
+    super::pages::saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert_eq!(score(&d), &before);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "instrument on mixer strip must not create unconfirmed edits: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(d.app.pages.failed.is_empty());
+    assert!(matches!(d.app.dialog, Dialog::None));
+
+    // 3. Dropping a PACT instrument onto an FX slot must be refused cleanly.
+    click(&mut d, "mixer-keys");
+    let slot = at(&d, "mixer-slot-2");
+    d.files(Some(slot), &[synth], true);
+    super::pages::saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert_eq!(score(&d), &before);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "instrument on FX slot must not create unconfirmed edits: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(d.app.pages.failed.is_empty());
+    assert!(matches!(d.app.dialog, Dialog::None));
 }
 
 #[test]
@@ -508,15 +645,15 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
     // Zero Places folders configured!
     assert!(d.app.fl.browser.folders.is_empty());
 
-    // 1. Load synth onto Channel rack, open its window, and raise cutoff.
-    d.app.open_window(Win::ChannelRack);
+    // Load the synth on its own track and raise cutoff.
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
-    let rack_pt = d.on(&Win::ChannelRack);
+    let mixer_pt = at(&d, "mixer-empty");
     let t = token(&d);
-    d.files(Some(rack_pt), &[synth_pact], true);
+    d.files(Some(mixer_pt), &[synth_pact], true);
     settle(&mut d, &t);
-
-    d.app.open_window(Win::Channel("acid-sub".into()));
+    d.app.open_window(Win::Instrument("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
     }
@@ -532,7 +669,7 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
     assert!(tweaked_cutoff > orig_cutoff * 1.5);
 
     // 2. Toggle the FL wrapper gear ON, then click "Save to Library…" -> rename & confirm!
-    click(&mut d, "channel-gear-acid-sub");
+    click(&mut d, "instrument-gear-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);
     }
@@ -540,7 +677,10 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
     for _ in 0..3 {
         d.frame(vec![]);
     }
-    assert!(d.app.fl.save_plugin_prompt.is_some());
+    assert_eq!(
+        d.app.fl.save_plugin_prompt.as_ref().unwrap().target,
+        crate::fl::SavePluginTarget::Track("acid-sub".into())
+    );
     d.app.fl.save_plugin_prompt.as_mut().unwrap().name = "Acid Sub Custom".into();
     d.frame(vec![]);
     click(&mut d, "save-plugin-confirm");
@@ -563,8 +703,8 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "saved plugin should appear immediately in Browser Instruments without any Places folder"
     );
 
-    // 3. Double-click the User Library item in Browser -> loads a new channel with baked cutoff!
-    d.app.close_window(Win::Channel("acid-sub".into()));
+    // 3. Double-click the User Library item in Browser -> loads a new track with baked cutoff!
+    d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
     let t = token(&d);
     let pos = at(&d, "browser-item-acid-sub-custom.pact");
@@ -585,11 +725,12 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
     );
 
     // 4. Load PACT effect onto Mixer Master, save it via Mixer FX slot menu -> appears in Audio effects!
-    d.app.open_window(Win::Mixer);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     for _ in 0..3 {
         d.frame(vec![]);
     }
-    let mixer_pt = d.on(&Win::Mixer);
+    click(&mut d, "mixer-backing");
+    let mixer_pt = at(&d, "mixer-slot-1");
     let t = token(&d);
     d.files(Some(mixer_pt), &[fx_pact], true);
     settle(&mut d, &t);
@@ -657,33 +798,25 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "deleted Library plugin should disappear immediately from Browser"
     );
 
-    // 6. Channel rack right-click "Save to Library…" -> "Export .pact…" writes to chosen path!
-    d.app.open_window(Win::ChannelRack);
-    for _ in 0..3 {
+    // Both track menus save the clicked instrument and can export it to a chosen path.
+    d.app.fl.bottom.height = Some(325.);
+    for (target, item) in [
+        ("mixer-acid-sub", "mixer-track-save-library"),
+        ("track-acid-sub", "track-menu-save-library"),
+    ] {
+        super::mixer::right_click(&mut d, target);
+        click(&mut d, item);
         d.frame(vec![]);
+        assert_eq!(
+            d.app.fl.save_plugin_prompt.as_ref().unwrap().target,
+            crate::fl::SavePluginTarget::Track("acid-sub".into())
+        );
+        if target.starts_with("mixer") {
+            d.key(Key::Escape, Modifiers::NONE);
+            d.frame(vec![]);
+            assert!(d.app.fl.save_plugin_prompt.is_none());
+        }
     }
-    let ch_btn = at(&d, "rack-button-acid-sub");
-    d.motion(ch_btn);
-    d.frame(vec![Input::PointerButton {
-        pos: ch_btn,
-        button: PointerButton::Secondary,
-        pressed: true,
-        modifiers: Modifiers::NONE,
-    }]);
-    d.frame(vec![Input::PointerButton {
-        pos: ch_btn,
-        button: PointerButton::Secondary,
-        pressed: false,
-        modifiers: Modifiers::NONE,
-    }]);
-    for _ in 0..3 {
-        d.frame(vec![]);
-    }
-    click(&mut d, "rack-menu-save-library");
-    for _ in 0..3 {
-        d.frame(vec![]);
-    }
-    assert!(d.app.fl.save_plugin_prompt.is_some());
     let exported = d.dir.path().join("Exported").join("shared-acid.pact");
     d.app.probes.save_path = Some(exported.clone());
     click(&mut d, "save-plugin-export");

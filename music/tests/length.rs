@@ -107,66 +107,66 @@ fn the_song_ends_on_the_bar_line_after_its_last_note() -> Result<()> {
     Ok(())
 }
 
-fn channel(name: &str) -> Value {
-    json!({"name":name,"position":0,"volume":1.0,"pan":0.0,"mute":false,"solo":false})
-}
 fn event(tick: u64, duration: u64) -> Value {
-    json!({"channel":"bell","tick":tick,"duration":duration,"pitch":60,"velocity":90})
+    json!({"tick":tick,"duration":duration,"pitch":60,"velocity":90})
 }
-/// A song with an empty Bell Sampler and the Kick as channels and these
-/// patterns.
+/// A Playlist song with the tone on an audio track, empty Bell and Kick
+/// Samplers on instrument tracks, a muted instrument track and these clips.
 fn playlist(patterns: Value, placements: Value, markers: Value) -> Value {
     song(json!({
-        "takes":{"Kick":"kick.wav"},
-        "tracks":{"lead":{},"kit":{}},
+        "tracks":{
+            "lead":{"kind":"audio","name":"Lead","position":0},
+            "bell":{"kind":"instrument","name":"Bell","position":1},
+            "kick":{"kind":"instrument","name":"Kick","position":2},
+            "quiet":{"kind":"instrument","name":"Quiet","position":3,"mute":true}
+        },
         "playlist":{
-            "channels":{"bell":channel("Bell"),"kick":channel("Kick")},
-            "samplers":{"bell":{"track":"lead"},"kick":{"track":"kit","take":"Kick","frames":30000}},
+            "samplers":{"bell":{},"kick":{},"quiet":{}},
             "patterns":patterns,
             "placements":placements,
-            "tracks":{"9":{"mute":true}},
             "markers":markers
         }
     }))
 }
 
 #[test]
-fn pattern_clips_and_markers_extend_a_playlist() -> Result<()> {
+fn clips_and_markers_extend_a_playlist() -> Result<()> {
     let patterns = json!({
         "keys":{"name":"Keys","events":{"a":event(0, 240)}},
         "held":{"name":"Held","events":{"a":event(3600, 480)}},
-        "beat":{"name":"Beat","events":{
-            "k":{"channel":"kick","tick":2880,"duration":240,"pitch":60,"velocity":90}}},
+        "beat":{"name":"Beat","events":{"k":event(2880, 240)}},
         "empty":{"name":"Empty","events":{}}
     });
     let list = |placements: Value, markers: Value| playlist(patterns.clone(), placements, markers);
-    // A one-bar pattern clip at bar 3 ends the song after bar 3, also on a
-    // muted Playlist track.
-    for track in [1, 9] {
+    // A one-bar clip at bar 3 ends the song after bar 3, also on a muted
+    // track.
+    for track in ["bell", "quiet"] {
         let keys = list(
             json!({"p":{"pattern":"keys","tick":7680,"track":track}}),
             json!({}),
         );
         assert_eq!(end(&keys)?, 3 * BAR);
     }
-    // An empty pattern is one bar long. A note held into bar 2 makes its
-    // pattern two bars long.
+    // An empty clip is one bar long. A note held into bar 2 makes its clip
+    // two bars long.
     let empty = list(
-        json!({"p":{"pattern":"empty","tick":3840,"track":1}}),
+        json!({"p":{"pattern":"empty","tick":3840,"track":"bell"}}),
         json!({}),
     );
     assert_eq!(end(&empty)?, 2 * BAR);
     let held = list(
-        json!({"p":{"pattern":"held","tick":3840,"track":1}}),
+        json!({"p":{"pattern":"held","tick":3840,"track":"bell"}}),
         json!({}),
     );
     assert_eq!(end(&held)?, 3 * BAR);
     // A sample on beat 4 rings into bar 2, but like a release it is no
-    // part of the song, which ends with its pattern clip.
-    let kick = list(
-        json!({"p":{"pattern":"beat","tick":0,"track":1}}),
+    // part of the song, which ends with its clip.
+    let mut kick = list(
+        json!({"p":{"pattern":"beat","tick":0,"track":"kick"}}),
         json!({}),
     );
+    kick["takes"]["Kick"] = json!("kick.wav");
+    kick["playlist"]["samplers"]["kick"] = json!({"take":"Kick","frames":30000});
     assert_eq!(end(&kick)?, BAR);
     // A marker counts too. One on a bar line ends the song there.
     let marked = list(json!({}), json!({"End": 5 * 3840 + 1}));
@@ -181,13 +181,11 @@ fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
     // "Turn" sits on bar 5, after four bars of the keys.
-    let mut score = playlist(
+    let score = playlist(
         json!({"keys":{"name":"Keys","events":{"a":event(0, 960)}}}),
-        json!({"p":{"pattern":"keys","tick":0,"track":1}}),
+        json!({"p":{"pattern":"keys","tick":0,"track":"bell"}}),
         json!({"Turn":4 * 3840}),
     );
-    score["takes"] = json!({});
-    score["playlist"]["samplers"]["kick"] = json!({"track":"kit"});
     let v = create(&db, score)?;
     assert_eq!(v["frames"], 4 * BAR);
     let turn = |v: &Value| philoop_music::playlist::frame(&v["score"], RATE, 4 * 3840);
@@ -209,29 +207,27 @@ fn markers_stay_on_their_bar_when_the_tempo_changes() -> Result<()> {
 }
 
 #[test]
-fn a_pattern_grows_and_shrinks_the_song_with_its_notes() -> Result<()> {
+fn a_clip_grows_and_shrinks_the_song_with_its_notes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
-    let mut score = playlist(
+    let score = playlist(
         json!({"keys":{"name":"Keys","events":{"a":event(0, 240)}}}),
-        json!({"p":{"pattern":"keys","tick":0,"track":1}}),
+        json!({"p":{"pattern":"keys","tick":0,"track":"bell"}}),
         json!({}),
     );
-    score["takes"] = json!({});
-    score["playlist"]["samplers"]["kick"] = json!({"track":"kit"});
     let v = create(&db, score)?;
     assert_eq!(v["frames"], BAR);
-    // A note in bar 2 makes the pattern, and every clip of it, two bars.
+    // A note in bar 2 makes the clip, and each linked copy, two bars.
     let note = |tick| json!([{"path":["playlist","patterns","keys","events","b"],"value":event(tick, 240)}]);
     let longer = edit(&db, &v, note(4000))?;
     assert_eq!(longer["frames"], 2 * BAR);
     let placed = edit(
         &db,
         &longer,
-        json!([{"path":["playlist","placements","q"],"value":{"pattern":"keys","tick":3 * 3840,"track":2}}]),
+        json!([{"path":["playlist","placements","q"],"value":{"pattern":"keys","tick":3 * 3840,"track":"quiet"}}]),
     )?;
     assert_eq!(placed["frames"], 5 * BAR);
-    // Without it the pattern is one bar again, and so is each clip.
+    // Without it the clip is one bar again, and so is its copy.
     let shorter = edit(
         &db,
         &placed,
@@ -479,23 +475,22 @@ fn a_saved_copy_shrinks_back_to_the_recording_under_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
     // Four bars of a recording play under the song.
     let (bed, files) = recording(dir.path(), 4 * BAR)?;
-    let score = song(json!({"playlist":{
-        "channels":{"bell":channel("Bell")},
-        "samplers":{"bell":{"track":"lead"}},
-        "patterns":{"keys":{"name":"Keys","events":{"a":event(0, 240)}}},
-        "placements":{}
-    }}));
+    let score = playlist(
+        json!({"keys":{"name":"Keys","events":{"a":event(0, 240)}}}),
+        json!({}),
+        json!({}),
+    );
     let db = dir.path().join("song.phlp");
     let v = project(
         &db,
         json!({"op":"create","project":bed,"files":files,"score":score}),
     )?;
     assert_eq!(v["frames"], 4 * BAR);
-    // A clip of the pattern in bar 21 makes the song 21 bars long.
+    // A clip of the notes in bar 21 makes the song 21 bars long.
     let longer = edit(
         &db,
         &v,
-        json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800,"track":1}}]),
+        json!([{"path":["playlist","placements","p"],"value":{"pattern":"keys","tick":76800,"track":"bell"}}]),
     )?;
     assert_eq!(longer["frames"], 21 * BAR);
     let copy = dir.path().join("copy.phlp");
@@ -840,18 +835,17 @@ fn the_end_follows_the_meter_while_the_song_plays() -> Result<()> {
     assert_eq!(end(&seven)?, 7 * BEAT);
     // A new meter moves the end of a playing Playlist song, though no note
     // moves. Repeat starts over at the new end, and a whole-song export cut
-    // or wrapped there changes length with it, as the pattern's own length
+    // or wrapped there changes length with it, as the clip's own length
     // follows the bar.
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("song.phlp");
     let v = create(
         &db,
-        song(json!({"playlist":{
-            "channels":{"bell":channel("Bell")},
-            "samplers":{"bell":{"track":"lead"}},
-            "patterns":{"keys":{"name":"Keys","events":{"a":event(0, 240)}}},
-            "placements":{"p":{"pattern":"keys","tick":0,"track":1}}
-        }})),
+        playlist(
+            json!({"keys":{"name":"Keys","events":{"a":event(0, 240)}}}),
+            json!({"p":{"pattern":"keys","tick":0,"track":"bell"}}),
+            json!({}),
+        ),
     )?;
     assert_eq!(v["frames"], BAR);
     let exports = |v: &Value| -> Result<Vec<u64>> {

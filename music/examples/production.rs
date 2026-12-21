@@ -33,31 +33,35 @@ fn main() -> Result<()> {
     );
     fs::create_dir(&dir)?;
     let db = dir.join("song.phlp");
-    // Two Samplers on inserts 1 and 2. Each plays its take as it is at C5,
-    // and a semitone higher a twelfth of an octave faster.
+    // Two Sampler tracks, Lead and Bass, each with a clip. Each plays its
+    // take as it is at C5, and a semitone higher a twelfth of an octave
+    // faster.
     let files = json!({
         "bell.wav":take(&dir.join("bell.wav"), 4000, 36, 0.3)?,
         "low.wav":take(&dir.join("low.wav"), 2000, 144, 0.25)?
     });
-    let channel = |name: &str, position: u64| json!({"name":name,"position":position,"volume":1.0,"pan":0.0,"mute":false,"solo":false});
-    let mut events = json!({});
+    let (mut lead, mut bass) = (json!({}), json!({}));
     for (beat, pitch) in [62, 65, 69, 67, 65, 64, 62, 57].iter().enumerate() {
-        events[format!("n{beat}")] = json!({"channel":"bell","tick":beat * 960,"duration":720,
-            "pitch":pitch,"velocity":92});
+        lead[format!("n{beat}")] =
+            json!({"tick":beat * 960,"duration":720,"pitch":pitch,"velocity":92});
         if beat % 2 == 0 {
-            events[format!("b{beat}")] = json!({"channel":"low","tick":beat * 960,"duration":960,
+            bass[format!("b{beat}")] = json!({"tick":beat * 960,"duration":960,
                 "pitch":if beat < 4 { 38 } else { 33 },"velocity":110});
         }
     }
     let score = json!({"tempo":[[0,120],[6,100]],"regions":{"answer":[{"beat":4},{"beat":8}]},
-    "tracks":{"1":{"name":"Lead","pan":0.15},"2":{"name":"Bass","gain":0.65}},
+    "tracks":{
+        "lead":{"kind":"instrument","name":"Lead","position":0,"pan":0.15},
+        "bass":{"kind":"instrument","name":"Bass","position":1,"gain":0.65}
+    },
     "takes":{"Bell":"bell.wav","Low":"low.wav"},
     "playlist":{
-        "channels":{"bell":channel("Bell", 0),"low":channel("Low", 1)},
-        "samplers":{"bell":{"track":"1","take":"Bell","frames":4000},
-            "low":{"track":"2","take":"Low","frames":2000}},
-        "patterns":{"phrase":{"name":"Phrase","events":events}},
-        "placements":{"one":{"pattern":"phrase","tick":0,"track":1}}
+        "samplers":{"lead":{"take":"Bell","frames":4000},"bass":{"take":"Low","frames":2000}},
+        "patterns":{"lead.1":{"name":"Phrase","events":lead},"bass.1":{"name":"Bass","events":bass}},
+        "placements":{
+            "lead.1":{"pattern":"lead.1","tick":0,"track":"lead"},
+            "bass.1":{"pattern":"bass.1","tick":0,"track":"bass"}
+        }
     }});
     let start = project(
         &db,
@@ -72,7 +76,7 @@ fn main() -> Result<()> {
             head = project(
                 &db,
                 json!({"op":"edit","expected":head["token"],"actor":"arranger","edits":[
-                {"path":["playlist","patterns","phrase","events","n5","pitch"],"value":pitch}]}),
+                {"path":["playlist","patterns","lead.1","events","n5","pitch"],"value":pitch}]}),
             )?;
         }
         let copy = dir.join(format!("{name}.phlp"));
@@ -80,7 +84,7 @@ fn main() -> Result<()> {
         saved.push(json!({"path":copy,"token":snap["token"]}));
         let mut preview = project(
             &copy,
-            json!({"op":"preview","expected":snap["token"],"region":"answer","targets":["score/mix","score/stem/1","score/stem/2"]}),
+            json!({"op":"preview","expected":snap["token"],"region":"answer","targets":["score/mix","score/stem/lead","score/stem/bass"]}),
         )?;
         let wav = dir.join(format!("{name}.wav"));
         project(
@@ -107,7 +111,7 @@ fn main() -> Result<()> {
         phrases.push(preview);
     }
     let mix = compare_phrases(&phrases, None, true)?;
-    let bass = compare_phrases(&phrases, Some("score/stem/2"), false)?;
+    let bass = compare_phrases(&phrases, Some("score/stem/bass"), false)?;
     ensure!(
         bass["report"]["versions"]["second"]["difference"]["equal"] == true,
         "bass changed"

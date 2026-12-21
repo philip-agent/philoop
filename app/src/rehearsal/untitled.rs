@@ -96,34 +96,18 @@ fn a_launch_opens_a_new_untitled_song_at_140_bpm() {
         .file_name()
         .to_string_lossy()
         .ends_with(".json")));
-    // FL Studio's empty project: one empty Sampler playing into Master and
-    // an empty Pattern 1, with nothing on the Playlist.
     let pages = song.pages.as_ref().unwrap();
-    let rack: Vec<_> = pages
-        .view
-        .rack
-        .iter()
-        .map(|c| {
-            (
-                c.name.as_str(),
-                c.sampler,
-                c.insert.as_str(),
-                c.sample.clone(),
-            )
-        })
-        .collect();
-    assert_eq!(rack, [("Sampler", true, "backing", None)]);
-    let patterns: Vec<_> = pages
-        .view
-        .patterns
-        .iter()
-        .map(|p| (p.name.as_str(), p.notes, p.clips))
-        .collect();
-    assert_eq!(patterns, [("Pattern 1", 0, 0)]);
+    assert_eq!(pages.view.tracks.len(), 1);
+    let track = &pages.view.tracks[0];
+    assert_eq!(track.name, "Sampler");
+    assert_eq!(track.output, "backing");
+    let sampler = track.instrument.as_ref().unwrap();
+    assert!(sampler.sampler && sampler.sample.is_none());
+    assert!(pages.playlist.patterns.is_empty());
     assert!(pages.view.clips.is_empty() && pages.view.audio.is_empty());
     assert!(pages.playlist.markers.is_empty());
-    // The mixer has Master alone.
-    assert_eq!(song.tracks.len(), 1);
+    assert_eq!(song.tracks.len(), 2);
+    assert_eq!(song.tracks[1].id, track.id);
     assert_eq!(song.tracks[0].name, "Master");
     // The tempo shows in the top bar.
     let tempo = d.app.pages.probes["tempo"];
@@ -245,14 +229,14 @@ fn closing_asks_before_an_edited_untitled_song_goes() {
 #[test]
 fn explicit_save_and_save_as_preserve_disk_until_saved_and_prompt_for_named_songs() {
     let mut d = launch();
-    // A Kick Sampler, a kick in Pattern 1 and its clip on the Playlist.
+    // A Kick Sampler playing one note in its first clip.
     let kick = d.dir.path().join("Kick.wav");
     fixture::write_sound(&kick, "Kick").unwrap();
     for cmd in [
-        json!({"op":"add_channel","file":kick}),
-        json!({"op":"notes","pattern":"pattern-1","set":{"one":
-            {"channel":"kick","tick":0,"duration":240,"pitch":60,"velocity":110}}}),
-        json!({"op":"place","pattern":"pattern-1","track":1,"tick":0}),
+        json!({"op":"add_track","kind":"instrument","file":kick}),
+        json!({"op":"add_clip","track":"kick","tick":0}),
+        json!({"op":"notes","clip":"kick.1","set":{"one":
+            {"tick":0,"duration":240,"pitch":60,"velocity":110}}}),
     ] {
         let t = token(&d);
         d.app.page_write(cmd);

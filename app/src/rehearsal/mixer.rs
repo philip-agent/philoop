@@ -4,20 +4,18 @@
 //! fresh renders.
 use super::pages::{self, at, click, motion::Film, saved, settle, token};
 use super::*;
-use crate::windows::Win;
 
-/// The fixture song with the Mixer in front, as F9 brings it, the width of
-/// the workspace with the browser hidden. By default it sits behind the
-/// Playlist.
+/// The fixture song with the browser collapsed and the Mixer focused.
 fn open() -> Desktop {
     let mut d = pages::open();
-    d.app.fl.browser.open = false;
+    d.app.fl.browser.collapsed = true;
     front(&mut d);
     d
 }
 
 fn front(d: &mut Desktop) {
-    d.app.open_window(Win::Mixer);
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
     d.frame(vec![]);
 }
@@ -31,20 +29,8 @@ fn score(d: &Desktop) -> &Value {
     &data(d).score
 }
 
-fn effects(d: &Desktop, insert: &str) -> Value {
-    score(d)["tracks"][insert]["effects"].clone()
-}
-
-/// Every text the next frame paints.
-fn texts(d: &mut Desktop) -> Vec<String> {
-    d.frame_output(vec![], false)
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
+fn effects(d: &Desktop, track: &str) -> Value {
+    score(d)["tracks"][track]["effects"].clone()
 }
 
 fn shows(d: &mut Desktop, text: &str) -> bool {
@@ -76,7 +62,7 @@ fn pause(d: &mut Desktop) {
     }
 }
 
-fn right_click(d: &mut Desktop, key: &str) {
+pub(super) fn right_click(d: &mut Desktop, key: &str) {
     d.frame(vec![]);
     let at = at(d, key);
     d.motion(at);
@@ -157,7 +143,7 @@ fn clicks(d: &mut Desktop, key: &str) {
     settle(d, &t);
 }
 
-fn undo(d: &mut Desktop) {
+pub(super) fn undo(d: &mut Desktop) {
     let t = token(d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(d, &t);
@@ -174,146 +160,292 @@ fn settle_loop(d: &mut Desktop, len: usize) {
     d.pull(len * 40);
 }
 
-#[test]
-fn an_insert_in_the_mixer_is_selected_and_names_the_window() {
-    let mut d = open();
-    click(&mut d, "mixer-4");
-    assert_eq!(d.app.fl.insert, "4");
-    assert!(shows(&mut d, "Mixer - Keys (4)"));
-    // The selected insert matches Keys' mixer strip.
-    let s = d.app.song.as_ref().unwrap();
-    let strip = &s.tracks[d.app.track(s)];
-    assert_eq!((strip.id.as_str(), strip.name.as_str()), ("4", "Keys"));
+/// Listen to the same passage through the desktop and a fresh reader.
+pub(super) fn hear(d: &mut Desktop) -> Vec<[f32; 2]> {
+    let expected = d.render(8192);
+    play_probe(d);
+    let live = d.pull(expected.len());
+    compare(&live, &expected);
+    d.app.stop();
+    d.wait(|s| !s.playing && !s.pending());
+    live
+}
+
+fn track<'a>(d: &'a Desktop, id: &str) -> &'a philoop::TrackView {
+    data(d).view.tracks.iter().find(|t| t.id == id).unwrap()
+}
+
+fn choose(d: &mut Desktop, menu: &str, item: &str) {
+    pause(d);
+    click(d, menu);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    clicks(d, item);
+}
+
+fn strip_order(d: &mut Desktop, ids: &[&str]) {
+    d.app.pages.probes.clear();
+    d.frame(vec![]);
+    let mut x = at(d, "mixer-current").x;
+    for id in std::iter::once("backing").chain(ids.iter().copied()) {
+        let next = at(d, &format!("mixer-{id}")).x;
+        assert!(next > x, "{id} at {next} after {x}");
+        x = next;
+    }
+    assert_eq!(data(d).view.tracks.len(), ids.len());
+    assert!(!d.app.pages.probes.contains_key("mixer-1"));
 }
 
 #[test]
-fn the_mixer_shows_master_sixteen_inserts_and_the_selected_inspector() {
+fn master_and_one_strip_per_track_follow_add_move_delete_and_undo() {
     let mut d = open();
-    let t = token(&d);
-    let shown = texts(&mut d);
-    // Master, then Insert 1 to 16: the song's names, else FL Studio's.
-    let mut want = vec!["Mixer - Master", "M", "Master", "Kick", "Pluck"];
-    let numbers: Vec<String> = (1..=16).map(|n| n.to_string()).collect();
-    let unused: Vec<String> = (8..=16).map(|n| format!("Insert {n}")).collect();
-    want.extend(numbers.iter().map(String::as_str));
-    want.extend(unused.iter().map(String::as_str));
-    // Master's inspector: nothing plays straight into it, ten empty
-    // slots, and it plays out.
-    let slots: Vec<String> = (1..=10).map(|n| format!("Slot {n}")).collect();
-    want.extend(slots.iter().map(String::as_str));
-    want.extend(["(none)", "Out 1 - Out 2"]);
-    for text in want {
-        assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
-    }
-    // The Playlist's ruler shows bar 17 above it, so look for the name.
-    assert!(!shown.iter().any(|t| t == "Insert 17"));
-    // A click selects Keys' insert, and the inspector shows its channel,
-    // its Colour filter in slot 1 and its route to Master.
-    click(&mut d, "mixer-4");
-    let shown = texts(&mut d);
-    for text in ["Mixer - Keys (4)", "Keys", "colour", "Slot 2", "→ Master"] {
-        assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
-    }
-    assert!(!shown.iter().any(|t| t == "Slot 1"));
-    // The hint bar names what the pointer is on.
-    d.motion(at(&d, "mixer-fader-4"));
-    assert!(shows(&mut d, "Keys (4) - Volume -0.9 dB"));
-    d.motion(at(&d, "mixer-route-4"));
-    assert!(shows(&mut d, "Keys (4) → Master"));
-    // Like FL Studio's Auto select linked modules, selecting a channel
-    // selects its insert.
-    d.app.select_channel("kick");
-    assert!(shows(&mut d, "Mixer - Kick (1)"));
-    // An insert the song has not made yet stays selected, and shows FL
-    // Studio's defaults.
-    click(&mut d, "mixer-9");
-    pause(&mut d);
-    assert_eq!(d.app.fl.insert, "9");
-    assert!(shows(&mut d, "Mixer - Insert 9"));
-    // + persists Insert 17 via set_inserts and selects it, without making a
-    // track row until edited.
-    let before_add = token(&d);
-    click(&mut d, "mixer-add");
-    settle(&mut d, &before_add);
-    pause(&mut d);
-    assert_eq!(d.app.fl.insert, "17");
-    assert_eq!(score(&d)["playlist"]["inserts"], 17);
-    let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t == "Insert 17"));
-    assert!(shown.iter().any(|t| t == "Mixer - Insert 17"));
-    assert!(score(&d)["tracks"].get("17").is_none());
-    undo(&mut d);
-    assert!(score(&d)["playlist"].get("inserts").is_none());
-    let settled_t = token(&d);
-    // Selecting a channel selects its insert again.
-    d.app.select_channel("keys");
-    pause(&mut d);
-    assert_eq!(d.app.fl.insert, "4");
-    assert_eq!(token(&d), settled_t);
-    assert_ne!(t, settled_t);
-}
-
-#[test]
-fn a_new_songs_sampler_plays_straight_into_master() {
-    // FL Studio's empty project: the Sampler on Master, sixteen unused
-    // inserts.
-    let mut d = super::untitled::launch();
-    front(&mut d);
+    let ids = ["kick", "snare", "hat", "keys", "pad", "bass", "pluck"];
+    strip_order(&mut d, &ids);
+    click(&mut d, "mixer-backing");
+    assert_eq!(d.app.fl.track, "backing");
+    d.app.pages.probes.clear();
     assert!(shows(&mut d, "Mixer - Master"));
-    assert!(shows(&mut d, "Insert 16"));
-    d.motion(at(&d, "mixer-input"));
-    assert!(shows(&mut d, "Input: Sampler"));
-    d.motion(at(&d, "mixer-output"));
-    assert!(shows(&mut d, "Output: Out 1 - Out 2"));
-    click(&mut d, "mixer-3");
-    d.motion(at(&d, "mixer-input"));
-    assert!(shows(&mut d, "Input: (none)"));
-    d.motion(at(&d, "mixer-output"));
-    assert!(shows(&mut d, "Output: → Master"));
+    assert!(shows(&mut d, "Kick, Snare, Hat, Keys, Pad, Bass, Pluck"));
+    assert!(!d.app.pages.probes.contains_key("mixer-add-send"));
+    let original = score(&d).clone();
+    right_click(&mut d, "mixer-kick");
+    choose(&mut d, "mixer-item-add", "mixer-add-audio");
+    let mut all = ids.to_vec();
+    all.push("audio-1");
+    strip_order(&mut d, &all);
+    click(&mut d, "mixer-audio-1");
+    assert_eq!(track(&d, "audio-1").strip.gain, 1.);
+    assert_eq!(track(&d, "audio-1").strip.pan, 0.);
+    for key in [Key::ArrowLeft, Key::ArrowRight] {
+        let t = token(&d);
+        d.key(key, Modifiers::ALT);
+        settle(&mut d, &t);
+        all.swap(6, 7);
+        strip_order(&mut d, &all);
+        assert_eq!(d.app.fl.track, "audio-1");
+    }
+    right_click(&mut d, "mixer-audio-1");
+    clicks(&mut d, "mixer-item-delete-track");
+    strip_order(&mut d, &ids);
+    assert!(!d.app.pages.probes.contains_key("mixer-audio-1"));
+    for _ in 0..4 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &original);
 }
 
 #[test]
-fn a_strip_mutes_solos_pans_and_renames_with_one_edit_each() {
+fn mixer_navigation_layout_and_separator_follow_the_selected_track() {
+    let mut d = open();
+    click(&mut d, "mixer-kick");
+    let compact = at(&d, "mixer-snare").x - at(&d, "mixer-kick").x;
+    d.key(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(d.app.fl.track, "snare");
+    assert!(shows(&mut d, "Mixer - Snare"));
+    d.key(Key::Enter, Modifiers::SHIFT);
+    d.frame(vec![]);
+    let wide = at(&d, "mixer-snare").x - at(&d, "mixer-kick").x;
+    assert!(wide > compact);
+    d.key(Key::Enter, Modifiers::COMMAND);
+    d.app.pages.probes.clear();
+    d.frame(vec![]);
+    assert!(!d.app.pages.probes.contains_key("mixer-input"));
+    d.key(Key::Enter, Modifiers::COMMAND);
+    assert!(shows(&mut d, "Sends"));
+    right_click(&mut d, "mixer-snare");
+    clicks(&mut d, "mixer-item-separator");
+    assert!(track(&d, "snare").separator);
+    assert!(at(&d, "mixer-snare").x - at(&d, "mixer-kick").x > wide);
+    undo(&mut d);
+    assert!(!track(&d, "snare").separator);
+    assert_eq!(at(&d, "mixer-snare").x - at(&d, "mixer-kick").x, wide);
+}
+
+#[test]
+fn group_selected_tracks_and_route_buses_without_feedback() {
+    let mut d = open();
+    let before = score(&d).clone();
+    let sound = hear(&mut d);
+    click(&mut d, "mixer-kick");
+    shift_click(&mut d, "mixer-hat");
+    ctrl_click(&mut d, "mixer-snare");
+    assert_eq!(
+        d.app.fl.tracks,
+        ["kick".to_string(), "hat".to_string()].into()
+    );
+    let t = token(&d);
+    d.key(Key::G, Modifiers::COMMAND);
+    settle(&mut d, &t);
+    assert_eq!(data(&d).view.tracks[0].id, "bus-1");
+    assert_eq!(track(&d, "bus-1").strip.inputs, ["kick", "hat"]);
+    assert_eq!(track(&d, "snare").output, "backing");
+    compare(&hear(&mut d), &sound);
+    choose(&mut d, "mixer-output-bus-1", "mixer-route-new");
+    assert_eq!(track(&d, "bus-1").output, "bus-2");
+    click(&mut d, "mixer-snare");
+    choose(&mut d, "mixer-output", "mixer-route-bus-1");
+    assert_eq!(track(&d, "bus-1").strip.inputs, ["kick", "snare", "hat"]);
+    compare(&hear(&mut d), &sound);
+    click(&mut d, "mixer-bus-2");
+    // Both the output and send selectors disable self and upstream targets.
+    let t = token(&d);
+    for menu in ["mixer-output", "mixer-add-send"] {
+        click(&mut d, menu);
+        d.frame(vec![]);
+        d.frame(vec![]);
+        for target in ["bus-1", "bus-2"] {
+            click(&mut d, &format!("mixer-route-{target}"));
+            assert_eq!(token(&d), t);
+            assert!(!d.app.pending());
+        }
+        d.key(Key::Escape, Modifiers::NONE);
+    }
+    choose(&mut d, "mixer-output-snare", "mixer-route-backing");
+    assert_eq!(track(&d, "snare").output, "backing");
+    for _ in 0..4 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &before);
+}
+
+#[test]
+fn post_and_pre_sends_follow_mute_solo_and_undo() {
+    let mut d = open();
+    let before = score(&d).clone();
+    let original = hear(&mut d);
+    choose(&mut d, "mixer-output-kick", "mixer-route-new");
+    assert_eq!(track(&d, "kick").output, "bus-1");
+    click(&mut d, "mixer-kick");
+    let t = token(&d);
+    click(&mut d, "mixer-add-send");
+    d.frame(vec![]);
+    d.frame(vec![]);
+    click(&mut d, "mixer-route-new");
+    d.wait(|a| data_of(a).score["tracks"]["kick"]["sends"]["bus-2"] == 1.);
+    settle(&mut d, &t);
+    let send = &track(&d, "kick").sends[0];
+    assert_eq!(send.gain, 1.);
+    assert!(!send.pre);
+    assert_eq!(track(&d, "bus-2").strip.inputs, ["kick"]);
+    let doubled = hear(&mut d);
+    assert!(doubled != original);
+    play_probe(&mut d);
+    compare(&d.pull(128), &doubled[..128]);
+    let t = token(&d);
+    let a = at(&d, "mixer-send-bus-2");
+    d.motion(a);
+    d.button(a, true);
+    let b = a + vec2(0., 38.);
+    d.motion(b);
+    assert_eq!(
+        d.app.gesture.as_ref().unwrap().1["edits"][0]["path"],
+        json!(["tracks", "kick", "sends", "bus-2"])
+    );
+    let held = d.pull(2048);
+    assert_eq!(token(&d), t);
+    d.button(b, false);
+    settle(&mut d, &t);
+    assert!((0.01..1.).contains(&track(&d, "kick").sends[0].gain));
+    // Beyond the real-time smoothing ramp the held level already sounds
+    // like the saved send, and releasing it keeps playback in sync.
+    let committed = d.render(4096);
+    compare(&held[128..], &committed[256..2176]);
+    compare(&d.pull(1920), &committed[2176..]);
+    d.app.stop();
+    let post = hear(&mut d);
+    assert!(post != doubled);
+    clicks(&mut d, "mixer-pre-bus-2");
+    assert!(track(&d, "kick").sends[0].pre);
+    let pre = hear(&mut d);
+    assert!(pre != post);
+    clicks(&mut d, "mixer-solo-kick");
+    for id in ["kick", "bus-1", "bus-2"] {
+        assert!(track(&d, id).heard);
+    }
+    assert!(!track(&d, "hat").heard);
+    let solo = hear(&mut d);
+    assert!(solo != pre && solo.iter().flatten().any(|s| s.abs() > 0.01));
+    // The extra post-fader copy at unity isolated the dry kick. With
+    // only Kick soloed we hear that path plus the return before its fader.
+    let kick = track(&d, "kick");
+    let factor = (1. + kick.sends[0].gain / kick.strip.gain) as f32;
+    let paths: Vec<_> = doubled
+        .iter()
+        .zip(&original)
+        .map(|(a, b)| std::array::from_fn(|i| (a[i] - b[i]) * factor))
+        .collect();
+    compare(&solo, &paths);
+    clicks(&mut d, "mixer-mute-kick");
+    assert!(hear(&mut d).iter().flatten().all(|s| *s == 0.));
+    undo(&mut d);
+    compare(&hear(&mut d), &solo);
+    let t = token(&d);
+    ctrl_click(&mut d, "mixer-solo-hat");
+    settle(&mut d, &t);
+    assert!(track(&d, "hat").solo && track(&d, "kick").solo);
+    assert!(hear(&mut d) != solo);
+    let t = token(&d);
+    ctrl_click(&mut d, "mixer-solo-kick");
+    settle(&mut d, &t);
+    assert!(track(&d, "hat").solo && !track(&d, "kick").solo);
+    let t = token(&d);
+    right_click(&mut d, "mixer-mute-kick");
+    settle(&mut d, &t);
+    assert!(!track(&d, "hat").solo && track(&d, "kick").solo);
+    compare(&hear(&mut d), &solo);
+    click(&mut d, "mixer-kick");
+    clicks(&mut d, "mixer-remove-bus-2");
+    assert!(track(&d, "kick").sends.is_empty());
+    assert!(hear(&mut d) != solo);
+    choose(&mut d, "mixer-add-send", "mixer-route-bus-2");
+    assert!(!track(&d, "kick").sends[0].pre);
+    for _ in 0..11 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &before);
+    compare(&hear(&mut d), &original);
+}
+
+#[test]
+fn master_fx_and_eq_are_audible_and_undoable() {
+    let mut d = open();
+    let before = score(&d).clone();
+    let dry = hear(&mut d);
+    click(&mut d, "mixer-backing");
+    let t = token(&d);
+    slot_menu(&mut d, 1, "lowpass");
+    settle(&mut d, &t);
+    assert_eq!(data(&d).view.master.slots.len(), 25);
+    assert_eq!(effects(&d, "backing"), json!(["lowpass"]));
+    let wet = hear(&mut d);
+    assert!(wet != dry);
+    let t = token(&d);
+    drag(&mut d, "mixer-eq-db-0", vec2(0., -15.));
+    settle(&mut d, &t);
+    assert!(data(&d).view.master.eq[0].db > 1.);
+    assert!(hear(&mut d) != wet);
+    undo(&mut d);
+    compare(&hear(&mut d), &wet);
+    undo(&mut d);
+    assert_eq!(score(&d), &before);
+    compare(&hear(&mut d), &dry);
+}
+
+#[test]
+fn a_strip_mutes_pans_and_renames_with_one_edit_each() {
     let mut d = open();
     let before = score(&d)["tracks"].clone();
     let original = d.reference();
-    // A click mutes the Snare's insert.
-    clicks(&mut d, "mixer-mute-2");
-    assert_eq!(score(&d)["tracks"]["2"]["mute"], true);
-    pause(&mut d);
-    // A right click solos the Hat's insert via FL 2026 solo-by-muting:
-    // the other inserts mute while Hat and Master play on.
-    let t = token(&d);
-    right_click(&mut d, "mixer-mute-3");
-    settle(&mut d, &t);
-    assert_ne!(score(&d)["tracks"]["3"]["mute"], true);
-    assert_eq!(score(&d)["tracks"]["1"]["mute"], true);
-    assert_eq!(score(&d)["tracks"]["2"]["mute"], true);
-    assert_ne!(score(&d)["tracks"]["backing"]["mute"], true);
-    assert_eq!(score(&d)["playlist"]["solo_insert_owners"], json!(["3"]));
-    d.motion(at(&d, "mixer-mute-1"));
-    let lit = "Click to mute, right-click or Ctrl+click to solo";
-    assert!(shows(
-        &mut d,
-        &format!("Kick (1) - Silenced by a solo · {lit}")
-    ));
-    d.motion(at(&d, "mixer-mute-backing"));
-    assert!(shows(&mut d, &format!("Master - On · {lit}")));
-    pause(&mut d);
-    // Ctrl+click unsolos it, restoring prior mute states (Snare stays muted).
-    let t = token(&d);
-    ctrl_click(&mut d, "mixer-mute-3");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["1"]["mute"], false);
-    assert_eq!(score(&d)["tracks"]["2"]["mute"], true);
-    assert!(score(&d)["playlist"].get("solo_insert_owners").is_none());
+    clicks(&mut d, "mixer-mute-snare");
+    assert!(track(&d, "snare").strip.mute);
+
     // The pan knob turns right as it is dragged up: one edit on release.
     let t = token(&d);
-    drag(&mut d, "mixer-pan-1", vec2(0., -40.));
+    drag(&mut d, "mixer-pan-kick", vec2(0., -40.));
     settle(&mut d, &t);
-    assert!(score(&d)["tracks"]["1"]["pan"].as_f64().unwrap() > 0.3);
+    assert!(score(&d)["tracks"]["kick"]["pan"].as_f64().unwrap() > 0.3);
     // Rename from the strip's right-click menu. Enter keeps the name.
-    right_click(&mut d, "mixer-5");
+    right_click(&mut d, "mixer-pad");
     d.frame(vec![]);
     let t = token(&d);
     click(&mut d, "mixer-item-rename");
@@ -322,12 +454,12 @@ fn a_strip_mutes_solos_pans_and_renames_with_one_edit_each() {
     d.frame(vec![Input::Text("Pads".into())]);
     d.key(Key::Enter, Modifiers::NONE);
     settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["5"]["name"], "Pads");
+    assert_eq!(score(&d)["tracks"]["pad"]["name"], "Pads");
     assert!(shows(&mut d, "Pads"));
     // Esc keeps the old one.
     pause(&mut d);
     let t = token(&d);
-    right_click(&mut d, "mixer-5");
+    right_click(&mut d, "mixer-pad");
     d.frame(vec![]);
     click(&mut d, "mixer-item-rename");
     d.frame(vec![]);
@@ -336,18 +468,9 @@ fn a_strip_mutes_solos_pans_and_renames_with_one_edit_each() {
     d.key(Key::Escape, Modifiers::NONE);
     pause(&mut d);
     assert_eq!(token(&d), t);
-    assert_eq!(score(&d)["tracks"]["5"]["name"], "Pads");
-    // An insert the song has not made yet is made by its first change:
-    // a mute, then a fader, which has nothing to preview.
-    clicks(&mut d, "mixer-mute-12");
-    assert_eq!(score(&d)["tracks"]["12"], json!({"mute":true}));
-    let t = token(&d);
-    drag(&mut d, "mixer-fader-13", vec2(0., 30.));
-    settle(&mut d, &t);
-    assert!(score(&d)["tracks"]["13"]["gain"].as_f64().unwrap() < 0.5);
-    assert_eq!(d.app.fl.insert, "13");
+    assert_eq!(score(&d)["tracks"]["pad"]["name"], "Pads");
     // Each gesture was one edit.
-    for _ in 0..7 {
+    for _ in 0..3 {
         undo(&mut d);
     }
     assert_eq!(score(&d)["tracks"], before);
@@ -361,48 +484,54 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
     let saved_score = || philoop::snapshot(&path, None).unwrap()["score"].clone();
     let before = saved_score();
     let original = d.reference();
-    click(&mut d, "mixer-4");
+    click(&mut d, "mixer-keys");
     // An empty slot's ▸ chooses an effect, which goes in the next slot.
     for (slot, kind) in [(2, "gain"), (3, "lowpass")] {
         let t = token(&d);
         slot_menu(&mut d, slot, kind);
         settle(&mut d, &t);
     }
-    assert_eq!(effects(&d, "4"), json!(["colour", "gain", "lowpass"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "gain", "lowpass"]));
     assert!(shows(&mut d, "lowpass"));
     // The light bypasses Colour, which keeps its slot.
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-1");
-    assert_eq!(effects(&d, "4"), json!(["gain", "lowpass"]));
-    assert_eq!(score(&d)["playlist"]["bypassed"], json!({"colour":["4",0]}));
+    assert_eq!(effects(&d, "keys"), json!(["gain", "lowpass"]));
+    assert_eq!(
+        score(&d)["playlist"]["bypassed"],
+        json!({"colour":["keys",0]})
+    );
     assert!(shows(&mut d, "colour"));
     // Move up and Move down step past a bypassed effect too.
     let t = token(&d);
     slot_menu(&mut d, 3, "up");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["lowpass", "gain"]));
+    assert_eq!(effects(&d, "keys"), json!(["lowpass", "gain"]));
     let t = token(&d);
     slot_menu(&mut d, 1, "down");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["lowpass", "gain"]));
-    assert_eq!(score(&d)["playlist"]["bypassed"], json!({"colour":["4",1]}));
+    assert_eq!(effects(&d, "keys"), json!(["lowpass", "gain"]));
+    assert_eq!(
+        score(&d)["playlist"]["bypassed"],
+        json!({"colour":["keys",1]})
+    );
     // Lit again, Colour plays from slot 2.
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-2");
-    assert_eq!(effects(&d, "4"), json!(["lowpass", "colour", "gain"]));
+    assert_eq!(effects(&d, "keys"), json!(["lowpass", "colour", "gain"]));
     assert!(score(&d)["playlist"].get("bypassed").is_none());
     // Delete takes an effect out of its slot and the song, bypassed too.
     let t = token(&d);
     slot_menu(&mut d, 3, "delete");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["lowpass", "colour"]));
+    assert_eq!(effects(&d, "keys"), json!(["lowpass", "colour"]));
     assert!(score(&d)["effects"].get("gain").is_none());
     pause(&mut d);
     clicks(&mut d, "mixer-slot-light-1");
     let t = token(&d);
     slot_menu(&mut d, 1, "delete");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["colour"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour"]));
     assert!(score(&d)["effects"].get("lowpass").is_none());
     assert!(score(&d)["playlist"].get("bypassed").is_none());
     // Each was one edit: as many Ctrl+Z bring back the song as it was.
@@ -417,7 +546,7 @@ fn effect_slots_choose_delete_move_and_bypass_like_fl_studio() {
 fn cancelled_fader_drag_or_return_to_origin_does_not_commit() {
     let mut d = open();
     let t = token(&d);
-    let a = at(&d, "mixer-fader-4");
+    let a = at(&d, "mixer-fader-keys");
     let b = a + vec2(0., 40.);
     for cancel in [false, true] {
         d.motion(a);
@@ -435,7 +564,7 @@ fn cancelled_fader_drag_or_return_to_origin_does_not_commit() {
         assert!(d.app.pages.history(true).is_none());
         assert!(d.app.gesture.is_none());
         assert_eq!(token(&d), t);
-        assert_eq!(score(&d)["tracks"]["4"]["gain"], 0.9);
+        assert_eq!(score(&d)["tracks"]["keys"]["gain"], fixture::fader(0.9));
     }
     // A drag let go away from where it began saves once, and the cap
     // stays where the pointer left it.
@@ -444,8 +573,8 @@ fn cancelled_fader_drag_or_return_to_origin_does_not_commit() {
     d.motion(b);
     d.button(b, false);
     settle(&mut d, &t);
-    assert!(score(&d)["tracks"]["4"]["gain"].as_f64().unwrap() < 0.5);
-    assert!((at(&d, "mixer-fader-4").y - b.y).abs() < 0.5);
+    assert!(score(&d)["tracks"]["keys"]["gain"].as_f64().unwrap() < 0.5);
+    assert!((at(&d, "mixer-fader-keys").y - b.y).abs() < 0.5);
 }
 
 #[test]
@@ -454,7 +583,7 @@ fn late_ride_under_writer_lock() {
     let mut d = open();
     let original = d.reference();
     let before = token(&d);
-    let a = at(&d, "mixer-fader-1");
+    let a = at(&d, "mixer-fader-kick");
     let start = 672000;
     // Like a DAW, the range starts at once at its left edge, as a fresh
     // session plays it.
@@ -498,7 +627,7 @@ fn late_ride_under_writer_lock() {
     );
     assert_eq!(token(&d), before);
     pause(&mut d);
-    drag(&mut d, "mixer-fader-1", vec2(0., 30.));
+    drag(&mut d, "mixer-fader-kick", vec2(0., 30.));
     assert_eq!(token(&d), before);
     drop(lock);
     settle(&mut d, &before);
@@ -522,16 +651,16 @@ fn late_ride_under_writer_lock() {
 
 #[test]
 fn pending_rides_hold_across_confirmations() {
-    for first in ["mixer-fader-1", "mixer-fader-backing"] {
+    for first in ["mixer-fader-kick", "mixer-fader-backing"] {
         let mut d = open();
         let lock = lock_writer(&d);
         drag(&mut d, first, vec2(0., 30.));
-        let gain = score(&d)["tracks"]["1"]["gain"].clone();
+        let gain = score(&d)["tracks"]["kick"]["gain"].clone();
         d.app
             .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
         settle_loop(&mut d, 4096);
         let prior = d.pull(4096);
-        let a = at(&d, "mixer-fader-1");
+        let a = at(&d, "mixer-fader-kick");
         d.motion(a);
         d.button(a, true);
         for y in [10., -22., 22., -25.] {
@@ -549,7 +678,7 @@ fn pending_rides_hold_across_confirmations() {
         d.button(a, false);
         let cancelled = d.pull(4096);
         compare(&cancelled[128..], &prior[128..]);
-        assert_eq!(score(&d)["tracks"]["1"]["gain"], gain);
+        assert_eq!(score(&d)["tracks"]["kick"]["gain"], gain);
         assert!(token(&d).ends_with(".1"));
     }
 }
@@ -563,8 +692,8 @@ fn pending_rides_rejected_while_held() {
     let reference = d.pull(4096);
     let db = rusqlite::Connection::open(d.workspace()).unwrap();
     db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'synthetic rejection'); END; BEGIN IMMEDIATE").unwrap();
-    drag(&mut d, "mixer-fader-1", vec2(0., 30.));
-    let a = at(&d, "mixer-fader-1");
+    drag(&mut d, "mixer-fader-kick", vec2(0., 30.));
+    let a = at(&d, "mixer-fader-kick");
     d.motion(a);
     d.button(a, true);
     d.motion(a + vec2(0., -25.));
@@ -586,37 +715,37 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         let v = philoop_music::project_with_registry(
             &path,
             json!({"op":"preview","expected":token(&d),"start":672000,"stop":676096,
-                "targets":["score/stem/1","score/stem/backing"]}),
+                "targets":["score/stem/kick","score/stem/backing"]}),
             philoop_music::Registry::default(),
         )
         .unwrap();
-        // The Kick's insert before its fader.
+        // The Kick's track before its fader.
         let kick: Vec<[f32; 2]> =
-            serde_json::from_value(v["targets"]["score/stem/1"].clone()).unwrap();
+            serde_json::from_value(v["targets"]["score/stem/kick"].clone()).unwrap();
         let range = Some([672000, 676096]);
         d.app.set_range(range);
         d.app.repeat = true;
         d.space();
         d.wait(|a| a.playing);
         // The kick sounds the same in every pass. Once the Colour filter
-        // on Keys' insert settles, the rest of the mix repeats as well.
+        // on Keys' track settles, the rest of the mix repeats as well.
         settle_loop(&mut d, 4096);
         let settled = d.pull(4096);
-        let gain = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap() as f32;
+        let gain = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap() as f32;
         let lock = lock_writer(&d);
         if pending {
-            drag(&mut d, "mixer-fader-1", vec2(0., 30.));
+            drag(&mut d, "mixer-fader-kick", vec2(0., 30.));
         }
         d.pull(128);
-        let to = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap() as f32;
-        let a = at(&d, "mixer-fader-1");
+        let to = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap() as f32;
+        let a = at(&d, "mixer-fader-kick");
         d.motion(a);
         d.button(a, true);
         d.motion(a + vec2(0., -25.));
         let from = d.app.gesture.as_ref().unwrap().1["edits"][0]["value"]
             .as_f64()
             .unwrap() as f32;
-        assert!(from > to + 0.25);
+        assert!(from > to + 0.05);
         d.pull(256);
         let epoch = d.status()["epoch"].clone();
         d.key(Key::Escape, Modifiers::NONE);
@@ -648,29 +777,29 @@ fn escape_cancels_ride_in_actual_selected_loop() {
 #[test]
 fn mixer_and_graph_remain_interactive_across_receipts() {
     let mut d = open();
-    click(&mut d, "mixer-4");
+    click(&mut d, "mixer-keys");
     let lock = lock_writer(&d);
     // Each click and drag shows at once while its save waits.
     click(&mut d, "mixer-mute-backing");
     assert_eq!(score(&d)["tracks"]["backing"]["mute"], true);
     click(&mut d, "mixer-mute-backing");
-    assert_eq!(score(&d)["tracks"]["backing"]["mute"], false);
+    assert!(!data(&d).view.master.mute);
     drag(&mut d, "mixer-fader-backing", vec2(0., 16.));
     let gain = score(&d)["tracks"]["backing"]["gain"].clone();
     assert!(gain.as_f64().unwrap() < 1.);
     // Keys' pan turns live, and stays held while the saves land.
-    let a = at(&d, "mixer-pan-4");
+    let a = at(&d, "mixer-pan-keys");
     d.motion(a);
     d.button(a, true);
     let mut levels = std::collections::BTreeSet::new();
     for dy in [8., 14., 22., 36., 49.] {
         d.motion(a - vec2(0., dy));
         let held = &d.app.gesture.as_ref().unwrap().1["edits"][0];
-        assert_eq!(held["path"], json!(["tracks", "4", "pan"]));
+        assert_eq!(held["path"], json!(["tracks", "keys", "pan"]));
         levels.insert(held["value"].to_string());
     }
     assert!(levels.len() >= 4, "Rendered pans {levels:?}");
-    assert_eq!(score(&d)["tracks"]["4"]["pan"], 0.);
+    assert_eq!(track(&d, "keys").strip.pan, 0.);
     let old = token(&d);
     drop(lock);
     settle(&mut d, &old);
@@ -679,18 +808,18 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     d.motion(to);
     d.button(to, false);
     d.frame(vec![]);
-    let pan = score(&d)["tracks"]["4"]["pan"].clone();
+    let pan = score(&d)["tracks"]["keys"]["pan"].clone();
     assert!(pan.as_f64().unwrap() > 0.5);
     // The slots: bypass and reconnect Colour, then two gain stages.
     pause(&mut d);
     click(&mut d, "mixer-slot-light-1");
-    assert_eq!(effects(&d, "4"), json!([]));
+    assert_eq!(effects(&d, "keys"), json!([]));
     pause(&mut d);
     click(&mut d, "mixer-slot-light-1");
     slot_menu(&mut d, 2, "gain");
     d.wait(|a| {
         !a.pending()
-            && data_of(a).score["tracks"]["4"]["effects"]
+            && data_of(a).score["tracks"]["keys"]["effects"]
                 .as_array()
                 .map_or(0, Vec::len)
                 == 2
@@ -698,30 +827,30 @@ fn mixer_and_graph_remain_interactive_across_receipts() {
     slot_menu(&mut d, 3, "gain");
     d.wait(|a| {
         !a.pending()
-            && data_of(a).score["tracks"]["4"]["effects"]
+            && data_of(a).score["tracks"]["keys"]["effects"]
                 .as_array()
                 .map_or(0, Vec::len)
                 == 3
     });
-    let chain = effects(&d, "4");
+    let chain = effects(&d, "keys");
     d.space();
     saved(&mut d);
     d.wait(|s| {
         s.playing && s.control.as_ref().unwrap().received == s.control.as_ref().unwrap().sent
     });
-    assert_eq!(effects(&d, "4"), chain);
+    assert_eq!(effects(&d, "keys"), chain);
     assert_eq!(score(&d)["tracks"]["backing"]["gain"], gain);
-    assert_eq!(score(&d)["tracks"]["4"]["pan"], pan);
+    assert_eq!(score(&d)["tracks"]["keys"]["pan"], pan);
     compare(&d.pull(12000), &d.reference()[..12000]);
     d.space();
     for count in [2, 1, 0, 1] {
         d.key(Key::Z, Modifiers::COMMAND);
         saved(&mut d);
-        assert_eq!(effects(&d, "4").as_array().unwrap().len(), count);
+        assert_eq!(effects(&d, "keys").as_array().unwrap().len(), count);
     }
     d.key(Key::Z, Modifiers::COMMAND);
     saved(&mut d);
-    assert_eq!(score(&d)["tracks"]["4"]["pan"], 0.);
+    assert_eq!(track(&d, "keys").strip.pan, 0.);
     assert_eq!(score(&d)["tracks"]["backing"]["gain"], gain);
 }
 
@@ -730,9 +859,9 @@ fn data_of(a: &Studio) -> &bridge::Pages {
 }
 
 #[test]
-fn gain_stage_matches_the_channels_at_the_insert() {
+fn gain_stage_matches_the_track_width() {
     let mut d = open();
-    // A mono recording alone on insert 9.
+    // A mono recording alone on a new audio track.
     let path = d.dir.path().join("Mono.wav");
     let mut wav = hound::WavWriter::create(
         &path,
@@ -750,21 +879,23 @@ fn gain_stage_matches_the_channels_at_the_insert() {
     wav.finalize().unwrap();
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"import","path":path,"start":0,"track":3,"insert":9}));
+        .fl_edit_later(json!({"op":"import","path":path,"start":0}));
     settle(&mut d, &t);
     let original = d.reference();
-    // A gain stage on the stereo Keys Sampler's insert is stereo, and on
-    // the mono recording's insert mono, the second as well.
-    for (insert, slot, width) in [("4", 2, 2), ("9", 1, 1), ("9", 2, 1)] {
-        click(&mut d, &format!("mixer-{insert}"));
-        assert!(shows(&mut d, if insert == "9" { "Mono" } else { "Keys" }));
+    // Playlist tracks sum in stereo before effects. Even the mono recording
+    // enters both sides of the first gain stage and stays stereo at the next.
+    for (track, slot) in [("keys", 2), ("mono", 1), ("mono", 2)] {
+        click(&mut d, &format!("mixer-{track}"));
+        assert!(shows(&mut d, if track == "mono" { "Mono" } else { "Keys" }));
         let t = token(&d);
         slot_menu(&mut d, slot, "gain");
         settle(&mut d, &t);
-        let chain = effects(&d, insert);
+        let chain = effects(&d, track);
         let id = chain.as_array().unwrap().last().unwrap().as_str().unwrap();
         let graph = &score(&d)["effects"][id]["graph"];
-        assert_eq!(graph["outputs"].as_array().unwrap().len(), width);
+        assert_eq!(graph["outputs"].as_array().unwrap().len(), 2);
+        assert_eq!(graph["nodes"]["left"]["channel"], 0);
+        assert_eq!(graph["nodes"]["right"]["channel"], 1);
         assert_eq!(graph["nodes"]["Gain"]["value"], 1.);
         assert!(d.reference() == original);
     }
@@ -773,7 +904,7 @@ fn gain_stage_matches_the_channels_at_the_insert() {
 #[test]
 fn patch_moves_and_automation_keep_the_running_mix() {
     let mut d = open();
-    click(&mut d, "mixer-4");
+    click(&mut d, "mixer-keys");
     d.space();
     d.wait(|s| s.playing);
     let epoch = d.status()["epoch"].clone();
@@ -785,7 +916,7 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     settle(&mut d, &previous);
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(1024), &first[256..1280]);
-    let chain = effects(&d, "4");
+    let chain = effects(&d, "keys");
     assert_eq!(chain[0], "colour");
     // Colour's light, off and on twice while the writer waits.
     let prior = token(&d);
@@ -795,11 +926,11 @@ fn patch_moves_and_automation_keep_the_running_mix() {
         click(&mut d, "mixer-slot-light-1");
         pause(&mut d);
         click(&mut d, "mixer-slot-light-1");
-        assert_eq!(effects(&d, "4"), chain);
+        assert_eq!(effects(&d, "keys"), chain);
     }
     drop(db);
     settle(&mut d, &prior);
-    assert_eq!(effects(&d, "4"), chain);
+    assert_eq!(effects(&d, "keys"), chain);
     eprintln!("Rapid reroute state {}", d.status());
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(1024), &first[1280..2304]);
@@ -819,11 +950,8 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     assert_eq!(epoch, d.status()["epoch"]);
     compare(&d.pull(8192), &after[12288..20480]);
 }
-
-/// A new song with a WAV through insert 1, as a recording dropped on the
-/// Playlist plays through the insert chosen for it: a pulse at frames 64
-/// to 96, or a steady tone. SONG plays it, and the Mixer is in front with
-/// insert 1 selected.
+/// A recording imported onto its own audio track. A pulse at frames 64 to
+/// 96, or a steady tone, through Probe's strip.
 fn signal(pulse: bool) -> (Desktop, Vec<[f32; 2]>) {
     let dir = tempfile::tempdir().unwrap();
     let mut desk = philoop::Desk::default();
@@ -861,19 +989,15 @@ fn signal(pulse: bool) -> (Desktop, Vec<[f32; 2]>) {
     std::fs::write(&wav, philoop::listen::wav(48000, &x, false).unwrap()).unwrap();
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"import","path":wav,"start":0,"insert":1}));
+        .fl_edit_later(json!({"op":"import","path":wav,"start":0}));
     settle(&mut d, &t);
     compare(&d.reference()[..x.len()], &x);
-    // FL Studio's empty project opened in PAT. L plays the song.
-    d.key(Key::L, Modifiers::NONE);
-    assert_eq!(d.app.fl.mode, crate::fl::Mode::Song);
     front(&mut d);
-    click(&mut d, "mixer-1");
+    click(&mut d, "mixer-probe");
     (d, x)
 }
 
-/// An echo, 512 frames with feedback 0.5, then a gain of 0.5 in insert
-/// 1's slots 1 and 2.
+/// An echo, 512 frames with feedback 0.5, then a gain of 0.5 in Probe's slots 1 and 2.
 fn rack(d: &mut Desktop) {
     let delay = json!({"op":"patch","graph":{"nodes":{"L":{"op":"input","channel":0},"R":{"op":"input","channel":1},"Left":{"op":"delay","input":"L","frames":512,"feedback":0.5},"Right":{"op":"delay","input":"R","frames":512,"feedback":0.5}},"outputs":["Left","Right"]}});
     let amp = json!({"op":"patch","graph":{"nodes":{"L":{"op":"input","channel":0},"R":{"op":"input","channel":1},"Gain":{"op":"control","value":0.5},"Left":{"op":"mul","a":"L","b":"Gain"},"Right":{"op":"mul","a":"R","b":"Gain"}},"outputs":["Left","Right"]}});
@@ -881,7 +1005,7 @@ fn rack(d: &mut Desktop) {
     d.app.fl_edit(json!({"op":"arrange","edits":[
         {"path":["effects","echo"],"value":delay},
         {"path":["effects","amp"],"value":amp},
-        {"path":["tracks","1","effects"],"value":["echo","amp"]}
+        {"path":["tracks","probe","effects"],"value":["echo","amp"]}
     ]}));
     settle(d, &t);
     assert!(shows(d, "echo") && shows(d, "amp"));
@@ -952,7 +1076,7 @@ fn lab_echo() {
     let t = token(&d);
     slot_menu(&mut d, 1, "down");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "1"), json!(["amp", "echo"]));
+    assert_eq!(effects(&d, "probe"), json!(["amp", "echo"]));
     actual.extend(d.pull(4096 - 256));
     lab_clock(&d, &e, 4096);
     let expected: Vec<_> = (0..4096).map(tail).collect();
@@ -1082,8 +1206,8 @@ fn private_loop_bypass_cancel_and_commit() {
     compare(&pull(&mut desk, token, 4096), &looped[..4096]);
     compare(&pull(&mut desk, token, 2791), &looped[4096..6887]);
     for action in ["cancel", "commit"] {
-        // The agent auditions insert 1 without its echo, privately.
-        desk.request(&json!({"op":"audition","gesture":action,"token":token,"edits":[{"path":["tracks","1","effects"],"value":["amp"]}]}),false).unwrap();
+        // The agent auditions Probe without its echo, privately.
+        desk.request(&json!({"op":"audition","gesture":action,"token":token,"edits":[{"path":["tracks","probe","effects"],"value":["amp"]}]}),false).unwrap();
         assert_eq!(philoop::snapshot(&path, None).unwrap()["token"], *token);
         let result = desk
             .request(&json!({"op":action,"gesture":action,"token":token}), false)
@@ -1110,11 +1234,14 @@ fn private_loop_bypass_cancel_and_commit() {
             // slot, and its light brings it back there.
             d.wait(|a| a.song.as_ref().unwrap().token == *saved && !a.reloading);
             d.frame(vec![]);
-            assert_eq!(effects(&d, "1"), json!(["amp"]));
-            assert_eq!(score(&d)["playlist"]["bypassed"], json!({"echo":["1",0]}));
+            assert_eq!(effects(&d, "probe"), json!(["amp"]));
+            assert_eq!(
+                score(&d)["playlist"]["bypassed"],
+                json!({"echo":["probe",0]})
+            );
             assert!(shows(&mut d, "echo") && shows(&mut d, "Slot 3"));
             clicks(&mut d, "mixer-slot-light-1");
-            assert_eq!(effects(&d, "1"), json!(["echo", "amp"]));
+            assert_eq!(effects(&d, "probe"), json!(["echo", "amp"]));
             assert!(d.reference()[4096..8192] == wet[4096..8192]);
         }
     }
@@ -1229,7 +1356,7 @@ fn lab_automate() {
         "4 rapid edits epoch {} token {} rack {}",
         e,
         token(&d),
-        effects(&d, "1")
+        effects(&d, "probe")
     );
     a.extend(d.pull(8192 - 2048));
     lab_clock(&d, &e, 8192);
@@ -1249,11 +1376,11 @@ fn reviewer_double() {
     // Two rides of the Kick's fader, the second held while the first
     // waits for the writer.
     let lock = lock_writer(&d);
-    drag(&mut d, "mixer-fader-1", vec2(0., 30.));
-    let first = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap();
+    drag(&mut d, "mixer-fader-kick", vec2(0., 30.));
+    let first = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap();
     d.pull(128);
     pause(&mut d);
-    let a = at(&d, "mixer-fader-1");
+    let a = at(&d, "mixer-fader-kick");
     d.motion(a);
     d.button(a, true);
     let p = a + vec2(0., -25.);
@@ -1271,19 +1398,19 @@ fn reviewer_double() {
     d.button(p, false);
     drop(lock);
     saved(&mut d);
-    let second = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap();
+    let second = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap();
     assert!(second > first);
     assert!(token(&d).ends_with(".2"));
     // Each is its own edit, undone in turn after saving and reopening.
     d.save_song();
-    for expected in [first, 0.76] {
+    for expected in [first, fixture::fader(0.76)] {
         let old = token(&d);
         d.app
             .send(json!({"op":"open","path":d.dir.path().join("test.phlp")}));
         d.wait(|s| !s.opening() && !s.bridge.unsettled());
         d.app.send(json!({"op":"undo"}));
         settle(&mut d, &old);
-        let actual = score(&d)["tracks"]["1"]["gain"].as_f64().unwrap();
+        let actual = score(&d)["tracks"]["kick"]["gain"].as_f64().unwrap();
         eprintln!("reopened undo gain {actual}");
         assert_eq!(actual, expected);
         d.save_song();
@@ -1295,19 +1422,19 @@ fn film_the_mixer() {
     // A still of the Mixer in front with the fixture song playing, its
     // meters up, for review with PHILOOP_TRACE_DIR.
     let mut d = open();
-    click(&mut d, "mixer-4");
+    click(&mut d, "mixer-keys");
     d.space();
     d.wait(|s| s.playing);
     d.pull(4800);
-    d.wait(|a| a.fl_level_insert("4")[0] > 0.01 && a.fl_level_insert("1")[0] > 0.01);
-    assert!(d.app.fl_level_insert("backing")[0] > 0.01);
+    d.wait(|a| a.fl_level_track("keys")[0] > 0.01 && a.fl_level_track("kick")[0] > 0.01);
+    assert!(d.app.fl_level_track("backing")[0] > 0.01);
     d.frame(vec![Input::PointerGone]);
     Film("fl-mixer", 0).snap(&mut d, "");
     d.space();
 }
 
 #[test]
-fn current_column_shows_3db_scale_and_follows_selected_insert() {
+fn current_column_shows_3db_scale_and_follows_selected_track() {
     let mut d = open();
     let shown = texts(&mut d);
     // C (Current) header and FL Studio's exact 3 dB scale ticks.
@@ -1319,88 +1446,33 @@ fn current_column_shows_3db_scale_and_follows_selected_insert() {
     }
     let _ = at(&d, "mixer-current");
     let _ = at(&d, "mixer-meter-current");
-    // Hovering the C meter names whichever insert is selected.
-    click(&mut d, "mixer-1");
+    // Hovering the C meter names whichever track is selected.
+    click(&mut d, "mixer-kick");
     d.motion(at(&d, "mixer-meter-current"));
     let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t.starts_with("Current (Kick (1)) - ")));
-    click(&mut d, "mixer-4");
+    assert!(shown.iter().any(|t| t.starts_with("Current (Kick) - ")));
+    click(&mut d, "mixer-keys");
     d.motion(at(&d, "mixer-meter-current"));
     let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t.starts_with("Current (Keys (4)) - ")));
-    // Live audio drives the currently selected insert's meter.
+    assert!(shown.iter().any(|t| t.starts_with("Current (Keys) - ")));
+    // Live audio drives the currently selected track's meter.
     d.space();
     d.wait(|s| s.playing);
     d.pull(4800);
-    d.wait(|a| a.fl_level_insert("4")[0] > 0.01);
+    d.wait(|a| a.fl_level_track("keys")[0] > 0.01);
     d.space();
-}
-
-#[test]
-fn persistent_insert_count_insert_delete_reorder_and_trim_up_to_500() {
-    let mut d = open();
-    let original = d.reference();
-    // Titlebar `+` inserts 1 track right after the selected insert (2 -> inserts at 3).
-    click(&mut d, "mixer-2");
-    let t = token(&d);
-    click(&mut d, "mixer-tool-insert");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["playlist"]["inserts"], 17);
-    assert_eq!(d.app.fl.insert, "3");
-    assert_eq!(score(&d)["tracks"]["4"]["name"], "Hat");
-    assert_eq!(score(&d)["tracks"]["5"]["name"], "Keys");
-    // Alt+Right reorders the selected insert right; Alt+Left moves it back.
-    click(&mut d, "mixer-4");
-    let t = token(&d);
-    d.key(Key::ArrowRight, Modifiers::ALT);
-    settle(&mut d, &t);
-    assert_eq!(d.app.fl.insert, "5");
-    assert_eq!(score(&d)["tracks"]["5"]["name"], "Hat");
-    assert_eq!(score(&d)["tracks"]["4"]["name"], "Keys");
-    let t = token(&d);
-    d.key(Key::ArrowLeft, Modifiers::ALT);
-    settle(&mut d, &t);
-    assert_eq!(d.app.fl.insert, "4");
-    assert_eq!(score(&d)["tracks"]["4"]["name"], "Hat");
-    // Delete removes the empty inserted track 3 and shifts Hat back to 3.
-    click(&mut d, "mixer-3");
-    let t = token(&d);
-    d.key(Key::Delete, Modifiers::NONE);
-    settle(&mut d, &t);
-    assert!(score(&d)["playlist"].get("inserts").is_none());
-    assert_eq!(score(&d)["tracks"]["3"]["name"], "Hat");
-    assert_eq!(score(&d)["tracks"]["4"]["name"], "Keys");
-    // Trim unused tracks shrinks persistent inserts from 16 down to 7 (highest used).
-    right_click(&mut d, "mixer-4");
-    d.frame(vec![]);
-    let t = token(&d);
-    click(&mut d, "mixer-item-trim");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["playlist"]["inserts"], 7);
-    assert_eq!(data(&d).view.inserts, 7);
-    // Persistent scaling all the way up to 500 inserts.
-    let t = token(&d);
-    d.app.fl_edit(json!({"op":"set_inserts","count":500}));
-    settle(&mut d, &t);
-    assert_eq!(data(&d).view.inserts, 500);
-    assert_eq!(score(&d)["playlist"]["inserts"], 500);
-    // Undo all 6 edits back to original.
-    for _ in 0..6 {
-        undo(&mut d);
-    }
-    assert_eq!(data(&d).view.inserts, 16);
-    assert!(d.reference() == original);
 }
 
 #[test]
 fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     let mut d = open();
-    click(&mut d, "mixer-4");
+    let before = score(&d).clone();
+    click(&mut d, "mixer-keys");
     // Place Gain into exact fixed Slot 5, leaving Slots 2..4 empty.
     let t = token(&d);
     slot_menu(&mut d, 5, "gain");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["colour", "gain"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "gain"]));
     assert_eq!(score(&d)["playlist"]["fx"]["gain"]["slot"], 4);
     let shown = texts(&mut d);
     for empty in ["Slot 2", "Slot 3", "Slot 4"] {
@@ -1417,14 +1489,14 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     let t = token(&d);
     click(&mut d, "mixer-item-replace-lowpass");
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["colour", "lowpass"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
     assert_eq!(score(&d)["playlist"]["fx"]["lowpass"]["slot"], 4);
     assert!(score(&d)["effects"].get("gain").is_none());
     // One undo puts Gain back in Slot 5; redo puts Lowpass back.
     undo(&mut d);
-    assert_eq!(effects(&d, "4"), json!(["colour", "gain"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "gain"]));
     redo(&mut d);
-    assert_eq!(effects(&d, "4"), json!(["colour", "lowpass"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
     // Per-slot wet/dry mix knob on Slot 5.
     let t = token(&d);
     drag(&mut d, "mixer-slot-mix-5", vec2(0., 80.));
@@ -1442,45 +1514,52 @@ fn fixed_25_fx_slots_replace_mix_knob_shift_wheel_and_shortcuts() {
     let t = token(&d);
     d.key(Key::Num1, Modifiers::NONE);
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["lowpass"]));
+    assert_eq!(effects(&d, "keys"), json!(["lowpass"]));
     let t = token(&d);
     d.key(Key::Num1, Modifiers::NONE);
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["colour", "lowpass"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
     // `Ctrl+1` solos Slot 1 (bypasses Slot 4).
     let t = token(&d);
     d.key(Key::Num1, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["colour"]));
-    assert_eq!(score(&d)["playlist"]["bypassed"]["lowpass"][0], "4");
+    assert_eq!(effects(&d, "keys"), json!(["colour"]));
+    assert_eq!(score(&d)["playlist"]["bypassed"]["lowpass"][0], "keys");
     // `Ctrl+\`` enables all occupied slots 1..10 in one edit.
     let t = token(&d);
     d.key(Key::Backtick, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(effects(&d, "4"), json!(["colour", "lowpass"]));
+    assert_eq!(effects(&d, "keys"), json!(["colour", "lowpass"]));
     assert!(score(&d)["playlist"].get("bypassed").is_none());
+    for _ in 0..8 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &before);
 }
 
 #[test]
 fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     let mut d = open();
+    let before = score(&d).clone();
     let original = d.reference();
-    click(&mut d, "mixer-4");
+    click(&mut d, "mixer-keys");
     // 3-band Track EQ: boost Low dB, sweep Mid Hz, adjust High width.
     let t = token(&d);
     drag(&mut d, "mixer-eq-db-0", vec2(0., -18.));
     settle(&mut d, &t);
-    let eq0 = score(&d)["tracks"]["4"]["eq"][0]["db"].as_f64().unwrap();
+    let eq0 = score(&d)["tracks"]["keys"]["eq"][0]["db"].as_f64().unwrap();
     assert!(eq0 > 2.0, "eq0={eq0}");
     let t = token(&d);
     drag(&mut d, "mixer-eq-hz-1", vec2(0., -30.));
     settle(&mut d, &t);
-    assert!(score(&d)["tracks"]["4"]["eq"][1]["hz"].as_f64().unwrap() > 1600.0);
+    assert!(score(&d)["tracks"]["keys"]["eq"][1]["hz"].as_f64().unwrap() > 1600.0);
     let t = token(&d);
     drag(&mut d, "mixer-eq-width-2", vec2(0., -40.));
     settle(&mut d, &t);
     assert!(
-        score(&d)["tracks"]["4"]["eq"][2]["width"].as_f64().unwrap()
+        score(&d)["tracks"]["keys"]["eq"][2]["width"]
+            .as_f64()
+            .unwrap()
             > philoop_music::playlist::DEFAULT_EQ_WIDTH + 0.05
     );
     assert!(d.reference() != original);
@@ -1490,27 +1569,27 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     let t = token(&d);
     click(&mut d, "mixer-item-reset-eq");
     settle(&mut d, &t);
-    assert!(score(&d)["tracks"]["4"].get("eq").is_none());
+    assert!(score(&d)["tracks"]["keys"].get("eq").is_none());
     // Strip DSP controls: stereo separation, reverse polarity, swap L/R,
     // master FX enable lightbulb, and track delay samples.
     let t = token(&d);
-    drag(&mut d, "mixer-sep-4", vec2(0., -45.));
+    drag(&mut d, "mixer-sep-keys", vec2(0., -45.));
     settle(&mut d, &t);
-    assert!(score(&d)["tracks"]["4"]["stereo_sep"].as_f64().unwrap() > 0.2);
-    clicks(&mut d, "mixer-invert-4");
-    assert_eq!(score(&d)["tracks"]["4"]["invert_phase"], true);
-    clicks(&mut d, "mixer-swap-4");
-    assert_eq!(score(&d)["tracks"]["4"]["swap_stereo"], true);
-    clicks(&mut d, "mixer-fx-enable-4");
-    assert_eq!(score(&d)["tracks"]["4"]["fx_enabled"], false);
+    assert!(score(&d)["tracks"]["keys"]["stereo_sep"].as_f64().unwrap() > 0.2);
+    clicks(&mut d, "mixer-invert-keys");
+    assert_eq!(score(&d)["tracks"]["keys"]["invert_phase"], true);
+    clicks(&mut d, "mixer-swap-keys");
+    assert_eq!(score(&d)["tracks"]["keys"]["swap_stereo"], true);
+    clicks(&mut d, "mixer-fx-enable-keys");
+    assert_eq!(score(&d)["tracks"]["keys"]["fx_enabled"], false);
     // Delay menu: 10 ms = 480 samples at 48 kHz.
-    click(&mut d, "mixer-delay-4");
+    click(&mut d, "mixer-delay-keys");
     d.frame(vec![]);
     d.frame(vec![]);
     let t = token(&d);
     click(&mut d, "mixer-delay-10ms");
     settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["4"]["delay_samples"], 480);
+    assert_eq!(score(&d)["tracks"]["keys"]["delay_samples"], 480);
     // Live monitor output matches a fresh reference render sample for sample.
     let reference = d.reference();
     assert!(reference != original);
@@ -1519,188 +1598,164 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     compare(&d.pull(4800), &reference[..4800]);
     d.space();
     // Reset track to default from strip right-click menu.
-    right_click(&mut d, "mixer-4");
+    right_click(&mut d, "mixer-keys");
     d.frame(vec![]);
     let t = token(&d);
     click(&mut d, "mixer-item-reset");
     settle(&mut d, &t);
-    let row = &score(&d)["tracks"]["4"];
+    let row = &score(&d)["tracks"]["keys"];
     assert!(row.get("stereo_sep").is_none());
     assert!(row.get("invert_phase").is_none());
     assert!(row.get("swap_stereo").is_none());
     assert!(row.get("delay_samples").is_none());
     assert!(row.get("effects").is_none());
+    for _ in 0..10 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &before);
+    compare(&hear(&mut d), &original[..8192]);
 }
 
 #[test]
-fn interactive_dag_sends_sidechain_cycle_rejection_dock_and_separator() {
+fn exclusive_solo_toggles_off_from_button_right_click_and_key() {
     let mut d = open();
-    // Select Kick (1) and click route arrow on Insert 8 to add a send.
-    click(&mut d, "mixer-1");
-    let t = token(&d);
-    click(&mut d, "mixer-route-8");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["1"]["sends"]["8"], 1.0);
-    assert_eq!(score(&d)["tracks"]["1"]["sends"]["backing"], 1.0);
-    // Drag the send-level knob on Insert 8 down.
-    let t = token(&d);
-    drag(&mut d, "mixer-send-8", vec2(0., 60.));
-    settle(&mut d, &t);
-    let sg = score(&d)["tracks"]["1"]["sends"]["8"].as_f64().unwrap();
-    assert!(sg > 0.0 && sg < 0.9, "send gain={sg}");
-    // Right-click Insert 9's route arrow -> Sidechain to this track (0.0).
-    right_click(&mut d, "mixer-route-9");
-    d.frame(vec![]);
-    let t = token(&d);
-    click(&mut d, "mixer-route-sidechain");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["1"]["sends"]["9"], 0.0);
-    // Right-click Insert 8's route arrow -> Route to this track only.
-    right_click(&mut d, "mixer-route-8");
-    d.frame(vec![]);
-    let t = token(&d);
-    click(&mut d, "mixer-route-only");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["1"]["sends"], json!({"8": 1.0}));
-    // Select Insert 8 and attempt to route 8 -> 1 (cycle): rejected cleanly.
-    click(&mut d, "mixer-8");
-    let before = token(&d);
-    click(&mut d, "mixer-route-1");
-    pause(&mut d);
-    assert_eq!(token(&d), before);
-    assert!(d.app.status.contains("cycle"), "status={}", d.app.status);
-    assert!(d.app.dialog == Dialog::None);
-    // Ctrl+Alt+L on Insert 8 selects Mixer inserts routed into 8 (Insert 1).
-    d.key(Key::L, Modifiers::COMMAND | Modifiers::ALT);
-    d.frame(vec![]);
-    assert_eq!(d.app.fl.insert, "1");
-    // Dock Left, Dock Right, and Separator via strip right-click menu.
-    right_click(&mut d, "mixer-1");
-    d.frame(vec![]);
-    click(&mut d, "mixer-item-dock");
-    d.frame(vec![]);
-    d.frame(vec![]);
-    let t = token(&d);
-    click(&mut d, "mixer-item-dock-left");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["1"]["dock"], "left");
+    let original = d.reference();
 
-    right_click(&mut d, "mixer-2");
-    d.frame(vec![]);
-    click(&mut d, "mixer-item-dock");
-    d.frame(vec![]);
-    d.frame(vec![]);
+    // 1. Exclusive click on S solos Snare; clicking S again turns solo off.
     let t = token(&d);
-    click(&mut d, "mixer-item-dock-right");
+    click(&mut d, "mixer-solo-snare");
     settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["2"]["dock"], "right");
-
-    right_click(&mut d, "mixer-3");
-    d.frame(vec![]);
+    assert_eq!(score(&d)["tracks"]["snare"]["solo"], true);
     let t = token(&d);
-    click(&mut d, "mixer-item-separator");
+    click(&mut d, "mixer-solo-snare");
     settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["3"]["separator"], true);
+    assert!(
+        data(&d).view.tracks.iter().all(|r| !r.solo && r.heard),
+        "second click on Mixer S should unsolo"
+    );
+    compare(&hear(&mut d), &original[..8192]);
 
-    // Visual order: Left-docked (1) < Middle (3) < Right-docked (2).
-    assert!(at(&d, "mixer-1").x < at(&d, "mixer-3").x);
-    assert!(at(&d, "mixer-3").x < at(&d, "mixer-2").x);
+    // 2. Right-click on mute light solos exclusively; second right-click unsolos.
+    let t = token(&d);
+    right_click(&mut d, "mixer-mute-snare");
+    settle(&mut d, &t);
+    assert_eq!(score(&d)["tracks"]["snare"]["solo"], true);
+    let t = token(&d);
+    right_click(&mut d, "mixer-mute-snare");
+    settle(&mut d, &t);
+    assert!(
+        data(&d).view.tracks.iter().all(|r| !r.solo && r.heard),
+        "second right-click on Mixer mute light should unsolo"
+    );
+
+    // 3. Pressing S key on selected track solos exclusively; pressing S again unsolos.
+    click(&mut d, "mixer-snare");
+    let t = token(&d);
+    d.key(Key::S, Modifiers::NONE);
+    settle(&mut d, &t);
+    assert_eq!(score(&d)["tracks"]["snare"]["solo"], true);
+    let t = token(&d);
+    d.key(Key::S, Modifiers::NONE);
+    settle(&mut d, &t);
+    assert!(
+        data(&d).view.tracks.iter().all(|r| !r.solo && r.heard),
+        "second S keypress in Mixer should unsolo"
+    );
+
+    // 4. With two tracks soloed via Ctrl+click, exclusive click narrows to one,
+    // then a second exclusive click unsolos all.
+    let t = token(&d);
+    click(&mut d, "mixer-solo-snare");
+    settle(&mut d, &t);
+    let t = token(&d);
+    ctrl_click(&mut d, "mixer-solo-kick");
+    settle(&mut d, &t);
+    assert_eq!(data(&d).view.tracks.iter().filter(|r| r.solo).count(), 2);
+    let t = token(&d);
+    click(&mut d, "mixer-solo-snare");
+    settle(&mut d, &t);
+    assert_eq!(
+        data(&d)
+            .view
+            .tracks
+            .iter()
+            .filter(|r| r.solo)
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["snare"]
+    );
+    let t = token(&d);
+    click(&mut d, "mixer-solo-snare");
+    settle(&mut d, &t);
+    assert!(data(&d).view.tracks.iter().all(|r| !r.solo));
+    compare(&hear(&mut d), &original[..8192]);
 }
 
 #[test]
-fn multiselect_navigation_alt_solo_lock_channel_routing_and_layout_keys() {
+fn delay_dialog_closes_when_target_track_is_deleted() {
     let mut d = open();
-    // Home -> Master, Right -> 1, Down -> 5 (+4), Up -> 1 (-4), Left -> Master.
-    click(&mut d, "mixer-4");
-    d.key(Key::Home, Modifiers::NONE);
-    assert_eq!(d.app.fl.insert, "backing");
-    d.key(Key::ArrowRight, Modifiers::NONE);
-    assert_eq!(d.app.fl.insert, "1");
-    d.key(Key::ArrowDown, Modifiers::NONE);
-    assert_eq!(d.app.fl.insert, "5");
-    d.key(Key::ArrowUp, Modifiers::NONE);
-    assert_eq!(d.app.fl.insert, "1");
-    d.key(Key::ArrowLeft, Modifiers::NONE);
-    assert_eq!(d.app.fl.insert, "backing");
-    // Multi-select: Ctrl+click adds inserts; S solos all selected inserts together.
-    click(&mut d, "mixer-1");
-    ctrl_click(&mut d, "mixer-3");
+    click(&mut d, "mixer-delay-snare");
+    d.frame(vec![]);
+    d.frame(vec![]);
+    click(&mut d, "mixer-delay-custom");
+    d.frame(vec![]);
+    d.frame(vec![]);
+    assert!(
+        shows(&mut d, "Track delay (samples)"),
+        "custom delay dialog should open"
+    );
+    // Delete snare while the delay dialog is open.
     let t = token(&d);
-    d.key(Key::S, Modifiers::NONE);
+    d.app.fl_edit(json!({"op":"delete_track","track":"snare"}));
     settle(&mut d, &t);
-    assert_ne!(score(&d)["tracks"]["1"]["mute"], true);
-    assert_ne!(score(&d)["tracks"]["3"]["mute"], true);
-    assert_eq!(score(&d)["tracks"]["2"]["mute"], true);
-    // Press S again to unsolo.
-    let t = token(&d);
-    d.key(Key::S, Modifiers::NONE);
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["2"]["mute"], false);
-    // Shift+click mute light locks Insert 2 so soloing Insert 1 keeps Insert 2 unmuted.
-    let t = token(&d);
-    shift_click(&mut d, "mixer-mute-2");
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["tracks"]["2"]["locked"], true);
-    click(&mut d, "mixer-1");
-    let t = token(&d);
-    d.key(Key::S, Modifiers::NONE);
-    settle(&mut d, &t);
-    assert_ne!(score(&d)["tracks"]["1"]["mute"], true);
-    assert_ne!(score(&d)["tracks"]["2"]["mute"], true);
-    assert_eq!(score(&d)["tracks"]["3"]["mute"], true);
-    let t = token(&d);
-    d.key(Key::S, Modifiers::NONE);
-    settle(&mut d, &t);
-    // Alt+S keeps upstream sources feeding the soloed insert (1 -> 8 -> Master).
+    d.frame(vec![]);
+    assert!(
+        !shows(&mut d, "Track delay (samples)"),
+        "delay dialog must close when its track is deleted"
+    );
+    // Pressing Enter afterwards must not send a failing edit for deleted snare.
+    d.key(Key::Enter, Modifiers::NONE);
+    saved(&mut d);
+    assert!(d.app.unconfirmed.is_empty());
+    assert!(d.app.pages.failed.is_empty());
+}
+
+#[test]
+fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
+    let mut d = open();
+    // Create a bus and send Keys to it so send, EQ and FX-mix controls are all live on Keys.
     let t = token(&d);
     d.app
-        .fl_edit(json!({"op":"route_insert","insert":"1","mode":"only","target":"8","gain":1.0}));
+        .fl_edit(json!({"op":"add_track","kind":"bus","id":"room","name":"Room"}));
     settle(&mut d, &t);
-    click(&mut d, "mixer-8");
     let t = token(&d);
-    d.key(Key::S, Modifiers::ALT);
+    d.app
+        .fl_edit(json!({"op":"send","track":"keys","to":"room"}));
     settle(&mut d, &t);
-    assert_ne!(score(&d)["tracks"]["8"]["mute"], true);
-    assert_ne!(score(&d)["tracks"]["1"]["mute"], true);
-    assert_eq!(score(&d)["tracks"]["3"]["mute"], true);
-    let t = token(&d);
-    d.key(Key::S, Modifiers::ALT);
-    settle(&mut d, &t);
-    // Ctrl+L routes selected Channel rack channel to current Mixer insert;
-    // Alt+L selects the channel routed to the current insert;
-    // Ctrl+Shift+L routes channels sequentially starting from current insert.
-    d.app.fl.channel = "kick".into();
-    click(&mut d, "mixer-10");
-    let t = token(&d);
-    d.key(Key::L, Modifiers::COMMAND);
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["playlist"]["samplers"]["kick"]["track"], "10");
-    d.app.fl.channel = "snare".into();
-    d.key(Key::L, Modifiers::ALT);
-    assert_eq!(d.app.fl.channel, "kick");
-    let t = token(&d);
-    d.key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
-    settle(&mut d, &t);
-    assert_eq!(score(&d)["playlist"]["samplers"]["kick"]["track"], "10");
-    assert_eq!(score(&d)["playlist"]["samplers"]["snare"]["track"], "11");
-    assert_eq!(score(&d)["playlist"]["samplers"]["hat"]["track"], "12");
-    // Ctrl+A selects all visible inserts; Ctrl+Enter hides & shows inspector;
-    // Shift+Enter flips compact vs wide strip width.
-    d.key(Key::A, Modifiers::COMMAND);
-    let compact_dx = at(&d, "mixer-2").x - at(&d, "mixer-1").x;
-    d.key(Key::Enter, Modifiers::SHIFT);
-    d.frame(vec![]);
-    let wide_dx = at(&d, "mixer-2").x - at(&d, "mixer-1").x;
-    assert!(
-        wide_dx > compact_dx + 8.,
-        "compact={compact_dx} wide={wide_dx}"
-    );
-    d.key(Key::Enter, Modifiers::SHIFT);
-    d.frame(vec![]);
-    d.key(Key::Enter, Modifiers::COMMAND);
-    d.frame(vec![]);
-    assert!(!shows(&mut d, "Slot 1"));
-    d.key(Key::Enter, Modifiers::COMMAND);
-    d.frame(vec![]);
-    assert!(shows(&mut d, "Slot 1"));
+    click(&mut d, "mixer-keys");
+
+    for (label, probe, delta) in [
+        ("send", "mixer-send-room", vec2(0., 60.)),
+        ("track_eq", "mixer-eq-db-0", vec2(0., -18.)),
+        ("effect_mix", "mixer-slot-mix-1", vec2(0., 70.)),
+    ] {
+        // Hold SQLite writer lock so the ride's save stays in flight when Space is pressed.
+        let lock = lock_writer(&d);
+        drag(&mut d, probe, delta);
+        assert!(
+            d.app.pages.saves.active() && d.app.pages.saves.riding,
+            "{label}: ride save should be in flight under writer lock"
+        );
+        d.space();
+        assert!(
+            d.app.pages.saves.play.is_none(),
+            "{label}: Space must not stall behind an in-flight ride save"
+        );
+        d.wait(|s| s.playing);
+        let live = d.pull(4800);
+        d.space();
+        drop(lock);
+        saved(&mut d);
+        compare(&live, &d.reference()[..4800]);
+    }
 }

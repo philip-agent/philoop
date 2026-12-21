@@ -347,78 +347,237 @@ fn agent_sessions_live_under_agents_with_their_own_drafts() {
     assert_eq!(d.app.agent.draft(), ("", 0));
 }
 
+fn front(d: &mut Desktop, pane: crate::fl::Pane) {
+    d.app.show_pane(pane);
+    d.app.fl.bottom.height = Some(if pane == crate::fl::Pane::Mixer {
+        525.
+    } else {
+        180.
+    });
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+}
+
+fn load(d: &mut Desktop, name: &str, to: Pos2) {
+    let from = at(d, &format!("browser-item-{name}"));
+    drag(d, from, to);
+    saved(d);
+}
+
+fn undo(d: &mut Desktop) {
+    let t = super::pages::token(d);
+    d.key(Key::Z, Modifiers::COMMAND);
+    super::pages::settle(d, &t);
+}
+
+fn hear(d: &mut Desktop) {
+    let expected = d.reference();
+    d.space();
+    d.wait(|a| a.playing && !a.pending());
+    compare(&d.pull(4800), &expected[..4800]);
+    d.space();
+}
+
 #[test]
 fn instruments_and_effects_load_by_double_click_or_a_drag_onto_a_window() {
     let mut d = super::untitled::launch();
-    let rack_ids =
-        |d: &Desktop| -> Vec<String> { data(d).view.rack.iter().map(|c| c.id.clone()).collect() };
-    assert_eq!(rack_ids(&d), ["sampler"]);
-    // Instruments lists the empty Sampler. A double-click adds one after
-    // the others, as ADD › Channel › Sampler does.
+    front(&mut d, crate::fl::Pane::Playlist);
     assert!(lists(&mut d, "Sampler"));
     double_click(&mut d, "browser-item-Sampler");
-    d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 2);
-    assert_eq!(rack_ids(&d), ["sampler", "sampler-2"]);
-    // A Sampler dragged onto the Channel rack's first row goes in after it.
-    let rows = &d.app.fl.windows.rect(&Win::ChannelRack).unwrap();
-    let sampler = at(&d, "rack-button-sampler");
-    assert!(rows.contains(sampler));
-    let from = at(&d, "browser-item-Sampler");
-    drag(&mut d, from, sampler);
-    d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 3);
-    assert_eq!(rack_ids(&d), ["sampler", "sampler-3", "sampler-2"]);
-    // Off the windows, a drop loads nothing.
-    let from = at(&d, "browser-item-Sampler");
-    drag(&mut d, from, pos2(600., 400.));
     saved(&mut d);
-    assert_eq!(rack_ids(&d).len(), 3);
-    // An effect dragged onto an FX slot of the Mixer loads there.
+    assert_eq!(data(&d).view.tracks[1].id, "sampler-2");
+    undo(&mut d);
+    let to = d.app.playlist_spot(2, 400.);
+    load(&mut d, "Sampler", to);
+    assert_eq!(data(&d).view.tracks.len(), 2);
+    assert_eq!(d.app.song.as_ref().unwrap().tracks[2].id, "sampler-2");
+    undo(&mut d);
+    load(&mut d, "Sampler", pos2(400., 800.));
+    assert_eq!(data(&d).view.tracks.len(), 1);
+
+    front(&mut d, crate::fl::Pane::Mixer);
+    let empty = at(&d, "mixer-empty");
+    load(&mut d, "Sampler", empty);
+    assert_eq!(data(&d).view.tracks.len(), 2);
+    undo(&mut d);
+    d.app.select_track("backing");
     click(&mut d, "browser-audio effects");
     let slot = at(&d, "mixer-slot-3");
-    let from = at(&d, "browser-item-lowpass");
-    drag(&mut d, from, slot);
-    let master = |d: &Desktop| -> Vec<Option<String>> {
-        data(d)
-            .view
-            .mixer
-            .iter()
-            .find(|m| m.key == "backing")
-            .map(|m| {
-                m.slots
-                    .iter()
-                    .map(|s| s.as_ref().map(|s| s.id.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    d.wait(|a| {
-        !a.pending()
-            && data_of(a)
-                .view
-                .mixer
-                .iter()
-                .any(|m| m.key == "backing" && m.slots.iter().flatten().count() == 1)
-    });
-    assert_eq!(master(&d)[2].as_deref(), Some("lowpass"));
-    // A double-click loads an effect into the selected insert's first
-    // empty slot, as FL Studio's plugin picker does.
+    load(&mut d, "lowpass", slot);
+    assert_eq!(
+        data(&d).view.master.slots[2].as_ref().unwrap().id,
+        "lowpass"
+    );
     double_click(&mut d, "browser-item-gain");
-    d.wait(|a| {
-        !a.pending()
-            && data_of(a)
-                .view
-                .mixer
-                .iter()
-                .any(|m| m.key == "backing" && m.slots.iter().flatten().count() == 2)
+    saved(&mut d);
+    assert_eq!(data(&d).view.master.slots[0].as_ref().unwrap().id, "gain");
+    undo(&mut d);
+    load(&mut d, "gain", slot);
+    assert_eq!(data(&d).view.master.slots[2].as_ref().unwrap().id, "gain");
+    undo(&mut d);
+    undo(&mut d);
+    assert!(data(&d).view.master.slots.iter().all(Option::is_none));
+}
+
+#[test]
+fn pact_and_sampler_drops_replace_only_the_instrument_and_respect_track_kind() {
+    let mut d = super::pages::open();
+    front(&mut d, crate::fl::Pane::Playlist);
+    let library = tempfile::tempdir().unwrap();
+    for (file, source) in [
+        (
+            "pulse.pact",
+            r#"plugin "Pulse" { id: "org.philoop.test.pulse", kind: instrument, voices: 4, tail: 0, }
+          voice { fn render(note: Note) -> (f32, f32) { let y = note.velocity * 0.1; (y, y) } }
+          fn process(l: f32, r: f32) -> (f32, f32) { (l, r) }"#,
+        ),
+        (
+            "half.pact",
+            r#"plugin "Half" { id: "org.philoop.test.half", kind: effect, }
+          fn process(l: f32, r: f32) -> (f32, f32) { (l*0.5, r*0.5) }"#,
+        ),
+    ] {
+        let compiled = philoop_engine::pact::lang::compile(source).unwrap();
+        std::fs::write(
+            library.path().join(file),
+            serde_json::to_vec(&compiled.bundle).unwrap(),
+        )
+        .unwrap();
+    }
+    wav(&library.path().join("Clap.wav"));
+    d.app.add_place(library.path().to_owned());
+    d.frame(vec![]);
+    let to = d.app.playlist_spot(8, 100.);
+    load(&mut d, "pulse.pact", to);
+    assert_eq!(data(&d).view.tracks[7].name, "Pulse");
+    assert_eq!(
+        d.app.song.as_ref().unwrap().tracks[8].id,
+        data(&d).view.tracks[7].id
+    );
+    undo(&mut d);
+    let original = d.reference();
+    let to = d.app.playlist_spot(4, 1200.);
+    load(&mut d, "pulse.pact", to);
+    let keys = &data(&d).view.tracks[3];
+    assert_eq!(keys.instrument.as_ref().unwrap().label, "Pulse");
+    assert_eq!(keys.strip.effects[0].0, "colour");
+    assert_eq!(data(&d).view.clips.len(), 32);
+    assert_ne!(original, d.reference());
+    hear(&mut d);
+    let header = at(&d, "track-keys");
+    load(&mut d, "half.pact", header);
+    assert_eq!(data(&d).view.tracks[3].strip.effects.len(), 2);
+    hear(&mut d);
+    undo(&mut d);
+    load(&mut d, "Clap.wav", header);
+    assert!(data(&d).view.tracks[3]
+        .instrument
+        .as_ref()
+        .unwrap()
+        .sample
+        .is_some());
+    hear(&mut d);
+    undo(&mut d);
+    click(&mut d, "browser-instruments");
+    load(&mut d, "Sampler", header);
+    assert!(data(&d).view.tracks[3].instrument.as_ref().unwrap().sampler);
+    assert_eq!(data(&d).view.clips.len(), 32);
+    hear(&mut d);
+    undo(&mut d);
+    undo(&mut d);
+    assert_eq!(original, d.reference());
+
+    for kind in ["bus", "audio"] {
+        d.app.fl_edit_later(json!({"op":"add_track","kind":kind}));
+        saved(&mut d);
+        let t = super::pages::token(&d);
+        let lane = d.app.playlist_spot(8, 1200.);
+        load(&mut d, "Sampler", lane);
+        assert_eq!(d.app.status, "Instruments go on instrument tracks");
+        assert_eq!(super::pages::token(&d), t);
+        undo(&mut d);
+    }
+}
+
+/// Stop after the worker's last epoch check, before the engine admits the
+/// start. Inspection runs on the same queue, after the worker sends replies.
+fn interrupt_start(
+    d: &mut Desktop,
+    start: impl FnOnce(&mut Desktop),
+    replace: impl FnOnce(&mut Desktop),
+) {
+    let (reached, paused) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    let control = d.app.control.as_ref().unwrap();
+    let epoch = control.epoch();
+    control.before_start_for_test(move || {
+        reached.send(()).unwrap();
+        let _ = release.recv_timeout(Duration::from_secs(15));
     });
-    let slots = master(&d);
-    assert_eq!(slots[0].as_deref(), Some("gain"));
-    assert_eq!(slots[2].as_deref(), Some("lowpass"));
-    // Each load was one edit, undone in turn.
-    let t = super::pages::token(&d);
-    d.key(Key::Z, Modifiers::COMMAND);
-    super::pages::settle(&mut d, &t);
-    assert_eq!(master(&d).iter().flatten().count(), 1);
+    start(d);
+    paused.recv_timeout(Duration::from_secs(15)).unwrap();
+    replace(d);
+    assert!(d.app.control.as_ref().unwrap().epoch() > epoch);
+    resume.send(()).unwrap();
+    d.inspect(|_| ());
+    d.frame(vec![]);
+}
+
+#[test]
+fn double_click_loads_the_sample_while_its_preview_is_starting() {
+    let mut d = super::untitled::launch();
+    let folder = tempfile::tempdir().unwrap();
+    wav(&folder.path().join("Kick.wav"));
+    d.app.probes.folder_path = Some(folder.path().to_owned());
+    click(&mut d, "browser-add-folder");
+    let before = super::pages::token(&d);
+    interrupt_start(
+        &mut d,
+        |d| {
+            click(d, "browser-item-Kick.wav");
+            assert!(d.app.playing_file);
+        },
+        |d| click(d, "browser-item-Kick.wav"),
+    );
+    d.check();
+    super::pages::settle(&mut d, &before);
+    assert!(data(&d).view.tracks[0]
+        .instrument
+        .as_ref()
+        .unwrap()
+        .sample
+        .is_some());
+    assert!(!d.app.playing);
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+}
+
+#[test]
+fn stop_and_play_replace_an_in_flight_song_start() {
+    let mut d = super::pages::open();
+    let expected = d.reference();
+    interrupt_start(&mut d, Desktop::space, |d| {
+        d.space();
+        d.space();
+    });
+    d.check();
+    assert!(d.app.playing && !d.app.playing_file);
+    compare(&d.pull(4800), &expected[..4800]);
+}
+
+#[test]
+fn a_real_wav_error_still_surfaces_when_stop_races_the_preview() {
+    let mut d = super::untitled::launch();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Broken.wav"), b"invalid WAV contents").unwrap();
+    d.app.probes.folder_path = Some(folder.path().to_owned());
+    click(&mut d, "browser-add-folder");
+    interrupt_start(
+        &mut d,
+        |d| click(d, "browser-item-Broken.wav"),
+        |d| d.app.stop(),
+    );
+    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("expected RIFF WAV")));
 }
 
 #[test]
@@ -451,23 +610,71 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
     click(&mut d, "browser-item-Kick 808.wav");
     assert!(d.app.playing && d.app.playing_file);
     d.app.stop();
-    // A double-click loads it into the selected Sampler, as FL Studio's
-    // Enter does.
-    assert_eq!(d.app.fl.channel, "sampler");
+    // Finish the preview click before starting a separate double-click.
+    // A preview can still be settling when the file edit is queued.
+    let ctx = d.app.ctx.clone();
+    let next_click =
+        ctx.input(|i| i.time) + ctx.options(|o| o.input_options.max_double_click_delay);
+    while ctx.input(|i| i.time) <= next_click {
+        d.frame(vec![]);
+    }
+    assert_eq!(d.app.fl.track, "sampler");
+    let t = super::pages::token(&d);
     double_click(&mut d, "browser-item-Kick 808.wav");
-    d.wait(|a| !a.pending() && data_of(a).view.rack[0].sample.is_some());
-    assert_eq!(data(&d).view.rack.len(), 1);
-    // Open in new channel, from its menu, makes another Sampler.
-    right_click(&mut d, "browser-item-Kick 808.wav");
-    click(&mut d, "browser-open-new-channel");
-    d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 2);
-    // Dragged onto the Playlist, a sample becomes an audio clip.
-    let playlist = d.app.fl.windows.rect(&Win::Playlist).unwrap();
-    let piano = d.app.fl.windows.rect(&Win::PianoRoll).unwrap();
-    let spot = pos2((playlist.left() + piano.left()) / 2., playlist.center().y);
-    let from = at(&d, "browser-item-Beat.wav");
-    drag(&mut d, from, spot);
-    d.wait(|a| !a.pending() && data_of(a).view.audio.len() == 1);
+    super::pages::settle(&mut d, &t);
+    assert!(data(&d).view.tracks[0]
+        .instrument
+        .as_ref()
+        .unwrap()
+        .sample
+        .is_some());
+    undo(&mut d);
+    for (key, count, audio) in [
+        ("new-sampler", 2, 0),
+        ("new-audio", 2, 1),
+        ("selected", 1, 0),
+    ] {
+        right_click(&mut d, "browser-item-Kick 808.wav");
+        click(&mut d, &format!("browser-open-{key}"));
+        saved(&mut d);
+        assert_eq!(data(&d).view.tracks.len(), count);
+        assert_eq!(data(&d).view.audio.len(), audio);
+        if audio == 0 {
+            assert!(data(&d).view.tracks[count - 1]
+                .instrument
+                .as_ref()
+                .unwrap()
+                .sample
+                .is_some());
+        }
+        undo(&mut d);
+    }
+    front(&mut d, crate::fl::Pane::Playlist);
+    let refused = d.app.playlist_spot(1, 100.);
+    load(&mut d, "Beat.wav", refused);
+    assert_eq!(d.app.status, "Audio clips go on audio tracks");
+    assert!(data(&d).view.audio.is_empty());
+    let to = d.app.playlist_spot(2, 4000.);
+    load(&mut d, "Beat.wav", to);
+    assert_eq!(data(&d).view.audio.len(), 1);
+    let start = data(&d).view.audio[0].start;
+    assert!(start > 0);
+    let to = d.app.playlist_spot(2, 100.);
+    load(&mut d, "Kick 808.wav", to);
+    assert_eq!(data(&d).view.audio[0].start, 0);
+    assert_eq!(data(&d).view.audio[1].track, data(&d).view.audio[0].track);
+    hear(&mut d);
+    undo(&mut d);
+    let track = data(&d).view.audio[0].track.clone();
+    d.app.select_track(&track);
+    d.app.song_position(start);
+    double_click(&mut d, "browser-item-Kick 808.wav");
+    saved(&mut d);
+    assert_eq!(data(&d).view.audio[1].start, start);
+    assert_eq!(data(&d).view.tracks.len(), 3);
+    undo(&mut d);
+    undo(&mut d);
+
     // Remove from sidebar forgets the folder and leaves it as it was.
     right_click(&mut d, "browser-folder-0");
     click(&mut d, "browser-remove-folder-0");
@@ -486,30 +693,26 @@ fn a_folder_added_to_places_lists_its_audio_to_preview_and_load() {
 }
 
 #[test]
-fn the_current_project_lists_patterns_channels_and_changes() {
+fn the_current_project_lists_tracks_and_changes() {
     let mut d = super::pages::open();
     click(&mut d, "browser-project");
-    for name in ["Patterns", "Channels", "Changes", "Glass", "Pocket", "Pad"] {
+    for name in ["Tracks", "Changes", "Keys", "Kick", "Pad"] {
         assert!(lists(&mut d, name), "{name}");
     }
-    // A click makes a pattern current and selects a channel, and a
-    // double-click opens the Piano roll or the channel's window.
-    click(&mut d, "browser-pattern-pocket");
-    assert_eq!(d.app.fl.pattern, "pocket");
-    click(&mut d, "browser-channel-pad");
-    assert_eq!(d.app.fl.channel, "pad");
-    double_click(&mut d, "browser-channel-pad");
-    assert!(d.app.fl.windows.is_visible(&Win::Channel("pad".into())));
+    click(&mut d, "browser-track-pad");
+    assert_eq!(d.app.fl.track, "pad");
+    double_click(&mut d, "browser-track-pad");
+    assert!(d.app.fl.windows.is_visible(&Win::Instrument("pad".into())));
     // Changes lists this session's edits, newest first.
     assert!(shows(&mut d, "Edits to this song will appear here."));
     let t = super::pages::token(&d);
     d.app
-        .fl_edit(json!({"op":"insert","insert":"5","gain":0.5}));
+        .fl_edit(json!({"op":"track","track":"pad","gain":0.5}));
     super::pages::settle(&mut d, &t);
     assert!(shows(&mut d, "Local edit"));
     // A group folds.
-    click(&mut d, "browser-item-Patterns");
-    assert!(!lists(&mut d, "Pocket"));
+    click(&mut d, "browser-item-Tracks");
+    assert!(!lists(&mut d, "Kick"));
 }
 
 #[test]
@@ -526,13 +729,13 @@ fn ctrl_f_searches_sessions_instruments_the_project_and_places() {
     // Ctrl+F puts the keys in the search field, even with the browser
     // hidden.
     d.key(Key::F8, Modifiers::ALT);
-    assert!(!d.app.fl.browser.open);
+    assert!(!d.app.fl.browser.visible());
     d.key(Key::F, Modifiers::COMMAND);
     d.frame(vec![]);
-    assert!(d.app.fl.browser.open);
+    assert!(d.app.fl.browser.visible());
     d.frame(vec![Input::Text("sampler".into())]);
     assert_eq!(d.app.fl.browser.search, "sampler");
-    // It finds the session, the Sampler category, the song's Sampler channel
+    // It finds the session, the Sampler category, the song's Sampler track
     // and, once the folders are read, the sample deep in Places, each with
     // where it is from.
     d.wait(|a| a.fl.browser.search == "sampler" && !a.opening());
@@ -554,7 +757,7 @@ fn ctrl_f_searches_sessions_instruments_the_project_and_places() {
     assert!(!shows(&mut d, "Lowpass"));
     // A found item loads as it would from its label.
     double_click(&mut d, "browser-item-Sampler");
-    d.wait(|a| !a.pending() && data_of(a).view.rack.len() == 2);
+    d.wait(|a| !a.pending() && data_of(a).view.tracks.len() == 2);
     // Esc in the field clears the search, and the label shows again.
     click(&mut d, "browser-search");
     d.key(Key::Escape, Modifiers::NONE);
@@ -678,7 +881,7 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     };
     let mut d = start(home.path());
     let initial = d.app.fl.browser.rect.width();
-    let beside = d.app.fl.windows.rect(&Win::Playlist).unwrap();
+    let beside = d.app.fl.playlist_rect;
     let edge = at(&d, "browser-edge");
     let y = edge.y;
 
@@ -700,11 +903,10 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     d.motion(pos2(120., y));
     d.frame(vec![]);
     assert!(d.app.fl.browser.collapsed);
-    assert!(d.app.fl.browser.open);
-    assert!(d.app.fl.browser.rect.width() <= 8.);
+    assert!(d.app.fl.browser.rect.width() <= 36.);
     assert!(!d.app.fl.browser.shows_session());
     assert!(!shows(&mut d, "Audio effects"));
-    let expanded = d.app.fl.windows.rect(&Win::Playlist).unwrap();
+    let expanded = d.app.fl.playlist_rect;
     assert!(expanded.left() < beside.left() && expanded.width() > beside.width());
     // Reversing right within the same drag snaps back open at 300, then
     // grows smoothly past 300.
@@ -733,9 +935,8 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     // Collapsed state survives a restart.
     drop(d);
     let mut again = start(home.path());
-    assert!(again.app.fl.browser.open);
     assert!(again.app.fl.browser.collapsed);
-    assert!(again.app.fl.browser.rect.width() <= 8.);
+    assert!(again.app.fl.browser.rect.width() <= 36.);
 
     // Right-clicking the collapsed rail toggles back to the pre-collapse
     // width, and right-clicking again collapses it back, as FL Studio's
@@ -772,20 +973,20 @@ fn dragging_the_browser_snaps_collapses_and_restores_like_fl_studio() {
     assert!(again.app.fl.browser.collapsed);
     again.key(Key::F8, Modifiers::ALT);
     again.frame(vec![]);
-    assert!(again.app.fl.browser.open && !again.app.fl.browser.collapsed);
+    assert!(again.app.fl.browser.visible());
     assert_eq!(again.app.fl.browser.rect.width(), 380.);
     right_click(&mut again, "browser-edge");
     assert!(again.app.fl.browser.collapsed);
     again.key(Key::F, Modifiers::COMMAND);
     again.frame(vec![]);
-    assert!(again.app.fl.browser.open && !again.app.fl.browser.collapsed);
+    assert!(again.app.fl.browser.visible());
     assert_eq!(again.app.fl.browser.rect.width(), 380.);
     // VIEW › Default layout resets collapsed and width.
     right_click(&mut again, "browser-edge");
     assert!(again.app.fl.browser.collapsed);
     menu(&mut again, "VIEW", "default-layout");
     again.frame(vec![]);
-    assert!(again.app.fl.browser.open && !again.app.fl.browser.collapsed);
+    assert!(again.app.fl.browser.visible());
     assert_eq!(again.app.fl.browser.rect.width(), initial);
 }
 
@@ -800,7 +1001,7 @@ fn film_the_browser() {
     answered(
         &mut d,
         "Make the kick punchier",
-        "I raised the **Kick** channel's volume by 2 dB.",
+        "I raised the **Kick** track's volume by 2 dB.",
     );
     d.frame(vec![Input::PointerGone]);
     let mut film = super::pages::motion::Film("browser", 0);

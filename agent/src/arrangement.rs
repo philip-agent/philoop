@@ -1,79 +1,34 @@
-//! File-only authoring operations shared by the desktop, CLI and MCP. They
-//! follow FL Studio's model: channels in the Channel rack play the notes of
-//! patterns, pattern clips place patterns on Playlist tracks and each
-//! channel plays through a mixer insert or Master. Each gesture is one edit
-//! and one Undo.
+//! File-only authoring operations shared by the desktop, CLI and MCP. A
+//! song is laid out like a traditional DAW's: every Playlist track is an
+//! instrument, audio or bus track with its own mixer strip, and Master is
+//! always there. An instrument track plays one instrument, a Sampler or a
+//! PACT instrument, from MIDI clips with notes of their own. Audio tracks
+//! hold audio clips, buses sum what plays into them, and each track outputs
+//! to Master or a bus and sends to buses. Each gesture is one edit and one
+//! Undo.
 use super::*;
-use music::playlist::{self, Channel, ChannelChange, NewChannel, Note, Pattern, Playlist, Sampler};
-use std::collections::BTreeMap;
+use music::playlist::{
+    self, EqChange, Instrument, Kind, NewTrack, Note, Playlist, Sampler, Track, TrackChange,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// FL Studio 2026's mixer has 25 fixed effect slots on each insert (10 shown at once).
+/// FL Studio 2026's mixer has 25 fixed effect slots on each strip (10 shown at once).
 pub(crate) const SLOTS: usize = playlist::FX_SLOTS;
-/// The built-in effects an insert can add.
+/// The built-in effects a strip can add.
 pub(crate) const EFFECTS: [&str; 2] = ["gain", "lowpass"];
 
 /// The first free ID for a name: its letters and digits in lower case,
 /// words joined by hyphens, then "-2", "-3" and so on.
 pub(crate) fn key(name: &str, fallback: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut slug = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.truncate(80);
-    let slug = match slug.trim_end_matches('-') {
-        "" => fallback,
-        s => s,
-    };
-    (1..)
-        .map(|n| match n {
-            1 => slug.to_owned(),
-            _ => format!("{slug}-{n}"),
-        })
-        .find(|id| !taken(id))
-        .unwrap()
+    playlist::slug_id(name, fallback, taken)
 }
 
-/// Whether an ID is taken by a channel, its instrument or its Sampler.
-fn channel_taken(list: &Playlist, score: &Value, id: &str) -> bool {
-    list.channels.contains_key(id)
-        || list.samplers.contains_key(id)
-        || list.panels.contains_key(id)
-        || score["instruments"].get(id).is_some()
-}
-
-/// Whether an ID is taken by a pattern or a pattern clip.
-fn pattern_taken(list: &Playlist, id: &str) -> bool {
-    list.patterns.contains_key(id) || list.placements.contains_key(id)
-}
-
-/// FL Studio's empty project: one empty Sampler named "Sampler" playing
-/// into Master and an empty "Pattern 1", with nothing on the Playlist.
+/// FL Studio's empty project in track form: one instrument track named
+/// "Sampler" holding an empty Sampler, into Master, with no clips.
 pub(crate) fn empty(score: &mut Value) -> Result<()> {
     let mut list = Playlist::default();
-    list.channels
-        .insert("sampler".into(), Channel::new("Sampler", 0));
-    list.samplers.insert(
-        "sampler".into(),
-        Sampler {
-            track: "backing".into(),
-            take: None,
-            frames: 0,
-            ..Default::default()
-        },
-    );
-    let name = list.next_pattern_name();
-    list.patterns.insert(
-        key(&name, "pattern", |_| false),
-        Pattern {
-            name,
-            events: BTreeMap::new(),
-            ..Default::default()
-        },
-    );
+    list.samplers.insert("sampler".into(), Sampler::empty());
+    score["tracks"]["sampler"] = serde_json::to_value(Track::new(Kind::Instrument, "Sampler", 0))?;
     score["playlist"] = serde_json::to_value(list)?;
     Ok(())
 }
@@ -83,7 +38,8 @@ pub(crate) fn empty(score: &mut Value) -> Result<()> {
 pub struct ArrangementEdit {
     pub edits: Vec<Value>,
     pub playable: bool,
-    /// The ID of what the action made: a pattern, pattern clip or effect.
+    /// The ID of what the action made: a track, bus, clip, its notes or an
+    /// effect.
     pub id: Option<String>,
 }
 
@@ -137,38 +93,37 @@ fn wav_peak(path: &Path) -> Result<f64> {
     })
 }
 
-/// A mixer insert: "master" or an insert number from 1 to 500, written as
-/// text or as a number. Returns its score track.
-pub(crate) fn insert_arg(v: &Value) -> Result<String> {
-    let text = match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    };
-    playlist::insert_key(&text)
+/// A track a request names by its ID, or `master` or `backing` for Master
+/// where an operation takes Master.
+pub(crate) fn track_arg<'a>(cmd: &'a Value, key: &str) -> Result<&'a str> {
+    match cmd.get(key) {
+        None | Some(Value::Null) => bail!("Missing {key}"),
+        Some(v) => v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .with_context(|| format!("Name the {key} by its track ID, like \"kick\"")),
+    }
 }
 
-/// A Playlist track number from 1 to 500, written as a number or as text.
-pub(crate) fn track_arg(v: &Value) -> Result<u16> {
-    let n = match v {
-        Value::Number(n) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
-        Value::String(s) => playlist::track_number(s),
-        _ => None,
-    };
-    n.filter(|n| (1..=playlist::TRACKS).contains(n))
-        .with_context(|| format!("Choose a Playlist track from 1 to {}", playlist::TRACKS))
+/// A fixed FX slot, 1 to 25 in a request and 0-based in the score.
+fn slot(cmd: &Value, key: &str) -> Result<usize> {
+    cmd[key]
+        .as_u64()
+        .filter(|&n| (1..=SLOTS as u64).contains(&n))
+        .map(|n| n as usize - 1)
+        .with_context(|| format!("Choose a slot from 1 to {SLOTS}"))
 }
 
-/// The effects on an insert, in order.
-fn chain(score: &Value, insert: &str) -> Result<Vec<String>> {
-    Ok(score["tracks"][insert]
+/// A track's or Master's playing effects, in order.
+fn chain(score: &Value, track: &str) -> Result<Vec<String>> {
+    Ok(score["tracks"][playlist::master_key(track)]
         .get("effects")
         .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
         .transpose()?
         .unwrap_or_default())
 }
 
-/// A built-in effect for an insert with one or two channels. "gain" is a
+/// A built-in effect for a strip with one or two channels. "gain" is a
 /// gain stage and "lowpass" a Colour filter.
 pub(crate) fn effect(kind: &str, stereo: bool) -> Result<Value> {
     let sides: &[(&str, u64)] = if stereo {
@@ -205,8 +160,23 @@ impl ArrangementEdit {
         }
     }
 
+    /// An action that made something with this ID.
+    fn made((id, edits): (String, Vec<Value>), playable: bool) -> Self {
+        Self {
+            edits,
+            playable,
+            id: Some(id),
+        }
+    }
+
     pub fn plan(score: &Value, clock: &music::Clock, cmd: &Value) -> Result<Self> {
         let list = || Playlist::read(score);
+        let bar = || -> Result<u64> { Ok(music::Meter::read(score)?.bar()) };
+        let id = opt::<String>(cmd, "id")?;
+        let id = id.as_deref();
+        let name = opt::<String>(cmd, "name")?;
+        let name = name.as_deref();
+        let sound = custom_voice(score);
         match field(cmd, "op")? {
             "edit_patch" => {
                 let id = field(cmd, "id")?;
@@ -219,38 +189,58 @@ impl ArrangementEdit {
                     true,
                 ))
             }
+            // Bypass or reconnect an effect in place, on a track or Master.
             "route_effect" => {
-                // An insert by number or "master", or a track by its key.
-                let track = match cmd.get("track").or_else(|| cmd.get("insert")) {
-                    Some(Value::String(key)) if score["tracks"].get(key).is_some() => key.clone(),
-                    Some(insert) => insert_arg(insert)?,
-                    None => bail!("Missing track"),
-                };
-                let track = track.as_str();
-                if let Some(slot) = opt::<usize>(cmd, "slot")? {
-                    ensure!(
-                        (1..=SLOTS).contains(&slot),
-                        "Choose a slot from 1 to {SLOTS}"
-                    );
-                    let edits = list()?.toggle_effect_slot_edits(
+                let list = list()?;
+                let track = playlist::master_key(track_arg(cmd, "track")?);
+                ensure!(
+                    track == "backing" || playlist::track_row(score, track).is_ok(),
+                    "Unknown track {track}"
+                );
+                if cmd.get("slot").is_some() {
+                    let edits = list.toggle_effect_slot_edits(
                         score,
                         track,
-                        slot - 1,
+                        slot(cmd, "slot")?,
                         opt::<bool>(cmd, "connected")?,
                     )?;
                     return Ok(Self::edit(edits, true));
                 }
-                let id = field(cmd, "effect")?;
+                let effect = field(cmd, "effect")?;
                 ensure!(
-                    score["tracks"].get(track).is_some() && score["effects"].get(id).is_some(),
-                    "Select a valid track and insert"
+                    score["effects"].get(effect).is_some(),
+                    "Unknown effect {effect}"
                 );
-                let edits = list()?.route_effect(
-                    track,
-                    &chain(score, track)?,
-                    id,
-                    cmd["connected"].as_bool().context("Specify connected")?,
-                )?;
+                let connected = cmd["connected"].as_bool().context("Specify connected")?;
+                let mut edits = vec![];
+                if track == "backing" && connected && !score["tracks"]["backing"].is_object() {
+                    edits.push(json!({"path":["tracks","backing"],"value":{}}));
+                }
+                edits.extend(list.route_effect(track, &chain(score, track)?, effect, connected)?);
+                if connected
+                    && !list
+                        .bypassed
+                        .get(effect)
+                        .is_some_and(|(owner, _)| owner == track)
+                {
+                    let slots = playlist::resolve_slots(score, &list.bypassed, &list.fx, track);
+                    let free = slots
+                        .iter()
+                        .position(Option::is_none)
+                        .context("All FX slots on this track are full")?;
+                    let mix = list.fx.get(effect).map_or(1.0, |m| m.mix);
+                    let mut fx = list.fx.clone();
+                    fx.insert(
+                        effect.to_owned(),
+                        playlist::FxMeta {
+                            slot: free as u8,
+                            mix,
+                        },
+                    );
+                    if fx != list.fx {
+                        edits.push(json!({"path":["playlist","fx"],"value":fx}));
+                    }
+                }
                 Ok(Self::edit(edits, true))
             }
             "arrange" => {
@@ -295,14 +285,14 @@ impl ArrangementEdit {
                 // Like every Playlist edit, it checks that the mix builds
                 // without rendering the whole song first. Only a custom
                 // voice needs the song rendered to check it.
-                Ok(Self::edit(changes, !mixer && !meter && custom_voice(score)))
+                Ok(Self::edit(changes, !mixer && !meter && sound))
             }
             // Like FL Studio, a new tempo keeps everything on its bar.
-            // Pattern clips and markers count ticks and follow by
-            // themselves. Audio clips sit at frames, so each moves to its
-            // beat at the new tempo in the same edit. Audio keeps its length
-            // in frames, as FL Studio leaves audio unstretched. A later
-            // tempo change in the map keeps its own BPM and beat.
+            // MIDI clips and markers count ticks and follow by themselves.
+            // Audio clips sit at frames, so each moves to its beat at the
+            // new tempo in the same edit. Audio keeps its length in frames,
+            // as FL Studio leaves audio unstretched. A later tempo change in
+            // the map keeps its own BPM and beat.
             "tempo" => {
                 let mut map = score.get("tempo").cloned().unwrap_or(json!([[0, 120]]));
                 *map.get_mut(0)
@@ -329,197 +319,131 @@ impl ArrangementEdit {
                         edits.push(json!({"path":["clips",id,"span"],"value":moved}));
                     }
                 }
-                Ok(Self::edit(edits, custom_voice(score)))
+                Ok(Self::edit(edits, sound))
             }
-            // A channel's knobs, light, cut groups and target insert, as one edit.
-            "channel" => {
+            // A track's or Master's name, fader, pan, lights, output, strip
+            // switches, cut groups and swing mix, as one edit.
+            "track" => {
                 let list = list()?;
-                let id = field(cmd, "channel")?;
-                let change = ChannelChange {
+                let track = track_arg(cmd, "track")?;
+                if opt::<bool>(cmd, "reset")? == Some(true) {
+                    ensure!(
+                        cmd.as_object().is_some_and(|m| m.keys().all(|k| matches!(
+                            k.as_str(),
+                            "op" | "token" | "direct" | "track" | "reset"
+                        ))),
+                        "Reset a strip on its own, without other fields"
+                    );
+                    let edits = list.track_reset_edits(score, track)?;
+                    let effects = edits.iter().any(|e| e["path"][0] == "effects");
+                    return Ok(Self::edit(edits, effects));
+                }
+                let change = TrackChange {
                     name: opt(cmd, "name")?,
-                    volume: opt(cmd, "volume")?,
+                    color: opt_nullable(cmd, "color")?,
+                    gain: opt(cmd, "gain")?,
                     pan: opt(cmd, "pan")?,
                     mute: opt(cmd, "mute")?,
                     solo: opt(cmd, "solo")?,
-                    locked: opt(cmd, "locked")?,
-                    color: opt_nullable(cmd, "color")?,
+                    output: opt(cmd, "output")?,
+                    stereo_sep: opt(cmd, "stereo_sep")?,
+                    swap_stereo: opt(cmd, "swap_stereo")?,
+                    invert_phase: opt(cmd, "invert_phase")?,
+                    delay_samples: opt(cmd, "delay_samples")?,
+                    fx_enabled: opt(cmd, "fx_enabled")?,
+                    separator: opt(cmd, "separator")?,
                     cut_self: opt_nullable(cmd, "cut_self")?,
                     cut_by: opt_nullable(cmd, "cut_by")?,
                     swing_mix: opt(cmd, "swing_mix")?,
-                    group: opt_nullable(cmd, "group")?,
                 };
-                let mut edits = list.channel_edits(id, &change)?;
-                let routed = match cmd.get("insert") {
-                    Some(insert) => {
-                        let to = insert_arg(insert)?;
-                        list.route_edits(score, id, &to)?
-                    }
-                    None => vec![],
-                };
-                let playable = !routed.is_empty() && custom_voice(score);
-                edits.extend(routed);
-                Ok(Self::edit(edits, playable))
-            }
-            "delete_channel" => Ok(Self::edit(
-                list()?.delete_channel_edits(score, field(cmd, "channel")?)?,
-                custom_voice(score),
-            )),
-            "clone_channel" => {
-                let list = list()?;
-                let channel = field(cmd, "channel")?;
-                let orig = list.channels.get(channel).context("Unknown channel")?;
-                let id = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => key(&list.clone_channel_name(&orig.name), "channel", |k| {
-                        channel_taken(&list, score, k)
-                    }),
-                };
-                Ok(Self {
-                    edits: list.clone_channel_edits(score, channel, &id)?,
-                    playable: custom_voice(score),
-                    id: Some(id),
-                })
-            }
-            "reorder_channels" => {
-                let list = list()?;
-                let channels: Vec<String> =
-                    serde_json::from_value(cmd["channels"].clone()).context("Expected channels")?;
-                Ok(Self::edit(list.reorder_channels_edits(&channels)?, false))
-            }
-            "solo_channel" => {
-                let list = list()?;
-                let targets: std::collections::BTreeSet<String> =
-                    if let Some(many) = opt::<Vec<String>>(cmd, "channels")? {
-                        many.into_iter().collect()
-                    } else {
-                        std::collections::BTreeSet::from([field(cmd, "channel")?.to_owned()])
-                    };
-                Ok(Self::edit(list.solo_channel_edits(&targets)?, false))
-            }
-            "add_filter_group" => Ok(Self::edit(
-                list()?.add_filter_group_edits(field(cmd, "name")?)?,
-                false,
-            )),
-            "rename_filter_group" => Ok(Self::edit(
-                list()?.rename_filter_group_edits(field(cmd, "from")?, field(cmd, "to")?)?,
-                false,
-            )),
-            "delete_filter_group" => Ok(Self::edit(
-                list()?.delete_filter_group_edits(field(cmd, "name")?)?,
-                false,
-            )),
-            "group_channels" => {
-                let list = list()?;
-                let channels: Vec<String> =
-                    serde_json::from_value(cmd["channels"].clone()).context("Expected channels")?;
-                let group = opt::<String>(cmd, "group")?;
+                ensure!(
+                    change != TrackChange::default(),
+                    "Supply at least one track field to change"
+                );
+                let routed = change.output.is_some();
                 Ok(Self::edit(
-                    list.group_channels_edits(&channels, group.as_deref())?,
+                    list.track_edits(score, track, &change)?,
+                    routed && sound,
+                ))
+            }
+            // Exactly this soloed set. A click on S solos one track alone,
+            // and Ctrl+click adds it to the set or takes it out.
+            "solo" => {
+                let tracks: BTreeSet<String> = opt(cmd, "tracks")?
+                    .context("Supply tracks, the soloed set ([] clears every solo)")?;
+                Ok(Self::edit(playlist::solo_edits(score, &tracks)?, false))
+            }
+            "delete_track" => Ok(Self::edit(
+                list()?.delete_track_edits(score, track_arg(cmd, "track")?)?,
+                sound,
+            )),
+            "clone_track" => Ok(Self::made(
+                list()?.clone_track_edits(score, track_arg(cmd, "track")?, id, name)?,
+                sound,
+            )),
+            "move_track" => {
+                let to = cmd["to"]
+                    .as_u64()
+                    .context("Choose the 0-based position to move it to")?;
+                let to = usize::try_from(to).unwrap_or(usize::MAX);
+                Ok(Self::edit(
+                    playlist::move_track_edits(score, track_arg(cmd, "track")?, to)?,
                     false,
                 ))
             }
-            "new_pattern" => {
-                let list = list()?;
-                let name = opt::<String>(cmd, "name")?;
-                let shown = name.clone().unwrap_or_else(|| list.next_pattern_name());
-                let id = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => key(&shown, "pattern", |k| pattern_taken(&list, k)),
+            // Ctrl+G: a new bus at the first selected track, which each
+            // selected track outputs to.
+            "group_tracks" => {
+                let tracks: Vec<String> =
+                    opt(cmd, "tracks")?.context("Select the tracks to group")?;
+                Ok(Self::made(
+                    list()?.group_tracks_edits(score, &tracks, id, name)?,
+                    sound,
+                ))
+            }
+            "send" => {
+                let remove = opt::<bool>(cmd, "remove")?.unwrap_or(false);
+                let edits = playlist::send_edits(
+                    score,
+                    track_arg(cmd, "track")?,
+                    track_arg(cmd, "to")?,
+                    opt(cmd, "gain")?,
+                    opt(cmd, "pre")?,
+                    remove,
+                )?;
+                Ok(Self::edit(edits, sound))
+            }
+            "track_eq" => {
+                let change = EqChange {
+                    band: opt(cmd, "band")?,
+                    db: opt(cmd, "db")?,
+                    hz: opt(cmd, "hz")?,
+                    width: opt(cmd, "width")?,
+                    eq: opt(cmd, "eq")?,
+                    reset: opt::<bool>(cmd, "reset")?.unwrap_or(false),
                 };
-                Ok(Self {
-                    edits: list.new_pattern_edits(&id, name.as_deref())?,
-                    playable: false,
-                    id: Some(id),
-                })
+                Ok(Self::edit(
+                    playlist::track_eq_edits(score, track_arg(cmd, "track")?, &change)?,
+                    false,
+                ))
             }
-            "rename_pattern" => Ok(Self::edit(
-                list()?.rename_pattern_edits(field(cmd, "pattern")?, field(cmd, "name")?)?,
-                false,
-            )),
-            "pattern" => {
-                let list = list()?;
-                let id = field(cmd, "pattern")?;
-                let p = list.patterns.get(id).context("Unknown pattern")?;
-                let mut edits = vec![];
-                if let Some(name) = opt::<String>(cmd, "name")? {
-                    edits.extend(list.rename_pattern_edits(id, &name)?);
-                }
-                if let Some(color) = opt_nullable::<String>(cmd, "color")? {
-                    if let Some(hex) = &color {
-                        ensure!(playlist::valid_color(hex), "Color must be #RRGGBB");
-                    }
-                    if p.color != color {
-                        let mut e = json!({"path":["playlist","patterns",id,"color"]});
-                        if let Some(hex) = color {
-                            e["value"] = json!(hex);
-                        }
-                        edits.push(e);
-                    }
-                }
-                if let Some(steps) = opt_nullable::<u64>(cmd, "length_steps")? {
-                    if let Some(n) = steps {
-                        ensure!(
-                            (1..=playlist::MAX_PATTERN_STEPS).contains(&n),
-                            "Pattern length must be between 1 and {} steps",
-                            playlist::MAX_PATTERN_STEPS
-                        );
-                    }
-                    if p.length_steps != steps {
-                        let mut e = json!({"path":["playlist","patterns",id,"length_steps"]});
-                        if let Some(n) = steps {
-                            e["value"] = json!(n);
-                        }
-                        edits.push(e);
-                    }
-                }
-                Ok(Self::edit(edits, false))
+            // Logic's pencil: an empty clip a bar long on an instrument track.
+            "add_clip" => {
+                let tick = cmd["tick"].as_u64().context("Expected a tick")?;
+                Ok(Self::made(
+                    list()?.add_clip_edits(
+                        score,
+                        id,
+                        track_arg(cmd, "track")?,
+                        tick,
+                        opt(cmd, "length")?,
+                        name,
+                    )?,
+                    false,
+                ))
             }
-            "split_pattern" => {
-                let list = list()?;
-                let pattern = field(cmd, "pattern")?;
-                let mut taken: std::collections::BTreeSet<String> = list
-                    .patterns
-                    .keys()
-                    .chain(list.placements.keys())
-                    .cloned()
-                    .collect();
-                let mut seq = 0usize;
-                let (created, edits) = list.split_pattern_edits(score, pattern, |prefix| loop {
-                    seq += 1;
-                    let candidate = format!("{pattern}-{prefix}-{seq}");
-                    if taken.insert(candidate.clone()) {
-                        return candidate;
-                    }
-                })?;
-                Ok(Self {
-                    edits,
-                    playable: custom_voice(score),
-                    id: created.into_iter().next(),
-                })
-            }
-            // FL Studio's Clone: a copy of the pattern, placed nowhere yet.
-            "clone_pattern" => {
-                let list = list()?;
-                let pattern = field(cmd, "pattern")?;
-                let original = list.patterns.get(pattern).context("Unknown pattern")?;
-                let id = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => key(&list.clone_name(&original.name), "pattern", |k| {
-                        pattern_taken(&list, k)
-                    }),
-                };
-                Ok(Self {
-                    edits: list.clone_pattern_edits(pattern, &id)?,
-                    playable: false,
-                    id: Some(id),
-                })
-            }
-            "delete_pattern" => Ok(Self::edit(
-                list()?.delete_edits(field(cmd, "pattern")?)?,
-                custom_voice(score),
-            )),
-            // Draw, move, resize and erase notes of a pattern as one edit.
-            // Every clip of the pattern plays them.
+            // Draw, move, resize and erase notes of a clip as one edit. Its
+            // linked copies play them too.
             "notes" => {
                 let set: BTreeMap<String, Note> = opt(cmd, "set")?.unwrap_or_default();
                 let remove: Vec<String> = opt(cmd, "remove")?.unwrap_or_default();
@@ -528,59 +452,66 @@ impl ArrangementEdit {
                     "Supply notes to set or remove"
                 );
                 Ok(Self::edit(
-                    list()?.note_edits(field(cmd, "pattern")?, &set, &remove)?,
-                    custom_voice(score),
+                    list()?.note_edits(field(cmd, "clip")?, &set, &remove)?,
+                    sound,
                 ))
             }
-            "place" => {
-                let list = list()?;
-                let pattern = field(cmd, "pattern")?;
-                let track = track_arg(cmd.get("track").context("Missing track")?)?;
-                let tick = cmd["tick"].as_u64().context("Expected a tick")?;
-                let id = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => {
-                        // Room for the number within an ID's 96 bytes.
-                        let mut end = pattern.len().min(80);
-                        while !pattern.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        let base = &pattern[..end];
-                        (1..)
-                            .map(|n| format!("{base}.{n}"))
-                            .find(|k| !pattern_taken(&list, k))
-                            .unwrap()
-                    }
-                };
-                Ok(Self {
-                    edits: list.place_edits(&id, pattern, track, tick)?,
-                    playable: custom_voice(score),
-                    id: Some(id),
-                })
+            "clip" => {
+                let color = opt_nullable::<String>(cmd, "color")?;
+                ensure!(
+                    name.is_some() || color.is_some(),
+                    "Supply the clip's name or color"
+                );
+                Ok(Self::edit(
+                    list()?.clip_edits(
+                        field(cmd, "clip")?,
+                        name,
+                        color.as_ref().map(Option::as_deref),
+                    )?,
+                    false,
+                ))
             }
+            // Ctrl+D, Shift+drag and Ctrl+B copy a clip with notes of its
+            // own. Ctrl+Alt+D makes a linked copy that shares them.
+            "duplicate_clip" => {
+                let track = opt::<String>(cmd, "track")?;
+                Ok(Self::made(
+                    list()?.duplicate_clip_edits(
+                        score,
+                        field(cmd, "clip")?,
+                        id,
+                        opt(cmd, "tick")?,
+                        track.as_deref(),
+                        opt::<bool>(cmd, "linked")?.unwrap_or(false),
+                        bar()?,
+                    )?,
+                    sound,
+                ))
+            }
+            "unlink_clip" => Ok(Self::made(
+                list()?.unlink_clip_edits(field(cmd, "clip")?, id)?,
+                false,
+            )),
             "move_clip" => {
                 let tick = opt::<u64>(cmd, "tick")?;
-                let track = cmd.get("track").map(track_arg).transpose()?;
+                let track = opt::<String>(cmd, "track")?;
                 ensure!(
                     tick.is_some() || track.is_some(),
                     "Supply a tick, a track or both"
                 );
                 Ok(Self::edit(
-                    list()?.move_edits(field(cmd, "placement")?, tick, track)?,
-                    custom_voice(score),
+                    list()?.move_clip_edits(score, field(cmd, "clip")?, tick, track.as_deref())?,
+                    sound,
                 ))
             }
             "delete_clip" => Ok(Self::edit(
-                list()?.delete_clip_edits(field(cmd, "placement")?)?,
-                custom_voice(score),
+                list()?.delete_clip_edits(field(cmd, "clip")?)?,
+                sound,
             )),
             "trim_clip" => {
                 let list = list()?;
-                let placement = field(cmd, "placement")?;
-                let old = list
-                    .placements
-                    .get(placement)
-                    .context("Unknown pattern clip")?;
+                let clip = field(cmd, "clip")?;
+                let old = list.placements.get(clip).context("Unknown clip")?;
                 let tick = opt::<u64>(cmd, "tick")?.unwrap_or(old.tick);
                 let offset = opt::<u64>(cmd, "offset")?.unwrap_or(old.offset);
                 let length = match opt_nullable::<u64>(cmd, "length")? {
@@ -588,652 +519,63 @@ impl ArrangementEdit {
                     None => old.length,
                 };
                 Ok(Self::edit(
-                    list.trim_clip_edits(placement, tick, offset, length)?,
-                    custom_voice(score),
+                    list.trim_clip_edits(clip, tick, offset, length)?,
+                    sound,
                 ))
             }
             "slice_clip" => {
-                let list = list()?;
-                let placement = field(cmd, "placement")?;
                 let tick = cmd["tick"].as_u64().context("Expected a tick")?;
-                let bar = music::Meter::read(score)?.bar();
-                let right_id = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => {
-                        let base = &list
-                            .placements
-                            .get(placement)
-                            .context("Unknown pattern clip")?
-                            .pattern;
-                        (1..)
-                            .map(|n| format!("{base}.{n}"))
-                            .find(|k| !pattern_taken(&list, k))
-                            .unwrap()
-                    }
-                };
-                Ok(Self {
-                    edits: list.slice_clip_edits(placement, bar, tick, &right_id)?,
-                    playable: custom_voice(score),
-                    id: Some(right_id),
-                })
+                Ok(Self::made(
+                    list()?.slice_clip_edits(field(cmd, "clip")?, bar()?, tick, id)?,
+                    sound,
+                ))
             }
             "mute_clip" => {
-                let list = list()?;
-                let placement = field(cmd, "placement")?;
                 let mute = cmd["mute"].as_bool().context("Specify mute")?;
                 Ok(Self::edit(
-                    list.mute_clip_edits(placement, mute)?,
-                    custom_voice(score),
+                    list()?.mute_clip_edits(field(cmd, "clip")?, mute)?,
+                    sound,
                 ))
             }
             "slip_clip" => {
-                let list = list()?;
-                let placement = field(cmd, "placement")?;
                 let delta = cmd["delta"].as_i64().context("Expected delta ticks")?;
-                let bar = music::Meter::read(score)?.bar();
                 Ok(Self::edit(
-                    list.slip_clip_edits(placement, bar, delta)?,
-                    custom_voice(score),
+                    list()?.slip_clip_edits(field(cmd, "clip")?, bar()?, delta)?,
+                    sound,
                 ))
             }
             "group_clips" => {
-                let list = list()?;
-                let placements = opt::<Vec<String>>(cmd, "placements")?.unwrap_or_default();
+                let clips = opt::<Vec<String>>(cmd, "clips")?.unwrap_or_default();
                 let audio = opt::<Vec<String>>(cmd, "audio")?.unwrap_or_default();
-                ensure!(
-                    !placements.is_empty() || !audio.is_empty(),
-                    "Choose clips to group or ungroup"
-                );
-                let group = opt_nullable::<String>(cmd, "group")?.unwrap_or(None);
-                if let Some(g) = &group {
-                    ensure!(!g.trim().is_empty(), "Group name cannot be empty");
-                }
-                let mut edits = vec![];
-                for id in placements {
-                    let pl = list.placements.get(&id).context("Unknown pattern clip")?;
-                    if pl.group != group {
-                        let mut e = json!({"path":["playlist","placements",id,"group"]});
-                        if let Some(g) = &group {
-                            e["value"] = json!(g);
-                        }
-                        edits.push(e);
-                    }
-                }
-                for id in audio {
-                    let clip = score["clips"].get(&id).context("Unknown audio clip")?;
-                    let old = clip.get("group").and_then(Value::as_str).map(str::to_owned);
-                    if old != group {
-                        let mut e = json!({"path":["clips",id,"group"]});
-                        if let Some(g) = &group {
-                            e["value"] = json!(g);
-                        }
-                        edits.push(e);
-                    }
-                }
-                Ok(Self::edit(edits, false))
+                let group = opt_nullable::<String>(cmd, "group")?.flatten();
+                Ok(Self::edit(
+                    list()?.group_clips_edits(score, &clips, &audio, group.as_deref())?,
+                    false,
+                ))
             }
+            // Ctrl+J: one new clip with notes of its own.
             "merge_clips" => {
-                let list = list()?;
-                let placements: Vec<String> = serde_json::from_value(cmd["placements"].clone())
-                    .context("Expected placements")?;
-                let bar = music::Meter::read(score)?.bar();
-                let first_pat = placements
-                    .first()
-                    .and_then(|id| list.placements.get(id))
-                    .and_then(|pl| list.patterns.get(&pl.pattern))
-                    .context("Unknown pattern clip")?;
-                let pid = match opt::<String>(cmd, "pattern_id")? {
-                    Some(id) => id,
-                    None => key(&list.clone_name(&first_pat.name), "pattern", |k| {
-                        pattern_taken(&list, k)
-                    }),
-                };
-                let cid = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => (1..)
-                        .map(|n| format!("{pid}.{n}"))
-                        .find(|k| !pattern_taken(&list, k) && k != &pid)
-                        .unwrap(),
-                };
-                Ok(Self {
-                    edits: list.merge_patterns_edits(&placements, bar, &pid, &cid)?,
-                    playable: custom_voice(score),
-                    id: Some(cid),
-                })
-            }
-            "track" => {
-                let list = list()?;
-                let n = track_arg(cmd.get("track").context("Missing track")?)?;
-                let k = n.to_string();
-                let old = list.tracks.get(&k).cloned().unwrap_or_default();
-                let mut next = old.clone();
-                if let Some(name) = opt_nullable::<String>(cmd, "name")? {
-                    if let Some(s) = &name {
-                        ensure!(!s.trim().is_empty(), "A track needs a name");
-                    }
-                    next.name = name;
-                }
-                if let Some(mute) = opt::<bool>(cmd, "mute")? {
-                    next.mute = mute;
-                }
-                if let Some(locked) = opt::<bool>(cmd, "locked")? {
-                    next.locked = locked;
-                }
-                if let Some(color) = opt_nullable::<String>(cmd, "color")? {
-                    if let Some(hex) = &color {
-                        ensure!(playlist::valid_color(hex), "Color must be #RRGGBB");
-                    }
-                    next.color = color;
-                }
-                if let Some(lock) = opt_nullable::<String>(cmd, "lock_to_content")? {
-                    if let Some(pid) = &lock {
-                        ensure!(list.patterns.contains_key(pid), "Unknown pattern {pid}");
-                    }
-                    next.lock_to_content = lock;
-                }
-                let edits = if next == old {
-                    vec![]
-                } else if next == playlist::Track::default() {
-                    vec![json!({"path":["playlist","tracks",k]})]
-                } else {
-                    vec![json!({"path":["playlist","tracks",k],"value":next})]
-                };
-                Ok(Self::edit(edits, false))
-            }
-            "solo_track" => {
-                let list = list()?;
-                let n = track_arg(cmd.get("track").context("Missing track")?)?;
-                Ok(Self::edit(list.solo_track_edits(score, n)?, false))
-            }
-            "reorder_tracks" => {
-                let map: BTreeMap<u16, u16> =
-                    if let Some(m) = opt::<BTreeMap<u16, u16>>(cmd, "map")? {
-                        m
-                    } else {
-                        let from = track_arg(cmd.get("from").context("Missing from")?)?;
-                        let to = track_arg(cmd.get("to").context("Missing to")?)?;
-                        let mut m = BTreeMap::new();
-                        if from < to {
-                            for n in (from + 1)..=to {
-                                m.insert(n, n - 1);
-                            }
-                            m.insert(from, to);
-                        } else if from > to {
-                            for n in to..from {
-                                m.insert(n, n + 1);
-                            }
-                            m.insert(from, to);
-                        }
-                        m
-                    };
-                Ok(Self::edit(
-                    playlist::remap_playlist_tracks_edits(score, &map)?,
-                    false,
+                let clips: Vec<String> = opt(cmd, "clips")?.context("Expected clips")?;
+                Ok(Self::made(
+                    list()?.merge_clips_edits(&clips, bar()?, id)?,
+                    sound,
                 ))
             }
-            // FL Studio's Make unique: the clip gets its own copy of its
-            // pattern, so its notes can change alone.
-            "make_unique" => {
-                let list = list()?;
-                let placement = field(cmd, "placement")?;
-                let pattern = list
-                    .placements
-                    .get(placement)
-                    .and_then(|p| list.patterns.get(&p.pattern))
-                    .context("Unknown pattern clip")?;
-                let id = match opt::<String>(cmd, "id")? {
-                    Some(id) => id,
-                    None => key(&list.clone_name(&pattern.name), "pattern", |k| {
-                        pattern_taken(&list, k)
-                    }),
-                };
-                Ok(Self {
-                    edits: list.make_unique_edits(placement, &id)?,
-                    playable: false,
-                    id: Some(id),
-                })
-            }
-            // A mixer insert's name, fader, pan, DSP toggles and layout flags.
-            // An insert that has never changed is created.
-            "insert" => {
-                let key = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                if opt::<bool>(cmd, "reset")? == Some(true) {
-                    let list = list()?;
-                    let mut edits = vec![];
-                    let row = &score["tracks"][&key];
-                    let mut dropped_fx = std::collections::BTreeSet::new();
-                    for id in row["effects"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                    {
-                        dropped_fx.insert(id.to_owned());
-                    }
-                    let mut bypassed = list.bypassed.clone();
-                    bypassed.retain(|fx, (t, _)| {
-                        if t == &key {
-                            dropped_fx.insert(fx.clone());
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    let mut fx_meta = list.fx.clone();
-                    for fx in &dropped_fx {
-                        fx_meta.remove(fx);
-                        edits.push(json!({"path":["effects",fx]}));
-                    }
-                    if bypassed != list.bypassed {
-                        let mut e = json!({"path":["playlist","bypassed"]});
-                        if !bypassed.is_empty() {
-                            e["value"] = json!(bypassed);
-                        }
-                        edits.push(e);
-                    }
-                    if fx_meta != list.fx {
-                        let mut e = json!({"path":["playlist","fx"]});
-                        if !fx_meta.is_empty() {
-                            e["value"] = json!(fx_meta);
-                        }
-                        edits.push(e);
-                    }
-                    let mut clean = serde_json::Map::new();
-                    if let Some(inst) = row.get("instruments") {
-                        clean.insert("instruments".into(), inst.clone());
-                    }
-                    if row.is_object() {
-                        edits.push(json!({"path":["tracks",key],"value":Value::Object(clean)}));
-                    }
-                    return Ok(Self::edit(edits, !dropped_fx.is_empty()));
-                }
-                let mut fields = serde_json::Map::new();
-                let mut removes = vec![];
-                if let Some(name) = opt_nullable::<String>(cmd, "name")? {
-                    match name {
-                        Some(n) => {
-                            ensure!(!n.trim().is_empty(), "An insert needs a name");
-                            fields.insert("name".into(), json!(n));
-                        }
-                        None => removes.push("name"),
-                    }
-                }
-                if let Some(gain) = opt::<f64>(cmd, "gain")? {
-                    ensure!(gain.is_finite() && gain >= 0., "Choose a gain of 0 or more");
-                    fields.insert("gain".into(), json!(gain));
-                }
-                if let Some(pan) = opt::<f64>(cmd, "pan")? {
-                    ensure!(
-                        pan.is_finite() && pan.abs() <= 1.,
-                        "Choose a pan from -1 to 1"
-                    );
-                    fields.insert("pan".into(), json!(pan));
-                }
-                if let Some(sep) = opt::<f64>(cmd, "stereo_sep")? {
-                    ensure!(
-                        sep.is_finite() && sep.abs() <= 1.,
-                        "Choose a stereo separation from -1 to 1"
-                    );
-                    fields.insert("stereo_sep".into(), json!(sep));
-                }
-                if let Some(delay) = opt::<u32>(cmd, "delay_samples")? {
-                    ensure!(
-                        delay <= playlist::MAX_DELAY_SAMPLES,
-                        "Delay cannot exceed {} samples",
-                        playlist::MAX_DELAY_SAMPLES
-                    );
-                    fields.insert("delay_samples".into(), json!(delay));
-                }
-                if let Some(dock) = opt::<playlist::Dock>(cmd, "dock")? {
-                    fields.insert("dock".into(), json!(dock));
-                }
-                if let Some(color) = opt_nullable::<String>(cmd, "color")? {
-                    match color {
-                        Some(hex) => {
-                            ensure!(playlist::valid_color(&hex), "Color must be #RRGGBB");
-                            fields.insert("color".into(), json!(hex));
-                        }
-                        None => removes.push("color"),
-                    }
-                }
-                if let Some(eq) = opt::<[playlist::EqBand; 3]>(cmd, "eq")? {
-                    fields.insert("eq".into(), json!(eq));
-                }
-                for flag in [
-                    "mute",
-                    "solo",
-                    "locked",
-                    "separator",
-                    "fx_enabled",
-                    "swap_stereo",
-                    "invert_phase",
-                ] {
-                    if let Some(on) = opt::<bool>(cmd, flag)? {
-                        fields.insert(flag.into(), json!(on));
-                    }
-                }
-                ensure!(
-                    !fields.is_empty() || !removes.is_empty(),
-                    "Supply at least one insert field to change"
-                );
-                let row = &score["tracks"][&key];
-                let mut edits: Vec<Value> = if row.is_object() {
-                    let mut e: Vec<Value> = fields
-                        .into_iter()
-                        .filter(|(field, value)| row.get(field) != Some(value))
-                        .map(|(field, value)| json!({"path":["tracks",key,field],"value":value}))
-                        .collect();
-                    for rem in removes {
-                        if row.get(rem).is_some() {
-                            e.push(json!({"path":["tracks",key,rem]}));
-                        }
-                    }
-                    e
-                } else if !fields.is_empty() {
-                    vec![json!({"path":["tracks",key],"value":fields})]
-                } else {
-                    vec![]
-                };
-                if let Ok(n) = key.parse::<u16>() {
-                    let list = list()?;
-                    if n > list.inserts {
-                        edits.push(json!({"path":["playlist","inserts"],"value":n}));
-                    }
-                }
-                Ok(Self::edit(edits, false))
-            }
-            "solo_insert" => {
-                let list = list()?;
-                let owners: std::collections::BTreeSet<String> =
-                    if let Some(many) = cmd.get("inserts").and_then(Value::as_array) {
-                        many.iter()
-                            .map(insert_arg)
-                            .collect::<Result<std::collections::BTreeSet<_>>>()?
-                    } else {
-                        std::collections::BTreeSet::from([insert_arg(
-                            cmd.get("insert").context("Missing insert")?,
-                        )?])
-                    };
-                let alt = opt::<bool>(cmd, "alt")?.unwrap_or(false);
-                Ok(Self::edit(
-                    playlist::solo_insert_edits(
-                        score,
-                        &list.solo_inserts,
-                        &list.solo_insert_owners,
-                        &owners,
-                        alt,
-                    )?,
-                    false,
-                ))
-            }
-            "route_insert" => {
-                let src = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let mode = field(cmd, "mode")?;
-                let mut edits = vec![];
-                if mode == "unroute_incoming" {
-                    if let Some(tracks) = score["tracks"].as_object() {
-                        for (other, _) in tracks {
-                            if other == "backing" || other == &src {
-                                continue;
-                            }
-                            let mut sends = playlist::insert_sends(score, other);
-                            if sends.remove(&src).is_some() {
-                                edits.push(json!({"path":["tracks",other,"sends"],"value":sends}));
-                            }
-                        }
-                    }
-                    return Ok(Self::edit(edits, false));
-                }
-                ensure!(src != "backing", "Master cannot send to other inserts");
-                if mode == "reset" {
-                    if score["tracks"][&src].get("sends").is_some() {
-                        edits.push(json!({"path":["tracks",src,"sends"]}));
-                    }
-                    return Ok(Self::edit(edits, false));
-                }
-                let dst = insert_arg(cmd.get("target").context("Missing target")?)?;
-                let gain = opt::<f64>(cmd, "gain")?.unwrap_or(1.0);
-                ensure!(
-                    gain.is_finite() && gain >= 0.0,
-                    "Send gain must be non-negative"
-                );
-                let mut sends = playlist::insert_sends(score, &src);
-                match mode {
-                    "send" => {
-                        ensure!(
-                            !playlist::would_cycle(score, &src, &dst),
-                            "Routing {src} to {dst} would create a cycle"
-                        );
-                        sends.insert(dst.clone(), gain);
-                    }
-                    "only" => {
-                        ensure!(
-                            !playlist::would_cycle(score, &src, &dst),
-                            "Routing {src} to {dst} would create a cycle"
-                        );
-                        sends.clear();
-                        sends.insert(dst.clone(), gain);
-                    }
-                    "sidechain" => {
-                        ensure!(
-                            !playlist::would_cycle(score, &src, &dst),
-                            "Routing {src} to {dst} would create a cycle"
-                        );
-                        sends.insert(dst.clone(), 0.0);
-                    }
-                    "sidechain_only" => {
-                        ensure!(
-                            !playlist::would_cycle(score, &src, &dst),
-                            "Routing {src} to {dst} would create a cycle"
-                        );
-                        sends.clear();
-                        sends.insert(dst.clone(), 0.0);
-                    }
-                    "remove" => {
-                        sends.remove(&dst);
-                    }
-                    _ => bail!(
-                        "Choose mode send, only, sidechain, sidechain_only, remove, reset or unroute_incoming"
-                    ),
-                }
-                if dst != "backing" && !score["tracks"][&dst].is_object() {
-                    edits.push(json!({"path":["tracks",dst],"value":{}}));
-                }
-                let default_sends = sends.len() == 1 && sends.get("backing").copied() == Some(1.0);
-                if !score["tracks"][&src].is_object() {
-                    if !default_sends {
-                        edits.push(json!({"path":["tracks",src],"value":{"sends":sends}}));
-                    }
-                } else if default_sends {
-                    if score["tracks"][&src].get("sends").is_some() {
-                        edits.push(json!({"path":["tracks",src,"sends"]}));
-                    }
-                } else {
-                    edits.push(json!({"path":["tracks",src,"sends"],"value":sends}));
-                }
-                Ok(Self::edit(edits, false))
-            }
-            "insert_eq" => {
-                let key = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let row = &score["tracks"][&key];
-                if opt::<bool>(cmd, "reset")? == Some(true) {
-                    let edits = if row.get("eq").is_some() {
-                        vec![json!({"path":["tracks",key,"eq"]})]
-                    } else {
-                        vec![]
-                    };
-                    return Ok(Self::edit(edits, false));
-                }
-                let mut bands = if let Some(all) = opt::<[playlist::EqBand; 3]>(cmd, "eq")? {
-                    all
-                } else {
-                    let mut b = playlist::track_eq(row)?;
-                    let idx = cmd["band"]
-                        .as_u64()
-                        .filter(|&i| i < 3)
-                        .context("Choose EQ band 0, 1 or 2")?
-                        as usize;
-                    if let Some(db) = opt::<f64>(cmd, "db")? {
-                        b[idx].db = db;
-                    }
-                    if let Some(hz) = opt::<f64>(cmd, "hz")? {
-                        b[idx].hz = hz;
-                    }
-                    if let Some(width) = opt::<f64>(cmd, "width")? {
-                        b[idx].width = width;
-                    }
-                    b
-                };
-                for b in &mut bands {
-                    ensure!(
-                        b.db.is_finite()
-                            && b.db.abs() <= playlist::EQ_MAX_DB
-                            && b.hz.is_finite()
-                            && (playlist::EQ_MIN_HZ..=playlist::EQ_MAX_HZ).contains(&b.hz)
-                            && b.width.is_finite()
-                            && (0.0..=1.0).contains(&b.width),
-                        "EQ parameter out of range"
-                    );
-                }
-                let edits = if row.is_object() {
-                    if bands == playlist::EqBand::defaults() {
-                        if row.get("eq").is_some() {
-                            vec![json!({"path":["tracks",key,"eq"]})]
-                        } else {
-                            vec![]
-                        }
-                    } else {
-                        vec![json!({"path":["tracks",key,"eq"],"value":bands})]
-                    }
-                } else if bands != playlist::EqBand::defaults() {
-                    vec![json!({"path":["tracks",key],"value":{"eq":bands}})]
-                } else {
-                    vec![]
-                };
-                Ok(Self::edit(edits, false))
-            }
-            "insert_mixer_tracks" => {
-                let list = list()?;
-                let at = cmd["at"].as_u64().context("Expected position at")? as u16;
-                let add = opt::<u16>(cmd, "count")?.unwrap_or(1);
-                Ok(Self::edit(
-                    playlist::insert_mixer_tracks_edits(score, list.inserts, at, add)?,
-                    false,
-                ))
-            }
-            "delete_mixer_tracks" => {
-                let list = list()?;
-                let indices: Vec<u16> =
-                    serde_json::from_value(cmd["inserts"].clone()).context("Expected inserts")?;
-                Ok(Self::edit(
-                    playlist::delete_mixer_tracks_edits(score, list.inserts, &indices)?,
-                    false,
-                ))
-            }
-            "reorder_inserts" => {
-                let list = list()?;
-                let indices: Vec<u16> =
-                    serde_json::from_value(cmd["inserts"].clone()).context("Expected inserts")?;
-                let delta = cmd["delta"].as_i64().context("Expected delta")? as i32;
-                Ok(Self::edit(
-                    playlist::reorder_inserts_edits(score, list.inserts, &indices, delta)?,
-                    false,
-                ))
-            }
-            "trim_inserts" => {
-                let list = list()?;
-                Ok(Self::edit(
-                    playlist::trim_unused_inserts_edits(score, list.inserts)?,
-                    false,
-                ))
-            }
-            "set_inserts" => {
-                let list = list()?;
-                let count = cmd["count"].as_u64().context("Expected count")? as u16;
-                ensure!(
-                    (1..=playlist::INSERTS as u16).contains(&count),
-                    "Insert count must be between 1 and {}",
-                    playlist::INSERTS
-                );
-                let edits = if count == list.inserts {
-                    vec![]
-                } else if count < list.inserts {
-                    let drop: Vec<u16> = ((count + 1)..=list.inserts).collect();
-                    playlist::delete_mixer_tracks_edits(score, list.inserts, &drop)?
-                } else {
-                    let mut e = json!({"path":["playlist","inserts"]});
-                    if count != playlist::DEFAULT_INSERTS {
-                        e["value"] = json!(count);
-                    }
-                    vec![e]
-                };
-                Ok(Self::edit(edits, false))
-            }
-            "move_effect" => {
-                let list = list()?;
-                let key = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let from = cmd["from"]
-                    .as_u64()
-                    .filter(|&n| (1..=SLOTS as u64).contains(&n))
-                    .with_context(|| format!("Choose slot from 1 to {SLOTS}"))?
-                    as usize
-                    - 1;
-                let to = cmd["to"]
-                    .as_u64()
-                    .filter(|&n| (1..=SLOTS as u64).contains(&n))
-                    .with_context(|| format!("Choose slot from 1 to {SLOTS}"))?
-                    as usize
-                    - 1;
-                Ok(Self::edit(
-                    list.move_effect_slot_edits(score, &key, from, to)?,
-                    true,
-                ))
-            }
+            "move_effect" => Ok(Self::edit(
+                list()?.move_effect_slot_edits(
+                    score,
+                    track_arg(cmd, "track")?,
+                    slot(cmd, "from")?,
+                    slot(cmd, "to")?,
+                )?,
+                true,
+            )),
             "effect_mix" => {
-                let list = list()?;
-                let id = field(cmd, "effect")?;
-                ensure!(score["effects"].get(id).is_some(), "Unknown effect {id}");
                 let mix = cmd["mix"]
                     .as_f64()
-                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
                     .context("Choose an FX mix from 0 to 1")?;
-                let mut fx = list.fx.clone();
-                if let Some(meta) = fx.get_mut(id) {
-                    if meta.mix == mix {
-                        return Ok(Self::edit(vec![], false));
-                    }
-                    meta.mix = mix;
-                } else {
-                    // Find which track holds this effect so we preserve its resolved slot.
-                    let mut slot = 0usize;
-                    let mut found = false;
-                    for tid in score["tracks"]
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|m| m.keys().map(String::as_str))
-                        .chain(["backing"])
-                    {
-                        let slots = playlist::resolve_slots(score, &list.bypassed, &list.fx, tid);
-                        if let Some(pos) = slots
-                            .iter()
-                            .position(|s| s.as_ref().is_some_and(|(eid, _, _)| eid == id))
-                        {
-                            slot = pos;
-                            found = true;
-                            break;
-                        }
-                    }
-                    ensure!(found, "Effect {id} is not on any insert");
-                    fx.insert(
-                        id.to_owned(),
-                        playlist::FxMeta {
-                            slot: slot as u8,
-                            mix,
-                        },
-                    );
-                }
                 Ok(Self::edit(
-                    vec![json!({"path":["playlist","fx"],"value":fx})],
+                    list()?.effect_mix_edits(score, field(cmd, "effect")?, mix)?,
                     false,
                 ))
             }
@@ -1271,20 +613,14 @@ impl ArrangementEdit {
             }
             // Take an effect out of its slot and the song, as FL Studio's
             // Delete does. Undo puts it back.
-            "remove_effect" => {
-                let list = list()?;
-                let key = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let slot = cmd["slot"]
-                    .as_u64()
-                    .filter(|&n| (1..=SLOTS as u64).contains(&n))
-                    .with_context(|| format!("Choose a slot from 1 to {SLOTS}"))?
-                    as usize
-                    - 1;
-                Ok(Self::edit(
-                    list.remove_effect_slot_edits(score, &key, slot)?,
-                    true,
-                ))
-            }
+            "remove_effect" => Ok(Self::edit(
+                list()?.remove_effect_slot_edits(
+                    score,
+                    track_arg(cmd, "track")?,
+                    slot(cmd, "slot")?,
+                )?,
+                true,
+            )),
             _ => bail!("Expected a Playlist edit"),
         }
     }
@@ -1297,44 +633,27 @@ pub const PLANNED: &[&str] = &[
     "route_effect",
     "arrange",
     "tempo",
-    "channel",
-    "delete_channel",
-    "clone_channel",
-    "reorder_channels",
-    "solo_channel",
-    "add_filter_group",
-    "rename_filter_group",
-    "delete_filter_group",
-    "group_channels",
-    "new_pattern",
-    "rename_pattern",
-    "pattern",
-    "clone_pattern",
-    "delete_pattern",
-    "split_pattern",
+    "track",
+    "solo",
+    "delete_track",
+    "clone_track",
+    "move_track",
+    "group_tracks",
+    "send",
+    "track_eq",
+    "add_clip",
     "notes",
-    "place",
+    "clip",
+    "duplicate_clip",
+    "unlink_clip",
     "move_clip",
+    "delete_clip",
     "trim_clip",
     "slice_clip",
     "mute_clip",
     "slip_clip",
     "group_clips",
     "merge_clips",
-    "delete_clip",
-    "make_unique",
-    "track",
-    "solo_track",
-    "reorder_tracks",
-    "insert",
-    "solo_insert",
-    "route_insert",
-    "insert_eq",
-    "insert_mixer_tracks",
-    "delete_mixer_tracks",
-    "reorder_inserts",
-    "trim_inserts",
-    "set_inserts",
     "move_effect",
     "effect_mix",
     "remove_effect",
@@ -1343,9 +662,12 @@ pub const PLANNED: &[&str] = &[
 ];
 
 /// The Playlist operations that bring in a file or read the song's files,
-/// and reversal. Together with `PLANNED` they are every Playlist edit.
+/// reversal and the plugin edits, which read a PACT bundle. Together with
+/// `PLANNED` they are every Playlist edit. A new track is among them, since
+/// its sample or PACT bundle comes into the song's folder.
 pub const FILED: &[&str] = &[
-    "add_channel",
+    "add_track",
+    "instrument",
     "load_sample",
     "sampler",
     "add_effect",
@@ -1356,35 +678,12 @@ pub const FILED: &[&str] = &[
     "plugin_view",
 ];
 
-/// The fields each FL Studio operation takes, besides op, token and the
+/// The fields each Playlist operation takes, besides op, token and the
 /// desktop's direct flag.
 pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
     Some(match op {
-        "channel" => &[
-            "channel",
-            "name",
-            "volume",
-            "pan",
-            "mute",
-            "solo",
-            "locked",
-            "color",
-            "cut_self",
-            "cut_by",
-            "swing_mix",
-            "group",
-            "insert",
-        ],
-        "delete_channel" => &["channel"],
-        "clone_channel" => &["channel", "id"],
-        "reorder_channels" => &["channels"],
-        "solo_channel" => &["channel", "channels"],
-        "add_filter_group" => &["name"],
-        "rename_filter_group" => &["from", "to"],
-        "delete_filter_group" => &["name"],
-        "group_channels" => &["channels", "group"],
-        "add_channel" => &[
-            "name",
+        "add_track" => &[
+            "kind",
             "file",
             "pact_source",
             "pact_file",
@@ -1392,13 +691,51 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "pact_theme",
             "params",
             "state",
+            "name",
             "id",
             "at",
-            "group",
+            "output",
         ],
-        "load_sample" => &["channel", "file"],
+        "track" => &[
+            "track",
+            "name",
+            "color",
+            "gain",
+            "pan",
+            "mute",
+            "solo",
+            "output",
+            "stereo_sep",
+            "swap_stereo",
+            "invert_phase",
+            "delay_samples",
+            "fx_enabled",
+            "separator",
+            "cut_self",
+            "cut_by",
+            "swing_mix",
+            "reset",
+        ],
+        "solo" => &["tracks"],
+        "delete_track" => &["track"],
+        "clone_track" => &["track", "id", "name"],
+        "move_track" => &["track", "to"],
+        "group_tracks" => &["tracks", "name", "id"],
+        "send" => &["track", "to", "gain", "pre", "remove"],
+        "track_eq" => &["track", "band", "db", "hz", "width", "eq", "reset"],
+        "instrument" => &[
+            "track",
+            "file",
+            "pact_source",
+            "pact_file",
+            "pact_ui",
+            "pact_theme",
+            "params",
+            "state",
+        ],
+        "load_sample" => &["track", "file"],
         "sampler" => &[
-            "channel",
+            "track",
             "start",
             "length",
             "pitch_cents",
@@ -1408,62 +745,21 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "swap_stereo",
             "invert_phase",
         ],
-        "new_pattern" => &["name", "id"],
-        "rename_pattern" => &["pattern", "name"],
-        "pattern" => &["pattern", "name", "color", "length_steps"],
-        "clone_pattern" => &["pattern", "id"],
-        "delete_pattern" => &["pattern"],
-        "split_pattern" => &["pattern"],
-        "notes" => &["pattern", "set", "remove"],
-        "place" => &["pattern", "track", "tick", "id"],
-        "move_clip" => &["placement", "tick", "track"],
-        "trim_clip" => &["placement", "tick", "offset", "length"],
-        "slice_clip" => &["placement", "tick", "id"],
-        "mute_clip" => &["placement", "mute"],
-        "slip_clip" => &["placement", "delta"],
-        "group_clips" => &["placements", "audio", "group"],
-        "merge_clips" => &["placements", "pattern_id", "id"],
-        "delete_clip" => &["placement"],
-        "make_unique" => &["placement", "id"],
-        "track" => &[
-            "track",
-            "name",
-            "mute",
-            "locked",
-            "color",
-            "lock_to_content",
-        ],
-        "solo_track" => &["track"],
-        "reorder_tracks" => &["from", "to", "map"],
-        "insert" => &[
-            "insert",
-            "name",
-            "gain",
-            "pan",
-            "mute",
-            "solo",
-            "locked",
-            "color",
-            "dock",
-            "separator",
-            "fx_enabled",
-            "stereo_sep",
-            "swap_stereo",
-            "invert_phase",
-            "delay_samples",
-            "eq",
-            "reset",
-        ],
-        "solo_insert" => &["insert", "inserts", "alt"],
-        "route_insert" => &["insert", "mode", "target", "gain"],
-        "insert_eq" => &["insert", "band", "db", "hz", "width", "eq", "reset"],
-        "insert_mixer_tracks" => &["at", "count"],
-        "delete_mixer_tracks" => &["inserts"],
-        "reorder_inserts" => &["inserts", "delta"],
-        "trim_inserts" => &[],
-        "set_inserts" => &["count"],
+        "add_clip" => &["track", "tick", "length", "name", "id"],
+        "notes" => &["clip", "set", "remove"],
+        "clip" => &["clip", "name", "color"],
+        "duplicate_clip" => &["clip", "tick", "track", "linked", "id"],
+        "unlink_clip" => &["clip", "id"],
+        "move_clip" => &["clip", "tick", "track"],
+        "delete_clip" => &["clip"],
+        "trim_clip" => &["clip", "tick", "offset", "length"],
+        "slice_clip" => &["clip", "tick", "id"],
+        "mute_clip" => &["clip", "mute"],
+        "slip_clip" => &["clip", "delta"],
+        "group_clips" => &["clips", "audio", "group"],
+        "merge_clips" => &["clips", "id"],
         "add_effect" => &[
-            "insert",
+            "track",
             "kind",
             "pact_source",
             "pact_file",
@@ -1474,7 +770,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "slot",
         ],
         "replace_effect" => &[
-            "insert",
+            "track",
             "slot",
             "kind",
             "pact_source",
@@ -1484,12 +780,13 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "params",
             "state",
         ],
-        "plugin_set" => &["channel", "effect", "params", "state"],
-        "plugin_tool" => &["channel", "effect", "tool", "arguments"],
-        "plugin_view" => &["channel", "effect", "clear", "view"],
-        "move_effect" => &["insert", "from", "to"],
+        "plugin_set" => &["track", "effect", "params", "state"],
+        "plugin_tool" => &["track", "effect", "tool", "arguments"],
+        "plugin_view" => &["track", "effect", "clear", "view"],
+        "move_effect" => &["track", "from", "to"],
         "effect_mix" => &["effect", "mix"],
-        "remove_effect" => &["insert", "slot"],
+        "remove_effect" => &["track", "slot"],
+        "route_effect" => &["track", "slot", "effect", "connected"],
         "swing" => &["swing"],
         "pan_law" => &["pan_law"],
         _ => return None,
@@ -1827,7 +1124,257 @@ fn take_name(score: &Value, title: &str) -> String {
         .unwrap()
 }
 
+/// The fields that name an instrument track's instrument.
+const INSTRUMENT_FIELDS: [&str; 7] = [
+    "file",
+    "pact_source",
+    "pact_file",
+    "pact_ui",
+    "pact_theme",
+    "params",
+    "state",
+];
+
+/// The instrument a request names for an instrument track: a Sampler on a
+/// WAV or AIFF, a PACT instrument, or an empty Sampler. It holds the file it
+/// brings into the song's folder until the edit that plays it is saved, and
+/// the copy goes when the edit fails.
+struct Sound {
+    instrument: Instrument,
+    /// The name a new track takes: the file's, the plugin's, or "Sampler".
+    name: String,
+    /// The Sampler's take, which comes in the same edit.
+    take: Option<Value>,
+    /// The copy beside the song (none when the song already holds it), its
+    /// name there and its pin.
+    file: Option<(Option<tempfile::NamedTempFile>, String, String)>,
+    /// A PACT instrument's manifest, which the reply carries.
+    manifest: Option<Value>,
+}
+
+impl Sound {
+    /// Save `edits` with this instrument's file pinned. Like every Playlist
+    /// edit it checks that the mix builds. A PACT instrument is also checked
+    /// by rendering the song, as `render` asks for a song with a custom
+    /// voice.
+    fn commit(
+        self,
+        path: &Path,
+        edits: Result<Vec<Value>>,
+        run: impl Fn(Value) -> Result<Value>,
+        render: bool,
+    ) -> Result<Value> {
+        let all: Vec<Value> = self.take.into_iter().chain(edits?).collect();
+        let playable = self.manifest.is_some() && render;
+        let mut result = match self.file {
+            Some((copy, name, pin)) => finish_import(path, &name, &pin, copy, || {
+                run(json!({"op":"edit","edits":all,"files":{name.clone():pin},"playable":playable}))
+            })?,
+            None => run(json!({"op":"edit","edits":all}))?,
+        };
+        if let Some(manifest) = self.manifest {
+            result["manifest"] = manifest;
+        }
+        Ok(result)
+    }
+}
+
+/// Save `edits` with a staged PACT bundle pinned, checking that the mix
+/// builds (and with `render`, for a song with a custom voice, that the song
+/// renders), and report what the edit made.
+fn staged_commit(
+    path: &Path,
+    staged: crate::pact::StagedBundle,
+    edits: Vec<Value>,
+    run: impl Fn(Value) -> Result<Value>,
+    id: &str,
+    render: bool,
+) -> Result<Value> {
+    let manifest = serde_json::to_value(&staged.bundle.manifest)?;
+    let (rel, pin) = (staged.rel_path, staged.pin);
+    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
+        run(json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":render}))
+    })?;
+    result["id"] = json!(id);
+    result["manifest"] = manifest;
+    Ok(result)
+}
+
 impl Desk {
+    /// The instrument `file` or `pact_source`/`pact_file` names, or an
+    /// empty Sampler.
+    fn sound(&self, view: &Value, cmd: &Value, root: &Path, rate: u64) -> Result<Sound> {
+        let score = &view["score"];
+        let file = opt::<PathBuf>(cmd, "file")?;
+        let pact_source = opt::<String>(cmd, "pact_source")?;
+        let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
+        if pact_source.is_some() || pact_file.is_some() {
+            ensure!(
+                file.is_none(),
+                "Provide either file (Sampler) or pact_source/pact_file"
+            );
+            let staged = crate::pact::stage_bundle(
+                root,
+                &view["files"],
+                &self.folders(root),
+                pact_source.as_deref(),
+                pact_file.as_deref(),
+                cmd.get("pact_ui"),
+                cmd.get("pact_theme"),
+            )?;
+            crate::pact::ensure_instrument(&staged.bundle)?;
+            let spec = crate::pact::node_spec(
+                &staged.rel_path,
+                &staged.bundle,
+                cmd.get("params"),
+                cmd.get("state"),
+            )?;
+            return Ok(Sound {
+                instrument: Instrument::Declaration(spec),
+                name: staged.bundle.manifest.name.clone(),
+                take: None,
+                manifest: Some(serde_json::to_value(&staged.bundle.manifest)?),
+                file: Some((staged.copy, staged.rel_path, staged.pin)),
+            });
+        }
+        if let Some(src) = file {
+            let title = src
+                .file_stem()
+                .context("Missing filename")?
+                .to_string_lossy()
+                .into_owned();
+            let import = Import::copy(root, &src, rate, true)?.named(
+                &view["files"],
+                &self.folders(root),
+                &title,
+            );
+            let take = take_name(score, &title);
+            let instrument = Instrument::Sampler {
+                take: Some(take.clone()),
+                frames: import.frames,
+                rate: (import.rate as u64 != rate).then_some(import.rate),
+            };
+            return Ok(Sound {
+                instrument,
+                name: title,
+                take: Some(json!({"path":["takes",take],"value":import.name})),
+                manifest: None,
+                file: Some((import.file, import.name, import.pin)),
+            });
+        }
+        // FL Studio's empty Sampler.
+        Ok(Sound {
+            instrument: Instrument::empty_sampler(),
+            name: "Sampler".into(),
+            take: None,
+            manifest: None,
+            file: None,
+        })
+    }
+
+    /// A PACT effect `pact_source` or `pact_file` brings in, staged beside
+    /// the song, with its declaration. None for a built-in kind.
+    fn pact_effect(
+        &self,
+        view: &Value,
+        cmd: &Value,
+        root: &Path,
+    ) -> Result<Option<(crate::pact::StagedBundle, Value)>> {
+        let source = opt::<String>(cmd, "pact_source")?;
+        let file = opt::<PathBuf>(cmd, "pact_file")?;
+        if source.is_none() && file.is_none() {
+            return Ok(None);
+        }
+        let staged = crate::pact::stage_bundle(
+            root,
+            &view["files"],
+            &self.folders(root),
+            source.as_deref(),
+            file.as_deref(),
+            cmd.get("pact_ui"),
+            cmd.get("pact_theme"),
+        )?;
+        crate::pact::ensure_effect(&staged.bundle)?;
+        let spec = crate::pact::node_spec(
+            &staged.rel_path,
+            &staged.bundle,
+            cmd.get("params"),
+            cmd.get("state"),
+        )?;
+        Ok(Some((staged, spec)))
+    }
+
+    /// A built-in effect fits the signal entering `slot` on `track`. Every
+    /// Playlist track sums in stereo (mono clips play dual mono), so built-in
+    /// effects are stereo unless an earlier active effect narrows the chain to
+    /// one channel.
+    fn stereo_at(
+        &self,
+        view: &Value,
+        list: &Playlist,
+        track: &str,
+        slot: Option<usize>,
+        root: &Path,
+    ) -> Result<bool> {
+        let score = &view["score"];
+        if !score["tracks"][track].is_object() {
+            return Ok(true);
+        }
+        let slots = playlist::resolve_slots(score, &list.bypassed, &list.fx, track);
+        let target = slot.unwrap_or_else(|| {
+            slots
+                .iter()
+                .position(Option::is_none)
+                .unwrap_or(playlist::FX_SLOTS)
+        });
+        let fx_width = |n: &Value| match n["op"].as_str() {
+            Some("patch") => n["graph"]["outputs"].as_array().map_or(0, Vec::len),
+            Some("native") => n["capabilities"]["channels"].as_u64().unwrap_or(0) as usize,
+            Some("pact") => 2,
+            _ => 0,
+        };
+        if let Some(prev) = slots[..target.min(playlist::FX_SLOTS)]
+            .iter()
+            .flatten()
+            .filter(|(_, enabled, _)| *enabled)
+            .map(|(id, _, _)| &score["effects"][id])
+            .rfind(|fx| fx["op"] != "mix")
+        {
+            return Ok(fx_width(prev) != 1);
+        }
+        if score.get("playlist").is_some() {
+            return Ok(true);
+        }
+        let nodes = &view["project"]["nodes"];
+        let source = &nodes[format!("score/source/{track}")];
+        let sample_channels = |file: &str| {
+            root.join(file)
+                .canonicalize()
+                .ok()
+                .filter(|p| p.starts_with(root))
+                .and_then(|p| philoop_engine::Wave::open(&p).ok())
+                .map_or(2, |w| w.channels)
+        };
+        let width = source["inputs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(_, id)| {
+                let id = id.as_str().unwrap_or_default();
+                let n = &nodes[id];
+                if n["op"] == "mix" {
+                    2
+                } else if n["op"] == "sample" {
+                    n["files"]["audio"].as_str().map_or(0, sample_channels)
+                } else {
+                    fx_width(n)
+                }
+            })
+            .max()
+            .unwrap_or(2);
+        Ok(width != 1)
+    }
+
     pub(super) fn arrangement(&self, view: &Value, cmd: &Value, actor: &str) -> Result<Value> {
         let path = self.path()?;
         let token = field(view, "token")?;
@@ -1864,127 +1411,72 @@ impl Desk {
         }
         let list = || Playlist::read(score);
         let root = path.parent().context("Missing song folder")?;
+        // A new effect's ID, from its kind or the plugin's name.
+        let fx_id = |list: &Playlist, name: &str| {
+            key(name, "effect", |k| {
+                score["effects"].get(k).is_some() || list.fx.contains_key(k)
+            })
+        };
         match op {
             "reverse_edit" => {
                 let target = field(cmd, "target")?;
                 let proposal = run(json!({"op":"preview_revert","target":target}))?;
                 run(json!({"op":"revert","target":target,"checked":proposal["digest"]}))
             }
-            // A Sampler or PACT instrument in the Channel rack, playing into Master.
-            "add_channel" => {
+            // A track at `at` or the end of the Playlist, at 0 dB and
+            // centred, into Master or `output`, as the ADD menu makes one.
+            "add_track" => {
                 let list = list()?;
-                let file = opt::<PathBuf>(cmd, "file")?;
-                let pact_source = opt::<String>(cmd, "pact_source")?;
-                let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
                 let named = opt::<String>(cmd, "name")?;
+                let id = opt::<String>(cmd, "id")?;
                 let at = opt::<usize>(cmd, "at")?;
-                let group = opt::<String>(cmd, "group")?;
-                let new_id = |name: &str| -> Result<String> {
-                    Ok(match opt::<String>(cmd, "id")? {
-                        Some(id) => id,
-                        None => key(name, "channel", |k| channel_taken(&list, score, k)),
-                    })
+                let output = opt::<String>(cmd, "output")?;
+                let add = |name: &str, track: NewTrack| {
+                    list.add_track_edits(score, id.as_deref(), name, track, at, output.as_deref())
                 };
-                if pact_source.is_some() || pact_file.is_some() {
-                    ensure!(
-                        file.is_none(),
-                        "Provide either file (Sampler) or pact_source/pact_file"
-                    );
-                    let staged = crate::pact::stage_bundle(
-                        root,
-                        &view["files"],
-                        &self.folders(root),
-                        pact_source.as_deref(),
-                        pact_file.as_deref(),
-                        cmd.get("pact_ui"),
-                        cmd.get("pact_theme"),
-                    )?;
-                    crate::pact::ensure_instrument(&staged.bundle)?;
-                    let name = named.unwrap_or_else(|| staged.bundle.manifest.name.clone());
-                    let id = new_id(&name)?;
-                    let spec = crate::pact::node_spec(
-                        &staged.rel_path,
-                        &staged.bundle,
-                        cmd.get("params"),
-                        cmd.get("state"),
-                    )?;
-                    let edits = list.add_channel_edits_at_group(
-                        score,
-                        &id,
-                        &name,
-                        NewChannel::Instrument(spec),
-                        at,
-                        group.as_deref(),
-                    )?;
-                    let (rel, pin) = (staged.rel_path, staged.pin);
-                    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
-                        run(
-                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":custom_voice(score)}),
-                        )
-                    })?;
-                    result["id"] = json!(id);
-                    result["manifest"] = serde_json::to_value(&staged.bundle.manifest)?;
-                    return Ok(result);
-                }
-                let Some(src) = file else {
-                    // FL Studio's empty Sampler.
-                    let name = named.unwrap_or_else(|| "Sampler".into());
-                    let id = new_id(&name)?;
-                    let edits = list.add_channel_edits_at_group(
-                        score,
-                        &id,
-                        &name,
-                        NewChannel::Sampler {
-                            take: None,
-                            frames: 0,
-                            rate: None,
-                        },
-                        at,
-                        group.as_deref(),
-                    )?;
-                    let mut result = run(json!({"op":"edit","edits":edits}))?;
-                    result["id"] = json!(id);
-                    return Ok(result);
+                let (track, base) = match field(cmd, "kind")? {
+                    "instrument" => {
+                        let sound = self.sound(view, cmd, root, rate)?;
+                        let name = named.unwrap_or_else(|| sound.name.clone());
+                        let added = add(&name, NewTrack::Instrument(sound.instrument.clone()));
+                        let id = added.as_ref().ok().map(|(id, _)| id.clone());
+                        let mut result =
+                            sound.commit(path, added.map(|(_, e)| e), run, custom_voice(score))?;
+                        result["id"] = json!(id);
+                        return Ok(result);
+                    }
+                    "audio" => (NewTrack::Audio, "Audio"),
+                    "bus" => (NewTrack::Bus, "Bus"),
+                    _ => bail!("Choose an instrument, audio or bus track"),
                 };
-                let title = src
-                    .file_stem()
-                    .context("Missing filename")?
-                    .to_string_lossy()
-                    .into_owned();
-                let import = Import::copy(root, &src, rate, true)?.named(
-                    &view["files"],
-                    &self.folders(root),
-                    &title,
+                ensure!(
+                    INSTRUMENT_FIELDS.iter().all(|k| cmd.get(*k).is_none()),
+                    "Instruments go on instrument tracks. Import a recording onto an audio track."
                 );
-                let name = named.unwrap_or_else(|| title.clone());
-                let id = new_id(&name)?;
-                let take = take_name(score, &title);
-                let mut edits = vec![json!({"path":["takes",take],"value":import.name})];
-                let sample_rate = (import.rate as u64 != rate).then_some(import.rate);
-                edits.extend(list.add_channel_edits_at_group(
-                    score,
-                    &id,
-                    &name,
-                    NewChannel::Sampler {
-                        take: Some(take),
-                        frames: import.frames,
-                        rate: sample_rate,
-                    },
-                    at,
-                    group.as_deref(),
-                )?);
-                let (file, pin) = (import.name.clone(), import.pin.clone());
-                let mut result = finish_import(path, &file, &pin, import.file, || {
-                    run(json!({"op":"edit","edits":edits,"files":{file.clone():pin}}))
-                })?;
+                let name = named.unwrap_or_else(|| playlist::numbered_name(score, base));
+                let (id, edits) = add(&name, track)?;
+                let mut result = run(json!({"op":"edit","edits":edits}))?;
                 result["id"] = json!(id);
                 Ok(result)
             }
-            // Put a WAV or AIFF into a Sampler at its native sample rate. Its notes play it from C5.
+            // Replace an instrument track's instrument, as a drop on its
+            // header does. Its clips, mixer and effects stay.
+            "instrument" => {
+                let list = list()?;
+                let track = track_arg(cmd, "track")?;
+                let sound = self.sound(view, cmd, root, rate)?;
+                let edits = list.instrument_edits(score, track, sound.instrument.clone());
+                if edits.as_ref().is_ok_and(Vec::is_empty) {
+                    return unchanged();
+                }
+                sound.commit(path, edits, run, custom_voice(score))
+            }
+            // Put a WAV or AIFF into a Sampler track at its native sample
+            // rate. Its notes play it from C5.
             "load_sample" => {
                 let list = list()?;
-                let channel = field(cmd, "channel")?;
-                ensure!(list.samplers.contains_key(channel), "Choose a Sampler");
+                let track = track_arg(cmd, "track")?;
+                ensure!(list.samplers.contains_key(track), "Choose a Sampler track");
                 let src = PathBuf::from(field(cmd, "file")?);
                 let title = src
                     .file_stem()
@@ -1999,17 +1491,35 @@ impl Desk {
                 let take = take_name(score, &title);
                 let mut edits = vec![json!({"path":["takes",take],"value":import.name})];
                 let sample_rate = (import.rate as u64 != rate).then_some(import.rate);
-                edits.extend(list.sample_edits(channel, &take, import.frames, sample_rate)?);
+                edits.extend(list.sample_edits(track, &take, import.frames, sample_rate)?);
+                if list.samplers[track].normalize {
+                    let wav_path = import
+                        .file
+                        .as_ref()
+                        .map(|f| f.path().to_path_buf())
+                        .unwrap_or_else(|| root.join(&import.name));
+                    let gain = wav_peak(&wav_path)?;
+                    edits.retain(|e| {
+                        e["path"] != json!(["playlist", "samplers", track, "normalize_gain"])
+                    });
+                    if list.samplers[track].normalize_gain != gain {
+                        let mut e = json!({"path":["playlist","samplers",track,"normalize_gain"]});
+                        if gain != 1.0 {
+                            e["value"] = json!(gain);
+                        }
+                        edits.push(e);
+                    }
+                }
                 let (file, pin) = (import.name.clone(), import.pin.clone());
                 finish_import(path, &file, &pin, import.file, || {
                     run(json!({"op":"edit","edits":edits,"files":{file.clone():pin}}))
                 })
             }
-            // Edit Sampler DSP settings (trim, pitch, reverse, normalize, swap, polarity).
+            // A Sampler's trim, pitch, reverse, normalize, swap and polarity.
             "sampler" => {
                 let list = list()?;
-                let channel = field(cmd, "channel")?;
-                let old = list.samplers.get(channel).context("Choose a Sampler")?;
+                let track = track_arg(cmd, "track")?;
+                let old = list.samplers.get(track).context("Choose a Sampler track")?;
                 let mut next = old.clone();
                 if let Some(start) = opt::<u64>(cmd, "start")? {
                     next.start = start;
@@ -2052,82 +1562,36 @@ impl Desk {
                         }
                     }
                 }
-                if next == *old {
+                let edits = list.sampler_edits(track, &next)?;
+                if edits.is_empty() {
                     return unchanged();
                 }
-                let edits = vec![json!({"path":["playlist","samplers",channel],"value":next})];
                 run(json!({"op":"edit","edits":edits,"playable":false}))
             }
-            // An effect in an exact fixed slot (1..=25) or the next free slot.
+            // A built-in or PACT effect in an exact fixed slot (1..=25) or
+            // the next free slot of a track or Master.
             "add_effect" => {
                 let list = list()?;
-                let insert = insert_arg(cmd.get("insert").context("Missing insert")?)?;
+                let track = playlist::master_key(track_arg(cmd, "track")?);
+                ensure!(
+                    track == "backing" || playlist::track_row(score, track).is_ok(),
+                    "Unknown track {track}"
+                );
                 let slot = opt::<usize>(cmd, "slot")?
                     .map(|s| {
                         ensure!((1..=SLOTS).contains(&s), "Choose a slot from 1 to {SLOTS}");
                         Ok(s - 1)
                     })
                     .transpose()?;
-                let pact_source = opt::<String>(cmd, "pact_source")?;
-                let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
-                if pact_source.is_some() || pact_file.is_some() {
-                    let staged = crate::pact::stage_bundle(
-                        root,
-                        &view["files"],
-                        &self.folders(root),
-                        pact_source.as_deref(),
-                        pact_file.as_deref(),
-                        cmd.get("pact_ui"),
-                        cmd.get("pact_theme"),
-                    )?;
-                    crate::pact::ensure_effect(&staged.bundle)?;
-                    let spec = crate::pact::node_spec(
-                        &staged.rel_path,
-                        &staged.bundle,
-                        cmd.get("params"),
-                        cmd.get("state"),
-                    )?;
-                    let id = key(&staged.bundle.manifest.name, "effect", |k| {
-                        score["effects"].get(k).is_some() || list.fx.contains_key(k)
-                    });
-                    let (_, mut edits) =
-                        list.place_effect_edits(score, &insert, &id, spec, slot)?;
-                    if let Ok(n) = insert.parse::<u16>() {
-                        if n > list.inserts {
-                            edits.push(json!({"path":["playlist","inserts"],"value":n}));
-                        }
-                    }
-                    let (rel, pin) = (staged.rel_path, staged.pin);
-                    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
-                        run(
-                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":custom_voice(score)}),
-                        )
-                    })?;
-                    result["id"] = json!(id);
-                    result["manifest"] = serde_json::to_value(&staged.bundle.manifest)?;
-                    return Ok(result);
+                if let Some((staged, spec)) = self.pact_effect(view, cmd, root)? {
+                    let id = fx_id(&list, &staged.bundle.manifest.name);
+                    let (_, edits) = list.place_effect_edits(score, track, &id, spec, slot)?;
+                    return staged_commit(path, staged, edits, run, &id, custom_voice(score));
                 }
                 let kind = field(cmd, "kind")?;
-                // A mono recording alone on an insert makes it mono.
-                let stereo = !score["tracks"][&insert].is_object()
-                    || music::insert_channels(view, &insert, |file| {
-                        root.join(file)
-                            .canonicalize()
-                            .ok()
-                            .filter(|p| p.starts_with(root))
-                            .and_then(|p| philoop_engine::Wave::open(&p).ok())
-                            .map_or(2, |w| w.channels)
-                    })? != 1;
-                let patch = effect(kind, stereo)?;
-                let id = key(kind, "effect", |k| {
-                    score["effects"].get(k).is_some() || list.fx.contains_key(k)
-                });
-                let (_, mut edits) = list.place_effect_edits(score, &insert, &id, patch, slot)?;
-                if let Ok(n) = insert.parse::<u16>() {
-                    if n > list.inserts {
-                        edits.push(json!({"path":["playlist","inserts"],"value":n}));
-                    }
-                }
+                let patch = effect(kind, self.stereo_at(view, &list, track, slot, root)?)?;
+                let id = fx_id(&list, kind);
+                let (_, edits) = list.place_effect_edits(score, track, &id, patch, slot)?;
                 let mut result =
                     run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["id"] = json!(id);
@@ -2136,66 +1600,28 @@ impl Desk {
             // Replace an effect in fixed slot 1..=25 in one undoable gesture.
             "replace_effect" => {
                 let list = list()?;
-                let insert = insert_arg(cmd.get("insert").context("Missing insert")?)?;
-                let slot = cmd["slot"]
-                    .as_u64()
-                    .filter(|&n| (1..=SLOTS as u64).contains(&n))
-                    .with_context(|| format!("Choose a slot from 1 to {SLOTS}"))?
-                    as usize
-                    - 1;
-                let pact_source = opt::<String>(cmd, "pact_source")?;
-                let pact_file = opt::<PathBuf>(cmd, "pact_file")?;
-                if pact_source.is_some() || pact_file.is_some() {
-                    let staged = crate::pact::stage_bundle(
-                        root,
-                        &view["files"],
-                        &self.folders(root),
-                        pact_source.as_deref(),
-                        pact_file.as_deref(),
-                        cmd.get("pact_ui"),
-                        cmd.get("pact_theme"),
-                    )?;
-                    crate::pact::ensure_effect(&staged.bundle)?;
-                    let spec = crate::pact::node_spec(
-                        &staged.rel_path,
-                        &staged.bundle,
-                        cmd.get("params"),
-                        cmd.get("state"),
-                    )?;
-                    let id = key(&staged.bundle.manifest.name, "effect", |k| {
-                        score["effects"].get(k).is_some() || list.fx.contains_key(k)
-                    });
-                    let edits = list.replace_effect_edits(score, &insert, slot, &id, spec)?;
-                    let (rel, pin) = (staged.rel_path, staged.pin);
-                    let mut result = finish_import(path, &rel, &pin, staged.copy, || {
-                        run(
-                            json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":custom_voice(score)}),
-                        )
-                    })?;
-                    result["id"] = json!(id);
-                    result["manifest"] = serde_json::to_value(&staged.bundle.manifest)?;
-                    return Ok(result);
+                let track = playlist::master_key(track_arg(cmd, "track")?);
+                ensure!(
+                    track == "backing" || playlist::track_row(score, track).is_ok(),
+                    "Unknown track {track}"
+                );
+                let slot = slot(cmd, "slot")?;
+                if let Some((staged, spec)) = self.pact_effect(view, cmd, root)? {
+                    let id = fx_id(&list, &staged.bundle.manifest.name);
+                    let edits = list.replace_effect_edits(score, track, slot, &id, spec)?;
+                    return staged_commit(path, staged, edits, run, &id, custom_voice(score));
                 }
                 let kind = field(cmd, "kind")?;
-                let stereo = !score["tracks"][&insert].is_object()
-                    || music::insert_channels(view, &insert, |file| {
-                        root.join(file)
-                            .canonicalize()
-                            .ok()
-                            .filter(|p| p.starts_with(root))
-                            .and_then(|p| philoop_engine::Wave::open(&p).ok())
-                            .map_or(2, |w| w.channels)
-                    })? != 1;
-                let patch = effect(kind, stereo)?;
-                let id = key(kind, "effect", |k| {
-                    score["effects"].get(k).is_some() || list.fx.contains_key(k)
-                });
-                let edits = list.replace_effect_edits(score, &insert, slot, &id, patch)?;
+                let patch = effect(kind, self.stereo_at(view, &list, track, Some(slot), root)?)?;
+                let id = fx_id(&list, kind);
+                let edits = list.replace_effect_edits(score, track, slot, &id, patch)?;
                 let mut result =
                     run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["id"] = json!(id);
                 Ok(result)
             }
+            // A PACT instrument's (by its track) or effect's parameters,
+            // state, tools and agent view.
             "plugin_set" => {
                 let edits = crate::pact::set_edits(root, view, cmd)?;
                 if edits.is_empty() {
@@ -2223,50 +1649,43 @@ impl Desk {
     }
 }
 
-/// A recording as an audio clip, the way a drop on FL Studio's Playlist
-/// makes one: on Playlist track `track` (default 1), through Master or an
-/// `insert`, which is created if it has never changed. The take and the
-/// clip are named after the file. Returns the clip's ID and edits.
+/// A recording as an audio clip, the way a drop on the Playlist makes one:
+/// on audio track `track`, or on a new audio track named after the file at
+/// the end of the Playlist. The take and the clip are named after the file.
+/// Returns the clip's ID, its track's ID and the edits.
 pub(crate) fn audio_clip(
     score: &Value,
-    cmd: &Value,
+    track: Option<&str>,
     title: &str,
     file: &str,
     span: [u64; 2],
-) -> Result<(String, Vec<Value>)> {
-    let lane = cmd.get("track").map(track_arg).transpose()?;
-    let insert = cmd.get("insert").map(insert_arg).transpose()?;
+) -> Result<(String, String, Vec<Value>)> {
+    let list = Playlist::read(score)?;
     let take = take_name(score, title);
     let id = key(title, "clip", |k| score["clips"].get(k).is_some());
-    let mut clip = json!({"take":take,"span":span});
-    if let Some(lane) = lane.filter(|n| *n != 1) {
-        clip["lane"] = json!(lane);
-    }
+    let (track, added) = match track {
+        Some(track) => (track.to_owned(), vec![]),
+        None => list.add_track_edits(score, None, title, NewTrack::Audio, None, None)?,
+    };
+    // The clip goes on the track the same edit makes.
+    let next = music::project_edits(score, &added)?;
     let mut edits = vec![json!({"path":["takes",take],"value":file})];
-    if let Some(insert) = insert.filter(|key| key != "backing") {
-        if !score["tracks"][&insert].is_object() {
-            edits.push(json!({"path":["tracks",insert],"value":{}}));
-        }
-        clip["track"] = json!(insert);
-    }
-    edits.push(json!({"path":["clips",id],"value":clip}));
-    Ok((id, edits))
+    edits.extend(added);
+    edits.extend(list.audio_clip_edits(&next, &id, &track, &take, json!(span))?);
+    Ok((id, track, edits))
 }
 
 #[test]
 fn new_ids_come_from_names_and_skip_taken_ones() {
-    assert_eq!(key("Kick Drum", "channel", |_| false), "kick-drum");
-    assert_eq!(key("Pocket #2", "pattern", |_| false), "pocket-2");
-    assert_eq!(
-        key("Pocket #2", "pattern", |k| k == "pocket-2"),
-        "pocket-2-2"
-    );
+    assert_eq!(key("Kick Drum", "track", |_| false), "kick-drum");
+    assert_eq!(key("Pocket #2", "clip", |_| false), "pocket-2");
+    assert_eq!(key("Pocket #2", "clip", |k| k == "pocket-2"), "pocket-2-2");
     assert_eq!(key("  ", "clip", |_| false), "clip");
     assert_eq!(key("gain", "effect", |k| k == "gain"), "gain-2");
 }
 
 #[test]
-fn built_in_effects_fit_the_insert() -> Result<()> {
+fn built_in_effects_fit_the_strip() -> Result<()> {
     for (kind, control) in [("gain", "Gain"), ("lowpass", "Brightness")] {
         let stereo = effect(kind, true)?;
         assert_eq!(stereo["graph"]["outputs"].as_array().unwrap().len(), 2);
@@ -2275,5 +1694,37 @@ fn built_in_effects_fit_the_insert() -> Result<()> {
         assert_eq!(mono["graph"]["outputs"], json!([format!("{kind}_left")]));
     }
     assert!(effect("reverb", true).is_err());
+    Ok(())
+}
+
+#[test]
+fn every_playlist_operation_is_planned_or_filed_once_with_its_fields() {
+    for op in PLANNED.iter().chain(FILED) {
+        let twice = PLANNED.contains(op) && FILED.contains(op);
+        assert!(!twice, "{op}");
+    }
+    for op in PLANNED.iter().chain(FILED) {
+        let free = matches!(*op, "edit_patch" | "arrange" | "tempo" | "reverse_edit");
+        assert_eq!(fields(op).is_some(), !free, "{op}");
+    }
+    // An instrument track takes exactly the instrument fields.
+    for k in INSTRUMENT_FIELDS {
+        assert!(fields("add_track").unwrap().contains(&k), "{k}");
+        assert!(fields("instrument").unwrap().contains(&k), "{k}");
+    }
+}
+
+#[test]
+fn the_empty_song_is_one_sampler_track() -> Result<()> {
+    let mut score = json!({"tempo":[[0,140]],"tracks":{}});
+    empty(&mut score)?;
+    assert_eq!(
+        score["tracks"],
+        json!({"sampler":{"kind":"instrument","name":"Sampler","position":0}})
+    );
+    assert_eq!(
+        score["playlist"],
+        json!({"samplers":{"sampler":{}},"patterns":{},"placements":{},"markers":{}})
+    );
     Ok(())
 }

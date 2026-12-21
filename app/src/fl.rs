@@ -1,40 +1,23 @@
-//! FL Studio's workspace, as Philip uses it: the toolbar with its menus,
-//! transport and pattern selector, the browser docked on the left, and
-//! beside it the floating windows, any of which can be detached to an OS
-//! window of its own. The windows share the current pattern, the selected
-//! channel and insert, PAT/SONG, the hint bar and the agent's focus, kept
-//! here with the helpers every window uses. Each window module draws one
-//! window in a file of its own: `rack` the Channel rack, `playlist` the
-//! Playlist, `roll` the Piano roll, `mixer` the Mixer and `channel` a
-//! channel's settings. `browser` draws the browser, whose Agents section
-//! holds the agent sessions. `fl/README.md` says how a window module works.
+//! The toolbar, browser, docked panes and plugins share the track selection,
+//! the open MIDI clip, transport, meters, hint bar and agent focus.
+//! Instrument and effect windows can detach to another monitor.
 use super::*;
 use crate::controls::Live;
 use crate::windows::{Dropped, TitleBar, Win, Windows};
 use bridge::Pages;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 mod browser;
-mod channel;
 mod faceplate;
+mod instrument;
 mod mixer;
 mod playlist;
 mod plugin_ui;
-mod rack;
 mod roll;
 mod toolbar;
 // Rehearsals name the browser's labels.
 #[cfg(test)]
 pub(crate) use browser::Label;
-
-/// FL Studio's PAT/SONG switch. Space loops the current pattern in PAT and
-/// plays the song in SONG.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Mode {
-    #[default]
-    Pattern,
-    Song,
-}
 
 /// What the musician picked in a window, which a request to the agent is
 /// about. Nothing picked means the whole song, or the ruler's range. The
@@ -43,14 +26,12 @@ pub(crate) enum Mode {
 pub(crate) enum Focus {
     #[default]
     None,
-    /// A channel picked in the Channel rack.
-    Channel(String),
-    /// Notes picked in the Piano roll, in a pattern.
+    Track(String),
     Notes {
-        pattern: String,
+        clip: String,
         events: Vec<String>,
     },
-    /// A pattern clip picked on the Playlist.
+    /// A MIDI clip picked on the Playlist.
     Clip(String),
     /// An audio clip picked on the Playlist.
     Audio(String),
@@ -65,24 +46,20 @@ enum Act {
     Forget,
 }
 
-/// Shared clipboard for Piano roll notes, Playlist clips, Channel rack
-/// steps, and knob/fader values (Copy/Paste value).
+/// Shared clipboard for Piano roll notes, Playlist clips and control values.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Clipboard {
     pub(crate) notes: Vec<philoop_music::playlist::Note>,
     pub(crate) clips: Vec<(philoop_music::playlist::Placement, u64)>,
     pub(crate) audio_clips: Vec<Value>,
-    pub(crate) steps: Vec<philoop_music::playlist::Note>,
     pub(crate) value: Option<f64>,
 }
 
 /// What the shared FL-style Rename & color popup (`F2`) is editing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RenameTarget {
-    Pattern(String),
-    Channel(String),
-    Insert(String),
-    Track(u16),
+    Track(String),
+    Clip(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,25 +82,10 @@ pub(crate) struct TypeValue {
     pub(crate) focus: bool,
 }
 
-/// What the Channel rack Filter group modal prompt is performing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FilterGroupAction {
-    Add,
-    Rename(String),
-    GroupSelected(Vec<String>),
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct FilterGroupPrompt {
-    pub(crate) action: FilterGroupAction,
-    pub(crate) text: String,
-    pub(crate) focus: bool,
-}
-
 /// Which PACT plugin the "Save to Library…" modal is saving or exporting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SavePluginTarget {
-    Channel(String),
+    Track(String),
     Effect(String),
 }
 
@@ -135,8 +97,7 @@ pub(crate) struct SavePluginPrompt {
     pub(crate) focus: bool,
 }
 
-/// A 24-swatch FL Studio-inspired muted palette for channels, inserts,
-/// patterns and Playlist tracks.
+/// A muted palette for tracks and clips.
 pub(crate) fn fl_palette() -> [Color32; 24] {
     [
         rgb(0xb85a5a),
@@ -180,18 +141,45 @@ pub(crate) fn format_hex_color(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
-/// The workspace's shared state, and each window's own.
+/// The Playlist stays above the two views that can occupy the bottom pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Pane {
+    #[serde(skip)]
+    Playlist,
+    #[default]
+    Mixer,
+    PianoRoll,
+}
+
+#[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Bottom {
+    tab: Pane,
+    pub(crate) collapsed: bool,
+    /// Use 40% until the musician chooses a height in points.
+    pub(crate) height: Option<f32>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct WorkspaceLayout {
+    #[serde(flatten)]
+    pub(crate) windows: Windows,
+    pub(crate) bottom: Bottom,
+}
+
+/// The workspace's shared state, and each editor's own.
 pub(crate) struct Fl {
     pub(crate) windows: Windows,
-    pub(crate) mode: Mode,
-    /// The current pattern, by ID. Every window that shows notes shows it.
-    pub(crate) pattern: String,
-    /// The selected channel, by ID.
-    pub(crate) channel: String,
-    /// The selected mixer insert: `backing` for Master, else its number.
-    pub(crate) insert: String,
-    /// Currently selected Playlist track (1-based) for context-aware F2.
-    pub(crate) track: u16,
+    pub(crate) bottom: Bottom,
+    active: Pane,
+    pub(crate) playlist_rect: Rect,
+    pub(crate) bottom_rect: Rect,
+    /// The height at the start of a divider drag.
+    resizing: Option<f32>,
+    /// The selected strip (Master is `backing`) and the complete selection.
+    pub(crate) track: String,
+    pub(crate) tracks: BTreeSet<String>,
+    /// The MIDI clip edited in the Piano roll.
+    pub(crate) clip: Option<String>,
     pub(crate) focus: Focus,
     /// The hint bar's text for this frame, from what is under the mouse.
     hint: Option<String>,
@@ -201,8 +189,6 @@ pub(crate) struct Fl {
     pub(crate) rename: RenameColor,
     /// Shared "Type in value…" popup for knobs and faders.
     pub(crate) type_value: TypeValue,
-    /// Modal prompt for Channel rack filter groups (Add, Rename, Group selected).
-    pub(crate) filter_group_prompt: Option<FilterGroupPrompt>,
     /// Modal prompt for saving/exporting a PACT instrument or effect to the User Library.
     pub(crate) save_plugin_prompt: Option<SavePluginPrompt>,
     /// Toolbar global snap index (`0` = Line, `1` = Cell, `2` = None, `3` = 1/4 beat, `4` = 1/2 beat, `5` = Beat, `6` = Bar).
@@ -218,21 +204,18 @@ pub(crate) struct Fl {
     /// While the windows draw, changes to them wait here.
     drawing: bool,
     queue: Vec<(Act, Win)>,
-    pub(crate) pending_rack_height: Option<f32>,
     /// Alt+wheel delta intercepted before egui's smooth-scroll for the Piano roll.
     pub(crate) roll_alt_wheel: f32,
     /// Edits that bring in a file wait for the one before to save.
     later: VecDeque<Value>,
-    /// The Mixer's meters and the Channel rack's lights as they show.
+    /// The levels shared by track headers and Mixer strips.
     pub(crate) meters: Meters,
     /// The browser on the left, with the agent sessions.
     pub(crate) browser: browser::State,
     // Each window's own state.
-    rack: rack::State,
     playlist: playlist::State,
     roll: roll::State,
     mixer: mixer::State,
-    channels: channel::State,
     plugins: plugin_ui::State,
 }
 
@@ -240,18 +223,19 @@ impl Default for Fl {
     fn default() -> Self {
         Self {
             windows: Windows::default(),
-            // FL Studio's empty project starts in pattern mode.
-            mode: Mode::Pattern,
-            pattern: String::new(),
-            channel: String::new(),
-            insert: "backing".into(),
-            track: 1,
+            bottom: Bottom::default(),
+            active: Pane::Playlist,
+            playlist_rect: Rect::NOTHING,
+            bottom_rect: Rect::NOTHING,
+            resizing: None,
+            track: "backing".into(),
+            tracks: ["backing".into()].into(),
+            clip: None,
             focus: Focus::None,
             hint: None,
             clipboard: Clipboard::default(),
             rename: RenameColor::default(),
             type_value: TypeValue::default(),
-            filter_group_prompt: None,
             save_plugin_prompt: None,
             global_snap: 0,
             allow_left_resize: true,
@@ -260,39 +244,36 @@ impl Default for Fl {
             paused_in_place: false,
             drawing: false,
             queue: vec![],
-            pending_rack_height: None,
             roll_alt_wheel: 0.,
             later: VecDeque::new(),
             meters: Default::default(),
             browser: Default::default(),
-            rack: Default::default(),
             playlist: Default::default(),
             roll: Default::default(),
             mixer: Default::default(),
-            channels: Default::default(),
             plugins: Default::default(),
         }
     }
 }
 
-/// A pattern's name, or the pattern's ID if the song lost it.
-pub(crate) fn pattern_name<'a>(d: &'a Pages, id: &'a str) -> &'a str {
-    d.view
-        .patterns
-        .iter()
-        .find(|p| p.id == id)
-        .map_or(id, |p| p.name.as_str())
-}
-
-/// What the Mixer calls an insert: "Master", or its number and any name.
-pub(crate) fn insert_label(d: &Pages, key: &str) -> String {
-    if key == "backing" {
+/// Display names fall back to the ID if a peer removed the row.
+pub(crate) fn track_name(d: &Pages, id: &str) -> String {
+    if id == "backing" {
         return "Master".into();
     }
-    match d.view.mixer.iter().find(|m| m.key == key) {
-        Some(m) if m.name != format!("Insert {key}") => format!("{} ({key})", m.name),
-        _ => format!("Insert {key}"),
-    }
+    d.view
+        .tracks
+        .iter()
+        .find(|t| t.id == id)
+        .map_or_else(|| id.into(), |t| t.name.clone())
+}
+
+pub(crate) fn clip_name(d: &Pages, id: &str) -> String {
+    d.view
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .map_or_else(|| id.into(), |c| c.name.clone())
 }
 
 /// The time in FL Studio's clock, minutes, seconds and hundredths, as
@@ -342,11 +323,10 @@ impl Studio {
         }
     }
 
-    /// Previews a knob or fader live while it moves: `path` is
-    /// `["tracks", insert, "gain" | "pan"]` or
-    /// `["playlist", "channels", channel, "volume" | "pan"]`.
+    /// Previews a knob or fader live while it moves.
     pub(crate) fn fl_ride(&mut self, path: &[&str], value: f64) {
-        if self.reloading || self.pages.needs_refresh {
+        // Swing changes event timing. The session previews only mixer controls.
+        if path == ["playlist", "swing"] || self.reloading || self.pages.needs_refresh {
             return;
         }
         self.preview(json!({"op":"ride","phase":"hold","edits":[{"path":path,"value":value}]}));
@@ -359,6 +339,10 @@ impl Studio {
             self.fl_ride_cancel();
             return;
         };
+        if path == ["playlist", "swing"] {
+            self.fl_edit(op);
+            return;
+        }
         let before = self.pages.saves.count();
         self.fl_edit(op);
         if self.pages.saves.count() > before {
@@ -394,19 +378,10 @@ impl Studio {
         }
     }
 
-    /// An insert's meter, left and right, as linear gains for
-    /// `controls::Meter`: it rises at once and falls about 24 dB a second
-    /// once the sound stops. `backing` is Master.
-    pub(crate) fn fl_level_insert(&self, key: &str) -> [f32; 2] {
+    /// The stereo meter of a track or Master, with 24 dB/s decay.
+    pub(crate) fn fl_level_track(&self, id: &str) -> [f32; 2] {
         let now = self.ctx.input(|i| i.time);
-        Meters::level(&self.fl.meters.inserts, key, now)
-    }
-
-    /// A channel's level, as `fl_level_insert` gives an insert's, for the
-    /// Channel rack's activity light and the channel's meter.
-    pub(crate) fn fl_level_channel(&self, id: &str) -> [f32; 2] {
-        let now = self.ctx.input(|i| i.time);
-        Meters::level(&self.fl.meters.channels, id, now)
+        Meters::level(&self.fl.meters.tracks, id, now)
     }
 
     /// Handles a knob or fader like [`Self::fl_control`], plus FL Studio's
@@ -477,86 +452,19 @@ impl Studio {
         }
     }
 
-    /// Handles a non-ride rotary knob (such as Channel rack Main swing): shows
-    /// its hint, saves on release/reset/wheel, and opens FL Studio's right-click
-    /// value menu (`Reset`, `Copy value`, `Paste value`, `Type in value…`).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fl_direct_control_menu(
-        &mut self,
-        ui: &mut Ui,
-        path: &[&str],
-        label: &str,
-        live: &Live,
-        default: f64,
-        min: f64,
-        max: f64,
-        percent: bool,
-    ) {
-        if let Some(hint) = &live.hint {
-            self.hint(hint.clone());
-        }
-        let mut commit = live.commit.then_some(live.value);
-        let popup = live.response.id.with("val-menu");
-        if live.menu {
-            ui.memory_mut(|m| m.open_popup(popup));
-        }
-        let mut open_type = false;
-        let copied = self.fl.clipboard.value;
-        popup_below_widget(
-            ui,
-            popup,
-            &live.response,
-            PopupCloseBehavior::CloseOnClick,
-            |ui| {
-                ui.set_min_width(136.);
-                if ui.button("Reset").clicked() {
-                    commit = Some(default);
-                }
-                if ui.button("Copy value").clicked() {
-                    self.fl.clipboard.value = Some(live.value);
-                }
-                if ui
-                    .add_enabled(copied.is_some(), Button::new("Paste value"))
-                    .clicked()
-                {
-                    if let Some(v) = copied {
-                        commit = Some(v.clamp(min, max));
-                    }
-                }
-                if ui.button("Type in value…").clicked() {
-                    open_type = true;
-                }
-            },
-        );
-        if let Some(v) = commit {
-            if let Some(op) = direct_value_op(path, v) {
-                self.fl_edit(op);
+    /// Both track menus save the instrument of the clicked track.
+    fn save_instrument_item(&mut self, ui: &mut Ui, track: &philoop::TrackView, probe: &str) {
+        if track.instrument.as_ref().is_some_and(|i| i.op == "pact") {
+            let item = ui.button("Save to Library…");
+            self.pages.probe(probe, item.rect.center());
+            if item.clicked() {
+                self.open_save_plugin_prompt(
+                    SavePluginTarget::Track(track.id.clone()),
+                    track.name.clone(),
+                );
+                ui.close_menu();
             }
         }
-        if open_type {
-            self.fl.type_value = TypeValue {
-                path: path.iter().map(|s| (*s).to_owned()).collect(),
-                label: label.to_owned(),
-                text: if percent {
-                    format!("{:.1}", live.value * 100.)
-                } else {
-                    format!("{:.3}", live.value)
-                },
-                min,
-                max,
-                percent,
-                focus: true,
-            };
-        }
-    }
-
-    /// Opens the modal prompt for creating, renaming or assigning a Channel rack filter group.
-    pub(crate) fn open_filter_group_prompt(&mut self, action: FilterGroupAction, initial: String) {
-        self.fl.filter_group_prompt = Some(FilterGroupPrompt {
-            action,
-            text: initial,
-            focus: true,
-        });
     }
 
     /// Opens the "Save to Library…" modal for a PACT instrument or effect.
@@ -591,26 +499,31 @@ impl Studio {
 
     /// Opens the Rename & color popup for whichever element is focused (`F2`).
     pub(crate) fn context_rename(&mut self, d: &Pages) {
-        match self.fl.windows.focused() {
-            Some(Win::ChannelRack) => {
-                if let Some(row) = d.view.rack.iter().find(|r| r.id == self.fl.channel) {
+        match self.active_pane() {
+            Some(Pane::Playlist | Pane::Mixer) => {
+                if let Some(t) = d.view.tracks.iter().find(|t| t.id == self.fl.track) {
                     self.open_rename_color(
-                        RenameTarget::Channel(row.id.clone()),
-                        row.name.clone(),
-                        row.color.clone(),
+                        RenameTarget::Track(t.id.clone()),
+                        t.name.clone(),
+                        t.strip.color.clone(),
                     );
                 }
             }
-            Some(Win::Mixer) if self.fl.insert != "backing" => {
-                let row = d.view.mixer.iter().find(|m| m.key == self.fl.insert);
-                let name =
-                    row.map_or_else(|| format!("Insert {}", self.fl.insert), |m| m.name.clone());
-                let color = row.and_then(|m| m.color.clone());
-                self.open_rename_color(RenameTarget::Insert(self.fl.insert.clone()), name, color);
+            Some(Pane::PianoRoll) => {
+                if let Some(c) = d
+                    .view
+                    .clips
+                    .iter()
+                    .find(|c| Some(&c.id) == self.fl.clip.as_ref())
+                {
+                    self.open_rename_color(
+                        RenameTarget::Clip(c.id.clone()),
+                        c.name.clone(),
+                        c.color.clone(),
+                    );
+                }
             }
-            _ => {
-                self.rename_pattern(d);
-            }
+            _ => {}
         }
     }
 
@@ -619,10 +532,8 @@ impl Studio {
             let mut open = true;
             let mut save = false;
             let title = match &target {
-                RenameTarget::Pattern(_) => "Rename pattern",
-                RenameTarget::Channel(_) => "Rename, color channel",
-                RenameTarget::Insert(_) => "Rename, color mixer track",
-                RenameTarget::Track(_) => "Rename, color Playlist track",
+                RenameTarget::Clip(_) => "Rename, color clip",
+                RenameTarget::Track(_) => "Rename, color track",
             };
             let modal =
                 crate::modal::Modal::new(Id::new("fl-rename-color"), title).show(ctx, |ui| {
@@ -699,27 +610,15 @@ impl Studio {
             if save {
                 let text = self.fl.rename.text.trim().to_owned();
                 let color = self.fl.rename.color.clone();
-                let op = match target {
-                    RenameTarget::Pattern(id) if !text.is_empty() => {
-                        Some(json!({"op":"pattern","pattern":id,"name":text,"color":color}))
-                    }
-                    RenameTarget::Channel(id) if !text.is_empty() => {
-                        Some(json!({"op":"channel","channel":id,"name":text,"color":color}))
-                    }
-                    RenameTarget::Insert(key) if key != "backing" => {
-                        let name =
-                            (!text.is_empty() && text != format!("Insert {key}")).then_some(text);
-                        Some(json!({"op":"insert","insert":key,"name":name,"color":color}))
-                    }
-                    RenameTarget::Track(n) => {
-                        let name =
-                            (!text.is_empty() && text != format!("Track {n}")).then_some(text);
-                        Some(json!({"op":"track","track":n,"name":name,"color":color}))
-                    }
-                    _ => None,
-                };
-                if let Some(op) = op {
-                    self.fl_edit(op);
+                if !text.is_empty() {
+                    self.fl_edit(match target {
+                        RenameTarget::Clip(id) => {
+                            json!({"op":"clip","clip":id,"name":text,"color":color})
+                        }
+                        RenameTarget::Track(id) => {
+                            json!({"op":"track","track":id,"name":text,"color":color})
+                        }
+                    });
                 }
             }
             if !open {
@@ -782,109 +681,10 @@ impl Studio {
             if let Some(v) = commit {
                 let owned = self.fl.type_value.path.clone();
                 let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-                if let Some(op) = direct_value_op(&refs, v) {
-                    self.fl_edit(op);
-                } else {
-                    self.fl_ride_commit(&refs, v);
-                }
+                self.fl_ride_commit(&refs, v);
             }
             if !open {
                 self.fl.type_value.path.clear();
-            }
-        }
-        if let Some(action) = self
-            .fl
-            .filter_group_prompt
-            .as_ref()
-            .map(|p| p.action.clone())
-        {
-            let mut open = true;
-            let mut save = false;
-            let title = match &action {
-                FilterGroupAction::Add => "Add filter group",
-                FilterGroupAction::Rename(_) => "Rename filter group",
-                FilterGroupAction::GroupSelected(_) => "Group selected",
-            };
-            let hint = match &action {
-                FilterGroupAction::GroupSelected(_) => "Filter group name (empty = Unsorted)",
-                _ => "Filter group name",
-            };
-            let modal = crate::modal::Modal::new(Id::new("fl-filter-group-prompt"), title)
-                .min_width(260.)
-                .show(ctx, |ui| {
-                    if let Some(prompt) = &mut self.fl.filter_group_prompt {
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut prompt.text)
-                                .desired_width(240.)
-                                .hint_text(hint),
-                        );
-                        self.pages.probe("filter-group-input", resp.rect.center());
-                        if prompt.focus {
-                            resp.request_focus();
-                            prompt.focus = false;
-                        }
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Enter)) {
-                        save = true;
-                        open = false;
-                    }
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let cancel = ui.button("Cancel");
-                            self.pages
-                                .probe("filter-group-cancel", cancel.rect.center());
-                            if cancel.clicked() {
-                                open = false;
-                            }
-                            let ok = ui.button("OK");
-                            self.pages.probe("filter-group-ok", ok.rect.center());
-                            if ok.clicked() {
-                                save = true;
-                                open = false;
-                            }
-                        });
-                    });
-                });
-            if modal.dismissed {
-                open = false;
-            }
-            if save {
-                let text = self
-                    .fl
-                    .filter_group_prompt
-                    .as_ref()
-                    .map(|p| p.text.trim().to_owned())
-                    .unwrap_or_default();
-                match action {
-                    FilterGroupAction::Add if !text.is_empty() => {
-                        self.fl.rack.pending_filter = Some(rack::RackFilter::Group(text.clone()));
-                        self.fl_edit(json!({"op":"add_filter_group","name":text}));
-                    }
-                    FilterGroupAction::Rename(from) if !text.is_empty() && text != from => {
-                        self.fl.rack.pending_filter = Some(rack::RackFilter::Group(text.clone()));
-                        self.fl_edit(json!({"op":"rename_filter_group","from":from,"to":text}));
-                    }
-                    FilterGroupAction::GroupSelected(channels) if !channels.is_empty() => {
-                        if text.is_empty() || text.eq_ignore_ascii_case("unsorted") {
-                            self.fl.rack.filter = rack::RackFilter::Unsorted;
-                            self.fl.rack.pending_filter = None;
-                            self.fl_edit(
-                                json!({"op":"group_channels","channels":channels,"group":null}),
-                            );
-                        } else {
-                            self.fl.rack.pending_filter =
-                                Some(rack::RackFilter::Group(text.clone()));
-                            self.fl_edit(
-                                json!({"op":"group_channels","channels":channels,"group":text}),
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !open {
-                self.fl.filter_group_prompt = None;
             }
         }
         if let Some(target) = self
@@ -897,7 +697,7 @@ impl Studio {
             let mut save_library = false;
             let mut export_file = false;
             let title = match &target {
-                SavePluginTarget::Channel(_) => "Save instrument to Library",
+                SavePluginTarget::Track(_) => "Save instrument to Library",
                 SavePluginTarget::Effect(_) => "Save effect to Library",
             };
             let modal = crate::modal::Modal::new(Id::new("fl-save-plugin-prompt"), title)
@@ -968,7 +768,7 @@ impl Studio {
                     .unwrap_or_default();
                 if !name.is_empty() {
                     let (field, id) = match &target {
-                        SavePluginTarget::Channel(id) => ("channel", id.as_str()),
+                        SavePluginTarget::Track(id) => ("track", id.as_str()),
                         SavePluginTarget::Effect(id) => ("effect", id.as_str()),
                     };
                     if export_file {
@@ -1031,67 +831,63 @@ impl Studio {
         }
     }
 
-    /// Plays one specific note through its channel while stopped.
-    pub(crate) fn audition_note(&mut self, note: philoop_music::playlist::Note) {
+    /// Plays a specific note through an instrument track while stopped.
+    pub(crate) fn audition_note(&mut self, track: &str, note: philoop_music::playlist::Note) {
         let Some(epoch) = self.note_epoch() else {
             return;
         };
         if self.reloading || self.pages.needs_refresh {
             return;
         }
-        self.send(json!({"op":"play_note","note":note,"reference_epoch":epoch}));
+        self.send(json!({"op":"play_note","track":track,"note":note,"reference_epoch":epoch}));
     }
 
-    /// Plays one note of a channel on its own, as FL Studio does for a key,
-    /// a step or a Ctrl+click on a channel. Only while stopped, since it
-    /// takes the output from the song.
-    pub(crate) fn audition(&mut self, channel: &str, pitch: u8) {
-        self.audition_note(philoop_music::playlist::Note {
-            channel: channel.into(),
-            tick: 0,
-            duration: philoop_music::playlist::STEP,
-            pitch: pitch.min(127),
-            velocity: 100,
-            pan: 0,
-            ..Default::default()
-        });
+    /// Plays one key through an instrument track while stopped.
+    pub(crate) fn audition(&mut self, track: &str, pitch: u8) {
+        self.audition_note(
+            track,
+            philoop_music::playlist::Note {
+                pitch: pitch.min(127),
+                ..Default::default()
+            },
+        );
     }
 
-    /// Makes a pattern current, as the pattern selector does. While PAT
-    /// plays, the loop moves to it from its start.
-    pub(crate) fn select_pattern(&mut self, id: &str) {
-        self.fl.pattern = id.into();
+    /// Selects just this track across the Playlist and Mixer.
+    pub(crate) fn select_track(&mut self, id: &str) {
+        self.fl.track = id.into();
+        self.fl.tracks = [id.into()].into();
+        self.focus(Focus::Track(id.into()));
     }
 
-    /// Selects a channel, and the insert it plays through with it.
-    pub(crate) fn select_channel(&mut self, id: &str) {
-        self.fl.channel = id.into();
-        let insert = self
-            .song
-            .as_ref()
-            .and_then(|s| s.pages.as_ref())
-            .and_then(|d| d.view.rack.iter().find(|c| c.id == id))
-            .map(|c| c.insert.clone());
-        if let Some(insert) = insert {
-            self.select_insert(&insert);
-        }
+    /// Opens the clip in the Piano roll without moving the song position.
+    pub(crate) fn open_clip(&mut self, clip: &str) {
+        // Borrow the projection here so callers never need a second song
+        // owner across the next frame's session updates.
+        let Some(d) = self.song.as_ref().and_then(|s| s.pages.as_ref()) else {
+            return;
+        };
+        let Some(row) = d.playlist.placements.get(clip) else {
+            return;
+        };
+        let track = row.track.clone();
+        self.select_track(&track);
+        self.fl.clip = Some(clip.into());
+        self.focus(Focus::Clip(clip.into()));
+        self.show_pane(Pane::PianoRoll);
     }
 
-    /// Selects a mixer insert, `backing` for Master. The Mixer's
-    /// inspector shows it.
-    pub(crate) fn select_insert(&mut self, key: &str) {
-        if self.fl.insert != key {
-            self.fl.insert = key.into();
-        }
+    /// Toggles the instrument window belonging to this track.
+    pub(crate) fn open_instrument(&mut self, track: &str) {
+        self.toggle_window(Win::Instrument(track.into()));
     }
 
-    /// The selected insert's place among the song's mixer strips, Master
-    /// first.
+    /// Selected strip in the song's track order, Master first.
     #[cfg(test)]
     pub(crate) fn track(&self, s: &Song) -> usize {
         s.tracks
             .iter()
-            .position(|t| t.id == self.fl.insert)
+            .position(|t| t.id == self.fl.track)
             .unwrap_or(0)
     }
 
@@ -1100,10 +896,15 @@ impl Studio {
         self.window_do(Act::Open, win);
     }
 
-    /// As FL's F-keys and toolbar buttons: shows a hidden window, raises
-    /// one behind and hides the one in front.
+    /// The same opener hides a plugin that is already in front.
     pub(crate) fn toggle_window(&mut self, win: Win) {
-        self.window_do(Act::Toggle, win);
+        if self.fl.drawing {
+            self.fl.queue.push((Act::Toggle, win));
+        } else if self.fl.windows.front() == Some(&win) {
+            self.close_window(win);
+        } else {
+            self.open_window(win);
+        }
     }
 
     /// Hides a window.
@@ -1119,7 +920,7 @@ impl Studio {
         let w = &mut self.fl.windows;
         match act {
             Act::Open => w.open(&win),
-            Act::Toggle => w.toggle(&win),
+            Act::Toggle => self.toggle_window(win),
             Act::Close => w.close(&win),
             Act::Forget => w.forget(&win),
         }
@@ -1135,13 +936,11 @@ impl Studio {
         self.fl.focus = focus;
     }
 
-    /// Moves the song position, as a click on the Playlist ruler does. Like
-    /// FL Studio, that plays the song, so PAT switches to SONG.
+    /// Moves the song position, as a click on the Playlist ruler does.
     pub(crate) fn song_position(&mut self, frame: u64) {
         let Some(s) = self.song.clone() else {
             return;
         };
-        self.fl.mode = Mode::Song;
         if self.range.is_some() {
             self.jump(self.in_range(frame), false);
         } else {
@@ -1160,92 +959,36 @@ impl Studio {
         }
     }
 
-    /// FL Studio's L key and a click on PAT/SONG.
-    pub(crate) fn switch_mode(&mut self) {
-        self.fl.mode = match self.fl.mode {
-            Mode::Pattern => Mode::Song,
-            Mode::Song => Mode::Pattern,
-        };
-    }
-
-    /// The pattern Space loops in PAT, if the song has it.
-    pub(crate) fn current_pattern(&self) -> Option<String> {
-        let d = self.song.as_ref()?.pages.as_ref()?;
-        d.playlist
-            .patterns
-            .contains_key(&self.fl.pattern)
-            .then(|| self.fl.pattern.clone())
-    }
-
-    /// The length of the looping pattern, in ticks.
-    fn looping_length(&self) -> Option<u64> {
-        let d = self.song.as_ref()?.pages.as_ref()?;
-        let id = self.looping.as_deref()?;
-        d.view
-            .patterns
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.length)
-    }
-
-    /// While playing, what plays follows PAT/SONG and the current pattern,
-    /// as in FL Studio: L switches between the song and the pattern and a
-    /// new current pattern loops from its start. A pattern that changes
-    /// length loops on from where it is at its new length, as the session
-    /// moves it there. The song goes on from its position.
-    pub(crate) fn follow_mode(&mut self) {
-        if !self.playing || self.playing_file || self.pages.saves.play.is_some() {
-            return;
-        }
-        let want = match self.fl.mode {
-            Mode::Pattern => self.current_pattern(),
-            Mode::Song => None,
-        };
-        if want == self.looping {
-            if let Some(length) = self.looping_length() {
-                self.loop_length = length;
-            }
-            return;
-        }
-        let at = self.position;
-        self.stop_transport();
-        self.position = at;
-        self.play();
-    }
-
-    /// Each selection falls back when the song loses what it names: the
-    /// first pattern, the first channel, Master.
+    /// Discard selections and plugin windows whose targets disappeared.
     pub(crate) fn fl_follow(&mut self) {
-        let Some(song) = self.song.as_ref() else {
-            return;
-        };
-        let Some(d) = song.pages.as_ref() else {
+        let Some(d) = self.song.as_ref().and_then(|s| s.pages.as_ref()) else {
             return;
         };
         let view = &d.view;
-        if !view.patterns.iter().any(|p| p.id == self.fl.pattern) {
-            self.fl.pattern = view
-                .patterns
+        let exists = |id: &str| id == "backing" || d.score["tracks"].get(id).is_some();
+        self.fl.tracks.retain(|id| exists(id));
+        if !exists(&self.fl.track) {
+            self.fl.track = self
+                .fl
+                .tracks
                 .first()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
+                .cloned()
+                .or_else(|| view.tracks.first().map(|t| t.id.clone()))
+                .unwrap_or_else(|| "backing".into());
         }
-        if !view.rack.iter().any(|c| c.id == self.fl.channel) {
-            self.fl.channel = view.rack.first().map(|c| c.id.clone()).unwrap_or_default();
+        if !self.fl.tracks.contains(&self.fl.track) {
+            self.fl.tracks.insert(self.fl.track.clone());
         }
-        // Like FL's mixer, any insert can be selected before it holds
-        // anything. Its first change makes it.
-        if philoop_music::playlist::insert_key(&self.fl.insert).is_err()
-            && !song.tracks.iter().any(|t| t.id == self.fl.insert)
-        {
-            self.fl.insert = "backing".into();
-        }
-        let mut gone: Vec<Win> = self
+        if self
             .fl
-            .windows
-            .channels()
-            .into_iter()
-            .filter(|w| matches!(w, Win::Channel(id) if !view.rack.iter().any(|c| c.id == *id)))
+            .clip
+            .as_ref()
+            .is_some_and(|id| !d.playlist.placements.contains_key(id))
+        {
+            self.fl.clip = None;
+        }
+        let mut gone: Vec<_> = self.fl.windows.instruments().into_iter()
+            .filter(|w| matches!(w, Win::Instrument(id) if d.score["tracks"][id]["kind"] != "instrument"))
             .collect();
         gone.extend(
             self.fl
@@ -1256,14 +999,45 @@ impl Studio {
         );
         let focus_gone = match &self.fl.focus {
             Focus::None => false,
-            Focus::Channel(id) => !view.rack.iter().any(|c| c.id == *id),
-            Focus::Notes { pattern, events } => d
+            Focus::Track(id) => !exists(id),
+            Focus::Notes { clip, events } => d
                 .playlist
-                .patterns
-                .get(pattern)
+                .placements
+                .get(clip)
+                .and_then(|p| d.playlist.patterns.get(&p.pattern))
                 .is_none_or(|p| events.iter().any(|e| !p.events.contains_key(e))),
             Focus::Clip(id) => !d.playlist.placements.contains_key(id),
             Focus::Audio(id) => !view.audio.iter().any(|a| a.id == *id),
+        };
+        let rename_gone = match &self.fl.rename.target {
+            None => false,
+            Some(RenameTarget::Track(id)) => !exists(id),
+            Some(RenameTarget::Clip(id)) => !d.playlist.placements.contains_key(id),
+        };
+        let save_gone = self.fl.save_plugin_prompt.as_ref().is_some_and(|prompt| {
+            let spec = match &prompt.target {
+                SavePluginTarget::Track(id) => &d.score["instruments"][id],
+                SavePluginTarget::Effect(id) => &d.score["effects"][id],
+            };
+            spec["op"] != "pact"
+        });
+        let type_value_gone = match self
+            .fl
+            .type_value
+            .path
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [] => false,
+            ["tracks", track, "sends", bus] => {
+                !exists(track) || d.score["tracks"][*track]["sends"].get(*bus).is_none()
+            }
+            ["tracks", track, ..] => !exists(track),
+            ["playlist", "fx", effect, ..] => d.score["effects"].get(*effect).is_none(),
+            ["playlist", "swing"] => false,
+            _ => true,
         };
         for win in gone {
             self.window_do(Act::Forget, win);
@@ -1271,73 +1045,75 @@ impl Studio {
         if focus_gone {
             self.fl.focus = Focus::None;
         }
+        if rename_gone {
+            self.fl.rename.target = None;
+        }
+        if save_gone {
+            self.fl.save_plugin_prompt = None;
+        }
+        if type_value_gone {
+            self.fl.type_value.path.clear();
+        }
     }
 
-    /// When an edit (such as an AI agent calling `plugin_view`) pushes or
-    /// updates a temporary OAC Agent View on a PACT channel or effect, open
-    /// and raise that plugin window to the foreground automatically.
+    /// A new or changed Agent View raises the corresponding floating plugin.
+    /// Dismissing a view leaves the plugin open on its usual controls.
     pub(crate) fn follow_agent_views(&mut self, previous: &Song, next: &Song) {
         let (Some(prev), Some(curr)) = (previous.pages.as_ref(), next.pages.as_ref()) else {
             return;
         };
-        if let Some(instruments) = curr.score["instruments"].as_object() {
-            for (id, spec) in instruments {
-                let next_view = spec.get("view").filter(|v| v.is_object());
-                let prev_view = prev.score["instruments"]
-                    .get(id)
-                    .and_then(|s| s.get("view"))
-                    .filter(|v| v.is_object());
-                if next_view.is_some() && next_view != prev_view {
-                    self.select_channel(id);
-                    self.open_window(Win::Channel(id.clone()));
+        for collection in ["instruments", "effects"] {
+            let Some(plugins) = curr.score[collection].as_object() else {
+                continue;
+            };
+            for (id, spec) in plugins {
+                let view = &spec["view"];
+                if spec["op"] != "pact"
+                    || !view.is_object()
+                    || view == &prev.score[collection][id]["view"]
+                {
+                    continue;
                 }
-            }
-        }
-        if let Some(effects) = curr.score["effects"].as_object() {
-            for (id, spec) in effects {
-                let next_view = spec.get("view").filter(|v| v.is_object());
-                let prev_view = prev.score["effects"]
-                    .get(id)
-                    .and_then(|s| s.get("view"))
-                    .filter(|v| v.is_object());
-                if next_view.is_some() && next_view != prev_view {
+                if collection == "instruments" {
+                    self.select_track(id);
+                    self.open_window(Win::Instrument(id.clone()));
+                } else {
                     self.open_window(Win::Effect(id.clone()));
                 }
             }
         }
     }
 
-    /// A song that opened in place of another starts as FL Studio's would:
-    /// with its first pattern, channel and Master selected, in PAT when
-    /// nothing plays in it yet, as FL Studio's empty project, and in SONG
-    /// when anything does. FL Studio keeps the mode in the project, which
-    /// Philoop's songs do not.
+    /// A new song opens with the first track selected and no clip open.
     pub(crate) fn fl_opened(&mut self, s: &Song) {
+        let track = s
+            .pages
+            .as_ref()
+            .and_then(|d| d.view.tracks.first())
+            .map_or("backing", |t| t.id.as_str());
+        self.select_track(track);
         self.fl.focus = Focus::None;
+        self.fl.clip = None;
+        self.fl.clipboard.clips.clear();
+        self.fl.clipboard.audio_clips.clear();
         self.fl.browser.forget_song();
         self.fl.plugins.forget_song();
-        self.fl.channels.settings_open.clear();
         self.fl.later.clear();
-        self.fl.pattern.clear();
-        self.fl.channel.clear();
-        self.fl.insert = "backing".into();
-        self.fl.filter_group_prompt = None;
         self.fl.save_plugin_prompt = None;
-        self.fl.rack.filter = rack::RackFilter::All;
-        self.fl.rack.pending_filter = None;
-        if let Some(d) = &s.pages {
-            // Notes an agent wrote outside patterns play in the song too.
-            let arranged = !d.view.clips.is_empty()
-                || !d.view.audio.is_empty()
-                || s.tracks.iter().any(|t| !t.notes.is_empty());
-            self.fl.mode = if arranged { Mode::Song } else { Mode::Pattern };
+        self.fl.meters = Default::default();
+        self.fl.rename = Default::default();
+        self.fl.type_value = Default::default();
+        // On launch fl_follow checks restored plugin ids against the first song.
+        if self.song.is_none() {
+            return;
         }
-        let channels = self.fl.windows.channels();
-        for win in channels {
-            self.window_do(Act::Forget, win);
-        }
-        let effects = self.fl.windows.effects();
-        for win in effects {
+        for win in self
+            .fl
+            .windows
+            .instruments()
+            .into_iter()
+            .chain(self.fl.windows.effects())
+        {
             self.window_do(Act::Forget, win);
         }
     }
@@ -1350,16 +1126,12 @@ impl Studio {
         let mut space = Rect::from_min_max(pos2(r.left(), bar.bottom() + 1.), r.max);
         match &s.pages {
             Some(d) => {
-                if self.fl.browser.open {
-                    let width = self.fl.browser.width_in(space.width()).round();
-                    let side =
-                        Rect::from_min_max(space.min, pos2(space.left() + width, space.bottom()));
-                    space.min.x = side.right() + 1.;
-                    self.browser(ui, s, d, side);
-                } else {
-                    self.fl.browser.rect = Rect::NOTHING;
-                }
-                self.workspace(ui.ctx(), s, d, space)
+                let width = self.fl.browser.width_in(space.width()).round();
+                let side =
+                    Rect::from_min_max(space.min, pos2(space.left() + width, space.bottom()));
+                space.min.x = side.right() + 1.;
+                self.browser(ui, s, d, side);
+                self.workspace(ui, s, d, space)
             }
             None => {
                 ui.painter().label(
@@ -1375,11 +1147,204 @@ impl Studio {
         self.hint_bar(ui);
     }
 
+    /// Local keys reach exactly one editor, including while plugins overlap it.
+    pub(crate) fn active_pane(&self) -> Option<Pane> {
+        self.fl
+            .windows
+            .focused()
+            .is_none()
+            .then_some(self.fl.active)
+    }
+
+    pub(crate) fn show_pane(&mut self, pane: Pane) {
+        self.fl.windows.blur();
+        self.fl.active = pane;
+        if pane != Pane::Playlist && (self.fl.bottom.tab != pane || self.fl.bottom.collapsed) {
+            self.fl.bottom.tab = pane;
+            self.fl.bottom.collapsed = false;
+            self.remember_layout();
+            self.ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn toggle_pane(&mut self, pane: Pane) {
+        if self.fl.bottom.tab == pane && !self.fl.bottom.collapsed {
+            self.fl.bottom.collapsed = true;
+            self.show_pane(Pane::Playlist);
+            self.remember_layout();
+        } else {
+            self.show_pane(pane);
+        }
+    }
+
+    /// Ignore panes underneath plugins, popups and dialogs.
+    fn pane_at(&self, at: Pos2) -> Option<Pane> {
+        if self
+            .ctx
+            .layer_id_at(at)
+            .is_some_and(|l| l.order != Order::Background)
+        {
+            return None;
+        }
+        if self.fl.playlist_rect.contains(at) {
+            Some(Pane::Playlist)
+        } else if !self.fl.bottom.collapsed && self.fl.bottom_rect.contains(at) {
+            Some(self.fl.bottom.tab)
+        } else {
+            None
+        }
+    }
+
+    fn panes(&mut self, ui: &mut Ui, s: &Song, d: &Pages, space: Rect) {
+        use windows::BAR;
+        const DIVIDER: f32 = 6.;
+        let available = (space.height() - DIVIDER).max(0.);
+        let min = 145_f32.min(available / 2.);
+        let bottom = self.fl.bottom;
+        let mut height = if bottom.collapsed {
+            BAR
+        } else {
+            bottom
+                .height
+                .unwrap_or(space.height() * 0.4)
+                .clamp(min, available - min)
+                .round()
+        };
+        let split = |h| {
+            rect(
+                space.left(),
+                space.bottom() - h - DIVIDER,
+                space.width(),
+                DIVIDER,
+            )
+        };
+        let p = ui.painter().clone();
+        if !bottom.collapsed {
+            let response = ui
+                .interact(split(height), Id::new("dock-divider"), Sense::drag())
+                .on_hover_cursor(CursorIcon::ResizeVertical);
+            if response.dragged() {
+                let initial = *self.fl.resizing.get_or_insert(height);
+                height = (initial
+                    - ui.input(|i| {
+                        i.pointer
+                            .interact_pos()
+                            .zip(i.pointer.press_origin())
+                            .map_or(0., |(now, start)| now.y - start.y)
+                    }))
+                .clamp(min, available - min)
+                .round();
+                self.fl.bottom.height = Some(height);
+            }
+            if response.drag_stopped() {
+                self.fl.resizing = None;
+                self.remember_layout();
+            }
+            let divider = split(height);
+            self.pages.probe("dock-divider", divider.center());
+            p.block(
+                divider,
+                0,
+                if response.dragged() || response.hovered() {
+                    LINE
+                } else {
+                    BG
+                },
+            );
+            p.block(
+                Rect::from_center_size(divider.center(), vec2(38., 2.)),
+                1,
+                QUIET,
+            );
+        }
+        let upper = Rect::from_min_max(space.min, split(height).right_top());
+        let lower = Rect::from_min_max(split(height).left_bottom(), space.max);
+        self.fl.playlist_rect = upper;
+        self.fl.bottom_rect = lower;
+        if !self.editing_paused() && ui.input(|i| i.pointer.any_pressed()) {
+            if let Some(pane) = ui
+                .ctx()
+                .pointer_interact_pos()
+                .and_then(|at| self.pane_at(at))
+            {
+                self.show_pane(pane);
+            }
+        }
+        if upper.height() > BAR + 1. {
+            self.pages
+                .probe("playlist-header", upper.center_top() + vec2(0., BAR / 2.));
+            TitleBar::pane(
+                ui,
+                "Playlist",
+                upper,
+                upper.left(),
+                self.active_pane() == Some(Pane::Playlist),
+                |ui, bar| self.playlist(ui, bar, s, d),
+            );
+        }
+        let mut left = lower.left();
+        for (tab, label, width) in [
+            (Pane::Mixer, "Mixer", 62.),
+            (Pane::PianoRoll, "Piano roll", 84.),
+        ] {
+            let r = rect(left, lower.top(), width, BAR);
+            let response = target(ui, r, ("bottom-tab", label));
+            self.pages.probe(&format!("tab-{label}"), r.center());
+            if response.clicked() {
+                self.show_pane(tab);
+            }
+            let selected = self.fl.bottom.tab == tab;
+            p.block(
+                r,
+                0,
+                if selected || response.hovered() {
+                    HEADER
+                } else {
+                    PANEL
+                },
+            );
+            p.label(
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                13.,
+                if selected { WHITE } else { QUIET },
+            );
+            if selected {
+                p.block(rect(left, r.bottom() - 2., width, 2.), 0, ACCENT);
+            }
+            left = r.right();
+        }
+        if self.fl.bottom.collapsed || lower.height() <= BAR + 1. {
+            p.block(
+                Rect::from_min_max(pos2(left, lower.top()), lower.max),
+                0,
+                PANEL,
+            );
+            return;
+        }
+        let tab = self.fl.bottom.tab;
+        let focused = self.active_pane() == Some(tab);
+        if tab == Pane::Mixer {
+            self.pages.probe("mixer-body", lower.center());
+            TitleBar::pane(ui, "Mixer", lower, left, focused, |ui, bar| {
+                self.mixer(ui, bar, s, d)
+            });
+        } else {
+            self.pages.probe("roll-body", lower.center());
+            TitleBar::pane(ui, "Piano roll", lower, left, focused, |ui, bar| {
+                self.roll(ui, bar, s, d)
+            });
+        }
+    }
+
     /// The windows in the workspace and on other monitors. Keys typed into
     /// a detached window and files dropped on any window go where they
     /// would from the main window.
-    fn workspace(&mut self, ctx: &Context, s: &Song, d: &Pages, space: Rect) {
+    fn workspace(&mut self, ui: &mut Ui, s: &Song, d: &Pages, space: Rect) {
         self.apply_queue();
+        self.panes(ui, s, d, space);
+        let ctx = ui.ctx();
         let mut windows = std::mem::take(&mut self.fl.windows);
         windows.paused = self.editing_paused();
         self.fl.drawing = true;
@@ -1391,10 +1356,10 @@ impl Studio {
             self.shortcuts(ctx, s, &shown.keys);
         }
         let had_window_drop = !shown.dropped.is_empty();
-        for Dropped { win, files, at } in shown.dropped {
+        for Dropped { win, files, .. } in shown.dropped {
             let paths: Vec<PathBuf> = files.into_iter().filter_map(|f| f.path).collect();
             if !paths.is_empty() {
-                self.dropped(s, d, &win, paths, at);
+                self.dropped(s, d, &win, paths);
             }
         }
         // Files dropped on the browser: a folder joins Places, and audio
@@ -1423,6 +1388,11 @@ impl Studio {
                 _ if files.len() == 1 && philoop::is_song_path(&files[0]) => {
                     self.prompt_open(files.into_iter().next().unwrap());
                 }
+                Some(at) => match self.pane_at(at) {
+                    Some(Pane::Playlist) => self.playlist_drop(s, d, files, Some(at)),
+                    Some(Pane::Mixer) => self.mixer_drop(d, files, Some(at)),
+                    _ => {}
+                },
                 None if session => self.attach(files),
                 _ => {}
             }
@@ -1442,61 +1412,52 @@ impl Studio {
         for (act, win) in std::mem::take(&mut self.fl.queue) {
             self.window_do(act, win);
         }
-        if !self.fl.drawing {
-            if let Some(h) = self.fl.pending_rack_height.take() {
-                self.fl.windows.set_height(&Win::ChannelRack, h);
-            }
-        }
     }
 
     /// Fills a window: its title, tools and menu, and its body.
     fn window(&mut self, win: &Win, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
         match win {
-            Win::Playlist => self.playlist(ui, bar, s, d),
-            Win::ChannelRack => self.rack(ui, bar, s, d),
-            Win::PianoRoll => self.roll(ui, bar, s, d),
-            Win::Mixer => self.mixer(ui, bar, s, d),
-            Win::Channel(id) => self.channel(ui, bar, s, d, id),
+            Win::Instrument(id) => self.instrument(id, ui, bar, s, d),
             Win::Effect(id) => self.effect_window(ui, bar, s, d, id),
         }
     }
 
-    /// Files dropped on a window: a `.phlp` song asks to open it; WAVs on the
-    /// Channel rack become Samplers, on the Playlist audio clips, and on a
-    /// Sampler's window its sample. `.pact` bundles load on the Channel rack or Mixer.
-    fn dropped(&mut self, s: &Song, d: &Pages, win: &Win, files: Vec<PathBuf>, at: Option<Pos2>) {
+    /// Song drops open a project. Each editor handles its own media drops.
+    fn dropped(&mut self, s: &Song, d: &Pages, win: &Win, files: Vec<PathBuf>) {
         if files.len() == 1 && philoop::is_song_path(&files[0]) {
             self.prompt_open(files.into_iter().next().unwrap());
             return;
         }
         match win {
-            Win::ChannelRack => self.rack_drop(s, d, files, at),
-            Win::Playlist => self.playlist_drop(s, d, files, at),
-            Win::Channel(id) => self.channel_drop(s, d, id, files),
-            Win::Mixer => self.mixer_drop(d, files, at),
-            Win::PianoRoll | Win::Effect(_) => {}
+            Win::Instrument(id) => self.instrument_drop(s, d, id, files),
+            Win::Effect(_) => {}
         }
     }
 
     /// Keeps the windows' layout for the next launch, in settings.json.
-    fn remember_layout(&self) {
-        match serde_json::to_value(&self.fl.windows) {
+    pub(crate) fn remember_layout(&self) {
+        match serde_json::to_value(WorkspaceLayout {
+            windows: self.fl.windows.clone(),
+            bottom: self.fl.bottom,
+        }) {
             Ok(layout) => self.remember("windows", layout),
             Err(e) => eprintln!("Could not keep the window layout: {e:#}"),
         }
     }
 
-    /// FL Studio's default layout, every window back in the workspace,
-    /// and the browser open at its first width.
+    /// Restore the browser, Playlist and Mixer at their initial sizes.
     pub(crate) fn default_layout(&mut self) {
         self.fl.windows = Windows::default();
+        self.fl.bottom = Bottom::default();
+        self.fl.active = Pane::Playlist;
+        self.fl.resizing = None;
         self.fl.browser.default_layout();
         self.remember_layout();
         self.remember_browser();
     }
 
     /// Edits waiting for a file come one at a time, and each frame the
-    /// workspace's selections and what plays follow the song.
+    /// workspace's selections follow the song.
     pub(crate) fn fl_frame(&mut self) {
         self.fl.hint = None;
         // Falling meters draw until they reach the floor.
@@ -1505,7 +1466,6 @@ impl Studio {
         }
         self.fl_send_later();
         self.fl_follow();
-        self.follow_mode();
         self.stop_preview();
     }
 }
@@ -1513,13 +1473,10 @@ impl Studio {
 /// How fast a meter falls once the sound stops, in dB a second.
 const METER_FALL: f32 = 24.;
 
-/// The levels the Mixer's meters and the Channel rack's lights show, by
-/// insert key and channel ID, each side as dB and when it last rose. The
-/// peak tick is `controls::Meter`'s own.
+/// Per-track stereo peaks with their last rise times, including Master.
 #[derive(Default)]
 pub(crate) struct Meters {
-    inserts: HashMap<String, [Fall; 2]>,
-    channels: HashMap<String, [Fall; 2]>,
+    tracks: HashMap<String, [Fall; 2]>,
 }
 
 /// One side of a meter: the level it rose to, in dB, and when.
@@ -1552,21 +1509,16 @@ impl Fall {
 }
 
 impl Meters {
-    /// Takes the session's levels while it plays. Inserts and channels the
-    /// song no longer has go.
+    /// Take the session's levels and forget any removed tracks.
     pub(crate) fn hear(&mut self, levels: philoop_music::Levels, now: f64) {
-        for (map, heard) in [
-            (&mut self.inserts, levels.inserts),
-            (&mut self.channels, levels.channels),
-        ] {
-            map.retain(|key, _| heard.contains_key(key));
-            for (key, [l, r]) in heard {
-                let sides = map.entry(key).or_default();
-                sides[0].hear(l, now);
-                sides[1].hear(r, now);
-            }
+        self.tracks.retain(|key, _| levels.tracks.contains_key(key));
+        for (key, [l, r]) in levels.tracks {
+            let sides = self.tracks.entry(key).or_default();
+            sides[0].hear(l, now);
+            sides[1].hear(r, now);
         }
     }
+
     fn level(map: &HashMap<String, [Fall; 2]>, key: &str, now: f64) -> [f32; 2] {
         map.get(key).map_or([0.; 2], |sides| {
             sides.map(|side| match side.at(now) {
@@ -1577,9 +1529,8 @@ impl Meters {
     }
     /// Whether any meter is still falling.
     fn moving(&self, now: f64) -> bool {
-        self.inserts
+        self.tracks
             .values()
-            .chain(self.channels.values())
             .flatten()
             .any(|side| side.at(now) > controls::FLOOR)
     }
@@ -1588,49 +1539,20 @@ impl Meters {
 /// The toolbar's height, two rows as in FL Studio.
 pub(crate) const TOP: f32 = 64.;
 
-/// Non-ride score value edits (such as Channel rack Main swing) used by
-/// direct knobs and `Type in value…`.
-fn direct_value_op(path: &[&str], value: f64) -> Option<Value> {
-    match path {
-        ["playlist", "swing"] => Some(json!({"op":"swing","swing":value})),
-        _ => None,
-    }
-}
-
-/// The edit that saves a ride's level: a channel's volume or pan, or an
-/// insert's fader or pan.
+/// The shared editor operation that commits a live ride.
 fn ride_op(path: &[&str], value: f64) -> Option<Value> {
-    fn insert_id(id: &str) -> &str {
-        if id == "backing" {
-            "master"
-        } else {
-            id
-        }
-    }
     match path {
-        ["tracks", insert, field @ ("gain" | "pan" | "stereo_sep")] => {
-            let mut op = json!({"op":"insert","insert":insert_id(insert)});
-            op[*field] = json!(value);
-            Some(op)
+        ["tracks", track, field @ ("gain" | "pan" | "stereo_sep")] => {
+            Some(json!({"op":"track","track":track,(*field):value}))
         }
-        ["tracks", insert, "sends", dst] => Some(json!({
-            "op":"route_insert",
-            "insert":insert_id(insert),
-            "mode":"send",
-            "target":insert_id(dst),
-            "gain":value
-        })),
-        ["tracks", insert, "eq", band, field @ ("db" | "hz" | "width")] => {
-            let b: u64 = band.parse().ok()?;
-            let mut op = json!({"op":"insert_eq","insert":insert_id(insert),"band":b});
-            op[*field] = json!(value);
-            Some(op)
+        ["tracks", track, "sends", bus] => {
+            Some(json!({"op":"send","track":track,"to":bus,"gain":value}))
         }
-        ["playlist", "channels", channel, field @ ("volume" | "pan")] => {
-            let mut op = json!({"op":"channel","channel":channel});
-            op[*field] = json!(value);
-            Some(op)
+        ["tracks", track, "eq", band, field @ ("db" | "hz" | "width")] => {
+            let band: u64 = band.parse().ok()?;
+            Some(json!({"op":"track_eq","track":track,"band":band,(*field):value}))
         }
+        ["playlist", "swing"] => Some(json!({"op":"swing","swing":value})),
         ["playlist", "fx", effect, "mix"] => {
             Some(json!({"op":"effect_mix","effect":effect,"mix":value}))
         }
@@ -1644,29 +1566,49 @@ mod tests {
 
     #[test]
     fn a_ride_saves_as_the_matching_operation() {
-        assert_eq!(
-            ride_op(&["tracks", "backing", "gain"], 0.5),
-            Some(json!({"op":"insert","insert":"master","gain":0.5}))
-        );
-        assert_eq!(
-            ride_op(&["tracks", "4", "pan"], -0.25),
-            Some(json!({"op":"insert","insert":"4","pan":-0.25}))
-        );
-        assert_eq!(
-            ride_op(&["playlist", "channels", "kick", "volume"], 0.8),
-            Some(json!({"op":"channel","channel":"kick","volume":0.8}))
-        );
-        assert_eq!(ride_op(&["tracks", "4", "mute"], 1.), None);
+        for (path, op) in [
+            (
+                vec!["tracks", "backing", "gain"],
+                json!({"op":"track","track":"backing","gain":0.5}),
+            ),
+            (
+                vec!["tracks", "keys", "pan"],
+                json!({"op":"track","track":"keys","pan":0.5}),
+            ),
+            (
+                vec!["tracks", "keys", "stereo_sep"],
+                json!({"op":"track","track":"keys","stereo_sep":0.5}),
+            ),
+            (
+                vec!["tracks", "keys", "sends", "room"],
+                json!({"op":"send","track":"keys","to":"room","gain":0.5}),
+            ),
+            (
+                vec!["tracks", "keys", "eq", "1", "db"],
+                json!({"op":"track_eq","track":"keys","band":1,"db":0.5}),
+            ),
+            (
+                vec!["playlist", "fx", "verb", "mix"],
+                json!({"op":"effect_mix","effect":"verb","mix":0.5}),
+            ),
+            (vec!["playlist", "swing"], json!({"op":"swing","swing":0.5})),
+        ] {
+            assert_eq!(ride_op(&path, 0.5), Some(op));
+        }
+        assert_eq!(ride_op(&["tracks", "keys", "mute"], 1.), None);
         assert_eq!(ride_op(&["notes", "a", "pitch"], 60.), None);
     }
 
     #[test]
     fn a_meter_rises_at_once_and_falls_24_db_a_second() {
         let mut meters = Meters::default();
-        let level = |m: &Meters, now| Meters::level(&m.inserts, "backing", now)[0];
+        let level = |m: &Meters, now| Meters::level(&m.tracks, "backing", now)[0];
         let heard = |l: f32| philoop_music::Levels {
-            inserts: [("backing".to_owned(), [l, l / 2.])].into(),
-            channels: [("kick".to_owned(), [l, l])].into(),
+            tracks: [
+                ("backing".to_owned(), [l, l / 2.]),
+                ("kick".to_owned(), [l, l]),
+            ]
+            .into(),
         };
         meters.hear(heard(0.5), 1.);
         assert!((level(&meters, 1.) - 0.5).abs() < 1e-6);
@@ -1679,10 +1621,10 @@ mod tests {
         // It reaches silence, and stops asking for frames.
         assert_eq!(level(&meters, 5.), 0.);
         assert!(!meters.moving(5.));
-        assert!((Meters::level(&meters.channels, "kick", 1.)[1] - 0.5).abs() < 1e-6);
-        // An insert the song lost goes.
+        assert!((Meters::level(&meters.tracks, "kick", 1.)[1] - 0.5).abs() < 1e-6);
+        // A track the song lost goes.
         meters.hear(philoop_music::Levels::default(), 6.);
-        assert!(meters.inserts.is_empty());
+        assert!(meters.tracks.is_empty());
     }
 
     #[test]

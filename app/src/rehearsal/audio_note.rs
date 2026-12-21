@@ -267,9 +267,11 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
     hum(&groove);
     hum(&tail);
     // The session in the browser on the left, and the Piano roll in the
-    // middle.
+    // bottom pane.
     let pane = d.app.fl.browser.rect.center();
-    let playlist = d.on(&crate::windows::Win::PianoRoll);
+    d.app.show_pane(crate::fl::Pane::PianoRoll);
+    d.frame(vec![]);
+    let roll = d.app.fl.bottom_rect.center();
     let names = |d: &Desktop| -> Vec<Option<String>> {
         d.app.agent.notes().iter().map(|n| n.name.clone()).collect()
     };
@@ -284,11 +286,11 @@ fn audio_files_attach_by_picker_or_drop_and_travel_with_a_request() {
         hint
     ));
     assert!(!shows(
-        &files(&mut d, Some(playlist), std::slice::from_ref(&tail), false),
+        &files(&mut d, Some(roll), std::slice::from_ref(&tail), false),
         hint
     ));
     // A drop on another window is not an audio note.
-    files(&mut d, Some(playlist), std::slice::from_ref(&tail), true);
+    files(&mut d, Some(roll), std::slice::from_ref(&tail), true);
     assert_eq!(d.app.agent.notes().len(), 1);
     saved(&mut d);
     // A drop on the session, or one with no known position, attaches every file.
@@ -376,16 +378,4 @@ fn replies_stream_in_while_the_harness_works() {
     let done = texts(&mut d);
     assert!(done.contains(&"It is wider.".into()), "{done:?}");
     assert!(!done.iter().any(|t| t.contains("Listening") || t == "It"));
-}
-
-// Every text the next frame paints.
-fn texts(d: &mut Desktop) -> Vec<String> {
-    d.frame_output(vec![], false)
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
 }

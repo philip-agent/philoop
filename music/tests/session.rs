@@ -37,8 +37,9 @@ impl Processor for Kernel {
     }
 }
 
-/// A caller-supplied test instrument for a channel. Each note holds its
-/// velocity as a level and rings on for a twentieth of a second after it.
+/// A caller-supplied test instrument for an instrument track. Each note
+/// holds its velocity as a level and rings on for a twentieth of a second
+/// after it.
 struct Synth;
 impl Processor for Synth {
     fn voice(
@@ -281,10 +282,10 @@ fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     Ok(())
 }
 
-/// A Piano Roll plays the key or note you click through its channel.
+/// A Piano roll plays the key or note you click through its clip's track.
 /// Before any effects, it matches the note in a render.
 #[test]
-fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
+fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     use philoop_music::playlist::Note;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -309,39 +310,34 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
     let mut registry = Registry::default();
     registry.register(&piano, Arc::new(Synth));
     let path = root.join("w.phlp");
-    let channel = |name: &str, position: u64, volume: f64, pan: f64| json!({"name":name,"position":position,"volume":volume,"pan":pan,"mute":false,"solo":false});
     // At 120 BPM a bar lasts 96000 frames. The riff's note lasts a quarter
-    // second, and the kick lands an octave up on the second bar.
+    // second through Keys and the Group bus, and the kick lands an octave
+    // up on the second bar.
     let view = philoop_music::project(
         &path,
         json!({"op":"create","files":{"kick.wav":kick,"piano.rs":piano},"score":{
             "tempo":[[0,120]],
             "tracks":{
-                "1":{"name":"Keys","instruments":["piano"],"gain":0.5,"pan":0.25},
-                "2":{"name":"Drums","gain":0.8},
+                "keys":{"kind":"instrument","name":"Keys","position":0,"gain":0.5,"pan":0.25,"output":"group"},
+                "kick":{"kind":"instrument","name":"Kick","position":1,"gain":0.8},
+                "empty":{"kind":"instrument","name":"Sampler","position":2},
+                "group":{"kind":"bus","name":"Group","position":3,"gain":0.9,"pan":-0.2},
+                "loop":{"kind":"audio","name":"Loop","position":4},
                 "backing":{"gain":0.9}
             },
-            "instruments":{"piano":{"op":"native","source":"piano.rs"}},
+            "instruments":{"keys":{"op":"native","source":"piano.rs"}},
             "takes":{"Kick":"kick.wav"},
             "playlist":{
-                "channels":{
-                    "piano":channel("Piano", 0, 0.8, -0.2),
-                    "kick":channel("Kick", 1, 1.0, 0.0),
-                    "empty":channel("Sampler", 2, 1.0, 0.0)
-                },
-                "samplers":{
-                    "kick":{"track":"2","take":"Kick","frames":4800},
-                    "empty":{"track":"backing"}
-                },
+                "samplers":{"kick":{"take":"Kick","frames":4800},"empty":{}},
                 "patterns":{
-                    "riff":{"name":"Riff","events":{
-                        "a":{"channel":"piano","tick":0,"duration":480,"pitch":64,"velocity":90,"pan":-40}}},
-                    "beat":{"name":"Beat","events":{
-                        "k":{"channel":"kick","tick":0,"duration":240,"pitch":72,"velocity":100}}}
+                    "keys.1":{"name":"Riff","events":{
+                        "a":{"tick":0,"duration":480,"pitch":64,"velocity":90,"pan":-40}}},
+                    "kick.1":{"name":"Beat","events":{
+                        "k":{"tick":0,"duration":240,"pitch":72,"velocity":100}}}
                 },
                 "placements":{
-                    "one":{"pattern":"riff","tick":0,"track":1},
-                    "two":{"pattern":"beat","tick":3840,"track":2}
+                    "keys.1":{"pattern":"keys.1","tick":0,"track":"keys"},
+                    "kick.1":{"pattern":"kick.1","tick":3840,"track":"kick"}
                 }
             }
         }}),
@@ -358,7 +354,6 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
     };
     let mut s = Session::open_native(&path, "editor", Stop::default())?;
     let riff = Note {
-        channel: "piano".into(),
         tick: 0,
         duration: 480,
         pitch: 64,
@@ -366,205 +361,57 @@ fn a_clicked_note_sounds_as_its_channel_plays_it() -> Result<()> {
         pan: -40,
         ..Default::default()
     };
-    assert!(s.audition_note(0, &riff, &registry).is_err());
+    assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
     // A sink is enough. Only the note's instrument or sample loads.
     s.prepare_audition(128, Output::Manual)?;
-    // The instrument: a quarter second and its release, at the channel's
-    // level and the faders of its insert and Master.
-    assert!(s.audition_note(0, &riff, &registry)?);
+    // The piano: a quarter second and its release, at the faders of Keys,
+    // the Group bus it outputs to and Master.
+    assert!(s.audition_note(0, "keys", &riff, &registry)?);
     assert!(!s.prepared());
     same(&s.pull(14400)?, &song[..14400]);
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
     // The Sampler plays its sample an octave up, in half the time, as loud
     // as the note's velocity.
     let kick = Note {
-        channel: "kick".into(),
         tick: 3840,
         duration: 240,
         pitch: 72,
         velocity: 100,
-        pan: 0,
         ..Default::default()
     };
-    assert!(s.audition_note(0, &kick, &registry)?);
+    assert!(s.audition_note(0, "kick", &kick, &registry)?);
     same(&s.pull(2400)?, &song[96000..98400]);
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
     // A Sampler without a sample stays silent, like FL's empty Sampler.
-    let empty = Note {
-        channel: "empty".into(),
-        ..kick.clone()
-    };
-    assert!(!s.audition_note(0, &empty, &registry)?);
-    let stray = Note {
-        channel: "gone".into(),
-        ..kick.clone()
-    };
-    assert!(s.audition_note(0, &stray, &registry).is_err());
+    assert!(!s.audition_note(0, "empty", &kick, &registry)?);
+    // Only instrument tracks play notes.
+    for track in ["gone", "loop", "group", "backing"] {
+        assert!(
+            s.audition_note(0, track, &kick, &registry).is_err(),
+            "{track}"
+        );
+    }
     // A song prepared for playback plays the same note.
     s.prepare(128, Output::Manual, registry.clone())?;
-    assert!(s.audition_note(0, &riff, &registry)?);
+    assert!(s.audition_note(0, "keys", &riff, &registry)?);
     same(&s.pull(14400)?, &song[..14400]);
     // A fresh Session hears the same Sampler note via prepare_audition alone.
     let mut fresh = Session::open_native(&path, "program", Stop::default())?;
     assert_eq!(fresh.status()["token"], token);
     fresh.prepare_audition(128, Output::Manual)?;
-    assert!(fresh.audition_note(0, &kick, &Registry::default())?);
+    assert!(fresh.audition_note(0, "kick", &kick, &Registry::default())?);
     let heard = fresh.pull(2400)?;
     same(&heard, &song[96000..98400]);
     // After Stop, an old click no longer sounds.
     s.stop_handle().stop();
-    assert!(s.audition_note(0, &riff, &registry).is_err());
+    assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
     assert_eq!(s.pull(64)?, vec![[0.; 2]; 64]);
     Ok(())
 }
 
-/// FL Studio's pattern mode (PAT): one pattern loops on its own through
-/// the normal mixer. Each pass matches a render of a song holding only
-/// that pattern. A muted insert stays muted, a muted Playlist track does
-/// not matter, and an edit made while it loops is heard on the next pass.
-#[test]
-fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
-    use std::time::Duration;
-    let dir = tempfile::tempdir()?;
-    // Synthetic takes: a falling ramp for the Piano, a square burst for Low.
-    let files = json!({
-        "piano.wav":wav(dir.path(), "piano.wav", (0..2400).map(|i| 0.5 - i as f32 / 4800.))?,
-        "low.wav":wav(dir.path(), "low.wav", (0..4800).map(|i| if i % 100 < 50 { 0.3 } else { -0.3 }))?
-    });
-    let score = |placements: Value, pitch: u8, volume: f64, lanes: Value| {
-        let channel = |name: &str, position: u64, volume: f64| json!({"name":name,"position":position,"volume":volume,"pan":0.0,"mute":false,"solo":false});
-        json!({
-            "tempo":[[0,120]],
-            "tracks":{
-                "1":{"name":"Keys","gain":0.5},
-                "2":{"name":"Bass","gain":0.4,"mute":true},
-                "backing":{"gain":0.8}
-            },
-            "takes":{"Piano":"piano.wav","Low":"low.wav"},
-            "playlist":{
-                "channels":{"piano":channel("Piano", 0, volume),"low":channel("Low", 1, 1.0)},
-                "samplers":{
-                    "piano":{"track":"1","take":"Piano","frames":2400},
-                    "low":{"track":"2","take":"Low","frames":4800}
-                },
-                "patterns":{
-                    // A pattern holds notes for any channels.
-                    "riff":{"name":"Riff","events":{
-                        "a":{"channel":"piano","tick":0,"duration":240,"pitch":pitch,"velocity":90},
-                        "b":{"channel":"piano","tick":1920,"duration":240,"pitch":67,"velocity":70},
-                        "c":{"channel":"low","tick":0,"duration":960,"pitch":40,"velocity":100}}},
-                    "line":{"name":"Line","events":{
-                        "x":{"channel":"piano","tick":0,"duration":960,"pitch":52,"velocity":100}}}
-                },
-                "placements":placements,
-                "tracks":lanes
-            }
-        })
-    };
-    let create = |name: &str, score: Value| {
-        philoop_music::project(
-            &dir.path().join(name),
-            json!({"op":"create","files":files,"score":score}),
-        )
-    };
-    let render = |name: &str, token: &Value| {
-        philoop_music::render(
-            &dir.path().join(name),
-            token.as_str().unwrap(),
-            0,
-            96000,
-            Registry::default(),
-        )
-    };
-    // What pattern mode should play: a song with only the riff, at its
-    // start, through the same mixer. The muted Bass insert stays silent.
-    let alone = |name: &str, pitch, volume| -> Result<Vec<[f32; 2]>> {
-        let v = create(
-            name,
-            score(
-                json!({"x":{"pattern":"riff","tick":0,"track":1}}),
-                pitch,
-                volume,
-                json!({}),
-            ),
-        )?;
-        render(name, &v["token"])
-    };
-    let same = |heard: &[[f32; 2]], played: &[[f32; 2]]| {
-        assert_eq!(heard.len(), played.len());
-        for (i, (a, b)) in heard.iter().zip(played).enumerate() {
-            assert_eq!(a, b, "frame {i}");
-        }
-        assert!(played.iter().any(|x| x[0].abs() > 0.01));
-    };
-    // The song has the riff on muted Playlist track 1 in bars 2 and 3,
-    // and a line in bars 1 and 2.
-    let song = create(
-        "song.phlp",
-        score(
-            json!({"r1":{"pattern":"riff","tick":3840,"track":1},"r2":{"pattern":"riff","tick":7680,"track":1},
-                "l1":{"pattern":"line","tick":0,"track":2},"l2":{"pattern":"line","tick":3840,"track":2}}),
-            64,
-            0.9,
-            json!({"1":{"mute":true}}),
-        ),
-    )?;
-    let path = dir.path().join("song.phlp");
-    let mut s = Session::open_native(&path, "editor", Stop::default())?;
-    assert!(s
-        .prepare_pattern("nothing", 128, Output::Manual, Registry::default())
-        .is_err());
-    s.prepare_pattern("riff", 128, Output::Manual, Registry::default())?;
-    assert_eq!(s.looping(), Some("riff"));
-    s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
-    // Every pass is the riff alone, without the line or its other clip.
-    let riff = alone("riff.phlp", 64, 0.9)?;
-    same(&s.pull(96000)?, &riff);
-    same(&s.pull(96000)?, &riff);
-    // A peer's edit while it loops is heard on the next pass.
-    let edited = philoop_music::project(
-        &path,
-        json!({"op":"edit","actor":"peer","expected":song["token"],
-            "edits":[{"path":["playlist","patterns","riff","events","a","pitch"],"value":60}]}),
-    )?;
-    let start = Instant::now();
-    while s.status()["token"] != edited["token"] {
-        ensure!(
-            start.elapsed() < Duration::from_secs(4),
-            "peer edit not delivered"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-        s.poll();
-    }
-    assert_eq!(s.looping(), Some("riff"));
-    same(&s.pull(96000)?, &alone("lower.phlp", 60, 0.9)?);
-    // Turning the Piano channel down while it loops ramps like a fader.
-    s.command(
-        json!({"op":"commit","version":s.status()["version"],"gesture":"knob",
-        "edits":[{"path":["playlist","channels","piano","volume"],"value":0.45}]}),
-    )?;
-    assert_eq!(s.looping(), Some("riff"));
-    let quieter = s.pull(96000)?;
-    same(&quieter[64..], &alone("quieter.phlp", 60, 0.45)?[64..]);
-    let start = Instant::now();
-    while s.status()["pending"] != 0 {
-        ensure!(start.elapsed() < Duration::from_secs(4), "save timed out");
-        std::thread::sleep(Duration::from_millis(5));
-        s.poll();
-    }
-    // Prepared for the song again, everything plays.
-    s.release();
-    s.prepare(128, Output::Manual, Registry::default())?;
-    assert_eq!(s.looping(), None);
-    s.command(json!({"op":"play","epoch":0}))?;
-    let token = s.status()["token"].clone();
-    same(&s.pull(96000)?, &render("song.phlp", &token)?);
-    Ok(())
-}
-
 /// Like FL Studio, a song plays on through any change. One the running
-/// graph cannot take, such as a new insert, builds the graph again in
-/// place: no Stop, and the song keeps its place and plays the change.
+/// graph cannot take, such as a new track, builds the graph again in place:
+/// no Stop, and the song keeps its place and plays the change.
 #[test]
 fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result<()> {
     use std::time::Duration;
@@ -575,22 +422,22 @@ fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result
         &path,
         json!({"op":"create","files":files,"score":{
             "tempo":[[0,120]],
-            "tracks":{"1":{"name":"Tone"},"backing":{}},
+            "tracks":{"tone":{"kind":"audio","name":"Tone","position":0}},
             "takes":{"Tone":"tone.wav"},
-            "clips":{"long":{"take":"Tone","track":"1","lane":1,"span":[0,192000]}},
-            "playlist":{"channels":{},"samplers":{},"patterns":{},"placements":{}}
+            "clips":{"long":{"take":"Tone","track":"tone","span":[0,192000]}},
+            "playlist":{"samplers":{},"patterns":{},"placements":{}}
         }}),
     )?;
     let mut s = Session::open_native(&path, "editor", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
     s.command(json!({"op":"play","epoch":0}))?;
     s.pull(4800)?;
-    // A peer moves the tone to a new insert at half gain.
+    // A peer moves the tone to a new track at half gain.
     let edited = philoop_music::project(
         &path,
         json!({"op":"edit","actor":"peer","expected":song["token"],"edits":[
-            {"path":["tracks","2"],"value":{"name":"Half","gain":0.5}},
-            {"path":["clips","long","track"],"value":"2"}
+            {"path":["tracks","half"],"value":{"kind":"audio","name":"Half","position":1,"gain":0.5}},
+            {"path":["clips","long","track"],"value":"half"}
         ]}),
     )?;
     let start = Instant::now();
@@ -602,7 +449,7 @@ fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result
         std::thread::sleep(Duration::from_millis(5));
         s.poll();
     }
-    // It plays on from frame 4800 through the new insert, as a fresh render
+    // It plays on from frame 4800 through the new track, as a fresh render
     // of the edited song does there.
     let status = s.status();
     assert_eq!(
@@ -623,7 +470,7 @@ fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result
     Ok(())
 }
 
-/// A one-bar song with a hit in its pattern Beat.
+/// A one-bar song with a hit in the Hit track's clip.
 fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
     let files = json!({"hit.wav":wav(dir, "hit.wav", vec![0.5; 4800])?});
     let path = dir.join("song.phlp");
@@ -631,14 +478,13 @@ fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
         &path,
         json!({"op":"create","files":files,"score":{
             "tempo":[[0,120]],
-            "tracks":{"1":{"name":"Hit"},"backing":{}},
+            "tracks":{"hit":{"kind":"instrument","name":"Hit","position":0}},
             "takes":{"Hit":"hit.wav"},
             "playlist":{
-                "channels":{"hit":{"name":"Hit","position":0,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
-                "samplers":{"hit":{"track":"1","take":"Hit","frames":4800}},
-                "patterns":{"beat":{"name":"Beat","events":{
-                    "a":{"channel":"hit","tick":0,"duration":240,"pitch":60,"velocity":100}}}},
-                "placements":{"b1":{"pattern":"beat","tick":0,"track":1}}
+                "samplers":{"hit":{"take":"Hit","frames":4800}},
+                "patterns":{"hit.1":{"name":"Beat","events":{
+                    "a":{"tick":0,"duration":240,"pitch":60,"velocity":100}}}},
+                "placements":{"hit.1":{"pattern":"hit.1","tick":0,"track":"hit"}}
             }
         }}),
     )?;
@@ -646,9 +492,8 @@ fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
 }
 
 /// Like a DAW, playback keeps its output open: from a preview to the song,
-/// from the song to a pattern, and after a pattern stops, when its mix
-/// stays loaded, Play starts on the same output. Its clock never starts
-/// over.
+/// and after the song stops, when its mix stays loaded, Play starts on the
+/// same output. Its clock never starts over.
 #[test]
 fn playback_keeps_its_output_open_between_plays() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -665,57 +510,15 @@ fn playback_keeps_its_output_open_between_plays() -> Result<()> {
     let song = s.pull(4800)?;
     assert!(song.iter().any(|x| x[0] > 0.1));
     assert_eq!(clock(&s), 256 + 4800);
-    // So does the pattern.
-    s.command(json!({"op":"stop"}))?;
-    let epoch = s.status()["epoch"].clone();
-    s.prepare_pattern("beat", 128, Output::Manual, Registry::default())?;
-    s.command(json!({"op":"play","epoch":epoch,"repeat":true}))?;
-    assert_eq!(s.pull(4800)?, song);
-    // Stopped, the pattern stays loaded on the open output.
+    // Stopped, the song stays loaded on the open output.
     s.command(json!({"op":"stop"}))?;
     assert!(s.prepared());
-    assert_eq!(s.looping(), Some("beat"));
     assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
     // Played again, it starts at once.
     let epoch = s.status()["epoch"].clone();
-    s.command(json!({"op":"play","epoch":epoch,"repeat":true}))?;
+    s.command(json!({"op":"play","epoch":epoch}))?;
     assert_eq!(s.pull(4800)?, song);
-    assert_eq!(clock(&s), 256 + 3 * 4800 + 128);
-    Ok(())
-}
-
-/// An edit the looping pattern cannot follow, such as deleting it, stops
-/// the loop rather than block the edit. Like a DAW, the output stays
-/// open for the next Play.
-#[test]
-fn an_edit_that_stops_the_loop_keeps_the_output_open() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = beat(dir.path())?;
-    let mut s = Session::open_native(&path, "editor", Stop::default())?;
-    s.prepare_pattern("beat", 128, Output::Manual, Registry::default())?;
-    s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
-    s.pull(4800)?;
-    // A peer deletes the pattern and its clip.
-    let edited = philoop_music::project(
-        &path,
-        json!({"op":"edit","actor":"peer","expected":s.status()["token"],"edits":[
-            {"path":["playlist","placements","b1"]},{"path":["playlist","patterns","beat"]}]}),
-    )?;
-    let start = Instant::now();
-    while s.status()["token"] != edited["token"] {
-        ensure!(
-            start.elapsed() < std::time::Duration::from_secs(4),
-            "peer edit not delivered"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        s.poll();
-    }
-    assert_eq!(s.looping(), None);
-    assert!(!s.prepared());
-    // Silent, its clock counting on.
-    let clock = s.status()["output"].as_u64().unwrap();
-    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
-    assert_eq!(s.status()["output"], clock + 128);
+    assert_eq!(clock(&s), 256 + 2 * 4800 + 128);
     Ok(())
 }
 
@@ -817,5 +620,100 @@ fn scale() -> Result<()> {
         stats("note + manual block", &mut times);
         stats("gain + manual block", &mut gains);
     }
+    Ok(())
+}
+
+#[test]
+fn audition_note_swaps_stereo_channels_on_a_sampler_like_playback() -> Result<()> {
+    use philoop_music::playlist::Note;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let stereo_path = root.join("stereo.wav");
+    {
+        let mut w = hound::WavWriter::create(
+            &stereo_path,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )?;
+        for i in 0..4800 {
+            w.write_sample(0.6 - i as f32 / 16000.0)?;
+            w.write_sample(-0.25 + i as f32 / 24000.0)?;
+        }
+        w.finalize()?;
+    }
+    let stereo_pin = philoop_engine::batch::sha(&stereo_path)?;
+    let mono_pin = wav(root, "mono.wav", (0..4800).map(|i| 0.5 - i as f32 / 9600.0))?;
+    let path = root.join("swap.phlp");
+    let view = philoop_music::project(
+        &path,
+        json!({"op":"create","files":{"stereo.wav":stereo_pin,"mono.wav":mono_pin},"score":{
+            "tempo":[[0,120]],
+            "tracks":{
+                "stereo":{"kind":"instrument","name":"Stereo","position":0,"gain":0.8,"pan":0.25,"output":"bus"},
+                "mono":{"kind":"instrument","name":"Mono","position":1,"gain":0.9,"pan":-0.2},
+                "bus":{"kind":"bus","name":"Bus","position":2,"gain":0.7,"pan":-0.3},
+                "backing":{"gain":0.95}
+            },
+            "takes":{"Stereo":"stereo.wav","Mono":"mono.wav"},
+            "playlist":{
+                "samplers":{
+                    "stereo":{"take":"Stereo","frames":4800,"swap_stereo":true,"invert_phase":true},
+                    "mono":{"take":"Mono","frames":4800,"swap_stereo":true}
+                },
+                "patterns":{
+                    "s.1":{"name":"S","events":{
+                        "a":{"tick":0,"duration":480,"pitch":67,"velocity":100,"pan":-40}}},
+                    "m.1":{"name":"M","events":{
+                        "b":{"tick":0,"duration":480,"pitch":60,"velocity":110,"pan":50}}}
+                },
+                "placements":{
+                    "s.1":{"pattern":"s.1","tick":0,"track":"stereo"},
+                    "m.1":{"pattern":"m.1","tick":3840,"track":"mono"}
+                }
+            }
+        }}),
+    )?;
+    let token = view["token"].as_str().unwrap();
+    let song = philoop_music::render(&path, token, 0, 192000, Registry::default())?;
+    let same = |heard: &[[f32; 2]], played: &[[f32; 2]], label: &str| {
+        assert_eq!(heard.len(), played.len(), "{label}");
+        for (i, (a, b)) in heard.iter().zip(played).enumerate() {
+            let error = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+            assert!(error <= 2e-6, "{label} frame {i}: {a:?} expected {b:?}");
+        }
+        assert!(played.iter().any(|x| x[0].abs() > 0.01), "{label} silent");
+    };
+    let s_note = Note {
+        tick: 0,
+        duration: 480,
+        pitch: 67,
+        velocity: 100,
+        pan: -40,
+        ..Default::default()
+    };
+    let m_note = Note {
+        tick: 3840,
+        duration: 480,
+        pitch: 60,
+        velocity: 110,
+        pan: 50,
+        ..Default::default()
+    };
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    s.prepare_audition(128, Output::Manual)?;
+    assert!(s.audition_note(0, "stereo", &s_note, &Registry::default())?);
+    same(&s.pull(3200)?, &song[..3200], "stereo audition_only");
+    assert!(s.audition_note(0, "mono", &m_note, &Registry::default())?);
+    same(&s.pull(4800)?, &song[96000..100800], "mono audition_only");
+    // Also matches when prepared for full playback.
+    s.prepare(128, Output::Manual, Registry::default())?;
+    assert!(s.audition_note(0, "stereo", &s_note, &Registry::default())?);
+    same(&s.pull(3200)?, &song[..3200], "stereo prepared");
+    assert!(s.audition_note(0, "mono", &m_note, &Registry::default())?);
+    same(&s.pull(4800)?, &song[96000..100800], "mono prepared");
     Ok(())
 }

@@ -136,7 +136,6 @@ impl Studio {
             Dialog::Install(_) => "Install a harness",
             Dialog::Recovery => "Review unconfirmed edits",
             Dialog::Settings => "Project settings",
-            Dialog::Rename => "Rename pattern",
             Dialog::Error(_) => "Philoop",
             Dialog::None => return,
         };
@@ -276,7 +275,7 @@ impl Studio {
                         ui.radio_value(
                             &mut law,
                             philoop_music::mixer::PanLaw::Circular,
-                            "Circular (-3 dB channel center, default)",
+                            "Circular (default)",
                         );
                         ui.radio_value(
                             &mut law,
@@ -317,7 +316,7 @@ impl Studio {
                     // Like FL Studio, a selection or section has the same
                     // choice as the whole song.
                     ui.label(match (&self.range, self.order.first()) {
-                        (None, None) => "Full song. After the End:".into(),
+                        (None, None) => "After the full song ends".into(),
                         (None, Some(section)) => format!("{section}. After it ends:"),
                         (Some(_), _) => "Selection. After it ends:".into(),
                     });
@@ -360,78 +359,6 @@ impl Studio {
                 self.pages.probe("open-confirm", open.rect.center());
                 if open.clicked() {
                     self.send(json!({"op":"open","path":path}));
-                    stay = false;
-                }
-            }
-            Dialog::Rename => {
-                let Some(d) = song.and_then(|s| s.pages.as_ref()) else {
-                    return false;
-                };
-                let field = ui.text_edit_singleline(&mut self.name);
-                self.pages.probe("rename-field", field.rect.center());
-                let name = self.name.trim().to_owned();
-                let current = fl::pattern_name(d, &self.fl.pattern);
-                let old_color = d
-                    .playlist
-                    .patterns
-                    .get(&self.fl.pattern)
-                    .and_then(|p| p.color.clone());
-                ui.add_space(6.);
-                let palette = fl::fl_palette();
-                let mut picked_color = self.fl.rename.color.clone();
-                if self.fl.rename.focus {
-                    picked_color = old_color.clone();
-                    self.fl.rename.color = old_color.clone();
-                    self.fl.rename.focus = false;
-                }
-                Grid::new("pattern-rename-palette")
-                    .spacing(vec2(3., 3.))
-                    .show(ui, |ui| {
-                        for (i, c) in palette.iter().enumerate() {
-                            let hex = fl::format_hex_color(*c);
-                            let selected = picked_color.as_deref() == Some(hex.as_str());
-                            let (r, resp) = ui.allocate_exact_size(vec2(16., 16.), Sense::click());
-                            ui.painter().rect_filled(r, 2., *c);
-                            if selected {
-                                ui.painter().rect_stroke(
-                                    r,
-                                    2.,
-                                    Stroke::new(2_f32, WHITE),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if resp.clicked() {
-                                picked_color = Some(hex);
-                            }
-                            if (i + 1) % 12 == 0 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                self.fl.rename.color = picked_color.clone();
-                ui.add_space(4.);
-                let apply = ui
-                    .horizontal(|ui| {
-                        if ui.button("Default color").clicked() {
-                            self.fl.rename.color = None;
-                        }
-                        ui.add_enabled(
-                            !name.is_empty()
-                                && (name != current || self.fl.rename.color != old_color),
-                            Button::new("Rename"),
-                        )
-                    })
-                    .inner;
-                self.pages.probe("rename-apply", apply.rect.center());
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (apply.clicked() || enter)
-                    && !name.is_empty()
-                    && (name != current || self.fl.rename.color != old_color)
-                {
-                    let color = self.fl.rename.color.clone();
-                    self.fl_edit(
-                        json!({"op":"pattern","pattern":self.fl.pattern,"name":name,"color":color}),
-                    );
                     stay = false;
                 }
             }

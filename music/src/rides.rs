@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-/// The kind of row ("tracks", "channels", "dsp", "sends", or "fx_mix"), its ID and the knob.
+/// The kind of row ("tracks", "dsp", "sends", or "fx_mix"), its ID and the knob.
 type Control = (String, String, String);
 #[derive(Default, Clone)]
 pub(crate) struct Rides {
@@ -39,13 +39,11 @@ impl Rides {
 }
 
 fn valid_track_target(score: &Value, id: &str) -> bool {
-    score["tracks"].get(id).is_some()
-        || id == "backing"
-        || (score.get("playlist").is_some() && crate::playlist::insert_key(id).is_ok())
+    score["tracks"].get(id).is_some() || id == "backing"
 }
 
-/// A mixer fader, pan, stereo separation, send gain, EQ control, FX slot mix,
-/// or a channel's volume or pan knob.
+/// A track's fader, pan or stereo separation, a send's level, an EQ
+/// control or an FX slot's mix.
 fn control(score: &Value, edit: &Value) -> Result<(Control, f64)> {
     let p = edit["path"].as_array().context("Expected a mixer path")?;
     let value = edit["value"]
@@ -96,20 +94,6 @@ fn control(score: &Value, edit: &Value) -> Result<(Control, f64)> {
         );
         return Ok((("dsp".into(), id.into(), format!("{band}.{field}")), value));
     }
-    if p.len() == 4 && p[0] == "playlist" && p[1] == "channels" {
-        let id = text(2)?;
-        ensure!(
-            score["playlist"]["channels"].get(id).is_some(),
-            "Missing channel"
-        );
-        let field = text(3)?;
-        ensure!(
-            (field == "volume" && (0.0..=crate::playlist::MAX_VOLUME).contains(&value))
-                || (field == "pan" && value.abs() <= 1.),
-            "Invalid fader"
-        );
-        return Ok((("channels".into(), id.into(), field.into()), value));
-    }
     if p.len() == 4 && p[0] == "playlist" && p[1] == "fx" && p[3] == "mix" {
         let id = text(2)?;
         ensure!(score["effects"].get(id).is_some(), "Missing effect");
@@ -122,10 +106,9 @@ fn control(score: &Value, edit: &Value) -> Result<(Control, f64)> {
 impl Session {
     /// Hold a group of simultaneous faders and knobs, release it for
     /// persistence, cancel only the current drag, settle confirmed
-    /// releases, or reject the whole local chain after a conflict. Mixer
-    /// faders take `["tracks", id, "gain" | "pan"]`, channel knobs
-    /// `["playlist", "channels", id, "volume" | "pan"]`. Always serialize
-    /// with poll.
+    /// releases, or reject the whole local chain after a conflict. Faders
+    /// take `["tracks", id, "gain" | "pan" | "stereo_sep"]`, send levels
+    /// `["tracks", id, "sends", bus]`. Always serialize with poll.
     pub fn ride(&mut self, phase: &str, edits: &[Value]) -> Result<()> {
         let mut next = self.score.rides.clone();
         match phase {
@@ -151,19 +134,8 @@ impl Session {
         }
         let old = std::mem::replace(&mut self.score.rides, next);
         if let Some(audio) = &mut self.audio {
-            // In pattern mode the loop's own score follows the same rides.
-            let score = match &mut self.looped {
-                Some(looped) => {
-                    looped.score.rides = self.score.rides.clone();
-                    &looped.score
-                }
-                None => &self.score,
-            };
-            if let Err(e) = audio.update(score, &keys, false, self.version + 1) {
+            if let Err(e) = audio.update(&self.score, &keys, false, self.version + 1) {
                 if matches!(phase, "hold" | "release") {
-                    if let Some(looped) = &mut self.looped {
-                        looped.score.rides = old.clone();
-                    }
                     self.score.rides = old;
                 } else {
                     self.stop.stop();

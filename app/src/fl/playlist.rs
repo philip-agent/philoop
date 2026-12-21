@@ -1,10 +1,6 @@
-//! The Playlist (F5), FL Studio's arrangement. The picker on the left lists
-//! patterns and audio clips under filter tabs. Beside it run the 500 Playlist
-//! tracks, free lanes for pattern and audio clips, under the ruler with the
-//! song position, the range and the markers. FL Studio's Draw, Paint,
-//! Delete, Mute, Slip, Slice, Select, Zoom and Playback tools edit and
-//! audition the clips, each gesture one edit, and Esc drops a drag where it
-//! began.
+//! The docked Playlist. Each track also owns its Mixer strip. MIDI clips
+//! play the instrument named in their header, audio clips play on audio
+//! tracks, and buses only receive routed audio. Each gesture is one edit.
 //!
 //! Time runs evenly in ticks across the window, as FL Studio's bars stay
 //! even when the tempo changes. The song position, the range and audio
@@ -12,26 +8,21 @@
 use super::*;
 use crate::controls::Light;
 use egui_phosphor::regular as ph;
-use philoop_music::playlist::{beat, Pattern, Placement, PPQ, STEP, TRACKS};
+use philoop_music::playlist::{beat, Kind, Pattern, PPQ, STEP};
 use philoop_music::Meter;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The picker's width, its tab strip height, and the track headers' width.
-const PICKER: f32 = 128.;
-const PICKER_TABS: f32 = 24.;
-const HEADS: f32 = 96.;
+const HEADS: f32 = 160.;
 /// The scroll bars' thickness.
 const BAR: f32 = 9.;
 /// The ruler under the scroll bar: the markers, then the bar numbers.
 const MARKS: f32 = 14.;
 const NUMBERS: f32 = 18.;
 const RULER: f32 = BAR + MARKS + NUMBERS;
-/// A Playlist track's default height, bounds, a picker row's and a clip's
-/// name strip.
+/// Track height and the name strip along the top of a clip.
 const TRACK: f32 = 54.;
-const TRACK_MIN: f32 = 24.;
+const TRACK_MIN: f32 = 40.;
 const TRACK_MAX: f32 = 140.;
-const ROW: f32 = 22.;
 const HEAD: f32 = 13.;
 /// The part of each clip end that resizes instead of moving.
 const EDGE: f32 = 6.;
@@ -56,9 +47,6 @@ const BAR_LINE: Color32 = rgb(0x3d414a);
 const BEAT_LINE: Color32 = rgb(0x2e3138);
 const STEP_LINE: Color32 = rgb(0x25282e);
 const HEAD_FILL: Color32 = rgb(0x2b2d33);
-const PICKER_FILL: Color32 = rgb(0x1a1c20);
-/// FL Studio's red mark on the current pattern in the picker.
-const CURRENT: Color32 = rgb(0xf0464e);
 const MARKER: Color32 = COLORS[4];
 
 /// FL Studio's Playlist tools, in FL's order, with their keys.
@@ -205,14 +193,6 @@ impl Snap {
     }
 }
 
-/// Filter tabs at the top of FL Studio's Picker panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PickerTab {
-    #[default]
-    Patterns,
-    Audio,
-}
-
 /// Which horizontal edge of a clip is being trimmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClipEdge {
@@ -220,30 +200,17 @@ enum ClipEdge {
     Right,
 }
 
-/// A clip on the Playlist: a pattern clip or an audio clip, by ID.
+/// A clip on the Playlist: a MIDI clip or an audio clip, by ID.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Pick {
-    Pattern(String),
+    Midi(String),
     Audio(String),
-}
-
-/// What the picker lists: a pattern, or an audio clip's sample by take.
-#[derive(Clone, Debug, PartialEq)]
-enum Source {
-    Pattern(String),
-    Take(String),
 }
 
 /// A drag in progress. Esc or a lost pointer drops it, and nothing saves.
 enum Drag {
-    /// A new clip of the current pattern (or locked track pattern), dragged
-    /// into place before the button comes up, as FL Studio's Draw tool does.
-    Place {
-        pattern: String,
-        base_pattern: String,
-        track: u16,
-        tick: u64,
-    },
+    /// Draw previews an empty bar until release.
+    Place { track: u16, tick: u64 },
     /// Clips moving, or with Shift their copies, as far as the pointer
     /// went from the press.
     Move {
@@ -267,14 +234,8 @@ enum Drag {
         press: Pos2,
         at: Pos2,
     },
-    /// Copies of a pattern painted along a track from a tick, up to where
-    /// the pointer is.
-    Paint {
-        pattern: String,
-        track: u16,
-        start: u64,
-        to: f64,
-    },
+    /// One empty clip per bar crossed.
+    Paint { track: u16, start: u64, to: f64 },
     /// The clips the Delete tool or a right drag crossed, and where the
     /// pointer last was.
     Erase { hit: BTreeSet<Pick>, last: Pos2 },
@@ -316,8 +277,6 @@ enum Drag {
         before: u64,
         live: bool,
     },
-    /// A pattern or an audio clip dragged out of the picker.
-    Picker(Source),
     /// A marker moving along the ruler from its tick, held at a point.
     Marker {
         name: String,
@@ -331,7 +290,7 @@ enum Drag {
 #[derive(Clone, Debug)]
 enum Named {
     Marker(String),
-    Pattern(String),
+    Clip(String),
 }
 
 /// A name being typed where its marker or clip is.
@@ -345,66 +304,34 @@ struct Rename {
 /// What a clip's menu asked for.
 enum Menu {
     Edit(String),
-    Properties(Pick),
+    Properties(String),
     Rename(String, Pos2),
-    Unique(String),
+    Color(String),
+    Duplicate(Pick, bool),
+    Unlink(String),
     ToggleMute(Pick),
     ReverseAudio(String),
     Delete(Pick),
 }
 
-/// What a track header's context menu asked for.
-enum TrackAction {
-    RenameColor(u16),
-    ToggleLockContent(u16),
-    InsertOne(u16),
-    Delete(u16),
-    Clone(u16),
-    MoveUp(u16),
-    MoveDown(u16),
-}
-
-/// What a picker item's context menu asked for.
-enum PickerAction {
-    RenameColor(String),
-    Clone(String),
-    Delete(String),
-    SelectByPattern(String),
-    SelectByTake(String),
-    SplitByChannel(String),
-    Transpose(String, i32),
-}
-
 /// Modal clip properties dialog modeled on FL Studio's `TPLCLIPPROPFORM`.
 #[derive(Clone, Debug)]
-enum ClipProps {
-    Audio {
-        id: String,
-        take: String,
-        gain_db: f64,
-        pan_pct: f64,
-        pitch_semi: i32,
-        pitch_cents: i32,
-        reverse: bool,
-        orig_reverse: bool,
-        mute: bool,
-        start_beats: f64,
-        dur_beats: f64,
-        orig_start_beats: f64,
-        orig_dur_beats: f64,
-        color: Option<String>,
-        insert: String,
-    },
-    Pattern {
-        id: String,
-        pattern: String,
-        mute: bool,
-        offset_ticks: u64,
-        auto_length: bool,
-        length_ticks: u64,
-        track: u16,
-        start_tick: u64,
-    },
+struct ClipProps {
+    id: String,
+    take: String,
+    gain_db: f64,
+    pan_pct: f64,
+    pitch_semi: i32,
+    pitch_cents: i32,
+    reverse: bool,
+    orig_reverse: bool,
+    mute: bool,
+    start_beats: f64,
+    dur_beats: f64,
+    orig_start_beats: f64,
+    orig_dur_beats: f64,
+    color: Option<String>,
+    track: String,
 }
 
 /// Where the Playlist's parts were drawn, and how the grid maps time and
@@ -412,7 +339,6 @@ enum ClipProps {
 #[derive(Clone, Copy, Debug)]
 struct View {
     body: Rect,
-    picker: Rect,
     heads: Rect,
     ruler: Rect,
     grid: Rect,
@@ -433,7 +359,6 @@ impl Default for View {
     fn default() -> Self {
         Self {
             body: Rect::NOTHING,
-            picker: Rect::NOTHING,
             heads: Rect::NOTHING,
             ruler: Rect::NOTHING,
             grid: Rect::NOTHING,
@@ -458,21 +383,17 @@ impl View {
     fn y(&self, track: u16) -> f32 {
         self.grid.top() - self.top + f32::from(track.max(1) - 1) * self.track_h
     }
-    /// The track at a height, held to the 500 there are.
+    /// A one-based grid row. Anything past the last track is the drop area.
     fn track(&self, y: f32) -> u16 {
         let n = ((y - self.grid.top() + self.top) / self.track_h).floor() as i64 + 1;
-        n.clamp(1, i64::from(TRACKS)) as u16
+        n.clamp(1, i64::from(u16::MAX)) as u16
     }
     /// Points down the tracks, which scrolling leaves in place.
     fn down(&self, y: f32) -> f64 {
         f64::from(y - self.grid.top() + self.top)
     }
     fn tracks(&self) -> std::ops::RangeInclusive<u16> {
-        let first =
-            ((self.top / self.track_h).floor() as i64 + 1).clamp(1, i64::from(TRACKS)) as u16;
-        let last = (((self.top + self.grid.height()) / self.track_h).ceil() as i64)
-            .clamp(i64::from(first), i64::from(TRACKS)) as u16;
-        first..=last
+        self.track(self.grid.top())..=self.track(self.grid.bottom())
     }
     /// A clip's rect: its ticks on its track, a point in from the lines.
     fn clip(&self, track: u16, span: [f64; 2]) -> Rect {
@@ -499,13 +420,19 @@ pub(crate) struct State {
     snap: Snap,
     /// Points per quarter note, FL Studio's horizontal zoom.
     zoom: f64,
-    /// The tick at the grid's left edge, and how far down the tracks and
-    /// the picker are scrolled.
+    /// The leftmost tick and the vertical scroll offset.
     scroll: f64,
     top: f32,
     track_h: f32,
-    picker_top: f32,
-    picker_tab: PickerTab,
+    /// Cut can remove the last copy from the song.
+    copied_notes: BTreeMap<String, Pattern>,
+    /// Select-tool double-click on an empty lane opens the new clip after projection.
+    pending_open: Option<String>,
+    /// The release frame still shows the old score. Resolve the new
+    /// clips' track and focus when their projected rows arrive.
+    pending_selection: Option<BTreeSet<Pick>>,
+    last_click: Option<Pos2>,
+    refusal: Option<(&'static str, std::time::Instant)>,
     /// Whether selecting/editing a grouped clip acts on its whole group (`Shift+Alt+G`).
     groups_enabled: bool,
     /// The clips picked with Ctrl, a box or the Select tool.
@@ -532,8 +459,11 @@ impl Default for State {
             scroll: 0.,
             top: 0.,
             track_h: TRACK,
-            picker_top: 0.,
-            picker_tab: PickerTab::default(),
+            copied_notes: BTreeMap::new(),
+            pending_open: None,
+            pending_selection: None,
+            last_click: None,
+            refusal: None,
             groups_enabled: true,
             selected: BTreeSet::new(),
             drag: None,
@@ -547,12 +477,12 @@ impl Default for State {
     }
 }
 
-/// A pattern's or a sample's default color.
+/// The default color of a MIDI or audio clip.
 fn tint(id: &str) -> Color32 {
     COLORS[id.bytes().map(usize::from).sum::<usize>() % COLORS.len()]
 }
 
-/// A pattern's explicit color, falling back to its deterministic tint.
+/// A MIDI clip's explicit color, falling back to its deterministic tint.
 fn pattern_color(d: &Pages, id: &str) -> Color32 {
     d.playlist
         .patterns
@@ -623,15 +553,14 @@ fn spacing(meter: Meter, ppt: f64, gap: f64) -> u64 {
         .unwrap_or(*all.last().unwrap_or(&meter.bar()))
 }
 
-/// The ticks a paint drag puts copies of a pattern `length` long at, from
-/// `start` towards the pointer at `to`, back to back.
+/// One bar at a time, including both bars touched by the pointer.
 fn painted(start: u64, length: u64, to: f64) -> Vec<u64> {
     let length = length.max(1);
     if to >= start as f64 {
         let n = ((to - start as f64) / length as f64).floor() as u64;
         (0..=n.min(4096)).map(|k| start + k * length).collect()
     } else {
-        let n = ((start as f64 - to) / length as f64).floor() as u64;
+        let n = ((start as f64 - to) / length as f64).ceil() as u64;
         (0..=n.min(4096))
             .map_while(|k| start.checked_sub(k * length))
             .collect()
@@ -693,25 +622,25 @@ fn segment_rect_x(a: Pos2, b: Pos2, r: Rect) -> Option<f32> {
     Some(a.x + dx * tm)
 }
 
-/// The rows of a clip's miniature: each channel's pitches, in rack order,
-/// highest first, so a kit's drums on one key keep a row each.
-fn note_rows(d: &Pages, pattern: &Pattern) -> Vec<(usize, u8)> {
-    let mut rows: Vec<(usize, u8)> = pattern
-        .events
-        .values()
-        .map(|n| (rack_place(d, &n.channel), n.pitch))
-        .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-    rows.dedup();
-    rows
+/// Grid rows are one-based for hit testing. Musical operations always
+/// address the stable ID in the current projection.
+fn row(d: &Pages, n: u16) -> Option<&philoop::TrackView> {
+    d.view.tracks.get(usize::from(n.checked_sub(1)?))
 }
 
-fn rack_place(d: &Pages, channel: &str) -> usize {
-    d.view
-        .rack
-        .iter()
-        .position(|c| c.id == channel)
-        .unwrap_or(usize::MAX)
+fn instrument_at(d: &Pages, n: u16) -> Option<&str> {
+    row(d, n)
+        .filter(|t| t.kind == Kind::Instrument)
+        .map(|t| t.id.as_str())
+}
+
+fn track_color(track: &philoop::TrackView) -> Color32 {
+    track
+        .strip
+        .color
+        .as_deref()
+        .and_then(parse_hex_color)
+        .unwrap_or_else(|| tint(&track.id))
 }
 
 /// An audio clip's waveform, peaks across its body.
@@ -755,20 +684,20 @@ fn when(meter: Meter, tick: f64) -> String {
 /// Whether an individual clip is muted (independent of track mute).
 fn is_clip_muted(d: &Pages, pick: &Pick) -> bool {
     match pick {
-        Pick::Pattern(id) => d.playlist.placements.get(id).is_some_and(|p| p.mute),
+        Pick::Midi(id) => d.playlist.placements.get(id).is_some_and(|p| p.mute),
         Pick::Audio(id) => d
             .view
             .audio
             .iter()
             .find(|a| a.id == *id)
-            .is_some_and(|a| a.clip_mute),
+            .is_some_and(|a| a.mute),
     }
 }
 
 /// The group ID a clip belongs to, if any.
 fn group_of<'a>(d: &'a Pages, pick: &Pick) -> Option<&'a str> {
     match pick {
-        Pick::Pattern(id) => d
+        Pick::Midi(id) => d
             .playlist
             .placements
             .get(id)
@@ -780,21 +709,6 @@ fn group_of<'a>(d: &'a Pages, pick: &Pick) -> Option<&'a str> {
             .find(|a| a.id == *id)
             .and_then(|a| a.group.as_deref()),
     }
-}
-
-/// Highest Playlist track number that holds metadata, pattern clips or audio clips.
-fn highest_track(d: &Pages) -> u16 {
-    let mut high = 1u16;
-    for t in &d.view.tracks {
-        high = high.max(t.number);
-    }
-    for c in &d.view.clips {
-        high = high.max(c.track);
-    }
-    for a in &d.view.audio {
-        high = high.max(a.lane);
-    }
-    high
 }
 
 /// First unused clip group ID.
@@ -812,13 +726,13 @@ fn fresh_group_id(d: &Pages) -> String {
         .unwrap()
 }
 
-/// First unused placement ID for `pattern`, avoiding `taken`.
-fn fresh_placement_id(d: &Pages, pattern: &str, taken: &mut BTreeSet<String>) -> String {
-    let mut end = pattern.len().min(80);
-    while !pattern.is_char_boundary(end) {
+/// Reserve a clip ID in a multi-clip gesture before any of it is saved.
+fn fresh_placement_id(d: &Pages, track: &str, taken: &mut BTreeSet<String>) -> String {
+    let mut end = track.len().min(80);
+    while !track.is_char_boundary(end) {
         end -= 1;
     }
-    let base = &pattern[..end];
+    let base = &track[..end];
     let id = (1..)
         .map(|n| format!("{base}.{n}"))
         .find(|k| {
@@ -991,47 +905,17 @@ fn clamp_audio_fades(raw: &Value, id: &str, len: u64, edits: &mut Vec<Value>) {
     }
 }
 
-/// Operations to place a duplicate of a pattern placement (preserving trim/mute
-/// without copying its group).
-fn clone_placement_ops(
-    d: &Pages,
-    place: &Placement,
-    track: u16,
-    tick: u64,
-    taken: &mut BTreeSet<String>,
-) -> (String, Vec<Value>) {
-    let id = fresh_placement_id(d, &place.pattern, taken);
-    let mut ops = vec![json!({
-        "op": "place",
-        "pattern": place.pattern,
-        "track": track,
-        "tick": tick,
-        "id": id
-    })];
-    if place.offset != 0 || place.length.is_some() {
-        ops.push(json!({
-            "op": "trim_clip",
-            "placement": id,
-            "tick": tick,
-            "offset": place.offset,
-            "length": place.length
-        }));
-    }
-    if place.mute {
-        ops.push(json!({
-            "op": "mute_clip",
-            "placement": id,
-            "mute": true
-        }));
-    }
-    (id, ops)
-}
-
 impl Studio {
-    /// Draws the Playlist window: its title with the snap menu and the
-    /// tools, the picker, the ruler and the tracks with their clips.
+    /// Draws the Playlist pane: its title with the snap menu and the
+    /// tools, the ruler and the tracks with their clips.
     pub(super) fn playlist(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
         self.playlist_song(s, d);
+        if let Some(picks) = self.fl.playlist.pending_selection.take() {
+            self.playlist_select(d, picks);
+        }
+        if let Some(id) = self.fl.playlist.pending_open.take() {
+            self.open_clip(&id);
+        }
         self.playlist_bar(ui, bar, d);
         let v = self.playlist_layout(ui.max_rect(), s, d);
         self.fl.playlist.view = v;
@@ -1059,37 +943,79 @@ impl Studio {
         self.playlist_grid(ui, s, d, &v, &items);
         self.playlist_heads(ui, d, &v);
         self.playlist_ruler(ui, s, d, &v);
-        self.playlist_picker(ui, s, d, &v);
+
         self.playlist_scrollbars(ui, s, d, &v);
         self.playlist_wheel(ui, s, d, &v);
         self.playlist_keys(ui, bar, s, d, &v);
         self.playlist_clip_context_menu(ui, d);
         self.playlist_clip_props(ui, d);
         self.playlist_rename(ui, d);
+        if let Some((hint, when)) = self.fl.playlist.refusal {
+            if when.elapsed().as_secs_f32() < 2. {
+                self.hint(hint);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(2));
+            } else {
+                self.fl.playlist.refusal = None;
+            }
+        }
     }
 
     /// A song that opened in place of another starts the Playlist afresh,
     /// keeping the tool, snap, zoom and group setting. Picked clips the song
     /// lost go.
     fn playlist_song(&mut self, s: &Song, d: &Pages) {
-        let st = &mut self.fl.playlist;
-        if st.song != s.workspace {
+        if self.fl.playlist.song != s.workspace {
+            if !self.fl.playlist.song.as_os_str().is_empty() {
+                self.fl.clipboard.clips.clear();
+                self.fl.clipboard.audio_clips.clear();
+            }
+            let st = &mut self.fl.playlist;
             *st = State {
                 tool: st.tool,
                 snap: st.snap,
                 zoom: st.zoom,
                 track_h: st.track_h,
-                picker_tab: st.picker_tab,
+
                 groups_enabled: st.groups_enabled,
                 song: s.workspace.clone(),
                 ..Default::default()
             };
             return;
         }
-        st.selected.retain(|pick| match pick {
-            Pick::Pattern(id) => d.playlist.placements.contains_key(id),
+        let st = &mut self.fl.playlist;
+        let exists = |pick: &Pick| match pick {
+            Pick::Midi(id) => d.playlist.placements.contains_key(id),
             Pick::Audio(id) => d.view.audio.iter().any(|a| a.id == *id),
-        });
+        };
+        st.selected.retain(&exists);
+        if st
+            .clip_menu
+            .as_ref()
+            .is_some_and(|(pick, ..)| !exists(pick))
+        {
+            st.clip_menu = None;
+        }
+        if st.rename.as_ref().is_some_and(|r| match &r.what {
+            Named::Clip(id) => !d.playlist.placements.contains_key(id),
+            Named::Marker(name) => !d.playlist.markers.contains_key(name),
+        }) {
+            st.rename = None;
+        }
+        if let Some(props) = &mut st.props {
+            if let Some(a) = d.view.audio.iter().find(|a| a.id == props.id) {
+                if !d
+                    .view
+                    .tracks
+                    .iter()
+                    .any(|t| t.id == props.track && t.kind == Kind::Audio)
+                {
+                    props.track = a.track.clone();
+                }
+            } else {
+                st.props = None;
+            }
+        }
     }
 
     /// Drops a drag where it began. A drag on the ruler gives the song
@@ -1125,7 +1051,7 @@ impl Studio {
         }
         for c in &d.view.clips {
             if c.group.as_deref().is_some_and(|g| groups.contains(g)) {
-                set.insert(Pick::Pattern(c.id.clone()));
+                set.insert(Pick::Midi(c.id.clone()));
             }
         }
         for a in &d.view.audio {
@@ -1149,31 +1075,9 @@ impl Studio {
         }
     }
 
-    /// Pattern to paint/place on `track`: respects `lock_to_content`, falling
-    /// back to the current pattern.
-    fn pattern_for_track(&self, d: &Pages, track: u16) -> Option<String> {
-        if let Some(pid) = d
-            .playlist
-            .tracks
-            .get(&track.to_string())
-            .and_then(|t| t.lock_to_content.as_deref())
-            .filter(|pid| d.playlist.patterns.contains_key(*pid))
-        {
-            return Some(pid.to_owned());
-        }
-        self.current_pattern()
-    }
-
-    /// FL Studio's title: the snap menu, the 9 tools and the current pattern,
-    /// and the window menu.
+    /// The tools, snap settings and pane menu.
     fn playlist_bar(&mut self, ui: &Ui, bar: &mut TitleBar, d: &Pages) {
-        let current = d
-            .view
-            .patterns
-            .iter()
-            .find(|p| p.id == self.fl.pattern)
-            .map_or("(none)", |p| p.name.as_str());
-        bar.title(format!("Playlist - Arrangement › {current}"));
+        bar.title("Playlist - Arrangement");
         let snap = self.fl.playlist.snap;
         let magnet = bar.tool(ph::MAGNET, &format!("Snap   {}", snap.name()), false);
         self.pages.probe("playlist-snap", magnet.rect.center());
@@ -1264,14 +1168,15 @@ impl Studio {
             ui.separator();
             ui.menu_button("Edit", |ui| {
                 for (key, label, sc, enabled) in [
-                    ("duplicate", "Duplicate", "Ctrl+B", has_sel),
+                    ("duplicate", "Duplicate", "Ctrl+D", has_sel),
+                    ("linked", "Duplicate linked", "Ctrl+Alt+D", has_sel),
                     ("copy", "Copy", "Ctrl+C", has_sel),
                     ("cut", "Cut", "Ctrl+X", has_sel),
                     ("paste", "Paste", "Ctrl+V", true),
                     ("group", "Group", "Shift+G", has_sel),
                     ("ungroup", "Ungroup", "Alt+G", has_sel),
-                    ("merge", "Merge pattern clips", "Ctrl+G", has_sel),
-                    ("unique", "Make unique", "Ctrl+Shift+V", has_sel),
+                    ("merge", "Merge clips", "Ctrl+J", has_sel),
+                    ("unlink", "Unlink", "Ctrl+Shift+V", has_sel),
                     ("mute", "Mute", "Alt+M", has_sel),
                     ("unmute", "Unmute", "Shift+Alt+M", has_sel),
                     ("insert_space", "Insert space", "Ctrl+Ins", has_range),
@@ -1319,14 +1224,15 @@ impl Studio {
         }
         if let Some(cmd) = edit_cmd {
             match cmd {
-                "duplicate" => self.playlist_duplicate(d),
+                "duplicate" => self.playlist_duplicate(d, false),
+                "linked" => self.playlist_duplicate(d, true),
                 "copy" => self.playlist_copy(d),
                 "cut" => self.playlist_cut(d),
                 "paste" => self.playlist_paste(d),
                 "group" => self.playlist_group(d, true),
                 "ungroup" => self.playlist_group(d, false),
-                "merge" => self.playlist_merge(d, false),
-                "unique" => self.playlist_make_unique_selected(d),
+                "merge" => self.playlist_merge(d),
+                "unlink" => self.playlist_unlink(d),
                 "mute" => self.playlist_mute_selected(d, true),
                 "unmute" => self.playlist_mute_selected(d, false),
                 "insert_space" => {
@@ -1357,7 +1263,7 @@ impl Studio {
     }
 
     /// The Playlist's parts in the window's body, with the scroll held to
-    /// the song: right to the last frame there can be, down to track 500.
+    /// the song and the last drop area.
     fn playlist_layout(&mut self, body: Rect, s: &Song, d: &Pages) -> View {
         let st = &mut self.fl.playlist;
         if st.zoom <= 0. {
@@ -1368,11 +1274,7 @@ impl Studio {
         }
         st.track_h = st.track_h.clamp(TRACK_MIN, TRACK_MAX);
         let ppt = st.zoom / PPQ as f64;
-        let picker = Rect::from_min_max(
-            body.min,
-            pos2((body.left() + PICKER).min(body.right()), body.bottom()),
-        );
-        let left = picker.right();
+        let left = body.left();
         let right = (body.right() - BAR).max(left + HEADS);
         let heads = Rect::from_min_max(
             pos2(left, (body.top() + RULER).min(body.bottom())),
@@ -1394,18 +1296,10 @@ impl Studio {
         let horizon = tick_of(d, s.horizon);
         let shown = f64::from(grid.width().max(0.)) / ppt;
         st.scroll = st.scroll.clamp(0., (horizon - shown).max(0.));
-        let tracks = f32::from(TRACKS) * st.track_h;
+        let tracks = (d.view.tracks.len() + 1) as f32 * st.track_h;
         st.top = st.top.clamp(0., (tracks - grid.height()).max(0.));
-        let count = match st.picker_tab {
-            PickerTab::Patterns => d.view.patterns.len(),
-            PickerTab::Audio => takes(d).len(),
-        };
-        let rows = count as f32 * ROW + 8.;
-        let list_h = (picker.height() - PICKER_TABS).max(0.);
-        st.picker_top = st.picker_top.clamp(0., (rows - list_h).max(0.));
         View {
             body,
-            picker,
             heads,
             ruler,
             grid,
@@ -1423,19 +1317,25 @@ impl Studio {
     /// picked ones over the rest, as FL Studio brings the clip in focus to
     /// the top.
     fn playlist_items(&self, d: &Pages) -> Vec<Item> {
+        let rows: BTreeMap<_, _> = d
+            .view
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t.index as u16 + 1))
+            .collect();
         let mut items: Vec<Item> = d
             .view
             .clips
             .iter()
             .map(|c| Item {
-                pick: Pick::Pattern(c.id.clone()),
-                track: c.track,
+                pick: Pick::Midi(c.id.clone()),
+                track: rows[c.track.as_str()],
                 span: [c.tick as f64, (c.tick + c.length) as f64],
             })
             .collect();
         items.extend(d.view.audio.iter().map(|a| Item {
             pick: Pick::Audio(a.id.clone()),
-            track: a.lane,
+            track: rows[a.track.as_str()],
             span: [tick_of(d, a.start), tick_of(d, a.end)],
         }));
         let picked = |i: &Item| self.fl.playlist.selected.contains(&i.pick);
@@ -1514,7 +1414,8 @@ impl Studio {
         let tracks = v.tracks();
         for n in tracks.clone() {
             let y = v.y(n);
-            if d.playlist.muted(n.into()) {
+            let Some(track) = row(d, n) else { break };
+            if track.strip.mute || !track.heard || track.kind == Kind::Bus {
                 p.block(
                     Rect::from_min_max(pos2(v.grid.left(), y), pos2(v.grid.right(), y + v.track_h)),
                     0,
@@ -1528,21 +1429,6 @@ impl Studio {
             );
         }
         self.playlist_lines(&p, s, v, v.grid.top(), v.grid.bottom());
-        // The bars after the End are dim. Anything placed there makes the
-        // song longer.
-        let end = v.x(tick_of(d, s.frames));
-        if end < v.grid.right() {
-            p.block(
-                Rect::from_min_max(pos2(end.max(v.grid.left()), v.grid.top()), v.grid.max),
-                0,
-                Color32::from_black_alpha(46),
-            );
-            p.rule(
-                pos2(end, v.grid.top()),
-                pos2(end, v.grid.bottom()),
-                QUIET.gamma_multiply(0.45),
-            );
-        }
         for m in &d.view.markers {
             let x = v.x(m.tick as f64);
             p.rule(
@@ -1566,6 +1452,15 @@ impl Studio {
                 Rect::from_min_max(pos2(a, v.grid.top()), pos2(b, v.grid.bottom())),
                 0,
                 Color32::from_white_alpha(12),
+            );
+        }
+        // Keep the drop position visible below the last track too.
+        let bottom = v.y(d.view.tracks.len() as u16 + 1);
+        if bottom < v.grid.bottom() {
+            p.block(
+                Rect::from_min_max(pos2(v.grid.left(), bottom), v.grid.max),
+                0,
+                rgb(0x191c21),
             );
         }
         // The clips, with what a drag does to them.
@@ -1601,7 +1496,7 @@ impl Studio {
             } else {
                 1.
             };
-            if d.playlist.muted(item.track.into()) || clip_muted {
+            if row(d, item.track).is_some_and(|t| t.strip.mute || !t.heard) || clip_muted {
                 alpha *= 0.4;
             }
             if let Some(menu) = self.playlist_clip(ui, &p, s, d, v, item, r, alpha, clip_muted) {
@@ -1616,7 +1511,7 @@ impl Studio {
             if let Some(at) = hover_at.filter(|q| v.grid.contains(*q)) {
                 let alt = ui.ctx().input(|i| i.modifiers.alt);
                 let unit = self.playlist_unit(s, v, alt);
-                let track = v.track(at.y);
+                let track = v.track(at.y).min(d.view.tracks.len() as u16 + 1);
                 let tick = floor(v.tick(at.x), unit);
                 let x = v.x(tick as f64);
                 let top = v.y(track);
@@ -1632,28 +1527,34 @@ impl Studio {
         for menu in menus {
             self.apply_clip_menu(d, menu);
         }
-        // The song position, as FL Studio's Playlist shows it in PAT too.
+        // Song position on the Playlist ruler.
         let x = v.x(tick_of(d, self.position));
         p.rule(pos2(x, v.grid.top()), pos2(x, v.grid.bottom()), ACCENT);
     }
 
     fn apply_clip_menu(&mut self, d: &Pages, menu: Menu) {
         match menu {
-            Menu::Edit(pattern) => self.edit_pattern(d, &pattern),
-            Menu::Properties(pick) => match pick {
-                Pick::Pattern(id) => self.open_pattern_props(d, &id),
-                Pick::Audio(id) => self.open_audio_props(d, &id),
-            },
-            Menu::Rename(pattern, at) => {
+            Menu::Edit(id) => self.open_clip(&id),
+            Menu::Properties(id) => self.open_audio_props(d, &id),
+            Menu::Rename(id, at) => {
                 self.fl.playlist.rename = Some(Rename {
-                    text: pattern_name(d, &pattern).to_owned(),
-                    what: Named::Pattern(pattern),
+                    text: clip_name(d, &id),
+                    what: Named::Clip(id),
                     at,
                     focus: true,
                 })
             }
-            Menu::Unique(placement) => {
-                self.playlist_send(d, vec![json!({"op":"make_unique","placement":placement})]);
+            Menu::Color(id) => {
+                if let Some(c) = d.view.clips.iter().find(|c| c.id == id) {
+                    self.open_rename_color(RenameTarget::Clip(id), c.name.clone(), c.color.clone());
+                }
+            }
+            Menu::Duplicate(pick, linked) => {
+                self.playlist_select(d, [pick].into());
+                self.playlist_duplicate(d, linked);
+            }
+            Menu::Unlink(id) => {
+                self.playlist_send(d, vec![json!({"op":"unlink_clip","clip":id})]);
             }
             Menu::ToggleMute(pick) => {
                 let target = !is_clip_muted(d, &pick);
@@ -1691,7 +1592,7 @@ impl Studio {
         }
     }
 
-    /// Draws a clip: its pattern's name in its color over a miniature of
+    /// Draws a clip with its name in its color over a miniature of
     /// its notes, or its sample's name over the waveform, see-through as
     /// FL Studio draws overlapping clips. The menu icon at the top left
     /// opens the clip's menu.
@@ -1711,11 +1612,11 @@ impl Studio {
         let picked = self.fl.playlist.selected.contains(&item.pick);
         let group = group_of(d, &item.pick);
         let (key, name, color) = match &item.pick {
-            Pick::Pattern(id) => {
+            Pick::Midi(id) => {
                 let place = d.playlist.placements.get(id)?;
                 (
                     id.clone(),
-                    pattern_name(d, &place.pattern).to_owned(),
+                    clip_name(d, id),
                     pattern_color(d, &place.pattern),
                 )
             }
@@ -1748,7 +1649,21 @@ impl Studio {
             );
             badge_right -= 11.;
         }
-        if group.is_some() && r.width() > 36. {
+        if let Pick::Midi(id) = &item.pick {
+            if r.width() > 21. && d.view.clips.iter().any(|c| c.id == *id && c.linked) {
+                let at = pos2(badge_right - 5., head.center().y);
+                p.with_clip_rect(head).label(
+                    at,
+                    Align2::CENTER_CENTER,
+                    ph::LINK,
+                    10.,
+                    fade(DARK, 1.),
+                );
+                self.pages.probe(&format!("clip-linked-{id}"), at);
+                badge_right -= 11.;
+            }
+        }
+        if group.is_some() && badge_right - r.left() > 35. {
             let link_alpha = if self.fl.playlist.groups_enabled {
                 1.
             } else {
@@ -1757,7 +1672,7 @@ impl Studio {
             p.with_clip_rect(head).label(
                 pos2(badge_right - 5., head.center().y),
                 Align2::CENTER_CENTER,
-                ph::LINK,
+                ph::SQUARES_FOUR,
                 9.,
                 fade(DARK, link_alpha),
             );
@@ -1785,7 +1700,7 @@ impl Studio {
         let notes = p.with_clip_rect(r);
         let slip_delta = self.live_slip_delta(s, v, &item.pick, ui.input(|i| i.modifiers.alt));
         match &item.pick {
-            Pick::Pattern(id) => {
+            Pick::Midi(id) => {
                 let place = &d.playlist.placements[id];
                 let clip_len = d
                     .view
@@ -1800,7 +1715,9 @@ impl Studio {
                 };
                 let win_end = eff_offset.saturating_add(clip_len);
                 if let Some(pattern) = d.playlist.patterns.get(&place.pattern) {
-                    let rows = note_rows(d, pattern);
+                    let mut rows: Vec<u8> = pattern.events.values().map(|n| n.pitch).collect();
+                    rows.sort_unstable_by(|a, b| b.cmp(a));
+                    rows.dedup();
                     let h = body.height() / rows.len().max(1) as f32;
                     let thick = (h - 1.).clamp(1., 4.);
                     for (event, n) in &pattern.events {
@@ -1811,10 +1728,7 @@ impl Studio {
                         if n.tick >= win_end || note_end <= eff_offset {
                             continue;
                         }
-                        let row = rows
-                            .iter()
-                            .position(|&k| k == (rack_place(d, &n.channel), n.pitch))
-                            .unwrap_or(0);
+                        let row = rows.iter().position(|&k| k == n.pitch).unwrap_or(0);
                         let rel_start = n.tick.saturating_sub(eff_offset);
                         let rel_end = note_end.min(win_end).saturating_sub(eff_offset);
                         let start = (place.tick + rel_start) as f64;
@@ -1838,7 +1752,7 @@ impl Studio {
         }
         let shown = r.intersect(v.grid);
         let probe = match &item.pick {
-            Pick::Pattern(id) => format!("clip-{id}"),
+            Pick::Midi(id) => format!("clip-{id}"),
             Pick::Audio(id) => format!("audio-{id}"),
         };
         self.pages.probe(&probe, shown.center());
@@ -1898,19 +1812,24 @@ impl Studio {
         };
         let muted = is_clip_muted(d, pick);
         match pick {
-            Pick::Pattern(id) => {
-                let pattern = d.playlist.placements.get(id)?.pattern.clone();
-                if item_at(ui, "clip-menu-edit", "Edit pattern") {
-                    chosen = Some(Menu::Edit(pattern.clone()));
+            Pick::Midi(id) => {
+                if item_at(ui, "clip-menu-edit", "Open in Piano roll") {
+                    chosen = Some(Menu::Edit(id.clone()));
                 }
-                if item_at(ui, "clip-menu-properties", "Properties…") {
-                    chosen = Some(Menu::Properties(pick.clone()));
+                if item_at(ui, "clip-menu-rename", "Rename…") {
+                    chosen = Some(Menu::Rename(id.clone(), rename_pos));
                 }
-                if item_at(ui, "clip-menu-rename", "Rename pattern…") {
-                    chosen = Some(Menu::Rename(pattern, rename_pos));
+                if item_at(ui, "clip-menu-color", "Color") {
+                    chosen = Some(Menu::Color(id.clone()));
                 }
-                if item_at(ui, "clip-menu-unique", "Make unique") {
-                    chosen = Some(Menu::Unique(id.clone()));
+                if item_at(ui, "clip-menu-duplicate", "Duplicate") {
+                    chosen = Some(Menu::Duplicate(pick.clone(), false));
+                }
+                if item_at(ui, "clip-menu-linked", "Duplicate linked") {
+                    chosen = Some(Menu::Duplicate(pick.clone(), true));
+                }
+                if d.playlist.linked(id) && item_at(ui, "clip-menu-unlink", "Unlink") {
+                    chosen = Some(Menu::Unlink(id.clone()));
                 }
                 if item_at(ui, "clip-menu-mute", if muted { "Unmute" } else { "Mute" }) {
                     chosen = Some(Menu::ToggleMute(pick.clone()));
@@ -1921,7 +1840,10 @@ impl Studio {
             }
             Pick::Audio(id) => {
                 if item_at(ui, "clip-menu-properties", "Properties…") {
-                    chosen = Some(Menu::Properties(pick.clone()));
+                    chosen = Some(Menu::Properties(id.clone()));
+                }
+                if item_at(ui, "clip-menu-duplicate", "Duplicate") {
+                    chosen = Some(Menu::Duplicate(pick.clone(), false));
                 }
                 if item_at(ui, "clip-menu-mute", if muted { "Unmute" } else { "Mute" }) {
                     chosen = Some(Menu::ToggleMute(pick.clone()));
@@ -2134,7 +2056,8 @@ impl Studio {
         };
         if let Some(at) = response.hover_pos() {
             let tick = v.tick(at.x);
-            let track = d.playlist.track_name(v.track(at.y));
+            let track = row(d, v.track(at.y))
+                .map_or("Drop an instrument or sample here", |t| t.name.as_str());
             let under = hit(at);
             let resize_edge = under.and_then(|item| {
                 (matches!(tool, Tool::Draw | Tool::Paint) && !mods.command && !mods.shift)
@@ -2168,31 +2091,40 @@ impl Studio {
                 (None, _) => format!("{track}   {}   {}", when(s.meter, tick), tool.name()),
             });
         }
-        // A double-click on a pattern clip opens its pattern; on an audio clip
-        // opens Clip properties. Egui counts a double-click soon after another
-        // click as a triple one.
+        // The grid is one widget. Two rapid clicks in different cells
+        // should still draw two clips.
         let double = (response.double_clicked() || response.triple_clicked())
-            && matches!(tool, Tool::Draw | Tool::Paint)
-            && !mods.command;
-        let dbl_pick = if double {
-            pointer.and_then(hit).map(|i| i.pick.clone())
-        } else {
-            None
-        };
-        if let Some(pick) = dbl_pick {
-            match pick {
-                Pick::Pattern(id) => {
-                    if let Some(place) = d.playlist.placements.get(&id).cloned() {
-                        self.edit_pattern(d, &place.pattern);
+            && matches!(tool, Tool::Draw | Tool::Paint | Tool::Select)
+            && !(mods.command || mods.ctrl)
+            && self
+                .fl
+                .playlist
+                .last_click
+                .zip(pointer)
+                .is_some_and(|(a, b)| a.distance(b) < 6.);
+        if response.clicked() {
+            self.fl.playlist.last_click = if double { None } else { pointer };
+        }
+        if double {
+            if let Some(at) = pointer {
+                match hit(at).map(|item| &item.pick) {
+                    Some(Pick::Midi(id)) => self.open_clip(id),
+                    Some(Pick::Audio(id)) => self.open_audio_props(d, id),
+                    None => {
+                        let tick = floor(v.tick(at.x), self.playlist_unit(s, v, mods.alt));
+                        self.playlist_draw(d, v.track(at.y), tick, true);
                     }
                 }
-                Pick::Audio(id) => self.open_audio_props(d, &id),
             }
         } else if response.clicked() {
             self.fl.playlist.clip_menu = None;
             let at = response.interact_pointer_pos().or(pointer);
             let under = at.and_then(hit).map(|i| i.pick.clone());
-            if mods.command || tool == Tool::Select {
+            if mods.command
+                || mods.ctrl
+                || tool == Tool::Select
+                || (matches!(tool, Tool::Draw | Tool::Paint) && under.is_some())
+            {
                 // A click picks a clip (and its group), Shift adds or removes
                 // it, and a click on empty space lets go of every clip.
                 let mut picked = if mods.shift {
@@ -2236,15 +2168,15 @@ impl Studio {
                     let ppt = st.zoom / PPQ as f64;
                     st.scroll = (tick - f64::from(at.x - v.grid.left()) / ppt).max(0.);
                 }
-            } else if matches!(tool, Tool::Draw | Tool::Paint) && under.is_none() {
+            } else if matches!(tool, Tool::Draw | Tool::Paint) {
                 self.playlist_select(d, BTreeSet::new());
                 if let Some(at) = at {
-                    let track = v.track(at.y);
-                    if let Some(pattern) = self.pattern_for_track(d, track) {
-                        let unit = self.playlist_unit(s, v, mods.alt);
-                        let op = json!({"op":"place","pattern":pattern,"track":track,"tick":floor(v.tick(at.x), unit)});
-                        self.playlist_send(d, vec![op]);
-                    }
+                    let unit = if tool == Tool::Paint {
+                        Some(s.meter.bar())
+                    } else {
+                        self.playlist_unit(s, v, mods.alt)
+                    };
+                    self.playlist_draw(d, v.track(at.y), floor(v.tick(at.x), unit), false);
                 }
             }
         }
@@ -2378,22 +2310,18 @@ impl Studio {
                 }
             } else {
                 let track = v.track(from.y);
-                self.pattern_for_track(d, track).map(|pattern| {
-                    let tick = floor(v.tick(from.x), unit);
-                    // Shift paints in Draw, as in FL Studio.
+                instrument_at(d, track).map(|_| {
                     if tool == Tool::Paint || mods.shift {
+                        let start = floor(v.tick(from.x), Some(s.meter.bar()));
                         Drag::Paint {
-                            pattern,
                             track,
-                            start: tick,
-                            to: tick as f64,
+                            start,
+                            to: start as f64,
                         }
                     } else {
                         Drag::Place {
-                            base_pattern: pattern.clone(),
-                            pattern,
                             track,
-                            tick,
+                            tick: floor(v.tick(from.x), unit),
                         }
                     }
                 })
@@ -2414,6 +2342,16 @@ impl Studio {
         }
     }
 
+    fn playlist_draw(&mut self, d: &Pages, n: u16, tick: u64, open: bool) {
+        let Some(track) = instrument_at(d, n) else {
+            return;
+        };
+        self.select_track(track);
+        if self.playlist_send(d, vec![json!({"op":"add_clip","track":track,"tick":tick})]) && open {
+            self.fl.playlist.pending_open = Some(d.playlist.clip_id(track));
+        }
+    }
+
     /// Follows the pointer with the drag on the tracks.
     fn playlist_drag_to(
         &mut self,
@@ -2427,21 +2365,9 @@ impl Studio {
         let unit = self.playlist_unit(s, v, alt);
         let groups_on = self.fl.playlist.groups_enabled;
         match &mut self.fl.playlist.drag {
-            Some(Drag::Place {
-                pattern,
-                base_pattern,
-                track,
-                tick,
-            }) => {
+            Some(Drag::Place { track, tick }) => {
                 *track = v.track(at.y);
                 *tick = floor(v.tick(at.x), unit);
-                *pattern = d
-                    .playlist
-                    .tracks
-                    .get(&track.to_string())
-                    .and_then(|t| t.lock_to_content.clone())
-                    .filter(|id| d.playlist.patterns.contains_key(id))
-                    .unwrap_or_else(|| base_pattern.clone());
             }
             Some(Drag::Move { at: to, .. })
             | Some(Drag::Resize { at: to, .. })
@@ -2472,7 +2398,7 @@ impl Studio {
                         if let Some(g) = group_of(d, &pick) {
                             for c in &d.view.clips {
                                 if c.group.as_deref() == Some(g) {
-                                    hit.insert(Pick::Pattern(c.id.clone()));
+                                    hit.insert(Pick::Midi(c.id.clone()));
                                 }
                             }
                             for a in &d.view.audio {
@@ -2513,7 +2439,7 @@ impl Studio {
         let low = moving.iter().map(|i| i.track).min().unwrap_or(1);
         let high = moving.iter().map(|i| i.track).max().unwrap_or(1);
         let tracks = (i64::from(v.track(at.y)) - i64::from(v.track(press.y)))
-            .clamp(1 - i64::from(low), i64::from(TRACKS) - i64::from(high));
+            .clamp(1 - i64::from(low), i64::from(u16::MAX) - i64::from(high));
         let mut shift = 0.;
         if (at.x - press.x).abs() >= STILL {
             let unit = self.playlist_unit(s, v, alt);
@@ -2569,7 +2495,7 @@ impl Studio {
                 }
                 ClipEdge::Left => {
                     let max_left_pull = match &i.pick {
-                        Pick::Pattern(id) => d
+                        Pick::Midi(id) => d
                             .playlist
                             .placements
                             .get(id)
@@ -2636,33 +2562,19 @@ impl Studio {
     ) {
         let alt = mods.alt;
         match drag {
-            Drag::Place {
-                pattern,
-                track,
-                tick,
-                ..
-            } => {
+            Drag::Place { track, tick } => {
                 self.playlist_select(d, BTreeSet::new());
-                self.playlist_send(
-                    d,
-                    vec![json!({"op":"place","pattern":pattern,"track":track,"tick":tick})],
-                );
+                self.playlist_draw(d, track, tick, false);
             }
-            Drag::Paint {
-                pattern,
-                track,
-                start,
-                to,
-            } => {
-                let length = d
-                    .view
-                    .patterns
-                    .iter()
-                    .find(|p| p.id == pattern)
-                    .map_or(s.meter.bar(), |p| p.length);
-                let ops = painted(start, length, to)
+            Drag::Paint { track, start, to } => {
+                let Some(id) = instrument_at(d, track) else {
+                    return;
+                };
+                self.playlist_select(d, BTreeSet::new());
+                self.select_track(id);
+                let ops = painted(start, s.meter.bar(), to)
                     .into_iter()
-                    .map(|tick| json!({"op":"place","pattern":pattern,"track":track,"tick":tick}))
+                    .map(|tick| json!({"op":"add_clip","track":id,"tick":tick}))
                     .collect();
                 self.playlist_send(d, ops);
             }
@@ -2692,25 +2604,31 @@ impl Studio {
             } => {
                 let landing = self.playlist_landing(s, v, items, &picks, &anchor, press, at, alt);
                 let mut ops = vec![];
-                let mut taken_pat = BTreeSet::new();
+                let mut selection = BTreeSet::new();
+                let mut taken_midi = BTreeSet::new();
                 let mut taken_aud = BTreeSet::new();
-                for (item, track, start) in landing {
-                    let moved = start != item.span[0] || track != item.track;
+                for (item, n, start) in landing {
+                    let moved = start != item.span[0] || n != item.track;
+                    let (kind, message) = match &item.pick {
+                        Pick::Midi(_) => (Kind::Instrument, "MIDI clips go on instrument tracks"),
+                        Pick::Audio(_) => (Kind::Audio, "Audio clips go on audio tracks"),
+                    };
+                    let Some(target) = row(d, n).filter(|t| t.kind == kind) else {
+                        self.playlist_refuse(message);
+                        return;
+                    };
+                    let track = &target.id;
+                    if !copy {
+                        selection.insert(item.pick.clone());
+                    }
                     match &item.pick {
-                        Pick::Pattern(id) if copy => {
-                            if let Some(place) = d.playlist.placements.get(id) {
-                                let (_, copy_ops) = clone_placement_ops(
-                                    d,
-                                    place,
-                                    track,
-                                    start.round() as u64,
-                                    &mut taken_pat,
-                                );
-                                ops.extend(copy_ops);
-                            }
+                        Pick::Midi(id) if copy => {
+                            let new_id = fresh_placement_id(d, track, &mut taken_midi);
+                            ops.push(json!({"op":"duplicate_clip","clip":id,"tick":start.round() as u64,"track":track,"id":new_id}));
+                            selection.insert(Pick::Midi(new_id));
                         }
-                        Pick::Pattern(id) if moved => {
-                            ops.push(json!({"op":"move_clip","placement":id,"tick":start.round() as u64,"track":track}));
+                        Pick::Midi(id) if moved => {
+                            ops.push(json!({"op":"move_clip","clip":id,"tick":start.round() as u64,"track":track}));
                         }
                         Pick::Audio(id) if copy => {
                             let frame = if start == item.span[0] {
@@ -2718,9 +2636,10 @@ impl Studio {
                             } else {
                                 Some(frame_of(d, start.round() as u64))
                             };
-                            if let Some(op) =
-                                frame.and_then(|f| audio_copy(d, id, track, f, &mut taken_aud))
+                            if let Some((new_id, op)) = frame
+                                .and_then(|f| audio_copy_with_id(d, id, track, f, &mut taken_aud))
                             {
+                                selection.insert(Pick::Audio(new_id));
                                 ops.push(op);
                             }
                         }
@@ -2734,7 +2653,9 @@ impl Studio {
                         _ => {}
                     }
                 }
-                self.playlist_send(d, ops);
+                if self.playlist_send(d, ops) {
+                    self.fl.playlist.pending_selection = Some(selection);
+                }
             }
             Drag::Resize {
                 picks,
@@ -2751,16 +2672,11 @@ impl Studio {
                         continue;
                     }
                     match &item.pick {
-                        Pick::Pattern(id) => {
+                        Pick::Midi(id) => {
                             let Some(place) = d.playlist.placements.get(id) else {
                                 continue;
                             };
-                            let pat_len = d
-                                .view
-                                .patterns
-                                .iter()
-                                .find(|p| p.id == place.pattern)
-                                .map_or(s.meter.bar(), |p| p.length);
+                            let pat_len = d.playlist.patterns[&place.pattern].length(s.meter.bar());
                             let new_tick = start_f.round() as u64;
                             let new_end = end_f.round() as u64;
                             let new_len = new_end.saturating_sub(new_tick).max(1);
@@ -2781,7 +2697,7 @@ impl Studio {
                             };
                             ops.push(json!({
                                 "op": "trim_clip",
-                                "placement": id,
+                                "clip": id,
                                 "tick": new_tick,
                                 "offset": new_offset,
                                 "length": len_val
@@ -2848,8 +2764,8 @@ impl Studio {
                 let mut ops = vec![];
                 for pick in picks {
                     match pick {
-                        Pick::Pattern(id) => {
-                            ops.push(json!({"op":"slip_clip","placement":id,"delta":delta_ticks}));
+                        Pick::Midi(id) => {
+                            ops.push(json!({"op":"slip_clip","clip":id,"delta":delta_ticks}));
                         }
                         Pick::Audio(id) => {
                             let Some(a) = d.view.audio.iter().find(|a| a.id == id) else {
@@ -2932,11 +2848,8 @@ impl Studio {
                     }
                 }
             }
-            Drag::Ruler { .. }
-            | Drag::Picker(_)
-            | Drag::Marker { .. }
-            | Drag::Audition { .. }
-            | Drag::Pan { .. } => {}
+            Drag::Ruler { .. } | Drag::Marker { .. } | Drag::Audition { .. } | Drag::Pan { .. } => {
+            }
         }
     }
 
@@ -2952,7 +2865,7 @@ impl Studio {
         taken_aud: &mut BTreeSet<String>,
     ) -> Option<Vec<Value>> {
         match pick {
-            Pick::Pattern(id) => {
+            Pick::Midi(id) => {
                 let c = d.view.clips.iter().find(|c| c.id == *id)?;
                 if cut_tick <= c.tick || cut_tick >= c.tick + c.length {
                     return None;
@@ -2960,10 +2873,10 @@ impl Studio {
                 let left_len = cut_tick - c.tick;
                 let right_len = c.length - left_len;
                 if !delete_shorter {
-                    let right_id = fresh_placement_id(d, &c.pattern, taken_pat);
+                    let right_id = fresh_placement_id(d, &c.track, taken_pat);
                     Some(vec![json!({
                         "op": "slice_clip",
-                        "placement": id,
+                        "clip": id,
                         "tick": cut_tick,
                         "id": right_id
                     })])
@@ -2972,7 +2885,7 @@ impl Studio {
                     let new_len = c.length_override.map(|_| right_len);
                     Some(vec![json!({
                         "op": "trim_clip",
-                        "placement": id,
+                        "clip": id,
                         "tick": cut_tick,
                         "offset": c.offset.saturating_add(left_len),
                         "length": new_len
@@ -2981,7 +2894,7 @@ impl Studio {
                     // Delete right half -> trim right edge to cut_tick.
                     Some(vec![json!({
                         "op": "trim_clip",
-                        "placement": id,
+                        "clip": id,
                         "tick": c.tick,
                         "offset": c.offset,
                         "length": left_len
@@ -3058,42 +2971,23 @@ impl Studio {
     fn playlist_ghosts(&self, ui: &Ui, p: &Painter, s: &Song, d: &Pages, v: &View, items: &[Item]) {
         let mods = ui.input(|i| i.modifiers);
         let alt = mods.alt;
-        let length = |pattern: &str| {
-            d.view
-                .patterns
-                .iter()
-                .find(|p| p.id == pattern)
-                .map_or(s.meter.bar(), |p| p.length) as f64
-        };
+        let len = s.meter.bar() as f64;
         let ghost = |track: u16, span: [f64; 2], color: Color32| {
             let r = v.clip(track, span);
             p.rect_filled(r, 2, color.gamma_multiply(0.3));
             p.rect_stroke(r, 2, Stroke::new(1.5_f32, WHITE), StrokeKind::Inside);
         };
         match &self.fl.playlist.drag {
-            Some(Drag::Place {
-                pattern,
-                track,
-                tick,
-                ..
-            }) => {
-                let start = *tick as f64;
-                ghost(
-                    *track,
-                    [start, start + length(pattern)],
-                    pattern_color(d, pattern),
-                );
+            Some(Drag::Place { track, tick }) => {
+                if let Some(t) = row(d, *track).filter(|t| t.kind == Kind::Instrument) {
+                    ghost(*track, [*tick as f64, *tick as f64 + len], track_color(t));
+                }
             }
-            Some(Drag::Paint {
-                pattern,
-                track,
-                start,
-                to,
-            }) => {
-                let len = length(pattern);
-                let col = pattern_color(d, pattern);
-                for tick in painted(*start, len as u64, *to) {
-                    ghost(*track, [tick as f64, tick as f64 + len], col);
+            Some(Drag::Paint { track, start, to }) => {
+                if let Some(t) = row(d, *track) {
+                    for tick in painted(*start, s.meter.bar(), *to) {
+                        ghost(*track, [tick as f64, tick as f64 + len], track_color(t));
+                    }
                 }
             }
             Some(Drag::Move {
@@ -3168,29 +3062,7 @@ impl Studio {
                 p.rect_filled(r, 0, Color32::from_white_alpha(14));
                 p.rect_stroke(r, 0, Stroke::new(1_f32, WHITE), StrokeKind::Inside);
             }
-            Some(Drag::Picker(source)) => {
-                let Some(at) = ui
-                    .input(|i| i.pointer.latest_pos())
-                    .filter(|at| v.grid.contains(*at))
-                else {
-                    return;
-                };
-                let unit = self.playlist_unit(s, v, alt);
-                let start = floor(v.tick(at.x), unit) as f64;
-                let (span, color) = match source {
-                    Source::Pattern(id) => ([start, start + length(id)], pattern_color(d, id)),
-                    Source::Take(take) => {
-                        let len = d
-                            .view
-                            .audio
-                            .iter()
-                            .find(|a| a.take == *take)
-                            .map_or(0., |a| tick_of(d, a.end) - tick_of(d, a.start));
-                        ([start, start + len], tint(take))
-                    }
-                };
-                ghost(v.track(at.y), span, color);
-            }
+
             _ => {}
         }
     }
@@ -3232,7 +3104,7 @@ impl Studio {
         let ops = picks
             .iter()
             .map(|pick| match pick {
-                Pick::Pattern(id) => json!({"op":"delete_clip","placement":id}),
+                Pick::Midi(id) => json!({"op":"delete_clip","clip":id}),
                 Pick::Audio(id) => json!({"op":"arrange","edits":[{"path":["clips",id]}]}),
             })
             .collect();
@@ -3256,13 +3128,13 @@ impl Studio {
         let mut ops = vec![];
         for pick in picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if d.playlist
                         .placements
                         .get(&id)
                         .is_some_and(|p| p.mute != mute)
                     {
-                        ops.push(json!({"op":"mute_clip","placement":id,"mute":mute}));
+                        ops.push(json!({"op":"mute_clip","clip":id,"mute":mute}));
                     }
                 }
                 Pick::Audio(id) => {
@@ -3294,7 +3166,7 @@ impl Studio {
         let mut audio = vec![];
         for p in picks {
             match p {
-                Pick::Pattern(id) => placements.push(id),
+                Pick::Midi(id) => placements.push(id),
                 Pick::Audio(id) => audio.push(id),
             }
         }
@@ -3307,81 +3179,75 @@ impl Studio {
             d,
             vec![json!({
                 "op": "group_clips",
-                "placements": placements,
+                "clips":placements,
                 "audio": audio,
                 "group": val
             })],
         );
     }
 
-    /// Merges selected pattern clips (`Ctrl+G`) or clips of the same pattern (`Ctrl+Shift+G`).
-    fn playlist_merge(&mut self, d: &Pages, same_pattern: bool) {
-        let mut pats: Vec<String> = self
+    /// Join selected MIDI clips into one independent clip.
+    fn playlist_merge(&mut self, d: &Pages) {
+        let pats: Vec<String> = self
             .fl
             .playlist
             .selected
             .iter()
             .filter_map(|p| match p {
-                Pick::Pattern(id) => Some(id.clone()),
+                Pick::Midi(id) => Some(id.clone()),
                 Pick::Audio(_) => None,
             })
             .collect();
-        if same_pattern && pats.len() < 2 {
-            let target_pat = pats
-                .first()
-                .and_then(|id| d.playlist.placements.get(id))
-                .map(|p| p.pattern.clone())
-                .or_else(|| self.current_pattern());
-            if let Some(pid) = target_pat {
-                pats = d
-                    .view
-                    .clips
-                    .iter()
-                    .filter(|c| c.pattern == pid)
-                    .map(|c| c.id.clone())
-                    .collect();
-            }
-        }
-        if pats.is_empty() {
+        if pats.len() < 2 {
             return;
         }
-        let cmd = json!({"op":"merge_clips","placements":pats});
+        let cmd = json!({"op":"merge_clips","clips":pats});
         let merged_id = philoop::ArrangementEdit::plan(&d.score, &d.clock, &cmd)
             .ok()
             .and_then(|plan| plan.id);
         if self.playlist_send(d, vec![cmd]) {
             if let Some(cid) = merged_id {
-                self.playlist_select(d, BTreeSet::from([Pick::Pattern(cid)]));
+                self.fl.playlist.pending_selection = Some([Pick::Midi(cid)].into());
             }
         }
     }
 
-    /// Make unique on all selected pattern clips (`Ctrl+Shift+V`).
-    fn playlist_make_unique_selected(&mut self, d: &Pages) {
-        let ops: Vec<Value> = self
-            .fl
-            .playlist
-            .selected
-            .iter()
-            .filter_map(|p| match p {
-                Pick::Pattern(id) => Some(json!({"op":"make_unique","placement":id})),
-                Pick::Audio(_) => None,
-            })
-            .collect();
+    /// If the entire family is selected, the final clip is independent
+    /// already once all of the others have been unlinked.
+    fn playlist_unlink(&mut self, d: &Pages) {
+        let mut remaining = BTreeMap::new();
+        for clip in &d.view.clips {
+            *remaining.entry(&clip.pattern).or_insert(0) += 1;
+        }
+        let mut ops = vec![];
+        for clip in &d.view.clips {
+            if self
+                .fl
+                .playlist
+                .selected
+                .contains(&Pick::Midi(clip.id.clone()))
+            {
+                let count = remaining.get_mut(&clip.pattern).unwrap();
+                if *count > 1 {
+                    ops.push(json!({"op":"unlink_clip","clip":clip.id}));
+                    *count -= 1;
+                }
+            }
+        }
         self.playlist_send(d, ops);
     }
 
-    /// Duplicates the selection immediately after its end (`Ctrl+B`), in one edit.
-    fn playlist_duplicate(&mut self, d: &Pages) {
+    /// Duplicate the selected phrase immediately after its end, as one edit.
+    fn playlist_duplicate(&mut self, d: &Pages, linked: bool) {
         let picks = self.expand_groups(d, self.fl.playlist.selected.iter().cloned());
-        if picks.is_empty() {
+        if picks.is_empty() || (linked && picks.iter().any(|p| matches!(p, Pick::Audio(_)))) {
             return;
         }
         let mut min_start = f64::MAX;
         let mut max_end = 0.0_f64;
         for pick in &picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(c) = d.view.clips.iter().find(|c| c.id == *id) {
                         min_start = min_start.min(c.tick as f64);
                         max_end = max_end.max((c.tick + c.length) as f64);
@@ -3405,13 +3271,12 @@ impl Studio {
         let mut created = BTreeSet::new();
         for pick in &picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(place) = d.playlist.placements.get(id) {
                         let new_tick = (place.tick as f64 + delta).round() as u64;
-                        let (new_id, copy_ops) =
-                            clone_placement_ops(d, place, place.track, new_tick, &mut taken_pat);
-                        created.insert(Pick::Pattern(new_id));
-                        ops.extend(copy_ops);
+                        let new_id = fresh_placement_id(d, &place.track, &mut taken_pat);
+                        ops.push(json!({"op":"duplicate_clip","clip":id,"tick":new_tick,"linked":linked,"id":new_id}));
+                        created.insert(Pick::Midi(new_id));
                     }
                 }
                 Pick::Audio(id) => {
@@ -3419,7 +3284,7 @@ impl Studio {
                         let new_tick = (tick_of(d, a.start) + delta).round() as u64;
                         let start_frame = frame_of(d, new_tick);
                         if let Some((new_id, op)) =
-                            audio_copy_with_id(d, id, a.lane, start_frame, &mut taken_aud)
+                            audio_copy_with_id(d, id, &a.track, start_frame, &mut taken_aud)
                         {
                             created.insert(Pick::Audio(new_id));
                             ops.push(op);
@@ -3429,7 +3294,7 @@ impl Studio {
             }
         }
         if self.playlist_send(d, ops) && !created.is_empty() {
-            self.playlist_select(d, created);
+            self.fl.playlist.pending_selection = Some(created);
         }
     }
 
@@ -3442,7 +3307,7 @@ impl Studio {
         let mut min_start = f64::MAX;
         for pick in &picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(c) = d.view.clips.iter().find(|c| c.id == *id) {
                         min_start = min_start.min(c.tick as f64);
                     }
@@ -3456,11 +3321,16 @@ impl Studio {
         }
         let base = min_start.max(0.).round() as u64;
         self.fl.clipboard.clips.clear();
+        self.fl.playlist.copied_notes.clear();
         self.fl.clipboard.audio_clips.clear();
         for pick in picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(place) = d.playlist.placements.get(&id) {
+                        self.fl.playlist.copied_notes.insert(
+                            place.pattern.clone(),
+                            d.playlist.patterns[&place.pattern].clone(),
+                        );
                         self.fl
                             .clipboard
                             .clips
@@ -3503,19 +3373,56 @@ impl Studio {
             return;
         }
         let paste_tick = self.position_tick(d);
+        let fallback_inst = d
+            .view
+            .tracks
+            .iter()
+            .find(|t| t.id == self.fl.track && t.kind == Kind::Instrument)
+            .map(|t| t.id.as_str());
+        let fallback_audio = d
+            .view
+            .tracks
+            .iter()
+            .find(|t| t.id == self.fl.track && t.kind == Kind::Audio)
+            .map(|t| t.id.as_str());
         let mut ops = vec![];
         let mut taken_pat = BTreeSet::new();
         let mut taken_aud = BTreeSet::new();
         let mut created = BTreeSet::new();
         for (place, rel_tick) in clips {
-            if !d.playlist.patterns.contains_key(&place.pattern) {
+            let Some(notes) = self.fl.playlist.copied_notes.get(&place.pattern) else {
                 continue;
-            }
+            };
+            let track = if d
+                .view
+                .tracks
+                .iter()
+                .any(|t| t.id == place.track && t.kind == Kind::Instrument)
+            {
+                place.track.as_str()
+            } else if let Some(track) = fallback_inst {
+                track
+            } else {
+                continue;
+            };
             let tick = paste_tick.saturating_add(rel_tick);
-            let (new_id, copy_ops) =
-                clone_placement_ops(d, &place, place.track, tick, &mut taken_pat);
-            created.insert(Pick::Pattern(new_id));
-            ops.extend(copy_ops);
+            let id = fresh_placement_id(d, track, &mut taken_pat);
+            ops.push(json!({"op":"add_clip","id":id,"tick":tick,"track":track,"name":notes.name}));
+            if !notes.events.is_empty() {
+                ops.push(json!({"op":"notes","clip":id,"set":notes.events}));
+            }
+            if let Some(color) = &notes.color {
+                ops.push(json!({"op":"clip","clip":id,"color":color}));
+            }
+            if place.offset != 0 || place.length.is_some() {
+                ops.push(
+                    json!({"op":"trim_clip","clip":id,"offset":place.offset,"length":place.length}),
+                );
+            }
+            if place.mute {
+                ops.push(json!({"op":"mute_clip","clip":id,"mute":true}));
+            }
+            created.insert(Pick::Midi(id));
         }
         for entry in audio {
             if !d.score["clips"].is_object() {
@@ -3524,12 +3431,33 @@ impl Studio {
             let Some(mut row) = entry.get("row").cloned() else {
                 continue;
             };
+            let Some(take) = row["take"].as_str() else {
+                continue;
+            };
+            if d.score["takes"].get(take).is_none() {
+                continue;
+            }
+            let track = match row["track"].as_str() {
+                Some(track)
+                    if d.view
+                        .tracks
+                        .iter()
+                        .any(|t| t.id == track && t.kind == Kind::Audio) =>
+                {
+                    track.to_owned()
+                }
+                _ => match fallback_audio {
+                    Some(track) => track.to_owned(),
+                    None => continue,
+                },
+            };
             let base_id = entry["id"].as_str().unwrap_or("clip");
             let rel_tick = entry["rel_tick"].as_f64().unwrap_or(0.);
             let len_frames = entry["len_frames"].as_u64().unwrap_or(1).max(1);
             let start = frame_of(d, (paste_tick as f64 + rel_tick).round() as u64);
             let new_id = fresh_audio_id(d, base_id, &mut taken_aud);
             row["span"] = json!([start, start + len_frames]);
+            row["track"] = json!(track);
             if let Some(obj) = row.as_object_mut() {
                 obj.remove("group");
             }
@@ -3537,7 +3465,7 @@ impl Studio {
             ops.push(json!({"op":"arrange","edits":[{"path":["clips",new_id],"value":row}]}));
         }
         if self.playlist_send(d, ops) && !created.is_empty() {
-            self.playlist_select(d, created);
+            self.fl.playlist.pending_selection = Some(created);
         }
     }
 
@@ -3550,7 +3478,7 @@ impl Studio {
         let mut min_start = f64::MAX;
         for pick in &picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(c) = d.view.clips.iter().find(|c| c.id == *id) {
                         min_start = min_start.min(c.tick as f64);
                     }
@@ -3569,11 +3497,11 @@ impl Studio {
         let mut ops = vec![];
         for pick in picks {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(c) = d.view.clips.iter().find(|c| c.id == id) {
                         let next = (c.tick as f64 + shift).round().max(0.) as u64;
                         if next != c.tick {
-                            ops.push(json!({"op":"move_clip","placement":id,"tick":next}));
+                            ops.push(json!({"op":"move_clip","clip":id,"tick":next}));
                         }
                     }
                 }
@@ -3591,14 +3519,13 @@ impl Studio {
         self.playlist_send(d, ops);
     }
 
-    /// Selects all clips sharing the pattern or audio take of the current
-    /// selection (or the current pattern if nothing is selected).
+    /// Select clips sharing the selected notes or audio take.
     fn playlist_select_by_source(&mut self, d: &Pages) {
         let mut pats = BTreeSet::new();
         let mut take_set = BTreeSet::new();
         for pick in &self.fl.playlist.selected {
             match pick {
-                Pick::Pattern(id) => {
+                Pick::Midi(id) => {
                     if let Some(p) = d.playlist.placements.get(id) {
                         pats.insert(p.pattern.clone());
                     }
@@ -3610,15 +3537,11 @@ impl Studio {
                 }
             }
         }
-        if pats.is_empty() && take_set.is_empty() {
-            if let Some(p) = self.current_pattern() {
-                pats.insert(p);
-            }
-        }
+
         let mut picked = BTreeSet::new();
         for c in &d.view.clips {
             if pats.contains(&c.pattern) {
-                picked.insert(Pick::Pattern(c.id.clone()));
+                picked.insert(Pick::Midi(c.id.clone()));
             }
         }
         for a in &d.view.audio {
@@ -3646,11 +3569,11 @@ impl Studio {
         let mut taken_aud = BTreeSet::new();
         for c in &d.view.clips {
             if c.tick >= t0 {
-                ops.push(json!({"op":"move_clip","placement":c.id,"tick":c.tick + span}));
+                ops.push(json!({"op":"move_clip","clip":c.id,"tick":c.tick + span}));
             } else if slice_first && c.tick + c.length > t0 {
-                let right_id = fresh_placement_id(d, &c.pattern, &mut taken_pat);
-                ops.push(json!({"op":"slice_clip","placement":c.id,"tick":t0,"id":right_id}));
-                ops.push(json!({"op":"move_clip","placement":right_id,"tick":t0 + span}));
+                let right_id = fresh_placement_id(d, &c.track, &mut taken_pat);
+                ops.push(json!({"op":"slice_clip","clip":c.id,"tick":t0,"id":right_id}));
+                ops.push(json!({"op":"move_clip","clip":right_id,"tick":t0 + span}));
             }
         }
         for a in &d.view.audio {
@@ -3719,37 +3642,18 @@ impl Studio {
         for c in &d.view.clips {
             let c_end = c.tick + c.length;
             if c.tick >= t1 {
-                ops.push(json!({"op":"move_clip","placement":c.id,"tick":c.tick - span}));
+                ops.push(json!({"op":"move_clip","clip":c.id,"tick":c.tick - span}));
             } else if c.tick >= t0 && c_end <= t1 {
-                ops.push(json!({"op":"delete_clip","placement":c.id}));
+                ops.push(json!({"op":"delete_clip","clip":c.id}));
             } else if c.tick < t0 && c_end > t1 {
-                // Spans across [t0, t1]: keep left [c.tick, t0] and right [t1, c_end] shifted to t0.
-                let left_len = t0 - c.tick;
-                let right_len = c_end - t1;
-                ops.push(json!({
-                    "op": "trim_clip",
-                    "placement": c.id,
-                    "tick": c.tick,
-                    "offset": c.offset,
-                    "length": left_len
-                }));
-                if let Some(orig) = d.playlist.placements.get(&c.id) {
-                    let right_id = fresh_placement_id(d, &c.pattern, &mut taken_pat);
-                    let right_place = Placement {
-                        pattern: orig.pattern.clone(),
-                        tick: t0,
-                        track: orig.track,
-                        offset: orig.offset.saturating_add(t1 - c.tick),
-                        length: orig.length.map(|_| right_len),
-                        mute: orig.mute,
-                        group: orig.group.clone(),
-                    };
-                    ops.push(json!({"op":"arrange","edits":[{"path":["playlist","placements",right_id],"value":right_place}]}));
-                }
+                let right = fresh_placement_id(d, &c.track, &mut taken_pat);
+                ops.push(json!({"op":"slice_clip","clip":c.id,"tick":t1,"id":right}));
+                ops.push(json!({"op":"trim_clip","clip":c.id,"length":t0-c.tick}));
+                ops.push(json!({"op":"move_clip","clip":right,"tick":t0}));
             } else if c.tick < t0 && c_end > t0 {
                 ops.push(json!({
                     "op": "trim_clip",
-                    "placement": c.id,
+                    "clip": c.id,
                     "tick": c.tick,
                     "offset": c.offset,
                     "length": t0 - c.tick
@@ -3759,7 +3663,7 @@ impl Studio {
                 let right_len = c_end - t1;
                 ops.push(json!({
                     "op": "trim_clip",
-                    "placement": c.id,
+                    "clip": c.id,
                     "tick": t0,
                     "offset": c.offset.saturating_add(cut),
                     "length": c.length_override.map(|_| right_len)
@@ -3854,50 +3758,39 @@ impl Studio {
             .iter()
             .filter_map(|pick| {
                 let (start, track) = match pick {
-                    Pick::Pattern(id) => {
+                    Pick::Midi(id) => {
                         let c = d.view.clips.iter().find(|c| c.id == *id)?;
-                        (c.tick as f64, c.track)
+                        (c.tick as f64, &c.track)
                     }
                     Pick::Audio(id) => {
                         let a = d.view.audio.iter().find(|a| a.id == *id)?;
-                        (tick_of(d, a.start), a.lane)
+                        (tick_of(d, a.start), &a.track)
                     }
                 };
-                Some((start, track, pick))
+                Some((
+                    start,
+                    d.view.tracks.iter().position(|t| t.id == *track)?,
+                    pick,
+                ))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, _, pick)| pick.clone());
         self.fl.playlist.selected = picked;
         match first {
-            Some(Pick::Pattern(id)) => self.focus(Focus::Clip(id)),
-            Some(Pick::Audio(id)) => self.focus(Focus::Audio(id)),
+            Some(Pick::Midi(id)) => {
+                self.select_track(&d.playlist.placements[&id].track);
+                self.focus(Focus::Clip(id));
+            }
+            Some(Pick::Audio(id)) => {
+                if let Some(a) = d.view.audio.iter().find(|a| a.id == id) {
+                    self.select_track(&a.track);
+                }
+                self.focus(Focus::Audio(id));
+            }
             None => {
                 if matches!(self.fl.focus, Focus::Clip(_) | Focus::Audio(_)) {
                     self.focus(Focus::None);
                 }
-            }
-        }
-    }
-
-    /// FL Studio's Edit pattern, as a double-click on a clip: the pattern
-    /// becomes current and the Piano roll opens on a channel with notes in
-    /// it, or the Channel rack when it has none.
-    fn edit_pattern(&mut self, d: &Pages, pattern: &str) {
-        self.select_pattern(pattern);
-        let channels = d
-            .view
-            .patterns
-            .iter()
-            .find(|p| p.id == pattern)
-            .map(|p| p.channels.clone())
-            .unwrap_or_default();
-        match channels.first() {
-            None => self.open_window(Win::ChannelRack),
-            Some(first) => {
-                if !channels.contains(&self.fl.channel) {
-                    self.select_channel(first);
-                }
-                self.open_window(Win::PianoRoll);
             }
         }
     }
@@ -3919,7 +3812,7 @@ impl Studio {
         let pitch_cents = (total_cents - pitch_semi * 100).clamp(-99, 99);
         let start_beats = tick_of(d, a.start) / PPQ as f64;
         let dur_beats = ((tick_of(d, a.end) - tick_of(d, a.start)) / PPQ as f64).max(0.01);
-        self.fl.playlist.props = Some(ClipProps::Audio {
+        self.fl.playlist.props = Some(ClipProps {
             id: a.id.clone(),
             take: a.take.clone(),
             gain_db,
@@ -3928,30 +3821,13 @@ impl Studio {
             pitch_cents,
             reverse,
             orig_reverse: reverse,
-            mute: a.clip_mute,
+            mute: a.mute,
             start_beats,
             dur_beats,
             orig_start_beats: start_beats,
             orig_dur_beats: dur_beats,
             color: a.color.clone(),
-            insert: a.insert.clone(),
-        });
-    }
-
-    /// Opens the modal Clip Properties dialog for a pattern clip.
-    fn open_pattern_props(&mut self, d: &Pages, id: &str) {
-        let Some(c) = d.view.clips.iter().find(|c| c.id == id) else {
-            return;
-        };
-        self.fl.playlist.props = Some(ClipProps::Pattern {
-            id: c.id.clone(),
-            pattern: c.pattern.clone(),
-            mute: c.mute,
-            offset_ticks: c.offset,
-            auto_length: c.length_override.is_none(),
-            length_ticks: c.length,
-            track: c.track,
-            start_tick: c.tick,
+            track: a.track.clone(),
         });
     }
 
@@ -3962,187 +3838,123 @@ impl Studio {
         };
         let mut open = true;
         let mut save = false;
-        let title = match &props {
-            ClipProps::Audio { take, .. } => format!("Clip properties — {take}"),
-            ClipProps::Pattern { pattern, .. } => {
-                format!("Pattern clip properties — {}", pattern_name(d, pattern))
-            }
-        };
+        let title = format!("Clip properties — {}", props.take);
         let modal = crate::modal::Modal::new(Id::new("playlist-clip-props"), title)
             .min_width(300.)
             .show(ui.ctx(), |ui| {
-                match &mut props {
-                    ClipProps::Audio {
-                        gain_db,
-                        pan_pct,
-                        pitch_semi,
-                        pitch_cents,
-                        reverse,
-                        mute,
-                        start_beats,
-                        dur_beats,
-                        color,
-                        insert,
-                        ..
-                    } => {
-                        Grid::new("audio-clip-props-grid")
-                            .num_columns(2)
-                            .spacing(vec2(10., 6.))
-                            .show(ui, |ui| {
-                                ui.label("Gain");
-                                let g = ui.add(
-                                    Slider::new(gain_db, -90.0..=36.0)
-                                        .suffix(" dB")
-                                        .fixed_decimals(1),
-                                );
-                                self.pages.probe("clip-props-gain", g.rect.center());
-                                ui.end_row();
+                let ClipProps {
+                    gain_db,
+                    pan_pct,
+                    pitch_semi,
+                    pitch_cents,
+                    reverse,
+                    mute,
+                    start_beats,
+                    dur_beats,
+                    color,
+                    track,
+                    ..
+                } = &mut props;
+                Grid::new("audio-clip-props-grid")
+                    .num_columns(2)
+                    .spacing(vec2(10., 6.))
+                    .show(ui, |ui| {
+                        ui.label("Gain");
+                        let g = ui.add(
+                            Slider::new(gain_db, -90.0..=36.0)
+                                .suffix(" dB")
+                                .fixed_decimals(1),
+                        );
+                        self.pages.probe("clip-props-gain", g.rect.center());
+                        ui.end_row();
 
-                                ui.label("Pan");
-                                let pn = ui.add(
-                                    Slider::new(pan_pct, -100.0..=100.0)
-                                        .suffix("%")
-                                        .fixed_decimals(0),
-                                );
-                                self.pages.probe("clip-props-pan", pn.rect.center());
-                                ui.end_row();
+                        ui.label("Pan");
+                        let pn = ui.add(
+                            Slider::new(pan_pct, -100.0..=100.0)
+                                .suffix("%")
+                                .fixed_decimals(0),
+                        );
+                        self.pages.probe("clip-props-pan", pn.rect.center());
+                        ui.end_row();
 
-                                ui.label("Pitch");
-                                let pt = ui.add(Slider::new(pitch_semi, -12..=12).suffix(" st"));
-                                self.pages.probe("clip-props-pitch", pt.rect.center());
-                                ui.end_row();
+                        ui.label("Pitch");
+                        let pt = ui.add(Slider::new(pitch_semi, -12..=12).suffix(" st"));
+                        self.pages.probe("clip-props-pitch", pt.rect.center());
+                        ui.end_row();
 
-                                ui.label("Fine");
-                                let fn_ = ui.add(Slider::new(pitch_cents, -99..=99).suffix(" ct"));
-                                self.pages.probe("clip-props-fine", fn_.rect.center());
-                                ui.end_row();
+                        ui.label("Fine");
+                        let fn_ = ui.add(Slider::new(pitch_cents, -99..=99).suffix(" ct"));
+                        self.pages.probe("clip-props-fine", fn_.rect.center());
+                        ui.end_row();
 
-                                ui.label("Options");
-                                ui.horizontal(|ui| {
-                                    let rv = ui.checkbox(reverse, "Reverse");
-                                    self.pages.probe("clip-props-reverse", rv.rect.center());
-                                    let mt = ui.checkbox(mute, "Mute");
-                                    self.pages.probe("clip-props-mute", mt.rect.center());
-                                });
-                                ui.end_row();
+                        ui.label("Options");
+                        ui.horizontal(|ui| {
+                            let rv = ui.checkbox(reverse, "Reverse");
+                            self.pages.probe("clip-props-reverse", rv.rect.center());
+                            let mt = ui.checkbox(mute, "Mute");
+                            self.pages.probe("clip-props-mute", mt.rect.center());
+                        });
+                        ui.end_row();
 
-                                ui.label("Start (beats)");
-                                ui.add(
-                                    DragValue::new(start_beats)
-                                        .speed(0.1)
-                                        .range(0.0..=100_000.0)
-                                        .fixed_decimals(2),
-                                );
-                                ui.end_row();
+                        ui.label("Start (beats)");
+                        ui.add(
+                            DragValue::new(start_beats)
+                                .speed(0.1)
+                                .range(0.0..=100_000.0)
+                                .fixed_decimals(2),
+                        );
+                        ui.end_row();
 
-                                ui.label("Duration (beats)");
-                                ui.add(
-                                    DragValue::new(dur_beats)
-                                        .speed(0.1)
-                                        .range(0.01..=100_000.0)
-                                        .fixed_decimals(2),
-                                );
-                                ui.end_row();
+                        ui.label("Duration (beats)");
+                        ui.add(
+                            DragValue::new(dur_beats)
+                                .speed(0.1)
+                                .range(0.01..=100_000.0)
+                                .fixed_decimals(2),
+                        );
+                        ui.end_row();
 
-                                ui.label("Mixer track");
-                                let selected_label = insert_label(d, insert);
-                                ComboBox::from_id_salt("clip-props-insert")
-                                    .selected_text(selected_label)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(insert, "backing".to_owned(), "Master");
-                                        for i in 1..=d.view.inserts {
-                                            let key = i.to_string();
-                                            let lbl = insert_label(d, &key);
-                                            ui.selectable_value(insert, key, lbl);
-                                        }
-                                    });
-                                ui.end_row();
-                            });
-                        ui.add_space(6.);
-                        ui.label("Color");
-                        let palette = fl_palette();
-                        Grid::new("clip-props-palette")
-                            .spacing(vec2(3., 3.))
-                            .show(ui, |ui| {
-                                for (i, c) in palette.iter().enumerate() {
-                                    let hex = format_hex_color(*c);
-                                    let sel = color.as_deref() == Some(hex.as_str());
-                                    let (r, resp) =
-                                        ui.allocate_exact_size(vec2(16., 16.), Sense::click());
-                                    ui.painter().rect_filled(r, 2., *c);
-                                    if sel {
-                                        ui.painter().rect_stroke(
-                                            r,
-                                            2.,
-                                            Stroke::new(2_f32, WHITE),
-                                            StrokeKind::Inside,
-                                        );
-                                    }
-                                    if resp.clicked() {
-                                        *color = Some(hex);
-                                    }
-                                    if (i + 1).is_multiple_of(12) {
-                                        ui.end_row();
-                                    }
+                        ui.label("Audio track");
+                        ComboBox::from_id_salt("clip-props-track")
+                            .selected_text(track_name(d, track))
+                            .show_ui(ui, |ui| {
+                                for t in d.view.tracks.iter().filter(|t| t.kind == Kind::Audio) {
+                                    ui.selectable_value(track, t.id.clone(), &t.name);
                                 }
                             });
-                        if ui.button("Default color").clicked() {
-                            *color = None;
+                        ui.end_row();
+                    });
+                ui.add_space(6.);
+                ui.label("Color");
+                let palette = fl_palette();
+                Grid::new("clip-props-palette")
+                    .spacing(vec2(3., 3.))
+                    .show(ui, |ui| {
+                        for (i, c) in palette.iter().enumerate() {
+                            let hex = format_hex_color(*c);
+                            let sel = color.as_deref() == Some(hex.as_str());
+                            let (r, resp) = ui.allocate_exact_size(vec2(16., 16.), Sense::click());
+                            ui.painter().rect_filled(r, 2., *c);
+                            if sel {
+                                ui.painter().rect_stroke(
+                                    r,
+                                    2.,
+                                    Stroke::new(2_f32, WHITE),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            if resp.clicked() {
+                                *color = Some(hex);
+                            }
+                            if (i + 1).is_multiple_of(12) {
+                                ui.end_row();
+                            }
                         }
-                    }
-                    ClipProps::Pattern {
-                        mute,
-                        offset_ticks,
-                        auto_length,
-                        length_ticks,
-                        track,
-                        start_tick,
-                        ..
-                    } => {
-                        Grid::new("pattern-clip-props-grid")
-                            .num_columns(2)
-                            .spacing(vec2(10., 6.))
-                            .show(ui, |ui| {
-                                ui.label("Mute");
-                                let mt = ui.checkbox(mute, "Muted");
-                                self.pages.probe("clip-props-mute", mt.rect.center());
-                                ui.end_row();
-
-                                ui.label("Start (ticks)");
-                                ui.add(
-                                    DragValue::new(start_tick)
-                                        .speed(STEP as f64)
-                                        .range(0..=100_000_000),
-                                );
-                                ui.end_row();
-
-                                ui.label("Offset (ticks)");
-                                ui.add(
-                                    DragValue::new(offset_ticks)
-                                        .speed(STEP as f64)
-                                        .range(0..=100_000_000),
-                                );
-                                ui.end_row();
-
-                                ui.label("Length");
-                                ui.horizontal(|ui| {
-                                    let auto = ui.checkbox(auto_length, "Auto");
-                                    self.pages.probe("clip-props-auto-len", auto.rect.center());
-                                    ui.add_enabled(
-                                        !*auto_length,
-                                        DragValue::new(length_ticks)
-                                            .speed(STEP as f64)
-                                            .range(1..=100_000_000),
-                                    );
-                                });
-                                ui.end_row();
-
-                                ui.label("Track");
-                                ui.add(DragValue::new(track).range(1..=TRACKS));
-                                ui.end_row();
-                            });
-                    }
+                    });
+                if ui.button("Default color").clicked() {
+                    *color = None;
                 }
+
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4174,173 +3986,130 @@ impl Studio {
     }
 
     fn commit_clip_props(&mut self, d: &Pages, props: ClipProps) {
-        match props {
-            ClipProps::Audio {
-                id,
-                gain_db,
-                pan_pct,
-                pitch_semi,
-                pitch_cents,
-                reverse,
-                orig_reverse,
-                mute,
-                start_beats,
-                dur_beats,
-                orig_start_beats,
-                orig_dur_beats,
-                color,
-                insert,
-                ..
-            } => {
-                let Some(a) = d.view.audio.iter().find(|a| a.id == id) else {
-                    return;
-                };
-                let Some(raw) = d.score["clips"].get(&id) else {
-                    return;
-                };
-                let mut edits = vec![];
-                let new_gain = if gain_db <= -89.99 {
-                    0.0
+        let ClipProps {
+            id,
+            gain_db,
+            pan_pct,
+            pitch_semi,
+            pitch_cents,
+            reverse,
+            orig_reverse,
+            mute,
+            start_beats,
+            dur_beats,
+            orig_start_beats,
+            orig_dur_beats,
+            color,
+            track,
+            ..
+        } = props;
+        let Some(a) = d.view.audio.iter().find(|a| a.id == id) else {
+            return;
+        };
+        let Some(raw) = d.score["clips"].get(&id) else {
+            return;
+        };
+        let mut edits = vec![];
+        let new_gain = if gain_db <= -89.99 {
+            0.0
+        } else {
+            10.0_f64.powf(gain_db / 20.0)
+        };
+        if (new_gain - a.gain).abs() > 1e-6 {
+            if (new_gain - 1.0).abs() < 1e-6 {
+                if raw.get("gain").is_some() {
+                    edits.push(json!({"path":["clips",id,"gain"]}));
+                }
+            } else {
+                edits.push(json!({"path":["clips",id,"gain"],"value":new_gain}));
+            }
+        }
+        let new_pan = (pan_pct / 100.0).clamp(-1.0, 1.0);
+        if (new_pan - a.pan).abs() > 1e-6 {
+            if new_pan.abs() < 1e-6 {
+                if raw.get("pan").is_some() {
+                    edits.push(json!({"path":["clips",id,"pan"]}));
+                }
+            } else {
+                edits.push(json!({"path":["clips",id,"pan"],"value":new_pan}));
+            }
+        }
+        let mag_speed = 2.0_f64.powf(f64::from(pitch_semi * 100 + pitch_cents) / 1200.0);
+        let new_speed = if reverse { -mag_speed } else { mag_speed };
+        if (new_speed - a.speed).abs() > 1e-9 {
+            if (new_speed - 1.0).abs() < 1e-9 {
+                if raw.get("speed").is_some() {
+                    edits.push(json!({"path":["clips",id,"speed"]}));
+                }
+            } else {
+                edits.push(json!({"path":["clips",id,"speed"],"value":new_speed}));
+            }
+        }
+        if reverse != orig_reverse {
+            let src_len = audio_source_frames(d, a);
+            let span_src = ((a.end.saturating_sub(a.start)) as f64
+                * audio_src_rate(d, a).abs().max(1e-6))
+            .round() as u64;
+            let new_offset = if reverse {
+                a.offset
+                    .saturating_add(span_src.saturating_sub(1))
+                    .min(src_len.saturating_sub(1))
+            } else {
+                a.offset.saturating_sub(span_src.saturating_sub(1))
+            };
+            if reverse {
+                edits.push(json!({"path":["clips",id,"reverse"],"value":true}));
+            } else if raw.get("reverse").is_some() {
+                edits.push(json!({"path":["clips",id,"reverse"]}));
+            }
+            if new_offset != a.offset {
+                if new_offset == 0 {
+                    if raw.get("offset").is_some() {
+                        edits.push(json!({"path":["clips",id,"offset"]}));
+                    }
                 } else {
-                    10.0_f64.powf(gain_db / 20.0)
-                };
-                if (new_gain - a.gain).abs() > 1e-6 {
-                    if (new_gain - 1.0).abs() < 1e-6 {
-                        if raw.get("gain").is_some() {
-                            edits.push(json!({"path":["clips",id,"gain"]}));
-                        }
-                    } else {
-                        edits.push(json!({"path":["clips",id,"gain"],"value":new_gain}));
-                    }
-                }
-                let new_pan = (pan_pct / 100.0).clamp(-1.0, 1.0);
-                if (new_pan - a.pan).abs() > 1e-6 {
-                    if new_pan.abs() < 1e-6 {
-                        if raw.get("pan").is_some() {
-                            edits.push(json!({"path":["clips",id,"pan"]}));
-                        }
-                    } else {
-                        edits.push(json!({"path":["clips",id,"pan"],"value":new_pan}));
-                    }
-                }
-                let mag_speed = 2.0_f64.powf(f64::from(pitch_semi * 100 + pitch_cents) / 1200.0);
-                let new_speed = if reverse { -mag_speed } else { mag_speed };
-                if (new_speed - a.speed).abs() > 1e-9 {
-                    if (new_speed - 1.0).abs() < 1e-9 {
-                        if raw.get("speed").is_some() {
-                            edits.push(json!({"path":["clips",id,"speed"]}));
-                        }
-                    } else {
-                        edits.push(json!({"path":["clips",id,"speed"],"value":new_speed}));
-                    }
-                }
-                if reverse != orig_reverse {
-                    let src_len = audio_source_frames(d, a);
-                    let span_src = ((a.end.saturating_sub(a.start)) as f64
-                        * audio_src_rate(d, a).abs().max(1e-6))
-                    .round() as u64;
-                    let new_offset = if reverse {
-                        a.offset
-                            .saturating_add(span_src.saturating_sub(1))
-                            .min(src_len.saturating_sub(1))
-                    } else {
-                        a.offset.saturating_sub(span_src.saturating_sub(1))
-                    };
-                    if reverse {
-                        edits.push(json!({"path":["clips",id,"reverse"],"value":true}));
-                    } else if raw.get("reverse").is_some() {
-                        edits.push(json!({"path":["clips",id,"reverse"]}));
-                    }
-                    if new_offset != a.offset {
-                        if new_offset == 0 {
-                            if raw.get("offset").is_some() {
-                                edits.push(json!({"path":["clips",id,"offset"]}));
-                            }
-                        } else {
-                            edits.push(json!({"path":["clips",id,"offset"],"value":new_offset}));
-                        }
-                    }
-                }
-                if mute != a.clip_mute {
-                    if mute {
-                        edits.push(json!({"path":["clips",id,"mute"],"value":true}));
-                    } else if raw.get("mute").is_some() {
-                        edits.push(json!({"path":["clips",id,"mute"]}));
-                    }
-                }
-                if (start_beats - orig_start_beats).abs() > 1e-6
-                    || (dur_beats - orig_dur_beats).abs() > 1e-6
-                {
-                    let ns = frame_of(d, (start_beats.max(0.0) * PPQ as f64).round() as u64);
-                    let ne = frame_of(
-                        d,
-                        ((start_beats.max(0.0) + dur_beats.max(0.01)) * PPQ as f64).round() as u64,
-                    )
-                    .max(ns + 1);
-                    if ns != a.start || ne != a.end {
-                        edits.push(json!({"path":["clips",id,"span"],"frames":[ns, ne]}));
-                        clamp_audio_fades(raw, &id, ne - ns, &mut edits);
-                    }
-                }
-                if color != a.color {
-                    match color {
-                        Some(hex) => {
-                            edits.push(json!({"path":["clips",id,"color"],"value":hex}));
-                        }
-                        None => {
-                            if raw.get("color").is_some() {
-                                edits.push(json!({"path":["clips",id,"color"]}));
-                            }
-                        }
-                    }
-                }
-                if insert != a.insert {
-                    if insert != "backing" && !d.score["tracks"][&insert].is_object() {
-                        edits.push(json!({"path":["tracks",insert],"value":{}}));
-                    }
-                    edits.push(json!({"path":["clips",id,"track"],"value":insert}));
-                }
-                if !edits.is_empty() {
-                    self.playlist_send(d, vec![json!({"op":"arrange","edits":edits})]);
+                    edits.push(json!({"path":["clips",id,"offset"],"value":new_offset}));
                 }
             }
-            ClipProps::Pattern {
-                id,
-                mute,
-                offset_ticks,
-                auto_length,
-                length_ticks,
-                track,
-                start_tick,
-                ..
-            } => {
-                let Some(c) = d.view.clips.iter().find(|c| c.id == id) else {
-                    return;
-                };
-                let mut ops = vec![];
-                let want_len = if auto_length {
-                    None
-                } else {
-                    Some(length_ticks.max(1))
-                };
-                if start_tick != c.tick || offset_ticks != c.offset || want_len != c.length_override
-                {
-                    ops.push(json!({
-                        "op": "trim_clip",
-                        "placement": id,
-                        "tick": start_tick,
-                        "offset": offset_ticks,
-                        "length": want_len
-                    }));
-                }
-                if track != c.track {
-                    ops.push(json!({"op":"move_clip","placement":id,"track":track}));
-                }
-                if mute != c.mute {
-                    ops.push(json!({"op":"mute_clip","placement":id,"mute":mute}));
-                }
-                self.playlist_send(d, ops);
+        }
+        if mute != a.mute {
+            if mute {
+                edits.push(json!({"path":["clips",id,"mute"],"value":true}));
+            } else if raw.get("mute").is_some() {
+                edits.push(json!({"path":["clips",id,"mute"]}));
             }
+        }
+        if (start_beats - orig_start_beats).abs() > 1e-6
+            || (dur_beats - orig_dur_beats).abs() > 1e-6
+        {
+            let ns = frame_of(d, (start_beats.max(0.0) * PPQ as f64).round() as u64);
+            let ne = frame_of(
+                d,
+                ((start_beats.max(0.0) + dur_beats.max(0.01)) * PPQ as f64).round() as u64,
+            )
+            .max(ns + 1);
+            if ns != a.start || ne != a.end {
+                edits.push(json!({"path":["clips",id,"span"],"frames":[ns, ne]}));
+                clamp_audio_fades(raw, &id, ne - ns, &mut edits);
+            }
+        }
+        if color != a.color {
+            match color {
+                Some(hex) => {
+                    edits.push(json!({"path":["clips",id,"color"],"value":hex}));
+                }
+                None => {
+                    if raw.get("color").is_some() {
+                        edits.push(json!({"path":["clips",id,"color"]}));
+                    }
+                }
+            }
+        }
+        if track != a.track {
+            edits.push(json!({"path":["clips",id,"track"],"value":track}));
+        }
+        if !edits.is_empty() {
+            self.playlist_send(d, vec![json!({"op":"arrange","edits":edits})]);
         }
     }
 
@@ -4351,15 +4120,10 @@ impl Studio {
         self.pages.probe(&format!("mini-{_clip}-{_event}"), _at);
     }
 
-    /// A clip's name: its pattern's, or its sample's.
+    /// The name of a MIDI clip or audio take.
     fn pick_name(&self, d: &Pages, pick: &Pick) -> String {
         match pick {
-            Pick::Pattern(id) => d
-                .playlist
-                .placements
-                .get(id)
-                .map_or(id.as_str(), |p| pattern_name(d, &p.pattern))
-                .to_owned(),
+            Pick::Midi(id) => clip_name(d, id),
             Pick::Audio(id) => d
                 .view
                 .audio
@@ -4369,334 +4133,402 @@ impl Studio {
         }
     }
 
-    /// The track headers: each track's color tint, name, lock-to-content
-    /// indicator, right-click menu and mute/solo/lock light.
     fn playlist_heads(&mut self, ui: &mut Ui, d: &Pages, v: &View) {
-        let corner = Rect::from_min_max(
-            pos2(v.heads.left(), v.body.top()),
-            pos2(v.heads.right(), v.heads.top()),
-        );
-        ui.painter().with_clip_rect(corner).block(corner, 0, HEADER);
+        let corner = Rect::from_min_max(v.body.min, v.heads.right_top());
         let p = ui.painter().with_clip_rect(v.heads);
+        ui.painter().block(corner, 0, HEADER);
+        ui.painter()
+            .label(corner.center(), Align2::CENTER_CENTER, "Tracks", 13., QUIET);
         p.block(v.heads, 0, PANEL);
         p.rule(v.heads.right_top(), v.heads.right_bottom(), LINE);
-        let mut action = None;
         for n in v.tracks() {
-            let y = v.y(n);
-            let r = Rect::from_min_max(
-                pos2(v.heads.left() + 2., y + 1.),
-                pos2(v.heads.right() - 2., y + v.track_h - 1.),
+            let Some(t) = row(d, n) else { break };
+            let id = t.id.as_str();
+            let r = Rect::from_min_size(
+                pos2(v.heads.left() + 2., v.y(n) + 1.),
+                vec2(v.heads.width() - 4., v.track_h - 2.),
             );
             let shown = r.intersect(v.heads);
             if !shown.is_positive() {
                 continue;
             }
-            let head = ui.interact(shown, ui.id().with(("playlist-head", n)), Sense::click());
-            self.pages.probe(&format!("track-{n}"), shown.center());
-            let info = d.view.tracks.iter().find(|t| t.number == n);
-            let muted = d.playlist.muted(n.into());
-            let locked = info.is_some_and(|t| t.locked);
-            let track_color = info
-                .and_then(|t| t.color.as_deref())
-                .and_then(parse_hex_color);
-            let lock_content = info.and_then(|t| t.lock_to_content.clone());
-            let named = d
-                .playlist
-                .tracks
-                .get(&n.to_string())
-                .is_some_and(|t| t.name.is_some());
-            let name = d.playlist.track_name(n);
-            let selected = self.fl.track == n;
-            let mut fill = track_color.map_or(HEAD_FILL, |c| blend(HEAD_FILL, c, 0.35));
-            if selected {
-                fill = blend(fill, WHITE, 0.08);
-            }
-            if head.hovered() {
-                fill = blend(fill, WHITE, 0.06);
-            }
+            let head = ui.interact(shown, ui.id().with(("playlist-head", id)), Sense::click());
+            let color = track_color(t);
+            let selected = self.fl.tracks.contains(id);
+            let fill = blend(HEAD_FILL, color, if selected { 0.24 } else { 0.09 });
             p.rect_filled(
                 r,
-                CornerRadius {
-                    nw: 0,
-                    sw: 0,
-                    ne: 5,
-                    se: 5,
+                3,
+                if head.hovered() {
+                    blend(fill, WHITE, 0.05)
+                } else {
+                    fill
                 },
-                fill,
             );
-            if let Some(c) = track_color {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(3., r.height())), 0, c);
-            }
+            p.rect_filled(Rect::from_min_size(r.min, vec2(4., r.height())), 1, color);
             if selected {
-                p.rect_stroke(
-                    r,
-                    CornerRadius {
-                        nw: 0,
-                        sw: 0,
-                        ne: 5,
-                        se: 5,
-                    },
-                    Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.75)),
-                    StrokeKind::Inside,
-                );
+                p.outline(r, 3, ACCENT.gamma_multiply(0.8));
             }
-            let text_clip = p.with_clip_rect(r.shrink(2.).intersect(v.heads));
-            text_clip.text(
-                pos2(r.left() + 6., r.top() + 10.),
-                Align2::LEFT_CENTER,
-                &name,
-                FontId::proportional(12.),
-                if named || selected { WHITE } else { QUIET },
+            let text_y = if t.instrument.is_some() {
+                r.top() + 11.
+            } else {
+                r.center().y
+            };
+            let name = pos2(r.left() + 25., text_y);
+            self.pages
+                .probe(&format!("track-{id}"), name + vec2(24., 0.));
+            p.label(
+                pos2(r.left() + 15., text_y),
+                Align2::CENTER_CENTER,
+                browser::track_glyph(t.kind),
+                13.,
+                color,
             );
-            if let Some(pid) = &lock_content {
-                let pname = pattern_name(d, pid);
-                text_clip.text(
-                    pos2(r.left() + 6., r.top() + 23.),
+            p.with_clip_rect(Rect::from_min_max(r.min, pos2(r.right() - 54., r.bottom())))
+                .label(
+                    name,
                     Align2::LEFT_CENTER,
-                    format!("{} {pname}", ph::LOCK_SIMPLE),
-                    FontId::proportional(9.5),
-                    ACCENT.gamma_multiply(0.9),
+                    &t.name,
+                    12.,
+                    if t.heard { WHITE } else { QUIET },
                 );
-            }
-            let light =
-                Rect::from_center_size(pos2(r.right() - 10., r.bottom() - 10.), vec2(12., 12.));
-            if v.heads.contains_rect(light) {
-                let lit = Light::new(!muted)
-                    .locked(locked)
-                    .probe(&format!("track-mute-{n}"))
-                    .show(ui, ui.id().with(("playlist-mute", n)), light);
-                if lit.response.hovered() {
-                    self.hint(format!(
-                        "{name}   Click: {}   Right/Ctrl+click: Solo   Shift+click: Lock",
-                        if muted { "Unmute" } else { "Mute" }
-                    ));
-                }
-                if lit.toggle {
-                    self.fl_edit(json!({"op":"track","track":n,"mute":!muted}));
-                } else if lit.solo {
-                    self.fl_edit(json!({"op":"solo_track","track":n}));
-                } else if lit.lock {
-                    self.fl_edit(json!({"op":"track","track":n,"locked":!locked}));
-                }
-            }
+
             if head.hovered() {
                 self.hint(format!(
-                    "{name}   click to select   right-click for menu   Shift+wheel to reorder"
+                    "{}   Click to select   Right-click for menu",
+                    t.name
                 ));
             }
-            if head.clicked() || head.secondary_clicked() {
-                self.fl.track = n;
+            if head.clicked() {
+                self.playlist_pick_track(d, t, ui.input(|i| i.modifiers));
+            } else if head.secondary_clicked() && !selected {
+                self.playlist_pick_track(d, t, Modifiers::NONE);
             }
-            let is_locked_content = lock_content.is_some();
-            head.context_menu(|ui| {
-                ui.set_min_width(155.);
-                let sp = ui.spacing_mut();
-                sp.interact_size.y = 22.;
-                sp.item_spacing.y = 0.;
-                let ren = ui.button("Rename, color…");
-                self.pages.probe("track-menu-rename", ren.rect.center());
-                if ren.clicked() {
-                    action = Some(TrackAction::RenameColor(n));
-                    ui.close_menu();
+            head.context_menu(|ui| self.playlist_track_menu(ui, d, t));
+
+            if let Some(inst) = &t.instrument {
+                let label = Rect::from_min_max(
+                    pos2(r.left() + 8., r.top() + 21.),
+                    pos2(r.right() - 54., r.bottom() - 2.),
+                )
+                .intersect(v.heads);
+                if label.is_positive() {
+                    let button = ui.interact(
+                        label,
+                        ui.id().with(("playlist-instrument", id)),
+                        Sense::click(),
+                    );
+                    self.pages
+                        .probe(&format!("track-instrument-{id}"), label.center());
+                    p.rect_filled(label, 3, Color32::from_black_alpha(54));
+                    p.with_clip_rect(label).label(
+                        label.left_center() + vec2(5., 0.),
+                        Align2::LEFT_CENTER,
+                        &inst.label,
+                        11.,
+                        if button.hovered() || inst.missing {
+                            ACCENT
+                        } else {
+                            WHITE
+                        },
+                    );
+                    if button.hovered() {
+                        self.hint(format!("Open {}", inst.label));
+                    }
+                    if button.clicked() {
+                        self.select_track(id);
+                        self.open_instrument(id);
+                    }
                 }
-                let mut ltc = is_locked_content;
-                let lock_cb = ui.checkbox(&mut ltc, "Lock to content");
-                self.pages
-                    .probe("track-menu-lock-content", lock_cb.rect.center());
-                if lock_cb.clicked() {
-                    action = Some(TrackAction::ToggleLockContent(n));
-                    ui.close_menu();
-                }
-                ui.separator();
-                let ins = ui.button("Insert one");
-                self.pages.probe("track-menu-insert", ins.rect.center());
-                if ins.clicked() {
-                    action = Some(TrackAction::InsertOne(n));
-                    ui.close_menu();
-                }
-                let del = ui.button("Delete");
-                self.pages.probe("track-menu-delete", del.rect.center());
-                if del.clicked() {
-                    action = Some(TrackAction::Delete(n));
-                    ui.close_menu();
-                }
-                let cln = ui.add(Button::new("Clone track").shortcut_text("Ctrl+Shift+B"));
-                self.pages.probe("track-menu-clone", cln.rect.center());
-                if cln.clicked() {
-                    action = Some(TrackAction::Clone(n));
-                    ui.close_menu();
-                }
-                ui.separator();
-                let up = ui.add_enabled(n > 1, Button::new("Move up").shortcut_text("Alt+Up"));
-                self.pages.probe("track-menu-up", up.rect.center());
-                if up.clicked() {
-                    action = Some(TrackAction::MoveUp(n));
-                    ui.close_menu();
-                }
-                let dn = ui.add_enabled(
-                    n < TRACKS,
-                    Button::new("Move down").shortcut_text("Alt+Down"),
+            }
+            let light = Rect::from_center_size(pos2(r.right() - 43., r.center().y), vec2(13., 13.));
+            if v.heads.contains_rect(light) {
+                let heard = !t.strip.mute && t.heard;
+                let lit = Light::new(heard).probe(&format!("track-mute-{id}")).show(
+                    ui,
+                    ui.id().with(("playlist-mute", id)),
+                    light,
                 );
-                self.pages.probe("track-menu-down", dn.rect.center());
-                if dn.clicked() {
-                    action = Some(TrackAction::MoveDown(n));
+                if lit.response.hovered() {
+                    let state = if t.strip.mute {
+                        "Muted"
+                    } else if !heard {
+                        "Silenced by a solo"
+                    } else {
+                        "On"
+                    };
+                    self.hint(format!(
+                        "{} - {state} · Click to mute, right-click to solo",
+                        t.name
+                    ));
+                }
+                if lit.response.clicked() {
+                    self.fl_edit(json!({"op":"track","track":id,"mute":!t.strip.mute}));
+                } else if lit.response.secondary_clicked() {
+                    self.playlist_solo(d, id, false);
+                }
+            }
+            let solo = Rect::from_center_size(pos2(r.right() - 24., r.center().y), vec2(17., 19.));
+            if v.heads.contains_rect(solo) {
+                let button = ui.interact(solo, ui.id().with(("playlist-solo", id)), Sense::click());
+                self.pages.probe(&format!("track-solo-{id}"), solo.center());
+                p.rect_filled(
+                    solo,
+                    3,
+                    if t.solo {
+                        ACCENT
+                    } else if button.hovered() {
+                        LINE
+                    } else {
+                        PANEL
+                    },
+                );
+                p.label(
+                    solo.center(),
+                    Align2::CENTER_CENTER,
+                    "S",
+                    12.,
+                    if t.solo { DARK } else { WHITE },
+                );
+                if button.hovered() {
+                    self.hint("Solo   Ctrl+click to add or remove");
+                }
+                if button.clicked() {
+                    self.playlist_solo(
+                        d,
+                        id,
+                        ui.input(|i| i.modifiers.command || i.modifiers.ctrl),
+                    );
+                }
+            }
+            let meter =
+                Rect::from_min_max(pos2(r.right() - 11., r.top() + 3.), r.max - vec2(3., 3.))
+                    .intersect(v.heads);
+            if meter.height() > 3. {
+                crate::controls::Meter::new(self.fl_level_track(id))
+                    .probe(&format!("playlist-meter-{id}"))
+                    .show(ui, ui.id().with(("playlist-meter", id)), meter);
+            }
+        }
+        let y = v.y(d.view.tracks.len() as u16 + 1);
+        if y < v.grid.bottom() {
+            let area = Rect::from_min_max(pos2(v.heads.left(), y.max(v.grid.top())), v.grid.max);
+            let p = ui.painter().with_clip_rect(area);
+            p.block(area.intersect(v.heads), 0, rgb(0x191c21));
+            let center = pos2(v.heads.center().x, y + v.track_h / 2.);
+            p.label(
+                pos2(v.grid.left() + 12., center.y),
+                Align2::LEFT_CENTER,
+                "Drop an instrument or sample here",
+                13.,
+                QUIET,
+            );
+            let plus = Rect::from_center_size(center, vec2(36., 26.));
+            if area.contains_rect(plus) {
+                ui.scope_builder(UiBuilder::new().max_rect(plus), |ui| {
+                    let add = ui.menu_button(RichText::new(ph::PLUS).size(17.), |ui| {
+                        self.playlist_add_menu(ui)
+                    });
+                    self.pages
+                        .probe("playlist-add-track", add.response.rect.center());
+                    if add.response.hovered() {
+                        self.hint("Add track");
+                    }
+                });
+            }
+        }
+    }
+
+    fn playlist_pick_track(&mut self, d: &Pages, t: &philoop::TrackView, mods: Modifiers) {
+        self.fl.playlist.selected.clear();
+        self.fl.tracks.remove("backing");
+        let id = &t.id;
+        if mods.shift {
+            let anchor = d
+                .view
+                .tracks
+                .iter()
+                .position(|row| row.id == self.fl.track)
+                .unwrap_or(t.index);
+            self.fl.tracks.extend(
+                d.view.tracks[anchor.min(t.index)..=anchor.max(t.index)]
+                    .iter()
+                    .map(|r| r.id.clone()),
+            );
+            self.fl.track = id.clone();
+        } else if mods.command || mods.ctrl {
+            if self.fl.tracks.contains(id) && self.fl.tracks.len() > 1 {
+                self.fl.tracks.remove(id);
+                if self.fl.track == *id {
+                    self.fl.track = self.fl.tracks.first().unwrap().clone();
+                }
+            } else {
+                self.fl.tracks.insert(id.clone());
+                self.fl.track = id.clone();
+            }
+        } else {
+            self.select_track(id);
+            return;
+        }
+        self.focus(Focus::Track(self.fl.track.clone()));
+    }
+
+    fn playlist_solo(&mut self, d: &Pages, id: &str, additive: bool) {
+        let sole = d.view.tracks.iter().filter(|t| t.solo).count() == 1
+            && d.view.tracks.iter().any(|t| t.id == id && t.solo);
+        let tracks: Vec<_> = if additive {
+            d.view
+                .tracks
+                .iter()
+                .filter(|t| t.solo != (t.id == id))
+                .map(|t| t.id.as_str())
+                .collect()
+        } else if sole {
+            vec![]
+        } else {
+            vec![id]
+        };
+        self.fl_edit(json!({"op":"solo","tracks":tracks}));
+    }
+
+    fn playlist_group_tracks(&mut self, d: &Pages) {
+        let tracks: Vec<_> = d
+            .view
+            .tracks
+            .iter()
+            .filter(|t| self.fl.tracks.contains(&t.id))
+            .map(|t| &t.id)
+            .collect();
+        if !tracks.is_empty() {
+            self.playlist_send(d, vec![json!({"op":"group_tracks","tracks":tracks})]);
+        }
+    }
+
+    fn playlist_move_track(&mut self, d: &Pages, t: &philoop::TrackView, down: bool) {
+        let to = if down {
+            t.index + 1
+        } else {
+            t.index.saturating_sub(1)
+        };
+        if to != t.index && to < d.view.tracks.len() {
+            self.fl_edit(json!({"op":"move_track","track":t.id,"to":to}));
+        }
+    }
+
+    fn playlist_instrument_menu(&mut self, ui: &mut Ui, track: Option<&str>) {
+        let sampler = ui.button("Sampler");
+        self.pages
+            .probe("track-menu-sampler", sampler.rect.center());
+        if sampler.clicked() {
+            self.load_track_instrument(track, None);
+            ui.close_menu();
+        }
+        for (name, path) in self.fl.browser.pact_instruments() {
+            if ui.button(name).clicked() {
+                self.load_track_instrument(track, Some(path));
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn playlist_add_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Instrument track", |ui| {
+            self.playlist_instrument_menu(ui, None)
+        });
+        for (kind, label) in [("audio", "Audio track"), ("bus", "Bus")] {
+            let button = ui.button(label);
+            self.pages
+                .probe(&format!("track-menu-add-{kind}"), button.rect.center());
+            if button.clicked() {
+                self.fl_edit_later(json!({"op":"add_track","kind":kind}));
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn playlist_track_menu(&mut self, ui: &mut Ui, d: &Pages, t: &philoop::TrackView) {
+        let id = &t.id;
+        let rename = ui.add(Button::new("Rename & color").shortcut_text("F2"));
+        self.pages.probe("track-menu-rename", rename.rect.center());
+        if rename.clicked() {
+            self.open_rename_color(
+                RenameTarget::Track(id.clone()),
+                t.name.clone(),
+                t.strip.color.clone(),
+            );
+            ui.close_menu();
+        }
+        if t.kind == Kind::Instrument {
+            let inst = ui.menu_button("Instrument", |ui| {
+                self.playlist_instrument_menu(ui, Some(id))
+            });
+            self.pages
+                .probe("track-menu-instrument", inst.response.rect.center());
+        }
+        self.save_instrument_item(ui, t, "track-menu-save-library");
+        let output = ui.menu_button("Output", |ui| {
+            let routes = philoop_music::mixer::Routes::read(&d.score);
+            for (to, name) in std::iter::once(("backing", "Master")).chain(
+                d.view
+                    .tracks
+                    .iter()
+                    .filter(|b| b.kind == Kind::Bus)
+                    .map(|b| (b.id.as_str(), b.name.as_str())),
+            ) {
+                let enabled = !routes.would_loop(id, to);
+                let item = ui.add_enabled(enabled, Button::new(name).selected(t.output == to));
+                self.pages
+                    .probe(&format!("track-menu-output-{to}"), item.rect.center());
+                if item.clicked() {
+                    if t.output != to {
+                        self.fl_edit(json!({"op":"track","track":id,"output":to}));
+                    }
                     ui.close_menu();
                 }
-            });
-        }
-        if let Some(act) = action {
-            self.apply_track_action(d, act);
-        }
-    }
-
-    fn apply_track_action(&mut self, d: &Pages, act: TrackAction) {
-        match act {
-            TrackAction::RenameColor(n) => {
-                let name = d.playlist.track_name(n);
-                let color = d
-                    .view
-                    .tracks
-                    .iter()
-                    .find(|t| t.number == n)
-                    .and_then(|t| t.color.clone());
-                self.open_rename_color(RenameTarget::Track(n), name, color);
             }
-            TrackAction::ToggleLockContent(n) => {
-                let current_lock = d
-                    .view
-                    .tracks
-                    .iter()
-                    .find(|t| t.number == n)
-                    .and_then(|t| t.lock_to_content.clone());
-                let next = if current_lock.is_some() {
-                    Value::Null
-                } else if let Some(pid) = self.current_pattern() {
-                    json!(pid)
-                } else {
-                    return;
-                };
-                self.fl_edit(json!({"op":"track","track":n,"lock_to_content":next}));
+            let new = ui.button("New bus…");
+            self.pages.probe("track-menu-output-new", new.rect.center());
+            if new.clicked() {
+                self.playlist_send(d, vec![json!({"op":"group_tracks","tracks":[id]})]);
+                ui.close_menu();
             }
-            TrackAction::InsertOne(n) => self.playlist_insert_track(d, n),
-            TrackAction::Delete(n) => self.playlist_delete_track(d, n),
-            TrackAction::Clone(n) => self.playlist_clone_track(d, n),
-            TrackAction::MoveUp(n) if n > 1 => {
-                self.fl_edit(json!({"op":"reorder_tracks","from":n,"to":n - 1}));
-                self.fl.track = n - 1;
-            }
-            TrackAction::MoveDown(n) if n < TRACKS => {
-                self.fl_edit(json!({"op":"reorder_tracks","from":n,"to":n + 1}));
-                self.fl.track = n + 1;
-            }
-            _ => {}
+        });
+        self.pages
+            .probe("track-menu-output", output.response.rect.center());
+        let group = ui.add(Button::new("Group selected tracks").shortcut_text("Ctrl+G"));
+        self.pages.probe("track-menu-group", group.rect.center());
+        if group.clicked() {
+            self.playlist_group_tracks(d);
+            ui.close_menu();
         }
-    }
-
-    /// Inserts an empty Playlist track at `n` by shifting `n..=highest` down by 1.
-    fn playlist_insert_track(&mut self, d: &Pages, n: u16) {
-        let high = highest_track(d);
-        if n > high {
-            return;
-        }
-        if high >= TRACKS {
-            self.status = format!("Track {TRACKS} is already in use.");
-            return;
-        }
-        let mut map: BTreeMap<u16, u16> = BTreeMap::new();
-        for k in n..=high {
-            map.insert(k, k + 1);
-        }
-        self.playlist_send(d, vec![json!({"op":"reorder_tracks","map":map})]);
-    }
-
-    /// Deletes Playlist track `n` (its clips and metadata) and shifts higher tracks up.
-    fn playlist_delete_track(&mut self, d: &Pages, n: u16) {
-        let high = highest_track(d);
-        let mut ops = vec![];
-        for c in &d.view.clips {
-            if c.track == n {
-                ops.push(json!({"op":"delete_clip","placement":c.id}));
-            }
-        }
-        for a in &d.view.audio {
-            if a.lane == n {
-                ops.push(json!({"op":"arrange","edits":[{"path":["clips",a.id]}]}));
-            }
-        }
-        if d.playlist.tracks.contains_key(&n.to_string()) {
-            ops.push(json!({
-                "op": "track",
-                "track": n,
-                "name": null,
-                "mute": false,
-                "locked": false,
-                "color": null,
-                "lock_to_content": null
-            }));
-        }
-        if n < high {
-            let mut map: BTreeMap<u16, u16> = BTreeMap::new();
-            for k in (n + 1)..=high {
-                map.insert(k, k - 1);
-            }
-            ops.push(json!({"op":"reorder_tracks","map":map}));
-        }
-        self.playlist_send(d, ops);
-    }
-
-    /// Clones Playlist track `n` onto `n + 1`, shifting higher tracks down first (`Ctrl+Shift+B`).
-    fn playlist_clone_track(&mut self, d: &Pages, n: u16) {
-        let high = highest_track(d);
-        if n >= TRACKS || high >= TRACKS {
-            self.status = format!("Track {TRACKS} is already in use.");
-            return;
-        }
-        let target = n + 1;
-        let mut ops = vec![];
-        if n < high {
-            let mut map: BTreeMap<u16, u16> = BTreeMap::new();
-            for k in (n + 1)..=high {
-                map.insert(k, k + 1);
-            }
-            ops.push(json!({"op":"reorder_tracks","map":map}));
-        }
-        if let Some(tr) = d.playlist.tracks.get(&n.to_string()) {
-            let mut op = json!({"op":"track","track":target,"mute":tr.mute,"locked":tr.locked});
-            if let Some(name) = &tr.name {
-                op["name"] = json!(name);
-            }
-            if let Some(color) = &tr.color {
-                op["color"] = json!(color);
-            }
-            if let Some(lock) = &tr.lock_to_content {
-                op["lock_to_content"] = json!(lock);
-            }
-            ops.push(op);
-        }
-        let mut taken_pat = BTreeSet::new();
-        let mut taken_aud = BTreeSet::new();
-        for c in &d.view.clips {
-            if c.track == n {
-                if let Some(place) = d.playlist.placements.get(&c.id) {
-                    let (_, copy_ops) =
-                        clone_placement_ops(d, place, target, place.tick, &mut taken_pat);
-                    ops.extend(copy_ops);
+        ui.separator();
+        ui.menu_button("Add track", |ui| self.playlist_add_menu(ui));
+        for (key, label, shortcut, enabled) in [
+            ("clone", "Clone track", "Ctrl+Shift+B", true),
+            ("delete", "Delete track", "", true),
+            ("up", "Move up", "Alt+Up", t.index > 0),
+            (
+                "down",
+                "Move down",
+                "Alt+Down",
+                t.index + 1 < d.view.tracks.len(),
+            ),
+        ] {
+            let b = ui.add_enabled(enabled, Button::new(label).shortcut_text(shortcut));
+            self.pages
+                .probe(&format!("track-menu-{key}"), b.rect.center());
+            if b.clicked() {
+                match key {
+                    "clone" => self.fl_edit(json!({"op":"clone_track","track":id})),
+                    "delete" => self.fl_edit(json!({"op":"delete_track","track":id})),
+                    _ => self.playlist_move_track(d, t, key == "down"),
                 }
+                ui.close_menu();
             }
-        }
-        for a in &d.view.audio {
-            if a.lane == n {
-                if let Some(op) = audio_copy(d, &a.id, target, a.start, &mut taken_aud) {
-                    ops.push(op);
-                }
-            }
-        }
-        if self.playlist_send(d, ops) {
-            self.fl.track = target;
         }
     }
 
-    /// The ruler: bar numbers, the markers, the End, the range and the
+    /// The ruler: bar numbers, the markers, the range and the
     /// song position. A click or a drag moves the song position, Ctrl+drag
     /// selects a range, a double-click or Ctrl+click clears it, and a
     /// right-click moves the playhead without altering the range and offers
@@ -4761,16 +4593,6 @@ impl Studio {
             self.pages
                 .probe("playlist-range", pos2((a + b) / 2., numbers.center().y));
         }
-        let end = v.x(tick_of(d, s.frames));
-        p.rule(pos2(end, marks.top()), pos2(end, numbers.bottom()), QUIET);
-        p.label(
-            pos2(end + 3., marks.center().y),
-            Align2::LEFT_CENTER,
-            "End",
-            10.,
-            QUIET,
-        );
-        self.pages.probe("song-end", pos2(end, numbers.center().y));
         // The markers. A click goes to one, a drag moves it and a right
         // click renames or deletes it.
         let unit = self.playlist_unit(s, v, ui.input(|i| i.modifiers.alt));
@@ -5068,7 +4890,7 @@ impl Studio {
     /// double-click on FL Studio's ruler does. Like a click on the ruler,
     /// the new start takes over from one still being prepared.
     fn release_range(&mut self) {
-        if !self.playing || self.playing_file || self.looping.is_some() {
+        if !self.playing || self.playing_file {
             return self.set_range(None);
         }
         let had = self.range.is_some() || !self.order.is_empty();
@@ -5088,368 +4910,6 @@ impl Studio {
         self.fl_edit(
             json!({"op":"arrange","edits":[{"path":["playlist","markers",name],"value":tick}]}),
         );
-    }
-
-    /// The picker: Patterns | Audio filter tabs at the top, followed by the
-    /// active list with pattern color tints and right-click context menus.
-    fn playlist_picker(&mut self, ui: &mut Ui, s: &Song, d: &Pages, v: &View) {
-        let p = ui.painter().with_clip_rect(v.picker);
-        p.block(v.picker, 0, PICKER_FILL);
-        p.rule(v.picker.right_top(), v.picker.right_bottom(), LINE);
-        // Filter tabs: Patterns | Audio.
-        let tabs_rect = Rect::from_min_size(
-            v.picker.min,
-            vec2((v.picker.width() - 1.).max(0.), PICKER_TABS),
-        );
-        p.block(tabs_rect, 0, HEADER);
-        p.rule(tabs_rect.left_bottom(), tabs_rect.right_bottom(), LINE);
-        let half = tabs_rect.width() / 2.;
-        for (i, (tab, glyph, label, probe)) in [
-            (
-                PickerTab::Patterns,
-                ph::PIANO_KEYS,
-                "Patterns",
-                "picker-tab-patterns",
-            ),
-            (PickerTab::Audio, ph::WAVEFORM, "Audio", "picker-tab-audio"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let tr = Rect::from_min_size(
-                pos2(tabs_rect.left() + i as f32 * half, tabs_rect.top()),
-                vec2(half, PICKER_TABS),
-            );
-            let resp = ui.interact(tr, ui.id().with(("picker-tab", i)), Sense::click());
-            self.pages.probe(probe, tr.center());
-            let active = self.fl.playlist.picker_tab == tab;
-            if active {
-                p.block(tr, 0, rgb(0x2d3038));
-                p.block(
-                    Rect::from_min_max(pos2(tr.left() + 2., tr.bottom() - 2.), tr.max),
-                    0,
-                    ACCENT,
-                );
-            } else if resp.hovered() {
-                p.block(tr, 0, rgb(0x26282f));
-            }
-            p.label(
-                tr.center(),
-                Align2::CENTER_CENTER,
-                &format!("{glyph} {label}"),
-                10.5,
-                if active { WHITE } else { QUIET },
-            );
-            if resp.hovered() {
-                self.hint(format!("Show {label} in picker"));
-            }
-            if resp.clicked() && !active {
-                self.fl.playlist.picker_tab = tab;
-                self.fl.playlist.picker_top = 0.;
-            }
-        }
-        let list_rect = Rect::from_min_max(
-            pos2(v.picker.left(), tabs_rect.bottom()),
-            pos2(v.picker.right() - 1., v.picker.bottom()),
-        );
-        let lp = ui.painter().with_clip_rect(list_rect);
-        let sources: Vec<(Source, String, usize)> = match self.fl.playlist.picker_tab {
-            PickerTab::Patterns => d
-                .view
-                .patterns
-                .iter()
-                .map(|row| {
-                    (
-                        Source::Pattern(row.id.clone()),
-                        row.name.clone(),
-                        row.channels.len(),
-                    )
-                })
-                .collect(),
-            PickerTab::Audio => takes(d)
-                .into_iter()
-                .map(|t| (Source::Take(t.clone()), t, 0))
-                .collect(),
-        };
-        let mut y = list_rect.top() + 4. - self.fl.playlist.picker_top;
-        let mut action = None;
-        for (source, name, chan_count) in sources {
-            let r = Rect::from_min_size(
-                pos2(list_rect.left() + 3., y),
-                vec2((list_rect.width() - 6.).max(0.), ROW - 2.),
-            );
-            y += ROW;
-            let shown = r.intersect(list_rect);
-            if !shown.is_positive() {
-                continue;
-            }
-            let (key, current) = match &source {
-                Source::Pattern(id) => (format!("playlist-{id}"), *id == self.fl.pattern),
-                Source::Take(take) => (format!("picker-audio-{take}"), false),
-            };
-            let row = ui.interact(
-                shown,
-                ui.id().with(("playlist-pick", &key)),
-                Sense::click_and_drag(),
-            );
-            self.pages.probe(&key, shown.center());
-            lp.block(
-                r,
-                3,
-                if current {
-                    rgb(0x34373f)
-                } else if row.hovered() {
-                    rgb(0x2a2c32)
-                } else {
-                    PICKER_FILL
-                },
-            );
-            match &source {
-                Source::Pattern(id) => {
-                    if current {
-                        let c = pos2(r.left() + 7., r.center().y);
-                        lp.add(Shape::convex_polygon(
-                            vec![c + vec2(-4., -5.), c + vec2(4., 0.), c + vec2(-4., 5.)],
-                            CURRENT,
-                            Stroke::NONE,
-                        ));
-                    }
-                    lp.block(
-                        Rect::from_min_size(
-                            pos2(r.right() - 5., r.top() + 4.),
-                            vec2(3., r.height() - 8.),
-                        ),
-                        1,
-                        pattern_color(d, id),
-                    );
-                }
-                Source::Take(take) => {
-                    lp.label(
-                        pos2(r.left() + 7., r.center().y),
-                        Align2::CENTER_CENTER,
-                        ph::WAVEFORM,
-                        11.,
-                        tint(take),
-                    );
-                }
-            }
-            lp.with_clip_rect(Rect::from_min_max(
-                pos2(r.left() + 14., r.top()),
-                pos2(r.right() - 7., r.bottom()),
-            ))
-            .text(
-                pos2(r.left() + 15., r.center().y),
-                Align2::LEFT_CENTER,
-                &name,
-                FontId::proportional(12.),
-                if current { WHITE } else { rgb(0xc8cad2) },
-            );
-            if row.hovered() {
-                self.hint(match &source {
-                    Source::Pattern(_) => {
-                        format!("{name}   click to select, drag onto a track, right-click for menu")
-                    }
-                    Source::Take(_) => format!("{name}   click to select clips, drag onto a track"),
-                });
-            }
-            if row.clicked() {
-                match &source {
-                    Source::Pattern(id) => self.select_pattern(id),
-                    Source::Take(take) => {
-                        let picked = d
-                            .view
-                            .audio
-                            .iter()
-                            .filter(|a| a.take == *take)
-                            .map(|a| Pick::Audio(a.id.clone()))
-                            .collect();
-                        self.playlist_select(d, picked);
-                    }
-                }
-            }
-            if row.drag_started() {
-                self.fl.playlist.drag = Some(Drag::Picker(source.clone()));
-            }
-            if row.dragged() {
-                if let Some(at) = row.interact_pointer_pos().filter(|p| v.grid.contains(*p)) {
-                    self.playlist_autoscroll(ui, v, at);
-                }
-            }
-            if row.drag_stopped() {
-                let at = row.interact_pointer_pos();
-                if let (Some(Drag::Picker(source)), Some(at)) = (self.fl.playlist.drag.take(), at) {
-                    if v.grid.contains(at) {
-                        self.picker_drop(s, d, v, &source, at);
-                    }
-                }
-            }
-            row.context_menu(|ui| {
-                ui.set_min_width(155.);
-                let sp = ui.spacing_mut();
-                sp.interact_size.y = 22.;
-                sp.item_spacing.y = 0.;
-                match &source {
-                    Source::Pattern(id) => {
-                        let ren = ui.button("Rename, color…");
-                        self.pages.probe("picker-menu-rename", ren.rect.center());
-                        if ren.clicked() {
-                            action = Some(PickerAction::RenameColor(id.clone()));
-                            ui.close_menu();
-                        }
-                        let cln = ui.button("Clone");
-                        self.pages.probe("picker-menu-clone", cln.rect.center());
-                        if cln.clicked() {
-                            action = Some(PickerAction::Clone(id.clone()));
-                            ui.close_menu();
-                        }
-                        let del = ui.button("Delete");
-                        self.pages.probe("picker-menu-delete", del.rect.center());
-                        if del.clicked() {
-                            action = Some(PickerAction::Delete(id.clone()));
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        let sel = ui.button("Select by source");
-                        self.pages
-                            .probe("picker-menu-select-source", sel.rect.center());
-                        if sel.clicked() {
-                            action = Some(PickerAction::SelectByPattern(id.clone()));
-                            ui.close_menu();
-                        }
-                        let spl = ui.add_enabled(chan_count >= 2, Button::new("Split by channel"));
-                        self.pages.probe("picker-menu-split", spl.rect.center());
-                        if spl.clicked() {
-                            action = Some(PickerAction::SplitByChannel(id.clone()));
-                            ui.close_menu();
-                        }
-                        let tr = ui.menu_button("Transpose…", |ui| {
-                            for (label, delta, probe) in [
-                                ("+12 (Octave up)", 12, "picker-transpose-p12"),
-                                ("-12 (Octave down)", -12, "picker-transpose-m12"),
-                                ("+1 (Semitone up)", 1, "picker-transpose-p1"),
-                                ("-1 (Semitone down)", -1, "picker-transpose-m1"),
-                            ] {
-                                let b = ui.button(label);
-                                self.pages.probe(probe, b.rect.center());
-                                if b.clicked() {
-                                    action = Some(PickerAction::Transpose(id.clone(), delta));
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                        self.pages
-                            .probe("picker-menu-transpose", tr.response.rect.center());
-                    }
-                    Source::Take(take) => {
-                        let sel = ui.button("Select by source");
-                        self.pages
-                            .probe("picker-menu-select-source", sel.rect.center());
-                        if sel.clicked() {
-                            action = Some(PickerAction::SelectByTake(take.clone()));
-                            ui.close_menu();
-                        }
-                    }
-                }
-            });
-        }
-        if let Some(act) = action {
-            self.apply_picker_action(d, act);
-        }
-    }
-
-    fn apply_picker_action(&mut self, d: &Pages, act: PickerAction) {
-        match act {
-            PickerAction::RenameColor(id) => {
-                let name = pattern_name(d, &id).to_owned();
-                let color = d.playlist.patterns.get(&id).and_then(|p| p.color.clone());
-                self.open_rename_color(RenameTarget::Pattern(id), name, color);
-            }
-            PickerAction::Clone(id) => {
-                let mut cmd = json!({"op":"clone_pattern","pattern":id});
-                if let Ok(Some(new_id)) =
-                    philoop::ArrangementEdit::plan(&d.score, &d.clock, &cmd).map(|p| p.id)
-                {
-                    cmd["id"] = json!(new_id);
-                }
-                let before = self.pages.saves.count();
-                self.fl_edit(cmd.clone());
-                if self.pages.saves.count() > before {
-                    if let Some(new_id) = cmd["id"].as_str() {
-                        self.select_pattern(new_id);
-                    }
-                }
-            }
-            PickerAction::Delete(id) => {
-                self.fl_edit(json!({"op":"delete_pattern","pattern":id}));
-            }
-            PickerAction::SelectByPattern(id) => {
-                let picked = d
-                    .view
-                    .clips
-                    .iter()
-                    .filter(|c| c.pattern == id)
-                    .map(|c| Pick::Pattern(c.id.clone()))
-                    .collect();
-                self.playlist_select(d, picked);
-            }
-            PickerAction::SelectByTake(take) => {
-                let picked = d
-                    .view
-                    .audio
-                    .iter()
-                    .filter(|a| a.take == take)
-                    .map(|a| Pick::Audio(a.id.clone()))
-                    .collect();
-                self.playlist_select(d, picked);
-            }
-            PickerAction::SplitByChannel(id) => {
-                self.fl_edit(json!({"op":"split_pattern","pattern":id}));
-            }
-            PickerAction::Transpose(id, semitones) => {
-                let Some(pat) = d.playlist.patterns.get(&id) else {
-                    return;
-                };
-                let mut set = BTreeMap::new();
-                for (eid, n) in &pat.events {
-                    let mut copy = n.clone();
-                    copy.pitch = (i32::from(n.pitch) + semitones).clamp(0, 127) as u8;
-                    if copy.pitch != n.pitch {
-                        set.insert(eid.clone(), copy);
-                    }
-                }
-                if !set.is_empty() {
-                    self.fl_edit(json!({"op":"notes","pattern":id,"set":set}));
-                }
-            }
-        }
-    }
-
-    /// A pattern or an audio clip from the picker, let go over a track.
-    fn picker_drop(&mut self, s: &Song, d: &Pages, v: &View, source: &Source, at: Pos2) {
-        let alt = self.ctx.input(|i| i.modifiers.alt);
-        let unit = self.playlist_unit(s, v, alt);
-        let (track, tick) = (v.track(at.y), floor(v.tick(at.x), unit));
-        match source {
-            Source::Pattern(id) => {
-                self.playlist_send(
-                    d,
-                    vec![json!({"op":"place","pattern":id,"track":track,"tick":tick})],
-                );
-            }
-            Source::Take(take) => {
-                let first = d
-                    .view
-                    .audio
-                    .iter()
-                    .find(|a| a.take == *take)
-                    .map(|a| a.id.clone());
-                if let Some(op) = first.and_then(|id| {
-                    audio_copy(d, &id, track, frame_of(d, tick), &mut BTreeSet::new())
-                }) {
-                    self.playlist_send(d, vec![op]);
-                }
-            }
-        }
     }
 
     /// FL Studio's scroll bars: time along the top, the tracks down the
@@ -5484,7 +4944,7 @@ impl Studio {
         if grab.dragged() {
             self.fl.playlist.scroll += f64::from(grab.drag_delta().x) / w * extent;
         }
-        let tracks = f32::from(TRACKS) * v.track_h;
+        let tracks = (d.view.tracks.len() + 1) as f32 * v.track_h;
         let h = v.vbar.height();
         let top = v.vbar.top() + v.top / tracks * h;
         let thumb = Rect::from_min_max(
@@ -5516,7 +4976,7 @@ impl Studio {
     /// The wheel scrolls the tracks, Shift+wheel scrolls time (or reorders
     /// the hovered track over track headers), and Ctrl+wheel zooms time
     /// around the pointer, as in FL Studio.
-    fn playlist_wheel(&mut self, ui: &Ui, _s: &Song, _d: &Pages, v: &View) {
+    fn playlist_wheel(&mut self, ui: &Ui, _s: &Song, d: &Pages, v: &View) {
         let (at, wheel, raw_wheel, zoom, shift) = ui.input(|i| {
             let shift = i.modifiers.shift
                 || i.events.iter().any(|e| {
@@ -5544,15 +5004,9 @@ impl Studio {
                 raw_wheel.x
             };
             if dir != 0. {
-                let n = v.track(at.y);
-                let to = if dir > 0. {
-                    n.saturating_sub(1).max(1)
-                } else {
-                    (n + 1).min(TRACKS)
-                };
-                if to != n {
-                    self.fl_edit(json!({"op":"reorder_tracks","from":n,"to":to}));
-                    self.fl.track = to;
+                if let Some(t) = row(d, v.track(at.y)) {
+                    self.select_track(&t.id);
+                    self.playlist_move_track(d, t, dir < 0.);
                 }
                 return;
             }
@@ -5566,17 +5020,11 @@ impl Studio {
             let ppt = st.zoom / PPQ as f64;
             st.scroll = (tick - f64::from(at.x - v.grid.left()) / ppt).max(0.);
         }
-        if wheel != Vec2::ZERO {
-            if tracks || time {
-                if tracks {
-                    st.top -= wheel.y;
-                }
-                if time {
-                    st.scroll = (st.scroll - f64::from(wheel.x) / v.ppt).max(0.);
-                }
-            } else if ui.rect_contains_pointer(v.picker) {
-                st.picker_top -= wheel.y;
-            }
+        if tracks {
+            st.top -= wheel.y;
+        }
+        if time {
+            st.scroll = (st.scroll - f64::from(wheel.x) / v.ppt).max(0.);
         }
     }
 
@@ -5590,7 +5038,6 @@ impl Studio {
             || self.fl.playlist.rename.is_some()
             || self.fl.playlist.props.is_some()
             || self.fl.rename.target.is_some()
-            || self.fl.filter_group_prompt.is_some()
             || self.fl.save_plugin_prompt.is_some()
         {
             return;
@@ -5632,7 +5079,7 @@ impl Studio {
                 .iter()
                 .filter_map(|p| match p {
                     Pick::Audio(id) => audio_reverse_op(d, id),
-                    Pick::Pattern(_) => None,
+                    Pick::Midi(_) => None,
                 })
                 .collect();
             self.playlist_send(d, ops);
@@ -5644,7 +5091,7 @@ impl Studio {
                 .iter()
                 .filter_map(|p| match p {
                     Pick::Audio(id) => audio_pitch_op(d, id, delta),
-                    Pick::Pattern(_) => None,
+                    Pick::Midi(_) => None,
                 })
                 .collect();
             self.playlist_send(d, ops);
@@ -5667,21 +5114,21 @@ impl Studio {
         } else if pressed(Key::Num5, shift_only) {
             self.playlist_zoom_fit(s, d, v, true);
         }
-        // Selection operations: Ctrl+A, Ctrl+D, Shift+I, Shift+C.
+        // Selection operations: Ctrl+A, Esc, Shift+I, Shift+C.
         if pressed(Key::A, cmd_only) {
             let mut all = BTreeSet::new();
-            all.extend(d.view.clips.iter().map(|c| Pick::Pattern(c.id.clone())));
+            all.extend(d.view.clips.iter().map(|c| Pick::Midi(c.id.clone())));
             all.extend(d.view.audio.iter().map(|a| Pick::Audio(a.id.clone())));
             self.playlist_select(d, all);
         }
-        if pressed(Key::D, cmd_only) {
+        if pressed(Key::Escape, plain) {
             self.playlist_select(d, BTreeSet::new());
         }
         if pressed(Key::I, shift_only) {
             let cur = &self.fl.playlist.selected;
             let mut inv = BTreeSet::new();
             for c in &d.view.clips {
-                let p = Pick::Pattern(c.id.clone());
+                let p = Pick::Midi(c.id.clone());
                 if !cur.contains(&p) {
                     inv.insert(p);
                 }
@@ -5697,9 +5144,11 @@ impl Studio {
         if pressed(Key::C, shift_only) {
             self.playlist_select_by_source(d);
         }
-        // Duplicate (Ctrl+B) and Clipboard (Ctrl+C / Ctrl+X / Ctrl+V).
-        if pressed(Key::B, cmd_only) {
-            self.playlist_duplicate(d);
+        if pressed(Key::B, cmd_only) || pressed(Key::D, cmd_only) {
+            self.playlist_duplicate(d, false);
+        }
+        if pressed(Key::D, cmd_alt) {
+            self.playlist_duplicate(d, true);
         }
         let copy_ev = ui.input(|i| {
             i.events
@@ -5722,7 +5171,10 @@ impl Studio {
         if pressed(Key::X, cmd_only) || cut_ev {
             self.playlist_cut(d);
         }
-        if pressed(Key::V, cmd_only) || paste_ev {
+        // Some platforms deliver the clipboard event without a Key event.
+        let unlink =
+            pressed(Key::V, cmd_shift) || (paste_ev && ui.input(|i| cmd_shift(i.modifiers)));
+        if !unlink && (pressed(Key::V, cmd_only) || paste_ev) {
             self.playlist_paste(d);
         }
         // Groups: Shift+G, Alt+G, Shift+Alt+G.
@@ -5740,16 +5192,14 @@ impl Studio {
                 "Clip groups disabled".into()
             };
         }
-        // Merge clips: Ctrl+G, Ctrl+Shift+G.
         if pressed(Key::G, cmd_only) {
-            self.playlist_merge(d, false);
+            self.playlist_group_tracks(d);
         }
-        if pressed(Key::G, cmd_shift) {
-            self.playlist_merge(d, true);
+        if pressed(Key::J, cmd_only) {
+            self.playlist_merge(d);
         }
-        // Make unique: Ctrl+Shift+V.
-        if pressed(Key::V, cmd_shift) {
-            self.playlist_make_unique_selected(d);
+        if unlink {
+            self.playlist_unlink(d);
         }
         // Mute / Unmute selected clips: Alt+M / Shift+Alt+M.
         if pressed(Key::M, alt_only) {
@@ -5768,13 +5218,13 @@ impl Studio {
             };
             self.playlist_nudge(d, delta);
         }
-        // Set time selection around selected clips: Ctrl+Enter.
-        if pressed(Key::Enter, cmd_only) && !self.fl.playlist.selected.is_empty() {
+        // Loop Selection and Ctrl+Enter both set the ruler range in frames.
+        if pressed(Key::L, cmd_only) || pressed(Key::Enter, cmd_only) {
             let mut min_f = u64::MAX;
             let mut max_f = 0u64;
             for pick in &self.fl.playlist.selected {
                 match pick {
-                    Pick::Pattern(id) => {
+                    Pick::Midi(id) => {
                         if let Some(&[a, b]) = d.view.bounds.get(id) {
                             min_f = min_f.min(a);
                             max_f = max_f.max(b);
@@ -5847,23 +5297,17 @@ impl Studio {
             self.playlist_marker(d, tick);
         }
         // Reorder selected track (Alt+Up / Alt+Down) and Clone track (Ctrl+Shift+B).
-        if pressed(Key::ArrowUp, alt_only) && self.fl.track > 1 {
-            let n = self.fl.track;
-            self.fl_edit(json!({"op":"reorder_tracks","from":n,"to":n - 1}));
-            self.fl.track = n - 1;
-        }
-        if pressed(Key::ArrowDown, alt_only) && self.fl.track < TRACKS {
-            let n = self.fl.track;
-            self.fl_edit(json!({"op":"reorder_tracks","from":n,"to":n + 1}));
-            self.fl.track = n + 1;
-        }
-        if pressed(Key::B, cmd_shift) {
-            let n = self.fl.track.clamp(1, TRACKS);
-            self.playlist_clone_track(d, n);
+        if let Some(t) = d.view.tracks.iter().find(|t| t.id == self.fl.track) {
+            if pressed(Key::ArrowUp, alt_only) || pressed(Key::ArrowDown, alt_only) {
+                self.playlist_move_track(d, t, pressed(Key::ArrowDown, alt_only));
+            }
+            if pressed(Key::B, cmd_shift) {
+                self.fl_edit(json!({"op":"clone_track","track":t.id}));
+            }
         }
     }
 
-    /// The name being typed for a marker or a pattern. Enter renames, and
+    /// The name being typed for a marker or a clip. Enter renames, and
     /// Esc or a click elsewhere leaves the name.
     fn playlist_rename(&mut self, ui: &Ui, d: &Pages) {
         let Some(mut rename) = self.fl.playlist.rename.take() else {
@@ -5907,9 +5351,9 @@ impl Studio {
                             {"path":["playlist","markers",text],"value":tick}
                         ]}));
                     }
-                    Named::Pattern(id) => {
-                        if !text.is_empty() && text != pattern_name(d, &id) {
-                            self.fl_edit(json!({"op":"rename_pattern","pattern":id,"name":text}));
+                    Named::Clip(id) => {
+                        if !text.is_empty() && text != clip_name(d, &id) {
+                            self.fl_edit(json!({"op":"clip","clip":id,"name":text}));
                         }
                     }
                 }
@@ -5917,10 +5361,75 @@ impl Studio {
         }
     }
 
-    /// WAVs dropped on the Playlist. Each becomes an audio clip through
-    /// Master on the track it was dropped on, at the snapped time there, and
-    /// the next files on the tracks below. Dropped on a track's header it
-    /// starts at the song position, and anywhere else on track 1 there.
+    fn playlist_refuse(&mut self, message: &'static str) {
+        self.status = message.into();
+        self.hint(message);
+        self.fl.playlist.refusal = Some((message, std::time::Instant::now()));
+    }
+
+    /// A wrong-kind drop still reaches the Playlist to explain the refusal.
+    pub(super) fn playlist_accepts_drop(&self, d: &Pages, item: &browser::Item, at: Pos2) -> bool {
+        let v = &self.fl.playlist.view;
+        match item {
+            browser::Item::Effect(_) | browser::Item::PactEffect(_) => {
+                v.heads.contains(at) && row(d, v.track(at.y)).is_some()
+            }
+            _ => v.grid.contains(at) || v.heads.contains(at),
+        }
+    }
+
+    /// Both the browser and file manager use the same targets, snapping
+    /// and replacement rules.
+    pub(super) fn playlist_load(&mut self, s: &Song, d: &Pages, item: browser::Item, at: Pos2) {
+        use browser::Item as Load;
+        let v = self.fl.playlist.view;
+        let header = v.heads.contains(at);
+        let track = row(d, v.track(at.y));
+        match item {
+            Load::Sampler | Load::PactInstrument(_) => {
+                if track.is_some_and(|t| t.kind != Kind::Instrument) {
+                    self.playlist_refuse("Instruments go on instrument tracks");
+                    return;
+                }
+                let path = if let Load::PactInstrument(path) = item {
+                    Some(path)
+                } else {
+                    None
+                };
+                self.load_track_instrument(track.map(|t| t.id.as_str()), path);
+            }
+            Load::Sample(path) => {
+                if let Some(t) = track.filter(|t| t.kind == Kind::Instrument && header) {
+                    self.load_track_sample(d, &t.id, path);
+                    return;
+                }
+                if track.is_some_and(|t| t.kind != Kind::Audio) {
+                    self.playlist_refuse("Audio clips go on audio tracks");
+                    return;
+                }
+                let start = if header {
+                    self.position
+                } else {
+                    let unit = self.playlist_unit(s, &v, self.ctx.input(|i| i.modifiers.alt));
+                    frame_of(d, floor(v.tick(at.x), unit))
+                };
+                let mut cmd = json!({"op":"import","path":path,"start":start});
+                if let Some(t) = track {
+                    cmd["track"] = json!(t.id);
+                }
+                self.fl_edit_later(cmd);
+            }
+            fx @ (Load::Effect(_) | Load::PactEffect(_)) => {
+                if let Some(t) = track.filter(|_| header) {
+                    self.load_track_effect(d, &t.id, None, fx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Multiple files start on successive rows. Below the last row each
+    /// import creates its own track.
     pub(super) fn playlist_drop(
         &mut self,
         s: &Song,
@@ -5928,30 +5437,19 @@ impl Studio {
         files: Vec<PathBuf>,
         at: Option<Pos2>,
     ) {
+        let Some(at) = at else { return };
         let v = self.fl.playlist.view;
-        let shown = v.grid.is_positive();
-        let (track, start) = match at {
-            Some(at) if shown && v.grid.contains(at) => {
-                let alt = self.ctx.input(|i| i.modifiers.alt);
-                let unit = self.playlist_unit(s, &v, alt);
-                (v.track(at.y), frame_of(d, floor(v.tick(at.x), unit)))
-            }
-            Some(at) if shown && v.heads.contains(at) => (v.track(at.y), self.position),
-            _ => (1, self.position),
-        };
-        for (i, file) in files.into_iter().enumerate() {
-            let track = (usize::from(track) + i).min(usize::from(TRACKS));
-            self.fl_edit_later(
-                json!({"op":"import","path":file,"start":start,"track":track,"insert":"master"}),
-            );
+        if !v.grid.contains(at) && !v.heads.contains(at) {
+            return;
+        }
+        for (index, path) in files.into_iter().enumerate() {
+            let Some(item) = browser::Item::from_file(path) else {
+                self.playlist_refuse("Drop a WAV, AIFF or PACT file here");
+                continue;
+            };
+            self.playlist_load(s, d, item, at + vec2(0., index as f32 * v.track_h));
         }
     }
-}
-
-/// The audio clips' samples, by name, as the picker lists them.
-fn takes(d: &Pages) -> Vec<String> {
-    let names: BTreeSet<&String> = d.view.audio.iter().map(|a| &a.take).collect();
-    names.into_iter().cloned().collect()
 }
 
 /// A copy of an audio clip on a Playlist track from a frame, returning the
@@ -5959,7 +5457,7 @@ fn takes(d: &Pages) -> Vec<String> {
 fn audio_copy_with_id(
     d: &Pages,
     id: &str,
-    lane: u16,
+    track: &str,
     start: u64,
     taken: &mut BTreeSet<String>,
 ) -> Option<(String, Value)> {
@@ -5970,11 +5468,7 @@ fn audio_copy_with_id(
     clip["span"] = json!([start, start + (a.end - a.start)]);
     if let Some(obj) = clip.as_object_mut() {
         obj.remove("group");
-        if lane == 1 {
-            obj.remove("lane");
-        } else {
-            obj.insert("lane".into(), json!(lane));
-        }
+        obj.insert("track".into(), json!(track));
     }
     Some((
         copy.clone(),
@@ -5982,33 +5476,16 @@ fn audio_copy_with_id(
     ))
 }
 
-/// A copy of an audio clip on a Playlist track from a frame. Philoop has no
-/// operation for it, so the copy is the clip's own score row under a new
-/// ID, as `arrange` writes it.
-fn audio_copy(
-    d: &Pages,
-    id: &str,
-    lane: u16,
-    start: u64,
-    taken: &mut BTreeSet<String>,
-) -> Option<Value> {
-    audio_copy_with_id(d, id, lane, start, taken).map(|(_, op)| op)
-}
-
 /// An audio clip moved to another Playlist track, to another start frame
 /// keeping its length, or both, as `arrange` does it.
-fn audio_move(d: &Pages, id: &str, lane: Option<u16>, start: Option<u64>) -> Option<Value> {
+fn audio_move(d: &Pages, id: &str, track: Option<&str>, start: Option<u64>) -> Option<Value> {
     let a = d.view.audio.iter().find(|a| a.id == id)?;
     let mut edits = vec![];
     if let Some(start) = start.filter(|f| *f != a.start) {
         edits.push(json!({"path":["clips",id,"span"],"frames":[start, start + (a.end - a.start)]}));
     }
-    if let Some(lane) = lane.filter(|n| *n != a.lane) {
-        edits.push(if lane == 1 {
-            json!({"path":["clips",id,"lane"]})
-        } else {
-            json!({"path":["clips",id,"lane"],"value":lane})
-        });
+    if let Some(track) = track.filter(|n| *n != a.track) {
+        edits.push(json!({"path":["clips",id,"track"],"value":track}));
     }
     (!edits.is_empty()).then(|| json!({"op":"arrange","edits":edits}))
 }
@@ -6037,7 +5514,7 @@ impl Studio {
             .selected
             .iter()
             .map(|p| match p {
-                Pick::Pattern(id) | Pick::Audio(id) => id.clone(),
+                Pick::Midi(id) | Pick::Audio(id) => id.clone(),
             })
             .collect()
     }
@@ -6072,7 +5549,7 @@ impl Studio {
         pitch_semi: i32,
         pitch_cents: i32,
     ) {
-        if let Some(ClipProps::Audio {
+        if let Some(ClipProps {
             gain_db: g,
             pan_pct: p,
             pitch_semi: s,
@@ -6120,10 +5597,10 @@ mod tests {
 
     #[test]
     fn paint_puts_copies_back_to_back_towards_the_pointer() {
-        assert_eq!(painted(3840, 3840, 3839.), [3840]);
+        assert_eq!(painted(3840, 3840, 3839.), [3840, 0]);
         assert_eq!(painted(3840, 3840, 11520.), [3840, 7680, 11520]);
         assert_eq!(painted(7680, 3840, 0.), [7680, 3840, 0]);
-        assert_eq!(painted(3840, 3840, 3000.), [3840]);
+        assert_eq!(painted(3840, 3840, 3000.), [3840, 0]);
     }
 
     #[test]

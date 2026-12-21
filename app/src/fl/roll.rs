@@ -1,16 +1,15 @@
-//! The Piano roll (F7), FL Studio's note editor for the selected channel in
-//! the current pattern. A keyboard runs down the left and the pattern's own
-//! bars along the top, from its bar 1. Each note shows its name, color group
-//! and a velocity bar, the other channels' notes in the pattern show dimmed
-//! behind them as ghost notes (optionally editable), and the resizable
-//! `Control ▸` lane sits underneath for velocity, pan, fine pitch and release.
+//! The Piano roll (F7) edits the open MIDI clip. Its bars count from 1,
+//! with the clip's first audible tick on the left. Keys and notes play
+//! through its track. The resizable Control lane underneath edits velocity,
+//! pan, fine pitch and release.
 //! The title bar has FL Studio's snap menu, Tools wrench menu, Draw, Paint,
 //! Paint drums, Delete, Mute, Slice, Select, Zoom and Playback tools, the
-//! 16-color note group swatch and the channel menu. Each gesture or accepted
+//! 16-color note group swatch. Each gesture or accepted
 //! score tool is one `notes` edit, so one Undo reverses it, and Esc cancels.
 use super::*;
 use egui_phosphor::regular as ph;
-use philoop_music::playlist::{beat, Note, Pattern, DEFAULT_RELEASE, PPQ, STEP};
+use philoop::MidiClip;
+use philoop_music::playlist::{beat, Note, DEFAULT_RELEASE, PPQ, STEP};
 use philoop_music::Meter;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +26,7 @@ const LANE_MIN: f32 = 56.;
 const LANE_MAX: f32 = 260.;
 /// Points per sixteenth at the zoom a Piano roll opens with.
 const CELL: f32 = 16.;
-/// Bars shown after the pattern's end. A note there makes the pattern
+/// Bars shown after the clip's end. A note there makes the clip
 /// longer, as in FL Studio.
 const ROOM: u64 = 4;
 /// FL Studio's notes (color group 1): pale mint green with a darker rim.
@@ -459,7 +458,7 @@ fn frame_to_tick(d: &Pages, frame: u64) -> f64 {
     d.clock.display_beat(frame).unwrap_or(0.) * PPQ as f64
 }
 
-/// A note's complete musical fields, without its channel, for gestures and
+/// A note's complete musical fields, for gestures and
 /// live score-tool previews. Preserves mute, fine pitch, release and color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Hit {
@@ -488,9 +487,8 @@ impl Hit {
             color: n.color.min(15),
         }
     }
-    fn note(self, channel: &str) -> Note {
+    fn note(self) -> Note {
         Note {
-            channel: channel.into(),
             tick: self.tick,
             duration: self.duration.max(1),
             pitch: self.pitch.min(127),
@@ -617,7 +615,7 @@ struct Swipe {
 /// Notes the Mute tool has toggled/painted while held.
 struct MuteSwipe {
     target: Option<bool>,
-    touched: BTreeMap<String, (String, Hit)>,
+    touched: BTreeMap<String, Hit>,
     last: Option<Pos2>,
 }
 
@@ -642,16 +640,6 @@ struct LaneDrag {
     last: Option<Pos2>,
 }
 
-/// An editable ghost note being moved or resized directly in its own channel.
-struct GhostDrag {
-    key: String,
-    channel: String,
-    orig: Hit,
-    zone: Zone,
-    press: Pos2,
-    now: Pos2,
-}
-
 /// A line of notes the Paint or Paint drums tool lays as it is dragged.
 struct Paint {
     start: u64,
@@ -667,7 +655,7 @@ impl Paint {
     fn cell(&self, g: &Roll, at: Pos2) -> i64 {
         ((g.tick(at.x) - self.start as f64) / self.length as f64).floor() as i64
     }
-    /// The notes laid so far. None starts before the pattern.
+    /// The notes laid so far. None starts before the clip.
     fn notes(&self, base: Hit) -> Vec<Hit> {
         self.cells
             .iter()
@@ -687,9 +675,7 @@ impl Paint {
 
 /// Note properties dialog (`TPRNOTEPROPFORM`), opened by double-clicking a note.
 struct NotePropDialog {
-    pattern: String,
     key: String,
-    channel: String,
     draft: Hit,
 }
 
@@ -961,8 +947,6 @@ impl ScoreTool {
 }
 
 struct ScoreToolState {
-    pattern: String,
-    channel: String,
     targets: Vec<String>,
     tool: ScoreTool,
 }
@@ -994,7 +978,6 @@ enum Commit {
     None,
     Add(Hit),
     Change(BTreeMap<String, Option<Hit>>),
-    SetNotes(BTreeMap<String, Option<Note>>),
     Copy(Vec<Hit>),
     Paint(Vec<Hit>, BTreeSet<String>),
 }
@@ -1009,10 +992,6 @@ pub(crate) struct State {
     vzoom: f32,
     /// Active note color group (`0..=15`, displayed as `1..=16`).
     active_color: u8,
-    /// Ghost channels visible (`Alt+V`, default ON).
-    show_ghosts: bool,
-    /// Editable ghost notes (`Ctrl+Alt+V`, default OFF).
-    editable_ghosts: bool,
     /// Scale / note grid highlighting (`Alt+B`, default OFF).
     scale_highlight: bool,
     /// Scale root (`0..12`, `0` = C).
@@ -1022,9 +1001,12 @@ pub(crate) struct State {
     lane_height: f32,
     lane_compact: bool,
     lane_target: ControlTarget,
-    /// The pattern and channel shown, which the selection belongs to.
-    shown: (String, String),
-    /// The selected notes of the channel, by event ID.
+    /// The clip shown. A change of clip clears the selection and dialogs.
+    shown: Option<String>,
+    /// The clip's trim offset when last shown; a change invalidates open
+    /// dialogs holding clip-relative ticks.
+    shown_offset: u64,
+    /// Selected notes by event ID.
     picked: BTreeSet<String>,
     /// A gesture chose the selection this frame, for the agent's focus.
     chose: bool,
@@ -1044,7 +1026,6 @@ pub(crate) struct State {
     scrub: Option<Scrub>,
     lane: Option<LaneDrag>,
     paint: Option<Paint>,
-    ghost_drag: Option<GhostDrag>,
     ruler_drag: Option<(u64, u64)>,
     middle_pan: Option<Pos2>,
     note_prop: Option<NotePropDialog>,
@@ -1061,15 +1042,14 @@ impl Default for State {
             zoom: 0.,
             vzoom: 0.,
             active_color: 0,
-            show_ghosts: true,
-            editable_ghosts: false,
             scale_highlight: false,
             scale_root: 0,
             scale_kind: ScaleKind::Major,
             lane_height: LANE_DEFAULT,
             lane_compact: false,
             lane_target: ControlTarget::Velocity,
-            shown: (String::new(), String::new()),
+            shown: None,
+            shown_offset: 0,
             picked: BTreeSet::new(),
             chose: false,
             template: None,
@@ -1083,7 +1063,6 @@ impl Default for State {
             scrub: None,
             lane: None,
             paint: None,
-            ghost_drag: None,
             ruler_drag: None,
             middle_pan: None,
             note_prop: None,
@@ -1116,7 +1095,6 @@ impl State {
         self.scrub = None;
         self.lane = None;
         self.paint = None;
-        self.ghost_drag = None;
         self.ruler_drag = None;
         self.middle_pan = None;
         self.held = None;
@@ -1645,8 +1623,7 @@ fn quick_chop(
     own: &BTreeMap<String, Hit>,
     targets: &[String],
     q: u64,
-    channel: &str,
-) -> BTreeMap<String, Option<Note>> {
+) -> BTreeMap<String, Option<Hit>> {
     let q = q.max(1);
     let mut out = BTreeMap::new();
     for k in targets {
@@ -1660,27 +1637,21 @@ fn quick_chop(
         }
         out.insert(
             k.clone(),
-            Some(
-                Hit {
-                    duration: first_cut - n.tick,
-                    ..n
-                }
-                .note(channel),
-            ),
+            Some(Hit {
+                duration: first_cut - n.tick,
+                ..n
+            }),
         );
         let mut t = first_cut;
         while t < end {
             let stop = (t + q).min(end);
             out.insert(
                 fresh_id(),
-                Some(
-                    Hit {
-                        tick: t,
-                        duration: stop - t,
-                        ..n
-                    }
-                    .note(channel),
-                ),
+                Some(Hit {
+                    tick: t,
+                    duration: stop - t,
+                    ..n
+                }),
             );
             t = stop;
         }
@@ -1910,26 +1881,38 @@ fn menu_rows(ui: &mut Ui) {
 impl Studio {
     /// Draws the Piano roll window: its title, tools, menus, body and dialogs.
     pub(super) fn roll(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
-        let channel = d.view.rack.iter().find(|c| c.id == self.fl.channel);
-        let title = channel.map_or_else(
+        let clip = d
+            .view
+            .clips
+            .iter()
+            .find(|c| self.fl.clip.as_ref() == Some(&c.id));
+        let title = clip.map_or_else(
             || "Piano roll".to_owned(),
-            |c| format!("Piano roll - {}", c.name),
+            |c| {
+                format!(
+                    "Piano roll - {} › {}{}",
+                    track_name(d, &c.track),
+                    c.name,
+                    if c.linked { " (linked)" } else { "" }
+                )
+            },
         );
-        bar.title(title.clone());
+        bar.title(title);
         let menu_action = self.roll_window_menu(bar);
-        let (after_tools, tool_action) = self.roll_tools(ui, bar);
-        if let Some((title_x, center_y)) = after_tools {
-            self.roll_channels(ui, bar, d, title_x, center_y, &title);
-        }
-        let pattern = self.fl.pattern.clone();
-        let channel = channel.map(|c| c.id.clone());
+        let tool_action = self.roll_tools(ui, bar);
         let st = &mut self.fl.roll;
-        // A new pattern or channel lets go of the selection and open dialogs.
-        let shown = (pattern.clone(), self.fl.channel.clone());
+        let shown = clip.map(|c| c.id.clone());
+        let shown_offset = clip.map_or(0, |c| c.offset);
         if st.shown != shown {
             st.shown = shown;
+            st.shown_offset = shown_offset;
             st.picked.clear();
             st.chose = true;
+            st.note_prop = None;
+            st.score_tool = None;
+            st.cancel();
+        } else if st.shown_offset != shown_offset {
+            st.shown_offset = shown_offset;
             st.note_prop = None;
             st.score_tool = None;
             st.cancel();
@@ -1941,67 +1924,33 @@ impl Studio {
             st.note_prop = None;
             st.score_tool = None;
         }
-        if stop && !st.stopped {
+        // Invalidate presses that began before a refresh and those made
+        // while waiting for it. Neither can commit into the new score.
+        if stop != st.stopped {
             st.cancel();
         }
         st.stopped = stop;
         let before = st.picked.clone();
-        match (d.playlist.patterns.get(&pattern), channel) {
-            (Some(p), Some(c)) if !bar.minimized() => {
-                if let Some(action) = menu_action.or(tool_action) {
-                    let cell = (CELL * self.fl.roll.zoom.exp2()).clamp(2., 512.);
-                    let unit =
-                        self.fl
-                            .roll
-                            .snap
-                            .ticks_with_global(cell, s.meter, self.fl.global_snap);
-                    let own: BTreeMap<String, Hit> = p
-                        .events
-                        .iter()
-                        .filter(|(_, n)| n.channel == c)
-                        .map(|(k, n)| (k.clone(), Hit::of(n)))
-                        .collect();
-                    self.roll_run_action(action, d, &pattern, p, &c, &own, unit, s.meter);
-                }
-                self.piano_roll(ui, bar.focused(), s, d, &pattern, p, &c);
+        if let Some(clip) = clip {
+            if !bar.minimized() {
+                self.piano_roll(ui, bar.focused(), s, d, clip, menu_action.or(tool_action));
             }
-            (p, _) if !bar.minimized() => {
-                let why = if p.is_none() {
-                    "Add a pattern to write notes in."
-                } else {
-                    "Add a channel to play the notes."
-                };
-                ui.painter().label(
-                    ui.max_rect().center(),
-                    Align2::CENTER_CENTER,
-                    why,
-                    13.,
-                    QUIET,
-                );
-            }
-            _ => {}
+            self.roll_focus(&clip.id, &before);
+        } else if !bar.minimized() {
+            ui.painter().label(
+                ui.max_rect().center(),
+                Align2::CENTER_CENTER,
+                "Double-click a clip in the Playlist to edit its notes.",
+                13.,
+                QUIET,
+            );
         }
-        self.roll_focus(&pattern, &before);
     }
 
-    /// Window `▸` menu: ghost channels, editable ghosts, scale highlighting &
-    /// scale selector, left-edge resize toggle and time marker.
+    /// Window menu for scale highlighting, resizing and time markers.
     fn roll_window_menu(&mut self, bar: &mut TitleBar) -> Option<RollAction> {
         let mut action = None;
         bar.menu(|ui| {
-            let mut ghosts = self.fl.roll.show_ghosts;
-            let g_resp = ui.checkbox(&mut ghosts, "Ghost channels   Alt+V");
-            self.pages.probe("roll-menu-ghosts", g_resp.rect.center());
-            if g_resp.clicked() {
-                self.fl.roll.show_ghosts = ghosts;
-            }
-            let mut editable = self.fl.roll.editable_ghosts;
-            let e_resp = ui.checkbox(&mut editable, "Editable ghosts   Ctrl+Alt+V");
-            self.pages
-                .probe("roll-menu-editable-ghosts", e_resp.rect.center());
-            if e_resp.clicked() {
-                self.fl.roll.editable_ghosts = editable;
-            }
             let mut scale_on = self.fl.roll.scale_highlight;
             let s_resp = ui.checkbox(&mut scale_on, "Scale highlighting   Alt+B");
             self.pages.probe("roll-menu-scale", s_resp.rect.center());
@@ -2068,7 +2017,7 @@ impl Studio {
 
     /// Selected notes are what a request to the agent is about. Letting go
     /// of them lets go of that focus, unless another window has taken it.
-    fn roll_focus(&mut self, pattern: &str, before: &BTreeSet<String>) {
+    fn roll_focus(&mut self, clip: &str, before: &BTreeSet<String>) {
         let st = &mut self.fl.roll;
         if !std::mem::take(&mut st.chose) && st.picked == *before {
             return;
@@ -2080,20 +2029,15 @@ impl Studio {
         } else {
             let events = st.picked.iter().cloned().collect();
             self.focus(Focus::Notes {
-                pattern: pattern.into(),
+                clip: clip.into(),
                 events,
             });
         }
     }
 
     /// The snap menu, Tools wrench menu, all 9 FL Studio tools and the
-    /// 16-color note group swatch in the title bar. Returns the title's
-    /// starting `(x, center_y)` and any action chosen from the Tools menu.
-    fn roll_tools(
-        &mut self,
-        ui: &mut Ui,
-        bar: &mut TitleBar,
-    ) -> (Option<(f32, f32)>, Option<RollAction>) {
+    /// 16-color note group swatch in the title bar.
+    fn roll_tools(&mut self, ui: &mut Ui, bar: &mut TitleBar) -> Option<RollAction> {
         let snap = self.fl.roll.snap;
         let magnet = bar.tool(ph::MAGNET, &format!("Snap: {}", snap.name()), false);
         self.pages.probe("roll-snap", magnet.rect.center());
@@ -2215,7 +2159,6 @@ impl Studio {
             },
         );
 
-        let mut last = wrench;
         for tool in Tool::ALL {
             let tip = format!("{}   {}", tool.name(), tool.key().name());
             let response = bar.tool(tool.glyph(), &tip, self.fl.roll.tool == tool);
@@ -2229,13 +2172,7 @@ impl Studio {
             if response.clicked() {
                 self.fl.roll.tool = tool;
             }
-            last = response;
         }
-
-        let mut after = last
-            .rect
-            .is_positive()
-            .then(|| (last.rect.right() + 6., last.rect.center().y));
 
         let active_color = self.fl.roll.active_color.min(15);
         if let Some(swatch) = bar.custom(20., |ui, r| {
@@ -2318,133 +2255,17 @@ impl Studio {
                         }
                     });
             });
-            after = Some((swatch.rect.right() + 8., swatch.rect.center().y));
         }
 
-        (after, action)
-    }
-
-    /// The channel's name in the title opens FL Studio's channel menu, which
-    /// ticks the channels with notes in the pattern. Mouse wheel over the
-    /// title cycles channels in the rack.
-    #[allow(clippy::too_many_arguments)]
-    fn roll_channels(
-        &mut self,
-        ui: &mut Ui,
-        bar: &TitleBar,
-        d: &Pages,
-        x: f32,
-        y: f32,
-        title: &str,
-    ) {
-        let body = ui.max_rect();
-        let width = ui.fonts(|f| {
-            f.layout_no_wrap(title.to_owned(), FontId::proportional(13.), WHITE)
-                .size()
-                .x
-        });
-        let room = Rect::from_min_max(pos2(x, y - 13.), pos2(body.right() - 84., y + 13.));
-        let target = Rect::from_min_max(pos2(x, y - 13.), pos2(x + width + 14., y + 13.))
-            .intersect(room)
-            .intersect(Rect::from_x_y_ranges(
-                ui.clip_rect().x_range(),
-                room.y_range(),
-            ));
-        if !target.is_positive() {
-            return;
-        }
-        let arrow = pos2(x + width + 8., y);
-        if target.contains(arrow) {
-            let ink = if bar.focused() { WHITE } else { QUIET };
-            Painter::new(ui.ctx().clone(), ui.layer_id(), target).add(Shape::convex_polygon(
-                vec![
-                    arrow + vec2(-2., -4.),
-                    arrow + vec2(3., 0.),
-                    arrow + vec2(-2., 4.),
-                ],
-                ink,
-                Stroke::NONE,
-            ));
-        }
-        let mut top = ui.new_child(UiBuilder::new().id_salt("roll-title").max_rect(target));
-        top.set_clip_rect(target);
-        let response = top.interact(target, Id::new("roll-channel"), Sense::click());
-        self.pages.probe("roll-channel", target.center());
-        if response.hovered() {
-            self.hint("Channel   click for menu, wheel to switch");
-            let wheel = ui.input(|i| i.raw_scroll_delta.y);
-            if wheel != 0. && d.view.rack.len() > 1 {
-                if let Some(pos) = d.view.rack.iter().position(|c| c.id == self.fl.channel) {
-                    let next = if wheel > 0. {
-                        pos.saturating_sub(1)
-                    } else {
-                        (pos + 1).min(d.view.rack.len() - 1)
-                    };
-                    if next != pos {
-                        let id = d.view.rack[next].id.clone();
-                        self.select_channel(&id);
-                    }
-                }
-                ui.input_mut(|i| {
-                    i.raw_scroll_delta = Vec2::ZERO;
-                    i.smooth_scroll_delta = Vec2::ZERO;
-                });
-            }
-        }
-        let menu = Id::new("roll-channel-menu");
-        if response.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(menu));
-        }
-        let used: &[String] = d
-            .view
-            .patterns
-            .iter()
-            .find(|p| p.id == self.fl.pattern)
-            .map_or(&[][..], |p| p.channels.as_slice());
-        let mut chosen = None;
-        popup_below_widget(
-            ui,
-            menu,
-            &response,
-            PopupCloseBehavior::CloseOnClick,
-            |ui| {
-                menu_rows(ui);
-                for c in &d.view.rack {
-                    let item =
-                        ui.selectable_label(c.id == self.fl.channel, format!("      {}", c.name));
-                    self.pages
-                        .probe(&format!("roll-channel-{}", c.id), item.rect.center());
-                    if used.contains(&c.id) {
-                        let at = pos2(item.rect.left() + 12., item.rect.center().y);
-                        ui.painter().label(
-                            at,
-                            Align2::CENTER_CENTER,
-                            ph::CHECK,
-                            13.,
-                            controls::GREEN,
-                        );
-                        self.pages.probe(&format!("roll-tick-{}", c.id), at);
-                    }
-                    if item.clicked() {
-                        chosen = Some(c.id.clone());
-                    }
-                }
-            },
-        );
-        if let Some(id) = chosen {
-            self.select_channel(&id);
-        }
+        action
     }
 
     /// Executes an action from the Tools wrench menu, window menu or shortcut.
-    #[allow(clippy::too_many_arguments)]
     fn roll_run_action(
         &mut self,
         action: RollAction,
         d: &Pages,
-        pattern_id: &str,
-        pattern: &Pattern,
-        channel: &str,
+        clip: &MidiClip,
         own: &BTreeMap<String, Hit>,
         unit: u64,
         meter: Meter,
@@ -2459,29 +2280,24 @@ impl Studio {
             RollAction::OpenTool(tool) => {
                 if !targets.is_empty() {
                     self.fl.roll.note_prop = None;
-                    self.fl.roll.score_tool = Some(ScoreToolState {
-                        pattern: pattern_id.to_owned(),
-                        channel: channel.to_owned(),
-                        targets,
-                        tool,
-                    });
+                    self.fl.roll.score_tool = Some(ScoreToolState { targets, tool });
                 }
             }
             RollAction::QuickQuantize { end } => {
                 let changed = quick_quantize(own, &targets, q, end);
-                self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+                self.roll_commit(clip, own, Commit::Change(changed));
             }
             RollAction::QuickLegato => {
                 let changed = quick_legato(own, &targets);
-                self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+                self.roll_commit(clip, own, Commit::Change(changed));
             }
             RollAction::Glue => {
                 let changed = quick_glue(own, &targets);
-                self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+                self.roll_commit(clip, own, Commit::Change(changed));
             }
             RollAction::QuickChop => {
-                let edits = quick_chop(own, &targets, q, channel);
-                self.roll_commit(pattern_id, pattern, channel, Commit::SetNotes(edits));
+                let edits = quick_chop(own, &targets, q);
+                self.roll_commit(clip, own, Commit::Change(edits));
             }
             RollAction::DiscardLengths => {
                 let mut changed = BTreeMap::new();
@@ -2490,7 +2306,7 @@ impl Studio {
                         changed.insert(k.clone(), Some(Hit { duration: q, ..n }));
                     }
                 }
-                self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+                self.roll_commit(clip, own, Commit::Change(changed));
             }
             RollAction::Duplicate => {
                 let notes: Vec<Hit> = targets.iter().filter_map(|k| own.get(k).copied()).collect();
@@ -2514,7 +2330,7 @@ impl Studio {
                         ..n
                     })
                     .collect();
-                self.roll_commit(pattern_id, pattern, channel, Commit::Copy(copies));
+                self.roll_commit(clip, own, Commit::Copy(copies));
             }
             RollAction::MuteSelected(mute) => {
                 let mut changed = BTreeMap::new();
@@ -2525,7 +2341,7 @@ impl Studio {
                         }
                     }
                 }
-                self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+                self.roll_commit(clip, own, Commit::Change(changed));
             }
             RollAction::RecolorSelected => {
                 let color = self.fl.roll.active_color.min(15);
@@ -2537,7 +2353,7 @@ impl Studio {
                         }
                     }
                 }
-                self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+                self.roll_commit(clip, own, Commit::Change(changed));
             }
             RollAction::SelectByColor => {
                 let color = self.fl.roll.active_color.min(15);
@@ -2555,57 +2371,47 @@ impl Studio {
                     .collect();
                 self.fl.roll.pick(inverted);
             }
-            RollAction::AddMarker => self.roll_add_marker(d, pattern_id),
+            RollAction::AddMarker => self.roll_add_marker(d),
         }
     }
 
-    /// FL Studio's Piano roll for a channel's notes in a pattern, with the
-    /// other channels' notes as ghost notes.
-    #[allow(clippy::too_many_arguments)]
+    /// Draw and edit in clip time. Source ticks before the trim start stay
+    /// in the song, outside the reach of selection and score tools.
     fn piano_roll(
         &mut self,
         ui: &mut Ui,
         focused: bool,
         s: &Song,
         d: &Pages,
-        id: &str,
-        pattern: &Pattern,
-        channel: &str,
+        clip: &MidiClip,
+        action: Option<RollAction>,
     ) {
         let meter = s.meter;
-        let length = pattern.length(meter.bar());
-        let own: BTreeMap<String, Hit> = pattern
+        let id = clip.id.as_str();
+        let length = clip.length;
+        let own: BTreeMap<String, Hit> = d.playlist.patterns[&clip.pattern]
             .events
             .iter()
-            .filter(|(_, n)| n.channel == channel)
-            .map(|(k, n)| (k.clone(), Hit::of(n)))
+            .filter_map(|(k, n)| {
+                let tick = n.tick.checked_sub(clip.offset)?;
+                Some((k.clone(), Hit { tick, ..Hit::of(n) }))
+            })
             .collect();
-        let ghosts: Vec<(&String, &String, Hit)> = pattern
-            .events
-            .iter()
-            .filter(|(_, n)| n.channel != channel)
-            .map(|(k, n)| (k, &n.channel, Hit::of(n)))
-            .collect();
-        // The selection holds this channel's notes that remain.
         self.fl.roll.picked.retain(|k| own.contains_key(k));
-        // Drop stale dialogs if their note/pattern disappeared.
         if self
             .fl
             .roll
             .note_prop
             .as_ref()
-            .is_some_and(|np| np.pattern != id || !pattern.events.contains_key(&np.key))
+            .is_some_and(|np| !own.contains_key(&np.key))
         {
             self.fl.roll.note_prop = None;
         }
-        if self
-            .fl
-            .roll
-            .score_tool
-            .as_ref()
-            .is_some_and(|st| st.pattern != id || st.channel != channel)
-        {
-            self.fl.roll.score_tool = None;
+        if let Some(tool) = &mut self.fl.roll.score_tool {
+            tool.targets.retain(|k| own.contains_key(k));
+            if tool.targets.is_empty() {
+                self.fl.roll.score_tool = None;
+            }
         }
 
         // A gesture keeps the meaning of the keys held when it began.
@@ -2634,6 +2440,9 @@ impl Studio {
             .roll
             .snap
             .ticks_with_global(cell, meter, self.fl.global_snap);
+        if let Some(action) = action {
+            self.roll_run_action(action, d, clip, &own, snap_unit, meter);
+        }
         let unit = if ui.input(|i| i.modifiers.alt) {
             1
         } else {
@@ -2665,19 +2474,21 @@ impl Studio {
             0.
         };
         let view_h = full - RULER - lane_h;
-        // The pattern and some bars after it, and at least the view.
+        // The clip and some bars after it, and at least the view.
         let wide = (f64::from((ui.available_width() - KEYS).max(0.) / cell) * STEP as f64) as u64;
-        let room = (length + ROOM * meter.bar()).max(wide.div_ceil(meter.bar()) * meter.bar());
+        let room = length
+            .saturating_add(ROOM * meter.bar())
+            .max(wide.div_ceil(meter.bar()) * meter.bar());
         let steps = room.div_ceil(STEP);
-        let salt = ("roll", id, channel);
+        let salt = ("roll", id);
         let mut scroll = ScrollArea::both()
             .id_salt(salt)
             .auto_shrink([false, false])
             .drag_to_scroll(false);
-        // A pattern opens on the keys that show the most of the channel's
+        // A clip opens on the keys that show the most of its
         // notes, centered on them, or on C5 without notes. Until you
         // scroll, the view follows the window's size.
-        let visited = ui.id().with(("roll-visited", id, channel));
+        let visited = ui.id().with(("roll-visited", id));
         let opened = ui.data(|m| m.get_temp::<(f32, f32)>(visited));
         let scrolled_id = ui.make_persistent_id(Id::new(salt));
         let scrolled = opened.is_some_and(|(_, at)| {
@@ -2708,7 +2519,7 @@ impl Studio {
             ui.data_mut(|m| m.insert_temp(visited, (view_h, at)));
         }
         // Ctrl+wheel / zoom-box / fit-view scroll anchor applied as the next frame starts.
-        let anchor = ui.id().with(("roll-anchor", id, channel));
+        let anchor = ui.id().with(("roll-anchor", id));
         if let Some((ox, oy)) = ui.data_mut(|m| m.remove_temp::<(Option<f32>, Option<f32>)>(anchor))
         {
             if let Some(x) = ox {
@@ -2905,49 +2716,15 @@ impl Studio {
             }
 
             // Everything the pointer can grab, bottom to top:
-            // blank -> editable ghost hits (when enabled) -> own note hits -> keyboard -> ruler -> lane -> divider -> Control ▸.
+            // blank -> notes -> keyboard -> ruler -> lane -> divider -> Control ▸.
             let allow_left = self.fl.allow_left_resize;
-            let show_ghosts = self.fl.roll.show_ghosts;
-            let editable_ghosts = show_ghosts && self.fl.roll.editable_ghosts;
             let blank = ui.interact(
                 body,
-                ui.id().with(("roll-blank", id, channel, ep)),
+                ui.id().with(("roll-blank", id, ep)),
                 Sense::click_and_drag(),
             );
             self.pages.probe("roll", body.center());
             let tool = self.fl.roll.tool;
-
-            // Interactive ghost notes when editable ghosts (`Ctrl+Alt+V`) is ON.
-            let mut ghost_hits: Vec<(&str, &str, Hit, Rect, Response)> = Vec::new();
-            if editable_ghosts {
-                for &(key, g_chan, n) in &ghosts {
-                    let r = g.note(&n);
-                    let target = r.intersect(body);
-                    if !target.is_positive() {
-                        continue;
-                    }
-                    let resp = ui.interact(
-                        target,
-                        ui.id().with(("roll-ghost", id, key, ep)),
-                        Sense::click_and_drag(),
-                    );
-                    if let Some(at) = resp.hover_pos() {
-                        if matches!(
-                            tool,
-                            Tool::Draw | Tool::Paint | Tool::PaintDrums | Tool::Select
-                        ) && zone(r, at, allow_left) != Zone::Body
-                        {
-                            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                        }
-                        self.hint(format!(
-                            "Ghost ({g_chan}) {}   Velocity {}",
-                            style::note_name(i32::from(n.pitch)),
-                            n.velocity
-                        ));
-                    }
-                    ghost_hits.push((key.as_str(), g_chan.as_str(), n, r, resp));
-                }
-            }
 
             let mut hits: Vec<(&str, Hit, Rect, Response)> = Vec::new();
             for (key, n) in &own {
@@ -2985,7 +2762,7 @@ impl Studio {
             }
             let piano = ui.interact(
                 keys,
-                ui.id().with(("roll-keys", id, channel, ep)),
+                ui.id().with(("roll-keys", id, ep)),
                 Sense::click_and_drag(),
             );
             if cfg!(test) {
@@ -2996,14 +2773,14 @@ impl Studio {
             }
             let ruler_resp = ui.interact(
                 ruler,
-                ui.id().with(("roll-ruler", id, channel, ep)),
+                ui.id().with(("roll-ruler", id, ep)),
                 Sense::click_and_drag(),
             );
             self.pages.probe("roll-ruler", ruler.center());
             let velocity = (lane_h > 0.).then(|| {
                 let r = ui.interact(
                     lane,
-                    ui.id().with(("roll-lane", id, channel, ep)),
+                    ui.id().with(("roll-lane", id, ep)),
                     Sense::click_and_drag(),
                 );
                 self.pages.probe("lane", lane.center());
@@ -3041,12 +2818,11 @@ impl Studio {
             let mods = self.fl.roll.press;
             let picks = self.fl.roll.picked.clone();
             let mut shown: BTreeMap<String, Option<Hit>> = BTreeMap::new();
-            let mut ghost_shown: BTreeMap<String, Option<Hit>> = BTreeMap::new();
             let mut added: Vec<Hit> = Vec::new();
             let mut copying = false;
             let mut boxed: Option<(Rect, BTreeSet<String>)> = None;
             let mut commit = Commit::None;
-            let mut holding: Option<(String, Hit)> = None;
+            let mut holding: Option<Hit> = None;
             let mut fit_view = false;
             let mut active_drag_for_autoscroll = false;
 
@@ -3056,11 +2832,7 @@ impl Studio {
                 added.extend(prev.added.iter().copied());
             }
             if let Some((ref k, draft)) = prop_preview {
-                if own.contains_key(k) {
-                    shown.insert(k.clone(), Some(draft));
-                } else {
-                    ghost_shown.insert(k.clone(), Some(draft));
-                }
+                shown.insert(k.clone(), Some(draft));
             }
 
             // Alt+wheel over a note (or selected notes) adjusts velocity by ±4 per notch.
@@ -3132,9 +2904,7 @@ impl Studio {
                 {
                     self.fl.roll.score_tool = None;
                     self.fl.roll.note_prop = Some(NotePropDialog {
-                        pattern: id.to_owned(),
                         key: (*key).to_owned(),
-                        channel: channel.to_owned(),
                         draft: *n,
                     });
                 }
@@ -3158,83 +2928,6 @@ impl Studio {
                 }
                 if hit.secondary_clicked() && !special_secondary {
                     commit = Commit::Change([(key.to_string(), None)].into());
-                }
-            }
-
-            // Editable ghost note double-click, drag start, and double right-click channel switch.
-            for (key, g_chan, n, r, resp) in &ghost_hits {
-                if resp.double_clicked_by(PointerButton::Secondary) {
-                    self.select_channel(g_chan);
-                }
-                if resp.double_clicked_by(PointerButton::Primary)
-                    && !mods.command
-                    && !mods.alt
-                    && !mods.shift
-                    && note_edit_tool
-                {
-                    self.fl.roll.score_tool = None;
-                    self.fl.roll.note_prop = Some(NotePropDialog {
-                        pattern: id.to_owned(),
-                        key: (*key).to_owned(),
-                        channel: (*g_chan).to_owned(),
-                        draft: *n,
-                    });
-                }
-                if resp.drag_started_by(PointerButton::Primary) && !mods.command && note_edit_tool {
-                    let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(r.center());
-                    let grabbed = zone(*r, origin, allow_left);
-                    self.fl.roll.ghost_drag = Some(GhostDrag {
-                        key: (*key).to_owned(),
-                        channel: (*g_chan).to_owned(),
-                        orig: *n,
-                        zone: grabbed,
-                        press: origin,
-                        now: origin,
-                    });
-                }
-            }
-            if let Some(mut gd) = self.fl.roll.ghost_drag.take() {
-                let down = ui.input(|i| i.pointer.primary_down());
-                if let Some(now) = pointer {
-                    gd.now = now;
-                }
-                let moved = gd.now - gd.press;
-                let dt = g.ticks(moved.x);
-                let least = unit.max(1);
-                let mut m = gd.orig;
-                match gd.zone {
-                    Zone::Body => {
-                        let early = -((m.tick / unit * unit) as i64);
-                        let dt = nearest(dt, unit).max(early);
-                        let dp = (-(moved.y / row).round() as i64)
-                            .clamp(-i64::from(m.pitch), 127 - i64::from(m.pitch));
-                        m.tick = (m.tick as i64 + dt) as u64;
-                        m.pitch = (i64::from(m.pitch) + dp) as u8;
-                    }
-                    Zone::End => {
-                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                        let old = m.end() as i64;
-                        let new = nearest(old as f64 + dt, unit)
-                            .max((m.tick + least.min(m.duration)) as i64);
-                        m.duration = (new - m.tick as i64).max(1) as u64;
-                    }
-                    Zone::Start => {
-                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                        let stop = m.end();
-                        let tick = nearest(m.tick as f64 + dt, unit)
-                            .clamp(0, stop.saturating_sub(least.min(m.duration)) as i64)
-                            as u64;
-                        m.duration = stop - tick;
-                        m.tick = tick;
-                    }
-                }
-                if down {
-                    active_drag_for_autoscroll = true;
-                    holding = Some((gd.channel.clone(), m));
-                    ghost_shown.insert(gd.key.clone(), Some(m));
-                    self.fl.roll.ghost_drag = Some(gd);
-                } else if m != gd.orig {
-                    commit = Commit::SetNotes([(gd.key, Some(m.note(&gd.channel)))].into());
                 }
             }
 
@@ -3329,7 +3022,7 @@ impl Studio {
                     let mut sounding = BTreeSet::new();
                     for (k, n) in &own {
                         if !n.mute && (n.tick as f64) <= cur_tick && cur_tick < n.end() as f64 {
-                            self.audition_note(n.note(channel));
+                            self.audition_note(&clip.track, n.note());
                             sounding.insert(k.clone());
                             self.fl.roll.held = Some(n.pitch);
                         }
@@ -3367,7 +3060,7 @@ impl Studio {
                         sc.sounding = now_sounding;
                         scrub_x = Some(now.x.clamp(body.left(), body.right()));
                         for n in to_play {
-                            self.audition_note(n.note(channel));
+                            self.audition_note(&clip.track, n.note());
                             self.fl.roll.held = Some(n.pitch);
                         }
                         self.hint(format!(
@@ -3394,10 +3087,7 @@ impl Studio {
                 if let Some(at) = origin {
                     if let Some(h) = hits.iter().find(|h| h.2.contains(at)) {
                         target = Some(!h.1.mute);
-                        touched.insert(h.0.to_owned(), (channel.to_owned(), h.1));
-                    } else if let Some(gh) = ghost_hits.iter().find(|gh| gh.3.contains(at)) {
-                        target = Some(!gh.2.mute);
-                        touched.insert(gh.0.to_owned(), (gh.1.to_owned(), gh.2));
+                        touched.insert(h.0.to_owned(), h.1);
                     }
                 }
                 self.fl.roll.mute_swipe = Some(MuteSwipe {
@@ -3416,37 +3106,27 @@ impl Studio {
                             for h in &hits {
                                 if h.2.contains(at) && !ms.touched.contains_key(h.0) {
                                     ms.target.get_or_insert(!h.1.mute);
-                                    ms.touched.insert(h.0.to_owned(), (channel.to_owned(), h.1));
-                                }
-                            }
-                            for gh in &ghost_hits {
-                                if gh.3.contains(at) && !ms.touched.contains_key(gh.0) {
-                                    ms.target.get_or_insert(!gh.2.mute);
-                                    ms.touched.insert(gh.0.to_owned(), (gh.1.to_owned(), gh.2));
+                                    ms.touched.insert(h.0.to_owned(), h.1);
                                 }
                             }
                         }
                         ms.last = Some(now);
                     }
                     let val = ms.target.unwrap_or(true);
-                    for (k, (ch, orig)) in &ms.touched {
+                    for (k, orig) in &ms.touched {
                         let m = Hit { mute: val, ..*orig };
-                        if ch == channel {
-                            shown.insert(k.clone(), Some(m));
-                        } else {
-                            ghost_shown.insert(k.clone(), Some(m));
-                        }
+                        shown.insert(k.clone(), Some(m));
                     }
                     self.fl.roll.mute_swipe = Some(ms);
                 } else if let Some(val) = ms.target {
                     let mut edits = BTreeMap::new();
-                    for (k, (ch, orig)) in ms.touched {
+                    for (k, orig) in ms.touched {
                         if orig.mute != val {
-                            edits.insert(k, Some(Hit { mute: val, ..orig }.note(&ch)));
+                            edits.insert(k, Some(Hit { mute: val, ..orig }));
                         }
                     }
                     if !edits.is_empty() {
-                        commit = Commit::SetNotes(edits);
+                        commit = Commit::Change(edits);
                     }
                 }
             }
@@ -3457,18 +3137,12 @@ impl Studio {
                 let started_pri = blank.drag_started_by(PointerButton::Primary)
                     || hits
                         .iter()
-                        .any(|h| h.3.drag_started_by(PointerButton::Primary))
-                    || ghost_hits
-                        .iter()
-                        .any(|gh| gh.4.drag_started_by(PointerButton::Primary));
+                        .any(|h| h.3.drag_started_by(PointerButton::Primary));
                 let started_sec = !mods.alt
                     && (blank.drag_started_by(PointerButton::Secondary)
                         || hits
                             .iter()
-                            .any(|h| h.3.drag_started_by(PointerButton::Secondary))
-                        || ghost_hits
-                            .iter()
-                            .any(|gh| gh.4.drag_started_by(PointerButton::Secondary)));
+                            .any(|h| h.3.drag_started_by(PointerButton::Secondary)));
                 if started_pri || started_sec {
                     if let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(pointer) {
                         self.fl.roll.slice = Some(SliceDrag {
@@ -3497,7 +3171,7 @@ impl Studio {
                     sl.to
                 };
                 let slice_unit = if alt_now { 1 } else { snap_unit };
-                let mut cuts: Vec<(String, String, Hit, u64, Pos2)> = Vec::new();
+                let mut cuts: Vec<(String, Hit, u64, Pos2)> = Vec::new();
                 for (k, n) in &own {
                     let r = g.note(n);
                     if let Some(cx) = seg_cut_x(sl.from, eff_to, r) {
@@ -3505,7 +3179,6 @@ impl Studio {
                         if cut_tick > n.tick && cut_tick < n.end() {
                             cuts.push((
                                 k.clone(),
-                                channel.to_owned(),
                                 *n,
                                 cut_tick,
                                 pos2(g.at(cut_tick), r.center().y),
@@ -3513,32 +3186,15 @@ impl Studio {
                         }
                     }
                 }
-                if editable_ghosts {
-                    for &(k, g_chan, n) in &ghosts {
-                        let r = g.note(&n);
-                        if let Some(cx) = seg_cut_x(sl.from, eff_to, r) {
-                            let cut_tick = nearest(g.tick(cx), slice_unit).max(0) as u64;
-                            if cut_tick > n.tick && cut_tick < n.end() {
-                                cuts.push((
-                                    k.clone(),
-                                    g_chan.clone(),
-                                    n,
-                                    cut_tick,
-                                    pos2(g.at(cut_tick), r.center().y),
-                                ));
-                            }
-                        }
-                    }
-                }
                 if down {
                     active_drag_for_autoscroll = true;
-                    let dots = cuts.iter().map(|c| c.4).collect();
+                    let dots = cuts.iter().map(|c| c.3).collect();
                     slice_line = Some((sl.from, eff_to, dots));
                     self.fl.roll.slice = Some(sl);
                 } else {
                     let delete_shorter = sl.button == PointerButton::Secondary;
                     let mut edits = BTreeMap::new();
-                    for (k, ch, n, cut_tick, _) in cuts {
+                    for (k, n, cut_tick, _) in cuts {
                         let left = Hit {
                             duration: cut_tick - n.tick,
                             ..n
@@ -3554,14 +3210,14 @@ impl Studio {
                             } else {
                                 left
                             };
-                            edits.insert(k, Some(keep.note(&ch)));
+                            edits.insert(k, Some(keep));
                         } else {
-                            edits.insert(k, Some(left.note(&ch)));
-                            edits.insert(fresh_id(), Some(right.note(&ch)));
+                            edits.insert(k, Some(left));
+                            edits.insert(fresh_id(), Some(right));
                         }
                     }
                     if !edits.is_empty() {
-                        commit = Commit::SetNotes(edits);
+                        commit = Commit::Change(edits);
                     }
                 }
             }
@@ -3615,13 +3271,10 @@ impl Studio {
                             }
                             let dt = nearest(dt, unit).max(early);
                             let dp = (-(moved.y / row).round() as i64).clamp(low, high.max(low));
-                            holding = Some((
-                                channel.to_owned(),
-                                Hit {
-                                    pitch: (i64::from(n.pitch) + dp) as u8,
-                                    ..*n
-                                },
-                            ));
+                            holding = Some(Hit {
+                                pitch: (i64::from(n.pitch) + dp) as u8,
+                                ..*n
+                            });
                             for k in &keys {
                                 let mut m = own[k];
                                 m.tick = (m.tick as i64 + dt) as u64;
@@ -3675,7 +3328,7 @@ impl Studio {
                         }
                     }
                     if grabbed != Zone::Body {
-                        holding = Some((channel.to_owned(), *n));
+                        holding = Some(*n);
                         shown.extend(notes.iter().map(|(k, m)| (k.clone(), Some(*m))));
                         if done {
                             if let Some(m) = notes.get(hits[i].0) {
@@ -3690,7 +3343,7 @@ impl Studio {
                     active_drag_for_autoscroll = !done;
                     let note = draw(from, now, mods.shift);
                     added.push(note);
-                    holding = Some((channel.to_owned(), note));
+                    holding = Some(note);
                     if done {
                         commit = Commit::Add(note);
                     }
@@ -3707,7 +3360,7 @@ impl Studio {
                         note.duration = drum_step;
                     }
                     added.push(note);
-                    holding = Some((channel.to_owned(), note));
+                    holding = Some(note);
                 }
             }
 
@@ -3729,7 +3382,7 @@ impl Studio {
                     if tool == Tool::PaintDrums {
                         note.duration = drum_step;
                     }
-                    holding = holding.or_else(|| Some((channel.to_owned(), note)));
+                    holding = holding.or(Some(note));
                     commit = Commit::Add(note);
                 }
             }
@@ -3775,10 +3428,7 @@ impl Studio {
                     BTreeSet::new()
                 };
                 if down {
-                    holding = laid
-                        .iter()
-                        .max_by_key(|n| n.tick)
-                        .map(|n| (channel.to_owned(), *n));
+                    holding = laid.iter().max_by_key(|n| n.tick).copied();
                     added.extend(laid);
                     shown.extend(covered.into_iter().map(|k| (k, None)));
                 } else {
@@ -3805,26 +3455,15 @@ impl Studio {
                 && !mods.command
                 && pressed
                 && (blank.is_pointer_button_down_on()
-                    || hits.iter().any(|h| h.3.is_pointer_button_down_on())
-                    || ghost_hits.iter().any(|gh| gh.4.is_pointer_button_down_on()));
+                    || hits.iter().any(|h| h.3.is_pointer_button_down_on()));
             if right || erase {
                 let origin = ui.input(|i| i.pointer.press_origin());
-                let mut crossed: BTreeSet<String> = origin.map_or_else(BTreeSet::new, |at| {
+                let crossed: BTreeSet<String> = origin.map_or_else(BTreeSet::new, |at| {
                     hits.iter()
                         .filter(|h| h.2.contains(at))
                         .map(|h| h.0.to_owned())
                         .collect()
                 });
-                if erase && editable_ghosts {
-                    if let Some(at) = origin {
-                        crossed.extend(
-                            ghost_hits
-                                .iter()
-                                .filter(|gh| gh.3.contains(at))
-                                .map(|gh| gh.0.to_owned()),
-                        );
-                    }
-                }
                 self.fl.roll.swipe = Some(Swipe {
                     crossed,
                     last: origin,
@@ -3847,30 +3486,18 @@ impl Studio {
                                     .filter(|h| h.2.contains(at))
                                     .map(|h| h.0.to_owned()),
                             );
-                            if w.button == PointerButton::Primary && editable_ghosts {
-                                w.crossed.extend(
-                                    ghost_hits
-                                        .iter()
-                                        .filter(|gh| gh.3.contains(at))
-                                        .map(|gh| gh.0.to_owned()),
-                                );
-                            }
                         }
                         w.last = Some(now);
                     }
                     for k in &w.crossed {
-                        if own.contains_key(k) {
-                            shown.insert(k.clone(), None);
-                        } else {
-                            ghost_shown.insert(k.clone(), None);
-                        }
+                        shown.insert(k.clone(), None);
                     }
                 } else {
-                    let gone: BTreeMap<String, Option<Note>> =
+                    let gone: BTreeMap<String, Option<Hit>> =
                         w.crossed.iter().map(|k| (k.clone(), None)).collect();
                     self.fl.roll.swipe = None;
                     if !gone.is_empty() {
-                        commit = Commit::SetNotes(gone);
+                        commit = Commit::Change(gone);
                     }
                 }
             }
@@ -3936,31 +3563,23 @@ impl Studio {
             if self.fl.roll.scrub.is_none() {
                 if holding.is_none() && !mods.command {
                     if note_edit_tool {
-                        holding = hits
-                            .iter()
-                            .find(|h| held_on(&h.3))
-                            .map(|h| (channel.to_owned(), h.1));
+                        holding = hits.iter().find(|h| held_on(&h.3)).map(|h| h.1);
                     }
                     if holding.is_none() && held_on(&piano) {
-                        holding = pointer.map(|at| {
-                            (
-                                channel.to_owned(),
-                                Hit {
-                                    tick: 0,
-                                    pitch: key_at(&g, keys, at),
-                                    ..base
-                                },
-                            )
+                        holding = pointer.map(|at| Hit {
+                            tick: 0,
+                            pitch: key_at(&g, keys, at),
+                            ..base
                         });
                     }
                 }
                 if self.fl.roll.stopped {
                     holding = None;
                 }
-                let sounding = holding.as_ref().map(|(_, n)| n.pitch);
+                let sounding = holding.map(|n| n.pitch);
                 if sounding != self.fl.roll.held || (pressed && sounding.is_some()) {
-                    if let Some((ref ch, n)) = holding {
-                        self.audition(ch, n.pitch);
+                    if let Some(pitch) = sounding {
+                        self.audition(&clip.track, pitch);
                     }
                     self.fl.roll.held = sounding;
                 }
@@ -3988,8 +3607,8 @@ impl Studio {
 
             // Ruler interactions:
             // - Ctrl+drag sets time selection (`set_range`).
-            // - Right-click clears range if set, else seeks playhead in SONG mode.
-            // - Plain left-click leaves song position & mode alone.
+            // - Right-click clears the range if set, otherwise it seeks.
+            // - Plain left-click leaves the song position alone.
             if ruler_resp.drag_started_by(PointerButton::Primary) && mods.command {
                 if let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(pointer) {
                     let t = nearest(g.tick(origin.x).max(0.), unit).max(0) as u64;
@@ -4006,7 +3625,7 @@ impl Studio {
                 } else {
                     let (lo_t, hi_t) = (from_t.min(to_t), from_t.max(to_t));
                     if hi_t > lo_t {
-                        let base_t = self.roll_clip_origin(d, id).unwrap_or(0);
+                        let base_t = clip.tick;
                         let fa = tick_to_frame(d, base_t + lo_t);
                         let fb = tick_to_frame(d, base_t + hi_t);
                         if fb > fa {
@@ -4020,12 +3639,9 @@ impl Studio {
             if ruler_resp.secondary_clicked() {
                 if self.range.is_some() {
                     self.set_range(None);
-                } else if self.fl.mode == Mode::Song {
-                    if let Some(at) = ruler_resp.interact_pointer_pos() {
-                        let tick = nearest(g.tick(at.x).max(0.), unit).max(0) as u64;
-                        let base_t = self.roll_clip_origin(d, id).unwrap_or(0);
-                        self.song_position(tick_to_frame(d, base_t + tick));
-                    }
+                } else if let Some(at) = ruler_resp.interact_pointer_pos() {
+                    let tick = nearest(g.tick(at.x).max(0.), unit).max(0) as u64;
+                    self.song_position(tick_to_frame(d, clip.tick + tick));
                 }
             }
 
@@ -4127,57 +3743,7 @@ impl Studio {
                 .as_ref()
                 .map(|ld| (ld.target, ld.values.clone()));
 
-            // Double right-click on a ghost note switches to its channel.
-            if show_ghosts && blank.double_clicked_by(PointerButton::Secondary) {
-                let at = blank.interact_pointer_pos();
-                let ghost = ghosts
-                    .iter()
-                    .rev()
-                    .find(|(_, _, n)| at.is_some_and(|at| g.note(n).contains(at)))
-                    .map(|(_, ch, _)| (*ch).clone());
-                if let Some(other) = ghost {
-                    self.select_channel(&other);
-                }
-            }
-
-            // Other channels' notes in the pattern, dimmed behind the channel's own.
-            if show_ghosts {
-                for &(key, _, n) in &ghosts {
-                    let m = match ghost_shown.get(key) {
-                        Some(Some(m)) => *m,
-                        Some(None) => continue,
-                        None => n,
-                    };
-                    let r = g.note(&m);
-                    if !r.intersects(body) {
-                        continue;
-                    }
-                    let (fill_alpha, rim_alpha) = if editable_ghosts { (56, 92) } else { (34, 52) };
-                    let (base_c, _) = note_color(m.color);
-                    let fill = if m.mute {
-                        Color32::from_rgba_unmultiplied(120, 125, 130, fill_alpha / 2)
-                    } else {
-                        Color32::from_rgba_unmultiplied(
-                            base_c.r(),
-                            base_c.g(),
-                            base_c.b(),
-                            fill_alpha,
-                        )
-                    };
-                    let rim = Color32::from_rgba_unmultiplied(
-                        base_c.r(),
-                        base_c.g(),
-                        base_c.b(),
-                        rim_alpha,
-                    );
-                    p.block(r, 2, fill);
-                    p.outline(r, 2, rim);
-                    self.pages
-                        .probe(&format!("ghost-{key}"), r.intersect(body).center());
-                }
-            }
-
-            // The channel's notes as the gesture leaves them, selected ones on top.
+            // The clip's notes as the gesture leaves them, selected ones on top.
             let hovered: BTreeSet<&str> =
                 hits.iter().filter(|h| h.3.hovered()).map(|h| h.0).collect();
             let chosen: BTreeSet<String> = match &boxed {
@@ -4263,7 +3829,7 @@ impl Studio {
             let range_ticks = if let Some((a, b)) = self.fl.roll.ruler_drag {
                 (a != b).then_some((a.min(b) as f64, a.max(b) as f64))
             } else if let Some([fa, fb]) = self.range {
-                let base_t = self.roll_clip_origin(d, id).unwrap_or(0) as f64;
+                let base_t = clip.tick as f64;
                 let ta = frame_to_tick(d, fa) - base_t;
                 let tb = frame_to_tick(d, fb) - base_t;
                 (tb > 0. && tb > ta).then_some((ta.max(0.), tb))
@@ -4378,7 +3944,7 @@ impl Studio {
                     Rect::from_min_max(pos2(left, bottom), pos2(left + KEYS, view.bottom()));
                 let ctrl_btn = ui.interact(
                     label,
-                    ui.id().with(("roll-control-btn", id, channel)),
+                    ui.id().with(("roll-control-btn", id)),
                     Sense::click(),
                 );
                 self.pages.probe("roll-control", label.center());
@@ -4444,9 +4010,7 @@ impl Studio {
                 );
             }
 
-            // The playhead, while the pattern plays: in PAT, and in SONG
-            // while a clip of it plays.
-            if let Some(t) = self.roll_playhead(d, id) {
+            if let Some(t) = self.roll_playhead(d, clip) {
                 let x = g.x + (t / STEP as f64) as f32 * cell;
                 self.pages.probe("roll-cursor", pos2(x, top));
                 let pp = ui
@@ -4464,7 +4028,7 @@ impl Studio {
                 ));
             }
 
-            self.roll_commit(id, pattern, channel, commit);
+            self.roll_commit(clip, &own, commit);
         });
 
         // Apply scroll updates outside `ScrollArea::show` so `ScrollArea::end` never overwrites them.
@@ -4487,26 +4051,15 @@ impl Studio {
         }
 
         // Foreground dialogs (Note properties and Score tools).
-        self.roll_note_prop_dialog(ui.ctx(), id, pattern, channel);
-        self.roll_score_tool_dialog(ui.ctx(), id, pattern, channel, &own);
+        self.roll_note_prop_dialog(ui.ctx(), clip, &own);
+        self.roll_score_tool_dialog(ui.ctx(), clip, &own);
 
         if focused
             && !self.editing_paused()
             && !ui.ctx().wants_keyboard_input()
             && !self.fl.roll.has_dialog()
         {
-            self.roll_keys(
-                ui,
-                d,
-                id,
-                pattern,
-                channel,
-                &own,
-                unit,
-                meter,
-                length,
-                view_left_tick,
-            );
+            self.roll_keys(ui, d, clip, &own, unit, meter, view_left_tick);
         }
     }
 
@@ -4514,9 +4067,8 @@ impl Studio {
     fn roll_note_prop_dialog(
         &mut self,
         ctx: &Context,
-        pattern_id: &str,
-        pattern: &Pattern,
-        channel: &str,
+        clip: &MidiClip,
+        own: &BTreeMap<String, Hit>,
     ) {
         let Some(mut dialog) = self.fl.roll.note_prop.take() else {
             return;
@@ -4648,12 +4200,10 @@ impl Studio {
             close = true;
         }
         if accept {
-            let note = dialog.draft.note(&dialog.channel);
             self.roll_commit(
-                pattern_id,
-                pattern,
-                channel,
-                Commit::SetNotes([(dialog.key, Some(note))].into()),
+                clip,
+                own,
+                Commit::Change([(dialog.key, Some(dialog.draft))].into()),
             );
         } else if !close {
             self.fl.roll.note_prop = Some(dialog);
@@ -4664,9 +4214,7 @@ impl Studio {
     fn roll_score_tool_dialog(
         &mut self,
         ctx: &Context,
-        pattern_id: &str,
-        pattern: &Pattern,
-        channel: &str,
+        clip: &MidiClip,
         own: &BTreeMap<String, Hit>,
     ) {
         let Some(mut state) = self.fl.roll.score_tool.take() else {
@@ -4811,7 +4359,7 @@ impl Studio {
                         gate,
                     } => {
                         ui.horizontal(|ui| {
-                            ui.label("Pattern:");
+                            ui.label("Note order");
                             for p in ArpPattern::ALL {
                                 let r = ui.selectable_label(*pattern == p, p.name());
                                 self.pages.probe(
@@ -4956,49 +4504,26 @@ impl Studio {
                 self.fl.roll.scale_root,
                 self.fl.roll.scale_kind,
             );
-            let mut edits: BTreeMap<String, Option<Note>> = preview
-                .changed
-                .into_iter()
-                .map(|(k, opt)| (k, opt.map(|h| h.note(channel))))
-                .collect();
+            let mut edits = preview.changed;
             for h in preview.added {
-                edits.insert(fresh_id(), Some(h.note(channel)));
+                edits.insert(fresh_id(), Some(h));
             }
-            self.roll_commit(pattern_id, pattern, channel, Commit::SetNotes(edits));
+            self.roll_commit(clip, own, Commit::Change(edits));
         } else if !close {
             self.fl.roll.score_tool = Some(state);
         }
     }
 
-    /// Writes a finished gesture as one `notes` edit, with only the notes it
-    /// changes. Preserves every `Note` field and each note's own channel.
-    fn roll_commit(&mut self, pattern_id: &str, pattern: &Pattern, channel: &str, commit: Commit) {
-        let (set, remove): (BTreeMap<String, Note>, BTreeSet<String>) = match commit {
+    /// Store only the changed notes, translating clip time back to the
+    /// shared source once, for every tool and gesture.
+    fn roll_commit(&mut self, clip: &MidiClip, own: &BTreeMap<String, Hit>, commit: Commit) {
+        let (set, remove): (BTreeMap<String, Hit>, BTreeSet<String>) = match commit {
             Commit::None => return,
             Commit::Add(note) => {
                 self.fl.roll.template = Some(note);
-                ([(fresh_id(), note.note(channel))].into(), BTreeSet::new())
+                ([(fresh_id(), note)].into(), BTreeSet::new())
             }
             Commit::Change(notes) => {
-                let mut set = BTreeMap::new();
-                let mut remove = BTreeSet::new();
-                for (k, n) in notes {
-                    match n {
-                        Some(n) => {
-                            let ch = pattern
-                                .events
-                                .get(&k)
-                                .map_or(channel, |e| e.channel.as_str());
-                            set.insert(k, n.note(ch));
-                        }
-                        None => {
-                            remove.insert(k);
-                        }
-                    }
-                }
-                (set, remove)
-            }
-            Commit::SetNotes(notes) => {
                 let mut set = BTreeMap::new();
                 let mut remove = BTreeSet::new();
                 for (k, n) in notes {
@@ -5014,33 +4539,29 @@ impl Studio {
                 (set, remove)
             }
             Commit::Copy(notes) => {
-                let copies: BTreeMap<String, Note> = notes
-                    .into_iter()
-                    .map(|n| (fresh_id(), n.note(channel)))
-                    .collect();
+                let copies: BTreeMap<String, Hit> =
+                    notes.into_iter().map(|n| (fresh_id(), n)).collect();
                 self.fl.roll.pick(copies.keys().cloned());
                 (copies, BTreeSet::new())
             }
             Commit::Paint(notes, covered) => (
-                notes
-                    .into_iter()
-                    .map(|n| (fresh_id(), n.note(channel)))
-                    .collect(),
+                notes.into_iter().map(|n| (fresh_id(), n)).collect(),
                 covered,
             ),
         };
         let set: BTreeMap<String, Note> = set
             .into_iter()
-            .filter(|(k, n)| pattern.events.get(k) != Some(n))
+            .filter(|(k, n)| own.get(k) != Some(n))
+            .map(|(k, mut n)| {
+                n.tick = n.tick.saturating_add(clip.offset);
+                (k, n.note())
+            })
             .collect();
-        let remove: Vec<String> = remove
-            .into_iter()
-            .filter(|k| pattern.events.contains_key(k))
-            .collect();
+        let remove: Vec<String> = remove.into_iter().filter(|k| own.contains_key(k)).collect();
         if set.is_empty() && remove.is_empty() {
             return;
         }
-        let mut op = json!({"op":"notes","pattern":pattern_id});
+        let mut op = json!({"op":"notes","clip":clip.id});
         if !set.is_empty() {
             op["set"] = json!(set);
         }
@@ -5056,13 +4577,10 @@ impl Studio {
         &mut self,
         ui: &Ui,
         d: &Pages,
-        pattern_id: &str,
-        pattern: &Pattern,
-        channel: &str,
+        clip: &MidiClip,
         own: &BTreeMap<String, Hit>,
         unit: u64,
         meter: Meter,
-        length: u64,
         view_left_tick: u64,
     ) {
         let mut tool = None;
@@ -5078,8 +4596,6 @@ impl Studio {
         let mut paste = false;
         let mut select_time = false;
         let mut toggle_compact = false;
-        let mut toggle_ghosts = false;
-        let mut toggle_editable_ghosts = false;
         let mut toggle_scale = false;
         let mut action: Option<RollAction> = None;
         let lane_target = self.fl.roll.lane_target;
@@ -5225,21 +4741,12 @@ impl Studio {
                             rotate -= 1;
                             false
                         }
-                        // Ctrl+Alt shortcuts.
-                        (true, false, true, Key::V) => {
-                            toggle_editable_ghosts = true;
-                            false
-                        }
                         // Shift+Alt shortcuts.
                         (false, true, true, Key::M) => {
                             action = Some(RollAction::MuteSelected(false));
                             false
                         }
                         // Alt shortcuts: view toggles, markers, recolor, mute, score tools.
-                        (false, false, true, Key::V) => {
-                            toggle_ghosts = true;
-                            false
-                        }
                         (false, false, true, Key::B) => {
                             toggle_scale = true;
                             false
@@ -5313,12 +4820,6 @@ impl Studio {
         if toggle_compact {
             self.fl.roll.lane_compact = !self.fl.roll.lane_compact;
         }
-        if toggle_ghosts {
-            self.fl.roll.show_ghosts = !self.fl.roll.show_ghosts;
-        }
-        if toggle_editable_ghosts {
-            self.fl.roll.editable_ghosts = !self.fl.roll.editable_ghosts;
-        }
         if toggle_scale {
             self.fl.roll.scale_highlight = !self.fl.roll.scale_highlight;
         }
@@ -5329,6 +4830,7 @@ impl Studio {
             self.fl.roll.pick([]);
         }
         if select_time {
+            let length = clip.length;
             let targets: Vec<&Hit> = if self.fl.roll.picked.is_empty() {
                 own.values().collect()
             } else {
@@ -5350,7 +4852,7 @@ impl Studio {
                     (0, length)
                 }
             };
-            let base_t = self.roll_clip_origin(d, pattern_id).unwrap_or(0);
+            let base_t = clip.tick;
             let fa = tick_to_frame(d, base_t + a);
             let fb = tick_to_frame(d, base_t + b);
             if fb > fa {
@@ -5365,7 +4867,7 @@ impl Studio {
             };
             let mut copied: Vec<Note> = keys
                 .iter()
-                .filter_map(|k| own.get(k).map(|h| h.note(channel)))
+                .filter_map(|k| own.get(k).map(|h| h.note()))
                 .collect();
             copied.sort_by(|a, b| a.tick.cmp(&b.tick).then(a.pitch.cmp(&b.pitch)));
             if !copied.is_empty() {
@@ -5373,7 +4875,7 @@ impl Studio {
                 if cut {
                     let gone = keys.into_iter().map(|k| (k, None)).collect();
                     self.fl.roll.pick([]);
-                    self.roll_commit(pattern_id, pattern, channel, Commit::Change(gone));
+                    self.roll_commit(clip, own, Commit::Change(gone));
                     return;
                 }
             }
@@ -5402,11 +4904,11 @@ impl Studio {
                     h
                 })
                 .collect();
-            self.roll_commit(pattern_id, pattern, channel, Commit::Copy(pasted));
+            self.roll_commit(clip, own, Commit::Copy(pasted));
             return;
         }
         if let Some(act) = action {
-            self.roll_run_action(act, d, pattern_id, pattern, channel, own, unit, meter);
+            self.roll_run_action(act, d, clip, own, unit, meter);
             return;
         }
         if rotate != 0 {
@@ -5417,7 +4919,7 @@ impl Studio {
             };
             let step = if unit > 1 { unit } else { STEP };
             let changed = rotate_notes(own, &targets, rotate, step);
-            self.roll_commit(pattern_id, pattern, channel, Commit::Change(changed));
+            self.roll_commit(clip, own, Commit::Change(changed));
             return;
         }
         let picks: Vec<String> = self.fl.roll.picked.iter().cloned().collect();
@@ -5426,7 +4928,7 @@ impl Studio {
         }
         if delete {
             let gone = picks.into_iter().map(|k| (k, None)).collect();
-            self.roll_commit(pattern_id, pattern, channel, Commit::Change(gone));
+            self.roll_commit(clip, own, Commit::Change(gone));
             return;
         }
         if dt == 0 && dp == 0 {
@@ -5449,17 +4951,12 @@ impl Studio {
             }
             notes.insert(k, Some(Hit { tick, pitch, ..n }));
         }
-        self.roll_commit(pattern_id, pattern, channel, Commit::Change(notes));
+        self.roll_commit(clip, own, Commit::Change(notes));
     }
 
     /// Adds a Playlist marker at the current playhead / song position (`Alt+T`).
-    fn roll_add_marker(&mut self, d: &Pages, pattern_id: &str) {
-        let tick = if let Some(t) = self.roll_playhead(d, pattern_id) {
-            let base = self.roll_clip_origin(d, pattern_id).unwrap_or(0);
-            base + t.round().max(0.) as u64
-        } else {
-            frame_to_tick(d, self.position).round().max(0.) as u64
-        };
+    fn roll_add_marker(&mut self, d: &Pages) {
+        let tick = frame_to_tick(d, self.position).round().max(0.) as u64;
         let name = (1..)
             .map(|n| format!("Marker {n}"))
             .find(|n| !d.playlist.markers.contains_key(n))
@@ -5469,51 +4966,16 @@ impl Studio {
         );
     }
 
-    /// Start tick in the song of the active clip of `pattern` under the song
-    /// position (used in SONG mode for ruler range & seek).
-    fn roll_clip_origin(&self, d: &Pages, pattern: &str) -> Option<u64> {
-        if self.fl.mode != Mode::Song || self.looping.is_some() {
-            return None;
-        }
-        d.view
-            .clips
-            .iter()
-            .filter(|c| c.pattern == pattern && !d.playlist.muted(u64::from(c.track)))
-            .filter_map(|c| {
-                let &[a, b] = d.view.bounds.get(&c.id)?;
-                (a..b).contains(&self.position).then_some((a, c.tick))
-            })
-            .max_by_key(|(a, _)| *a)
-            .map(|(_, tick)| tick)
-    }
-
-    /// How far into the pattern the playhead is, in ticks, while the
-    /// pattern plays: looping in PAT, or in SONG through the clip of it
-    /// under the song position.
-    fn roll_playhead(&self, d: &Pages, pattern: &str) -> Option<f64> {
+    /// The song position in ticks from the start of the open clip.
+    fn roll_playhead(&self, d: &Pages, clip: &MidiClip) -> Option<f64> {
         if !self.playing || self.playing_file {
             return None;
         }
-        let ticks = |frame| d.clock.display_beat(frame).map(|beat| beat * PPQ as f64);
-        if let Some(looping) = &self.looping {
-            return (looping == pattern)
-                .then(|| ticks(self.loop_frame))
-                .flatten();
+        let &[start, end] = d.view.bounds.get(&clip.id)?;
+        if !(start..end).contains(&self.position) {
+            return None;
         }
-        let (start, tick) = d
-            .view
-            .clips
-            .iter()
-            .filter(|c| c.pattern == pattern && !d.playlist.muted(u64::from(c.track)))
-            .filter_map(|c| {
-                let &[a, b] = d.view.bounds.get(&c.id)?;
-                (a..b).contains(&self.position).then_some((a, c.tick))
-            })
-            .max_by_key(|(a, _)| *a)?;
-        if self.position == start {
-            return Some(0.);
-        }
-        Some((ticks(self.position)? - tick as f64).max(0.))
+        Some((frame_to_tick(d, self.position) - clip.tick as f64).max(0.))
     }
 }
 
@@ -5540,12 +5002,6 @@ impl Studio {
     }
     pub(crate) fn roll_lane_target(&self) -> &'static str {
         self.fl.roll.lane_target.key()
-    }
-    pub(crate) fn roll_show_ghosts(&self) -> bool {
-        self.fl.roll.show_ghosts
-    }
-    pub(crate) fn roll_editable_ghosts(&self) -> bool {
-        self.fl.roll.editable_ghosts
     }
     pub(crate) fn roll_scale_highlight(&self) -> bool {
         self.fl.roll.scale_highlight

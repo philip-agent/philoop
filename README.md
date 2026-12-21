@@ -27,11 +27,11 @@ Like FL Studio, Philoop starts with a new untitled song at 140 BPM, ready to pla
 
 ## Try one change
 
-1. Drag a WAV or AIFF, such as a kick drum, from your file manager onto the Channel rack below its rows. Philoop adds a Sampler named after the file. Click steps 1, 5, 9 and 13 on its row and press **Space** to hear Pattern 1 loop.
-2. Choose **FILE → Copy song path** and start `philoop-agent` from `target/release`. Send `{"op":"open","path":"…"}` with that path, then `{"op":"notes","token":"T","pattern":"pattern-1","set":{"late":{"channel":"kick","tick":3600,"duration":240,"pitch":60,"velocity":100}}}` with your Sampler's channel ID from the reply, such as `kick` for kick.wav. Replace T with the token each reply returns. The pattern gets one more hit on its last sixteenth.
+1. A new song has one instrument track, Sampler, holding an empty Sampler. Drag a WAV or AIFF, such as a kick drum, from your file manager onto that track's header in the Playlist. Philoop loads it into the track's Sampler. Double-click the track's lane in bar 1 to make a one-bar clip and open it in the Piano roll. Click a note at C5 on each beat. In the Playlist above, select the clip with **Ctrl+click** and press **Ctrl+L** to set the song range. **Repeat** is on by default. Press **Space** to loop that bar and **Space** again to stop.
+2. Choose **FILE → Copy song path** and start `philoop-agent` from `target/release`. Send `{"op":"open","path":"…"}` with that path, then `{"op":"notes","token":"T","clip":"sampler.1","set":{"late":{"tick":3600,"duration":240,"pitch":60,"velocity":100}}}` with your clip's ID from the reply, such as `sampler.1` for the first clip on the Sampler track. Replace T with the token each reply returns. The clip gets one more hit on its last sixteenth.
 3. Press **Space** again to hear it. Send `reverse_edit` with the current token and the edit's token as `target` to hear the original.
 
-Edit by hand in FL Studio's Playlist, Channel rack, Piano roll, Mixer and channel windows, or alongside an agent. The [editor guide](docs/editor.md) covers each window, Playlist songs, saving and recovery.
+Edit by hand or alongside an agent. The Playlist stays above the Mixer and Piano roll tabs. Click an instrument name to open its controls in a floating window. Every Playlist track is an instrument, audio or bus track with its own Mixer strip. The [editor guide](docs/editor.md) covers the workspace, Playlist songs, saving and recovery.
 
 ## Work with an agent
 

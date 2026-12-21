@@ -1,9 +1,5 @@
-//! The channel settings windows' rehearsals: a Sampler's sample, Load…
-//! and drops, the top row's light, knobs and mixer track, and the
-//! Sampler's switches, knobs and waveform. An instrument's window and its
-//! tests return with the first new instrument type.
+//! Rehearse track instruments with Manual output and synthetic WAVs.
 use super::pages::{self, at, click, motion, saved, settle, token};
-use super::rack::texts;
 use super::*;
 use crate::windows::Win;
 
@@ -11,12 +7,12 @@ fn data(d: &Desktop) -> &bridge::Pages {
     d.app.song.as_ref().unwrap().pages.as_ref().unwrap()
 }
 
-fn row<'a>(d: &'a Desktop, id: &str) -> &'a philoop::RackRow {
-    data(d).view.rack.iter().find(|c| c.id == id).unwrap()
+fn row<'a>(d: &'a Desktop, id: &str) -> &'a philoop::TrackView {
+    data(d).view.tracks.iter().find(|c| c.id == id).unwrap()
 }
 
 fn open_window(d: &mut Desktop, id: &str) {
-    d.app.open_window(Win::Channel(id.into()));
+    d.app.open_window(Win::Instrument(id.into()));
     for _ in 0..3 {
         d.frame(vec![]);
     }
@@ -43,28 +39,28 @@ fn wav(path: &std::path::Path, frames: usize) {
 }
 
 #[test]
-fn a_samplers_window_names_its_insert_and_takes_a_dropped_sample() {
+fn a_sampler_takes_a_dropped_sample_and_undo_restores_its_instrument() {
     let mut d = super::untitled::launch();
-    // FL Studio's empty project's Sampler, as FL titles it.
     open_window(&mut d, "sampler");
     let shown = texts(&mut d);
-    for text in [
-        "Sampler (Master)",
-        "File",
-        "(none)",
-        "ON",
-        "PAN",
-        "VOL",
-        "TRACK",
-    ] {
-        assert!(shown.iter().any(|t| t == text), "{text} in {shown:?}");
+    for expected in ["Sampler", "File", "(none)"] {
+        assert!(
+            shown.iter().any(|t| t == expected),
+            "{expected} in {shown:?}"
+        );
+    }
+    for removed in ["ON", "PAN", "VOL", "TRACK"] {
+        assert!(
+            !shown.iter().any(|t| t == removed),
+            "{removed} in {shown:?}"
+        );
     }
     let mut d = pages::open();
-    let hat = Win::Channel("hat".into());
+    let hat = Win::Instrument("hat".into());
     open_window(&mut d, "hat");
-    // The fixture song names each insert after its channel.
+    let before = data(&d).score.clone();
     let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t == "Hat (Hat)"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "Hat"), "{shown:?}");
     // A WAV dropped on it becomes the Sampler's sample.
     let wav_path = d.dir.path().join("Ride.wav");
     wav(&wav_path, 2400);
@@ -82,15 +78,17 @@ fn a_samplers_window_names_its_insert_and_takes_a_dropped_sample() {
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
     assert_eq!(sample_of(&d.app).as_deref(), Some("Hat"));
+    assert_eq!(data(&d).score, before);
 }
 
 fn sample_of(a: &Studio) -> Option<String> {
     let d = a.song.as_ref().unwrap().pages.as_ref().unwrap();
     d.view
-        .rack
+        .tracks
         .iter()
-        .find(|c| c.id == "hat")
-        .unwrap()
+        .find(|c| c.id == "hat")?
+        .instrument
+        .as_ref()?
         .sample
         .clone()
 }
@@ -101,7 +99,6 @@ fn a_samplers_window_loads_a_sample_and_shows_its_length() {
     open_window(&mut d, "kick");
     let shown = texts(&mut d);
     for text in [
-        "Kick (Kick)",
         "Kick",
         "Length 0.400 s · 19200 frames",
         "C5 plays the sample at its own pitch.",
@@ -116,70 +113,37 @@ fn a_samplers_window_loads_a_sample_and_shows_its_length() {
     click(&mut d, "load-sample-kick");
     settle(&mut d, &t);
     saved(&mut d);
-    assert_eq!(row(&d, "kick").sample.as_deref(), Some("Clap"));
+    assert_eq!(
+        row(&d, "kick")
+            .instrument
+            .as_ref()
+            .unwrap()
+            .sample
+            .as_deref(),
+        Some("Clap")
+    );
     let shown = texts(&mut d);
     assert!(shown.iter().any(|t| t == "Length 0.250 s · 12000 frames"));
-    // Its notes now play the clap, as a fresh render does.
+    super::mixer::hear(&mut d);
     let t = token(&d);
     d.key(Key::Z, Modifiers::COMMAND);
     settle(&mut d, &t);
-    assert_eq!(row(&d, "kick").sample.as_deref(), Some("Kick"));
-}
-
-#[test]
-fn the_top_row_mutes_rides_and_routes_like_the_rack() {
-    use philoop_music::mixer::{
-        default_channel_volume, fl_volume_gain, DEFAULT_CHANNEL_VOLUME_NORM,
-    };
-    let mut d = pages::open();
-    open_window(&mut d, "snare");
-    // The ON light mutes, as one edit.
-    let t = token(&d);
-    click(&mut d, "channel-light-snare");
-    settle(&mut d, &t);
-    assert!(row(&d, "snare").mute);
-    // The volume knob rides live along FL's volume taper and saves on release.
-    let t = token(&d);
-    let knob = at(&d, "channel-volume-snare");
-    d.motion(knob);
-    d.button(knob, true);
-    d.motion(knob + vec2(0., 20.));
-    d.motion(knob + vec2(0., 40.));
-    assert_eq!(token(&d), t);
-    d.button(knob + vec2(0., 40.), false);
-    settle(&mut d, &t);
-    let expected = fl_volume_gain(DEFAULT_CHANNEL_VOLUME_NORM - 40. / 200.);
-    assert!(
-        (row(&d, "snare").volume - expected).abs() < 0.01,
-        "{} vs {expected}",
-        row(&d, "snare").volume
+    assert_eq!(
+        row(&d, "kick")
+            .instrument
+            .as_ref()
+            .unwrap()
+            .sample
+            .as_deref(),
+        Some("Kick")
     );
-    // TRACK drags to an insert, and the title follows it.
-    let t = token(&d);
-    let track = at(&d, "channel-track-snare") - vec2(8., 0.);
-    d.motion(track);
-    d.button(track, true);
-    d.motion(track - vec2(0., 4.));
-    d.motion(track - vec2(0., 12.));
-    d.button(track - vec2(0., 12.), false);
-    settle(&mut d, &t);
-    assert_eq!(row(&d, "snare").insert, "5");
-    let shown = texts(&mut d);
-    assert!(shown.iter().any(|t| t == "Snare (Pad)"), "{shown:?}");
-    for _ in 0..3 {
-        let t = token(&d);
-        d.key(Key::Z, Modifiers::COMMAND);
-        settle(&mut d, &t);
-    }
-    let snare = row(&d, "snare");
-    assert_eq!((snare.mute, snare.insert.as_str()), (false, "2"));
-    assert!((snare.volume - default_channel_volume()).abs() < 1e-9);
 }
 
 #[test]
 fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
     let mut d = pages::open();
     open_window(&mut d, "kick");
+    let before = data(&d).score.clone();
     assert!(data(&d)
         .view
         .sampler_waves
@@ -289,55 +253,45 @@ fn sampler_waveform_dsp_toggles_trim_pitch_and_cut_itself() {
     assert_eq!(data(&d).playlist.samplers["kick"].pitch_range, 4);
     // Cut itself assigns a free cut group and toggles back off.
     let t = token(&d);
-    click(&mut d, "channel-cut-itself-kick");
+    click(&mut d, "instrument-cut-itself-kick");
     settle(&mut d, &t);
     assert_eq!(
         (row(&d, "kick").cut_self, row(&d, "kick").cut_by),
         (Some(1), Some(1))
     );
     let t = token(&d);
-    click(&mut d, "channel-cut-itself-kick");
+    click(&mut d, "instrument-cut-itself-kick");
     settle(&mut d, &t);
     assert_eq!(
         (row(&d, "kick").cut_self, row(&d, "kick").cut_by),
         (None, None)
     );
-    // Shift+click on ON light locks mute state.
-    let light = at(&d, "channel-light-kick");
     let t = token(&d);
-    d.app.probes.modifiers = Modifiers::SHIFT;
-    d.motion(light);
-    for pressed in [true, false] {
-        d.frame(vec![
-            Input::PointerMoved(light),
-            Input::PointerButton {
-                pos: light,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::SHIFT,
-            },
-        ]);
+    drag(&mut d, "instrument-swing-kick", vec2(0., 40.));
+    settle(&mut d, &t);
+    assert!(row(&d, "kick").swing_mix < 1.);
+    super::mixer::hear(&mut d);
+    for _ in 0..12 {
+        let t = token(&d);
+        d.key(Key::Z, Modifiers::COMMAND);
+        settle(&mut d, &t);
     }
-    d.app.probes.modifiers = Modifiers::NONE;
-    settle(&mut d, &t);
-    assert!(row(&d, "kick").locked);
-    // Ctrl+L while Channel settings is focused routes the channel to the current Mixer insert.
-    d.app.select_insert("11");
-    let t = token(&d);
-    d.key(Key::L, Modifiers::COMMAND);
-    settle(&mut d, &t);
-    assert_eq!(row(&d, "kick").insert, "11");
+    assert_eq!(data(&d).score, before);
 }
 
 #[test]
-fn film_the_channel_windows() {
+fn film_the_instrument_windows() {
     // Two Samplers' windows side by side, Kick's and Keys', for review with
     // PHILOOP_TRACE_DIR.
     let mut d = pages::open();
-    d.app.select_pattern("pocket");
     open_window(&mut d, "kick");
     open_window(&mut d, "keys");
-    let r = d.app.fl.windows.rect(&Win::Channel("keys".into())).unwrap();
+    let r = d
+        .app
+        .fl
+        .windows
+        .rect(&Win::Instrument("keys".into()))
+        .unwrap();
     let bar = pos2(r.center().x, r.top() + 13.);
     d.motion(bar);
     d.button(bar, true);
@@ -346,7 +300,92 @@ fn film_the_channel_windows() {
     d.button(bar - vec2(320., 18.), false);
     d.frame(vec![Input::PointerGone]);
     d.frame(vec![]);
-    let moved = d.app.fl.windows.rect(&Win::Channel("keys".into())).unwrap();
+    let moved = d
+        .app
+        .fl
+        .windows
+        .rect(&Win::Instrument("keys".into()))
+        .unwrap();
     assert!(moved.left() < r.left() - 250., "{moved:?}");
-    motion::Film("fl-channel", 0).snap(&mut d, "");
+    motion::Film("fl-instrument", 0).snap(&mut d, "");
+}
+
+#[test]
+fn dropping_sample_preserves_sampler_settings_and_non_samples_are_refused_cleanly() {
+    let mut d = pages::open();
+    open_window(&mut d, "kick");
+
+    // Configure Sampler settings on kick before dropping a replacement sample.
+    let t = token(&d);
+    click(&mut d, "sampler-reverse-kick");
+    settle(&mut d, &t);
+    let t = token(&d);
+    click(&mut d, "sampler-swap-kick");
+    settle(&mut d, &t);
+    let t = token(&d);
+    click(&mut d, "sampler-invert-kick");
+    settle(&mut d, &t);
+    let t = token(&d);
+    drag(&mut d, "sampler-pitch-kick", vec2(0., -50.));
+    settle(&mut d, &t);
+    let before = data(&d).playlist.samplers["kick"].clone();
+    assert!(before.reverse && before.swap_stereo && before.invert_phase);
+    assert!(before.pitch_cents > 50);
+
+    // Dropping a WAV onto the Sampler's Instrument window must preserve its settings.
+    let ride = d.dir.path().join("Ride.wav");
+    wav(&ride, 12000);
+    let target = d
+        .app
+        .fl
+        .windows
+        .rect(&Win::Instrument("kick".into()))
+        .unwrap()
+        .center();
+    let t = token(&d);
+    d.files(Some(target), std::slice::from_ref(&ride), true);
+    settle(&mut d, &t);
+    let after = data(&d).playlist.samplers["kick"].clone();
+    assert_eq!(after.take.as_deref(), Some("Ride"), "{after:?}");
+    assert_eq!(
+        (
+            after.reverse,
+            after.swap_stereo,
+            after.invert_phase,
+            after.pitch_cents
+        ),
+        (
+            before.reverse,
+            before.swap_stereo,
+            before.invert_phase,
+            before.pitch_cents
+        ),
+        "dropping a WAV on a Sampler window must preserve Sampler settings"
+    );
+
+    // Undo restores Kick and all Sampler settings.
+    let t = token(&d);
+    d.key(Key::Z, Modifiers::COMMAND);
+    settle(&mut d, &t);
+    assert_eq!(data(&d).playlist.samplers["kick"], before);
+
+    // Dropping a non-audio file (e.g. .txt) onto the Instrument window must be
+    // refused cleanly without queueing a doomed edit or triggering unconfirmed edits.
+    let note_file = d.dir.path().join("notes.txt");
+    std::fs::write(&note_file, "not audio").unwrap();
+    let t = token(&d);
+    d.files(Some(target), &[note_file], true);
+    saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "non-audio drop must not populate unconfirmed: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(
+        d.app.pages.failed.is_empty(),
+        "non-audio drop must not fail pages: {}",
+        d.app.pages.failed
+    );
+    assert!(matches!(d.app.dialog, Dialog::None));
 }

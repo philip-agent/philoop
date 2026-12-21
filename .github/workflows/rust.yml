@@ -107,11 +107,14 @@ jobs:
           } > "$tmp/hit.wav"
           send "{\"op\":\"new\",\"path\":\"$tmp/Beat.phlp\"}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
-          send "{\"op\":\"add_channel\",\"token\":\"$tok\",\"file\":\"$tmp/hit.wav\"}"
+          # An instrument track playing the WAV in a Sampler, a clip on it and a note in the clip.
+          send "{\"op\":\"add_track\",\"token\":\"$tok\",\"kind\":\"instrument\",\"file\":\"$tmp/hit.wav\"}"
+          printf '%s\n' "$reply" | jq -e '.id == "hit" and .score.tracks.hit.kind == "instrument"' >/dev/null
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
-          send "{\"op\":\"notes\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"set\":{\"n1\":{\"channel\":\"hit\",\"tick\":0,\"duration\":960,\"pitch\":60,\"velocity\":100}}}"
+          send "{\"op\":\"add_clip\",\"token\":\"$tok\",\"track\":\"hit\",\"tick\":0}"
+          printf '%s\n' "$reply" | jq -e '.id == "hit.1"' >/dev/null
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
-          send "{\"op\":\"place\",\"token\":\"$tok\",\"pattern\":\"pattern-1\",\"track\":1,\"tick\":0}"
+          send "{\"op\":\"notes\",\"token\":\"$tok\",\"clip\":\"hit.1\",\"set\":{\"n1\":{\"tick\":0,\"duration\":960,\"pitch\":60,\"velocity\":100}}}"
           tok=$(printf '%s\n' "$reply" | jq -er '.token')
           send "{\"op\":\"export\",\"token\":\"$tok\",\"path\":\"$tmp/Beat.wav\"}"
           printf '%s\n' "$reply" | jq -e '.exported == true and .frames > 0' >/dev/null

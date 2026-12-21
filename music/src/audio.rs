@@ -56,15 +56,11 @@ pub trait Processor: Send + Sync {
 }
 
 /// The loudest sample on each side since the last reading, as linear gain:
-/// what FL Studio's Mixer meters and Channel rack lights show.
+/// what the track headers and Mixer strips meter.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Levels {
-    /// Master, `backing`, and each insert by its key, after its effects
-    /// and fader.
-    pub inserts: BTreeMap<String, [f32; 2]>,
-    /// Each Channel rack channel by its ID, after its instrument or Sampler
-    /// and its volume, pan, mute and solo, before its insert.
-    pub channels: BTreeMap<String, [f32; 2]>,
+    /// Master, `backing`, and each track by its ID, after its fader.
+    pub tracks: BTreeMap<String, [f32; 2]>,
 }
 
 #[derive(Default, Clone)]
@@ -88,6 +84,9 @@ impl Registry {
     }
 }
 
+/// A track's sends on the engine: each target bus with its linear gain.
+type Sends = Vec<(u64, f32)>;
+
 pub struct Audio {
     pub engine: Engine,
     pub visits: Vec<[u64; 2]>,
@@ -99,27 +98,39 @@ pub struct Audio {
     rate: u32,
     block: usize,
     output: Output,
-    /// A song or pattern's graph is in, not just the dry output.
+    /// The song's graph is in, not just the dry output.
     graph: bool,
     /// The native processors the graph was built with, to build it again.
     registry: Registry,
-    /// Each insert's fader bus and the bus its sources feed.
+    /// Each track's fader bus and the bus its sources feed.
     tracks: BTreeMap<String, (u64, u64)>,
     levels: BTreeMap<String, [f32; 2]>,
-    /// Each insert's post-FX, pre-fader strip DSP bus and last installed patch JSON.
+    /// Each track's post-FX, pre-fader strip DSP bus, its stem, and the last
+    /// installed patch JSON.
     dsp: BTreeMap<String, (u64, Option<Value>)>,
     /// Each effect's bus and last wet/dry mix (`0.0..=1.0`).
     fx_buses: BTreeMap<String, (u64, f32)>,
-    /// Whether the prepared graph uses DAG `Edit::Sends` instead of the default sum tree.
-    custom_sends: bool,
-    /// Each channel's bus after its instrument or Sampler, with its level.
-    channels: BTreeMap<String, (u64, [f32; 2])>,
+    /// Whether tracks route by `Edit::Sends` (outputs to buses or sends)
+    /// instead of the pairwise sum tree.
+    routed: bool,
+    /// Each send's own bus, by track and target bus: fed by the track's
+    /// stem (pre-fader) or fader (post-fader), it plays into the target at
+    /// the send's level, which ramps like a fader.
+    taps: BTreeMap<(String, String), (u64, [f32; 2])>,
+    /// What each track's fader feeds (its output, then its post-fader taps)
+    /// and what its stem feeds besides its fader (its pre-fader taps).
+    feeds: BTreeMap<String, (Sends, Sends)>,
+    /// Each Sampler track's bus after its Sampler, with its polarity.
+    samplers: BTreeMap<String, (u64, [f32; 2])>,
     instruments: BTreeMap<String, (u64, Arc<dyn Processor>)>,
     pact_instruments: BTreeSet<String>,
+    /// The notes the PACT instruments rendered when they opened.
+    pact_notes: BTreeSet<String>,
     racks: BTreeMap<String, Rack>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
     media: BTreeMap<String, u64>,
+    swapped_media: BTreeMap<String, u64>,
     root: PathBuf,
     leases: tempfile::TempDir,
 }
@@ -133,14 +144,14 @@ fn names(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
-/// The Samplers that play through an insert, in ID order.
-fn samplers<'a>(raw: &'a Value, track: &'a str) -> impl Iterator<Item = &'a str> {
-    raw["playlist"]["samplers"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(move |(_, s)| s["track"] == track)
-        .map(|(id, _)| id.as_str())
+/// The instruments a track plays: those a plain score lists on it, or an
+/// instrument track's own in a Playlist song.
+fn instruments_of<'a>(raw: &'a Value, id: &'a str) -> Vec<&'a str> {
+    let mut list: Vec<&str> = names(&raw["tracks"][id]["instruments"]).collect();
+    if raw["playlist"].is_object() && id != "backing" && raw["instruments"].get(id).is_some() {
+        list.push(id);
+    }
+    list
 }
 
 fn same_patch_topology(old: &Value, new: &Value) -> bool {
@@ -198,7 +209,7 @@ impl Audio {
     }
 
     fn pact_timeline_events(
-        &self,
+        &mut self,
         score: &Score,
         instrument_key: &str,
         spec: &Value,
@@ -211,10 +222,11 @@ impl Audio {
         };
         let mut next_nid = 1i32;
         if let Some(notes) = score.raw["notes"].as_object() {
-            for (_, v) in notes {
+            for (key, v) in notes {
                 if v["instrument"].as_str() != Some(instrument_key) {
                     continue;
                 }
+                self.pact_notes.insert(key.clone());
                 let [start, stop] = score.span(&v["span"])?;
                 let pitch = v["pitch"].as_u64().context("note pitch")? as u8;
                 let velocity = v["velocity"].as_u64().context("note velocity")? as u8;
@@ -292,6 +304,39 @@ impl Audio {
         self.media.insert(name.into(), id);
         Ok(id)
     }
+    /// A channel-swapped copy of a stereo WAV for single-note Sampler audition.
+    /// Mono takes reuse the original media directly.
+    fn media_swapped(&mut self, score: &Score, name: &str) -> Result<u64> {
+        if let Some(&id) = self.swapped_media.get(name) {
+            return Ok(id);
+        }
+        let orig = self.media(score, name)?;
+        let staged = self.leases.path().join(format!("{orig}.wav"));
+        let mut wave = philoop_engine::Wave::open(&staged)?;
+        if wave.channels == 1 {
+            self.swapped_media.insert(name.into(), orig);
+            return Ok(orig);
+        }
+        let id = self.id();
+        let path = self.leases.path().join(format!("{id}.wav"));
+        let mut wav = crate::workspace::Wav::new(
+            std::io::BufWriter::new(File::create(&path)?),
+            wave.rate.try_into().context("sample rate")?,
+        )?;
+        let mut block = Vec::new();
+        for start in (0..wave.frames).step_by(65536) {
+            let samples = wave.read(start, (start + 65536).min(wave.frames))?;
+            block.clear();
+            block.extend(samples.as_chunks::<2>().0.iter().map(|&[l, r]| [r, l]));
+            wav.write(&block)?;
+        }
+        wav.finish()?;
+        self.engine
+            .wav(id, &path)
+            .with_context(|| format!("take {name}"))?;
+        self.swapped_media.insert(name.into(), id);
+        Ok(id)
+    }
     // Leave the WAV rate with Philoop. Speed is the signed score multiplier,
     // and Hit.offset always counts source frames, even on a mixed-rate bus.
     fn sample_source(&mut self, score: &Score, name: &str, params: &Value) -> Result<Source> {
@@ -365,14 +410,18 @@ impl Audio {
             levels: BTreeMap::new(),
             dsp: BTreeMap::new(),
             fx_buses: BTreeMap::new(),
-            custom_sends: false,
-            channels: BTreeMap::new(),
+            routed: false,
+            taps: BTreeMap::new(),
+            feeds: BTreeMap::new(),
+            samplers: BTreeMap::new(),
             instruments: BTreeMap::new(),
             pact_instruments: BTreeSet::new(),
+            pact_notes: BTreeSet::new(),
             racks: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
             media: BTreeMap::new(),
+            swapped_media: BTreeMap::new(),
             root: root.to_owned(),
             leases: tempfile::tempdir()?,
         })
@@ -387,20 +436,15 @@ impl Audio {
     pub fn rate(&self) -> u32 {
         self.rate
     }
-    /// What each insert and channel played since the last call.
+    /// What each track played after its fader since the last call.
     pub fn levels(&mut self) -> Levels {
         let peaks = self.engine.peaks();
         let read = |bus: &u64| peaks.get(bus).copied().unwrap_or_default();
         Levels {
-            inserts: self
+            tracks: self
                 .tracks
                 .iter()
                 .map(|(id, (fader, _))| (id.clone(), read(fader)))
-                .collect(),
-            channels: self
-                .channels
-                .iter()
-                .map(|(id, (bus, _))| (id.clone(), read(bus)))
                 .collect(),
         }
     }
@@ -415,7 +459,8 @@ impl Audio {
     ) -> Result<Self> {
         Self::prepare_route(score, root, (block, output), registry, stop, version, None)
     }
-    /// A requested stem has one destination bus. Allocate no unrelated
+    /// A requested stem has one destination bus: a track and everything
+    /// that feeds it, or Master's own sources. Allocate no unrelated
     /// processors or sum tree, and preserve the score's original solo state.
     pub(crate) fn prepare_route(
         score: &Score,
@@ -444,9 +489,9 @@ impl Audio {
         let registry = self.registry.clone();
         self.install(score, registry, version)
     }
-    /// Build a song's or pattern's graph on this output, which stays open,
-    /// in place of whatever it holds: a dry reference, another pattern or
-    /// the song. Like a DAW, Play then starts without opening the output.
+    /// Build the song's graph on this output, which stays open, in place of
+    /// whatever it holds: a dry reference or the song as it was. Like a DAW,
+    /// Play then starts without opening the output.
     pub fn install(&mut self, score: &Score, registry: Registry, version: u64) -> Result<()> {
         ensure!(
             score.rate == self.rate,
@@ -479,14 +524,17 @@ impl Audio {
             std::mem::take(&mut self.levels),
             std::mem::take(&mut self.dsp),
             std::mem::take(&mut self.fx_buses),
-            std::mem::take(&mut self.channels),
+            std::mem::take(&mut self.taps),
+            std::mem::take(&mut self.feeds),
+            std::mem::take(&mut self.samplers),
             std::mem::take(&mut self.instruments),
             std::mem::take(&mut self.pact_instruments),
+            std::mem::take(&mut self.pact_notes),
             std::mem::take(&mut self.racks),
             std::mem::take(&mut self.active),
-            self.custom_sends,
+            self.routed,
         );
-        self.custom_sends = false;
+        self.routed = false;
         let built =
             build(self).and_then(|edits| self.engine.replace(self.revision, version, edits));
         if let Err(error) = built {
@@ -495,12 +543,15 @@ impl Audio {
                 self.levels,
                 self.dsp,
                 self.fx_buses,
-                self.channels,
+                self.taps,
+                self.feeds,
+                self.samplers,
                 self.instruments,
                 self.pact_instruments,
+                self.pact_notes,
                 self.racks,
                 self.active,
-                self.custom_sends,
+                self.routed,
             ) = running;
             return Err(error);
         }
@@ -516,17 +567,28 @@ impl Audio {
             score.output
         );
         score.validate_layout()?;
+        let playlist = raw["playlist"].is_object();
+        let routed = playlist && crate::mixer::routed(raw);
+        let routes = crate::mixer::Routes::read(raw);
+        // `score/track/backing` is Master after its fader: the whole mix,
+        // matching the compiled graph. `score/stem/backing` (`pre == true`)
+        // keeps Master's own backing stem alone for stem banks.
+        let stem = stem.filter(|&(id, pre)| !(id == "backing" && !pre));
         let registry = self.registry.clone();
         let a = self;
         let mut edits = vec![];
         let mut tracks = score.track_ids();
         if let Some((id, _)) = stem {
             ensure!(tracks.contains(id), "unknown track {id}");
-            tracks = BTreeSet::from([id]);
+            let feeding = if id == "backing" {
+                BTreeSet::from(["backing".to_owned()])
+            } else {
+                routes.upstream([id])
+            };
+            tracks.retain(|t| feeding.contains(*t));
         }
-        let custom_sends = stem.is_none() && crate::mixer::has_custom_sends(raw);
-        a.custom_sends = custom_sends;
-        let dsp_buses = if raw["playlist"].is_object() {
+        a.routed = stem.is_none() && routed;
+        let dsp_buses = if playlist {
             tracks.len()
         } else {
             tracks
@@ -535,32 +597,57 @@ impl Audio {
                 .count()
         };
         // A small reserve for Playlist insertions cannot crowd out any
-        // existing route. Include the sum tree, strip DSP and channel buses.
+        // existing route. Include the sum tree, strip DSP, instrument,
+        // Sampler and send buses.
         let used = tracks.len() * 2
             + dsp_buses
             + tracks
                 .iter()
                 .map(|id| {
-                    let row = &raw["tracks"][*id];
-                    names(&row["effects"]).count()
-                        + names(&row["instruments"]).count()
-                        + samplers(raw, id).count()
+                    names(&raw["tracks"][*id]["effects"]).count()
+                        + instruments_of(raw, id).len()
+                        + usize::from(raw["playlist"]["samplers"].get(*id).is_some())
+                        + crate::mixer::track_sends(raw, id).len()
                 })
                 .sum::<usize>();
-        let reserve = if stem.is_none() && raw["playlist"].is_object() && tracks.len() <= 200 {
+        let reserve = if stem.is_none() && playlist && tracks.len() <= 200 {
             (philoop_engine::session::MAX_BUSES.saturating_sub(used) / tracks.len()).min(3)
         } else {
             0
         };
-        if let Some((id, pre)) = stem {
-            // One insert alone, Master too, before or after its fader.
+        if let Some((id, pre)) = stem.filter(|_| !routed || tracks.len() == 1) {
+            // One track alone, Master too, before or after its fader.
             let levels = if pre { [1.; 2] } else { score.levels(id) };
             let bus = a.chain(score, &registry, id, None, levels, reserve, &mut edits)?;
             a.sources(score, &registry, id, bus, &mut edits)?;
-        } else if custom_sends {
-            // DAG routing: emit targets before sources so every send satisfies dst < src.
-            let order = crate::mixer::insert_topo_order(raw)?;
-            for id in &order {
+        } else if let Some((id, pre)) = stem {
+            // The track with everything that feeds it, in route order, and
+            // the track's fader (or its stem) as the root.
+            for track in routes
+                .order()?
+                .iter()
+                .filter(|t| tracks.contains(t.as_str()))
+            {
+                let levels = if track == id && pre {
+                    [1.; 2]
+                } else {
+                    score.levels(track)
+                };
+                if track != id {
+                    a.taps(score, track, &mut edits);
+                }
+                let bus = a.chain(score, &registry, track, None, levels, reserve, &mut edits)?;
+                if track != id {
+                    a.route(score, track, &mut edits);
+                }
+                a.sources(score, &registry, track, bus, &mut edits)?;
+            }
+        } else if routed {
+            // Targets before sources, so every send goes to a lower bus.
+            for id in &routes.order()? {
+                if id != "backing" {
+                    a.taps(score, id, &mut edits);
+                }
                 let bus = a.chain(
                     score,
                     &registry,
@@ -571,19 +658,14 @@ impl Audio {
                     &mut edits,
                 )?;
                 if id != "backing" {
-                    let fader = a.tracks[id].0;
-                    let sends = a.resolve_sends(score, id);
-                    edits.push(Edit::Sends {
-                        id: fader,
-                        sends: Some(sends),
-                    });
+                    a.route(score, id, &mut edits);
                 }
                 a.sources(score, &registry, id, bus, &mut edits)?;
             }
         } else {
-            // Master wraps the inserts. Its fader is the root and its
-            // effects follow. The inserts' pairwise sum tree, as in
-            // compile_tracks, and Master's own channels feed its first effect.
+            // Master wraps the tracks. Its fader is the root and its
+            // effects follow. The tracks' pairwise sum tree, as in
+            // compile_tracks, and Master's own sources feed its first effect.
             let master = a.chain(
                 score,
                 &registry,
@@ -621,19 +703,17 @@ impl Audio {
             a.sources(score, &registry, "backing", master, &mut edits)?;
         }
         if stem.is_none() {
-            // FL's meters: Master and each insert after its fader, and
-            // each channel's light.
+            // The meters: Master and each track after its fader.
             let faders = a.tracks.values().map(|(fader, _)| *fader);
-            let channels = a.channels.values().map(|(bus, _)| *bus);
-            edits.extend(faders.chain(channels).map(|id| Edit::Meter { id }));
+            edits.extend(faders.map(|id| Edit::Meter { id }));
         }
         for kind in ["clips", "notes"] {
             for id in raw[kind].as_object().into_iter().flat_map(|m| m.keys()) {
                 if kind == "clips"
                     && (score.muted_clips.contains(id)
-                        || stem.is_some_and(|(name, _)| {
-                            raw[kind][id]["track"].as_str().unwrap_or("backing") != name
-                        }))
+                        || !a
+                            .tracks
+                            .contains_key(raw[kind][id]["track"].as_str().unwrap_or("backing")))
                 {
                     continue;
                 }
@@ -647,16 +727,72 @@ impl Audio {
         }
         Ok(edits)
     }
-    fn resolve_sends(&self, score: &Score, id: &str) -> Vec<(u64, f32)> {
-        crate::mixer::insert_sends(&score.raw, id)
-            .into_iter()
-            .filter_map(|(dst, base)| {
-                let target = self.tracks.get(&dst)?.1;
-                Some((target, score.effective_send_gain(id, &dst, base)))
-            })
-            .collect()
+    /// A send's level: its gain, and silent with its track when it taps
+    /// before the fader.
+    fn tap_level(score: &Score, id: &str, dst: &str, base: f64) -> [f32; 2] {
+        let gain = if crate::mixer::pre_sends(&score.raw, id).contains(dst) {
+            score.pre_send_gain(id, dst, base)
+        } else {
+            score.effective_send_gain(id, dst, base)
+        };
+        [gain; 2]
     }
-    /// An insert's fader, post-FX strip DSP, spare slots and effects. Returns
+    /// A bus for each of a track's sends into a target with buses here,
+    /// made before the track's own buses so its fader and stem can feed it.
+    fn taps(&mut self, score: &Score, id: &str, edits: &mut Vec<Edit>) {
+        for (dst, base) in crate::mixer::track_sends(&score.raw, id) {
+            let Some(&(_, top)) = self.tracks.get(&dst) else {
+                continue;
+            };
+            let level = Self::tap_level(score, id, &dst, base);
+            let tap = self.bus(Some(top), level, edits);
+            self.taps.insert((id.to_owned(), dst), (tap, level));
+        }
+    }
+    /// What a track's fader feeds (its output at unity, then its post-fader
+    /// taps) and what its stem feeds besides the fader (its pre-fader taps).
+    /// Targets without buses here are left out.
+    fn feeds(&self, score: &Score, id: &str) -> (Sends, Sends) {
+        let raw = &score.raw;
+        let mut post = vec![];
+        if let Some(&(_, top)) = self.tracks.get(&crate::mixer::track_output(raw, id)) {
+            post.push((top, 1.0));
+        }
+        let pre_sends = crate::mixer::pre_sends(raw, id);
+        let mut pre = vec![];
+        for dst in crate::mixer::track_sends(raw, id).into_keys() {
+            if let Some(&(tap, _)) = self.taps.get(&(id.to_owned(), dst.clone())) {
+                if pre_sends.contains(&dst) {
+                    pre.push((tap, 1.0));
+                } else {
+                    post.push((tap, 1.0));
+                }
+            }
+        }
+        (post, pre)
+    }
+    /// The stem's sends: its fader, then its pre-fader taps. None restores
+    /// its plain route into the fader.
+    fn stem_sends(fader: u64, pre: &Sends) -> Option<Sends> {
+        (!pre.is_empty()).then(|| [(fader, 1.0)].into_iter().chain(pre.clone()).collect())
+    }
+    /// Route a track's fader and stem into their targets and taps.
+    fn route(&mut self, score: &Score, id: &str, edits: &mut Vec<Edit>) {
+        let (post, pre) = self.feeds(score, id);
+        let (fader, _) = self.tracks[id];
+        edits.push(Edit::Sends {
+            id: fader,
+            sends: Some(post.clone()),
+        });
+        if !pre.is_empty() {
+            edits.push(Edit::Sends {
+                id: self.dsp[id].0,
+                sends: Self::stem_sends(fader, &pre),
+            });
+        }
+        self.feeds.insert(id.into(), (post, pre));
+    }
+    /// A track's fader, post-FX strip DSP, spare slots and effects. Returns
     /// the bus its sources feed, before its first effect.
     #[allow(clippy::too_many_arguments)]
     fn chain(
@@ -763,9 +899,9 @@ impl Audio {
         self.tracks.insert(id.into(), (fader, bus));
         Ok(bus)
     }
-    /// An insert's own sources on the bus before its effects: its
-    /// instruments, each channel at its level, its Samplers' channels and,
-    /// on Master, the backing.
+    /// A track's own sources on the bus before its effects: the instruments
+    /// a plain score lists on it, an instrument track's instrument or
+    /// Sampler and, on Master, the backing.
     fn sources(
         &mut self,
         score: &Score,
@@ -775,80 +911,21 @@ impl Audio {
         edits: &mut Vec<Edit>,
     ) -> Result<()> {
         let raw = &score.raw;
-        for key in names(&raw["tracks"][id]["instruments"]) {
-            let spec = &raw["instruments"][key];
-            let level = if score.channel(key) {
-                score.channel_levels(key)
-            } else {
-                [1.; 2]
-            };
-            let dest = self.bus(Some(bus), level, edits);
-            if score.channel(key) {
-                self.channels.insert(key.into(), (dest, level));
-            }
-            match spec["op"].as_str() {
-                Some("patch") => edits.push(Edit::Insert {
-                    id: dest,
-                    effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
-                }),
-                Some("native") => {
-                    ensure!(
-                        spec.get("events")
-                            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
-                        "instrument {key}: explicit events need an event-stream processor"
-                    );
-                    let p = registry
-                        .find(score, spec)
-                        .with_context(|| format!("instrument {key}"))?;
-                    if let Some(effect) = p
-                        .effect(spec, score.rate, score.horizon())
-                        .with_context(|| format!("instrument {key}"))?
-                    {
-                        edits.push(Edit::Insert { id: dest, effect })
-                    }
-                    self.instruments.insert(key.into(), (dest, p));
-                }
-                Some("sample") => self
-                    .sample(score, spec, dest, 1., edits)
-                    .with_context(|| format!("instrument {key}"))?,
-                Some("pact") => {
-                    let bundle = self
-                        .load_pact_bundle(score, spec)
-                        .with_context(|| format!("instrument {key}"))?;
-                    let events = self
-                        .pact_timeline_events(score, key, spec)
-                        .with_context(|| format!("instrument {key}"))?;
-                    let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
-                    let inst = philoop_engine::pact::PactInstrument::open(
-                        &bundle,
-                        score.rate,
-                        events,
-                        spec.get("state"),
-                        spec.get("params"),
-                        bpm,
-                    )
-                    .with_context(|| format!("instrument {key}"))?;
-                    edits.push(Edit::Insert {
-                        id: dest,
-                        effect: Box::new(inst),
-                    });
-                    self.pact_instruments.insert(key.into());
-                }
-                _ => bail!("instrument {key}: unsupported {}", spec["op"]),
-            }
+        for key in instruments_of(raw, id) {
+            self.instrument(score, registry, key, bus, edits)?;
         }
-        // Each Sampler's notes sum on its channel's own bus.
-        for key in samplers(raw, id) {
-            let level = score.channel_levels(key);
-            let channel = self.bus(Some(bus), level, edits);
-            if raw["playlist"]["samplers"][key]["swap_stereo"] == true {
+        // A Sampler's hits sum on its own bus, which swaps and inverts.
+        if raw["playlist"]["samplers"].get(id).is_some() {
+            let level = score.sampler_level(id);
+            let sampler = self.bus(Some(bus), level, edits);
+            if raw["playlist"]["samplers"][id]["swap_stereo"] == true {
                 edits.push(Edit::Insert {
-                    id: channel,
+                    id: sampler,
                     effect: patch(&crate::mixer::swap_stereo_patch(), score)
-                        .with_context(|| format!("sampler {key} swap"))?,
+                        .with_context(|| format!("sampler {id} swap"))?,
                 });
             }
-            self.channels.insert(key.into(), (channel, level));
+            self.samplers.insert(id.into(), (sampler, level));
         }
         if id != "backing" {
             return Ok(());
@@ -876,6 +953,70 @@ impl Audio {
         }
         Ok(())
     }
+    /// An instrument on its own bus into `bus`. A PACT instrument renders
+    /// every note that names it, an instrument track's own notes included.
+    fn instrument(
+        &mut self,
+        score: &Score,
+        registry: &Registry,
+        key: &str,
+        bus: u64,
+        edits: &mut Vec<Edit>,
+    ) -> Result<()> {
+        let spec = &score.raw["instruments"][key];
+        let dest = self.bus(Some(bus), [1.; 2], edits);
+        match spec["op"].as_str() {
+            Some("patch") => edits.push(Edit::Insert {
+                id: dest,
+                effect: patch(spec, score).with_context(|| format!("instrument {key}"))?,
+            }),
+            Some("native") => {
+                ensure!(
+                    spec.get("events")
+                        .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+                    "instrument {key}: explicit events need an event-stream processor"
+                );
+                let p = registry
+                    .find(score, spec)
+                    .with_context(|| format!("instrument {key}"))?;
+                if let Some(effect) = p
+                    .effect(spec, score.rate, score.horizon())
+                    .with_context(|| format!("instrument {key}"))?
+                {
+                    edits.push(Edit::Insert { id: dest, effect })
+                }
+                self.instruments.insert(key.into(), (dest, p));
+            }
+            Some("sample") => self
+                .sample(score, spec, dest, 1., edits)
+                .with_context(|| format!("instrument {key}"))?,
+            Some("pact") => {
+                let bundle = self
+                    .load_pact_bundle(score, spec)
+                    .with_context(|| format!("instrument {key}"))?;
+                let events = self
+                    .pact_timeline_events(score, key, spec)
+                    .with_context(|| format!("instrument {key}"))?;
+                let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
+                let inst = philoop_engine::pact::PactInstrument::open(
+                    &bundle,
+                    score.rate,
+                    events,
+                    spec.get("state"),
+                    spec.get("params"),
+                    bpm,
+                )
+                .with_context(|| format!("instrument {key}"))?;
+                edits.push(Edit::Insert {
+                    id: dest,
+                    effect: Box::new(inst),
+                });
+                self.pact_instruments.insert(key.into());
+            }
+            _ => bail!("instrument {key}: unsupported {}", spec["op"]),
+        }
+        Ok(())
+    }
     // Only routed native instruments create individual hits. A disconnected
     // alternative stays in the score and has no destination on a live edit.
     fn direct_voice(&self, score: &Score, key: &str) -> Result<bool> {
@@ -899,38 +1040,37 @@ impl Audio {
             });
         if kind == "clips" {
             let clip = score.clip(v)?;
-            let (bus, stop) = match v["channel"].as_str() {
-                // A Sampler note plays on its channel's bus. A sample that
+            let (bus, stop) = if v["sampler"] == true {
+                // A Sampler hit plays on its Sampler's bus. A sample that
                 // outlasts the song rings on after the end, like a release.
-                Some(channel) => {
-                    let sampler = &score.raw["playlist"]["samplers"][channel];
-                    let speed = v["speed"].as_f64().context("Sampler speed")?;
-                    let total = sampler["frames"].as_u64().context("Sampler length")?;
-                    let start = sampler["start"].as_u64().unwrap_or(0);
-                    let region_len = sampler["length"]
-                        .as_u64()
-                        .unwrap_or_else(|| total.saturating_sub(start));
-                    let bus = self.channels.get(channel).context("unknown channel")?.0;
-                    let src_rate = sampler["rate"].as_u64().map_or(score.rate, |r| r as u32);
-                    let stop = if clip.span[1] >= score.frames {
-                        clip.span[0]
-                            .saturating_add(crate::playlist::sampler_frames_at(
-                                region_len,
-                                speed.abs(),
-                                src_rate,
-                                score.rate,
-                            ))
-                            .min(score.horizon())
-                            .max(clip.span[1])
-                    } else {
-                        clip.span[1]
-                    };
-                    (bus, stop)
-                }
-                None => (
+                let sampler = &score.raw["playlist"]["samplers"][clip.track];
+                let speed = v["speed"].as_f64().context("Sampler speed")?;
+                let total = sampler["frames"].as_u64().context("Sampler length")?;
+                let start = sampler["start"].as_u64().unwrap_or(0);
+                let region_len = sampler["length"]
+                    .as_u64()
+                    .unwrap_or_else(|| total.saturating_sub(start));
+                let bus = self.samplers.get(clip.track).context("unknown Sampler")?.0;
+                let src_rate = sampler["rate"].as_u64().map_or(score.rate, |r| r as u32);
+                let stop = if clip.span[1] >= score.frames {
+                    clip.span[0]
+                        .saturating_add(crate::playlist::sampler_frames_at(
+                            region_len,
+                            speed.abs(),
+                            src_rate,
+                            score.rate,
+                        ))
+                        .min(score.horizon())
+                        .max(clip.span[1])
+                } else {
+                    clip.span[1]
+                };
+                (bus, stop)
+            } else {
+                (
                     self.tracks.get(clip.track).context("unknown track")?.1,
                     clip.span[1],
-                ),
+                )
             };
             Ok(Hit {
                 id,
@@ -984,12 +1124,15 @@ impl Audio {
                     && names(effects).all(|key| score.raw["effects"][key]["op"] == "patch")
             }),
             "dsp" => self.dsp.contains_key(id) || !self.tracks.contains_key(id),
-            "sends" => self.custom_sends || !self.tracks.contains_key(id),
+            "sends" => self.routed || !self.tracks.contains_key(id),
+            "samplers" => self.samplers.contains_key(id) || !self.tracks.contains_key(id),
+            // A PACT instrument renders its notes when it opens: a note it
+            // played, or one that now names it, needs a new one.
             "notes" => {
-                self.pact_instruments.is_empty()
-                    || score.raw["notes"][id]["instrument"]
+                !self.pact_notes.contains(id)
+                    && score.raw["notes"][id]["instrument"]
                         .as_str()
-                        .is_some_and(|inst| !self.pact_instruments.contains(inst))
+                        .is_none_or(|inst| !self.pact_instruments.contains(inst))
             }
             _ => true,
         })
@@ -1014,10 +1157,20 @@ impl Audio {
         );
         let mut edits = vec![];
         let mut active = vec![];
+        // A fader, a mute or a solo, which can silence any track. Like a
+        // fader, the level ramps without rebuilding playback.
+        let faders: BTreeSet<String> = if solo_changed {
+            self.tracks.keys().cloned().collect()
+        } else {
+            keys.iter()
+                .filter(|(kind, _)| kind == "tracks")
+                .map(|(_, id)| id.clone())
+                .collect()
+        };
         let mut changed = vec![];
-        let mut level = |key: &String| {
+        for key in &faders {
             let Some(&(fader, _)) = self.tracks.get(key) else {
-                return;
+                continue;
             };
             let value = score.levels(key);
             if self.levels[key] != value {
@@ -1028,29 +1181,69 @@ impl Audio {
                     ramp: 64,
                 });
             }
-        };
-        if solo_changed {
-            self.tracks.keys().for_each(&mut level);
-        } else {
-            for (kind, key) in keys {
-                if kind == "tracks" {
-                    level(key)
+        }
+        // A send's level, which ramps like a fader, including the pre-fader
+        // sends a mute or solo silences with their track, and a Pre switch,
+        // which moves the send's tap from the fader to the stem or back.
+        let mut leveled = vec![];
+        let mut refed = vec![];
+        if self.routed {
+            let touched: BTreeSet<&String> = faders
+                .iter()
+                .chain(
+                    keys.iter()
+                        .filter(|(kind, _)| kind == "sends")
+                        .map(|(_, id)| id),
+                )
+                .collect();
+            for id in touched {
+                if id == "backing" || !self.tracks.contains_key(id) {
+                    continue;
                 }
+                for (dst, base) in crate::mixer::track_sends(&score.raw, id) {
+                    let key = (id.clone(), dst);
+                    if let Some(&(tap, old)) = self.taps.get(&key) {
+                        let level = Self::tap_level(score, id, &key.1, base);
+                        if level != old {
+                            edits.push(Edit::Level {
+                                id: tap,
+                                level,
+                                ramp: 64,
+                            });
+                            leveled.push((key, level));
+                        }
+                    }
+                }
+                let (post, pre) = self.feeds(score, id);
+                let (fader, _) = self.tracks[id];
+                let (old_post, old_pre) = self.feeds.get(id).cloned().unwrap_or_default();
+                if old_post != post {
+                    edits.push(Edit::Sends {
+                        id: fader,
+                        sends: Some(post.clone()),
+                    });
+                }
+                if old_pre != pre {
+                    edits.push(Edit::Sends {
+                        id: self.dsp[id].0,
+                        sends: Self::stem_sends(fader, &pre),
+                    });
+                }
+                refed.push((id.clone(), (post, pre)));
             }
         }
-        // A channel's knob or light, or a solo anywhere in the rack. Like a
-        // fader, the level ramps without rebuilding playback.
-        let mut knobs = vec![];
-        if keys.iter().any(|(kind, _)| kind == "channels") {
-            for (id, (bus, old)) in &self.channels {
-                let value = score.channel_levels(id);
-                if *old != value {
-                    knobs.push((id.clone(), value));
+        // A Sampler's polarity.
+        let mut flipped = vec![];
+        for (_, id) in keys.iter().filter(|(kind, _)| kind == "samplers") {
+            if let Some(&(bus, old)) = self.samplers.get(id) {
+                let level = score.sampler_level(id);
+                if level != old {
                     edits.push(Edit::Level {
-                        id: *bus,
-                        level: value,
+                        id: bus,
+                        level,
                         ramp: 64,
                     });
+                    flipped.push((id.clone(), level));
                 }
             }
         }
@@ -1136,20 +1329,6 @@ impl Audio {
                 }
             }
         }
-        if self.custom_sends {
-            for (_, id) in keys.iter().filter(|(kind, _)| kind == "sends") {
-                if id == "backing" {
-                    continue;
-                }
-                if let Some(&(fader, _)) = self.tracks.get(id) {
-                    let sends = self.resolve_sends(score, id);
-                    edits.push(Edit::Sends {
-                        id: fader,
-                        sends: Some(sends),
-                    });
-                }
-            }
-        }
         let mut dsp_updates: Vec<(String, Option<Value>)> = vec![];
         for (_, id) in keys.iter().filter(|(kind, _)| kind == "dsp") {
             let Some((dsp_bus, old_spec)) = self.dsp.get(id) else {
@@ -1194,7 +1373,7 @@ impl Audio {
                     | "instruments"
                     | "effects"
                     | "rack"
-                    | "channels"
+                    | "samplers"
                     | "dsp"
                     | "sends"
                     | "fx_mix"
@@ -1218,9 +1397,15 @@ impl Audio {
         }
         self.engine.submit(self.revision, version, edits)?;
         self.levels.extend(changed);
-        for (id, value) in knobs {
-            if let Some(channel) = self.channels.get_mut(&id) {
-                channel.1 = value;
+        for (key, level) in leveled {
+            if let Some(tap) = self.taps.get_mut(&key) {
+                tap.1 = level;
+            }
+        }
+        self.feeds.extend(refed);
+        for (id, level) in flipped {
+            if let Some(sampler) = self.samplers.get_mut(&id) {
+                sampler.1 = level;
             }
         }
         for (id, order) in routed {
@@ -1275,38 +1460,43 @@ impl Audio {
         )?;
         Ok(())
     }
-    /// One note on its channel, as a Piano Roll plays a key or note you
-    /// click: at the channel's volume and pan and the faders of its insert
-    /// and Master, but before any effects. A Sampler plays its sample
-    /// repitched from C5 to its end. An instrument's note lasts as long as
-    /// its place in the song and adds its release. Only that instrument or
-    /// sample loads, never the whole song. False means an empty Sampler.
+    /// One note on an instrument track, as a Piano roll plays a key or note
+    /// you click: through the faders of the track, each bus its output
+    /// passes and Master, but before any effects or sends. A Sampler plays
+    /// its sample repitched from C5 to its end, with its stereo swap and
+    /// polarity. An instrument's note lasts as long as its place in the song
+    /// and adds its release. Only that instrument or sample loads, never the
+    /// whole song. False means an empty Sampler or an instrument that plays
+    /// no notes.
     pub fn note(
         &mut self,
         epoch: u64,
         score: &Score,
         registry: &Registry,
+        track: &str,
         n: &Note,
     ) -> Result<bool> {
         let list = Playlist::read(&score.raw)?;
+        let row = crate::playlist::track_row(&score.raw, track)?;
         ensure!(
-            list.channels.contains_key(&n.channel),
-            "Unknown channel {}",
-            n.channel
+            row.kind == crate::playlist::Kind::Instrument,
+            "Notes play on instrument tracks"
         );
-        let insert = list
-            .insert_of(&score.raw, &n.channel)
-            .context("That channel plays through no insert")?;
-        let channel = score.channel_levels(&n.channel);
-        let fader = score.levels(&insert);
-        let master = if insert == "backing" {
-            [1.; 2]
-        } else {
-            score.levels("backing")
-        };
+        let mut chain = [1f32; 2];
+        let mut at = track.to_owned();
+        let mut hops = 0;
+        loop {
+            let level = score.levels(&at);
+            chain = [chain[0] * level[0], chain[1] * level[1]];
+            if at == "backing" {
+                break;
+            }
+            hops += 1;
+            ensure!(hops <= crate::playlist::TRACKS + 1, "Feedback loop");
+            at = crate::mixer::track_output(&score.raw, &at);
+        }
         let pan = score.pan_balance(&serde_json::json!({"pan": f64::from(n.pan) / 100.}));
-        let level = |gain: f32| [0, 1].map(|i| pan[i] * gain * channel[i] * fader[i] * master[i]);
-        if let Some(sampler) = list.samplers.get(&n.channel) {
+        if let Some(sampler) = list.samplers.get(track) {
             // Like FL's empty Sampler, one without a sample is silent.
             let Some(take) = &sampler.take else {
                 return Ok(false);
@@ -1316,7 +1506,11 @@ impl Audio {
                 return Ok(false);
             }
             let file = score.raw["takes"][take].as_str().context("Sampler take")?;
-            let media = self.media(score, file)?;
+            let media = if sampler.swap_stereo {
+                self.media_swapped(score, file)?
+            } else {
+                self.media(score, file)?
+            };
             let spd = crate::playlist::speed_cents(
                 n.pitch,
                 sampler.pitch_cents + i32::from(n.fine_pitch),
@@ -1341,14 +1535,25 @@ impl Audio {
                 1.0
             };
             let gain = ((f64::from(n.velocity) / 127.) * norm) as f32;
+            let sign = score.sampler_level(track);
+            let pan = if sampler.swap_stereo {
+                [pan[1], pan[0]]
+            } else {
+                pan
+            };
+            let level = [0, 1].map(|i| pan[i] * gain * sign[i] * chain[i]);
             let length = crate::playlist::sampler_frames_at(
                 region_len,
                 spd,
                 sampler.sample_rate(score.rate),
                 score.rate,
             );
-            self.solo_at(epoch, source, offset, length, level(gain))?;
+            self.solo_at(epoch, source, offset, length, level)?;
             return Ok(true);
+        }
+        let spec = &score.raw["instruments"][track];
+        if !crate::playlist::plays_notes(spec) {
+            return Ok(false);
         }
         let end = n
             .tick
@@ -1357,11 +1562,10 @@ impl Audio {
         let start = crate::playlist::frame(&score.raw, score.rate, n.tick)?;
         let stop = crate::playlist::frame(&score.raw, score.rate, end)?;
         ensure!(start < stop, "That note is shorter than a frame");
-        let spec = &score.raw["instruments"][&n.channel];
         if spec["op"] == "pact" {
             let bundle = self
                 .load_pact_bundle(score, spec)
-                .with_context(|| format!("instrument {}", n.channel))?;
+                .with_context(|| format!("instrument {track}"))?;
             let dur = stop - start;
             let tail = u64::from(bundle.manifest.tail_samples)
                 .min(u64::from(score.rate) * 2)
@@ -1408,22 +1612,23 @@ impl Audio {
                     self.0.get(age as usize).copied().unwrap_or([0.0, 0.0])
                 }
             }
+            let level = [0, 1].map(|i| pan[i] * chain[i]);
             self.solo(
                 epoch,
                 Source::Voice(Arc::new(RenderedVoice(samples))),
                 total as u64,
-                level(1.),
+                level,
             )?;
             return Ok(true);
         }
         let p: Arc<dyn Processor> = match spec["op"].as_str() {
             Some("native") => registry
                 .find(score, spec)
-                .with_context(|| format!("instrument {}", n.channel))?,
-            _ => bail!("instrument {} cannot audition a single note", n.channel),
+                .with_context(|| format!("instrument {track}"))?,
+            _ => bail!("instrument {track} cannot audition a single note"),
         };
         let row = serde_json::json!({
-            "instrument": n.channel,
+            "instrument": track,
             "pitch": n.pitch,
             "fine_pitch": n.fine_pitch,
             "velocity": n.velocity,
@@ -1440,7 +1645,8 @@ impl Audio {
             score.frames,
         )?;
         let length = (stop - start).saturating_add(release);
-        self.solo(epoch, Source::Voice(sound), length, level(1.))?;
+        let level = [0, 1].map(|i| pan[i] * chain[i]);
+        self.solo(epoch, Source::Voice(sound), length, level)?;
         Ok(true)
     }
     pub fn wav(&mut self, epoch: u64, path: &Path) -> Result<()> {

@@ -163,6 +163,19 @@ struct Fence {
     link: std::sync::OnceLock<Arc<bridge::Link>>,
 }
 
+/// A newer Stop superseded this transport request. A caller following
+/// that Stop can ignore this refusal without hiding media or output errors.
+#[derive(Debug)]
+pub struct Superseded(pub &'static str);
+
+impl std::fmt::Display for Superseded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Superseded {}
+
 /// Capture epoch at user intent, before deferring any start or seek.
 #[derive(Default, Clone)]
 pub struct Stop(Arc<Fence>);
@@ -1257,7 +1270,7 @@ impl Session {
         entry: Entry,
     ) -> Result<()> {
         self.ready()?;
-        ensure!(epoch == self.stop.epoch(), "stale start");
+        ensure!(epoch == self.stop.epoch(), Superseded("stale start"));
         ensure!(
             visits.len() <= 65536
                 && visits.iter().all(|[a, b]| a < b)
@@ -1307,7 +1320,7 @@ impl Session {
     }
     pub fn audition(&mut self, epoch: u64, hit: Hit) -> Result<()> {
         self.ready()?;
-        ensure!(epoch == self.stop.epoch(), "stale start");
+        ensure!(epoch == self.stop.epoch(), Superseded("stale start"));
         let frame = hit.start;
         let visits: Arc<[[u64; 2]]> = Arc::from([[frame, hit.stop]]);
         let e = self.media.resolve(0, hit)?;
@@ -1343,7 +1356,7 @@ impl Session {
             .solo
             .is_none()
             .then(|| std::mem::take(&mut route.pins));
-        ensure!(epoch == self.stop.epoch(), "start cancelled");
+        ensure!(epoch == self.stop.epoch(), Superseded("start cancelled"));
         self.queue(Command::Start {
             epoch,
             serial,
@@ -1364,7 +1377,7 @@ impl Session {
     }
     pub fn set_repeat(&mut self, epoch: u64, repeat: bool) -> Result<()> {
         self.ready()?;
-        ensure!(epoch == self.stop.epoch(), "stale repeat");
+        ensure!(epoch == self.stop.epoch(), Superseded("stale repeat"));
         self.queue(Command::Repeat(epoch, repeat))
     }
     pub fn pull(&mut self, frames: usize) -> Result<Vec<Stereo>> {

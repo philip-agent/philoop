@@ -1,12 +1,6 @@
-//! Philoop's OAC surface host and separate FL-styled Stock UI for PACT cores
-//! (and future wrapped VST3/CLAP plugins).
-//!
-//! Architectural boundary:
-//! - Monolithic PACT faceplates (`FaceplateSpec`) and temporary Agent OAC Views
-//!   (`oac_ui::render_view`) both render directly from the plugin's mandatory
-//!   modular OAC Layer 3 `ThemeSpec` (`bundle.theme`).
-//! - Headless plugins with no `FaceplateSpec` fall back to Philoop's separate
-//!   FL-styled Stock UI below.
+//! The PACT bundle's mandatory OAC theme styles both its faceplate and
+//! temporary Agent Views. A plugin without a faceplate uses the stock UI.
+//! Dismissing the Agent View returns to the plugin's normal controls.
 use super::*;
 use crate::controls::{Knob, Light, GREEN, ORANGE};
 use oac_spec::{LayoutKind, Manifest, ParamKind, ParamSpec, ViewNode, ViewSpec};
@@ -18,7 +12,7 @@ use philoop_engine::pact::{
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-// Philoop channel/mixer surface tones.
+// Philoop track/mixer surface tones.
 const BACK: Color32 = rgb(0x272d31);
 const HEAD: Color32 = rgb(0x21272b);
 const CARD: Color32 = rgb(0x2f3539);
@@ -28,7 +22,6 @@ const PILL_ACTIVE: Color32 = rgb(0x3a4247);
 const CAPTION: Color32 = rgb(0x99a3a9);
 const INK: Color32 = rgb(0xdde3e6);
 const LIT: Color32 = rgb(0x8dff7d);
-const FX_HEAD_H: f32 = 44.;
 
 fn rgba(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
@@ -114,31 +107,48 @@ fn view_has_card_structure(node: &ViewNode) -> bool {
     }
 }
 
+/// Look up the slot on its owning strip, independently of Mixer selection.
+/// Bypassed slots still belong to the strip. Slot numbers in edits start at 1.
+fn effect_slot<'a>(
+    d: &'a Pages,
+    effect: &str,
+) -> Option<(&'a str, usize, &'a philoop::FxSlotView)> {
+    std::iter::once(("backing", &d.view.master))
+        .chain(d.view.tracks.iter().map(|t| (t.id.as_str(), &t.strip)))
+        .find_map(|(track, strip)| {
+            strip.slots.iter().enumerate().find_map(|(i, slot)| {
+                slot.as_ref()
+                    .filter(|fx| fx.id == effect)
+                    .map(|fx| (track, i + 1, fx))
+            })
+        })
+}
+
 /// Which score collection a PACT surface belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target<'a> {
-    Channel(&'a str),
-    Effect(&'a str),
+    Track(&'a str),
+    Effect { id: &'a str, owner: Option<&'a str> },
 }
 
 impl<'a> Target<'a> {
     fn id(self) -> &'a str {
         match self {
-            Target::Channel(id) | Target::Effect(id) => id,
+            Target::Track(id) | Target::Effect { id, .. } => id,
         }
     }
 
     fn cmd_field(self) -> &'static str {
         match self {
-            Target::Channel(_) => "channel",
-            Target::Effect(_) => "effect",
+            Target::Track(_) => "track",
+            Target::Effect { .. } => "effect",
         }
     }
 
     fn spec(self, d: &'a Pages) -> &'a Value {
         match self {
-            Target::Channel(id) => &d.score["instruments"][id],
-            Target::Effect(id) => &d.score["effects"][id],
+            Target::Track(id) => &d.score["instruments"][id],
+            Target::Effect { id, .. } => &d.score["effects"][id],
         }
     }
 }
@@ -157,8 +167,8 @@ pub(crate) struct State {
     bundles: HashMap<(PathBuf, String), CachedBundle>,
     /// Per-effect node search filter for raw `graph` (`edit_patch`) effects.
     graph_search: HashMap<String, String>,
-    /// PACT effect windows whose FL-style wrapper gear panel is currently expanded.
-    settings_open: HashSet<String>,
+    /// The gear belongs to one floating window, even if a track and FX share an ID.
+    settings_open: HashSet<Win>,
 }
 
 impl State {
@@ -208,10 +218,7 @@ fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
     out
 }
 
-/// Resolved UI mode for a PACT plugin window:
-/// - `Monolithic`: plugin's own deterministic bespoke faceplate (`bundle.ui`)
-/// - `Stock`: Philoop's separate FL Stock UI for headless plugins (no `bundle.ui`)
-/// - `AgentOac`: temporary focused micro-surface pushed by an AI agent via OAC `plugin_view`
+/// Which controls to draw in a PACT instrument or effect window.
 enum SurfaceMode {
     Monolithic(Box<FaceplateSpec>),
     Stock,
@@ -234,7 +241,7 @@ fn resolve_mode(ui: Option<&FaceplateSpec>, spec: &Value) -> SurfaceMode {
 impl Studio {
     /// FL Studio Fruity Wrapper gear toggle placed immediately right of the
     /// window's `▸` menu arrow. Lit bright green when wrapper settings are open.
-    pub(super) fn wrapper_gear_tool(
+    fn wrapper_gear_tool(
         &mut self,
         bar: &mut TitleBar,
         probe_key: &str,
@@ -287,13 +294,7 @@ impl Studio {
 
     /// Compact FL wrapper action button (used for `"Save to Library…"` inside
     /// the expanded gear panel of PACT instrument and effect windows).
-    pub(super) fn wrapper_save_button(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        probe_key: &str,
-        tip: &str,
-    ) -> bool {
+    fn wrapper_save_button(&mut self, ui: &mut Ui, rect: Rect, probe_key: &str, tip: &str) -> bool {
         let resp = target(ui, rect, ("wrapper-save", probe_key)).on_hover_text(tip);
         self.pages.probe(probe_key, rect.center());
         let p = ui.painter();
@@ -325,7 +326,93 @@ impl Studio {
         resp.clicked()
     }
 
-    /// Render a PACT channel or effect surface flush edge-to-edge inside
+    /// Common title-bar tools and Library action. The plugin fills the window
+    /// unless the musician has expanded the settings for this particular window.
+    pub(super) fn wrapper_header(
+        &mut self,
+        ui: &mut Ui,
+        bar: &mut TitleBar,
+        target: Target<'_>,
+        name: &str,
+    ) -> Option<Rect> {
+        let id = target.id();
+        let (window, kind, glyph, tip) = match target {
+            Target::Track(_) => (
+                Win::Instrument(id.into()),
+                "instrument",
+                ph::SLIDERS_HORIZONTAL,
+                "Wrapper settings (Cut, Swing, Save to Library)",
+            ),
+            Target::Effect { .. } => (
+                Win::Effect(id.into()),
+                "effect",
+                ph::WAVEFORM,
+                "Wrapper settings (effect bypass, wet/dry mix, Save to Library)",
+            ),
+        };
+        let was_open = self.fl.plugins.settings_open.contains(&window);
+        let mut open = was_open;
+        if self.wrapper_gear_tool(bar, &format!("{kind}-gear-{id}"), open, tip) {
+            open = !open;
+        }
+        let mut save = false;
+        bar.menu(|ui| {
+            let button = ui.button("Save to Library…");
+            self.pages
+                .probe(&format!("{kind}-menu-save-{id}"), button.rect.center());
+            if button.clicked() {
+                save = true;
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut open, "Wrapper settings").changed() {
+                ui.close_menu();
+            }
+        });
+        if open != was_open {
+            if open {
+                self.fl.plugins.settings_open.insert(window);
+            } else {
+                self.fl.plugins.settings_open.remove(&window);
+            }
+        }
+        let head = open.then(|| {
+            let body = ui.max_rect();
+            let height = if matches!(target, Target::Track(_)) {
+                46.
+            } else {
+                44.
+            };
+            let head = Rect::from_min_size(body.min, vec2(body.width(), height));
+            let p = ui.painter();
+            p.block(head, 0, HEAD);
+            // Give the mix and bypass controls room at the minimum window width.
+            let mut left = head.left() + 8.;
+            if head.width() >= 282. || matches!(target, Target::Track(_)) {
+                let badge = Rect::from_min_size(pos2(left, head.center().y - 17.), vec2(34., 34.));
+                p.block(badge, 3, rgb(0x2f363b));
+                p.label(badge.center(), Align2::CENTER_CENTER, glyph, 20., LIT);
+                left = badge.right() + 8.;
+            }
+            let save_r = Rect::from_min_size(pos2(left, head.center().y - 11.), vec2(104., 22.));
+            save |= self.wrapper_save_button(
+                ui,
+                save_r,
+                &format!("pact-save-{id}"),
+                &format!("Save {name} to your Philoop Library"),
+            );
+            head
+        });
+        if save {
+            let save_target = match target {
+                Target::Track(_) => SavePluginTarget::Track(id.into()),
+                Target::Effect { .. } => SavePluginTarget::Effect(id.into()),
+            };
+            self.open_save_plugin_prompt(save_target, name.to_owned());
+        }
+        head
+    }
+
+    /// Render a PACT instrument or effect surface flush edge-to-edge inside
     /// `canvas_rect`:
     /// - Monolithic faceplate: full-bleed plugin chassis gradient + bespoke layout
     /// - Agent OAC View: full-bleed plugin-themed canvas + integrated top bar + balanced module bay
@@ -376,8 +463,8 @@ impl Studio {
         // Telemetry snapshot (stereo live level fed into any Meter telemetry key).
         let mut telemetry: BTreeMap<String, Vec<f32>> = BTreeMap::new();
         let levels = match target {
-            Target::Channel(cid) => self.fl_level_channel(cid),
-            Target::Effect(_) => self.fl_level_insert(&self.fl.insert),
+            Target::Track(id) => self.fl_level_track(id),
+            Target::Effect { owner, .. } => owner.map_or([0.; 2], |id| self.fl_level_track(id)),
         };
         for t in &manifest.telemetry {
             if t.kind == oac_spec::TelemetryKind::Meter {
@@ -691,7 +778,7 @@ impl Studio {
     }
 
     /// Philoop's separate FL-styled Stock UI: used whenever a plugin ships no
-    /// modular View or when Stock UI is chosen. Uses native Philoop `Knob`s and
+    /// custom interface. Uses native Philoop `Knob`s and
     /// grouped parameter cards, completely decoupled from OAC/PACT specs.
     fn render_stock_ui(
         &mut self,
@@ -911,18 +998,10 @@ impl Studio {
         let Some(spec) = d.score["effects"].get(id) else {
             return;
         };
-        let slot_info = d.view.mixer.iter().find_map(|m| {
-            m.slots.iter().enumerate().find_map(|(i, slot)| {
-                slot.as_ref()
-                    .filter(|fx| fx.id == id)
-                    .map(|fx| (m.key.clone(), m.name.clone(), i + 1, fx.enabled, fx.mix))
-            })
-        });
-        let insert_title = slot_info
-            .as_ref()
-            .map(|(_, name, _, _, _)| name.clone())
-            .unwrap_or_else(|| "Mixer".into());
-        bar.title(format!("{id} ({insert_title})"));
+        let slot_info = effect_slot(d, id);
+        let owner = slot_info.map(|(track, _, _)| track);
+        let title = owner.map_or_else(|| "Mixer".into(), |track| track_name(d, track));
+        bar.title(format!("{id} ({title})"));
 
         let body = ui.max_rect();
         if spec["op"] == "pact" {
@@ -934,72 +1013,10 @@ impl Studio {
                         .and_then(|root| self.fl.plugins.display_name(root, rel))
                 })
                 .unwrap_or_else(|| id.to_owned());
-            let mut open = self.fl.plugins.settings_open.contains(id);
-            if self.wrapper_gear_tool(
-                bar,
-                &format!("effect-gear-{id}"),
-                open,
-                "Wrapper settings (effect bypass, wet/dry mix, Save to Library)",
-            ) {
-                open = !open;
-                if open {
-                    self.fl.plugins.settings_open.insert(id.to_owned());
-                } else {
-                    self.fl.plugins.settings_open.remove(id);
-                }
-            }
-            let mut save_clicked = false;
-            let mut toggle_settings = false;
-            bar.menu(|ui| {
-                let save_btn = ui.button("Save to Library…");
-                self.pages
-                    .probe(&format!("effect-menu-save-{id}"), save_btn.rect.center());
-                if save_btn.clicked() {
-                    save_clicked = true;
-                    ui.close_menu();
-                }
-                let mut checked = open;
-                if ui.checkbox(&mut checked, "Wrapper settings").changed() {
-                    toggle_settings = true;
-                    ui.close_menu();
-                }
-            });
-            if toggle_settings {
-                open = !open;
-                if open {
-                    self.fl.plugins.settings_open.insert(id.to_owned());
-                } else {
-                    self.fl.plugins.settings_open.remove(id);
-                }
-            }
-            let canvas = if open {
-                let head = Rect::from_min_size(body.min, vec2(body.width(), FX_HEAD_H));
+            let target = Target::Effect { id, owner };
+            let canvas = if let Some(head) = self.wrapper_header(ui, bar, target, &default_name) {
                 let p = ui.painter().clone();
-                p.block(head, 0, HEAD);
-                let badge = Rect::from_min_size(head.min + vec2(8., 5.), vec2(34., 34.));
-                p.block(badge, 3, rgb(0x2f363b));
-                p.label(
-                    badge.center(),
-                    Align2::CENTER_CENTER,
-                    ph::WAVEFORM,
-                    20.,
-                    LIT,
-                );
-
-                let save_r = Rect::from_min_size(
-                    pos2(badge.right() + 8., head.center().y - 11.),
-                    vec2(104., 22.),
-                );
-                if self.wrapper_save_button(
-                    ui,
-                    save_r,
-                    &format!("pact-save-{id}"),
-                    &format!("Save {default_name} to your Philoop Library"),
-                ) {
-                    save_clicked = true;
-                }
-
-                if let Some((track_key, _, slot_num, enabled, mix)) = slot_info.as_ref() {
+                if let Some((track_key, slot_num, fx)) = slot_info {
                     let y = head.top() + 17.;
                     let right = head.right() - 12.;
                     let slot_r = Rect::from_min_size(pos2(right - 44., y - 9.), vec2(44., 18.));
@@ -1025,7 +1042,7 @@ impl Studio {
                             CAPTION,
                         );
                     }
-                    let lit = Light::new(*enabled)
+                    let lit = Light::new(fx.enabled)
                         .probe(&format!("effect-light-{id}"))
                         .show(ui, Id::new(("effect-light", id)), light_r);
                     if lit.toggle {
@@ -1033,11 +1050,11 @@ impl Studio {
                             "op": "route_effect",
                             "track": track_key,
                             "slot": slot_num,
-                            "connected": !enabled
+                            "connected": !fx.enabled
                         }));
                     }
                     let title = format!("{id} mix");
-                    let live = Knob::mix(&title, *mix)
+                    let live = Knob::mix(&title, fx.mix)
                         .probe(&format!("effect-mix-{id}"))
                         .show(ui, Id::new(("effect-mix", id)), mix_r);
                     self.fl_control_menu(
@@ -1063,10 +1080,7 @@ impl Studio {
             } else {
                 body
             };
-            if save_clicked {
-                self.open_save_plugin_prompt(SavePluginTarget::Effect(id.to_owned()), default_name);
-            }
-            self.pact_surface(ui, s, d, Target::Effect(id), canvas);
+            self.pact_surface(ui, s, d, target, canvas);
             return;
         }
 
@@ -1173,7 +1187,7 @@ impl Studio {
                     let response = ui.add(DragValue::new(&mut value).speed(0.01));
                     self.pages
                         .probe(&format!("node-{id}-{key}"), response.rect.center());
-                    if let Some(value) = channel::released(&response, value) {
+                    if let Some(value) = instrument::released(&response, value) {
                         self.fl_edit(json!({"op":"arrange","edits":[
                             {"path":["effects",id,"graph","nodes",key,"value"],"value":value}
                         ]}));

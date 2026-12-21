@@ -57,18 +57,35 @@ fn signature(v: &Value) -> Result<String> {
     digest(&json!([p, v["files"]]))
 }
 
-/// Mix a bank of pre-fader stems as the song does: each insert's stem at
-/// its fader, summed pairwise. Like FL Studio's Master, `backing` adds its
-/// own stem to that sum and its fader scales the whole mix.
+/// Mix a bank of pre-fader stems as a song without buses or sends does:
+/// each track's stem at its fader, summed pairwise. Like FL Studio's
+/// Master, `backing` adds its own stem to that sum and its fader scales the
+/// whole mix.
 pub fn mix_graph(controls: &Value) -> Result<Value> {
+    mix_graph_with(controls, crate::mixer::PanLaw::Triangular)
+}
+
+fn score_pan_law(score: &Value) -> crate::mixer::PanLaw {
+    if score.get("playlist").is_some() {
+        score["playlist"]
+            .get("pan_law")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or(crate::mixer::PanLaw::Circular)
+    } else {
+        crate::mixer::PanLaw::Triangular
+    }
+}
+
+fn mix_graph_with(controls: &Value, pan_law: crate::mixer::PanLaw) -> Result<Value> {
     let c: BTreeMap<_, _> = object(controls)?.iter().collect();
     ensure!(
         !c.is_empty() && c.len() <= 128,
         "expected 1..128 stereo stems"
     );
-    let score = Score::load(
+    let mut score = Score::load(
         json!({"score":{"tracks":controls},"rate":48000,"frames":1,"layout":{"tracks":{}},"output":"score/mix"}),
     )?;
+    score.pan_law = pan_law;
     let mut nodes = json!({});
     let mut outputs = vec![];
     for channel in 0..2 {
@@ -318,7 +335,9 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
         );
         if op == "mix_sync" {
             let c = tracks(&v)?;
-            return Ok(json!({"controls":c,"graph":mix_graph(&c)?}));
+            return Ok(
+                json!({"controls":c,"graph":mix_graph_with(&c, score_pan_law(&v["score"]))?}),
+            );
         }
         let start = bank["start"].as_u64().context("bank start")?;
         let stop = bank["stop"].as_u64().context("bank stop")?;
@@ -346,8 +365,13 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 .is_none_or(Vec::is_empty),
             "Master's effects act on the whole mix. Use preview or export instead of a bank."
         );
+        // Each stem plays straight into Master's sum.
+        ensure!(
+            !crate::mixer::routed(&v["score"]),
+            "Buses and sends mix tracks into each other. Use preview or export instead of a bank."
+        );
         let c = tracks(&v)?;
-        let graph = mix_graph(&c)?;
+        let graph = mix_graph_with(&c, score_pan_law(&v["score"]))?;
         let out = Path::new(string(r, "out")?);
         let mut file = NamedTempFile::new_in(root(out)?)?;
         let channels = object(&c)?.len() * 2;

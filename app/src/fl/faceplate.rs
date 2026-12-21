@@ -1,11 +1,6 @@
-//! Deterministic GPU-rendered monolithic faceplate engine for PACT plugins
-//! (`pact_spec::FaceplateSpec`).
-//!
-//! Unlike OAC (which is host-themed and managed dynamically by AI agents), a
-//! PACT monolithic faceplate owns its full visual identity — gradient chassis,
-//! recessed glossy screens with live reactive curves, bespoke hardware/neon/
-//! vintage knobs, LEDs, and typography — rendered directly in Philoop's `egui`
-//! canvas at 120 FPS with zero OS WebView airspace glitches.
+//! PACT faceplates and temporary Agent Views share the bundle's OAC theme.
+//! The host paints the window background. Here the plugin's faceplate lays
+//! out its header, controls, displays and live meters on that canvas.
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout,
     Margin, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,

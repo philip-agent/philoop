@@ -107,12 +107,8 @@ fn grid<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Grid, D::Error> {
         .map_err(serde::de::Error::custom)
 }
 
-/// A Playlist song as FL Studio's windows show it. `view` holds the Channel
-/// rack in order, the patterns with their automatic lengths, the pattern
-/// clips on their Playlist tracks, the named or muted Playlist tracks, the
-/// mixer (Master, then the inserts), the markers in ticks and the audio
-/// clips on their Playlist tracks, with each pattern clip's frames and
-/// miniature. The song's `tracks` are its mixer strips, with the waveforms.
+/// The score projection shared by the Playlist, Piano roll and Mixer.
+/// The song's timeline tracks also hold the audio waveforms.
 #[derive(Deserialize)]
 #[serde(try_from = "PageProjection")]
 pub struct Pages {
@@ -161,9 +157,9 @@ pub struct Region {
     pub end: u64,
 }
 
-/// A mixer strip of a Playlist song: Master, then the inserts by number,
+/// A mixer strip of a Playlist song: Master, then tracks in Playlist order,
 /// with the notes and audio clips that play through it.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Track {
     pub id: String,
     pub name: String,

@@ -54,8 +54,8 @@ impl Monitor {
         state["pending"] = json!(self.pending.len());
         state["gesture"] = json!(self.gesture.as_ref().map(|g| &g.0));
         state["stopped"] = json!(self.stopped);
-        // The Mixer's meters and the Channel rack's lights, as FL Studio
-        // shows them: each side's loudest sample since the last response.
+        // The meters on the track headers and Mixer strips: each side's
+        // loudest sample since the last response, by track and Master.
         state["levels"] = json!(self.session.levels());
         if self.stopped {
             state["playing"] = json!(false);
@@ -94,31 +94,22 @@ impl Desk {
         let op = field(cmd, "op")?;
         let path = self.path()?.to_owned();
         if op == "start_monitor" {
+            for k in cmd.as_object().into_iter().flat_map(|m| m.keys()) {
+                ensure!(
+                    matches!(k.as_str(), "op" | "token" | "visits" | "repeat"),
+                    "Unexpected field {k} for start_monitor. It takes visits and optional repeat."
+                );
+            }
             self.check_monitor_replacement()?;
             let mut session = music::Session::open_native(&path, "agent", music::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
+            // Play starts at the first visit at once, like a DAW: effects
+            // start fresh and instruments strike the notes sounding there.
             let mut play = json!({"op":"play","epoch":state["epoch"]});
-            if let Some(pattern) = cmd.get("pattern") {
-                // Pattern mode loops one MIDI clip on its own, as the
-                // desktop does with a clip open.
-                ensure!(
-                    cmd.get("visits").is_none(),
-                    "A pattern loops on its own. Omit visits."
-                );
-                let pattern = pattern.as_str().context("Expected a pattern ID")?;
-                session.prepare_pattern(
-                    pattern,
-                    128,
-                    music::Output::Manual,
-                    music::Registry::default(),
-                )?;
-                play["repeat"] = json!(true);
-            } else {
-                session.prepare(128, music::Output::Manual, music::Registry::default())?;
-                play["visits"] = cmd["visits"].clone();
-                play["repeat"] = json!(cmd["repeat"] == true);
-            }
+            session.prepare(128, music::Output::Manual, music::Registry::default())?;
+            play["visits"] = cmd["visits"].clone();
+            play["repeat"] = json!(cmd["repeat"] == true);
             session.command(play)?;
             session.monitor_head()?;
             let mut result = json!({});

@@ -2,7 +2,7 @@
 //! Stop bypasses both queues, including during cold open and output admission.
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui;
-use philoop_music::{Output, Session, Stop, Voice};
+use philoop_music::{Output, Session, Stop, Superseded, Voice};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -57,12 +57,12 @@ pub struct Control {
     /// The last Play or move of the song position. A status from before
     /// the worker took it still shows the old position.
     pub moved: u64,
-    /// What the session was last asked to have on standby.
-    standby: Option<Option<String>>,
+    /// Each open song needs just one standby request.
+    standby_sent: bool,
     save_serial: u64,
 }
 
-type Inspect = Box<dyn FnOnce(&mut Session) + Send>;
+type Inspect = Box<dyn FnOnce(&mut Worker) + Send>;
 
 struct Request {
     input: Value,
@@ -96,9 +96,7 @@ pub struct Update {
     pub saved: Option<Instant>,
     pub confirmed: Vec<String>,
     pub drafts: Value,
-    /// While playing, the loudest sample of Master, each insert and each
-    /// channel since the last update, for the Mixer's meters and the
-    /// Channel rack's lights.
+    /// Stereo peaks per track and Master since the last update.
     pub levels: Option<philoop_music::Levels>,
 }
 
@@ -144,7 +142,7 @@ impl Control {
             blocked: false,
             ready: false,
             moved: 0,
-            standby: None,
+            standby_sent: false,
             save_serial: 0,
         }
     }
@@ -178,13 +176,10 @@ impl Control {
     pub fn stop(&self) {
         self.stop.stop();
     }
-    /// Like a DAW, have the song, or the pattern PAT loops, ready while
-    /// stopped, so Play starts at once. Only a change is sent.
-    pub fn standby(&mut self, pattern: Option<String>) {
-        if self.standby.as_ref() != Some(&pattern)
-            && self.send(json!({"op":"standby","pattern":pattern})).is_ok()
-        {
-            self.standby = Some(pattern);
+    /// The audio worker opens the output once for this song.
+    pub fn standby(&mut self) {
+        if !self.standby_sent && self.send(json!({"op":"standby"})).is_ok() {
+            self.standby_sent = true;
         }
     }
     pub fn epoch(&self) -> u64 {
@@ -195,6 +190,13 @@ impl Control {
     }
     #[cfg(test)]
     pub fn block_for_test(&self, block: impl FnOnce() + Send + 'static) {
+        self.on_worker(Box::new(move |_| block()));
+    }
+    #[cfg(test)]
+    pub fn before_start_for_test(&self, block: impl FnOnce() + Send + 'static) {
+        self.on_worker(Box::new(move |w| w.before_start = Some(Box::new(block))));
+    }
+    fn on_worker(&self, inspect: Inspect) {
         self.tx
             .send(Request {
                 input: Value::Null,
@@ -202,7 +204,7 @@ impl Control {
                 generation: 0,
                 serial: 0,
                 sent: Instant::now(),
-                inspect: Some(Box::new(move |_| block())),
+                inspect: Some(inspect),
             })
             .unwrap()
     }
@@ -211,18 +213,9 @@ impl Control {
         inspect: impl FnOnce(&mut Session) -> R + Send + 'static,
     ) -> R {
         let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(Request {
-                input: Value::Null,
-                epoch: 0,
-                generation: 0,
-                serial: 0,
-                sent: Instant::now(),
-                inspect: Some(Box::new(move |s| {
-                    let _ = tx.send(inspect(s));
-                })),
-            })
-            .unwrap();
+        self.on_worker(Box::new(move |w| {
+            let _ = tx.send(inspect(&mut w.session));
+        }));
         rx.recv_timeout(Duration::from_secs(30))
             .unwrap_or_else(|err| {
                 let errors: Vec<_> = self.events.try_iter().filter_map(|u| u.error).collect();
@@ -257,8 +250,10 @@ struct Worker {
     generation: u64,
     serial: u64,
     route: Option<u64>,
-    /// The song, or the pattern PAT loops, to have on standby once stopped.
-    standby: Option<Option<String>>,
+    /// A standby request waiting for the current route to stop.
+    standby: bool,
+    #[cfg(test)]
+    before_start: Option<Box<dyn FnOnce() + Send>>,
     // A release can have an empty diff against the last transient.
     touched: BTreeSet<(String, String)>,
     created: Vec<String>,
@@ -274,7 +269,9 @@ impl Worker {
             generation: 0,
             serial: 0,
             route: None,
-            standby: None,
+            standby: false,
+            #[cfg(test)]
+            before_start: None,
             touched: BTreeSet::new(),
             created: vec![],
         }
@@ -290,26 +287,14 @@ impl Worker {
         self.settle_standby();
     }
 
-    /// Like a DAW, keep the output open and the song, or the pattern PAT
-    /// loops, loaded while stopped, so Play starts at once. A failure
-    /// waits for Play to report it.
+    /// Keep the output and song mix ready while stopped. A failure waits
+    /// for Play to report it.
     fn settle_standby(&mut self) {
-        if self.route.is_some() {
-            return;
+        if self.route.is_none() && std::mem::take(&mut self.standby) && !self.session.prepared() {
+            let _ = self
+                .session
+                .prepare(128, self.output, philoop_music::Registry::default());
         }
-        let Some(pattern) = self.standby.take() else {
-            return;
-        };
-        let registry = philoop_music::Registry::default();
-        let _ = match pattern.as_deref() {
-            Some(p) if !self.session.prepared() || self.session.looping() != Some(p) => {
-                self.session.prepare_pattern(p, 128, self.output, registry)
-            }
-            None if !self.session.prepared() || self.session.looping().is_some() => {
-                self.session.prepare(128, self.output, registry)
-            }
-            _ => Ok(()),
-        };
     }
 
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
@@ -364,15 +349,6 @@ impl Worker {
                         }
                         req = after;
                     }
-                    // Only the latest standby matters.
-                    while req.input["op"] == "standby" {
-                        let Ok(after) = rx.try_recv() else { break };
-                        if after.input["op"] != "standby" {
-                            next = Some(after);
-                            break;
-                        }
-                        req = after;
-                    }
                     // The song position goes where it was moved last, so
                     // a drag on the ruler never falls behind the pointer.
                     while req.input["jump"] == true {
@@ -384,7 +360,7 @@ impl Worker {
                         req = after;
                     }
                     if let Some(inspect) = req.inspect {
-                        inspect(&mut self.session);
+                        inspect(&mut self);
                         continue;
                     }
                     self.serial = req.serial;
@@ -509,7 +485,7 @@ impl Worker {
     }
 
     // Like FL Studio's Piano Roll, play a clicked key or note through its
-    // channel. Only while stopped, so a click never replaces the song, and
+    // track. Only while stopped, so a click never replaces the song, and
     // never after the Stop that followed the click.
     fn play_note(&mut self, input: &Value, epoch: u64) -> Result<()> {
         if input["reference_epoch"] != epoch
@@ -518,12 +494,15 @@ impl Worker {
         {
             return Ok(());
         }
+        let track = input["track"]
+            .as_str()
+            .context("Missing instrument track")?;
         let note = serde_json::from_value(input["note"].clone()).context("Invalid note")?;
         // Load only that instrument or sample, never the whole song.
         self.session.prepare_audition(128, self.output)?;
         if self.stop.epoch() == epoch {
             let registry = philoop_music::Registry::default();
-            self.session.audition_note(epoch, &note, &registry)?;
+            self.session.audition_note(epoch, track, &note, &registry)?;
         }
         Ok(())
     }
@@ -546,7 +525,7 @@ impl Worker {
             );
         }
         if op == "standby" {
-            self.standby = Some(input["pattern"].as_str().map(Into::into));
+            self.standby = true;
             self.settle_standby();
             return Ok(());
         }
@@ -578,20 +557,7 @@ impl Worker {
             }
             if op == "play_file" {
                 self.session.prepare_audition(128, self.output)?;
-            } else if let Some(pattern) = input["pattern"].as_str() {
-                // Like FL Studio's pattern mode (PAT), the pattern loops through
-                // the normal mixer. An open output stays open.
-                if !self.session.prepared() || self.session.looping() != Some(pattern) {
-                    self.session
-                        .prepare_pattern(
-                            pattern,
-                            128,
-                            self.output,
-                            philoop_music::Registry::default(),
-                        )
-                        .context("Cannot play that pattern")?;
-                }
-            } else if !self.session.prepared() || self.session.looping().is_some() {
+            } else if !self.session.prepared() {
                 self.session
                     .prepare(128, self.output, philoop_music::Registry::default())
                     .context("Cannot start song playback")?;
@@ -601,16 +567,24 @@ impl Worker {
             }
             let mut cmd = input;
             cmd["epoch"] = json!(epoch);
-            match cmd["op"].as_str().unwrap() {
+            #[cfg(test)]
+            if let Some(block) = self.before_start.take() {
+                block();
+            }
+            let start = match cmd["op"].as_str().unwrap() {
                 "play_file" => self.session.audition_wav(
                     epoch,
                     Path::new(cmd["path"].as_str().context("Invalid WAV path")?),
-                )?,
-                _ => {
-                    self.session.command(cmd)?;
-                }
-            }
-            return Ok(());
+                ),
+                _ => self.session.command(cmd).map(drop),
+            };
+            // Stop bypasses this queue and can win during WAV loading or
+            // route preparation. A refused start must not invalidate the
+            // next Play. Other errors still matter even after Stop.
+            return match start {
+                Err(e) if e.is::<Superseded>() => Ok(()),
+                result => result,
+            };
         }
         ensure!(
             self.generation == generation,

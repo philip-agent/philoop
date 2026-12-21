@@ -130,11 +130,11 @@ fn double_wav_plays_and_erase_leaves_the_other_takes_audible() {
     let path = d.dir.path().join("double.wav");
     // A float64 WAV dropped on the Playlist becomes an audio clip there,
     // a verified copy playing into Master.
-    let playlist = d.on(&crate::windows::Win::Playlist);
+    let playlist = d.below_tracks();
     d.files(Some(playlist), std::slice::from_ref(&path), true);
     d.saved();
-    d.wait(|a| a.song.as_ref().unwrap().tracks[0].clips.len() == 1 && !a.reloading);
-    let id = d.app.song.as_ref().unwrap().tracks[0].clips[0].id.clone();
+    d.wait(|a| a.song.as_ref().unwrap().tracks.len() == 5 && !a.reloading);
+    let id = d.app.song.as_ref().unwrap().tracks[4].clips[0].id.clone();
     d.space();
     let mixed = d.pull(128);
     for (new, old) in mixed.iter().zip(&original) {
@@ -163,14 +163,14 @@ fn missing_erase_hit_never_partially_removes_a_clip() {
     let mut d = Desktop::open("basic", Output::Manual);
     let before = d.status()["token"].clone();
     d.app.fl_edit(json!({"op":"arrange","edits":[
-        {"path":["playlist","patterns","keys","events","absent"]},
+        {"path":["playlist","patterns","keys.1","events","absent"]},
         {"path":["clips","moving"]}
     ]}));
     d.wait(|a| !a.pages.failed.is_empty() && !a.pending());
     assert_eq!(d.status()["token"], before);
     let score = d.inspect(|s| s.snapshot()["score"].clone());
     assert!(score["clips"]["moving"].is_object());
-    assert!(score["playlist"]["patterns"]["keys"]["events"]["hit"].is_object());
+    assert!(score["playlist"]["patterns"]["keys.1"]["events"]["hit"].is_object());
 }
 
 #[test]
@@ -193,7 +193,6 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         .unwrap();
         let mut d = Desktop { app, dir };
         d.wait(|a| !a.opening());
-        d.app.fl.mode = crate::fl::Mode::Song;
         d
     };
     let hear = |d: &mut Desktop| {
@@ -218,7 +217,11 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
     super::fixture::write_sound(&keys, "Keys").unwrap();
     let first = request(
         &mut agent,
-        json!({"op":"add_channel","token":first["token"],"file":keys}),
+        json!({"op":"add_track","kind":"instrument","token":first["token"],"file":keys}),
+    );
+    let first = request(
+        &mut agent,
+        json!({"op":"add_clip","track":"keys","tick":0,"token":first["token"]}),
     );
     let wav = dir.path().join("pulse.wav");
     std::fs::write(
@@ -245,10 +248,8 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         &mut agent,
         json!({"op":"edit","token":imported["token"],"edits":[
             {"path":["clips",id,"span"],"value":[{"beat":beat},500]},
-            {"path":["playlist","patterns","pattern-1","events","later"],
-             "value":{"channel":"keys","tick":60,"duration":240,"velocity":86,"pitch":64}},
-            {"path":["playlist","placements","pattern-1.1"],
-             "value":{"pattern":"pattern-1","tick":0,"track":2}}
+            {"path":["playlist","patterns","keys.1","events","later"],
+             "value":{"tick":60,"duration":240,"velocity":86,"pitch":64}}
         ]}),
     );
     let mut d = open(dir);
@@ -260,7 +261,7 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         &mut agent,
         json!({"op":"edit","token":saved["token"],"edits":[
             neutral,
-            {"path":["playlist","patterns","pattern-1","events","later","pitch"],"value":69}
+            {"path":["playlist","patterns","keys.1","events","later","pitch"],"value":69}
         ]}),
     );
     d.wait(|a| !a.reloading && a.song.as_ref().unwrap().token == mixed["token"]);

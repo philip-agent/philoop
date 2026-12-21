@@ -1,5 +1,7 @@
-//! New songs. A new Playlist song is FL Studio's empty project. A plain
-//! score without a Playlist, for the agent and the library, starts empty.
+//! New songs. A new Playlist song is FL Studio's empty project in track form:
+//! one instrument track named Sampler holding an empty Sampler, and Master.
+//! A plain score without a Playlist, for the agent and the library, starts
+//! empty.
 use super::*;
 const RATE: u32 = 48000;
 /// Like an empty FL Studio project, a new Playlist song starts at 140 BPM,

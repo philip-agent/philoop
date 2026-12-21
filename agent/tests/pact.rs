@@ -1,12 +1,13 @@
 //! End-to-end headless `philoop-agent` / MCP regression tests for PACT + OAC:
 //! - `pact_compile` (success + structured JSON diagnostics on invalid source)
-//! - `add_channel` with inline `pact_source` (polyphonic synth pinned under `Plugins/`)
-//! - Piano roll notes + pattern placement + audible `preview` render
+//! - `add_track` with inline `pact_source` (polyphonic synth on its own instrument track, pinned under `Plugins/`)
+//! - Piano roll notes in a clip on that track + audible `preview` render
 //! - `add_effect` with inline `pact_source` on Master + audible effect change
 //! - `plugin_inspect` (OAC manifest, params, state, views, stock_ui)
 //! - `plugin_set` (validated parameter updates + rejection of unknown keys)
 //! - `plugin_tool` (semantic AI tool invocation with JSON args + atomic persistence)
-//! - `plugin_view` (custom just-in-time OAC ViewSpec + `stock: true` fallback)
+//! - `plugin_view` (custom just-in-time OAC ViewSpec + `clear: true` back to the faceplate)
+//! - `save_plugin` (User Library save with baked state, export, reload in a fresh song)
 //! - Atomic `undo` / `redo`
 //! - Cross-folder `.phlp` portability (`save_workspace` -> reopen on clean `Desk` -> bit-identical render!)
 use anyhow::Result;
@@ -91,29 +92,32 @@ fn a_plugin_knob_saves_without_rendering_the_song() -> Result<()> {
     let song = dir.path().join("knob.phlp");
     let mut view = desk.request(&json!({"op": "new", "path": song, "bpm": 120}), false)?;
     view = desk.request(
-        &json!({"op": "add_channel", "token": tok(&view), "pact_source": SYNTH_SRC, "name": "Acid Sub"}),
+        &json!({"op": "add_track", "token": tok(&view), "kind": "instrument",
+            "pact_source": SYNTH_SRC, "name": "Acid Sub"}),
         false,
     )?;
-    let channel = view["id"].as_str().unwrap().to_owned();
+    let track = view["id"].as_str().unwrap().to_owned();
     // Master gets an effect that blows up half a bar in. The mix builds,
-    // and only playing or rendering that far meets it.
+    // and only playing or rendering that far meets it. A new song's Master
+    // has no row of its own yet, so the edit writes the row.
+    assert!(view["score"]["tracks"].get("backing").is_none());
     view = desk.request(
         &json!({"op": "arrange", "token": tok(&view), "edits": [
             {"path": ["effects", "late"], "value": {"op": "patch", "graph": {"nodes": {
                 "x": {"op": "control", "value": 0.0, "events": [{"frame": 48000, "value": 1e30}]},
                 "y": {"op": "mul", "a": "x", "b": "x"}}, "outputs": ["y", "y"]}}},
-            {"path": ["tracks", "backing", "effects"], "value": ["late"]}
+            {"path": ["tracks", "backing"], "value": {"effects": ["late"]}}
         ]}),
         false,
     )?;
     assert!(desk.preview(tok(&view), &json!([0, 96000])).is_err());
     view = desk.request(
-        &json!({"op": "plugin_set", "token": tok(&view), "channel": channel,
+        &json!({"op": "plugin_set", "token": tok(&view), "track": track,
             "params": {"filter/cutoff": 2500.0}}),
         false,
     )?;
     assert_eq!(
-        view["score"]["instruments"][&channel]["params"]["filter/cutoff"],
+        view["score"]["instruments"][&track]["params"]["filter/cutoff"],
         2500.0
     );
     Ok(())
@@ -234,8 +238,9 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
 
     view = desk.request(
         &json!({
-            "op": "add_channel",
+            "op": "add_track",
             "token": tok(&view),
+            "kind": "instrument",
             "pact_source": SYNTH_SRC,
             "pact_ui": faceplate,
             "name": "Acid Sub",
@@ -245,6 +250,9 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     let ch_id = view["id"].as_str().unwrap().to_owned();
     assert_eq!(ch_id, "acid-sub");
     assert_eq!(view["score"]["instruments"][&ch_id]["op"], "pact");
+    assert_eq!(view["score"]["tracks"][&ch_id]["kind"], "instrument");
+    assert_eq!(view["score"]["tracks"][&ch_id]["name"], "Acid Sub");
+    assert!(view["score"]["playlist"]["samplers"].get(&ch_id).is_none());
     let bundle_rel = view["score"]["instruments"][&ch_id]["files"]["bundle"]
         .as_str()
         .unwrap()
@@ -252,33 +260,26 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     assert!(bundle_rel.starts_with("Plugins/"));
     assert!(song_a.parent().unwrap().join(&bundle_rel).is_file());
 
-    // 3. Write a 2-note chord in Pattern 1, place on Playlist track 1, and preview audio!
-    let pat_id = view["score"]["playlist"]["patterns"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
+    // 3. Write a 2-note chord in a clip on its track, and preview audio!
+    view = desk.request(
+        &json!({
+            "op": "add_clip",
+            "token": tok(&view),
+            "track": ch_id,
+            "tick": 0,
+        }),
+        false,
+    )?;
+    let clip = view["id"].as_str().unwrap().to_owned();
     view = desk.request(
         &json!({
             "op": "notes",
             "token": tok(&view),
-            "pattern": pat_id,
+            "clip": clip,
             "set": {
-                "n1": {"channel": ch_id, "tick": 0,   "duration": 960, "pitch": 45, "velocity": 110},
-                "n2": {"channel": ch_id, "tick": 240, "duration": 720, "pitch": 52, "velocity": 100},
+                "n1": {"tick": 0,   "duration": 960, "pitch": 45, "velocity": 110},
+                "n2": {"tick": 240, "duration": 720, "pitch": 52, "velocity": 100},
             }
-        }),
-        false,
-    )?;
-    view = desk.request(
-        &json!({
-            "op": "place",
-            "token": tok(&view),
-            "pattern": pat_id,
-            "track": 1,
-            "tick": 0,
         }),
         false,
     )?;
@@ -292,7 +293,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
 
     // 4. `plugin_inspect` reports monolithic UI active by default (no OAC view override).
     let info = desk.request(
-        &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
+        &json!({"op": "plugin_inspect", "token": tok(&view), "track": ch_id}),
         false,
     )?;
     assert_eq!(info["format"], "pact");
@@ -309,7 +310,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
             &json!({
                 "op": "plugin_set",
                 "token": tok(&view),
-                "channel": ch_id,
+                "track": ch_id,
                 "params": {"filter/typo": 1000.0}
             }),
             false
@@ -320,7 +321,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         &json!({
             "op": "plugin_set",
             "token": tok(&view),
-            "channel": ch_id,
+            "track": ch_id,
             "params": {"filter/cutoff": 2500.0}
         }),
         false,
@@ -336,7 +337,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         &json!({
             "op": "plugin_tool",
             "token": tok(&view),
-            "channel": ch_id,
+            "track": ch_id,
             "tool": "brighten",
             "arguments": {"multiplier": 2.0, "drive_db": 8.0}
         }),
@@ -371,13 +372,13 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         &json!({
             "op": "plugin_view",
             "token": tok(&view),
-            "channel": ch_id,
+            "track": ch_id,
             "view": jit_view
         }),
         false,
     )?;
     let inspected_jit = desk.request(
-        &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
+        &json!({"op": "plugin_inspect", "token": tok(&view), "track": ch_id}),
         false,
     )?;
     assert_eq!(inspected_jit["active_view"]["id"], "agent-bass-punch");
@@ -389,7 +390,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
             &json!({
                 "op": "plugin_view",
                 "token": tok(&view),
-                "channel": ch_id,
+                "track": ch_id,
                 "view": {
                     "id": "bad",
                     "title": "Bad",
@@ -405,13 +406,13 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         &json!({
             "op": "plugin_view",
             "token": tok(&view),
-            "channel": ch_id,
+            "track": ch_id,
             "clear": true
         }),
         false,
     )?;
     let inspected_mono = desk.request(
-        &json!({"op": "plugin_inspect", "token": tok(&view), "channel": ch_id}),
+        &json!({"op": "plugin_inspect", "token": tok(&view), "track": ch_id}),
         false,
     )?;
     assert_eq!(inspected_mono["ui_mode"], "monolithic");
@@ -424,7 +425,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         &json!({
             "op": "add_effect",
             "token": tok(&view),
-            "insert": "master",
+            "track": "master",
             "pact_source": FX_SRC,
             "params": {"drive/boost": 12.0}
         }),
@@ -474,6 +475,83 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
 }
 
 #[test]
+fn built_in_effects_replace_or_precede_pact_effects_on_mono_audio_tracks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let wav_path = dir.path().join("mono.wav");
+    {
+        let mut w = hound::WavWriter::create(
+            &wav_path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )?;
+        for i in 0..4800 {
+            w.write_sample(0.3 * (i as f32 * 0.05).sin())?;
+        }
+        w.finalize()?;
+    }
+    let song = dir.path().join("mono.phlp");
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op": "new", "path": song}), false)?;
+    let imported = desk.request(
+        &json!({"op": "import", "token": tok(&v), "path": wav_path, "start": 0}),
+        false,
+    )?;
+    let track = imported["track"].as_str().unwrap().to_owned();
+
+    // Case 1: Put a PACT effect (2-ch output) in slot 1, then replace slot 1
+    // with a built-in gain effect. The input entering slot 1 is mono (1 ch).
+    let with_pact = desk.request(
+        &json!({"op": "add_effect", "token": tok(&imported), "track": track, "slot": 1, "pact_source": FX_SRC}),
+        false,
+    )?;
+    let replaced = desk.request(
+        &json!({"op": "replace_effect", "token": tok(&with_pact), "track": track, "slot": 1, "kind": "gain"}),
+        false,
+    )?;
+    assert!(rms(&desk.preview(tok(&replaced), &json!([0, 4800]))?) > 0.05);
+
+    // Case 2: Put a PACT effect in slot 2 (slot 1 empty), then insert a built-in
+    // gain effect in slot 1 before it. Input entering slot 1 is still mono.
+    let cleared = desk.request(
+        &json!({"op": "remove_effect", "token": tok(&replaced), "track": track, "slot": 1}),
+        false,
+    )?;
+    let slot2 = desk.request(
+        &json!({"op": "add_effect", "token": tok(&cleared), "track": track, "slot": 2, "pact_source": FX_SRC}),
+        false,
+    )?;
+    let slot1 = desk.request(
+        &json!({"op": "add_effect", "token": tok(&slot2), "track": track, "slot": 1, "kind": "gain"}),
+        false,
+    )?;
+    assert!(rms(&desk.preview(tok(&slot1), &json!([0, 4800]))?) > 0.05);
+    Ok(())
+}
+
+/// A clip on its own track plays the synth, from bar 1.
+fn play_a_note(desk: &mut Desk, view: Value, track: &str) -> Result<Value> {
+    let clip = desk.request(
+        &json!({"op": "add_clip", "token": tok(&view), "track": track, "tick": 0}),
+        false,
+    )?;
+    desk.request(
+        &json!({
+            "op": "notes",
+            "token": tok(&clip),
+            "clip": clip["id"],
+            "set": {
+                "n1": {"tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
+            }
+        }),
+        false,
+    )
+}
+
+#[test]
 fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let lib_dir = dir.path().join("UserLibrary");
@@ -495,8 +573,9 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
     });
     view_a = desk_a.request(
         &json!({
-            "op": "add_channel",
+            "op": "add_track",
             "token": tok(&view_a),
+            "kind": "instrument",
             "pact_source": SYNTH_SRC,
             "pact_ui": faceplate,
             "name": "Acid Sub",
@@ -510,39 +589,12 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
         &json!({
             "op": "plugin_set",
             "token": tok(&view_a),
-            "channel": ch_a,
+            "track": ch_a,
             "params": {"filter/cutoff": 3400.0, "tone/drive": 14.0}
         }),
         false,
     )?;
-    let pat_a = view_a["score"]["playlist"]["patterns"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
-    view_a = desk_a.request(
-        &json!({
-            "op": "notes",
-            "token": tok(&view_a),
-            "pattern": pat_a,
-            "set": {
-                "n1": {"channel": ch_a, "tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
-            }
-        }),
-        false,
-    )?;
-    view_a = desk_a.request(
-        &json!({
-            "op": "place",
-            "token": tok(&view_a),
-            "pattern": pat_a,
-            "track": 1,
-            "tick": 0
-        }),
-        false,
-    )?;
+    view_a = play_a_note(&mut desk_a, view_a, &ch_a)?;
     let audio_a = desk_a.preview(tok(&view_a), &json!([0, 24000]))?;
     assert!(rms(&audio_a) > 0.01);
 
@@ -551,7 +603,7 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
         &json!({
             "op": "save_plugin",
             "token": tok(&view_a),
-            "channel": ch_a,
+            "track": ch_a,
             "name": "Heavy Sub",
             "library_dir": lib_dir,
             "bake_state": true,
@@ -570,7 +622,7 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
         &json!({
             "op": "save_plugin",
             "token": tok(&view_a),
-            "channel": ch_a,
+            "track": ch_a,
             "name": "Heavy Sub",
             "library_dir": lib_dir,
             "bake_state": false,
@@ -627,8 +679,9 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
     let mut view_b = desk_b.request(&json!({"op": "new", "path": song_b, "bpm": 120}), false)?;
     view_b = desk_b.request(
         &json!({
-            "op": "add_channel",
+            "op": "add_track",
             "token": tok(&view_b),
+            "kind": "instrument",
             "pact_file": saved_path,
         }),
         false,
@@ -636,41 +689,14 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
     let ch_b = view_b["id"].as_str().unwrap().to_owned();
     assert_eq!(ch_b, "heavy-sub");
     let info_b = desk_b.request(
-        &json!({"op": "plugin_inspect", "token": tok(&view_b), "channel": ch_b}),
+        &json!({"op": "plugin_inspect", "token": tok(&view_b), "track": ch_b}),
         false,
     )?;
     assert_eq!(info_b["manifest"]["name"], "Heavy Sub");
     assert!((info_b["params"]["filter/cutoff"]["value"].as_f64().unwrap() - 3400.0).abs() < 1e-3);
     assert!((info_b["params"]["tone/drive"]["value"].as_f64().unwrap() - 14.0).abs() < 1e-3);
 
-    let pat_b = view_b["score"]["playlist"]["patterns"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
-    view_b = desk_b.request(
-        &json!({
-            "op": "notes",
-            "token": tok(&view_b),
-            "pattern": pat_b,
-            "set": {
-                "n1": {"channel": ch_b, "tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
-            }
-        }),
-        false,
-    )?;
-    view_b = desk_b.request(
-        &json!({
-            "op": "place",
-            "token": tok(&view_b),
-            "pattern": pat_b,
-            "track": 1,
-            "tick": 0
-        }),
-        false,
-    )?;
+    view_b = play_a_note(&mut desk_b, view_b, &ch_b)?;
     let audio_b = desk_b.preview(tok(&view_b), &json!([0, 24000]))?;
     assert_eq!(
         audio_a, audio_b,
@@ -683,7 +709,7 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
         &json!({
             "op": "save_plugin",
             "token": tok(&view_a),
-            "channel": ch_a,
+            "track": ch_a,
             "path": export_base,
         }),
         false,
@@ -696,7 +722,7 @@ fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically
             &json!({
                 "op": "save_plugin",
                 "token": tok(&view_a),
-                "channel": ch_a,
+                "track": ch_a,
                 "path": exp_path,
             }),
             false,

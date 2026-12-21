@@ -693,7 +693,7 @@ impl Bank {
     ) -> Result<Leases> {
         let mut leases = BTreeMap::new();
         for (&id, e) in &self.streams {
-            ensure!(!cancelled(), "start cancelled");
+            ensure!(!cancelled(), Superseded("start cancelled"));
             let mut pins = Pins::default();
             pins.reserve(e, visits, frame, burst)?;
             leases.insert(id, Arc::new(pins));
