@@ -567,7 +567,7 @@ impl PactInstance {
                     non_finite = Some(s);
                     break 'copy;
                 }
-                *dst = s;
+                *dst = if s.is_subnormal() { 0.0 } else { s };
             }
         }
         if let Some(s) = non_finite {
@@ -967,19 +967,16 @@ fn allocate_arena(
         .and_then(|n| n.checked_mul(4))
         .context("output buffer overflow")?;
     let events_bytes = (MAX_EVENTS_PER_BLOCK * EVENT_SIZE) as u32;
-    // In, out, events, control, transport and track, each 16-byte aligned.
+    // In, out, events, transport, track and control, each 16-byte aligned.
     let layout = |base: u32| -> Result<AudioArena> {
         let in_ptr = align_up(base, 16)?;
         let out_ptr = align_up(in_ptr + in_bytes, 16)?;
         let events_ptr = align_up(out_ptr + out_bytes, 16)?;
-        let ctrl_ptr = align_up(events_ptr + events_bytes, 16)?;
-        let transport_ptr = align_up(
-            ctrl_ptr
-                .checked_add(ctrl_cap)
-                .context("audio arena overflow")?,
-            16,
-        )?;
+        // HostArena grows the control region in place. No fixed record
+        // may follow it, including transport retained between calls.
+        let transport_ptr = align_up(events_ptr + events_bytes, 16)?;
         let track_ptr = align_up(transport_ptr + TRANSPORT_SIZE as u32, 16)?;
+        let ctrl_ptr = align_up(track_ptr + TRACK_INFO_SIZE as u32, 16)?;
         Ok(AudioArena {
             in_ptr,
             out_ptr,
@@ -995,8 +992,8 @@ fn allocate_arena(
         Allocator::HostArena { base } => {
             let arena = layout(*base)?;
             let end = arena
-                .track_ptr
-                .checked_add(TRACK_INFO_SIZE as u32)
+                .ctrl_ptr
+                .checked_add(ctrl_cap)
                 .context("audio arena overflow")?;
             grow_to(store, memory, end as usize)?;
             Ok(arena)

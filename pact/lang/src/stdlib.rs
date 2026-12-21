@@ -1026,15 +1026,15 @@ pub fn emit_delay_read() -> Function {
     f.instruction(&I::Return);
     f.instruction(&I::End);
 
-    // d = clamp(delay, 1.0, f32(cap - 2))
+    // Keep the one-sample tap even when cap == 2.
     f.instruction(&I::LocalGet(1));
-    f.instruction(&f32c(1.0));
-    f.instruction(&I::F32Max);
     f.instruction(&I::LocalGet(3));
     f.instruction(&I::I32Const(2));
     f.instruction(&I::I32Sub);
     f.instruction(&I::F32ConvertI32S);
     f.instruction(&I::F32Min);
+    f.instruction(&f32c(1.0));
+    f.instruction(&I::F32Max);
     f.instruction(&I::LocalSet(6));
 
     // i0_off = trunc(d), frac = d - floor(d)

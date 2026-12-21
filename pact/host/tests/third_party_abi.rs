@@ -510,6 +510,7 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     funcs.function(if r.scalar { 9 } else { 7 });
     funcs.function(8);
     funcs.function(7);
+    funcs.function(1); // Accept a JSON preset.
     module.section(&funcs);
 
     let mut memories = MemorySection::new();
@@ -560,6 +561,7 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     if r.track_info {
         exports_sec.export(exports::SET_TRACK_INFO, ExportKind::Func, 10);
     }
+    exports_sec.export(exports::SET_STATE, ExportKind::Func, 11);
     module.section(&exports_sec);
 
     let count = |f: &mut Function, global: u32| {
@@ -759,6 +761,17 @@ fn recorder_wasm(manifest_json: &[u8], r: Recorder) -> Vec<u8> {
     count(&mut f, 5);
     f.instruction(&Instruction::End);
     code.function(&f);
+    let mut accept = Function::new([]);
+    accept.instruction(&Instruction::I32Const(0x3000));
+    accept.instruction(&Instruction::GlobalGet(0));
+    accept.instruction(&Instruction::I32Const(TRANSPORT_SIZE as i32));
+    accept.instruction(&Instruction::MemoryCopy {
+        src_mem: 0,
+        dst_mem: 0,
+    });
+    accept.instruction(&Instruction::I32Const(0));
+    accept.instruction(&Instruction::End);
+    code.function(&accept);
     module.section(&code);
 
     let mut data = DataSection::new();
@@ -896,6 +909,16 @@ fn the_transport_record_reaches_the_core_before_every_block() {
     };
     let first = record(&mut inst, &full);
     assert_eq!(first.transport, full);
+    // The transport pointer remains valid until the next transport call.
+    let mut bytes = [0u8; TRANSPORT_SIZE];
+    full.encode(&mut bytes);
+    let offset = 0x3000;
+    inst.set_state(&serde_json::json!({"table":"a".repeat(100_000)}))
+        .unwrap();
+    assert_eq!(
+        &inst.snapshot_memory()[offset..offset + bytes.len()],
+        &bytes
+    );
     assert_eq!(first.counts[0] as usize, TRANSPORT_SIZE);
     assert_eq!(first.counts[1], 1, "one call per block");
     // A host that gives nothing sends zeros.

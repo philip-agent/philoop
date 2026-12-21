@@ -960,3 +960,69 @@ fn the_specs_language_example_compiles() {
     let out = compile(source).expect("the example compiles");
     assert_eq!(out.manifest.name, "Warm Sub");
 }
+
+#[test]
+fn delay_impulse_at_small_and_fractional_taps() {
+    let engine = PactEngine::new(HostConfig::default()).unwrap();
+    for (capacity, delay, want) in [
+        (2, "1.0", [0., 1., 0.]),
+        (3, "1.0", [0., 1., 0.]),
+        (4, "1.5", [0., 0.5, 0.5]),
+    ] {
+        let source = r#"plugin "Tap" { id:"test.delay.tap", kind:effect }
+state { let d: Delay(CAP); }
+fn process(l:f32,r:f32)->(f32,f32){ (d.process(l,TAP,0.0),r) }"#
+            .replace("CAP", &capacity.to_string())
+            .replace("TAP", delay);
+        let bundle = compile(&source).unwrap().bundle;
+        let mut inst = engine
+            .compile_bundle(&bundle)
+            .unwrap()
+            .instantiate(48000., 3, None, None)
+            .unwrap();
+        let mut output = [0.; 3];
+        inst.process(
+            &[&[1., 0., 0.], &[0.; 3]],
+            &mut [&mut output, &mut [0.; 3]],
+            3,
+            &[],
+            &Transport::default(),
+        )
+        .unwrap();
+        assert_eq!(output, want);
+    }
+}
+
+#[test]
+fn flush_only_subnormal_output_samples() {
+    let engine = PactEngine::new(HostConfig::default()).unwrap();
+    let bundle = compile(
+        r#"plugin "Decay" {id:"test.output.decay", kind:effect}
+fn process(l:f32,r:f32)->(f32,f32){ (l*0.5,r) }"#,
+    )
+    .unwrap()
+    .bundle;
+    let core = engine.compile_bundle(&bundle).unwrap();
+    let input = [
+        1.0,
+        2. * f32::MIN_POSITIVE,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        0.,
+    ];
+    for size in [1, 5] {
+        let mut inst = core.instantiate(48000., 5, None, None).unwrap();
+        let mut output = [0.; 5];
+        for (src, dst) in input.chunks(size).zip(output.chunks_mut(size)) {
+            inst.process(
+                &[src, src],
+                &mut [dst, &mut [0.; 5]],
+                size,
+                &[],
+                &Transport::default(),
+            )
+            .unwrap();
+        }
+        assert_eq!(output, [0.5, f32::MIN_POSITIVE, 0., 0., 0.]);
+    }
+}
