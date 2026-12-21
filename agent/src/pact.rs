@@ -250,7 +250,7 @@ fn load_verified_bundle(root: &Path, view: &Value, spec: &Value) -> Result<Plugi
 pub fn inspect_op(root: Option<&Path>, view: Option<&Value>, cmd: &Value) -> Result<Value> {
     if let Some(raw_path) = cmd.get("plugin_path").and_then(Value::as_str) {
         let index = cmd.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let desc = philoop_engine::plugin::probe(Path::new(raw_path), index)?;
+        let desc = philoop_engine::plugin::catalog::inspect_isolated(Path::new(raw_path), index)?;
         let manifest = oac::manifest_from_plugin(&desc);
         let auto_view = oac::auto_view(&manifest);
         return Ok(json!({

@@ -1015,6 +1015,16 @@ impl Studio {
 fn main() -> eframe::Result {
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|s| s == "--inspect-native")
+    {
+        if let Err(err) = philoop_engine::plugin::catalog::inspect_worker() {
+            eprintln!("{err:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|s| s == "--check-desktop")
     {
         if let Err(e) = check::desktop() {

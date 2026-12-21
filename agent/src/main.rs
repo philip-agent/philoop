@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn main() -> anyhow::Result<()> {
     if let Some(folder) = std::env::args_os().nth(1) {
+        if folder == "--inspect-native" {
+            return philoop_engine::plugin::catalog::inspect_worker();
+        }
         if folder == "--mcp" {
             return philoop_agent::mcp::serve(io::stdin().lock(), io::stdout().lock());
         }

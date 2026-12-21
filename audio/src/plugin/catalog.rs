@@ -247,30 +247,15 @@ fn probe_module_isolated(
                 .context("invalid scan memory limit")
         })
         .transpose()?;
-    let work = tempfile::tempdir()?;
     let probe_index = |index: u32| -> Result<PluginDescriptor> {
-        let out_file = work.path().join(format!("probe-{index}.json"));
-        let mut cmd = crate::helper(worker_binary);
-        cmd.arg("plugin-probe")
-            .arg(path)
-            .arg(index.to_string())
-            .arg(&out_file);
-        let (status, logs) = crate::batch::worker::supervise(cmd, timeout, memory)?;
-        let Some(status) = status else {
-            bail!("plugin probe timed out after {timeout_secs:.1}s");
-        };
-        if !status.success() {
-            let tail = String::from_utf8_lossy(&logs);
-            bail!("plugin probe worker failed ({status}): {tail}");
-        }
-        let body = fs::read(&out_file).context("plugin probe produced no result")?;
-        let reply: serde_json::Value =
-            serde_json::from_slice(&body).context("invalid plugin probe result")?;
-        if let Some(err) = reply["error"].as_str() {
-            bail!("{err}");
-        }
-        ensure!(reply["ok"].is_object(), "missing plugin probe payload");
-        descriptor_from_probe_json(reply["ok"].clone())
+        descriptor_from_probe_json(probe_reply(
+            worker_binary,
+            "plugin-probe",
+            path,
+            index,
+            timeout,
+            memory,
+        )?)
     };
     let first = probe_index(0)?;
     let count = first.count.min(64);
@@ -315,4 +300,72 @@ fn descriptor_from_probe_json(raw: serde_json::Value) -> Result<PluginDescriptor
         path: raw["path"].as_str().map(PathBuf::from),
         binary_sha256: raw["binary_sha256"].as_str().map(str::to_owned),
     })
+}
+
+fn probe_reply(
+    worker_binary: &Path,
+    mode: &str,
+    path: &Path,
+    index: u32,
+    timeout: Duration,
+    memory: Option<usize>,
+) -> Result<serde_json::Value> {
+    let work = tempfile::tempdir()?;
+    let out_file = work.path().join(format!("probe-{index}.json"));
+    let mut cmd = crate::helper(worker_binary);
+    cmd.arg(mode)
+        .arg(path)
+        .arg(index.to_string())
+        .arg(&out_file);
+    let (status, logs) = crate::batch::worker::supervise(cmd, timeout, memory)?;
+    let Some(status) = status else {
+        bail!("plugin probe timed out after {timeout:?}");
+    };
+    if !status.success() {
+        let tail = String::from_utf8_lossy(&logs);
+        bail!("plugin probe worker failed ({status}): {tail}");
+    }
+    let body = fs::read(&out_file).context("plugin probe produced no result")?;
+    let reply: serde_json::Value =
+        serde_json::from_slice(&body).context("invalid plugin probe result")?;
+    if let Some(err) = reply["error"].as_str() {
+        bail!("{err}");
+    }
+    ensure!(reply["ok"].is_object(), "missing plugin probe payload");
+
+    Ok(reply["ok"].clone())
+}
+
+/// Run the single-module inspector in a bounded copy of the calling
+/// program. stdout and stderr are diagnostic logs, never protocol data.
+pub fn inspect_isolated(path: &Path, index: u32) -> Result<PluginDescriptor> {
+    let reply = probe_reply(
+        &std::env::current_exe()?,
+        "--inspect-native",
+        path,
+        index,
+        Duration::from_secs(15),
+        Some(1024 * 1024 * 1024),
+    )?;
+    Ok(serde_json::from_value(reply)?)
+}
+
+/// Entry point shared by the standalone agent and desktop.
+pub fn inspect_worker() -> Result<()> {
+    let mut args = std::env::args_os().skip(2);
+    let path = PathBuf::from(args.next().context("missing plugin path")?);
+    let index = args
+        .next()
+        .context("missing index")?
+        .to_string_lossy()
+        .parse()?;
+    let output = PathBuf::from(args.next().context("missing output")?);
+    // Wait for the supervisor to install limits and close stdin.
+    std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())?;
+    let reply = match super::probe(&path, index) {
+        Ok(desc) => serde_json::json!({"ok":desc}),
+        Err(err) => serde_json::json!({"error":format!("{err:#}")}),
+    };
+    let out = fs::File::create_new(output)?;
+    Ok(serde_json::to_writer(out, &reply)?)
 }

@@ -2268,3 +2268,57 @@ fn desktop_save_refuses_a_divergent_history_at_the_same_sequence() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn noisy_native_probe_leaves_both_protocols_usable() -> Result<()> {
+    let Some(cc) = ["gcc", "clang"].into_iter().find(|cc| {
+        philoop_engine::helper(cc)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }) else {
+        eprintln!("skipping noisy CLAP fixture: gcc or clang required");
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let fixture = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/gain.clap.c"),
+    )?;
+    for fail in [true, false] {
+        let source = dir.path().join("probe.c");
+        let module = dir.path().join(format!("noisy-{fail}.clap"));
+        let init = if fail {
+            "return false;"
+        } else {
+            "return path!=NULL;"
+        };
+        let instrumented=fixture.replace("static bool begin(Text path) { return path!=NULL; }",&format!(r#"static bool begin(Text path) {{ puts("initializing gain"); fflush(stdout); {init} }}"#));
+        assert_ne!(instrumented, fixture);
+        std::fs::write(&source, format!("#include <stdio.h>\n{instrumented}"))?;
+        let mut compiler = philoop_engine::helper(cc);
+        if !cfg!(windows) {
+            compiler.arg("-fPIC");
+        }
+        ensure!(compiler
+            .current_dir(dir.path())
+            .args(["-std=c11", "-shared"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&module)
+            .status()?
+            .success());
+        for mcp in [false, true] {
+            let mut client = Caller::start(mcp)?;
+            let song = client.call(
+                json!({"op":"new","path":dir.path().join(format!("test-{fail}-{mcp}.phlp"))}),
+            )?;
+            let result = client.call(json!({"op":"plugin_inspect","plugin_path":module}));
+            assert_eq!(result.is_err(), fail, "{result:?}");
+            assert_eq!(
+                client.call(json!({"op":"inspect"}))?["digest"],
+                song["digest"]
+            );
+        }
+    }
+    Ok(())
+}
