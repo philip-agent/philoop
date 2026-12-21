@@ -128,14 +128,14 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         timeline,
         None,
         Some(&json!({"filter/cutoff": 2400.0})),
-        pact::Tempo::constant(120.0),
+        pact::HostInfo::default(),
     )?;
     let fx = pact::PactEffect::open(
         &fx_bundle,
         rate,
         None,
         Some(&json!({"drive/drive": 8.0})),
-        pact::Tempo::constant(120.0),
+        pact::HostInfo::default(),
         false,
     )?;
 
@@ -273,7 +273,16 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
     let frames = 512usize;
     // 80 BPM, then 150 from frame 100 and 100 from frame 300: neither on a
     // block boundary. A note holds from frame 50 to 400.
-    let tempo = json!([[0, 80.0], [100, 150.0], [300, 100.0]]);
+    // Each tempo with the quarter note it starts on.
+    let tempo = json!([
+        [0, 80.0, 0.0],
+        [100, 150.0, 100.0 * 80.0 / (60.0 * 48_000.0)],
+        [
+            300,
+            100.0,
+            (100.0 * 80.0 + 200.0 * 150.0) / (60.0 * 48_000.0)
+        ]
+    ]);
     let raw_events = json!([
         {"frame": 50,  "midi": [144, 60, 100], "note_id": "n"},
         {"frame": 400, "midi": [128, 60, 0],   "note_id": "n"}
@@ -314,7 +323,10 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
     let stop = Stop::default();
     let epoch = stop.epoch();
     let mut session = Session::with_stop(rate, 128, Output::Manual, stop)?;
-    let map = pact::Tempo::read(Some(&tempo))?;
+    let map = pact::HostInfo {
+        time: pact::Tempo::read(Some(&tempo), None)?,
+        ..pact::HostInfo::default()
+    };
     let inst = pact::PactInstrument::open(
         &pact::load_bundle(&synth_path)?,
         rate,
@@ -370,13 +382,13 @@ fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> 
         );
     }
     // A song without a tempo map plays at 120 BPM, and a bad one is refused.
-    assert_eq!(pact::Tempo::read(None)?, pact::Tempo::constant(120.0));
+    assert_eq!(pact::Tempo::read(None, None)?, pact::Tempo::constant(120.0));
     for bad in [
-        json!([[10, 120.0]]),
-        json!([[0, 120.0], [0, 0.0]]),
-        json!([[0, 90.0], [50, 100.0], [20, 80.0]]),
+        json!([[10, 120.0, 0.0]]),
+        json!([[0, 120.0, 0.0], [0, 0.0, 0.0]]),
+        json!([[0, 90.0, 0.0], [50, 100.0, 0.1], [20, 80.0, 0.2]]),
     ] {
-        assert!(pact::Tempo::read(Some(&bad)).is_err(), "{bad}");
+        assert!(pact::Tempo::read(Some(&bad), None).is_err(), "{bad}");
     }
     Ok(())
 }
@@ -410,7 +422,7 @@ fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Resu
             timeline,
             None,
             None,
-            pact::Tempo::constant(120.0),
+            pact::HostInfo::default(),
         )?;
         s.submit(
             0,

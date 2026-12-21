@@ -1,5 +1,6 @@
 //! The time signature groups quarter-note beats into bars for display and
-//! new material. Tempo, events and sound never depend on it.
+//! new material, and a PACT plugin hears it as its time signature. Tempo and
+//! events never depend on it.
 use crate::playlist::PPQ;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};

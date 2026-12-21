@@ -325,6 +325,62 @@ impl ClapEvent {
     }
 }
 
+/// The host's transport as CLAP's `clap_event_transport` gives it: tempo,
+/// beats and seconds timelines, bar and time signature, playing, recording
+/// and the loop, in CLAP's fixed point.
+fn clap_transport(t: &TransportInfo, sample_rate: f64) -> clap_event_transport {
+    let beats = |ppq: f64| (ppq * CLAP_BEATTIME_FACTOR as f64).round() as i64;
+    let seconds = |sample: i64| {
+        let s = if sample_rate > 0.0 {
+            sample as f64 / sample_rate
+        } else {
+            0.0
+        };
+        (s * CLAP_SECTIME_FACTOR as f64).round() as i64
+    };
+    let mut flags = CLAP_TRANSPORT_HAS_TEMPO
+        | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+        | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
+        | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+    if t.playing {
+        flags |= CLAP_TRANSPORT_IS_PLAYING;
+    }
+    if t.recording {
+        flags |= CLAP_TRANSPORT_IS_RECORDING;
+    }
+    if t.looping.is_some() {
+        flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+    }
+    let looped = t.looping.unwrap_or(super::LoopRange {
+        start_sample: 0,
+        end_sample: 0,
+        start_ppq: 0.0,
+        end_ppq: 0.0,
+    });
+    clap_event_transport {
+        header: clap_event_header {
+            size: size_of::<clap_event_transport>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_TRANSPORT,
+            flags: 0,
+        },
+        flags,
+        song_pos_beats: beats(t.ppq_pos),
+        song_pos_seconds: seconds(t.sample_pos),
+        tempo: t.tempo,
+        tempo_inc: 0.0,
+        loop_start_beats: beats(looped.start_ppq),
+        loop_end_beats: beats(looped.end_ppq),
+        loop_start_seconds: seconds(looped.start_sample),
+        loop_end_seconds: seconds(looped.end_sample),
+        bar_start: beats(t.bar_start_ppq),
+        bar_number: t.bar_number,
+        tsig_num: t.time_sig_num.clamp(1, u16::MAX as i32) as u16,
+        tsig_denom: t.time_sig_den.clamp(1, u16::MAX as i32) as u16,
+    }
+}
+
 unsafe extern "C" fn in_event_count(list: *const clap_input_events) -> u32 {
     let events = &*(*list).ctx.cast::<Vec<ClapEvent>>();
     events.len() as u32
@@ -1284,40 +1340,7 @@ impl PluginInstance for ClapPlugin {
             try_push: Some(out_event_push),
         };
 
-        let mut flags = CLAP_TRANSPORT_HAS_TEMPO
-            | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
-            | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
-            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
-        if transport.playing {
-            flags |= CLAP_TRANSPORT_IS_PLAYING;
-        }
-        let sec = if self.sample_rate > 0.0 {
-            transport.sample_pos as f64 / self.sample_rate
-        } else {
-            0.0
-        };
-        let clap_transport = clap_event_transport {
-            header: clap_event_header {
-                size: size_of::<clap_event_transport>() as u32,
-                time: 0,
-                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                type_: CLAP_EVENT_TRANSPORT,
-                flags: 0,
-            },
-            flags,
-            song_pos_beats: (transport.ppq_pos * CLAP_BEATTIME_FACTOR as f64).round() as i64,
-            song_pos_seconds: (sec * CLAP_SECTIME_FACTOR as f64).round() as i64,
-            tempo: transport.tempo,
-            tempo_inc: 0.0,
-            loop_start_beats: 0,
-            loop_end_beats: 0,
-            loop_start_seconds: 0,
-            loop_end_seconds: 0,
-            bar_start: (transport.bar_start_ppq * CLAP_BEATTIME_FACTOR as f64).round() as i64,
-            bar_number: transport.bar_number,
-            tsig_num: transport.time_sig_num.clamp(1, u16::MAX as i32) as u16,
-            tsig_denom: transport.time_sig_den.clamp(1, u16::MAX as i32) as u16,
-        };
+        let clap_transport = clap_transport(transport, self.sample_rate);
 
         let block = clap_process {
             steady_time: self.steady_time,
@@ -1662,4 +1685,58 @@ impl PluginInstance for ClapPlugin {
 pub fn probe(path: &Path, index: u32) -> Result<PluginDescriptor> {
     let instance = ClapPlugin::open(path, index)?;
     Ok(instance.descriptor.clone())
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    /// A loop, a recording and the playhead reach a CLAP plugin as CLAP
+    /// says, in its 31-bit fixed point.
+    #[test]
+    fn the_transport_maps_onto_clap_with_its_loop() {
+        let t = TransportInfo {
+            playing: true,
+            recording: true,
+            sample_pos: 96_000,
+            tempo: 90.0,
+            ppq_pos: 3.0,
+            bar_start_ppq: 3.0,
+            bar_number: 1,
+            time_sig_num: 3,
+            time_sig_den: 4,
+            looping: Some(super::super::LoopRange {
+                start_sample: 48_000,
+                end_sample: 144_000,
+                start_ppq: 1.5,
+                end_ppq: 4.5,
+            }),
+        };
+        let c = clap_transport(&t, 48_000.0);
+        let all = CLAP_TRANSPORT_HAS_TEMPO
+            | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+            | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
+            | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+            | CLAP_TRANSPORT_IS_PLAYING
+            | CLAP_TRANSPORT_IS_RECORDING
+            | CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+        assert_eq!(c.flags, all);
+        let f = CLAP_BEATTIME_FACTOR;
+        assert_eq!(
+            (c.song_pos_beats, c.loop_start_beats, c.loop_end_beats),
+            (3 * f, 3 * f / 2, 9 * f / 2)
+        );
+        let s = CLAP_SECTIME_FACTOR;
+        assert_eq!(
+            (c.song_pos_seconds, c.loop_start_seconds, c.loop_end_seconds),
+            (2 * s, s, 3 * s)
+        );
+        assert_eq!((c.tsig_num, c.tsig_denom, c.bar_number), (3, 4, 1));
+        assert_eq!(c.bar_start, 3 * f);
+        // Stopped, without a loop.
+        let still = clap_transport(&TransportInfo::default(), 48_000.0);
+        assert_eq!(still.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
+        assert_eq!(still.flags & CLAP_TRANSPORT_IS_PLAYING, 0);
+        assert_eq!((still.loop_start_beats, still.loop_end_beats), (0, 0));
+    }
 }

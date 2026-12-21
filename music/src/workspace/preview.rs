@@ -153,7 +153,7 @@ fn native(
 ) -> Result<Vec<[f32; 2]>> {
     let stem = route(v, target)?;
     let mut result = vec![];
-    listen_route(path, v, registry, stop, stem, |at, block| {
+    listen_route(path, v, registry, stop, stem, false, |at, block| {
         result
             .extend_from_slice(&block[start.saturating_sub(at).min(block.len() as u64) as usize..]);
         Ok(())
@@ -403,6 +403,7 @@ pub(super) fn request(path: &Path, r: &Value, registry: Registry) -> Result<Valu
                 registry.clone(),
                 b,
                 Some((id, true)),
+                true,
                 |at, block| {
                     let skip = a.saturating_sub(at).min(block.len() as u64) as usize;
                     for sample in block[skip..].iter().flatten() {

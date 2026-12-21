@@ -10,14 +10,46 @@ use pact_spec::{
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const HEADER_BYTES: u32 = 64;
+pub const HEADER_BYTES: u32 = 256;
 pub const VOICE_HEADER_BYTES: u32 = 32;
 pub const MAX_VOICES: u32 = 64;
 pub const MAX_DELAY_CAP: u32 = 262_144; // 1 MiB per delay line
 pub const MAX_ARRAY_LEN: u32 = 65_536;
 pub const MAX_STATIC_MEM: u32 = 8 * 1024 * 1024; // 8 MiB ceiling for static state/voices
 
-/// Byte offsets inside the fixed 64-byte engine header at linear memory address 0.
+/// Read-only host information identifiers, each an `f32` (§4 and §7 of
+/// `pact/SPEC.md`): the transport's state, its values and whether the host
+/// gives them, and the track. `beat`, `bar`, `bar_start` and `seconds` are
+/// worked out every frame and checked on their own.
+pub const HOST_VALUES: [&str; 25] = [
+    "playing",
+    "recording",
+    "looping",
+    "pre_roll",
+    "offline",
+    "tempo",
+    "time_sig_num",
+    "time_sig_den",
+    "loop_start",
+    "loop_end",
+    "has_tempo",
+    "has_beats",
+    "has_seconds",
+    "has_time_sig",
+    "has_bar",
+    "on_audio",
+    "on_instrument",
+    "on_bus",
+    "on_return",
+    "on_master",
+    "track_red",
+    "track_green",
+    "track_blue",
+    "has_track_color",
+    "track_channels",
+];
+
+/// Byte offsets inside the fixed engine header at linear memory address 0.
 pub mod header {
     pub const SAMPLE_RATE_F64: u32 = 0;
     pub const SAMPLE_RATE_F32: u32 = 8;
@@ -28,9 +60,48 @@ pub mod header {
     pub const RNG_STATE: u32 = 28;
     pub const PLAYING: u32 = 32;
     pub const TEMPO: u32 = 36;
+    /// `beat` at the frame being processed (f32).
     pub const BEAT: u32 = 40;
     pub const PITCH_BEND_ST: u32 = 44;
     pub const BIRTH_COUNTER: u32 = 48;
+    // The host's transport and track records, as `pact_set_transport` and
+    // `pact_set_track_info` copy them, with the values worked out from them.
+    /// The transport record's flags (u32).
+    pub const TRANSPORT_FLAGS: u32 = 52;
+    pub const TIME_SIG_NUM: u32 = 56;
+    pub const TIME_SIG_DEN: u32 = 60;
+    /// The block's first sample (i64).
+    pub const SAMPLE_POS: u32 = 64;
+    /// The tempo anchor (i64 sample, f64 quarter notes).
+    pub const TEMPO_START_SAMPLE: u32 = 72;
+    pub const TEMPO_START_PPQ: u32 = 80;
+    /// Quarter notes per sample at the block's tempo (f64), 0 without a beat timeline.
+    pub const PPQ_PER_SAMPLE: u32 = 88;
+    /// The bar at the block's first frame (f64 start, i32 number) and its length (f64).
+    pub const BAR_START_PPQ: u32 = 96;
+    pub const BAR_LEN_PPQ: u32 = 104;
+    pub const BAR_NUMBER: u32 = 112;
+    /// `bar` and `bar_start` at the frame being processed (f32).
+    pub const BAR: u32 = 116;
+    pub const BAR_START: u32 = 120;
+    /// `seconds` at the frame being processed (f32).
+    pub const SECONDS: u32 = 124;
+    /// Seconds minus samples over the sample rate (f64), the timeline's offset.
+    pub const SECONDS_OFFSET: u32 = 128;
+    /// `beat` at the frame being processed (f64), for `beat_phase`.
+    pub const BEAT_F64: u32 = 136;
+    pub const LOOP_START: u32 = 144;
+    pub const LOOP_END: u32 = 148;
+    /// `RENDER_REALTIME` or `RENDER_OFFLINE` (u32).
+    pub const RENDER_MODE: u32 = 152;
+    pub const TRACK_FLAGS: u32 = 156;
+    pub const TRACK_KIND: u32 = 160;
+    pub const TRACK_RED: u32 = 164;
+    pub const TRACK_GREEN: u32 = 168;
+    pub const TRACK_BLUE: u32 = 172;
+    pub const TRACK_CHANNELS: u32 = 176;
+    /// 1 once the host has told the plugin its track (u32).
+    pub const TRACK_GIVEN: u32 = 180;
 }
 
 /// Relative byte offsets inside each voice slot.
@@ -94,6 +165,10 @@ pub struct UsedFeatures {
     pub allpass: bool,
     pub noise: bool,
     pub arg_parser: bool,
+    /// `beat`, `bar`, `bar_start` or `beat_phase`: worked out every frame.
+    pub frame_beats: bool,
+    /// `seconds`: worked out every frame.
+    pub frame_seconds: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +193,8 @@ pub struct CheckedProgram {
 
     pub process_fn: Option<usize>, // index into program.functions
     pub helper_fns: Vec<usize>,    // indices into program.functions
+    /// `fn track_changed()`, run when the host sends track information.
+    pub track_changed_fn: Option<usize>,
     pub fn_by_name: BTreeMap<String, usize>,
 
     pub tools: Vec<CheckedTool>,
@@ -200,6 +277,7 @@ enum ContextKind {
     VoiceOnNote,
     VoiceRender,
     Tool,
+    TrackChanged,
 }
 
 impl<'a> Checker<'a> {
@@ -254,12 +332,22 @@ impl<'a> Checker<'a> {
         // 2. Index functions & locate optional `process`.
         let mut fn_by_name = BTreeMap::new();
         let mut process_fn = None;
+        let mut track_changed_fn = None;
         let mut helper_fns = Vec::new();
         for (i, f) in program.functions.iter().enumerate() {
             if fn_by_name.insert(f.name.clone(), i).is_some() {
                 self.error(f.span, format!("duplicate function `{}`", f.name), None);
             }
-            if f.name == "process" {
+            if f.name == "track_changed" {
+                track_changed_fn = Some(i);
+                if !f.params.is_empty() || f.ret != ValueType::Unit {
+                    self.error(
+                        f.span,
+                        "`track_changed` must have signature `fn track_changed()`",
+                        None,
+                    );
+                }
+            } else if f.name == "process" {
                 process_fn = Some(i);
                 if f.params.len() != 2
                     || f.params[0].ty != ValueType::F32
@@ -505,6 +593,8 @@ impl<'a> Checker<'a> {
         for (idx, f) in program.functions.iter().enumerate() {
             let ctx = if Some(idx) == process_fn {
                 ContextKind::Process
+            } else if Some(idx) == track_changed_fn {
+                ContextKind::TrackChanged
             } else {
                 ContextKind::Helper
             };
@@ -718,6 +808,7 @@ impl<'a> Checker<'a> {
             voice_adsr_offsets,
             process_fn,
             helper_fns,
+            track_changed_fn,
             fn_by_name,
             tools,
             arg_patterns,
@@ -1209,8 +1300,16 @@ impl<'a> Checker<'a> {
                     return param_value_type(env.params[idx].decl.kind);
                 }
                 match name.as_str() {
-                    "sample_rate" | "inv_sample_rate" | "tempo" | "playing" | "beat" | "pi"
-                    | "tau" => ValueType::F32,
+                    "beat" | "bar" | "bar_start" => {
+                        self.used.frame_beats = true;
+                        ValueType::F32
+                    }
+                    "seconds" => {
+                        self.used.frame_seconds = true;
+                        ValueType::F32
+                    }
+                    "sample_rate" | "inv_sample_rate" | "pi" | "tau" => ValueType::F32,
+                    name if HOST_VALUES.contains(&name) => ValueType::F32,
                     _ => {
                         self.error(expr.span, format!("unknown identifier `{name}`"), None);
                         ValueType::F32
@@ -1467,6 +1566,10 @@ impl<'a> Checker<'a> {
                         self.used.noise = true;
                         Some(0)
                     }
+                    "beat_phase" => {
+                        self.used.frame_beats = true;
+                        Some(1)
+                    }
                     _ => None,
                 };
 
@@ -1494,8 +1597,12 @@ impl<'a> Checker<'a> {
                 // User helper function
                 if let Some(&idx) = env.fn_by_name.get(callee) {
                     let f = &env.functions[idx];
-                    if f.name == "process" {
-                        self.error(expr.span, "cannot call `process` directly", None);
+                    if f.name == "process" || f.name == "track_changed" {
+                        self.error(
+                            expr.span,
+                            format!("cannot call `{}` directly", f.name),
+                            None,
+                        );
                     }
                     if args.len() != f.params.len() {
                         self.error(

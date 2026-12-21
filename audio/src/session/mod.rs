@@ -58,10 +58,25 @@ pub trait Effect: Send + std::any::Any {
     /// The route ended and only tails ring from here. End held notes and
     /// start nothing new. Later ticks repeat the last position.
     fn ring_out(&mut self) {}
+    /// What the transport plays from here on, for an effect that tells a
+    /// plugin about the loop: given when playback starts and whenever
+    /// Repeat, the range it repeats or the end of the song changes.
+    fn transport(&mut self, _playhead: &Playhead) {}
+    /// The track the effect is on changed its name or colour. Never
+    /// allocate or block here.
+    fn track(&mut self, _info: &crate::pact::spec::TrackInfo) {}
     /// If present, the mapping must remain fixed for this insert's lifetime.
     fn controls(&mut self) -> Option<&mut dyn Controls> {
         None
     }
+}
+
+/// What the transport plays, for effects that follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Playhead {
+    /// The frames Repeat plays over and over: the range it repeats, or the
+    /// song up to its end. None with Repeat off.
+    pub looping: Option<[u64; 2]>,
 }
 
 /// An optional named control surface on a trusted effect. Only discovery
@@ -151,6 +166,11 @@ pub enum Edit {
     /// from the block where this revision applies. It stays on.
     Meter {
         id: u64,
+    },
+    /// Tell the bus's insert about its track: a new name or colour.
+    Track {
+        id: u64,
+        info: Box<crate::pact::spec::TrackInfo>,
     },
     Put(Hit),
     Remove(u64),
@@ -423,6 +443,8 @@ impl Engine {
         }
         // Snapshot the queue once. Every consumed envelope returns through
         // the reverse ring with all displaced ownership, even stale starts.
+        // Inserts that follow the transport hear any change to it after.
+        let told = count > 0;
         for _ in 0..count {
             let mut cmd = self.pending.pop().expect("published command");
             match &mut cmd {
@@ -552,6 +574,29 @@ impl Engine {
             }
             // The only other endpoint frees slots.
             self.retired.push(cmd).unwrap_or_else(|_| unreachable!());
+        }
+        if told {
+            self.tell_transport();
+        }
+    }
+    /// What Repeat plays now: the range it repeats, or the song to its end.
+    fn playhead(&self) -> Playhead {
+        let s = &self.state;
+        let looping = if s.repeat {
+            match self.route.wrap {
+                Some(end) => Some([0, end]),
+                None => self.route.visits.get(s.visit).copied(),
+            }
+        } else {
+            None
+        };
+        Playhead { looping }
+    }
+    /// Tell every insert what the transport plays. No allocation.
+    fn tell_transport(&mut self) {
+        let playhead = self.playhead();
+        for bus in &mut self.buses {
+            bus.transport(&playhead);
         }
     }
     fn project(&self, frames: usize) {
@@ -685,6 +730,7 @@ impl Engine {
                 for bus in &mut self.buses {
                     bus.restart(self.state.position);
                 }
+                self.tell_transport();
             }
             // Like FL Studio, Repeat keeps echoes, reverb and releases
             // ringing into the next pass instead of starting them over.
@@ -1068,6 +1114,7 @@ impl Session {
                     meters.insert(id, bus);
                     changes.push(Change::Meter(bus));
                 }
+                Edit::Track { id, info } => changes.push(Change::Track(index(&id)?, info)),
                 hit => {
                     let (id, new) = match hit {
                         Edit::Put(h) => (h.id, Some(self.media.resolve(index(&h.bus)?, h)?)),

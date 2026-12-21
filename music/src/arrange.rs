@@ -526,8 +526,39 @@ fn compile_tracks(
                     .as_str()
                     .context("pact bundle file")?;
                 ensure!(relative(bundle), "invalid pact bundle path");
-                // A PACT plugin hears the song's tempo where it plays.
+                // A PACT plugin hears the song's tempo map and meter where it
+                // plays, and its track, as it does in playback.
                 spec["tempo"] = json!(score.clock.tempo_changes());
+                spec["meter"] = json!(crate::audio::song_meter(raw));
+                let tracks = raw["tracks"].as_object();
+                let owner = tracks.and_then(|tracks| {
+                    let list = if kind == "instruments" {
+                        "instruments"
+                    } else {
+                        "effects"
+                    };
+                    let listed = tracks.iter().find(|(_, row)| {
+                        names(row, list).is_ok_and(|mut names| names.any(|n| n == id.as_str()))
+                    });
+                    match listed {
+                        Some((owner, _)) => Some(owner.as_str()),
+                        None if kind == "instruments" && tracks.contains_key(id.as_str()) => {
+                            Some(id.as_str())
+                        }
+                        None => None,
+                    }
+                });
+                if let Some(owner) = owner {
+                    let location = if kind == "instruments" {
+                        philoop_engine::pact::spec::TrackLocation::Instrument
+                    } else {
+                        philoop_engine::pact::spec::TrackLocation::PreFader
+                    };
+                    spec["track"] = json!(philoop_engine::pact::spec::TrackInfo {
+                        location,
+                        ..crate::audio::track_info(score, owner)
+                    });
+                }
             }
             if kind == "effects" {
                 ensure!(

@@ -2337,3 +2337,321 @@ fn pact_plugins_follow_the_songs_tempo_map() -> Result<()> {
     }
     Ok(())
 }
+
+/// A Playlist song with one audio track playing these PACT effects, no
+/// clips, and an `End` marker at this beat to set its length.
+fn plugin_song(dir: &Path, plugins: &[(&str, &str)], end_beat: u64, extra: Value) -> Result<Value> {
+    let mut files = json!({});
+    let mut effects = json!({});
+    for (name, source) in plugins {
+        let (bundle, pin) = pact(dir, name, source)?;
+        files[bundle.as_str()] = json!(pin);
+        effects[*name] = json!({"op":"pact","files":{"bundle":bundle}});
+    }
+    let names: Vec<&str> = plugins.iter().map(|(name, _)| *name).collect();
+    let mut score = json!({
+        "tempo":[[0,120]],
+        "tracks":{"lead":{"kind":"audio","name":"Lead","position":0,"effects":names}},
+        "effects":effects,
+        "playlist":{"patterns":{},"placements":{},"markers":{"End":end_beat * 960}}
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        score[key] = value.clone();
+    }
+    Ok(json!({"files":files,"score":score}))
+}
+
+/// Read a float WAV back as stereo frames.
+fn read_wav(path: &Path) -> Result<Vec<[f32; 2]>> {
+    let samples = hound::WavReader::open(path)?
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(samples.as_chunks::<2>().0.to_vec())
+}
+
+/// Bars, meter and beats as a PACT effect hears them.
+const BAR_METER: &str = r#"
+plugin "Bar Meter" {
+    id: "org.philoop.test.bar-meter",
+    kind: effect,
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    (bar * 0.01 + time_sig_num * 0.001 + bar_start * 0.0001, beat_phase(1.0))
+}
+"#;
+
+/// A PACT effect hears the bar, the bar's start and the meter of every
+/// frame, and its beat, from the song's tempo map and meter: in 3/4 at
+/// 120 BPM, then 60 BPM from beat 4 inside the second bar. Live playback,
+/// a fresh render and the batch graph agree sample for sample.
+#[test]
+fn a_pact_plugin_hears_the_bar_meter_and_beat_of_every_frame() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let song = plugin_song(
+        dir.path(),
+        &[("bars", BAR_METER)],
+        9,
+        json!({"tempo":[[0,120],[4,60]],"meter":[3,4]}),
+    )?;
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    // Beats 0 to 4 last 24000 frames each, later ones 48000. Bars of three
+    // beats start on beats 0, 3, 6 and 9.
+    let frames = 96000 + 5 * 48000;
+    assert_eq!(v["frames"], frames);
+    let beat = |f: u64| {
+        if f < 96000 {
+            f as f64 / 24000.
+        } else {
+            4. + (f - 96000) as f64 / 48000.
+        }
+    };
+    let fresh = hear_range(&db, &v, frames)?;
+    for f in [30000u64, 80000, 96000, 150000, 250000, 335999] {
+        let b = beat(f);
+        let bar = (b / 3.).floor() as f32;
+        let left = bar * 0.01 + 3.0 * 0.001 + (bar * 3.) * 0.0001;
+        let x = fresh[f as usize];
+        assert_eq!(x[0], left, "frame {f}");
+        assert!(
+            (x[1] - (b - b.floor()) as f32).abs() < 1e-5,
+            "frame {f}: {x:?}"
+        );
+    }
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(s.pull(frames as usize)?, fresh);
+    drop(s);
+    assert_eq!(render_batch(dir.path(), &v, frames as usize)?, fresh);
+    Ok(())
+}
+
+/// A new meter reaches a PACT plugin in playback that is already loaded,
+/// as when the desktop's Project settings change it, and then while the
+/// song plays. Each time it hears the bars a fresh render does.
+#[test]
+fn a_new_meter_reaches_a_pact_plugin_in_loaded_playback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let song = plugin_song(dir.path(), &[("bars", BAR_METER)], 12, json!({}))?;
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    // At 120 BPM a beat is 24000 frames. In 3/4 the second bar starts at
+    // 72000, where 4/4 is still in its first.
+    let waltz = edit(&db, &v, json!([{"path":["meter"],"value":[3,4]}]))?;
+    follow(&mut s, &waltz)?;
+    s.command(json!({"op":"play","epoch":s.status()["epoch"]}))?;
+    let at = 120_000;
+    let end = (at + 48_000) as u64;
+    let in_waltz = hear_range(&db, &waltz, end)?;
+    assert_eq!(s.pull(at)?[..], in_waltz[..at]);
+    // While it plays: 6/8, whose bars last three quarter notes too but
+    // count six eighths.
+    let jig = edit(&db, &waltz, json!([{"path":["meter"],"value":[6,8]}]))?;
+    follow(&mut s, &jig)?;
+    let in_jig = hear_range(&db, &jig, end)?;
+    assert_eq!(s.pull(48_000)?[..], in_jig[at..]);
+    assert_ne!(in_jig[at..], in_waltz[at..]);
+    Ok(())
+}
+
+/// A fresh render of the whole of a song `frames` long.
+fn hear_range(db: &Path, v: &Value, frames: u64) -> Result<Vec<[f32; 2]>> {
+    render(
+        db,
+        v["token"].as_str().unwrap(),
+        0,
+        frames,
+        Registry::default(),
+    )
+}
+
+/// The loop as a PACT effect hears it.
+const LOOP_METER: &str = r#"
+plugin "Loop Meter" {
+    id: "org.philoop.test.loop-meter",
+    kind: effect,
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    (looping * 0.5, (loop_end - loop_start) * 0.01)
+}
+"#;
+
+/// A PACT effect hears the loop Repeat plays: the range it repeats, or the
+/// song from its start to its end without one, and no loop with Repeat off.
+/// Turning Repeat on while the song plays reaches it at once.
+#[test]
+fn a_pact_plugin_hears_the_loop_repeat_plays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let song = plugin_song(dir.path(), &[("loops", LOOP_METER)], 8, json!({}))?;
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    assert_eq!(v["frames"], SONG);
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    // Repeat over beats 2 to 6.
+    let epoch = s.status()["epoch"].clone();
+    s.command(json!({"op":"play","epoch":epoch,"visits":[[2 * BEAT, 6 * BEAT]],"repeat":true}))?;
+    assert_eq!(s.pull(128)?, vec![[0.5, 0.04]; 128]);
+    // Repeat over the whole song, eight beats.
+    s.command(json!({"op":"play","epoch":epoch,"repeat":true}))?;
+    assert_eq!(s.pull(128)?, vec![[0.5, 0.08]; 128]);
+    // No Repeat, no loop.
+    s.command(json!({"op":"play","epoch":epoch,"repeat":false}))?;
+    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
+    // Repeat turned on while it plays.
+    s.command(json!({"op":"repeat","epoch":epoch,"repeat":true}))?;
+    assert_eq!(s.pull(128)?, vec![[0.5, 0.08]; 128]);
+    Ok(())
+}
+
+/// Realtime or offline, and the transport, as a PACT effect hears them.
+const RENDER_MODE: &str = r#"
+plugin "Render Mode" {
+    id: "org.philoop.test.render-mode",
+    kind: effect,
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    (offline * 0.25 + 0.125, playing * 0.5)
+}
+"#;
+
+/// An export renders offline, and a PACT effect knows it. Playback, a fresh
+/// render used to check it and the batch graph play in real time. Every one
+/// of them plays the song.
+#[test]
+fn an_export_renders_offline_and_playback_in_real_time() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let song = plugin_song(dir.path(), &[("mode", RENDER_MODE)], 4, json!({}))?;
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    let wav = dir.path().join("export.wav");
+    project(
+        &db,
+        json!({"op":"export","expected":v["token"],"out":wav,"tail":"cut"}),
+    )?;
+    let exported = read_wav(&wav)?;
+    assert_eq!(exported.len() as u64, BAR);
+    assert!(exported.iter().all(|x| *x == [0.375, 0.5]));
+    let realtime = vec![[0.125, 0.5]; BAR as usize];
+    assert_eq!(hear_range(&db, &v, BAR)?, realtime);
+    assert_eq!(render_batch(dir.path(), &v, BAR as usize)?, realtime);
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(s.pull(BAR as usize)?, realtime);
+    Ok(())
+}
+
+/// The track as a PACT effect hears it. `track_changed` counts the times
+/// the host told it.
+const TRACK_METER: &str = r#"
+plugin "Track Meter" {
+    id: "org.philoop.test.track-meter",
+    kind: effect,
+}
+
+state {
+    let told: f32 = 0.0;
+}
+
+fn track_changed() {
+    told = told + 1.0;
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    let kind = on_audio * 0.0625 + on_instrument * 0.03125 + on_bus * 0.25 + on_return * 0.5 + on_master * 0.125;
+    (track_red + told * 0.001, kind + has_track_color * 0.002 + track_channels * 0.0001)
+}
+"#;
+
+/// A PACT effect hears the name, colour and kind of its track when it opens:
+/// an audio track, a bus fed by an output, a bus fed only by sends (a
+/// return) and Master. Rendered, the batch graph agrees.
+#[test]
+fn a_pact_plugin_hears_its_track() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (bundle, pin) = pact(dir.path(), "track-meter", TRACK_METER)?;
+    let mut files = json!({});
+    files[bundle.as_str()] = json!(pin);
+    let fx = |id: &str| json!([id]);
+    let mut effects = json!({});
+    for id in ["lead.fx", "group.fx", "verb.fx", "master.fx"] {
+        effects[id] = json!({"op":"pact","files":{"bundle":bundle}});
+    }
+    let song = json!({"files":files,"score":{
+        "tempo":[[0,120]],
+        "tracks":{
+            "lead":{"kind":"audio","name":"Lead","position":0,"color":"#336699",
+                "output":"group","sends":{"verb":0.5},"effects":fx("lead.fx")},
+            "group":{"kind":"bus","name":"Group","position":1,"color":"#FF8000","effects":fx("group.fx")},
+            "verb":{"kind":"bus","name":"Verb","position":2,"effects":fx("verb.fx")},
+            "backing":{"effects":fx("master.fx")}
+        },
+        "effects":effects,
+        "playlist":{"patterns":{},"placements":{},"markers":{"End":3840}}
+    }});
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    let token = v["token"].clone();
+    let first = |target: &str| -> Result<[f32; 2]> { Ok(stage(&db, &token, target, [0, 128])?[0]) };
+    // Each was told once, on open, and holds its track's red and kind. Every
+    // track is stereo. Master has no colour.
+    let told = 0.001;
+    let colour = 0.002;
+    let stereo = 2.0 * 0.0001;
+    assert_eq!(
+        first("score/track/lead")?,
+        [0.2 + told, 0.0625 + colour + stereo]
+    );
+    assert_eq!(
+        first("score/track/group")?,
+        [1.0 + told, 0.25 + colour + stereo]
+    );
+    assert_eq!(first("score/track/verb")?, [told, 0.5 + stereo]);
+    assert_eq!(first("score/mix")?, [told, 0.125 + stereo]);
+    assert_eq!(
+        render_batch(dir.path(), &v, BAR as usize)?,
+        hear_range(&db, &v, BAR)?
+    );
+    Ok(())
+}
+
+/// A rename or a new colour reaches a PACT effect that is already playing,
+/// without rebuilding playback: it hears the new colour, and
+/// `track_changed` runs each time.
+#[test]
+fn a_track_rename_or_colour_reaches_a_playing_plugin() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut song = plugin_song(dir.path(), &[("track", TRACK_METER)], 8, json!({}))?;
+    song["score"]["tracks"]["lead"]["color"] = json!("#336699");
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    let kind = 0.0625 + 0.002 + 2.0 * 0.0001;
+    assert_eq!(s.pull(128)?[0], [0.2 + 0.001, kind]);
+    // A new colour, then a new name, while it plays.
+    let red = edit(
+        &db,
+        &v,
+        json!([{"path":["tracks","lead","color"],"value":"#FF0000"}]),
+    )?;
+    follow(&mut s, &red)?;
+    assert!(s.prepared() && s.status()["playing"] == true);
+    assert_eq!(s.pull(128)?[0], [1.0 + 0.002, kind]);
+    let named = edit(
+        &db,
+        &red,
+        json!([{"path":["tracks","lead","name"],"value":"Melody"}]),
+    )?;
+    follow(&mut s, &named)?;
+    assert_eq!(s.pull(128)?[0], [1.0 + 0.003, kind]);
+    Ok(())
+}

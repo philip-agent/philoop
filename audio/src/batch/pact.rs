@@ -2,7 +2,10 @@
 use super::*;
 use crate::pact as runtime;
 use audio::Signal;
-use pact_spec::{Event, PluginCategory, Transport};
+use pact_spec::{
+    abi::{RENDER_OFFLINE, RENDER_REALTIME},
+    Event, PluginCategory, TrackInfo,
+};
 use store::Product;
 
 pub(super) fn process(
@@ -30,6 +33,16 @@ pub(super) fn process(
         Some(out_ch),
     )?;
     runtime::apply_spec_state(&mut inst, node.get("state"), node.get("params"))?;
+    // Like playback, it hears whether it renders offline and its track.
+    inst.set_render_mode(match node["render_mode"].as_str() {
+        Some("offline") => RENDER_OFFLINE,
+        _ => RENDER_REALTIME,
+    })?;
+    if let Some(track) = node.get("track") {
+        let track: TrackInfo =
+            serde_json::from_value(track.clone()).context("invalid PACT track")?;
+        inst.set_track_info(&track)?;
+    }
 
     let mut events = runtime::parse_midi_events(&node["events"])?;
     // Merge any step automation parameter changes into the sorted event stream.
@@ -71,18 +84,14 @@ pub(super) fn process(
     let mut out_r = vec![0.0f32; block_size];
     let mut block_events = Vec::new();
     let mut ev_idx = 0usize;
-    // The song's tempo where the plugin plays. A block ends where the tempo
-    // changes, as it does in playback.
-    let tempo = runtime::Tempo::read(node.get("tempo"))?;
-    let mut transport = Transport {
-        playing: true,
-        ..Transport::default()
-    };
+    // The song's tempo map and meter where the plugin plays. A block ends
+    // where the tempo changes, as it does in playback.
+    let time = runtime::Tempo::read(node.get("tempo"), node.get("meter"))?;
 
     let mut start = 0usize;
     while start < frames {
-        let (bpm, count) = tempo.run(start as u64, (frames - start).min(block_size));
-        transport.tempo = bpm;
+        let (_, count) = time.run(start as u64, (frames - start).min(block_size));
+        let transport = time.transport(start as u64, job.rate as f64, true, None);
         let end = (start + count) as u64;
         block_events.clear();
         while let Some(te) = events.get(ev_idx) {
@@ -164,7 +173,6 @@ pub(super) fn process(
             ev_idx += 1;
         }
 
-        transport.sample_pos = start as i64;
         if is_instrument {
             inst.process(
                 &[],

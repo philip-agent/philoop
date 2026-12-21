@@ -1,6 +1,7 @@
 //! PACT faceplates, temporary agent views, stock controls, floating
-//! effects, browser discovery and the User Library.
-use super::pages::{at, click, settle, token};
+//! effects, browser discovery, the User Library and what PACT plugins hear
+//! of the song as it plays.
+use super::pages::{at, click, menu, settle, token};
 use super::*;
 use crate::windows::Win;
 
@@ -827,4 +828,143 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         "Export .pact… should write the standalone bundle to {}",
         exported.display()
     );
+}
+
+/// Hears where it plays: an accent on each bar's first eighth note, a
+/// swell on each beat and, on the right, the bar and the tempo.
+const DOWNBEAT_SRC: &str = r#"
+plugin "Downbeat" { id: "org.pact.rehearsal.downbeat", kind: instrument, voices: 1 }
+
+voice {
+    fn render(note: Note) -> (f32, f32) {
+        let accent = if beat - bar_start < 0.5 { 0.4 } else { 0.1 };
+        let swell = 0.05 * sine(beat_phase(1.0));
+        (accent + swell, bar * 0.01 + tempo * 0.0001)
+    }
+}
+"#;
+
+/// Counts the track records it hears and shades its sound by the track's
+/// colour, whatever the colour.
+const LANTERN_SRC: &str = r#"
+plugin "Lantern" { id: "org.pact.rehearsal.lantern", kind: instrument, voices: 1 }
+
+state {
+    let shade: f32 = 0.0;
+    let told: f32 = 0.0;
+}
+
+fn track_changed() {
+    told = told + 1.0;
+    shade = has_track_color * (0.1 + track_red * 0.4 + track_green * 0.2 + track_blue * 0.1);
+}
+
+voice {
+    fn render(note: Note) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    (l + shade, r + told * 0.01)
+}
+"#;
+
+/// A new song with a PACT instrument track `id` holding one note of
+/// `beats` from the start.
+fn pact_song(source: &str, id: &str, beats: u64) -> Desktop {
+    let mut d = super::untitled::launch();
+    for op in [
+        json!({"op":"add_track","kind":"instrument","id":id,"pact_source":source}),
+        json!({"op":"add_clip","track":id,"tick":0}),
+        json!({"op":"notes","clip":format!("{id}.1"),"set":{
+            "n1":{"tick":0,"duration":960 * beats,"pitch":60,"velocity":100}
+        }}),
+    ] {
+        let t = token(&d);
+        d.app.fl_edit(op);
+        settle(&mut d, &t);
+    }
+    assert_eq!(score(&d)["instruments"][id]["op"], "pact");
+    d
+}
+
+/// Plays the song from its start and checks `frames` of it against a fresh
+/// render of the saved song.
+fn plays_as_rendered(d: &mut Desktop, frames: usize) {
+    d.caught_up();
+    let reference = d.reference();
+    assert!(reference.len() > frames);
+    d.space();
+    d.wait(|s| s.playing);
+    compare(&d.pull(frames), &reference[..frames]);
+    d.space();
+    assert!(!d.app.playing);
+}
+
+#[test]
+fn a_pact_instrument_hears_the_meter_project_settings_set() {
+    let mut d = pact_song(DOWNBEAT_SRC, "downbeat", 12);
+    // 3/4 from Project settings, after the instrument is in the song.
+    menu(&mut d, "OPTIONS", "project-settings");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    click(&mut d, "meter-beats");
+    let t = token(&d);
+    click(&mut d, "meter-beats-3");
+    settle(&mut d, &t);
+    d.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(score(&d)["meter"], json!([3, 4]));
+    // At 140 BPM a beat is 20,571 frames: the second bar starts at
+    // 61,714 in 3/4, where 4/4 would still be in the first.
+    plays_as_rendered(&mut d, 100_000);
+}
+
+#[test]
+fn a_pact_instrument_hears_a_tempo_change_as_rendered() {
+    let mut d = pact_song(DOWNBEAT_SRC, "downbeat", 12);
+    // 100 BPM, then 140 from beat 2, 57,600 frames in.
+    let t = token(&d);
+    d.app.page_write(
+        json!({"op":"arrange","edits":[{"path":["tempo"],"value":[[0, 100], [2, 140]]}]}),
+    );
+    settle(&mut d, &t);
+    plays_as_rendered(&mut d, 100_000);
+}
+
+#[test]
+fn recolouring_or_renaming_a_playing_track_reaches_its_pact_instrument() {
+    let mut d = pact_song(LANTERN_SRC, "lantern", 64);
+    d.caught_up();
+    d.space();
+    d.wait(|s| s.playing);
+    // The last frame of what plays now, and of a fresh render.
+    let heard = |d: &mut Desktop| *d.pull(4800).last().unwrap();
+    let rendered = |d: &Desktop| d.render(4800)[4799];
+    let first = heard(&mut d);
+    assert!(first[1] > 0.0, "told once when it opened");
+    assert_eq!(first[0], rendered(&d)[0]);
+    // As the track's rename dialog sends them: a new colour, then a new
+    // name. Each reaches the plugin as it plays, without starting it over.
+    for (step, (name, color)) in [("Lantern", "#b85a5a"), ("Lamp", "#b85a5a")]
+        .into_iter()
+        .enumerate()
+    {
+        let t = token(&d);
+        d.app
+            .fl_edit(json!({"op":"track","track":"lantern","name":name,"color":color}));
+        settle(&mut d, &t);
+        d.caught_up();
+        let now = heard(&mut d);
+        assert!(d.app.playing);
+        let told = now[1] / first[1];
+        assert!(
+            (told - (step + 2) as f32).abs() < 1e-3,
+            "step {step}: told {told} times"
+        );
+        assert_eq!(now[0], rendered(&d)[0], "step {step}: the colour");
+        assert_ne!(now[0], first[0], "step {step}: the colour");
+    }
+    d.space();
 }
