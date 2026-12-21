@@ -1316,6 +1316,7 @@ impl Studio {
         self.fl.focus = Focus::None;
         self.fl.browser.forget_song();
         self.fl.plugins.forget_song();
+        self.fl.channels.settings_open.clear();
         self.fl.later.clear();
         self.fl.pattern.clear();
         self.fl.channel.clear();

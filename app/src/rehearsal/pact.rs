@@ -166,7 +166,7 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     );
 
     // 2. Open the PACT instrument's Channel settings window -> loads bespoke monolithic faceplate
-    // directly with zero redundant "Stock UI" pill clutter!
+    // flush edge-to-edge with zero redundant "Stock UI" or wrapper header clutter (gear OFF)!
     d.app.open_window(Win::Channel("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
@@ -186,8 +186,44 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         );
     }
     assert!(
-        !shown.iter().any(|s| s == "Stock UI" || s == "All controls"),
-        "monolithic faceplate should not show Stock UI or All controls clutter: {shown:?}"
+        !shown.iter().any(|s| s == "Stock UI"
+            || s == "All controls"
+            || s == "TRACK"
+            || s == "Cut itself"
+            || s == "Save to Library…"),
+        "flush monolithic faceplate should hide wrapper controls until gear is toggled: {shown:?}"
+    );
+
+    // Toggle the FL-style title-bar gear ON -> reveals wrapper strip (ON/PAN/VOL/TRACK, Cut/Swing, Save to Library…),
+    // then toggle OFF -> returns to pure flush plugin canvas!
+    click(&mut d, "channel-gear-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let expanded = texts(&mut d);
+    for expected in [
+        "ON",
+        "PAN",
+        "VOL",
+        "TRACK",
+        "Cut itself",
+        "Save to Library…",
+    ] {
+        assert!(
+            expanded.iter().any(|s| s == expected),
+            "gear ON should reveal {expected:?} in {expanded:?}"
+        );
+    }
+    click(&mut d, "channel-gear-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let collapsed = texts(&mut d);
+    assert!(
+        !collapsed
+            .iter()
+            .any(|s| s == "Cut itself" || s == "Save to Library…"),
+        "gear OFF should collapse wrapper controls back to flush mode: {collapsed:?}"
     );
 
     // 3. Drag the OAC `filter/cutoff` knob upward -> commits `plugin_set` and changes audio.
@@ -266,9 +302,10 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     let jit_texts = texts(&mut d);
     assert!(
         jit_texts.iter().any(|s| s == "Bass Punch")
+            && jit_texts.iter().any(|s| s == "AGENT VIEW")
             && jit_texts.iter().any(|s| s == "Plugin UI")
-            && !jit_texts.iter().any(|s| s == "All controls"),
-        "expected agent JIT View title and single Plugin UI dismiss pill in {jit_texts:?}"
+            && !jit_texts.iter().any(|s| s == "All controls" || s == "Save to Library…"),
+        "expected polished Agent View bar with title, AGENT VIEW badge, and Plugin UI dismiss button in {jit_texts:?}"
     );
 
     // 6. Drag the knob inside the Agent OAC micro-surface -> commits via `plugin_set`.
@@ -328,9 +365,26 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected headless Gain Drive Stock UI controls in floating FX window: {fx_texts:?}"
     );
     assert!(
-        !fx_texts.iter().any(|s| s == "Stock UI"),
-        "headless Stock UI should not display a redundant Stock UI switcher: {fx_texts:?}"
+        !fx_texts
+            .iter()
+            .any(|s| s == "Stock UI" || s == "Save to Library…"),
+        "headless flush PACT effect should not display redundant Stock UI or wrapper clutter: {fx_texts:?}"
     );
+    click(&mut d, "effect-gear-gain-drive");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let fx_expanded = texts(&mut d);
+    for expected in ["ON", "MIX", "SLOT", "Save to Library…"] {
+        assert!(
+            fx_expanded.iter().any(|s| s == expected),
+            "effect gear ON should reveal {expected:?} in {fx_expanded:?}"
+        );
+    }
+    click(&mut d, "effect-gear-gain-drive");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
     let old_boost = score(&d)["effects"]["gain-drive"]["params"]["drive/boost"]
         .as_f64()
         .unwrap();
@@ -477,7 +531,11 @@ fn save_to_library_dialog_auto_populates_browser_preserves_baked_state_and_delet
         .unwrap();
     assert!(tweaked_cutoff > orig_cutoff * 1.5);
 
-    // 2. Click "Save to Library…" right inside the plugin window -> rename & confirm!
+    // 2. Toggle the FL wrapper gear ON, then click "Save to Library…" -> rename & confirm!
+    click(&mut d, "channel-gear-acid-sub");
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
     click(&mut d, "pact-save-acid-sub");
     for _ in 0..3 {
         d.frame(vec![]);

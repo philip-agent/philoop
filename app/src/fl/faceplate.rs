@@ -21,7 +21,6 @@ use std::f32::consts::TAU;
 
 struct Palette {
     bg_top: Color32,
-    bg_bottom: Color32,
     surface: Color32,
     screen: Color32,
     border: Color32,
@@ -37,7 +36,6 @@ impl Palette {
     fn from_theme(t: &ResolvedTheme) -> Self {
         Self {
             bg_top: t.background_top.unwrap_or(t.background),
-            bg_bottom: t.background,
             surface: t.panel,
             screen: t.screen,
             border: t.border,
@@ -113,8 +111,9 @@ fn paint_vertical_gradient(
     }
 }
 
-/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly into `ui`,
-/// styled by the bundle's single-source-of-truth modular OAC [`ResolvedTheme`].
+/// Render a PACT plugin's bespoke monolithic [`FaceplateSpec`] directly onto
+/// the host's flush full-bleed themed canvas, styled by the bundle's
+/// single-source-of-truth modular OAC [`ResolvedTheme`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_faceplate(
     ui: &mut Ui,
@@ -139,61 +138,20 @@ pub(super) fn render_faceplate(
         seq: 0,
     };
 
-    let desired_w = spec
-        .width
-        .map(|w| w.max(260.0))
-        .unwrap_or_else(|| ui.available_width().max(320.0));
-    let outer_w = ui
-        .available_width()
-        .max(desired_w.min(ui.available_width()));
+    let avail_w = ui.available_width().max(260.0);
+    let desired_w = spec.width.map(|w| w.max(260.0)).unwrap_or(avail_w);
+    let inner_w = (avail_w.max(desired_w.min(avail_w)) - 28.0).max(240.0);
 
-    // Paint chassis backdrop using an egui Frame that measures content first.
-    let bg_idx = ui.painter().add(Shape::Noop);
-    let resp = Frame::NONE
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_min_width((outer_w - 24.0).max(240.0));
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                if let Some(header) = &spec.header {
-                    ctx.header(ui, header);
-                }
-                ctx.node(ui, &spec.body);
-            });
-        })
-        .response;
-
-    let rect = resp.rect;
-    let mut shapes = Vec::new();
-    // Chassis gradient + subtle top specular bevel + crisp bezel outline.
-    let mut tmp_mesh = Mesh::default();
-    push_quad(
-        &mut tmp_mesh,
-        (rect.left_top(), pal.bg_top),
-        (rect.right_top(), pal.bg_top),
-        (rect.right_bottom(), pal.bg_bottom),
-        (rect.left_bottom(), pal.bg_bottom),
-    );
-    shapes.push(Shape::rect_filled(
-        rect,
-        CornerRadius::same(pal.radius),
-        pal.bg_top,
-    ));
-    shapes.push(Shape::mesh(tmp_mesh));
-    shapes.push(Shape::line_segment(
-        [
-            pos2(rect.left() + pal.radius as f32, rect.top() + 1.0),
-            pos2(rect.right() - pal.radius as f32, rect.top() + 1.0),
-        ],
-        Stroke::new(1.0_f32, alpha(Color32::WHITE, 26)),
-    ));
-    shapes.push(Shape::rect_stroke(
-        rect,
-        CornerRadius::same(pal.radius),
-        Stroke::new(1.0_f32, pal.border),
-        StrokeKind::Inside,
-    ));
-    ui.painter().set(bg_idx, Shape::Vec(shapes));
+    Frame::NONE.inner_margin(Margin::same(14)).show(ui, |ui| {
+        ui.set_min_width(inner_w);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            if let Some(header) = &spec.header {
+                ctx.header(ui, header);
+            }
+            ctx.node(ui, &spec.body);
+        });
+    });
 
     actions
 }
