@@ -767,7 +767,8 @@ fn meters_follow_inserts_and_channels_as_they_come_and_go() -> Result<()> {
     s.pull(4800)?;
     assert!(s.levels().channels["bass"][0] > 0.);
     // A peer sends the Kick to a new insert 3 and deletes the Bass. That
-    // needs new buses, so playback stops.
+    // needs new buses. Like FL Studio, the song plays on through the new
+    // mix, and the meters follow its inserts and channels at once.
     let list = Playlist::read(&v["score"])?;
     let mut edits = list.route_edits(&v["score"], "kick", "3")?;
     edits.extend(list.delete_channel_edits(&v["score"], "bass")?);
@@ -778,20 +779,20 @@ fn meters_follow_inserts_and_channels_as_they_come_and_go() -> Result<()> {
         s.poll();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(!s.prepared());
+    assert!(s.prepared());
+    assert_eq!(s.status()["playing"], true);
     let keys = silent(&["1", "2", "3", "backing"], &["glass", "kick"]);
     assert_eq!(s.levels(), keys);
-    // Played again, the Kick reads on insert 3 and insert 2 is silent.
-    s.prepare(128, Output::Manual, Registry::default())?;
-    s.command(json!({"op":"play","epoch":s.status()["epoch"]}))?;
-    s.pull(BEAT as usize)?;
+    // Played on through the second kick, the Kick reads on insert 3 and
+    // insert 2 is silent.
+    s.pull(2 * BEAT as usize)?;
     let heard = s.levels();
     assert_eq!(
         heard,
         rendered(
             &db,
             &next["token"],
-            [0, BEAT],
+            [4800, 4800 + 2 * BEAT],
             &["1", "2", "3"],
             &[("glass", "1"), ("kick", "3")]
         )?
@@ -811,7 +812,8 @@ fn meters_follow_inserts_and_channels_as_they_come_and_go() -> Result<()> {
         ["1", "2", "3", "backing"]
     );
     assert_eq!(looped.channels["glass"], [0.; 2]);
-    assert_eq!(looped.channels["kick"], heard.channels["kick"]);
+    let first = rendered(&db, &next["token"], [0, 4800], &["3"], &[("kick", "3")])?;
+    assert_eq!(looped.channels["kick"], first.channels["kick"]);
     Ok(())
 }
 

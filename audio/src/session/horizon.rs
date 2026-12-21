@@ -23,6 +23,12 @@ impl Horizon {
         (self.gate.swap(generation.wrapping_add(UPDATING), SeqCst) & COUNT) as usize
     }
 
+    // Render thread only. Whether commands wait for the next block.
+    #[cfg(feature = "devices")]
+    pub fn pending(&self) -> bool {
+        self.gate.load(SeqCst) & COUNT != 0
+    }
+
     pub fn open(
         &self,
         state: &Status,
@@ -40,7 +46,7 @@ impl Horizon {
     // Scheduler only. A queued Start precedes any following revision. Until
     // the renderer has claimed it, use that Start's exact frame. Afterwards
     // use the projected position, even if consumption still reports starting.
-    fn read(&self, serial: u64, requested: u64) -> Result<(u64, u64)> {
+    pub(super) fn read(&self, serial: u64, requested: u64) -> Result<(u64, u64)> {
         let start = std::time::Instant::now();
         loop {
             let stamp = self.gate.load(SeqCst);
@@ -218,13 +224,13 @@ fn a_song_repeats_at_its_end_and_otherwise_plays_into_silence() -> Result<()> {
         Ok(s.pull(n)?.iter().map(|x| x[0] as u64).collect())
     };
     // Without Repeat the playhead runs on past the end of the song.
-    s.play_song_from(0, [100, 1000], false, 90, false)?;
+    s.play_song_from(0, [100, 1000], false, 90)?;
     assert_eq!(heard(&mut s, 20)?, (91..=110).collect::<Vec<_>>());
     // Turning Repeat on after the end keeps playing forward.
     s.set_repeat(0, true)?;
     assert_eq!(heard(&mut s, 10)?, (111..=120).collect::<Vec<_>>());
     // Before the end, Repeat starts over at the end.
-    s.play_song_from(0, [100, 1000], true, 95, false)?;
+    s.play_song_from(0, [100, 1000], true, 95)?;
     assert_eq!(heard(&mut s, 10)?, [96, 97, 98, 99, 100, 1, 2, 3, 4, 5]);
     assert_eq!(s.status().iteration, 1);
     // The end moves while the song plays.
@@ -233,10 +239,10 @@ fn a_song_repeats_at_its_end_and_otherwise_plays_into_silence() -> Result<()> {
     s.set_wrap(0, 2)?;
     assert_eq!(heard(&mut s, 3)?, [4, 5, 6]);
     // The route itself still ends.
-    s.play_song_from(0, [100, 200], false, 195, false)?;
+    s.play_song_from(0, [100, 200], false, 195)?;
     assert_eq!(heard(&mut s, 8)?, [196, 197, 198, 199, 200, 0, 0, 0]);
     assert!(!s.status().playing);
-    assert!(s.play_song_from(0, [300, 200], false, 0, false).is_err());
+    assert!(s.play_song_from(0, [300, 200], false, 0).is_err());
     Ok(())
 }
 
@@ -324,13 +330,197 @@ fn a_loop_lets_echoes_and_releases_ring_into_the_next_pass() -> Result<()> {
             note(2, [90, 100, 0], Source::Media(1)),
         ],
     )?;
-    s.play_song_from(0, [100, 1000], true, 80, false)?;
+    s.play_song_from(0, [100, 1000], true, 80)?;
     let first = heard(&mut s, 20)?;
     assert_eq!(first[10..], [1.; 10]);
     let second = heard(&mut s, 40)?;
     assert_eq!(second[..20], [0.; 20]);
     assert_eq!(second[20..30], [0.5; 10]);
     assert_eq!(second[30..], [0.; 10]);
+    Ok(())
+}
+
+#[test]
+fn a_jump_keeps_a_playing_mix_ringing_and_a_stopped_one_starts_cold() -> Result<()> {
+    let heard = |s: &mut Session, n: usize| -> Result<Vec<f32>> {
+        Ok(s.pull(n)?.iter().map(|x| x[0]).collect())
+    };
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    // A hit of ten frames at frame 10 and its echo 30 frames later.
+    s.pcm(1, vec![[1.; 2]; 10])?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(Delay::new(vec![(30, [0.5; 2])], u64::MAX, 0)?),
+            },
+            Edit::Put(Hit {
+                id: 2,
+                bus: 1,
+                start: 10,
+                stop: 20,
+                offset: 0,
+                fade_in: 0,
+                fade_out: 0,
+                release: 0,
+                level: [1.; 2],
+                source: Source::Media(1),
+            }),
+        ],
+    )?;
+    s.play(0, vec![[0, 1000]], false)?;
+    assert_eq!(heard(&mut s, 40)?[10..20], [1.; 10]);
+    // Moved while its echo is still in the delay line, the song plays on
+    // from frame 500 and the echo rings there, as at the loop point.
+    s.jump_from(0, vec![[0, 1000]], false, 0, 500)?;
+    let moved = heard(&mut s, 20)?;
+    assert_eq!(moved[..10], [0.5; 10]);
+    assert_eq!(moved[10..], [0.; 10]);
+    assert_eq!((s.status().position, s.status().visit), (520, 0));
+    // A seek through play_from starts the effects fresh instead.
+    s.play(0, vec![[0, 1000]], false)?;
+    s.pull(40)?;
+    s.play_from(0, vec![[0, 1000]], false, 0, 500)?;
+    assert_eq!(heard(&mut s, 20)?, [0.; 20]);
+    // So does a jump once the song has stopped: nothing plays to keep.
+    let epoch = s.stop_handle().stop();
+    s.pull(16)?;
+    s.jump_from(epoch, vec![[0, 1000]], false, 0, 15)?;
+    let cold = heard(&mut s, 40)?;
+    assert_eq!(cold[..5], [1.; 5]);
+    assert_eq!(cold[5..30], [0.; 25]);
+    assert_eq!(cold[30..35], [0.5; 5]);
+    // A song jumps as one long visit and still starts over at its end.
+    s.play_song_from(epoch, [100, 1000], true, 0)?;
+    s.pull(40)?;
+    s.jump_song_from(epoch, [100, 1000], true, 95)?;
+    assert_eq!(heard(&mut s, 10)?, [0.5; 10]);
+    let status = s.status();
+    assert_eq!((status.position, status.iteration), (5, 1));
+    Ok(())
+}
+
+#[test]
+fn a_new_graph_plays_on_from_where_the_song_is() -> Result<()> {
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    // Each sample names its frame plus one.
+    s.pcm(1, (1..=1000).map(|i| [i as f32; 2]).collect())?;
+    let graph = |level: f32, echo: bool| -> Result<Vec<Edit>> {
+        let mut edits = vec![Edit::Bus {
+            id: 1,
+            parent: None,
+            level: [level; 2],
+        }];
+        if echo {
+            edits.push(Edit::Insert {
+                id: 1,
+                effect: Box::new(Delay::new(vec![(30, [0.5; 2])], u64::MAX, 0)?),
+            });
+        }
+        edits.push(Edit::Put(Hit {
+            id: 2,
+            bus: 1,
+            start: 0,
+            stop: 1000,
+            offset: 0,
+            fade_in: 0,
+            fade_out: 0,
+            release: 0,
+            level: [1.; 2],
+            source: Source::Media(1),
+        }));
+        Ok(edits)
+    };
+    s.submit(0, 1, graph(1., true)?)?;
+    s.play(0, vec![[0, 1000]], false)?;
+    s.pull(100)?;
+    // The whole graph again while it plays, at half level and without the
+    // echo. The song goes on from frame 100 with no Stop.
+    s.replace(1, 2, graph(0.5, false)?)?;
+    let next = s.pull(10)?;
+    for (i, x) in next.iter().enumerate() {
+        assert_eq!(x[0], (101 + i) as f32 * 0.5, "frame {i}");
+    }
+    let status = s.status();
+    assert!(status.playing);
+    assert_eq!((status.position, status.revision), (110, 2));
+    // A graph that cannot be built leaves the running one playing.
+    let unknown = Edit::Level {
+        id: 9,
+        level: [1.; 2],
+        ramp: 0,
+    };
+    assert!(s.replace(2, 3, vec![unknown]).is_err());
+    assert_eq!(s.pull(1)?[0][0], 111. * 0.5);
+    // Edits apply to the new graph as to any other.
+    s.submit(
+        2,
+        3,
+        vec![Edit::Level {
+            id: 1,
+            level: [1.; 2],
+            ramp: 0,
+        }],
+    )?;
+    assert_eq!(s.pull(1)?[0][0], 112.);
+    Ok(())
+}
+
+#[test]
+fn a_new_route_keeps_a_playing_loop_where_it_is() -> Result<()> {
+    let heard = |s: &mut Session, n: usize| -> Result<Vec<f32>> {
+        Ok(s.pull(n)?.iter().map(|x| x[0]).collect())
+    };
+    let count = |from: u64, n: u64| (from..from + n).map(|i| i as f32).collect::<Vec<_>>();
+    let mut s = Session::new(48000, 16, Output::Manual)?;
+    // Each sample names its frame plus one.
+    s.pcm(1, (1..=300).map(|i| [i as f32; 2]).collect())?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Put(Hit {
+                id: 2,
+                bus: 1,
+                start: 0,
+                stop: 300,
+                offset: 0,
+                fade_in: 0,
+                fade_out: 0,
+                release: 0,
+                level: [1.; 2],
+                source: Source::Media(1),
+            }),
+        ],
+    )?;
+    s.play(0, vec![[0, 100]], true)?;
+    assert_eq!(heard(&mut s, 40)?, count(1, 40));
+    // Made longer, the loop plays on past its old end.
+    s.reroute(0, vec![[0, 200]], true)?;
+    assert_eq!(heard(&mut s, 80)?, count(41, 80));
+    assert_eq!(s.status().started_at, 0);
+    // Shorter than where it is, it plays the same point of the new loop.
+    s.reroute(0, vec![[0, 50]], true)?;
+    assert_eq!(heard(&mut s, 40)?, [count(21, 30), count(1, 10)].concat());
+    assert_eq!(s.status().iteration, 1);
+    // Stopped, a new route waits for Play.
+    let epoch = s.stop_handle().stop();
+    s.pull(16)?;
+    s.reroute(epoch, vec![[0, 300]], true)?;
+    assert_eq!(heard(&mut s, 16)?, [0.; 16]);
+    assert!(!s.status().playing);
     Ok(())
 }
 

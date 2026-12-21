@@ -191,9 +191,7 @@ fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
         philoop_music::Output::Manual,
         philoop_music::Registry::default(),
     )?;
-    let state = s.status();
-    s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
-        "version":state["version"],"expected":state["token"]}))?;
+    s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
     let alone = s.pull(2 * BAR)?;
     assert_eq!(heard, alone);
     // It is Glass alone, never the whole song.

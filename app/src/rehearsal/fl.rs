@@ -420,7 +420,7 @@ fn pat_loops_the_current_pattern_and_song_plays_the_song() {
     d.key(Key::L, Modifiers::NONE);
     assert_eq!(d.app.fl.mode, Mode::Pattern);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     assert_eq!(d.app.looping.as_deref(), Some("glass"));
     let alone = d.pattern_loop("glass", 96000 * 2);
     compare(&d.pull(96000 * 2), &alone);
@@ -436,14 +436,14 @@ fn pat_loops_the_current_pattern_and_song_plays_the_song() {
     d.frame(vec![]);
     click(&mut d, "pattern-item-pocket");
     assert_eq!(d.app.fl.pattern, "pocket");
-    d.wait(|s| s.looping.as_deref() == Some("pocket") && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.looping.as_deref() == Some("pocket"));
     compare(&d.pull(48000), &d.pattern_loop("pocket", 48000));
     // L while playing plays the song from its position, and back.
     d.key(Key::L, Modifiers::NONE);
-    d.wait(|s| s.playing && s.looping.is_none() && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing && s.looping.is_none());
     compare(&d.pull(48000), &song[..48000]);
     d.key(Key::L, Modifiers::NONE);
-    d.wait(|s| s.looping.as_deref() == Some("pocket") && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.looping.as_deref() == Some("pocket"));
     compare(&d.pull(4800), &d.pattern_loop("pocket", 4800));
     // A click on PAT/SONG switches too. Space stops.
     click(&mut d, "patsong");
@@ -680,7 +680,7 @@ fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
     let mut d = pages::open();
     assert_eq!(d.app.fl_level_insert("backing"), [0.; 2]);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(9600);
     // The kick on bar 1 shows on Master, its insert and its channel.
     d.wait(|a| a.fl_level_insert("backing")[0] > 0.01);

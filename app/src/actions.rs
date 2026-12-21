@@ -105,8 +105,11 @@ impl Studio {
             self.status = "Opening song…".into();
             return;
         }
+        // A jump only moves the playing song, so it never waits for the
+        // refreshed arrangement.
         if (self.reloading || self.pages.needs_refresh)
             && !matches!(cmd["op"].as_str(), Some("ride" | "cancel"))
+            && cmd["jump"] != true
         {
             self.stop();
             self.dialog = Dialog::Error(
@@ -116,18 +119,7 @@ impl Studio {
             return;
         }
         if let Some(control) = &mut self.control {
-            let op = cmd["op"].as_str().unwrap_or_default();
-            if !matches!(op, "pitch" | "play_note" | "repeat" | "cancel" | "ride")
-                && control.cancel_priming()
-                && !matches!(op, "play" | "play_file" | "seek")
-            {
-                self.playing = false;
-                self.status = "Selection changed. Press Space to hear it.".into();
-            }
             if control.send(cmd).is_ok() {
-                if control.preparing() {
-                    self.status = "Preparing selection… Space stops".into();
-                }
                 return;
             }
         }
@@ -228,11 +220,6 @@ impl Studio {
             }
             "discover_harnesses" | "install_harness" | "cancel_harness" | "refresh" => {}
             _ => {
-                if matches!(op, "new" | "open" | "section" | "import")
-                    && self.control.as_ref().is_some_and(Control::preparing)
-                {
-                    self.stop();
-                }
                 if (load && self.switch_blocked())
                     || (!load && (self.pending() || self.gesture.is_some()))
                 {
@@ -362,6 +349,9 @@ impl Studio {
         control.received = update.serial;
         control.pending = state["pending"].as_u64().unwrap_or_default() as usize;
         let current = update.transport == Some(control.epoch());
+        // Sent before the worker took the last move, the status still
+        // shows where the song was.
+        let moved = update.serial >= control.moved;
         if generation_changed {
             // A Philoop reset can retire the audio route independently of
             // whether the displayed draft already includes this revision.
@@ -377,7 +367,10 @@ impl Studio {
             let missed = state["missed"].as_u64().unwrap_or_default();
             let before = *self.dropouts_before.get_or_insert(missed);
             if state["starting"] == true {
-                self.status = "Starting…".into();
+                // A move of the playing song goes on playing as it starts.
+                if state["playing"] != true {
+                    self.status = "Starting…".into();
+                }
             } else if state["playing"] == true {
                 self.status = playing_status(
                     state["version"] != state["applied"] && !self.playing_file,
@@ -396,7 +389,7 @@ impl Studio {
                     self.status = self
                         .status
                         .replacen("Playing", &format!("Looping {name}"), 1);
-                } else if !self.playing_file {
+                } else if !self.playing_file && moved {
                     self.position = state["frame"].as_u64().unwrap_or(self.position);
                     self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
                 }
@@ -543,9 +536,6 @@ impl Studio {
             self.apply_reply(|app| app.event(event))
         }
         self.settle_pages();
-        if self.playing && self.control.as_ref().is_some_and(Control::preparing) {
-            self.status = "Preparing selection… Space stops".into();
-        }
     }
 
     /// A note you click plays on its own, as in FL Studio, but only while

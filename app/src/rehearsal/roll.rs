@@ -611,7 +611,7 @@ fn every_clip_shows_the_pattern_from_its_bar_1() {
     // song is, counted from the pattern's bar 1: eight steps and on.
     assert_eq!(d.app.fl.mode, Mode::Song);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.position > start);
     d.frame(vec![]);
@@ -699,7 +699,7 @@ fn space_loops_the_pattern_on_its_own_in_pat() {
     d.key(Key::L, Modifiers::NONE);
     assert_eq!(d.app.fl.mode, Mode::Pattern);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     assert_eq!(d.app.looping.as_deref(), Some("glass"));
     let alone = d.pattern_loop("glass", 96000 * 2);
     compare(&d.pull(96000 * 2), &alone);
@@ -729,46 +729,76 @@ fn space_loops_the_pattern_on_its_own_in_pat() {
     assert_eq!(d.app.position, 96000 * 3);
     d.key(Key::L, Modifiers::NONE);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     assert_eq!(d.app.looping, None);
-    let changed = d.reference();
-    compare(&d.pull(2048), &changed[96000 * 3..][..2048]);
+    compare(&d.pull(2048), &d.played(96000 * 3, 2048));
     d.space();
 }
 
 #[test]
-fn a_looping_pattern_starts_over_at_its_new_length() {
+fn a_looping_pattern_keeps_its_place_at_its_new_length() {
     let mut d = glass();
     let started = |d: &mut Desktop, length: u64| {
         d.wait(|s| {
             s.playing
                 && !s.pending()
-                && !s.control.as_ref().unwrap().preparing()
                 && s.looping.as_deref() == Some("glass")
                 && s.loop_length == length
         });
+        d.caught_up();
     };
     d.key(Key::L, Modifiers::NONE);
     d.space();
     started(&mut d, 3840);
     d.pull(4096);
     // The last note's end pulled into bar 2 makes Glass two bars long, as
-    // FL Studio's automatic length does, and the loop starts over at its
-    // new length with no Stop.
+    // FL Studio's automatic length does. The loop plays on from where it
+    // is at its new length, with no Stop.
     let t = token(&d);
     let step = cell(&d);
     drag(&mut d, "end-key4", vec2(step * 3., 0.));
     settle(&mut d, &t);
     assert_eq!(length(&d, "glass"), 2 * 3840);
     started(&mut d, 2 * 3840);
-    compare(&d.pull(96000 * 2), &d.pattern_loop("glass", 96000 * 2));
+    let longer = d.pattern_loop("glass", 4096 + 96000 * 2);
+    compare(&d.pull(96000 * 2), &longer[4096..]);
     // Its clip in the song's last bar now reaches past the End, so the
     // song grows.
     assert!(d.app.song.as_ref().unwrap().frames > 8 * 96000);
-    // Undo shortens it again, and the loop starts over at one bar.
+    // Undo shortens it again, and the loop plays on at one bar.
     undo(&mut d);
     started(&mut d, 3840);
-    compare(&d.pull(96000), &d.pattern_loop("glass", 96000));
+    let shorter = d.pattern_loop("glass", 4096 + 96000);
+    compare(&d.pull(96000), &shorter[4096..]);
+    d.space();
+}
+
+/// Like a DAW, the mix waits loaded on the open output: the song's as the
+/// song opens, the pattern's once PAT is on, and still the pattern's after
+/// Stop, so Space in PAT plays again at once.
+#[test]
+fn space_in_pat_plays_again_on_the_open_output() {
+    let mut d = glass();
+    let started = |d: &mut Desktop| {
+        d.wait(|s| s.playing && !s.pending() && s.looping.as_deref() == Some("glass"))
+    };
+    let clock = |d: &Desktop| d.status()["output"].as_u64().unwrap();
+    let ready = |d: &Desktop| d.inspect(|s| (s.prepared(), s.looping().map(String::from)));
+    assert_eq!(ready(&d), (true, None));
+    d.key(Key::L, Modifiers::NONE);
+    d.frame(vec![]);
+    assert_eq!(ready(&d), (true, Some("glass".into())));
+    d.space();
+    started(&mut d);
+    d.pull(4800);
+    let before = clock(&d);
+    d.space();
+    d.frame(vec![]);
+    assert_eq!(ready(&d), (true, Some("glass".into())));
+    d.space();
+    started(&mut d);
+    compare(&d.pull(4800), &d.pattern_loop("glass", 4800));
+    assert!(clock(&d) >= before + 4800, "the output started over");
     d.space();
 }
 

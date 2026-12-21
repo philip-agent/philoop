@@ -307,7 +307,7 @@ fn steps_light_clear_and_paint_one_edit_each_and_loop_as_rendered() {
     // PAT loops the pattern as a render of it alone does.
     d.key(Key::L, Modifiers::NONE);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(96000), &d.pattern_loop("pocket", 96000));
     d.space();
     // Each gesture undoes on its own.
@@ -533,7 +533,7 @@ fn a_step_is_heard_in_every_clip_of_its_pattern_until_one_is_made_unique() {
     assert!(changed[7 * BAR..8 * BAR] != shared[7 * BAR..8 * BAR]);
     // The song plays it as rendered.
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(4096), &changed[..4096]);
     d.space();
     saved(&mut d);
@@ -623,7 +623,7 @@ fn the_knobs_ride_live_and_save_once_and_esc_puts_them_back() {
     let original = d.reference();
     d.app.position = 0;
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(4800), &original[..4800]);
     // Down a quarter of the knob's travel along FL's volume taper: the kick is
     // heard quieter while held, and nothing saves until the button comes up.
@@ -963,7 +963,7 @@ fn the_selector_lights_while_its_channel_plays() {
     let mut d = pocket();
     d.key(Key::L, Modifiers::NONE);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.fl_level_channel("kick")[0] > 0.01);
     d.app.pages.probes.clear();

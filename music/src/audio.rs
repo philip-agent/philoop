@@ -96,6 +96,13 @@ pub struct Audio {
     pub song: bool,
     revision: u64,
     next: u64,
+    rate: u32,
+    block: usize,
+    output: Output,
+    /// A song or pattern's graph is in, not just the dry output.
+    graph: bool,
+    /// The native processors the graph was built with, to build it again.
+    registry: Registry,
     /// Each insert's fader bus and the bus its sources feed.
     tracks: BTreeMap<String, (u64, u64)>,
     levels: BTreeMap<String, [f32; 2]>,
@@ -349,6 +356,11 @@ impl Audio {
             song: false,
             revision: 0,
             next: 0,
+            rate,
+            block,
+            output,
+            graph: false,
+            registry: Registry::default(),
             tracks: BTreeMap::new(),
             levels: BTreeMap::new(),
             dsp: BTreeMap::new(),
@@ -366,7 +378,14 @@ impl Audio {
         })
     }
     pub fn prepared(&self) -> bool {
-        self.revision != 0
+        self.graph
+    }
+    /// Whether a graph at this block size on this output can play here.
+    pub fn plays(&self, block: usize, output: Output) -> bool {
+        (self.block, self.output) == (block, output)
+    }
+    pub fn rate(&self) -> u32 {
+        self.rate
     }
     /// What each insert and channel played since the last call.
     pub fn levels(&mut self) -> Levels {
@@ -407,6 +426,89 @@ impl Audio {
         version: u64,
         stem: Option<(&str, bool)>,
     ) -> Result<Self> {
+        let mut a = Self::reference(score.rate, root, block, output, stop)?;
+        a.registry = registry;
+        let edits = a.build(score, stem)?;
+        a.engine.submit(0, version, edits)?;
+        a.revision = version;
+        a.graph = true;
+        Ok(a)
+    }
+    /// Build the song's graph again on the running output and swap it in at
+    /// the next block, for a change the running graph cannot take, such as
+    /// new routing, processors or media. Like FL Studio, the song plays on
+    /// from where it is. Its instruments strike the notes sounding there and
+    /// its effects start fresh. Media already loaded stays loaded.
+    pub fn rebuild(&mut self, score: &Score, version: u64) -> Result<()> {
+        ensure!(self.prepared(), "prepare playback first");
+        let registry = self.registry.clone();
+        self.install(score, registry, version)
+    }
+    /// Build a song's or pattern's graph on this output, which stays open,
+    /// in place of whatever it holds: a dry reference, another pattern or
+    /// the song. Like a DAW, Play then starts without opening the output.
+    pub fn install(&mut self, score: &Score, registry: Registry, version: u64) -> Result<()> {
+        ensure!(
+            score.rate == self.rate,
+            "The sample rate changed. Press Space to hear the song again."
+        );
+        let kept = std::mem::replace(&mut self.registry, registry);
+        let installed = self.swap(|a| a.build(score, None), version);
+        match installed {
+            Ok(()) => self.graph = true,
+            Err(_) => self.registry = kept,
+        }
+        installed
+    }
+    /// Let go of the graph and keep the output open and silent.
+    pub fn clear(&mut self, version: u64) -> Result<()> {
+        self.swap(|_| Ok(vec![]), version)?;
+        self.graph = false;
+        Ok(())
+    }
+    /// Swap in the graph `build` makes, with its maps. Atomic: on an error
+    /// the running graph and its maps stay.
+    fn swap(
+        &mut self,
+        build: impl FnOnce(&mut Self) -> Result<Vec<Edit>>,
+        version: u64,
+    ) -> Result<()> {
+        // What the running graph holds, back if the new one cannot be built.
+        let running = (
+            std::mem::take(&mut self.tracks),
+            std::mem::take(&mut self.levels),
+            std::mem::take(&mut self.dsp),
+            std::mem::take(&mut self.fx_buses),
+            std::mem::take(&mut self.channels),
+            std::mem::take(&mut self.instruments),
+            std::mem::take(&mut self.pact_instruments),
+            std::mem::take(&mut self.racks),
+            std::mem::take(&mut self.active),
+            self.custom_sends,
+        );
+        self.custom_sends = false;
+        let built =
+            build(self).and_then(|edits| self.engine.replace(self.revision, version, edits));
+        if let Err(error) = built {
+            (
+                self.tracks,
+                self.levels,
+                self.dsp,
+                self.fx_buses,
+                self.channels,
+                self.instruments,
+                self.pact_instruments,
+                self.racks,
+                self.active,
+                self.custom_sends,
+            ) = running;
+            return Err(error);
+        }
+        self.revision = version;
+        Ok(())
+    }
+    /// The edits that build the whole graph, with its maps.
+    fn build(&mut self, score: &Score, stem: Option<(&str, bool)>) -> Result<Vec<Edit>> {
         let raw = &score.raw;
         ensure!(
             score.output == "score/mix",
@@ -414,7 +516,8 @@ impl Audio {
             score.output
         );
         score.validate_layout()?;
-        let mut a = Self::reference(score.rate, root, block, output, stop)?;
+        let registry = self.registry.clone();
+        let a = self;
         let mut edits = vec![];
         let mut tracks = score.track_ids();
         if let Some((id, _)) = stem {
@@ -542,9 +645,7 @@ impl Audio {
                 edits.push(Edit::Put(hit));
             }
         }
-        a.engine.submit(0, version, edits)?;
-        a.revision = version;
-        Ok(a)
+        Ok(edits)
     }
     fn resolve_sends(&self, score: &Score, id: &str) -> Vec<(u64, f32)> {
         crate::mixer::insert_sends(&score.raw, id)

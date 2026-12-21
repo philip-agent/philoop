@@ -139,8 +139,17 @@ impl Session {
         Ok(())
     }
     pub fn prepare(&mut self, block: usize, output: Output, registry: Registry) -> Result<()> {
-        ensure!(!self.prepared(), "session already prepared");
-        // Release any reference-only sink before opening the song output.
+        ensure!(
+            !self.prepared() || self.looped.is_some(),
+            "session already prepared"
+        );
+        // Like a DAW, an open output stays open. The song goes in place of a
+        // dry reference or a pattern.
+        if let Some(audio) = self.audio.as_mut().filter(|a| a.plays(block, output)) {
+            audio.install(&self.score, registry, self.version)?;
+            self.looped = None;
+            return Ok(());
+        }
         self.release();
         self.audio = Some(Audio::prepare(
             &self.score,
@@ -164,18 +173,27 @@ impl Session {
         output: Output,
         registry: Registry,
     ) -> Result<()> {
-        ensure!(!self.prepared(), "session already prepared");
+        ensure!(
+            !self.prepared() || self.looping() != Some(pattern),
+            "session already prepared"
+        );
         let (score, span) = self.score.pattern_loop(pattern)?;
-        self.release();
-        self.audio = Some(Audio::prepare(
-            &score,
-            &self.root,
-            block,
-            output,
-            registry,
-            self.stop.clone(),
-            self.version,
-        )?);
+        // An open output stays open, and the pattern goes in place of what
+        // it holds.
+        if let Some(audio) = self.audio.as_mut().filter(|a| a.plays(block, output)) {
+            audio.install(&score, registry, self.version)?;
+        } else {
+            self.release();
+            self.audio = Some(Audio::prepare(
+                &score,
+                &self.root,
+                block,
+                output,
+                registry,
+                self.stop.clone(),
+                self.version,
+            )?);
+        }
         self.looped = Some(Loop {
             pattern: pattern.into(),
             score,
@@ -187,28 +205,53 @@ impl Session {
     pub fn looping(&self) -> Option<&str> {
         self.looped.as_ref().map(|l| l.pattern.as_str())
     }
-    /// Let go of prepared playback, so the song or another pattern can be
-    /// prepared. Stop it first.
+    /// Let go of prepared playback and close the output, so the song or
+    /// another pattern can be prepared. Stop it first.
     pub fn release(&mut self) {
         self.audio = None;
         self.looped = None;
     }
+    /// Let go of the prepared song or pattern but keep the output open, as
+    /// a DAW does, so the next Play needn't open it again. Stop it first.
+    pub fn rest(&mut self) {
+        self.looped = None;
+        if let Some(audio) = &mut self.audio {
+            if audio.clear(self.version).is_err() {
+                self.audio = None;
+            }
+        }
+    }
     /// Keep prepared playback in step with the song. In pattern mode the
     /// audio holds only the looped pattern, so it follows that instead.
+    /// Like FL Studio, playback goes on through any change: one the running
+    /// graph cannot take builds the graph again.
     fn follow(&mut self, keys: &Keys, solo_changed: bool, version: u64) -> Result<()> {
         let Some(audio) = self.audio.as_mut() else {
             return Ok(());
         };
         let Some(looped) = self.looped.as_mut() else {
-            return audio.update(&self.score, keys, solo_changed, version);
+            return audio
+                .update(&self.score, keys, solo_changed, version)
+                .or_else(|_| audio.rebuild(&self.score, version));
         };
         let (next, span) = self.score.pattern_loop(&looped.pattern)?;
-        let keys = looped
+        match looped
             .score
             .event_changes(&next)
             .filter(|keys| audio.fits(&next, keys))
-            .context("The pattern's sound changed. Press Space to hear it again.")?;
-        audio.update(&next, &keys, false, version)?;
+        {
+            Some(keys) => audio
+                .update(&next, &keys, false, version)
+                .or_else(|_| audio.rebuild(&next, version))?,
+            None => audio.rebuild(&next, version)?,
+        }
+        // A pattern that changes length loops on from where it is.
+        if span != looped.span && audio.visits == [looped.span] {
+            audio
+                .engine
+                .reroute(self.stop.epoch(), vec![span], audio.repeat)?;
+            audio.visits = vec![span];
+        }
         looped.score = next;
         looped.span = span;
         Ok(())
@@ -394,29 +437,11 @@ impl Session {
         let frame = cmd
             .get("frame")
             .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
-        // Effects warm up from frame zero. Like other DAWs, start them cold
-        // far into a long song, and after the last echo of the song has faded.
-        let rate = u64::from(self.score.rate);
-        let warm = frame <= philoop_engine::session::WARM_SECONDS * rate
-            && visits
-                .iter()
-                .all(|v| v[0] <= philoop_engine::session::WARM_SECONDS * rate)
-            && !(song && frame >= self.score.frames + length::MAX_TAIL_SECONDS * rate);
-        let context = warm
-            && cmd
-                .get("context")
-                .map_or(Ok(false), |v| v.as_bool().context("context flag"))?;
-        let stop = self.stop.clone();
-        let guard = if context {
-            ensure!(cmd["version"] == self.version, "stale selection version");
-            ensure!(
-                cmd.get("expected").is_none_or(|v| v == &self.store.token()),
-                "stale selection token"
-            );
-            Some(self.store.priming(stop.clone(), epoch)?)
-        } else {
-            None
-        };
+        // Like a DAW, Play starts at once wherever it is. A jump moves a
+        // playing mix there, as at the loop point.
+        let jump = cmd
+            .get("jump")
+            .map_or(Ok(false), |v| v.as_bool().context("jump flag"))?;
         let end = self.score.frames;
         let a = self.audio()?;
         let repeat = cmd
@@ -424,19 +449,18 @@ impl Session {
             .map_or(Ok(op == "seek" && a.repeat), |v| {
                 v.as_bool().context("repeat")
             })?;
-        if song {
+        if jump && song {
             a.engine
-                .play_song_from(epoch, [end, horizon], repeat, frame, context)?;
-        } else if context {
+                .jump_song_from(epoch, [end, horizon], repeat, frame)?;
+        } else if jump {
             a.engine
-                .play_context_from(epoch, visits.clone(), repeat, visit, frame)?;
+                .jump_from(epoch, visits.clone(), repeat, visit, frame)?;
+        } else if song {
+            a.engine
+                .play_song_from(epoch, [end, horizon], repeat, frame)?;
         } else {
             a.engine
                 .play_from(epoch, visits.clone(), repeat, visit, frame)?;
-        }
-        if context {
-            drop(guard);
-            ensure!(stop.epoch() == epoch, "selection cancelled");
         }
         a.visits = visits;
         a.repeat = repeat;
@@ -608,8 +632,9 @@ impl Session {
                 // Cancelling must always discard the draft, even if a
                 // newly prepared sink cannot admit the prior media. A clip
                 // looping in pattern mode stops rather than block the edit.
+                // The output stays open.
                 self.stop.stop();
-                self.release();
+                self.rest();
             } else {
                 self.score.restore(&inverse);
                 self.score.restore(&restore_preview);
@@ -721,7 +746,7 @@ impl Session {
             .then(|| self.follow(&keys, was_solo != (self.score.solos > 0), self.version));
         if matches!(playback, Some(Err(_))) {
             self.stop.stop();
-            self.release();
+            self.rest();
         }
         self.follow_end(frames);
         // Every accepted change has exactly one ordered edit notification,
@@ -813,7 +838,7 @@ impl Session {
                                 && self.preview.is_none();
                             // Pattern mode follows its clip once the new
                             // score is in place.
-                            let looped = calm && self.looped.is_some();
+                            let looped = self.prepared() && self.looped.is_some();
                             let compatible = if calm && !looped {
                                 self.score.event_changes(&score).filter(|keys| {
                                     self.audio
@@ -825,22 +850,34 @@ impl Session {
                             };
                             if looped {
                                 score.rides = self.score.rides.clone();
-                            } else if let Some(keys) = &compatible {
+                            } else if let Some(audio) =
+                                self.audio.as_mut().filter(|audio| audio.prepared())
+                            {
+                                // Like FL Studio, the song plays on through
+                                // any change. One the running graph cannot
+                                // take builds the graph again.
                                 score.rides = self.score.rides.clone();
-                                if let Some(audio) = &mut self.audio {
-                                    if let Err(err) = audio.update(
-                                        &score,
-                                        keys,
-                                        (self.score.solos > 0) != (score.solos > 0),
-                                        self.version + 1,
-                                    ) {
-                                        self.stop.stop();
-                                        self.release();
-                                        out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
-                                    }
+                                let next = self.version + 1;
+                                let played = match &compatible {
+                                    Some(keys) => audio
+                                        .update(
+                                            &score,
+                                            keys,
+                                            (self.score.solos > 0) != (score.solos > 0),
+                                            next,
+                                        )
+                                        .or_else(|_| audio.rebuild(&score, next)),
+                                    None => audio.rebuild(&score, next),
+                                };
+                                if let Err(err) = played {
+                                    self.stop.stop();
+                                    self.rest();
+                                    out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
                                 }
-                            } else {
-                                self.stop.stop();
+                            } else if self.audio.as_ref().is_some_and(|a| a.rate() != score.rate) {
+                                // An open output holds no song to keep in
+                                // step, unless the song moves to another
+                                // rate. Nothing plays to stop.
                                 self.release();
                             }
 
@@ -858,7 +895,7 @@ impl Session {
                             if looped {
                                 if let Err(err) = self.follow(&Keys::new(), false, self.version) {
                                     self.stop.stop();
-                                    self.release();
+                                    self.rest();
                                     out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
                                 }
                             }

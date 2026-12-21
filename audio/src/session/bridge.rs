@@ -10,9 +10,10 @@ use std::{
 };
 
 const CAP: usize = 16384;
-const MAGIC: u64 = u64::from_be_bytes(*b"PHLPOUT2");
+const MAGIC: u64 = u64::from_be_bytes(*b"PHLPOUT3");
 /// Audio kept queued while a route plays, like a DAW's playback buffer.
 /// Stopped output keeps only the request margin, so Play stays prompt.
+/// A start never waits for it: the device skips to the start instead.
 const LEAD_MS: u64 = 40;
 #[repr(C)]
 struct Shared {
@@ -26,6 +27,11 @@ struct Shared {
     underrun: AtomicU64,
     // Nonzero once the OS refused real-time scheduling for the device thread.
     denied: AtomicU64,
+    // Where the latest start begins, once a request's worth of it is
+    // queued. The device skips the audio queued before it.
+    skip: AtomicU64,
+    // The latest start the device skipped to, stored before its read head.
+    jumped: AtomicU64,
     samples: [[AtomicU64; 2]; CAP],
 }
 const SIZE: usize = std::mem::size_of::<Shared>();
@@ -288,6 +294,19 @@ impl Receiver {
             }
             return;
         }
+        // Play, a seek or a preview renders after the audio already queued.
+        // Skip to it at a request's first fragment once it covers the
+        // largest request, so it is heard at once.
+        let skip = d.skip.load(SeqCst);
+        let read = if starts
+            && skip > read
+            && d.write.load(SeqCst).saturating_sub(skip) >= d.size.load(SeqCst)
+        {
+            d.jumped.store(skip, SeqCst);
+            skip
+        } else {
+            read
+        };
         if d.write.load(SeqCst).saturating_sub(read) < frames {
             // Play silence and keep the queued audio for the next request,
             // as a DAW does after an overload.
@@ -337,15 +356,15 @@ impl Heard {
     }
     /// Keep the peaks of the block of `frames` that the engine just
     /// rendered. A full queue extends its newest slot instead of growing.
+    /// A start begins a slot, so the device can skip what came before it.
     fn render(&mut self, e: &mut Engine, frames: usize) {
         let end = e.state.clock;
         let epoch = e.played_epoch;
+        let started = e.state.started_at;
         let full = self.free.is_empty();
-        if !self
-            .queue
-            .back()
-            .is_some_and(|s| full || (s.epoch == epoch && s.span[1] - s.span[0] < GROUP))
-        {
+        if !self.queue.back().is_some_and(|s| {
+            full || (s.epoch == epoch && s.span[1] - s.span[0] < GROUP && s.span[0] >= started)
+        }) {
             let mut peaks = self.free.pop().unwrap();
             peaks.fill([0.; 2]);
             self.queue.push_back(Slot {
@@ -370,6 +389,15 @@ impl Heard {
                     meters.add(bus, *peak);
                 }
             }
+            if let Some(slot) = self.queue.pop_front() {
+                self.free.push(slot.peaks);
+            }
+        }
+    }
+    /// The device skipped to a start at `to`. What it skipped never
+    /// reaches the meters.
+    fn skip(&mut self, to: u64) {
+        while self.queue.front().is_some_and(|s| s.span[1] <= to) {
             if let Some(slot) = self.queue.pop_front() {
                 self.free.push(slot.peaks);
             }
@@ -443,7 +471,16 @@ fn start_with(
     lease.lead.store(lead.next_multiple_of(block), SeqCst);
     let d = lease.data();
     d.version.store(MAGIC, SeqCst);
-    for f in [&d.read, &d.write, &d.ready, &d.underrun, &d.size, &d.denied] {
+    for f in [
+        &d.read,
+        &d.write,
+        &d.ready,
+        &d.underrun,
+        &d.size,
+        &d.denied,
+        &d.skip,
+        &d.jumped,
+    ] {
         f.store(0, SeqCst);
     }
     let mut buf = vec![[0.; 2]; block];
@@ -491,6 +528,9 @@ fn start_with(
             // Device frames replaced by silence and the shortages behind them.
             let (mut silent, mut dropouts) = (0, 0);
             let mut realtime = None;
+            // Where the latest start begins, until the device may skip to
+            // it, and then until it has.
+            let (mut cut, mut skipped) = (None, None);
             // Each consumed block replaces the applied snapshot. Overlay what
             // only this thread observes.
             let publish = |applied: &(Status, u64), silent: u64, dropouts: u64, realtime: bool| {
@@ -525,6 +565,14 @@ fn start_with(
                     if applied.0.epoch != current {
                         applied.0.epoch = current;
                         applied.0.playing = false;
+                    }
+                    // What the device skipped to reach a start never
+                    // reaches the meters.
+                    if let Some(at) = skipped.filter(|&at| read >= at) {
+                        if d.jumped.load(SeqCst) == at {
+                            heard.skip(at);
+                        }
+                        skipped = None;
                     }
                     // Before the status, so a reader that sees this clock
                     // finds its peaks.
@@ -569,17 +617,40 @@ fn start_with(
                 {
                     break;
                 }
-                let target = lease.target(size as usize, block, e.state.playing) as u64;
+                // Take commands as they arrive. A start renders at once,
+                // after the audio already queued, and once a request's
+                // worth of it is ready the device skips to it. So Play, a
+                // seek or a preview is heard at the next request.
+                if e.horizon.pending() {
+                    e.accept();
+                }
+                if let Some(at) = e.cut.take() {
+                    cut = Some(at);
+                }
                 let write = d.write.load(SeqCst);
-                let ahead = write - read;
-                let available = CAP - ahead as usize;
+                let queued = write - read;
+                let available = CAP - queued as usize;
+                if let Some(at) = cut {
+                    let ready = write >= at + size
+                        && (write >= at + size + 2 * block as u64 || available < block);
+                    if read >= at {
+                        cut = None;
+                    } else if ready {
+                        d.skip.store(at, SeqCst);
+                        (cut, skipped) = (None, Some(at));
+                    }
+                }
+                // Keep the lead after the start the device skips to.
+                let head = cut.or(skipped).map_or(read, |at: u64| at.max(read));
+                let ahead = write.saturating_sub(head);
+                let target = lease.target(size as usize, block, e.state.playing) as u64;
                 if tail < block && available > 0 {
                     // Retain the rest of a rendered block across a ring
                     // boundary. Its status is consumed only at block end.
                     let end = (tail + available).min(block);
                     enqueue(d, e.state.epoch, &buf[tail..end]);
                     tail = end;
-                } else if (ahead < target && available >= block) || (ahead < size && available > 0)
+                } else if (ahead < target && available >= block) || (queued < size && available > 0)
                 {
                     let begin = Instant::now();
                     if !e.device_block(&mut buf, lease.burst(block)) {

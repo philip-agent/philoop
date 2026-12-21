@@ -223,6 +223,36 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
     Ok(())
 }
 
+/// While the song plays, a seek with `jump` moves it at once with nothing
+/// to prepare, and the mix rings on as at the loop point. Stopped, a jump
+/// starts cold.
+#[test]
+fn a_jump_moves_the_playing_song_at_once_and_its_echoes_ring_on() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fixture(dir.path(), 4)?;
+    let mut s = open(dir.path(), Output::Manual)?;
+    // A note every 512 frames for 128, its echo on the right 200 later.
+    s.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(s.pull(128)?, vec![[0.5; 2]; 128]);
+    // Moved between the notes at 1024 and 1536, it plays the first note's
+    // echo, not the third's as a fresh render would there.
+    s.command(json!({"op":"seek","frame":1300,"epoch":0,"jump":true}))?;
+    let moved = s.pull(300)?;
+    assert_eq!(moved[..72], [[0.; 2]; 72]);
+    assert_eq!(moved[72..200], [[0., 0.25]; 128]);
+    assert_eq!(moved[200..236], [[0.; 2]; 36]);
+    assert_eq!(moved[236..], [[0.5; 2]; 64]);
+    assert_eq!(s.status()["frame"], 1600);
+    // Stopped, the effects start fresh.
+    s.command(json!({"op":"stop"}))?;
+    let epoch = s.status()["epoch"].clone();
+    s.command(json!({"op":"seek","frame":1300,"epoch":epoch,"jump":true}))?;
+    let cold = s.pull(300)?;
+    assert_eq!(cold[..236], [[0.; 2]; 236]);
+    assert_eq!(cold[236..], [[0.5; 2]; 64]);
+    Ok(())
+}
+
 #[test]
 fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -529,6 +559,163 @@ fn a_pattern_loops_through_the_normal_mixer_in_pattern_mode() -> Result<()> {
     s.command(json!({"op":"play","epoch":0}))?;
     let token = s.status()["token"].clone();
     same(&s.pull(96000)?, &render("song.phlp", &token)?);
+    Ok(())
+}
+
+/// Like FL Studio, a song plays on through any change. One the running
+/// graph cannot take, such as a new insert, builds the graph again in
+/// place: no Stop, and the song keeps its place and plays the change.
+#[test]
+fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let files = json!({"tone.wav":wav(dir.path(), "tone.wav", (0..192000).map(|i| (i % 480) as f32 / 960.))?});
+    let path = dir.path().join("song.phlp");
+    let song = philoop_music::project(
+        &path,
+        json!({"op":"create","files":files,"score":{
+            "tempo":[[0,120]],
+            "tracks":{"1":{"name":"Tone"},"backing":{}},
+            "takes":{"Tone":"tone.wav"},
+            "clips":{"long":{"take":"Tone","track":"1","lane":1,"span":[0,192000]}},
+            "playlist":{"channels":{},"samplers":{},"patterns":{},"placements":{}}
+        }}),
+    )?;
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    s.pull(4800)?;
+    // A peer moves the tone to a new insert at half gain.
+    let edited = philoop_music::project(
+        &path,
+        json!({"op":"edit","actor":"peer","expected":song["token"],"edits":[
+            {"path":["tracks","2"],"value":{"name":"Half","gain":0.5}},
+            {"path":["clips","long","track"],"value":"2"}
+        ]}),
+    )?;
+    let start = Instant::now();
+    while s.status()["token"] != edited["token"] {
+        ensure!(
+            start.elapsed() < Duration::from_secs(4),
+            "peer edit not delivered"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        s.poll();
+    }
+    // It plays on from frame 4800 through the new insert, as a fresh render
+    // of the edited song does there.
+    let status = s.status();
+    assert_eq!(
+        (&status["playing"], &status["epoch"]),
+        (&json!(true), &json!(0))
+    );
+    let heard = s.pull(4800)?;
+    let fresh = philoop_music::render(
+        &path,
+        edited["token"].as_str().unwrap(),
+        0,
+        9600,
+        Registry::default(),
+    )?;
+    assert_eq!(heard, fresh[4800..]);
+    assert!(heard.iter().any(|x| x[0].abs() > 0.01));
+    assert_eq!(s.status()["frame"], 9600);
+    Ok(())
+}
+
+/// A one-bar song with a hit in its pattern Beat.
+fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    let files = json!({"hit.wav":wav(dir, "hit.wav", vec![0.5; 4800])?});
+    let path = dir.join("song.phlp");
+    philoop_music::project(
+        &path,
+        json!({"op":"create","files":files,"score":{
+            "tempo":[[0,120]],
+            "tracks":{"1":{"name":"Hit"},"backing":{}},
+            "takes":{"Hit":"hit.wav"},
+            "playlist":{
+                "channels":{"hit":{"name":"Hit","position":0,"volume":1.0,"pan":0.0,"mute":false,"solo":false}},
+                "samplers":{"hit":{"track":"1","take":"Hit","frames":4800}},
+                "patterns":{"beat":{"name":"Beat","events":{
+                    "a":{"channel":"hit","tick":0,"duration":240,"pitch":60,"velocity":100}}}},
+                "placements":{"b1":{"pattern":"beat","tick":0,"track":1}}
+            }
+        }}),
+    )?;
+    Ok(path)
+}
+
+/// Like a DAW, playback keeps its output open: from a preview to the song,
+/// from the song to a pattern, and after a pattern stops, when its mix
+/// stays loaded, Play starts on the same output. Its clock never starts
+/// over.
+#[test]
+fn playback_keeps_its_output_open_between_plays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = beat(dir.path())?;
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    let clock = |s: &Session| s.status()["output"].as_u64().unwrap();
+    // A preview opens the output.
+    s.prepare_audition(128, Output::Manual)?;
+    s.audition_voice(0, Arc::new(Tone(0.125)), 128)?;
+    s.pull(256)?;
+    // The song plays on it.
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    let song = s.pull(4800)?;
+    assert!(song.iter().any(|x| x[0] > 0.1));
+    assert_eq!(clock(&s), 256 + 4800);
+    // So does the pattern.
+    s.command(json!({"op":"stop"}))?;
+    let epoch = s.status()["epoch"].clone();
+    s.prepare_pattern("beat", 128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":epoch,"repeat":true}))?;
+    assert_eq!(s.pull(4800)?, song);
+    // Stopped, the pattern stays loaded on the open output.
+    s.command(json!({"op":"stop"}))?;
+    assert!(s.prepared());
+    assert_eq!(s.looping(), Some("beat"));
+    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
+    // Played again, it starts at once.
+    let epoch = s.status()["epoch"].clone();
+    s.command(json!({"op":"play","epoch":epoch,"repeat":true}))?;
+    assert_eq!(s.pull(4800)?, song);
+    assert_eq!(clock(&s), 256 + 3 * 4800 + 128);
+    Ok(())
+}
+
+/// An edit the looping pattern cannot follow, such as deleting it, stops
+/// the loop rather than block the edit. Like a DAW, the output stays
+/// open for the next Play.
+#[test]
+fn an_edit_that_stops_the_loop_keeps_the_output_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = beat(dir.path())?;
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    s.prepare_pattern("beat", 128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0,"repeat":true}))?;
+    s.pull(4800)?;
+    // A peer deletes the pattern and its clip.
+    let edited = philoop_music::project(
+        &path,
+        json!({"op":"edit","actor":"peer","expected":s.status()["token"],"edits":[
+            {"path":["playlist","placements","b1"]},{"path":["playlist","patterns","beat"]}]}),
+    )?;
+    let start = Instant::now();
+    while s.status()["token"] != edited["token"] {
+        ensure!(
+            start.elapsed() < std::time::Duration::from_secs(4),
+            "peer edit not delivered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.poll();
+    }
+    assert_eq!(s.looping(), None);
+    assert!(!s.prepared());
+    // Silent, its clock counting on.
+    let clock = s.status()["output"].as_u64().unwrap();
+    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
+    assert_eq!(s.status()["output"], clock + 128);
     Ok(())
 }
 

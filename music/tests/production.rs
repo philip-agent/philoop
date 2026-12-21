@@ -103,9 +103,7 @@ fn selection_tail_stems_and_faders() -> Result<()> {
     }
     let mut s = Session::open_native(&db, "player", Stop::default())?;
     s.prepare(128, Output::Manual, Registry::default())?;
-    s.command(
-        json!({"op":"play","visits":["tail"],"epoch":0,"version":1,"context":true,"repeat":true}),
-    )?;
+    s.command(json!({"op":"play","visits":["tail"],"epoch":0,"repeat":true}))?;
     assert_eq!(s.pull(512)?, full[1024..1536]);
     // The echo still rings at the loop point. It rings on over the next
     // pass until frame 1824 of the first.

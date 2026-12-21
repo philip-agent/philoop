@@ -5,10 +5,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{
-        mpsc::{self, Receiver, Sender},
-        Arc, Mutex,
-    },
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::Duration,
 };
@@ -515,7 +512,7 @@ impl Db {
         self.seq = seq;
         Ok(Some(Event::External(edits, seq, h)))
     }
-    fn run(&mut self, rx: Receiver<Work>, tx: &Sender<Event>, watch: &Watch) -> Result<()> {
+    fn run(&mut self, rx: Receiver<Work>, tx: &Sender<Event>) -> Result<()> {
         let mut verified = self.seq;
         loop {
             let event = match rx.recv_timeout(Duration::from_millis(50)) {
@@ -537,7 +534,6 @@ impl Db {
                         Ok(()) => Event::Saved(req.id, self.seq),
                         Err(error) => {
                             self.generation += 1;
-                            watch.changed(self.generation);
                             if tx
                                 .send(Event::Failed(format!("operation {}: {error:#}", req.id)))
                                 .is_err()
@@ -561,44 +557,12 @@ impl Db {
             if matches!(event, Event::Reset(..)) {
                 verified = self.seq;
             }
-            if matches!(event, Event::Reset(..) | Event::External(..)) {
-                watch.changed(self.generation);
-            }
             let _ = tx.send(event);
         }
     }
 }
 
-// The serial owner can be busy priming a late selection while the workspace
-// follower observes a different score. Cancel that start without touching
-// either the live graph or the UI. The lock is never held while priming.
-#[derive(Clone, Default)]
-struct Watch(Arc<Mutex<Preparation>>);
-#[derive(Default)]
-struct Preparation {
-    generation: u64,
-    active: Option<(crate::Stop, u64)>,
-}
-impl Watch {
-    fn changed(&self, generation: u64) {
-        let mut state = self.0.lock().unwrap();
-        state.generation = generation;
-        if let Some((stop, epoch)) = state.active.take() {
-            if stop.epoch() == epoch {
-                stop.stop();
-            }
-        }
-    }
-}
-pub struct Priming(Arc<Mutex<Preparation>>);
-impl Drop for Priming {
-    fn drop(&mut self) {
-        self.0.lock().unwrap().active = None;
-    }
-}
-
 pub struct Store {
-    watch: Watch,
     path: PathBuf,
     pub rx: Receiver<Event>,
     tx: Option<Sender<Work>>,
@@ -618,15 +582,6 @@ impl Drop for Store {
     }
 }
 impl Store {
-    pub fn priming(&self, stop: crate::Stop, epoch: u64) -> Result<Priming> {
-        let mut state = self.watch.0.lock().unwrap();
-        ensure!(
-            state.generation == self.generation,
-            "workspace changed, poll before playing a selection"
-        );
-        state.active = Some((stop, epoch));
-        Ok(Priming(self.watch.0.clone()))
-    }
     pub fn enqueue(&self, req: Request) -> bool {
         self.tx
             .as_ref()
@@ -704,7 +659,6 @@ impl Store {
         let (tx, requests) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let mut store = Self {
-            watch: Watch::default(),
             path: path.into(),
             rx,
             tx: Some(tx),
@@ -713,13 +667,11 @@ impl Store {
             seq: db.seq,
             identity: db.identity.clone(),
         };
-        let watch = store.watch.clone();
         store.worker = Some(
             thread::Builder::new()
                 .name("philoop-workspace".into())
                 .spawn(move || {
-                    if let Err(e) = db.run(requests, &events, &watch) {
-                        watch.changed(u64::MAX);
+                    if let Err(e) = db.run(requests, &events) {
                         let _ = events.send(Event::Fatal(format!("{e:#}")));
                     }
                 })?,

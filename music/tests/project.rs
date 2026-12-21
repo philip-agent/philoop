@@ -410,57 +410,6 @@ fn empty_philoop_graph_identity() -> Result<()> {
     Ok(())
 }
 
-// Compare exactly the frames chosen by the musician with the same agent
-// window and a full-song render. No PCM is submitted to the transport.
-#[test]
-fn contextual_patch_repeats_and_direct_jumps() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = dir.path().join("patch.db");
-    let graph = json!({"format":"philoop.graph/1","rate":48000,"frames":22000,"output":"tone","nodes":{"tone":{"op":"patch","graph":{
-        "nodes":{"hz":{"op":"control","value":431},"osc":{"op":"sine","hz":"hz"},
-            "echo":{"op":"delay","input":"osc","frames":121,"feedback":0.2}},
-        "outputs":["osc","echo"]
-    }}}});
-    let v = project(&db, json!({"op":"create","project":graph}))?;
-    let expected = render(
-        &db,
-        v["token"].as_str().unwrap(),
-        0,
-        22000,
-        Registry::default(),
-    )?;
-    let mut s = Session::open_native(&db, "listener", Stop::default())?;
-    s.prepare(128, Output::Manual, Registry::default())?;
-    let visits = json!([[15472, 16720], [5520, 16128], [15472, 16720]]);
-    let mut play = json!({"op":"play","epoch":0,"visits":visits});
-    s.command(play.clone())?;
-    assert!(s.pull(1248)? != expected[15472..16720]);
-    play["context"] = json!(true);
-    assert!(s.command(play.clone()).is_err());
-    play["version"] = json!(2);
-    assert!(s.command(play.clone()).is_err());
-    play["version"] = json!(1);
-    play["expected"] = json!("old");
-    assert!(s.command(play.clone()).is_err());
-    play["expected"] = v["token"].clone();
-    play["repeat"] = json!(true);
-    s.command(play.clone())?;
-    assert!(s.pull(1248)? == expected[15472..16720]);
-    for _ in 0..2 {
-        assert!(s.pull(10608)? == expected[5520..16128]);
-        assert!(s.pull(1248)? == expected[15472..16720]);
-        // Repeat keeps the tone and its echo running, so the next pass
-        // sounds as if the song had played on.
-        assert!(s.pull(1248)? == expected[16720..17968]);
-    }
-    s.command(json!({"op":"seek","context":true,"epoch":0,"version":1,"visit":1,"frame":8000}))?;
-    assert!(s.pull(8128)? == expected[8000..16128]);
-    s.command(json!({"op":"stop"}))?;
-    assert!(s.command(play).is_err());
-    assert!(s.pull(128)?.iter().flatten().all(|&x| x == 0.));
-    Ok(())
-}
-
 #[test]
 fn base_graph_and_every_checkpoint_must_agree_before_access() -> Result<()> {
     let dir = tempfile::tempdir()?;

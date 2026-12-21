@@ -56,8 +56,10 @@ pub(super) fn rack(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pag
   which PAT never moves. `self.range` is the ruler's range. `self.playing`
   says whether anything plays.
 - `self.song_position(frame)` moves the song position as a click on the
-  Playlist ruler does, switching to SONG as FL does. `set_range` sets or
-  clears the range.
+  Playlist ruler does, switching to SONG as FL does. While the song plays
+  the move is heard at once and the mix rings on, so call it on every step
+  of a drag. `set_range` sets or clears the range, and a new range plays
+  from its start as Play does.
 
 ## Edits
 
