@@ -1031,6 +1031,46 @@ voice {fn render(note:Note)->(f32,f32){(gain,gain)}}"#,
             value: 0.75,
         },
     });
+    // Compare the value delivered to the core after a fresh seek and a
+    // backwards loop with the value it heard playing straight through.
+    let mut timeline = events.clone();
+    let id = bundle.manifest.params[0].id;
+    timeline.push(TimelineEvent {
+        frame: 11,
+        event: Event::ParamChange {
+            frame: 0,
+            id,
+            value: 0.25,
+        },
+    });
+    let open = || {
+        PactInstrument::open(
+            &bundle,
+            48000,
+            timeline.clone(),
+            None,
+            None,
+            HostInfo::default(),
+        )
+    };
+    let mut continuous = open()?;
+    for frame in 0..=9 {
+        continuous.tick(frame, [0.; 2]);
+    }
+    let expected = continuous.inst.get_param(id)?;
+    assert_eq!(expected, 0.75);
+    let mut seek = open()?;
+    seek.relocate(9);
+    seek.tick(9, [0.; 2]);
+    assert_eq!(seek.inst.get_param(id)?, expected);
+    for _ in 0..3 {
+        seek.tick(10, [0.; 2]);
+        seek.tick(11, [0.; 2]);
+        assert_eq!(seek.inst.get_param(id)?, 0.25);
+        seek.relocate(9);
+        seek.tick(9, [0.; 2]);
+        assert_eq!(seek.inst.get_param(id)?, expected);
+    }
     let mut inst = PactInstrument::open(&bundle, 48000, events, None, None, HostInfo::default())?;
     inst.relocate(9);
     assert!(matches!(

@@ -968,6 +968,8 @@ fn the_track_record_reaches_the_core_on_open_and_on_change() {
         channels: Some(2),
     };
     inst.set_track_info(&verb).unwrap();
+    inst.set_state(&serde_json::json!({"table":"a".repeat(100_000)}))
+        .unwrap();
     let block = record(&mut inst, &Transport::default());
     assert_eq!(TrackInfo::decode(&block.track), Some(verb.clone()));
     assert_eq!(block.counts[4], 1);
