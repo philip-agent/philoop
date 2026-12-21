@@ -1,6 +1,7 @@
 //! Cold project operations. Compilation, input checks and auditions precede
 //! a short conditional history transaction; session edits have their own writer.
 pub(crate) mod admission;
+mod asset_lock;
 mod follow;
 mod help;
 pub use follow::Playback;
@@ -11,6 +12,8 @@ mod playback;
 pub(crate) mod reversal;
 pub use reversal::{advance_history, edit_history};
 mod revision;
+#[cfg(test)]
+mod saving;
 use layout::import;
 pub use layout::track_channels;
 use playback::listen;
@@ -577,7 +580,10 @@ pub fn save_snapshot(
     } else {
         None
     };
-    if overwrite {
+    let check_target = || -> Result<()> {
+        if !overwrite {
+            return vacant_workspace(dest);
+        }
         no_sidecars(dest)?;
         match std::fs::symlink_metadata(dest) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -593,9 +599,9 @@ pub fn save_snapshot(
                 );
             }
         }
-    } else {
-        vacant_workspace(dest)?;
-    }
+        Ok(())
+    };
+    check_target()?;
 
     // Take a consistent point-in-time snapshot into a private temporary folder.
     let stage_dir = tempfile::tempdir()?;
@@ -606,16 +612,30 @@ pub fn save_snapshot(
     }
 
     // Verify the snapshot and read every pinned asset it knows about.
-    let mut created_files: Vec<PathBuf> = vec![];
+    // Keep the folder guard outside the closure so rollback is protected too.
+    let mut assets = None;
+    let mut created_files = vec![];
     let mut created_dirs: Vec<PathBuf> = vec![];
     let sync = (|| -> Result<(Value, String)> {
-        {
+        let mut staged = {
             let mut snap_db = open_database(&snap, false)?;
             let tx = snap_db.transaction()?;
             admission::verify(&tx, 0)?;
             let pins = evidence::pins(&tx)?;
+            let pins = object(&pins)?;
+            // Keep the directory nonempty while waiting. A failed first
+            // save may otherwise remove it and split Unix directory locks.
+            let staged = staged_file(&dest_dir, shared)?;
+            // Take the song reservation first (for overwrite), then the folder.
+            // Even different song names can adopt each other's staged inputs.
+            if !pins.is_empty() {
+                assets = Some(asset_lock::acquire(&dest_dir)?);
+                ensure!(root(dest)? == dest_dir, "Song folder changed. Try again.");
+                check_target()?;
+                check_destination()?;
+            }
             if src_dir != dest_dir {
-                for (name, digest_val) in object(&pins)? {
+                for (name, digest_val) in pins {
                     let digest = digest_val.as_str().context("pin hash")?;
                     ensure!(
                         Path::new(name)
@@ -678,12 +698,14 @@ pub fn save_snapshot(
                         "workspace input changed: {name}"
                     );
                     staged_asset.persist_noclobber(&to)?;
-                    created_files.push(to);
+                    created_files.push((to, name.clone(), digest.to_owned()));
                 }
             }
-        }
+            staged
+        };
 
-        let mut staged = staged_file(&dest_dir, shared)?;
+        #[cfg(test)]
+        saving::after_assets()?;
         std::io::copy(&mut std::fs::File::open(&snap)?, &mut staged)?;
         staged.flush()?;
         staged.as_file().sync_all()?;
@@ -699,9 +721,20 @@ pub fn save_snapshot(
         }
         Ok((verified, stamp))
     })();
-    if let Err(e) = sync {
-        for file in created_files.into_iter().rev() {
-            let _ = std::fs::remove_file(file);
+    if let Err(mut e) = sync {
+        for (file, name, digest) in created_files.into_iter().rev() {
+            // A non-cooperating program may have replaced our copy.
+            if !(file.symlink_metadata().is_ok_and(|m| m.is_file())
+                && evidence::verify(None, &dest_dir, &name, &digest, &mut [0; 65536])
+                    .unwrap_or(false))
+            {
+                e = e.context(format!("Could not verify staged input {}", file.display()));
+            } else if let Err(err) = std::fs::remove_file(&file) {
+                e = e.context(format!(
+                    "Cannot remove staged input {}: {err}",
+                    file.display()
+                ));
+            }
         }
         for dir in created_dirs.into_iter().rev() {
             let _ = std::fs::remove_dir(dir);
