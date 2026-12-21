@@ -27,6 +27,18 @@ pub const MAX_BLOCK_FRAMES: u32 = 4096;
 pub use oac_spec::MAX_CHANNELS;
 /// Maximum packed events per `pact_process` call.
 pub const MAX_EVENTS_PER_BLOCK: usize = 4096;
+/// Bytes of the transport record `pact_set_transport` receives.
+pub const TRANSPORT_SIZE: usize = 128;
+/// Bytes of the track record `pact_set_track_info` receives.
+pub const TRACK_INFO_SIZE: usize = 280;
+/// Longest track name in bytes, UTF-8.
+pub const MAX_TRACK_NAME_BYTES: usize = 256;
+
+/// `pact_set_render_mode` values: the output is heard as it is produced,
+/// within a real-time deadline.
+pub const RENDER_REALTIME: u32 = 0;
+/// The output is rendered for a file or a bounce, at any speed.
+pub const RENDER_OFFLINE: u32 = 1;
 
 /// Negative return codes from PACT ABI functions.
 pub const ERR_INVALID_ARG: i32 = -1;
@@ -57,7 +69,13 @@ pub mod exports {
     pub const SET_STATE: &str = "pact_set_state";
     pub const READ_TELEMETRY: &str = "pact_read_telemetry";
     pub const INVOKE_TOOL: &str = "pact_invoke_tool";
+    /// `(info_ptr: u32, info_len: u32) -> ()`: the transport record for the
+    /// next block.
     pub const SET_TRANSPORT: &str = "pact_set_transport";
+    /// `(mode: u32) -> i32`: realtime or offline rendering.
+    pub const SET_RENDER_MODE: &str = "pact_set_render_mode";
+    /// `(info_ptr: u32, info_len: u32) -> ()`: the track the core is on.
+    pub const SET_TRACK_INFO: &str = "pact_set_track_info";
 }
 
 /// Optional deterministic pure-math host import module (`"pact_math"`).

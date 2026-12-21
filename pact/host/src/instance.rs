@@ -5,12 +5,15 @@ use pact_spec::{
     abi::{
         exports, ERR_BUFFER_TOO_SMALL, ERR_INTERNAL, ERR_INVALID_ARG, ERR_NOT_FOUND,
         ERR_UNSUPPORTED, MAX_BLOCK_FRAMES, MAX_CHANNELS, MAX_EVENTS_PER_BLOCK, MAX_FORMAT_BYTES,
-        MAX_MANIFEST_BYTES, MAX_STATE_BYTES, MAX_TELEMETRY_FLOATS, MAX_TOOL_BYTES,
+        MAX_MANIFEST_BYTES, MAX_STATE_BYTES, MAX_TELEMETRY_FLOATS, MAX_TOOL_BYTES, RENDER_OFFLINE,
+        TRACK_INFO_SIZE, TRANSPORT_SIZE,
     },
-    Event, Manifest, Transport, ABI_VERSION, EVENT_SIZE,
+    Event, Manifest, TrackInfo, Transport, ABI_VERSION, EVENT_SIZE,
 };
 use serde_json::{json, Map, Value};
-use wasmtime::{Linker, Memory, ResourceLimiter, Store, TypedFunc};
+use wasmtime::{
+    Instance, Linker, Memory, ResourceLimiter, Store, TypedFunc, WasmParams, WasmResults,
+};
 
 const WASM_PAGE: usize = 65_536;
 
@@ -55,6 +58,10 @@ struct AudioArena {
     events_ptr: u32,
     ctrl_ptr: u32,
     ctrl_cap: u32,
+    /// The transport record for the next block.
+    transport_ptr: u32,
+    /// The track record during `pact_set_track_info`.
+    track_ptr: u32,
 }
 
 fn align_up(offset: u32, align: u32) -> Result<u32> {
@@ -66,7 +73,25 @@ fn align_up(offset: u32, align: u32) -> Result<u32> {
 }
 
 type InvokeToolFn = TypedFunc<(u32, u32, u32, u32, u32, u32), i32>;
-type SetTransportFn = TypedFunc<(u32, i64, f64, f64, f64, u32, u32), ()>;
+/// `pact_set_transport(info_ptr, info_len)` and `pact_set_track_info(info_ptr, info_len)`.
+type RecordFn = TypedFunc<(u32, u32), ()>;
+
+/// An optional export: absent, or present with exactly this signature. A
+/// core whose optional export has another signature is refused.
+fn optional<P: WasmParams, R: WasmResults>(
+    inst: &Instance,
+    store: &mut Store<SandboxState>,
+    name: &str,
+) -> Result<Option<TypedFunc<P, R>>> {
+    if inst.get_export(&mut *store, name).is_none() {
+        return Ok(None);
+    }
+    wt(
+        inst.get_typed_func::<P, R>(&mut *store, name),
+        &format!("PACT export `{name}` has the wrong signature"),
+    )
+    .map(Some)
+}
 
 /// An isolated, live PACT v1 audio core instance backed by Cranelift JIT code.
 pub struct PactInstance {
@@ -97,7 +122,10 @@ pub struct PactInstance {
     fn_set_state: Option<TypedFunc<(u32, u32), i32>>,
     fn_read_telemetry: Option<TypedFunc<(u32, u32, u32), i32>>,
     fn_invoke_tool: Option<InvokeToolFn>,
-    fn_set_transport: Option<SetTransportFn>,
+    fn_set_transport: Option<RecordFn>,
+    fn_set_render_mode: Option<TypedFunc<u32, i32>>,
+    fn_set_track_info: Option<RecordFn>,
+    render_mode: u32,
 }
 
 impl PactInstance {
@@ -155,7 +183,7 @@ impl PactInstance {
         );
 
         let allocator =
-            if let Ok(alloc) = inst.get_typed_func::<u32, u32>(&mut store, exports::ALLOC) {
+            if let Some(alloc) = optional::<u32, u32>(&inst, &mut store, exports::ALLOC)? {
                 Allocator::GuestAlloc(alloc)
             } else {
                 let io_base = wt(
@@ -191,30 +219,24 @@ impl PactInstance {
             "PACT module missing `pact_get_param`",
         )?;
 
-        let fn_format_param = inst
-            .get_typed_func::<(u32, f64, u32, u32), i32>(&mut store, exports::FORMAT_PARAM)
-            .ok();
-        let fn_parse_param = inst
-            .get_typed_func::<(u32, u32, u32, u32), i32>(&mut store, exports::PARSE_PARAM)
-            .ok();
-        let fn_get_state = inst
-            .get_typed_func::<(u32, u32), i32>(&mut store, exports::GET_STATE)
-            .ok();
-        let fn_set_state = inst
-            .get_typed_func::<(u32, u32), i32>(&mut store, exports::SET_STATE)
-            .ok();
-        let fn_read_telemetry = inst
-            .get_typed_func::<(u32, u32, u32), i32>(&mut store, exports::READ_TELEMETRY)
-            .ok();
-        let fn_invoke_tool = inst
-            .get_typed_func::<(u32, u32, u32, u32, u32, u32), i32>(&mut store, exports::INVOKE_TOOL)
-            .ok();
-        let fn_set_transport = inst
-            .get_typed_func::<(u32, i64, f64, f64, f64, u32, u32), ()>(
-                &mut store,
-                exports::SET_TRANSPORT,
-            )
-            .ok();
+        let fn_format_param =
+            optional::<(u32, f64, u32, u32), i32>(&inst, &mut store, exports::FORMAT_PARAM)?;
+        let fn_parse_param =
+            optional::<(u32, u32, u32, u32), i32>(&inst, &mut store, exports::PARSE_PARAM)?;
+        let fn_get_state = optional::<(u32, u32), i32>(&inst, &mut store, exports::GET_STATE)?;
+        let fn_set_state = optional::<(u32, u32), i32>(&inst, &mut store, exports::SET_STATE)?;
+        let fn_read_telemetry =
+            optional::<(u32, u32, u32), i32>(&inst, &mut store, exports::READ_TELEMETRY)?;
+        let fn_invoke_tool = optional::<(u32, u32, u32, u32, u32, u32), i32>(
+            &inst,
+            &mut store,
+            exports::INVOKE_TOOL,
+        )?;
+        let fn_set_transport =
+            optional::<(u32, u32), ()>(&inst, &mut store, exports::SET_TRANSPORT)?;
+        let fn_set_render_mode = optional::<u32, i32>(&inst, &mut store, exports::SET_RENDER_MODE)?;
+        let fn_set_track_info =
+            optional::<(u32, u32), ()>(&inst, &mut store, exports::SET_TRACK_INFO)?;
 
         // 1. Read and validate manifest via temporary control probe.
         store.set_epoch_deadline(control_ticks);
@@ -295,7 +317,56 @@ impl PactInstance {
             fn_read_telemetry,
             fn_invoke_tool,
             fn_set_transport,
+            fn_set_render_mode,
+            fn_set_track_info,
+            render_mode: 0,
         })
+    }
+
+    /// Tell the core whether it plays in real time or renders offline
+    /// (`RENDER_REALTIME` or `RENDER_OFFLINE`). Call it before the first
+    /// block and between blocks when the mode changes. A core without
+    /// `pact_set_render_mode` is skipped.
+    pub fn set_render_mode(&mut self, mode: u32) -> Result<()> {
+        ensure!(mode <= RENDER_OFFLINE, "unknown PACT render mode {mode}");
+        self.render_mode = mode;
+        let Some(set) = self.fn_set_render_mode.clone() else {
+            return Ok(());
+        };
+        self.store.set_epoch_deadline(self.control_ticks);
+        let status = set
+            .call(&mut self.store, mode)
+            .map_err(|e| self.record_trap("pact_set_render_mode", e))?;
+        check_status("pact_set_render_mode", status)
+    }
+
+    /// The render mode last given, `RENDER_REALTIME` until then.
+    pub fn render_mode(&self) -> u32 {
+        self.render_mode
+    }
+
+    /// Tell the core about the track it is on: when it opens and whenever
+    /// anything about the track changes, between blocks. The record is
+    /// only valid during the call. A core without `pact_set_track_info` is
+    /// skipped.
+    pub fn set_track_info(&mut self, info: &TrackInfo) -> Result<()> {
+        let Some(set) = self.fn_set_track_info.clone() else {
+            return Ok(());
+        };
+        let start = self.arena.track_ptr as usize;
+        {
+            let data = self.memory.data_mut(&mut self.store);
+            let slot: &mut [u8; TRACK_INFO_SIZE] = (&mut data[start..start + TRACK_INFO_SIZE])
+                .try_into()
+                .unwrap();
+            info.encode(slot);
+        }
+        self.store.set_epoch_deadline(self.control_ticks);
+        set.call(
+            &mut self.store,
+            (self.arena.track_ptr, TRACK_INFO_SIZE as u32),
+        )
+        .map_err(|e| self.record_trap("pact_set_track_info", e))
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -443,18 +514,23 @@ impl PactInstance {
 
         self.store.set_epoch_deadline(self.process_ticks);
         if let Some(set_transport) = &self.fn_set_transport {
+            // `IS_OFFLINE` always says the last render mode given.
+            let offline = pact_spec::transport_flags::IS_OFFLINE;
+            let mut record = *transport;
+            record.flags &= !offline;
+            if self.render_mode == RENDER_OFFLINE {
+                record.flags |= offline;
+            }
+            let start = self.arena.transport_ptr as usize;
+            let data = self.memory.data_mut(&mut self.store);
+            let slot: &mut [u8; TRANSPORT_SIZE] = (&mut data[start..start + TRANSPORT_SIZE])
+                .try_into()
+                .unwrap();
+            record.encode(slot);
             set_transport
                 .call(
                     &mut self.store,
-                    (
-                        u32::from(transport.playing),
-                        transport.sample_pos,
-                        transport.tempo,
-                        transport.ppq_pos,
-                        transport.bar_start_ppq,
-                        transport.time_sig_num,
-                        transport.time_sig_den,
-                    ),
+                    (self.arena.transport_ptr, TRANSPORT_SIZE as u32),
                 )
                 .map_err(|e| self.record_trap("pact_set_transport", e))?;
         }
@@ -891,47 +967,53 @@ fn allocate_arena(
         .and_then(|n| n.checked_mul(4))
         .context("output buffer overflow")?;
     let events_bytes = (MAX_EVENTS_PER_BLOCK * EVENT_SIZE) as u32;
+    // In, out, events, control, transport and track, each 16-byte aligned.
+    let layout = |base: u32| -> Result<AudioArena> {
+        let in_ptr = align_up(base, 16)?;
+        let out_ptr = align_up(in_ptr + in_bytes, 16)?;
+        let events_ptr = align_up(out_ptr + out_bytes, 16)?;
+        let ctrl_ptr = align_up(events_ptr + events_bytes, 16)?;
+        let transport_ptr = align_up(
+            ctrl_ptr
+                .checked_add(ctrl_cap)
+                .context("audio arena overflow")?,
+            16,
+        )?;
+        let track_ptr = align_up(transport_ptr + TRANSPORT_SIZE as u32, 16)?;
+        Ok(AudioArena {
+            in_ptr,
+            out_ptr,
+            events_ptr,
+            ctrl_ptr,
+            ctrl_cap,
+            transport_ptr,
+            track_ptr,
+        })
+    };
 
     match allocator {
         Allocator::HostArena { base } => {
-            let in_ptr = align_up(*base, 16)?;
-            let out_ptr = align_up(in_ptr + in_bytes, 16)?;
-            let events_ptr = align_up(out_ptr + out_bytes, 16)?;
-            let ctrl_ptr = align_up(events_ptr + events_bytes, 16)?;
-            let end = ctrl_ptr
-                .checked_add(ctrl_cap)
+            let arena = layout(*base)?;
+            let end = arena
+                .track_ptr
+                .checked_add(TRACK_INFO_SIZE as u32)
                 .context("audio arena overflow")?;
             grow_to(store, memory, end as usize)?;
-            Ok(AudioArena {
-                in_ptr,
-                out_ptr,
-                events_ptr,
-                ctrl_ptr,
-                ctrl_cap,
-            })
+            Ok(arena)
         }
         Allocator::GuestAlloc(alloc) => {
             let total = in_bytes
                 .saturating_add(out_bytes)
                 .saturating_add(events_bytes)
                 .saturating_add(ctrl_cap)
-                .saturating_add(64);
+                .saturating_add((TRANSPORT_SIZE + TRACK_INFO_SIZE) as u32)
+                .saturating_add(128);
             let base = wt(alloc.call(&mut *store, total), "trap inside `pact_alloc`")?;
             ensure!(
                 base != 0 && (base as usize + total as usize) <= memory.data_size(&*store),
                 "guest `pact_alloc` returned invalid arena pointer"
             );
-            let in_ptr = align_up(base, 16)?;
-            let out_ptr = align_up(in_ptr + in_bytes, 16)?;
-            let events_ptr = align_up(out_ptr + out_bytes, 16)?;
-            let ctrl_ptr = align_up(events_ptr + events_bytes, 16)?;
-            Ok(AudioArena {
-                in_ptr,
-                out_ptr,
-                events_ptr,
-                ctrl_ptr,
-                ctrl_cap,
-            })
+            layout(base)
         }
     }
 }

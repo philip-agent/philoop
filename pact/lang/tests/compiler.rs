@@ -1,9 +1,13 @@
 //! End-to-end tests for `pact-lang`:
 //! Source text -> zero-install pure-Rust compiler -> PACT v1 `.wasm` -> Cranelift JIT (`pact-host`)
-//! -> audio verification, polyphony, DSP stdlib accuracy, tools, views, diagnostics & benchmarks.
+//! -> audio verification, polyphony, DSP stdlib accuracy, tools, views, diagnostics, host
+//! information & benchmarks.
 use pact_host::{
-    spec::{Event, PluginCategory, Transport},
-    HostConfig, PactEngine,
+    spec::{
+        abi::{RENDER_OFFLINE, RENDER_REALTIME},
+        transport_flags, Event, PluginCategory, TrackInfo, TrackKind, TrackLocation, Transport,
+    },
+    HostConfig, PactEngine, PactInstance,
 };
 use pact_lang::compile;
 use serde_json::json;
@@ -583,4 +587,376 @@ voice {
         l1[151..].iter().all(|&s| s == 0.0),
         "choking the two surviving stolen voices must yield exact silence"
     );
+}
+
+/// Every host-information value, through two telemetry arrays.
+const HOST_READER: &str = r#"
+plugin "Host Reader" { id: "org.pact.test.host-reader", kind: effect }
+
+telemetry timing: scalar[15] ("Transport")
+telemetry place: scalar[10] ("Track")
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    emit(timing, playing, recording, looping, pre_roll, offline, tempo, time_sig_num,
+        time_sig_den, loop_start, loop_end, has_tempo, has_beats, has_seconds, has_time_sig,
+        has_bar);
+    emit(place, on_audio, on_instrument, on_bus, on_return, on_master, track_red,
+        track_green, track_blue, has_track_color, track_channels);
+    (l, r)
+}
+"#;
+
+fn open(source: &str, max_block: u32) -> PactInstance {
+    let out = compile(source).expect("compiles");
+    let engine = PactEngine::new(HostConfig::default()).unwrap();
+    let core = engine.compile_bundle(&out.bundle).unwrap();
+    core.instantiate(8_000.0, max_block, None, None).unwrap()
+}
+
+fn block(fx: &mut PactInstance, frames: usize, transport: &Transport) -> (Vec<f32>, Vec<f32>) {
+    let silence = vec![0.0f32; frames];
+    let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+    fx.process(
+        &[&silence, &silence],
+        &mut [&mut l, &mut r],
+        frames,
+        &[],
+        transport,
+    )
+    .unwrap();
+    (l, r)
+}
+
+#[test]
+fn host_values_read_the_transport_and_the_track_with_defaults_for_what_is_missing() {
+    let mut fx = open(HOST_READER, 64);
+    // A host that gives nothing: stopped at 120 BPM in 4/4, with no loop
+    // and no track.
+    block(&mut fx, 64, &Transport::default());
+    assert_eq!(
+        fx.read_telemetry(0).unwrap(),
+        [0., 0., 0., 0., 0., 120., 4., 4., 0., 0., 0., 0., 0., 0., 0.]
+    );
+    assert_eq!(fx.read_telemetry(1).unwrap(), [0.0; 10]);
+
+    // Everything, offline.
+    fx.set_render_mode(RENDER_OFFLINE).unwrap();
+    let full = Transport {
+        flags: transport_flags::ALL & !transport_flags::IS_OFFLINE,
+        time_sig_num: 7,
+        time_sig_den: 8,
+        bar_number: 1,
+        sample_pos: 16_000,
+        tempo: 97.5,
+        ppq_pos: 4.0,
+        bar_start_ppq: 3.5,
+        seconds: 2.0,
+        loop_start_sample: 8_000,
+        loop_end_sample: 24_000,
+        loop_start_ppq: 2.0,
+        loop_end_ppq: 6.0,
+        loop_start_seconds: 1.0,
+        loop_end_seconds: 3.0,
+        ..Transport::default()
+    };
+    block(&mut fx, 64, &full);
+    assert_eq!(
+        fx.read_telemetry(0).unwrap(),
+        [1., 1., 1., 1., 1., 97.5, 7., 8., 2., 6., 1., 1., 1., 1., 1.]
+    );
+    // Back in real time, and a loop range the transport doesn't play.
+    fx.set_render_mode(RENDER_REALTIME).unwrap();
+    let unlooped = Transport {
+        flags: full.flags & !transport_flags::IS_LOOP_ACTIVE,
+        ..full
+    };
+    block(&mut fx, 64, &unlooped);
+    let timing = fx.read_telemetry(0).unwrap();
+    assert_eq!((timing[2], timing[4]), (0.0, 0.0));
+    assert_eq!(timing[8..10], [0.0, 0.0]);
+    // An invalid time signature reads as 4/4.
+    let invalid = Transport {
+        time_sig_den: 0,
+        ..full
+    };
+    block(&mut fx, 64, &invalid);
+    assert_eq!(fx.read_telemetry(0).unwrap()[6..8], [4.0, 4.0]);
+
+    // The track.
+    fx.set_track_info(&TrackInfo {
+        kind: TrackKind::Return,
+        location: TrackLocation::PostFader,
+        name: Some("Verb".into()),
+        color: Some([255, 51, 0, 255]),
+        channels: Some(2),
+    })
+    .unwrap();
+    block(&mut fx, 64, &full);
+    assert_eq!(
+        fx.read_telemetry(1).unwrap(),
+        [0., 0., 0., 1., 0., 1., 0.2, 0., 1., 2.]
+    );
+    fx.set_track_info(&TrackInfo {
+        kind: TrackKind::Master,
+        ..TrackInfo::default()
+    })
+    .unwrap();
+    block(&mut fx, 64, &full);
+    assert_eq!(
+        fx.read_telemetry(1).unwrap(),
+        [0., 0., 0., 0., 1., 0., 0., 0., 0., 0.]
+    );
+}
+
+/// `beat`, `bar`, `bar_start`, `beat_phase` and `seconds`, frame by frame.
+const CLOCK: &str = r#"
+plugin "Clock" { id: "org.pact.test.clock", kind: effect }
+
+param show: int = 0 (0..2)
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    if show == 0 {
+        return (beat, bar);
+    }
+    if show == 1 {
+        return (bar_start, beat_phase(0.75));
+    }
+    (seconds, 0.0)
+}
+"#;
+
+const CLOCK_RATE: f64 = 8_000.0;
+/// From a count-in before the song's start, across bar lines and a tempo
+/// change from 120 to 90 BPM at sample 10 000, in 3/4.
+const CLOCK_START: i64 = -3_000;
+const CLOCK_END: i64 = CLOCK_START + 4 * 4096;
+const CLOCK_CHANGE: i64 = 10_000;
+
+/// What a host gives for the block starting at `start`.
+fn clock_transport(start: i64) -> Transport {
+    use transport_flags::*;
+    let (anchor, tempo) = if start < CLOCK_CHANGE {
+        (0, 120.0)
+    } else {
+        (CLOCK_CHANGE, 90.0)
+    };
+    let mut t = Transport {
+        flags: IS_PLAYING
+            | HAS_TEMPO
+            | HAS_BEATS_TIMELINE
+            | HAS_SECONDS_TIMELINE
+            | HAS_TIME_SIGNATURE
+            | HAS_BAR_POSITION,
+        time_sig_num: 3,
+        time_sig_den: 4,
+        sample_pos: start,
+        tempo,
+        seconds: start as f64 / CLOCK_RATE,
+        tempo_start_sample: anchor,
+        tempo_start_ppq: anchor as f64 * (120.0 / (60.0 * CLOCK_RATE)),
+        ..Transport::default()
+    };
+    t.ppq_pos = t.ppq_at(0, CLOCK_RATE);
+    let bar = (t.ppq_pos / 3.0).floor();
+    t.bar_number = bar as i32;
+    t.bar_start_ppq = bar * 3.0;
+    t
+}
+
+/// Play the span in blocks of `size`, split where the tempo changes as the
+/// standard requires.
+fn clock(fx: &mut PactInstance, size: usize) -> (Vec<f32>, Vec<f32>) {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut at = CLOCK_START;
+    while at < CLOCK_END {
+        let mut frames = size.min((CLOCK_END - at) as usize);
+        if at < CLOCK_CHANGE && at + frames as i64 > CLOCK_CHANGE {
+            frames = (CLOCK_CHANGE - at) as usize;
+        }
+        let (l, r) = block(fx, frames, &clock_transport(at));
+        left.extend(l);
+        right.extend(r);
+        at += frames as i64;
+    }
+    (left, right)
+}
+
+#[test]
+fn frame_positions_are_the_same_however_the_host_splits_blocks() {
+    let source = compile(CLOCK).unwrap();
+    let show = source.manifest.params[0].id;
+    let mut fx = open(CLOCK, 4096);
+    let beat = |pos: i64| clock_transport(pos).ppq_at(0, CLOCK_RATE);
+    let positions = || CLOCK_START..CLOCK_END;
+    let expected = [
+        (
+            positions().map(|p| beat(p) as f32).collect::<Vec<_>>(),
+            positions()
+                .map(|p| (beat(p) / 3.0).floor() as f32)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            positions()
+                .map(|p| ((beat(p) / 3.0).floor() * 3.0) as f32)
+                .collect(),
+            positions()
+                .map(|p| {
+                    let x = beat(p) / 0.75;
+                    ((x - x.floor()) as f32).min(f32::from_bits(0x3F7F_FFFF))
+                })
+                .collect(),
+        ),
+        (
+            positions()
+                .map(|p| (p as f64 / CLOCK_RATE) as f32)
+                .collect(),
+            vec![0.0; positions().count()],
+        ),
+    ];
+    for (value, (left, right)) in expected.iter().enumerate() {
+        fx.set_param(show, value as f64).unwrap();
+        for size in [1, 64, 128, 4096] {
+            let (l, r) = clock(&mut fx, size);
+            assert!(l == *left, "show {value}, blocks of {size}: left");
+            assert!(r == *right, "show {value}, blocks of {size}: right");
+        }
+    }
+    // The span crosses the song's start, two bar lines and the change.
+    let bars = &expected[0].1;
+    assert_eq!((bars[0], bars[bars.len() - 1]), (-1.0, 1.0));
+    let phase = &expected[1].1;
+    assert!(phase.iter().all(|&x| (0.0..1.0).contains(&x)));
+}
+
+#[test]
+fn a_note_hears_the_position_of_its_own_frame() {
+    let mut synth = open(
+        r#"
+plugin "Downbeat" { id: "org.pact.test.downbeat", kind: instrument, voices: 1 }
+
+voice {
+    let started: f32 = 0.0;
+
+    fn on_note(note: Note) {
+        started = beat;
+    }
+
+    fn render(note: Note) -> (f32, f32) {
+        (started, beat)
+    }
+}
+"#,
+        64,
+    );
+    let transport = Transport {
+        sample_pos: 4_000,
+        ..clock_transport(4_000)
+    };
+    let note = Event::NoteOn {
+        frame: 40,
+        channel: 0,
+        key: 60,
+        note_id: 1,
+        velocity: 1.0,
+    };
+    let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+    synth
+        .process(&[], &mut [&mut l, &mut r], 64, &[note], &transport)
+        .unwrap();
+    let at = |frame| transport.ppq_at(frame, CLOCK_RATE) as f32;
+    assert_eq!(r[40], at(40));
+    assert_eq!(l[40], at(40), "on_note runs at the note's frame");
+}
+
+/// A plugin that sets state from its track.
+const LANE: &str = r#"
+plugin "Lane" { id: "org.pact.test.lane", kind: effect }
+
+state {
+    let gain: f32 = 1.0;
+    let calls: f32 = 0.0;
+}
+
+fn track_changed() {
+    calls = calls + 1.0;
+    gain = 1.0 - 0.5 * on_return;
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    (gain, calls)
+}
+"#;
+
+#[test]
+fn track_changed_runs_on_each_track_record_and_again_after_a_reset() {
+    let mut fx = open(LANE, 64);
+    let heard = |fx: &mut PactInstance| {
+        let (l, r) = block(fx, 64, &Transport::default());
+        (l[63], r[63])
+    };
+    assert_eq!(heard(&mut fx), (1.0, 0.0), "not told yet");
+    fx.reset().unwrap();
+    assert_eq!(heard(&mut fx), (1.0, 0.0), "a reset before any track");
+    let on = |kind| TrackInfo {
+        kind,
+        ..TrackInfo::default()
+    };
+    fx.set_track_info(&on(TrackKind::Return)).unwrap();
+    assert_eq!(heard(&mut fx), (0.5, 1.0));
+    fx.set_track_info(&on(TrackKind::Audio)).unwrap();
+    assert_eq!(heard(&mut fx), (1.0, 2.0));
+    fx.set_track_info(&on(TrackKind::Return)).unwrap();
+    assert_eq!(heard(&mut fx), (0.5, 3.0));
+    // A reset clears the state, then sets it again from the track.
+    fx.reset().unwrap();
+    assert_eq!(heard(&mut fx), (0.5, 1.0));
+}
+
+#[test]
+fn track_changed_sets_state_only_and_runs_only_for_the_host() {
+    let assigns_a_param = r#"
+plugin "Bad Lane" { kind: effect }
+param gain: x = 1.0 (0.0..4.0)
+fn track_changed() {
+    gain = 0.5;
+}
+fn process(l: f32, r: f32) -> (f32, f32) { (l * gain, r * gain) }
+"#;
+    let err = compile(assigns_a_param).unwrap_err();
+    assert_eq!(err.diagnostics[0].line, 5);
+    assert!(err.diagnostics[0]
+        .message
+        .contains("cannot mutate parameter `gain`"));
+
+    let takes_arguments = r#"
+plugin "Bad Lane" { kind: effect }
+fn track_changed(x: f32) {}
+fn process(l: f32, r: f32) -> (f32, f32) { (l, r) }
+"#;
+    let err = compile(takes_arguments).unwrap_err();
+    assert!(err.diagnostics[0].message.contains("fn track_changed()"));
+
+    let called = r#"
+plugin "Bad Lane" { kind: effect }
+fn track_changed() {}
+fn process(l: f32, r: f32) -> (f32, f32) {
+    track_changed();
+    (l, r)
+}
+"#;
+    let err = compile(called).unwrap_err();
+    assert!(err.diagnostics[0]
+        .message
+        .contains("cannot call `track_changed` directly"));
+}
+
+#[test]
+fn the_specs_language_example_compiles() {
+    let spec = include_str!("../../SPEC.md");
+    let section = &spec[spec.find("## 7.").expect("the language reference")..];
+    let block = &section[section.find("```text").unwrap()..];
+    let source = &block[block.find('\n').unwrap() + 1..];
+    let source = &source[..source.find("```").unwrap()];
+    let out = compile(source).expect("the example compiles");
+    assert_eq!(out.manifest.name, "Warm Sub");
 }

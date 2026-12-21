@@ -262,6 +262,18 @@ struct Job {
 
 impl Job {
     fn new(mut request: Value) -> Result<Self> {
+        // A render is an export, and a PACT plugin hears that it renders
+        // offline. A preview plays as playback does, in real time. The mode
+        // is part of the node, so their stored products never mix.
+        if text(&request, "action") == "render" {
+            if let Some(nodes) = request["project"]["nodes"].as_object_mut() {
+                for node in nodes.values_mut() {
+                    if node["op"] == "pact" && node.get("render_mode").is_none() {
+                        node["render_mode"] = json!("offline");
+                    }
+                }
+            }
+        }
         let p = &request["project"];
         let targets = if request["targets"].is_null() {
             vec![text(p, "output").to_owned()]

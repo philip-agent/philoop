@@ -196,6 +196,15 @@ pub(crate) fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// Whether the song has a PACT instrument or effect, which hears the meter.
+fn hears_meter(raw: &Value) -> bool {
+    ["instruments", "effects"].iter().any(|kind| {
+        raw[kind]
+            .as_object()
+            .is_some_and(|rows| rows.values().any(|row| row["op"] == "pact"))
+    })
+}
+
 /// These paths never affect generated event identity, timing or routing.
 pub(crate) fn visual(e: &Value) -> bool {
     let Some(p) = e["path"].as_array() else {
@@ -502,12 +511,15 @@ impl Score {
             .keys()
             .chain(next.raw.as_object()?.keys())
         {
-            // The meter only groups beats on screen.
-            if !matches!(
-                key.as_str(),
-                "playlist" | "notes" | "clips" | "effects" | "tracks" | "meter"
-            ) && self.raw.get(key) != next.raw.get(key)
-            {
+            // The meter groups beats on screen. A PACT plugin also hears it
+            // as the time signature of its bars, so for one a new meter
+            // builds the graph again, as a new tempo does.
+            let shown = match key.as_str() {
+                "playlist" | "notes" | "clips" | "effects" | "tracks" => true,
+                "meter" => !hears_meter(&self.raw) && !hears_meter(&next.raw),
+                _ => false,
+            };
+            if !shown && self.raw.get(key) != next.raw.get(key) {
                 return None;
             }
         }

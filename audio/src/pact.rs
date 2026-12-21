@@ -4,10 +4,13 @@
 //! Because `PactInstance::process` is block-size independent and deterministic
 //! (NaN-canonicalized Cranelift JIT + `libm`), live `Session` playback and
 //! offline `Batch` renders match bit-for-bit.
-use crate::session::{Controls, Effect};
+use crate::session::{Controls, Effect, Playhead};
 use anyhow::{ensure, Context, Result};
 use pact_host::{HostConfig, PactEngine, PactInstance};
-use pact_spec::{Event, Manifest, PluginBundle, PluginCategory, Transport};
+use pact_spec::{
+    abi::{RENDER_OFFLINE, RENDER_REALTIME},
+    transport_flags, Event, Manifest, PluginBundle, PluginCategory, TrackInfo, Transport,
+};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
 
@@ -159,63 +162,111 @@ pub fn invoke_bundle_tool(
     Ok((reply, next_state, next_params))
 }
 
-/// The song's tempo map as a PACT plugin hears it: each tempo's first
-/// frame and its BPM, in frame order from frame 0. A plugin reads the tempo
-/// at the start of each block it processes, and a block ends where the tempo
-/// changes, so every frame hears the tempo in effect there, live and offline.
+/// The song's time as a PACT plugin hears it: each tempo's first frame, its
+/// BPM and the quarter note it starts on, in frame order from frame 0, and
+/// the meter. A plugin reads the transport at the start of each block it
+/// processes, and a block ends where the tempo changes, so every frame
+/// hears the tempo in effect there, live and offline alike.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Tempo(Vec<(u64, f64)>);
+pub struct Tempo {
+    changes: Vec<(u64, f64, f64)>,
+    /// Beats per bar and the note value of a beat.
+    meter: (u32, u32),
+}
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self::constant(120.0)
+    }
+}
 
 impl Tempo {
-    /// One tempo for the whole song.
+    /// One tempo for the whole song, in 4/4.
     pub fn constant(bpm: f64) -> Self {
-        Self(vec![(0, bpm)])
+        Self {
+            changes: vec![(0, bpm, 0.0)],
+            meter: (4, 4),
+        }
     }
-    /// The tempo from each frame on. The first starts at frame 0, frames
-    /// rise, and of two tempos on one frame the later one holds.
-    pub fn new(changes: impl IntoIterator<Item = (u64, f64)>) -> Result<Self> {
-        let mut map: Vec<(u64, f64)> = Vec::new();
-        for (frame, bpm) in changes {
+    /// The tempo from each frame on, with the quarter note it starts on, in
+    /// 4/4. The first starts at frame 0, frames rise, and of two tempos on
+    /// one frame the later one holds.
+    pub fn new(changes: impl IntoIterator<Item = (u64, f64, f64)>) -> Result<Self> {
+        let mut map: Vec<(u64, f64, f64)> = Vec::new();
+        for (frame, bpm, ppq) in changes {
             ensure!(
                 bpm.is_finite() && bpm > 0.0,
                 "a tempo must be a positive number of beats per minute"
             );
+            ensure!(ppq.is_finite(), "a tempo starts on a finite beat");
             match map.last_mut() {
-                Some(last) if last.0 == frame => last.1 = bpm,
+                Some(last) if last.0 == frame => *last = (frame, bpm, ppq),
                 Some(last) => {
                     ensure!(last.0 < frame, "tempo changes must be in frame order");
-                    map.push((frame, bpm));
+                    map.push((frame, bpm, ppq));
                 }
                 None => {
                     ensure!(frame == 0, "a tempo map starts at frame 0");
-                    map.push((frame, bpm));
+                    map.push((frame, bpm, ppq));
                 }
             }
         }
         ensure!(!map.is_empty(), "a tempo map needs a tempo");
-        Ok(Self(map))
+        Ok(Self {
+            changes: map,
+            meter: (4, 4),
+        })
     }
-    /// A graph node's `tempo`, `[[frame, bpm], ...]`, or 120 BPM without one.
-    pub fn read(value: Option<&Value>) -> Result<Self> {
-        let Some(value) = value else {
-            return Ok(Self::constant(120.0));
+    /// The same tempo map in this meter: `beats` per bar of `unit` notes.
+    pub fn with_meter(self, beats: u32, unit: u32) -> Result<Self> {
+        ensure!(
+            beats >= 1 && matches!(unit, 1 | 2 | 4 | 8 | 16 | 32),
+            "invalid meter {beats}/{unit}"
+        );
+        Ok(Self {
+            meter: (beats, unit),
+            ..self
+        })
+    }
+    /// A graph node's `tempo`, `[[frame, bpm, ppq], ...]`, and `meter`,
+    /// `[beats, unit]`: 120 BPM and 4/4 without them.
+    pub fn read(tempo: Option<&Value>, meter: Option<&Value>) -> Result<Self> {
+        let time = match tempo {
+            None => Self::constant(120.0),
+            Some(value) => Self::new(
+                value
+                    .as_array()
+                    .context("tempo must be a list of [frame, bpm, ppq] triples")?
+                    .iter()
+                    .map(|t| {
+                        Ok((
+                            t[0].as_u64().context("tempo frame")?,
+                            t[1].as_f64().context("tempo BPM")?,
+                            t[2].as_f64().context("tempo beat")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            )?,
         };
-        let changes = value
-            .as_array()
-            .context("tempo must be a list of [frame, bpm] pairs")?
-            .iter()
-            .map(|pair| {
-                let frame = pair[0].as_u64().context("tempo frame")?;
-                let bpm = pair[1].as_f64().context("tempo BPM")?;
-                Ok((frame, bpm))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Self::new(changes)
+        match meter {
+            None => Ok(time),
+            Some(m) => {
+                let part = |i: usize| {
+                    m[i].as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .context("meter must be [beats, unit]")
+                };
+                time.with_meter(part(0)?, part(1)?)
+            }
+        }
     }
     /// The tempo at `frame`, and the next frame where it changes.
     pub fn at(&self, frame: u64) -> (f64, Option<u64>) {
-        let next = self.0.partition_point(|&(from, _)| from <= frame);
-        (self.0[next - 1].1, self.0.get(next).map(|&(from, _)| from))
+        let next = self.changes.partition_point(|&(from, ..)| from <= frame);
+        (
+            self.changes[next - 1].1,
+            self.changes.get(next).map(|&(from, ..)| from),
+        )
     }
     /// The tempo at `frame`, and how many of `frames` from there play at it.
     pub(crate) fn run(&self, frame: u64, frames: usize) -> (f64, usize) {
@@ -224,6 +275,111 @@ impl Tempo {
             usize::try_from(next - frame).map_or(frames, |n| n.min(frames))
         });
         (bpm, until)
+    }
+    /// The tempo segment holding `frame`: where it starts, its BPM and beat.
+    fn segment(&self, frame: u64) -> (u64, f64, f64) {
+        self.changes[self.changes.partition_point(|&(from, ..)| from <= frame) - 1]
+    }
+    /// The song position of `frame` in quarter notes, by the spec's formula.
+    pub fn ppq(&self, frame: u64, rate: f64) -> f64 {
+        let (start, bpm, ppq) = self.segment(frame);
+        Transport {
+            sample_pos: frame as i64,
+            tempo: bpm,
+            tempo_start_sample: start as i64,
+            tempo_start_ppq: ppq,
+            ..Transport::default()
+        }
+        .ppq_at(0, rate)
+    }
+    /// The transport at the first frame of a block starting at `frame`:
+    /// the tempo and its anchor, the position in samples, quarter notes and
+    /// seconds, the bar and the meter, and the loop if Repeat plays one.
+    pub fn transport(
+        &self,
+        frame: u64,
+        rate: f64,
+        playing: bool,
+        looping: Option<[u64; 2]>,
+    ) -> Transport {
+        use transport_flags as f;
+        let (start, bpm, ppq) = self.segment(frame);
+        let (beats, unit) = self.meter;
+        let mut t = Transport {
+            flags: f::HAS_TEMPO
+                | f::HAS_BEATS_TIMELINE
+                | f::HAS_SECONDS_TIMELINE
+                | f::HAS_TIME_SIGNATURE
+                | f::HAS_BAR_POSITION,
+            time_sig_num: beats,
+            time_sig_den: unit,
+            sample_pos: frame as i64,
+            tempo: bpm,
+            seconds: frame as f64 / rate,
+            tempo_start_sample: start as i64,
+            tempo_start_ppq: ppq,
+            ..Transport::default()
+        };
+        t.ppq_pos = t.ppq_at(0, rate);
+        // Bars of this meter from the song's start, found from the same
+        // position a plugin works out, so the two always agree.
+        let bar_len = f64::from(beats) * 4.0 / f64::from(unit);
+        let bar = (t.ppq_pos / bar_len).floor();
+        t.bar_number = bar as i32;
+        t.bar_start_ppq = bar * bar_len;
+        if playing {
+            t.flags |= f::IS_PLAYING;
+        }
+        if let Some([a, b]) = looping {
+            t.flags |= f::IS_LOOP_ACTIVE;
+            t.loop_start_sample = a as i64;
+            t.loop_end_sample = b as i64;
+            t.loop_start_ppq = self.ppq(a, rate);
+            t.loop_end_ppq = self.ppq(b, rate);
+            t.loop_start_seconds = a as f64 / rate;
+            t.loop_end_seconds = b as f64 / rate;
+        }
+        t
+    }
+}
+
+/// What a host tells a PACT plugin about where it plays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostInfo {
+    /// The song's tempo map and meter.
+    pub time: Tempo,
+    /// Rendering offline, for a file, rather than playing live.
+    pub offline: bool,
+    /// The transport plays while the plugin processes, as in playback and
+    /// renders. A note sounded while the song is stopped plays without it.
+    pub playing: bool,
+    /// The track the plugin is on.
+    pub track: Option<TrackInfo>,
+}
+
+impl Default for HostInfo {
+    fn default() -> Self {
+        Self {
+            time: Tempo::default(),
+            offline: false,
+            playing: true,
+            track: None,
+        }
+    }
+}
+
+impl HostInfo {
+    /// Tell a plugin opening the render mode and its track.
+    fn open(&self, inst: &mut PactInstance) -> Result<()> {
+        inst.set_render_mode(if self.offline {
+            RENDER_OFFLINE
+        } else {
+            RENDER_REALTIME
+        })?;
+        if let Some(track) = &self.track {
+            inst.set_track_info(track)?;
+        }
+        Ok(())
     }
 }
 
@@ -427,8 +583,10 @@ pub struct PactEffect {
     bypassed: bool,
     control_names: BTreeMap<String, usize>,
     control_ids: Vec<u32>,
-    tempo: Tempo,
-    transport: Transport,
+    host: HostInfo,
+    rate: f64,
+    /// The range Repeat plays, as the engine last said.
+    looping: Option<[u64; 2]>,
 }
 
 impl PactEffect {
@@ -437,7 +595,7 @@ impl PactEffect {
         sample_rate: u32,
         state: Option<&Value>,
         params: Option<&Value>,
-        tempo: Tempo,
+        host: HostInfo,
         bypassed: bool,
     ) -> Result<Self> {
         ensure!(
@@ -448,18 +606,16 @@ impl PactEffect {
         let compiled = shared_engine()?.compile_bundle(bundle)?;
         let mut inst = compiled.instantiate(f64::from(sample_rate), 128, Some(2), Some(2))?;
         apply_bundle_and_spec_state(&mut inst, bundle, state, params)?;
+        host.open(&mut inst)?;
         let (control_names, control_ids) = param_table(inst.manifest());
         Ok(Self {
             inst,
             bypassed,
             control_names,
             control_ids,
-            transport: Transport {
-                playing: true,
-                tempo: tempo.at(0).0,
-                ..Transport::default()
-            },
-            tempo,
+            host,
+            rate: f64::from(sample_rate),
+            looping: None,
         })
     }
 }
@@ -485,8 +641,10 @@ impl Effect for PactEffect {
         let in_r = [input[1]];
         let mut out_l = [0.0f32];
         let mut out_r = [0.0f32];
-        self.transport.sample_pos = position as i64;
-        self.transport.tempo = self.tempo.at(position).0;
+        let transport =
+            self.host
+                .time
+                .transport(position, self.rate, self.host.playing, self.looping);
         if self
             .inst
             .process(
@@ -494,7 +652,7 @@ impl Effect for PactEffect {
                 &mut [&mut out_l, &mut out_r],
                 1,
                 &[],
-                &self.transport,
+                &transport,
             )
             .is_ok()
         {
@@ -506,6 +664,14 @@ impl Effect for PactEffect {
 
     fn reset(&mut self) {
         let _ = self.inst.reset();
+    }
+
+    fn transport(&mut self, playhead: &Playhead) {
+        self.looping = playhead.looping;
+    }
+
+    fn track(&mut self, info: &TrackInfo) {
+        let _ = self.inst.set_track_info(info);
     }
 
     fn controls(&mut self) -> Option<&mut dyn Controls> {
@@ -532,8 +698,10 @@ pub struct PactInstrument {
     buf_pos: usize,
     control_names: BTreeMap<String, usize>,
     control_ids: Vec<u32>,
-    tempo: Tempo,
-    transport: Transport,
+    host: HostInfo,
+    rate: f64,
+    /// The range Repeat plays, as the engine last said.
+    looping: Option<[u64; 2]>,
 }
 
 impl PactInstrument {
@@ -543,7 +711,7 @@ impl PactInstrument {
         mut events: Vec<TimelineEvent>,
         state: Option<&Value>,
         params: Option<&Value>,
-        tempo: Tempo,
+        host: HostInfo,
     ) -> Result<Self> {
         ensure!(
             bundle.manifest.category == PluginCategory::Instrument,
@@ -554,6 +722,7 @@ impl PactInstrument {
         let compiled = shared_engine()?.compile_bundle(bundle)?;
         let mut inst = compiled.instantiate(f64::from(sample_rate), 128, Some(0), Some(2))?;
         apply_bundle_and_spec_state(&mut inst, bundle, state, params)?;
+        host.open(&mut inst)?;
         let (control_names, control_ids) = param_table(inst.manifest());
         Ok(Self {
             inst,
@@ -572,18 +741,15 @@ impl PactInstrument {
             buf_pos: 0,
             control_names,
             control_ids,
-            transport: Transport {
-                playing: true,
-                tempo: tempo.at(0).0,
-                ..Transport::default()
-            },
-            tempo,
+            rate: f64::from(sample_rate),
+            host,
+            looping: None,
         })
     }
 
     fn render_chunk(&mut self, position: u64) -> bool {
         // A chunk ends where the tempo changes.
-        let (tempo, len) = self.tempo.run(position, INSTRUMENT_CHUNK);
+        let (_, len) = self.host.time.run(position, INSTRUMENT_CHUNK);
         let chunk_end = position.saturating_add(len as u64);
         // A relocation or ring-out may have queued events for this chunk.
         if !self.ringing {
@@ -628,8 +794,10 @@ impl PactInstrument {
             }
         }
 
-        self.transport.sample_pos = position as i64;
-        self.transport.tempo = tempo;
+        let transport =
+            self.host
+                .time
+                .transport(position, self.rate, self.host.playing, self.looping);
         let ok = self
             .inst
             .process(
@@ -637,7 +805,7 @@ impl PactInstrument {
                 &mut [&mut self.buf_l[..len], &mut self.buf_r[..len]],
                 len,
                 &self.frame_events,
-                &self.transport,
+                &transport,
             )
             .is_ok();
         self.frame_events.clear();
@@ -777,6 +945,14 @@ impl Effect for PactInstrument {
                 });
             }
         }
+    }
+
+    fn transport(&mut self, playhead: &Playhead) {
+        self.looping = playhead.looping;
+    }
+
+    fn track(&mut self, info: &TrackInfo) {
+        let _ = self.inst.set_track_info(info);
     }
 
     fn controls(&mut self) -> Option<&mut dyn Controls> {

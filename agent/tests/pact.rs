@@ -185,6 +185,28 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     assert_eq!(fx_res["has_monolithic_ui"], false);
     assert!(fx_res["theme"]["id"].is_string());
 
+    // The host information, and an example that follows the song.
+    let host = described["pact_language"]["host"]
+        .as_str()
+        .expect("describe host");
+    for name in [
+        "beat_phase",
+        "track_changed",
+        "has_tempo",
+        "on_return",
+        "offline",
+    ] {
+        assert!(host.contains(name), "{name} missing from {host}");
+    }
+    let pulse_src = described["pact_language"]["example_tempo_effect"]
+        .as_str()
+        .expect("describe example_tempo_effect");
+    let pulse_res = desk.request(&json!({"op": "pact_compile", "source": pulse_src}), false)?;
+    assert_eq!(
+        pulse_res["ok"], true,
+        "example_tempo_effect failed: {pulse_res}"
+    );
+
     // Invalid modular `pact_theme` hex color fails cleanly.
     assert!(desk
         .request(

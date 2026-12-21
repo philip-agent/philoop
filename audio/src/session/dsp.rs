@@ -9,6 +9,8 @@ pub(super) enum Change {
     Insert(usize, Option<Box<dyn Effect>>, Option<usize>),
     Control(usize, usize, f32, u32),
     Meter(usize),
+    /// The info rides back with the retired command, never freed here.
+    Track(usize, Box<crate::pact::spec::TrackInfo>),
 }
 
 impl Change {
@@ -63,6 +65,7 @@ impl Change {
                 effect.controls().unwrap().set(*index, *value, *ramp);
             }
             Self::Meter(i) => buses[*i].meter = true,
+            Self::Track(i, info) => buses[*i].track(info),
         }
     }
 }
@@ -144,6 +147,16 @@ impl Bus {
     pub fn ring_out(&mut self) {
         if let Some(e) = &mut self.effect {
             e.ring_out();
+        }
+    }
+    pub fn transport(&mut self, playhead: &super::Playhead) {
+        if let Some(e) = &mut self.effect {
+            e.transport(playhead);
+        }
+    }
+    pub fn track(&mut self, info: &crate::pact::spec::TrackInfo) {
+        if let Some(e) = &mut self.effect {
+            e.track(info);
         }
     }
     pub fn tick(&mut self, pos: u64) -> Stereo {

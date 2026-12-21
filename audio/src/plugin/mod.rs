@@ -314,6 +314,8 @@ impl PluginEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransportInfo {
     pub playing: bool,
+    /// The host records during this block.
+    pub recording: bool,
     pub sample_pos: i64,
     pub tempo: f64,
     pub ppq_pos: f64,
@@ -321,12 +323,24 @@ pub struct TransportInfo {
     pub bar_number: i32,
     pub time_sig_num: i32,
     pub time_sig_den: i32,
+    /// The range Repeat plays over and over, if it is on.
+    pub looping: Option<LoopRange>,
+}
+
+/// A loop in samples and in quarter notes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoopRange {
+    pub start_sample: i64,
+    pub end_sample: i64,
+    pub start_ppq: f64,
+    pub end_ppq: f64,
 }
 
 impl Default for TransportInfo {
     fn default() -> Self {
         Self {
             playing: false,
+            recording: false,
             sample_pos: 0,
             tempo: 120.0,
             ppq_pos: 0.0,
@@ -334,6 +348,58 @@ impl Default for TransportInfo {
             bar_number: 0,
             time_sig_num: 4,
             time_sig_den: 4,
+            looping: None,
+        }
+    }
+}
+
+impl From<&pact_spec::Transport> for TransportInfo {
+    /// The same transport a PACT plugin hears, for a CLAP or VST3 plugin.
+    /// A value the PACT host doesn't give keeps its default.
+    fn from(t: &pact_spec::Transport) -> Self {
+        use pact_spec::transport_flags as f;
+        let base = Self::default();
+        let has = |flag| t.flags & flag == flag;
+        Self {
+            playing: has(f::IS_PLAYING),
+            recording: has(f::IS_RECORDING),
+            sample_pos: t.sample_pos,
+            tempo: if has(f::HAS_TEMPO) {
+                t.tempo
+            } else {
+                base.tempo
+            },
+            ppq_pos: if has(f::HAS_BEATS_TIMELINE) {
+                t.ppq_pos
+            } else {
+                base.ppq_pos
+            },
+            bar_start_ppq: if has(f::HAS_BAR_POSITION) {
+                t.bar_start_ppq
+            } else {
+                base.bar_start_ppq
+            },
+            bar_number: if has(f::HAS_BAR_POSITION) {
+                t.bar_number
+            } else {
+                base.bar_number
+            },
+            time_sig_num: if has(f::HAS_TIME_SIGNATURE) {
+                t.time_sig_num as i32
+            } else {
+                base.time_sig_num
+            },
+            time_sig_den: if has(f::HAS_TIME_SIGNATURE) {
+                t.time_sig_den as i32
+            } else {
+                base.time_sig_den
+            },
+            looping: has(f::IS_LOOP_ACTIVE).then_some(LoopRange {
+                start_sample: t.loop_start_sample,
+                end_sample: t.loop_end_sample,
+                start_ppq: t.loop_start_ppq,
+                end_ppq: t.loop_end_ppq,
+            }),
         }
     }
 }

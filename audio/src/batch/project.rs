@@ -218,7 +218,15 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let extra: &[&str] = match op {
         "kernel" => &["source", "function", "events", "capabilities"],
         "plugin" => &["path", "index", "binary_sha256", "events"],
-        "pact" => &["events", "state", "view", "tempo"],
+        "pact" => &[
+            "events",
+            "state",
+            "view",
+            "tempo",
+            "meter",
+            "track",
+            "render_mode",
+        ],
         "patch" => &["graph", "edits", "input_gaps"],
         "sample" | "mix" => &[],
         _ => bail!("unknown op {op}"),
@@ -395,7 +403,16 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
                 n.get("view").is_none_or(|v| v.is_string() || v.is_object()),
                 "pact view must be a view id string or OAC ViewSpec object"
             );
-            crate::pact::Tempo::read(n.get("tempo"))?;
+            crate::pact::Tempo::read(n.get("tempo"), n.get("meter"))?;
+            if let Some(track) = n.get("track") {
+                serde_json::from_value::<pact_spec::TrackInfo>(track.clone())
+                    .context("pact track must be a PACT track record")?;
+            }
+            ensure!(
+                n.get("render_mode")
+                    .is_none_or(|m| m == "offline" || m == "realtime"),
+                "pact render_mode must be realtime or offline"
+            );
             ensure!(
                 curves.values().all(|c| c["mode"] == "step")
                     && params.values().all(|v| number(v) || v.is_boolean()),

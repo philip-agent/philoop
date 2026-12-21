@@ -4,6 +4,10 @@ use crate::{
     Effect, Output, Stop, Voice,
 };
 use anyhow::{bail, ensure, Context, Result};
+use philoop_engine::pact::{
+    spec::{TrackInfo, TrackKind, TrackLocation},
+    HostInfo,
+};
 use philoop_engine::session::{Edit, Hit, Patch, Session as Engine, Source};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -126,6 +130,12 @@ pub struct Audio {
     pact_instruments: BTreeSet<String>,
     /// The notes the PACT instruments rendered when they opened.
     pact_notes: BTreeSet<String>,
+    /// The buses holding PACT plugins on each track, with where on the track
+    /// each sits, and the track as they were last told it.
+    pact_buses: BTreeMap<String, Vec<(u64, TrackLocation)>>,
+    told: BTreeMap<String, TrackInfo>,
+    /// Rendering offline, for an export or a stem, rather than playing live.
+    offline: bool,
     racks: BTreeMap<String, Rack>,
     hits: BTreeMap<(String, String), u64>,
     active: BTreeSet<u64>,
@@ -144,9 +154,71 @@ fn names(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
-/// The song's tempo map as its PACT plugins hear it.
-fn pact_tempo(score: &Score) -> Result<philoop_engine::pact::Tempo> {
-    philoop_engine::pact::Tempo::new(score.clock.tempo_changes())
+/// The song's tempo map and meter as its PACT plugins hear them.
+pub(crate) fn pact_time(score: &Score) -> Result<philoop_engine::pact::Tempo> {
+    let [beats, unit] = song_meter(&score.raw);
+    philoop_engine::pact::Tempo::new(score.clock.tempo_changes())?.with_meter(beats, unit)
+}
+
+/// The song's meter, `[beats, unit]`, 4/4 by default.
+pub(crate) fn song_meter(raw: &Value) -> [u32; 2] {
+    let part = |i: usize, default: u32| {
+        raw["meter"][i]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(default)
+    };
+    [part(0, 4), part(1, 4)]
+}
+
+/// The track a plugin on `id` is on, as PACT tells it: its kind, name,
+/// colour and channels. A bus fed only by sends is a return, and Master
+/// is always there. The caller says where on the track the plugin sits.
+pub(crate) fn track_info(score: &Score, id: &str) -> TrackInfo {
+    let raw = &score.raw;
+    let row = &raw["tracks"][id];
+    let kind = if id == "backing" {
+        TrackKind::Master
+    } else if !raw["playlist"].is_object() {
+        TrackKind::Unknown
+    } else {
+        match row["kind"].as_str() {
+            Some("instrument") => TrackKind::Instrument,
+            Some("audio") => TrackKind::Audio,
+            Some("bus") => {
+                let ids = score.track_ids();
+                let fed = ids
+                    .iter()
+                    .any(|t| *t != id && crate::mixer::track_output(raw, t) == id);
+                let sent = ids
+                    .iter()
+                    .any(|t| crate::mixer::track_sends(raw, t).contains_key(id));
+                if sent && !fed {
+                    TrackKind::Return
+                } else {
+                    TrackKind::Bus
+                }
+            }
+            _ => TrackKind::Unknown,
+        }
+    };
+    let name = if id == "backing" {
+        Some("Master".to_owned())
+    } else {
+        row["name"].as_str().map(str::to_owned)
+    };
+    let color = row["color"].as_str().and_then(|c| {
+        let hex = c.strip_prefix('#').filter(|h| h.len() == 6)?;
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        Some([byte(0)?, byte(2)?, byte(4)?, 255])
+    });
+    TrackInfo {
+        kind,
+        location: TrackLocation::Unknown,
+        name,
+        color,
+        channels: Some(2),
+    }
 }
 
 /// The instruments a track plays: those a plain score lists on it, or an
@@ -192,6 +264,30 @@ pub(crate) fn patch(spec: &Value, score: &Score) -> Result<Box<Patch>> {
 }
 
 impl Audio {
+    /// What a PACT plugin on bus `bus` of track `id` hears of its host: the
+    /// song's time, the render mode and its track. Remembers the bus, so a
+    /// new name or colour reaches the plugin while it plays.
+    fn host(
+        &mut self,
+        score: &Score,
+        id: &str,
+        bus: u64,
+        location: TrackLocation,
+    ) -> Result<HostInfo> {
+        let track = track_info(score, id);
+        self.told.insert(id.to_owned(), track.clone());
+        self.pact_buses
+            .entry(id.to_owned())
+            .or_default()
+            .push((bus, location));
+        Ok(HostInfo {
+            time: pact_time(score)?,
+            offline: self.offline,
+            playing: true,
+            track: Some(TrackInfo { location, ..track }),
+        })
+    }
+
     fn load_pact_bundle(
         &self,
         score: &Score,
@@ -422,6 +518,9 @@ impl Audio {
             instruments: BTreeMap::new(),
             pact_instruments: BTreeSet::new(),
             pact_notes: BTreeSet::new(),
+            pact_buses: BTreeMap::new(),
+            told: BTreeMap::new(),
+            offline: false,
             racks: BTreeMap::new(),
             hits: BTreeMap::new(),
             active: BTreeSet::new(),
@@ -462,11 +561,23 @@ impl Audio {
         stop: Stop,
         version: u64,
     ) -> Result<Self> {
-        Self::prepare_route(score, root, (block, output), registry, stop, version, None)
+        Self::prepare_route(
+            score,
+            root,
+            (block, output),
+            registry,
+            stop,
+            version,
+            None,
+            false,
+        )
     }
     /// A requested stem has one destination bus: a track and everything
     /// that feeds it, or Master's own sources. Allocate no unrelated
     /// processors or sum tree, and preserve the score's original solo state.
+    /// `offline` renders for a file, an export or a stem, and PACT plugins
+    /// hear it. Playback and the renders that check it play in real time.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_route(
         score: &Score,
         root: &Path,
@@ -475,9 +586,11 @@ impl Audio {
         stop: Stop,
         version: u64,
         stem: Option<(&str, bool)>,
+        offline: bool,
     ) -> Result<Self> {
         let mut a = Self::reference(score.rate, root, block, output, stop)?;
         a.registry = registry;
+        a.offline = offline;
         let edits = a.build(score, stem)?;
         a.engine.submit(0, version, edits)?;
         a.revision = version;
@@ -538,6 +651,8 @@ impl Audio {
             std::mem::take(&mut self.racks),
             std::mem::take(&mut self.active),
             self.routed,
+            std::mem::take(&mut self.pact_buses),
+            std::mem::take(&mut self.told),
         );
         self.routed = false;
         let built =
@@ -557,6 +672,8 @@ impl Audio {
                 self.racks,
                 self.active,
                 self.routed,
+                self.pact_buses,
+                self.told,
             ) = running;
             return Err(error);
         }
@@ -886,7 +1003,7 @@ impl Audio {
                             score.rate,
                             spec.get("state"),
                             spec.get("params"),
-                            pact_tempo(score)?,
+                            self.host(score, id, bus, TrackLocation::PreFader)?,
                             !fx_on,
                         )
                         .with_context(|| format!("effect {key}"))?,
@@ -916,7 +1033,7 @@ impl Audio {
     ) -> Result<()> {
         let raw = &score.raw;
         for key in instruments_of(raw, id) {
-            self.instrument(score, registry, key, bus, edits)?;
+            self.instrument(score, registry, id, key, bus, edits)?;
         }
         // A Sampler's hits sum on its own bus, which swaps and inverts.
         if raw["playlist"]["samplers"].get(id).is_some() {
@@ -963,6 +1080,7 @@ impl Audio {
         &mut self,
         score: &Score,
         registry: &Registry,
+        track: &str,
         key: &str,
         bus: u64,
         edits: &mut Vec<Edit>,
@@ -1007,7 +1125,7 @@ impl Audio {
                     events,
                     spec.get("state"),
                     spec.get("params"),
-                    pact_tempo(score)?,
+                    self.host(score, track, dest, TrackLocation::Instrument)?,
                 )
                 .with_context(|| format!("instrument {key}"))?;
                 edits.push(Edit::Insert {
@@ -1184,6 +1302,27 @@ impl Audio {
                     ramp: 64,
                 });
             }
+        }
+        // A new name or colour reaches the track's PACT plugins as they play.
+        let mut retold = vec![];
+        for (kind, id) in keys {
+            let (Some(buses), Some(was)) = (self.pact_buses.get(id), self.told.get(id)) else {
+                continue;
+            };
+            let now = track_info(score, id);
+            if kind != "tracks" || now == *was {
+                continue;
+            }
+            for &(bus, location) in buses {
+                edits.push(Edit::Track {
+                    id: bus,
+                    info: Box::new(TrackInfo {
+                        location,
+                        ..now.clone()
+                    }),
+                });
+            }
+            retold.push((id.clone(), now));
         }
         // A send's level, which ramps like a fader, including the pre-fader
         // sends a mute or solo silences with their track, and a Pre switch,
@@ -1400,6 +1539,7 @@ impl Audio {
         }
         self.engine.submit(self.revision, version, edits)?;
         self.levels.extend(changed);
+        self.told.extend(retold);
         for (key, level) in leveled {
             if let Some(tap) = self.taps.get_mut(&key) {
                 tap.1 = level;
@@ -1604,7 +1744,15 @@ impl Audio {
                 events,
                 spec.get("state"),
                 spec.get("params"),
-                pact_tempo(score)?,
+                HostInfo {
+                    time: pact_time(score)?,
+                    offline: false,
+                    playing: false,
+                    track: Some(TrackInfo {
+                        location: TrackLocation::Instrument,
+                        ..track_info(score, track)
+                    }),
+                },
             )?;
             let mut samples = Vec::with_capacity(total);
             for frame in start..start + total as u64 {

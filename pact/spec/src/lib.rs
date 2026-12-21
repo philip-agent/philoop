@@ -10,7 +10,10 @@ pub mod ui;
 
 pub use abi::ABI_VERSION;
 pub use bundle::{BundleAsset, CoreRef, PluginBundle};
-pub use events::{Event, EventKind, NoteExpression, Transport, EVENT_SIZE};
+pub use events::{
+    track_flags, transport_flags, Event, EventKind, NoteExpression, TrackInfo, TrackKind,
+    TrackLocation, Transport, EVENT_SIZE,
+};
 pub use oac_spec::{
     self as oac, manifest, theme, view, BusSpec, CapStyle, Capabilities, ControlKind, ControlSize,
     ControlSkin, Emphasis, LayoutKind, Manifest, Palette, ParamCurve, ParamKind, ParamSpec,

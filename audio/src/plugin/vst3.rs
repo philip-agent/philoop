@@ -55,7 +55,8 @@ use vst3::{
             },
             ProcessContext,
             ProcessContext_::StatesAndFlags_::{
-                kBarPositionValid, kPlaying, kProjectTimeMusicValid, kTempoValid, kTimeSigValid,
+                kBarPositionValid, kCycleActive, kCycleValid, kPlaying, kProjectTimeMusicValid,
+                kRecording, kTempoValid, kTimeSigValid,
             },
             ProcessData,
             ProcessModes_::{kOffline, kRealtime},
@@ -1660,6 +1661,12 @@ impl Vst3Plugin {
         if transport.playing {
             state |= kPlaying as uint32;
         }
+        if transport.recording {
+            state |= kRecording as uint32;
+        }
+        if transport.looping.is_some() {
+            state |= (kCycleActive | kCycleValid) as uint32;
+        }
         let mut ctx: ProcessContext = unsafe { std::mem::zeroed() };
         ctx.state = state;
         ctx.sampleRate = self.sample_rate;
@@ -1669,6 +1676,10 @@ impl Vst3Plugin {
         ctx.barPositionMusic = transport.bar_start_ppq;
         ctx.timeSigNumerator = transport.time_sig_num;
         ctx.timeSigDenominator = transport.time_sig_den;
+        if let Some(looped) = transport.looping {
+            ctx.cycleStartMusic = looped.start_ppq;
+            ctx.cycleEndMusic = looped.end_ppq;
+        }
 
         let mut data = ProcessData {
             processMode: match self.mode {

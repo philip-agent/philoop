@@ -5,8 +5,11 @@ use crate::{
     stdlib::{self, f32c, mem},
 };
 use pact_spec::{
-    abi::{exports, math_imports, ABI_VERSION, ERR_NOT_FOUND},
-    ParamKind, TelemetryKind,
+    abi::{
+        exports, math_imports, ABI_VERSION, ERR_INVALID_ARG, ERR_NOT_FOUND, RENDER_OFFLINE,
+        TRACK_INFO_SIZE, TRANSPORT_SIZE,
+    },
+    track_flags, transport_flags, ParamKind, TelemetryKind, TrackKind,
 };
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
@@ -230,6 +233,10 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         let ty = types.intern(&[ValType::I32, ValType::I32], &[]);
         fn_tool_bodies.push(reg(&mut funcs, ty));
     }
+    let fn_track_changed = checked.track_changed_fn.map(|_| {
+        let ty = types.intern(&[], &[]);
+        reg(&mut funcs, ty)
+    });
 
     // 3. Register PACT ABI v1 exported functions.
     let ty_i32 = types.intern(&[], &[ValType::I32]);
@@ -241,18 +248,9 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     );
     let ty_set_param = types.intern(&[ValType::I32, ValType::F64], &[]);
     let ty_get_param = types.intern(&[ValType::I32], &[ValType::F64]);
-    let ty_set_transport = types.intern(
-        &[
-            ValType::I32,
-            ValType::I64,
-            ValType::F64,
-            ValType::F64,
-            ValType::F64,
-            ValType::I32,
-            ValType::I32,
-        ],
-        &[],
-    );
+    // `pact_set_transport(info_ptr, info_len)` and `pact_set_track_info(info_ptr, info_len)`.
+    let ty_record = types.intern(&[ValType::I32, ValType::I32], &[]);
+    let ty_set_render_mode = types.intern(&[ValType::I32], &[ValType::I32]);
     let ty_process = types.intern(
         &[
             ValType::I32,
@@ -271,8 +269,10 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     let fn_init = reg(&mut funcs, ty_init);
     let fn_set_param = reg(&mut funcs, ty_set_param);
     let fn_get_param = reg(&mut funcs, ty_get_param);
-    let fn_set_transport = reg(&mut funcs, ty_set_transport);
+    let fn_set_transport = reg(&mut funcs, ty_record);
     let fn_process = reg(&mut funcs, ty_process);
+    let fn_set_render_mode = reg(&mut funcs, ty_set_render_mode);
+    let fn_set_track_info = reg(&mut funcs, ty_record);
 
     let fn_read_telemetry = if !checked.telemetry.is_empty() {
         let ty = types.intern(&[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
@@ -308,6 +308,12 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     exports_sec.export(exports::GET_PARAM, ExportKind::Func, fn_get_param);
     exports_sec.export(exports::SET_TRANSPORT, ExportKind::Func, fn_set_transport);
     exports_sec.export(exports::PROCESS, ExportKind::Func, fn_process);
+    exports_sec.export(
+        exports::SET_RENDER_MODE,
+        ExportKind::Func,
+        fn_set_render_mode,
+    );
+    exports_sec.export(exports::SET_TRACK_INFO, ExportKind::Func, fn_set_track_info);
     if let Some(id) = fn_read_telemetry {
         exports_sec.export(exports::READ_TELEMETRY, ExportKind::Func, id);
     }
@@ -403,6 +409,12 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         code.function(&emit_user_fn(&ctx, &fake_fn, None, Some((0, 1))));
     }
 
+    // User `track_changed()`
+    if let Some(idx) = checked.track_changed_fn {
+        let decl = &checked.program.functions[idx];
+        code.function(&emit_user_fn(&ctx, decl, None, None));
+    }
+
     // ABI: pact_abi_version
     let mut f = Function::new([]);
     f.instruction(&I::I32Const(ABI_VERSION as i32));
@@ -435,7 +447,7 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     code.function(&f);
 
     // ABI: pact_reset()
-    code.function(&emit_reset(&ctx));
+    code.function(&emit_reset(&ctx, fn_track_changed));
 
     // ABI: pact_init(rate, max_block, in_ch, out_ch) -> 0
     code.function(&emit_init(checked, fn_reset));
@@ -446,8 +458,8 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
     // ABI: pact_get_param(id) -> f64
     code.function(&emit_get_param(checked));
 
-    // ABI: pact_set_transport(...)
-    code.function(&emit_set_transport());
+    // ABI: pact_set_transport(info_ptr, info_len)
+    code.function(&emit_set_transport(checked));
 
     // ABI: pact_process(in_ptr, out_ptr, frames, ev_ptr, ev_count) -> 0
     code.function(&emit_process(
@@ -457,6 +469,12 @@ pub fn emit_wasm(checked: &CheckedProgram) -> Vec<u8> {
         fn_voice_render,
         fn_user_process,
     ));
+
+    // ABI: pact_set_render_mode(mode) -> 0
+    code.function(&emit_set_render_mode());
+
+    // ABI: pact_set_track_info(info_ptr, info_len)
+    code.function(&emit_set_track_info(fn_track_changed));
 
     // ABI: pact_read_telemetry(id, out_ptr, cap) -> count
     if fn_read_telemetry.is_some() {
@@ -907,6 +925,33 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
+    /// Push the `f32` at a header offset.
+    fn emit_header_f32(&mut self, offset: u32) {
+        self.ins(&I::I32Const(offset as i32));
+        self.ins(&I::F32Load(mem(0, 2)));
+    }
+
+    /// Push `1.0` when any `bits` of the `u32` at a header offset are set,
+    /// else `0.0`.
+    fn emit_flag(&mut self, offset: u32, bits: u32) {
+        self.ins(&I::I32Const(offset as i32));
+        self.ins(&I::I32Load(mem(0, 2)));
+        self.ins(&I::I32Const(bits as i32));
+        self.ins(&I::I32And);
+        self.ins(&I::I32Const(0));
+        self.ins(&I::I32Ne);
+        self.ins(&I::F32ConvertI32U);
+    }
+
+    /// Push `1.0` on a track of this kind, else `0.0`.
+    fn emit_kind(&mut self, kind: TrackKind) {
+        self.ins(&I::I32Const(header::TRACK_KIND as i32));
+        self.ins(&I::I32Load(mem(0, 2)));
+        self.ins(&I::I32Const(kind as i32));
+        self.ins(&I::I32Eq);
+        self.ins(&I::F32ConvertI32U);
+    }
+
     fn emit_load_param(&mut self, idx: usize) -> ValueType {
         let p = &self.ctx.checked.params[idx];
         self.ins(&I::I32Const(p.offset as i32));
@@ -1077,19 +1122,56 @@ impl<'a> FnBuilder<'a> {
                         self.ins(&I::I32Const(header::INV_SAMPLE_RATE_F32 as i32));
                         self.ins(&I::F32Load(mem(0, 2)));
                     }
-                    "tempo" => {
-                        self.ins(&I::I32Const(header::TEMPO as i32));
-                        self.ins(&I::F32Load(mem(0, 2)));
-                    }
+                    "tempo" => self.emit_header_f32(header::TEMPO),
+                    "beat" => self.emit_header_f32(header::BEAT),
+                    "bar" => self.emit_header_f32(header::BAR),
+                    "bar_start" => self.emit_header_f32(header::BAR_START),
+                    "seconds" => self.emit_header_f32(header::SECONDS),
+                    "time_sig_num" => self.emit_header_f32(header::TIME_SIG_NUM),
+                    "time_sig_den" => self.emit_header_f32(header::TIME_SIG_DEN),
+                    "loop_start" => self.emit_header_f32(header::LOOP_START),
+                    "loop_end" => self.emit_header_f32(header::LOOP_END),
+                    "track_red" => self.emit_header_f32(header::TRACK_RED),
+                    "track_green" => self.emit_header_f32(header::TRACK_GREEN),
+                    "track_blue" => self.emit_header_f32(header::TRACK_BLUE),
+                    "track_channels" => self.emit_header_f32(header::TRACK_CHANNELS),
                     "playing" => {
-                        self.ins(&I::I32Const(header::PLAYING as i32));
-                        self.ins(&I::I32Load(mem(0, 2)));
-                        self.ins(&I::F32ConvertI32S);
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::IS_PLAYING)
                     }
-                    "beat" => {
-                        self.ins(&I::I32Const(header::BEAT as i32));
-                        self.ins(&I::F32Load(mem(0, 2)));
+                    "recording" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::IS_RECORDING)
                     }
+                    "looping" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::IS_LOOP_ACTIVE)
+                    }
+                    "pre_roll" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::IS_WITHIN_PRE_ROLL)
+                    }
+                    "offline" => self.emit_flag(header::RENDER_MODE, 1),
+                    "has_tempo" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::HAS_TEMPO)
+                    }
+                    "has_beats" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::HAS_BEATS_TIMELINE)
+                    }
+                    "has_seconds" => self.emit_flag(
+                        header::TRANSPORT_FLAGS,
+                        transport_flags::HAS_SECONDS_TIMELINE,
+                    ),
+                    "has_time_sig" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::HAS_TIME_SIGNATURE)
+                    }
+                    "has_bar" => {
+                        self.emit_flag(header::TRANSPORT_FLAGS, transport_flags::HAS_BAR_POSITION)
+                    }
+                    "has_track_color" => {
+                        self.emit_flag(header::TRACK_FLAGS, pact_spec::track_flags::HAS_COLOR)
+                    }
+                    "on_audio" => self.emit_kind(TrackKind::Audio),
+                    "on_instrument" => self.emit_kind(TrackKind::Instrument),
+                    "on_bus" => self.emit_kind(TrackKind::Bus),
+                    "on_return" => self.emit_kind(TrackKind::Return),
+                    "on_master" => self.emit_kind(TrackKind::Master),
                     "pi" => self.ins(&f32c(PI)),
                     "tau" => self.ins(&f32c(TAU)),
                     _ => self.ins(&f32c(0.0)),
@@ -1640,6 +1722,25 @@ impl<'a> FnBuilder<'a> {
                 self.ins(&I::Call(self.ctx.std.noise.unwrap()));
                 return ValueType::F32;
             }
+            // The position in a cycle of `period` quarter notes, in f64 from
+            // this frame's beat: x - floor(x) with x = beat / period.
+            "beat_phase" => {
+                let x = self.alloc(ValType::F64);
+                self.ins(&I::I32Const(header::BEAT_F64 as i32));
+                self.ins(&I::F64Load(mem(0, 3)));
+                self.emit_expr(&args[0], Some(&ValueType::F32));
+                self.ins(&I::F64PromoteF32);
+                self.ins(&I::F64Div);
+                self.ins(&I::LocalTee(x));
+                self.ins(&I::LocalGet(x));
+                self.ins(&I::F64Floor);
+                self.ins(&I::F64Sub);
+                self.ins(&I::F32DemoteF64);
+                // Rounding to f32 never reaches the next cycle.
+                self.ins(&f32c(f32::from_bits(0x3F7F_FFFF)));
+                self.ins(&I::F32Min);
+                return ValueType::F32;
+            }
             _ => {}
         }
 
@@ -1883,7 +1984,7 @@ fn emit_user_fn(
     b.finish()
 }
 
-fn emit_reset(ctx: &EmitCtx<'_>) -> Function {
+fn emit_reset(ctx: &EmitCtx<'_>, fn_track_changed: Option<u32>) -> Function {
     let checked = ctx.checked;
     let mut b = FnBuilder::new(ctx, 0, None, None);
 
@@ -1939,6 +2040,16 @@ fn emit_reset(ctx: &EmitCtx<'_>) -> Function {
         }
     }
 
+    // State a plugin sets from its track comes back after a reset, once the
+    // host has told it the track.
+    if let Some(id) = fn_track_changed {
+        b.ins(&I::I32Const(header::TRACK_GIVEN as i32));
+        b.ins(&I::I32Load(mem(0, 2)));
+        b.ins(&I::If(BlockType::Empty));
+        b.ins(&I::Call(id));
+        b.ins(&I::End);
+    }
+
     b.finish()
 }
 
@@ -1973,9 +2084,18 @@ fn emit_init(checked: &CheckedProgram, fn_reset: u32) -> Function {
     f.instruction(&I::LocalGet(3));
     f.instruction(&I::I32Store(mem(0, 2)));
 
+    // Until the host says otherwise: 120 BPM in 4/4.
     f.instruction(&I::I32Const(header::TEMPO as i32));
     f.instruction(&f32c(120.0));
     f.instruction(&I::F32Store(mem(0, 2)));
+    for addr in [header::TIME_SIG_NUM, header::TIME_SIG_DEN] {
+        f.instruction(&I::I32Const(addr as i32));
+        f.instruction(&f32c(4.0));
+        f.instruction(&I::F32Store(mem(0, 2)));
+    }
+    f.instruction(&I::I32Const(header::BAR_LEN_PPQ as i32));
+    f.instruction(&f64c(4.0));
+    f.instruction(&I::F64Store(mem(0, 3)));
 
     for p in &checked.params {
         f.instruction(&I::I32Const(p.offset as i32));
@@ -2029,23 +2149,484 @@ fn emit_get_param(checked: &CheckedProgram) -> Function {
     f
 }
 
-fn emit_set_transport() -> Function {
-    // params: 0=playing (i32), 1=sample_pos (i64), 2=tempo (f64), 3=ppq_pos (f64), 4=bar_start (f64), 5=num (i32), 6=den (i32)
+/// This frame's `beat`, `bar`, `bar_start` and `seconds` into the header,
+/// from the block's transport and the frame index in local `frame` (i32),
+/// with scratch locals `pos` (i64) and `x` (f64). The beat follows the tempo
+/// anchor in the spec's order, so it is the same however blocks are split.
+fn frame_values(frame: u32, pos: u32, x: u32, beats: bool, seconds: bool) -> Vec<I<'static>> {
+    let load_f64 = |addr: u32| [I::I32Const(addr as i32), I::F64Load(mem(0, 3))];
+    let has = |bit: u32| {
+        [
+            I::I32Const(header::TRANSPORT_FLAGS as i32),
+            I::I32Load(mem(0, 2)),
+            I::I32Const(bit as i32),
+            I::I32And,
+        ]
+    };
+    let mut out = vec![
+        I::I32Const(header::SAMPLE_POS as i32),
+        I::I64Load(mem(0, 3)),
+        I::LocalGet(frame),
+        I::I64ExtendI32U,
+        I::I64Add,
+        I::LocalSet(pos),
+    ];
+    if beats {
+        out.push(I::I32Const(header::BEAT_F64 as i32));
+        out.extend(load_f64(header::TEMPO_START_PPQ));
+        out.extend([
+            I::LocalGet(pos),
+            I::I32Const(header::TEMPO_START_SAMPLE as i32),
+            I::I64Load(mem(0, 3)),
+            I::I64Sub,
+            I::F64ConvertI64S,
+        ]);
+        out.extend(load_f64(header::PPQ_PER_SAMPLE));
+        out.extend([I::F64Mul, I::F64Add, I::LocalTee(x), I::F64Store(mem(0, 3))]);
+        out.extend([
+            I::I32Const(header::BEAT as i32),
+            I::LocalGet(x),
+            I::F32DemoteF64,
+            I::F32Store(mem(0, 2)),
+        ]);
+        // The bars crossed since the block's bar started.
+        out.extend(has(transport_flags::HAS_BAR_POSITION));
+        out.push(I::If(BlockType::Empty));
+        out.push(I::LocalGet(x));
+        out.extend(load_f64(header::BAR_START_PPQ));
+        out.push(I::F64Sub);
+        out.extend(load_f64(header::BAR_LEN_PPQ));
+        out.extend([I::F64Div, I::F64Floor, I::LocalSet(x)]);
+        out.extend([
+            I::I32Const(header::BAR as i32),
+            I::I32Const(header::BAR_NUMBER as i32),
+            I::I32Load(mem(0, 2)),
+            I::F64ConvertI32S,
+            I::LocalGet(x),
+            I::F64Add,
+            I::F32DemoteF64,
+            I::F32Store(mem(0, 2)),
+        ]);
+        out.push(I::I32Const(header::BAR_START as i32));
+        out.extend(load_f64(header::BAR_START_PPQ));
+        out.push(I::LocalGet(x));
+        out.extend(load_f64(header::BAR_LEN_PPQ));
+        out.extend([
+            I::F64Mul,
+            I::F64Add,
+            I::F32DemoteF64,
+            I::F32Store(mem(0, 2)),
+            I::Else,
+            I::I32Const(header::BAR as i32),
+            f32c(0.0),
+            I::F32Store(mem(0, 2)),
+            I::I32Const(header::BAR_START as i32),
+            f32c(0.0),
+            I::F32Store(mem(0, 2)),
+            I::End,
+        ]);
+    }
+    if seconds {
+        out.push(I::I32Const(header::SECONDS as i32));
+        out.extend(has(transport_flags::HAS_SECONDS_TIMELINE));
+        out.extend([
+            I::If(BlockType::Result(ValType::F32)),
+            I::LocalGet(pos),
+            I::F64ConvertI64S,
+        ]);
+        out.extend(load_f64(header::SAMPLE_RATE_F64));
+        out.push(I::F64Div);
+        out.extend(load_f64(header::SECONDS_OFFSET));
+        out.extend([
+            I::F64Add,
+            I::F32DemoteF64,
+            I::Else,
+            f32c(0.0),
+            I::End,
+            I::F32Store(mem(0, 2)),
+        ]);
+    }
+    out
+}
+
+/// `pact_set_transport(info_ptr, info_len)`: copy the record into the header
+/// with the defaults of a value the host doesn't give, and work out the
+/// block's first frame.
+fn emit_set_transport(checked: &CheckedProgram) -> Function {
+    // params: 0=ptr, 1=len
+    // locals: 2=flags (i32), 3=pos (i64), 4=x (f64), 5=tempo (f64), 6=frame (i32),
+    //         7=num (i32), 8=den (i32)
+    let mut f = Function::new([
+        (1, ValType::I32),
+        (1, ValType::I64),
+        (1, ValType::F64),
+        (1, ValType::F64),
+        (3, ValType::I32),
+    ]);
+    let (ptr, flags, tempo, num, den) = (0, 2, 5, 7, 8);
+    let mut ins = |i: &I<'_>| {
+        f.instruction(i);
+    };
+    let has = |bit: u32| {
+        [
+            I::LocalGet(flags),
+            I::I32Const(bit as i32),
+            I::I32And,
+            I::If(BlockType::Empty),
+        ]
+    };
+    let store_f64 = |addr: u32, offset: u64| {
+        [
+            I::I32Const(addr as i32),
+            I::LocalGet(ptr),
+            I::F64Load(mem(offset, 3)),
+            I::F64Store(mem(0, 3)),
+        ]
+    };
+    let store_i64 = |addr: u32, offset: u64| {
+        [
+            I::I32Const(addr as i32),
+            I::LocalGet(ptr),
+            I::I64Load(mem(offset, 3)),
+            I::I64Store(mem(0, 3)),
+        ]
+    };
+    let set_f64 = |addr: u32, v: f64| [I::I32Const(addr as i32), f64c(v), I::F64Store(mem(0, 3))];
+    let set_f32 = |addr: u32, v: f32| [I::I32Const(addr as i32), f32c(v), I::F32Store(mem(0, 2))];
+
+    // A shorter record is not this ABI's.
+    for i in [
+        I::LocalGet(1),
+        I::I32Const(TRANSPORT_SIZE as i32),
+        I::I32LtU,
+        I::If(BlockType::Empty),
+        I::Return,
+        I::End,
+        I::LocalGet(ptr),
+        I::I32Load(mem(0, 2)),
+        I::LocalSet(flags),
+        I::I32Const(header::TRANSPORT_FLAGS as i32),
+        I::LocalGet(flags),
+        I::I32Store(mem(0, 2)),
+        // The render mode follows `IS_OFFLINE`.
+        I::I32Const(header::RENDER_MODE as i32),
+        I::LocalGet(flags),
+        I::I32Const(9),
+        I::I32ShrU,
+        I::I32Const(1),
+        I::I32And,
+        I::I32Store(mem(0, 2)),
+    ] {
+        ins(&i);
+    }
+    for i in store_i64(header::SAMPLE_POS, 16) {
+        ins(&i);
+    }
+    // The tempo, 120 BPM without one.
+    for i in has(transport_flags::HAS_TEMPO) {
+        ins(&i);
+    }
+    for i in [
+        I::LocalGet(ptr),
+        I::F64Load(mem(24, 3)),
+        I::LocalSet(tempo),
+        I::Else,
+        f64c(120.0),
+        I::LocalSet(tempo),
+        I::End,
+        I::I32Const(header::TEMPO as i32),
+        I::LocalGet(tempo),
+        I::F32DemoteF64,
+        I::F32Store(mem(0, 2)),
+    ] {
+        ins(&i);
+    }
+    // The beat timeline and its tempo anchor. Without a tempo the beat
+    // holds still at `ppq_pos`; without a timeline it is 0.
+    for i in has(transport_flags::HAS_BEATS_TIMELINE) {
+        ins(&i);
+    }
+    for i in has(transport_flags::HAS_TEMPO) {
+        ins(&i);
+    }
+    for i in store_i64(header::TEMPO_START_SAMPLE, 56)
+        .into_iter()
+        .chain(store_f64(header::TEMPO_START_PPQ, 64))
+    {
+        ins(&i);
+    }
+    for i in [
+        I::I32Const(header::PPQ_PER_SAMPLE as i32),
+        I::LocalGet(tempo),
+        f64c(60.0),
+        I::I32Const(header::SAMPLE_RATE_F64 as i32),
+        I::F64Load(mem(0, 3)),
+        I::F64Mul,
+        I::F64Div,
+        I::F64Store(mem(0, 3)),
+        I::Else,
+    ] {
+        ins(&i);
+    }
+    for i in store_i64(header::TEMPO_START_SAMPLE, 16)
+        .into_iter()
+        .chain(store_f64(header::TEMPO_START_PPQ, 32))
+        .chain(set_f64(header::PPQ_PER_SAMPLE, 0.0))
+    {
+        ins(&i);
+    }
+    ins(&I::End);
+    ins(&I::Else);
+    for i in store_i64(header::TEMPO_START_SAMPLE, 16)
+        .into_iter()
+        .chain(set_f64(header::TEMPO_START_PPQ, 0.0))
+        .chain(set_f64(header::PPQ_PER_SAMPLE, 0.0))
+    {
+        ins(&i);
+    }
+    ins(&I::End);
+    // The time signature, 4/4 without a valid one, and the bar's length.
+    for i in [
+        I::LocalGet(ptr),
+        I::I32Load(mem(4, 2)),
+        I::LocalSet(num),
+        I::LocalGet(ptr),
+        I::I32Load(mem(8, 2)),
+        I::LocalSet(den),
+        I::LocalGet(flags),
+        I::I32Const(transport_flags::HAS_TIME_SIGNATURE as i32),
+        I::I32And,
+        I::I32Const(0),
+        I::I32Ne,
+        I::LocalGet(num),
+        I::I32Const(0),
+        I::I32Ne,
+        I::I32And,
+        I::LocalGet(den),
+        I::I32Const(0),
+        I::I32Ne,
+        I::I32And,
+        I::If(BlockType::Empty),
+        I::I32Const(header::TIME_SIG_NUM as i32),
+        I::LocalGet(num),
+        I::F32ConvertI32U,
+        I::F32Store(mem(0, 2)),
+        I::I32Const(header::TIME_SIG_DEN as i32),
+        I::LocalGet(den),
+        I::F32ConvertI32U,
+        I::F32Store(mem(0, 2)),
+        I::I32Const(header::BAR_LEN_PPQ as i32),
+        I::LocalGet(num),
+        I::F64ConvertI32U,
+        f64c(4.0),
+        I::F64Mul,
+        I::LocalGet(den),
+        I::F64ConvertI32U,
+        I::F64Div,
+        I::F64Store(mem(0, 3)),
+        I::Else,
+    ] {
+        ins(&i);
+    }
+    for i in set_f32(header::TIME_SIG_NUM, 4.0)
+        .into_iter()
+        .chain(set_f32(header::TIME_SIG_DEN, 4.0))
+    {
+        ins(&i);
+    }
+    for i in set_f64(header::BAR_LEN_PPQ, 4.0) {
+        ins(&i);
+    }
+    ins(&I::End);
+    // The bar at the block's first frame.
+    for i in has(transport_flags::HAS_BAR_POSITION) {
+        ins(&i);
+    }
+    for i in store_f64(header::BAR_START_PPQ, 40) {
+        ins(&i);
+    }
+    for i in [
+        I::I32Const(header::BAR_NUMBER as i32),
+        I::LocalGet(ptr),
+        I::I32Load(mem(12, 2)),
+        I::I32Store(mem(0, 2)),
+        I::Else,
+    ] {
+        ins(&i);
+    }
+    for i in set_f64(header::BAR_START_PPQ, 0.0) {
+        ins(&i);
+    }
+    for i in [
+        I::I32Const(header::BAR_NUMBER as i32),
+        I::I32Const(0),
+        I::I32Store(mem(0, 2)),
+        I::End,
+    ] {
+        ins(&i);
+    }
+    // The seconds timeline's offset from samples.
+    for i in has(transport_flags::HAS_SECONDS_TIMELINE) {
+        ins(&i);
+    }
+    for i in [
+        I::I32Const(header::SECONDS_OFFSET as i32),
+        I::LocalGet(ptr),
+        I::F64Load(mem(48, 3)),
+        I::LocalGet(ptr),
+        I::I64Load(mem(16, 3)),
+        I::F64ConvertI64S,
+        I::I32Const(header::SAMPLE_RATE_F64 as i32),
+        I::F64Load(mem(0, 3)),
+        I::F64Div,
+        I::F64Sub,
+        I::F64Store(mem(0, 3)),
+        I::Else,
+    ] {
+        ins(&i);
+    }
+    for i in set_f64(header::SECONDS_OFFSET, 0.0) {
+        ins(&i);
+    }
+    ins(&I::End);
+    // The loop range in quarter notes.
+    for i in [
+        I::LocalGet(flags),
+        I::I32Const((transport_flags::IS_LOOP_ACTIVE | transport_flags::HAS_BEATS_TIMELINE) as i32),
+        I::I32And,
+        I::I32Const((transport_flags::IS_LOOP_ACTIVE | transport_flags::HAS_BEATS_TIMELINE) as i32),
+        I::I32Eq,
+        I::If(BlockType::Empty),
+        I::I32Const(header::LOOP_START as i32),
+        I::LocalGet(ptr),
+        I::F64Load(mem(88, 3)),
+        I::F32DemoteF64,
+        I::F32Store(mem(0, 2)),
+        I::I32Const(header::LOOP_END as i32),
+        I::LocalGet(ptr),
+        I::F64Load(mem(96, 3)),
+        I::F32DemoteF64,
+        I::F32Store(mem(0, 2)),
+        I::Else,
+    ] {
+        ins(&i);
+    }
+    for i in set_f32(header::LOOP_START, 0.0)
+        .into_iter()
+        .chain(set_f32(header::LOOP_END, 0.0))
+    {
+        ins(&i);
+    }
+    ins(&I::End);
+    // The values at the block's first frame, for code outside the block.
+    ins(&I::I32Const(0));
+    ins(&I::LocalSet(6));
+    for i in frame_values(
+        6,
+        3,
+        4,
+        checked.used.frame_beats,
+        checked.used.frame_seconds,
+    ) {
+        ins(&i);
+    }
+    ins(&I::End);
+    f
+}
+
+/// `pact_set_render_mode(mode) -> i32`.
+fn emit_set_render_mode() -> Function {
     let mut f = Function::new([]);
-    f.instruction(&I::I32Const(header::PLAYING as i32));
-    f.instruction(&I::LocalGet(0));
-    f.instruction(&I::I32Store(mem(0, 2)));
+    for i in [
+        I::LocalGet(0),
+        I::I32Const(RENDER_OFFLINE as i32),
+        I::I32GtU,
+        I::If(BlockType::Empty),
+        I::I32Const(ERR_INVALID_ARG),
+        I::Return,
+        I::End,
+        I::I32Const(header::RENDER_MODE as i32),
+        I::LocalGet(0),
+        I::I32Store(mem(0, 2)),
+        I::I32Const(0),
+        I::End,
+    ] {
+        f.instruction(&i);
+    }
+    f
+}
 
-    f.instruction(&I::I32Const(header::TEMPO as i32));
-    f.instruction(&I::LocalGet(2));
-    f.instruction(&I::F32DemoteF64);
-    f.instruction(&I::F32Store(mem(0, 2)));
-
-    f.instruction(&I::I32Const(header::BEAT as i32));
-    f.instruction(&I::LocalGet(3));
-    f.instruction(&I::F32DemoteF64);
-    f.instruction(&I::F32Store(mem(0, 2)));
-    f.instruction(&I::End);
+/// `pact_set_track_info(info_ptr, info_len)`: copy the record into the
+/// header, then run `track_changed()` if the plugin has one.
+fn emit_set_track_info(fn_track_changed: Option<u32>) -> Function {
+    // params: 0=ptr, 1=len; local 2=flags
+    let mut f = Function::new([(1, ValType::I32)]);
+    let colour = |addr: u32, offset: u64| {
+        [
+            I::I32Const(addr as i32),
+            I::LocalGet(0),
+            I::I32Load8U(mem(offset, 0)),
+            I::F32ConvertI32U,
+            f32c(255.0),
+            I::F32Div,
+            I::F32Store(mem(0, 2)),
+        ]
+    };
+    let zero = |addr: u32| [I::I32Const(addr as i32), f32c(0.0), I::F32Store(mem(0, 2))];
+    let mut body = vec![
+        I::LocalGet(1),
+        I::I32Const(TRACK_INFO_SIZE as i32),
+        I::I32LtU,
+        I::If(BlockType::Empty),
+        I::Return,
+        I::End,
+        I::LocalGet(0),
+        I::I32Load(mem(0, 2)),
+        I::LocalSet(2),
+        I::I32Const(header::TRACK_FLAGS as i32),
+        I::LocalGet(2),
+        I::I32Store(mem(0, 2)),
+        I::I32Const(header::TRACK_GIVEN as i32),
+        I::I32Const(1),
+        I::I32Store(mem(0, 2)),
+        I::I32Const(header::TRACK_KIND as i32),
+        I::LocalGet(0),
+        I::I32Load(mem(4, 2)),
+        I::I32Store(mem(0, 2)),
+        I::LocalGet(2),
+        I::I32Const(track_flags::HAS_COLOR as i32),
+        I::I32And,
+        I::If(BlockType::Empty),
+    ];
+    body.extend(colour(header::TRACK_RED, 12));
+    body.extend(colour(header::TRACK_GREEN, 13));
+    body.extend(colour(header::TRACK_BLUE, 14));
+    body.push(I::Else);
+    body.extend(zero(header::TRACK_RED));
+    body.extend(zero(header::TRACK_GREEN));
+    body.extend(zero(header::TRACK_BLUE));
+    body.extend([
+        I::End,
+        I::I32Const(header::TRACK_CHANNELS as i32),
+        I::LocalGet(2),
+        I::I32Const(track_flags::HAS_CHANNELS as i32),
+        I::I32And,
+        I::If(BlockType::Result(ValType::F32)),
+        I::LocalGet(0),
+        I::I32Load(mem(16, 2)),
+        I::F32ConvertI32U,
+        I::Else,
+        f32c(0.0),
+        I::End,
+        I::F32Store(mem(0, 2)),
+    ]);
+    if let Some(id) = fn_track_changed {
+        body.push(I::Call(id));
+    }
+    body.push(I::End);
+    for i in body {
+        f.instruction(&i);
+    }
     f
 }
 
@@ -2183,6 +2764,17 @@ fn emit_process(
     b.ins(&I::LocalGet(2));
     b.ins(&I::I32GeU);
     b.ins(&I::BrIf(1));
+
+    // ---- This frame's position, for `beat`, `bar`, `bar_start`, `seconds`,
+    // before its events so that `on_note` hears it too ----
+    let (beats, seconds) = (checked.used.frame_beats, checked.used.frame_seconds);
+    if beats || seconds {
+        let pos = b.alloc(ValType::I64);
+        let x = b.alloc(ValType::F64);
+        for i in frame_values(i_l, pos, x, beats, seconds) {
+            b.ins(&i);
+        }
+    }
 
     // ---- Sample-accurate event dispatch for all events with ev.frame <= i ----
     b.ins(&I::Block(BlockType::Empty));
