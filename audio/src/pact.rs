@@ -17,7 +17,8 @@ use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
 pub use pact_lang as lang;
 pub use pact_spec as spec;
 
-const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum serialized size also used for desktop library discovery.
+pub const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
 static ENGINE: OnceLock<Result<PactEngine, String>> = OnceLock::new();
 

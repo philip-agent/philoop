@@ -350,7 +350,21 @@ fn pact_meta(path: &Path) -> Option<(String, bool)> {
     struct PeekBundle {
         manifest: PeekManifest,
     }
-    let bytes = std::fs::read(path).ok()?;
+    use philoop_engine::pact::MAX_BUNDLE_BYTES;
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES as u64 {
+        return None;
+    }
+    // Bound the actual read too, even if the bundle grows during the scan.
+    let mut bytes = Vec::new();
+    file.take(MAX_BUNDLE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return None;
+    }
     let peek: PeekBundle = serde_json::from_slice(&bytes).ok()?;
     Some((
         peek.manifest.name,
@@ -2141,4 +2155,41 @@ fn side_row(
         ink,
     );
     response
+}
+
+#[test]
+fn browser_skips_oversize_and_unreadable_bundles() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = br#"{"manifest":{"name":"Test","category":"instrument"}}"#;
+    std::fs::write(dir.path().join("good.pact"), manifest).unwrap();
+    std::fs::write(dir.path().join("broken.pact"), b"{").unwrap();
+    let bad = dir.path().join("large.pact");
+    let mut f = std::fs::File::create(&bad).unwrap();
+    f.write_all(&vec![b' '; 32 * 1024 * 1024]).unwrap();
+    f.write_all(manifest).unwrap();
+    drop(f);
+    #[cfg(windows)]
+    let _unreadable = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let hidden = dir.path().join("busy.pact");
+        std::fs::write(&hidden, manifest).unwrap();
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(hidden)
+            .unwrap()
+    };
+    let now = std::time::Instant::now();
+    let entries = listing(dir.path());
+    let library = scan_library(dir.path());
+    eprintln!(
+        "listing={} library={} elapsed={:?}",
+        entries.len(),
+        library.len(),
+        now.elapsed()
+    );
+    assert_eq!((entries.len(), library.len()), (1, 1));
+    assert_eq!(entries[0].name, "Test");
+    assert!(pact_meta(&dir.path().join("absent.pact")).is_none());
 }
