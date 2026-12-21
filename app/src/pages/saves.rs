@@ -125,14 +125,39 @@ impl Editor {
 
 impl Studio {
     pub(crate) fn queue_page(&mut self, cmd: Value) {
+        self.enqueue(cmd, false);
+    }
+
+    /// A file edit may follow another file edit. Keep both in the receipt
+    /// chain, so a refresh cannot retarget the tail to a peer revision.
+    pub(crate) fn queue_file_edit(&mut self, cmd: Value) {
+        self.enqueue(cmd, true);
+    }
+
+    fn enqueue(&mut self, cmd: Value, file_edit: bool) {
         let history = matches!(cmd["op"].as_str(), Some("undo" | "redo"));
+        let stale = file_edit
+            && (self.opening()
+                || self
+                    .pages
+                    .pressed
+                    .is_some_and(|e| e != self.pages.gesture_epoch));
         let saves = &mut self.pages.saves;
-        if self.reloading
+        if stale
+            || self.reloading
             || self.pages.needs_refresh
             || self.control.as_ref().is_none_or(|c| c.blocked || !c.ready)
             || (!saves.active() && self.control.as_ref().is_some_and(session::Control::busy))
-            || (!history && saves.commands.iter().any(|c| !immediate(c)))
+            || (!file_edit && !history && saves.commands.iter().any(|c| !immediate(c)))
         {
+            if file_edit {
+                if let Some(song) = &self.song {
+                    self.unconfirmed
+                        .push(json!({"workspace":song.workspace,"base":song.token,"edit":cmd}));
+                    self.pages.failed =
+                        "Edit not applied. See FILE › Review unconfirmed edits.".into();
+                }
+            }
             self.status =
                 "Waiting for the current revision. Try this edit again when it finishes.".into();
             return;
@@ -143,7 +168,7 @@ impl Studio {
         }
         let first = saves.commands.is_empty();
         self.pages.failed.clear();
-        if immediate(&cmd) {
+        if immediate(&cmd) && saves.commands.iter().all(immediate) {
             saves.preview_from.get_or_insert(saves.commands.len());
         }
         saves.commands.push_back(cmd);

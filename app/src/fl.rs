@@ -5,7 +5,7 @@ use super::*;
 use crate::controls::Live;
 use crate::windows::{Dropped, TitleBar, Win, Windows};
 use bridge::Pages;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 
 mod browser;
 mod faceplate;
@@ -206,8 +206,6 @@ pub(crate) struct Fl {
     queue: Vec<(Act, Win)>,
     /// Alt+wheel delta intercepted before egui's smooth-scroll for the Piano roll.
     pub(crate) roll_alt_wheel: f32,
-    /// Edits that bring in a file wait for the one before to save.
-    later: VecDeque<Value>,
     /// The levels shared by track headers and Mixer strips.
     pub(crate) meters: Meters,
     /// The browser on the left, with the agent sessions.
@@ -245,7 +243,6 @@ impl Default for Fl {
             drawing: false,
             queue: vec![],
             roll_alt_wheel: 0.,
-            later: VecDeque::new(),
             meters: Default::default(),
             browser: Default::default(),
             playlist: Default::default(),
@@ -310,17 +307,7 @@ impl Studio {
     /// One edit that brings in a file, such as an import or a sample. It
     /// waits for the edit before it to save.
     pub(crate) fn fl_edit_later(&mut self, op: Value) {
-        self.fl.later.push_back(op);
-        self.fl_send_later();
-    }
-
-    fn fl_send_later(&mut self) {
-        if self.pending() || self.reloading || self.opening() {
-            return;
-        }
-        if let Some(op) = self.fl.later.pop_front() {
-            self.page_write(op);
-        }
+        self.queue_file_edit(op);
     }
 
     /// Previews a knob or fader live while it moves.
@@ -1098,7 +1085,6 @@ impl Studio {
         self.fl.clipboard.audio_clips.clear();
         self.fl.browser.forget_song();
         self.fl.plugins.forget_song();
-        self.fl.later.clear();
         self.fl.save_plugin_prompt = None;
         self.fl.meters = Default::default();
         self.fl.rename = Default::default();
@@ -1456,15 +1442,13 @@ impl Studio {
         self.remember_browser();
     }
 
-    /// Edits waiting for a file come one at a time, and each frame the
-    /// workspace's selections follow the song.
+    /// Each frame the workspace's selections follow the song.
     pub(crate) fn fl_frame(&mut self) {
         self.fl.hint = None;
         // Falling meters draw until they reach the floor.
         if self.fl.meters.moving(self.ctx.input(|i| i.time)) {
             self.ctx.request_repaint();
         }
-        self.fl_send_later();
         self.fl_follow();
         self.stop_preview();
     }

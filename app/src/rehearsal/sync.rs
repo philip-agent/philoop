@@ -357,3 +357,55 @@ fn closing_defers_queued_refreshes_until_close_is_cancelled() {
     d.check();
     assert!(!d.app.reloading);
 }
+
+#[test]
+fn deferred_file_edits_are_accepted_once_or_explicitly_unconfirmed() {
+    let mut failures = vec![];
+    for reason in ["refresh", "busy", "changed"] {
+        let mut d = Desktop::open("basic", Output::Manual);
+        let command = json!({"op":"add_track","kind":"audio","id":"queued"});
+        let initial = d.app.song.as_ref().unwrap().token.clone();
+        match reason {
+            "refresh" => d.app.pages.needs_refresh = true,
+            "busy" => d.app.control.as_mut().unwrap().pending += 1,
+            _ => {
+                d.grab();
+                d.app.pages.cancel_drag();
+            }
+        }
+        d.app.fl_edit_later(command.clone());
+        if reason == "busy" {
+            d.app.control.as_mut().unwrap().pending -= 1;
+        }
+        d.app.pages.needs_refresh = false;
+        if reason == "changed" {
+            d.button(HOLD, false);
+        }
+        d.app.refresh_projection();
+        d.wait(|a| !a.reloading && !a.pending() && !a.bridge.unsettled());
+        d.frame(vec![]);
+        d.saved();
+        let song = d.app.song.as_ref().unwrap();
+        let changed = song.token != initial;
+        let failed = d
+            .app
+            .unconfirmed
+            .iter()
+            .filter(|v| v["edit"] == command)
+            .count();
+        eprintln!(
+            "{reason} changed={changed} failed={failed} banner={} status={}",
+            d.app.pages.failed, d.app.status
+        );
+        if usize::from(changed) + failed != 1 {
+            failures.push(reason);
+        }
+        if failed > 0 {
+            assert!(d.app.pages.failed.contains("Review unconfirmed edits"));
+        }
+        if reason == "changed" {
+            assert!(!changed);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
