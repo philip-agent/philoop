@@ -50,37 +50,7 @@ pub(super) fn process(
     }
 
     let mut events = runtime::parse_midi_events(&node["events"])?;
-    // Merge any step automation parameter changes into the sorted event stream.
-    for (k, curve) in fields(&node["automation"]) {
-        let param_id = if let Some(p) = inst.manifest().param_by_key(k) {
-            p.id
-        } else {
-            k.parse::<u32>()
-                .with_context(|| format!("unknown PACT automation parameter {k:?}"))?
-        };
-        for (i, pt) in list(&curve["points"]).iter().enumerate() {
-            let f = num(&pt[0]) as u64;
-            let val = pt[1].as_f64().context("invalid PACT automation value")?;
-            if i == 0 && f != 0 {
-                events.push(runtime::TimelineEvent {
-                    frame: 0,
-                    event: Event::ParamChange {
-                        frame: 0,
-                        id: param_id,
-                        value: val,
-                    },
-                });
-            }
-            events.push(runtime::TimelineEvent {
-                frame: f,
-                event: Event::ParamChange {
-                    frame: 0,
-                    id: param_id,
-                    value: val,
-                },
-            });
-        }
-    }
+    events.extend(runtime::step_events(inst.manifest(), &node["automation"])?);
     runtime::sort_timeline_events(&mut events);
 
     let mut out = Signal::new(2, frames)?;

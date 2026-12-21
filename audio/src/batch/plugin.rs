@@ -433,6 +433,17 @@ fn native_blocks_follow_tempo_and_meter() -> Result<()> {
     let time = crate::pact::Tempo::new([(0, 90., 0.), (32000, 150., 1.)])?.with_meter(3, 4)?;
     let (before, len) = native_block(&time, 31950, 48000, 512);
     assert_eq!((before.tempo, len), (90., 50));
+    let (edge, len) = native_block(&time, 32000, 48000, 128);
+    assert_eq!(
+        (
+            edge.tempo,
+            edge.ppq_pos,
+            edge.time_sig_num,
+            edge.time_sig_den,
+            len
+        ),
+        (150., 1., 3, 4, 128)
+    );
     let (after, _) = native_block(&time, 51200, 48000, 512);
     assert_eq!(
         (after.tempo, after.ppq_pos, after.time_sig_num),

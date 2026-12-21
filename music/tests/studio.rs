@@ -1,6 +1,6 @@
 //! Tracks, buses, sends and Master: what plays live sounds exactly as a
 //! fresh render, and as the batch graph. Synthetic WAVs only; no device or
-//! compiler.
+//! installed plugins. The optional native clock fixture uses a C compiler.
 use anyhow::{ensure, Result};
 use philoop_music::{
     apply_edits,
@@ -2653,5 +2653,138 @@ fn a_track_rename_or_colour_reaches_a_playing_plugin() -> Result<()> {
     )?;
     follow(&mut s, &named)?;
     assert_eq!(s.pull(128)?[0], [1.0 + 0.003, kind]);
+    Ok(())
+}
+
+#[test]
+fn steps_on_instruments_and_effects_reach_every_render_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("steps.phlp");
+    let param = "param gain: pct = 0.5 (0.0..1.0)\n";
+    let (tone, pin) = pact(
+        dir.path(),
+        "tone",
+        &TEMPO_TONE
+            .replace("voice {", &format!("{param}voice {{"))
+            .replace("tempo / 1000.0", "gain"),
+    )?;
+    let (fx, fxpin) = pact(
+        dir.path(),
+        "g",
+        &TEMPO_GAIN
+            .replace("fn process", &format!("{param}fn process"))
+            .replace("tempo / 240.0", "gain"),
+    )?;
+    let song = json!({"files":{tone.clone():pin,fx.clone():fxpin},"score":{
+        "tempo":[[0,120]],"tracks":{"keys":{"kind":"instrument","position":0,"name":"keys","effects":["amp"]}},
+        "instruments":{"keys":{"op":"pact","files":{"bundle":tone},"automation":{"gain":{"mode":"step","points":[[0,0.25],[129,0.75]]}}}},
+        "effects":{"amp":{"op":"pact","files":{"bundle":fx},"automation":{"gain":{"mode":"step","points":[[23,0.5],[256,0.25]]}}}},
+        "playlist":{"patterns":{"part":{"name":"Part","events":{"x":note(0,960,69,100)}}},"placements":{"part":{"pattern":"part","tick":0,"track":"keys"}}}
+    }});
+    let v = create(&db, &song)?;
+    let token = v["token"].as_str().unwrap();
+    let fresh = render(&db, token, 0, 512, Registry::default())?;
+    let batch = render_batch(dir.path(), &v, 512)?;
+    for i in 0..512 {
+        let expected = if i < 129 {
+            0.125
+        } else if i < 256 {
+            0.375
+        } else {
+            0.1875
+        };
+        assert_eq!(batch[i], [expected; 2], "batch {i}");
+        assert_eq!(fresh[i], batch[i], "render {i}");
+    }
+    assert_eq!(
+        render(&db, token, 160, 380, Registry::default())?,
+        fresh[160..380]
+    );
+    for block in [32, 128] {
+        let mut s = Session::open_native(&db, "musician", Stop::default())?;
+        s.prepare(block, Output::Manual, Registry::default())?;
+        s.command(json!({"op":"play","epoch":0,"repeat":true,"visits":[[90,420]]}))?;
+        assert_eq!(s.pull(660)?, fresh[90..420].repeat(2));
+        for frame in [300, 115, 200] {
+            s.command(json!({"op":"seek","frame":frame,"epoch":0,"jump":true}))?;
+            assert_eq!(s.pull(100)?, fresh[frame..frame + 100]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn arranged_native_insert_has_the_song_clock() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut song = plugin_song(
+        dir.path(),
+        &[],
+        6,
+        json!({"tempo":[[0,150],[1,90]],"meter":[3,4]}),
+    )?;
+    song["score"]["tracks"]["lead"]["effects"] = json!(["clock"]);
+    let file = dir.path().join("clock.clap");
+    let cc = ["gcc", "clang"].into_iter().find(|cc| {
+        philoop_engine::helper(cc)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if let Some(cc) = cc {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/gain.clap.c");
+        let mut build = philoop_engine::helper(cc);
+        if !cfg!(windows) {
+            build.arg("-fPIC");
+        }
+        assert!(build
+            .current_dir(dir.path())
+            .args(["-std=c11", "-shared", "-DTEST_SONG_CLOCK"])
+            .arg(fixture)
+            .arg("-o")
+            .arg(&file)
+            .status()?
+            .success());
+    } else {
+        eprintln!("skipping CLAP transport capture without gcc or clang, checking graph");
+        std::fs::write(&file, b"clock fixture (graph only)")?;
+    }
+    song["score"]["effects"]["clock"] =
+        json!({"op":"plugin","binary_sha256":philoop_engine::batch::sha(&file)?,"path":file});
+    let v = create(&dir.path().join("clock.phlp"), &song)?;
+    let node = v["project"]["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|n| n["op"] == "plugin")
+        .unwrap();
+    assert_eq!(node["meter"], json!([3, 4]));
+    assert_eq!(node["tempo"], json!([[0, 150., 0.], [19200, 90., 1.]]));
+    if cc.is_some() {
+        let target = v["project"]["nodes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, n)| n["op"] == "plugin")
+            .unwrap()
+            .0;
+        let mut graph = v["project"].clone();
+        graph["format"] = json!("philoop.graph/1");
+        let (manifest, _) = philoop_engine::batch::local::run(
+            &json!({"action":"render","project":graph,"root":dir.path(),"store":dir.path().join("store"),"targets":[target]}),
+            |_| anyhow::bail!("unexpected processor"),
+        )?;
+        let signal = philoop_engine::batch::local::audio(
+            Path::new(manifest["manifest"].as_str().unwrap()),
+            target,
+            [0, 20000],
+        )?;
+        for i in [0, 511, 512, 19199, 19200, 19201, 19999] {
+            assert_eq!(
+                signal.row(0)[i],
+                if i < 19200 { 150. / 256. } else { 90. / 256. }
+            );
+            assert_eq!(signal.row(1)[i], 0.75);
+        }
+    }
     Ok(())
 }

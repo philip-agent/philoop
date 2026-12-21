@@ -98,6 +98,28 @@ static int32_t run(Ref p, const Block *b) {
 #endif
     if (!running || cursor!=b->clock || b->n_in!=1 || b->n_out!=1 ||
         b->in->channels!=2 || b->out->channels!=2 || !b->outgoing) return 0;
+#ifdef TEST_SONG_CLOCK
+    /* Emit the host transport as stereo samples. The test changes tempo
+       inside a nominal 512-frame block, after 19200 samples. */
+    typedef struct {
+        U size, offset;
+        uint16_t space, type;
+        U header_flags, flags;
+        int64_t beats, seconds;
+        double tempo, increment;
+        int64_t loops[4], bar;
+        int32_t number;
+        uint16_t numerator, denominator;
+    } Clock;
+    const Clock *t=b->transport;
+    if (!t || t->size!=sizeof(Clock)) return 0;
+    for (U f=0; f<b->frames; ++f) {
+        b->out->f32[0][f]=(float)(t->tempo/256.);
+        b->out->f32[1][f]=(float)t->numerator/t->denominator;
+    }
+    cursor+=b->frames;
+    return 1;
+#endif
     const Events *events=b->events;
     U i=0, count=events->size(events);
     for (U f=0; f<b->frames; f++) {

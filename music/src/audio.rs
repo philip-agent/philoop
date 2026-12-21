@@ -1006,7 +1006,8 @@ impl Audio {
                             self.host(score, id, bus, TrackLocation::PreFader)?,
                             !fx_on,
                         )
-                        .with_context(|| format!("effect {key}"))?,
+                        .with_context(|| format!("effect {key}"))?
+                        .with_automation(&spec["automation"])?,
                     )
                 }
                 _ => bail!("effect {key}: unsupported {}", spec["op"]),
@@ -1116,9 +1117,13 @@ impl Audio {
                 let bundle = self
                     .load_pact_bundle(score, spec)
                     .with_context(|| format!("instrument {key}"))?;
-                let events = self
+                let mut events = self
                     .pact_timeline_events(score, key, spec)
                     .with_context(|| format!("instrument {key}"))?;
+                events.extend(philoop_engine::pact::step_events(
+                    &bundle.manifest,
+                    &spec["automation"],
+                )?);
                 let inst = philoop_engine::pact::PactInstrument::open(
                     &bundle,
                     score.rate,
@@ -1738,6 +1743,11 @@ impl Audio {
                     },
                 },
             ];
+            let mut events = events;
+            events.extend(philoop_engine::pact::step_events(
+                &bundle.manifest,
+                &spec["automation"],
+            )?);
             let mut inst = philoop_engine::pact::PactInstrument::open(
                 &bundle,
                 score.rate,
@@ -1754,6 +1764,7 @@ impl Audio {
                     }),
                 },
             )?;
+            inst.relocate(start);
             let mut samples = Vec::with_capacity(total);
             for frame in start..start + total as u64 {
                 samples.push(inst.tick(frame, [0.0, 0.0]));

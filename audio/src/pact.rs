@@ -470,6 +470,40 @@ pub fn parse_midi_events(raw_events: &Value) -> Result<Vec<TimelineEvent>> {
     Ok(out)
 }
 
+/// Expand the saved step curves once, off the render thread. As in a batch
+/// render, the first point also applies before the curve begins.
+pub fn step_events(manifest: &Manifest, automation: &Value) -> Result<Vec<TimelineEvent>> {
+    let mut events = Vec::new();
+    for (key, curve) in automation.as_object().into_iter().flatten() {
+        let id = if let Some(p) = manifest.param_by_key(key) {
+            p.id
+        } else {
+            key.parse::<u32>()
+                .with_context(|| format!("unknown PACT automation parameter {key:?}"))?
+        };
+        for (index, point) in curve["points"]
+            .as_array()
+            .context("missing PACT steps")?
+            .iter()
+            .enumerate()
+        {
+            let frame = point[0].as_u64().context("invalid PACT step frame")?;
+            let value = point[1].as_f64().context("invalid PACT automation value")?;
+            let event = Event::ParamChange {
+                frame: 0,
+                id,
+                value,
+            };
+            if index == 0 && frame > 0 {
+                events.push(TimelineEvent { frame: 0, event });
+            }
+            events.push(TimelineEvent { frame, event });
+        }
+    }
+    sort_timeline_events(&mut events);
+    Ok(events)
+}
+
 pub fn sort_timeline_events(events: &mut [TimelineEvent]) {
     events.sort_by_key(|te| {
         let priority = match te.event {
@@ -581,6 +615,9 @@ fn with_event_frame(ev: Event, frame: u32) -> Event {
 /// Real-time safe stereo PACT effect plugged directly into `session::Session`.
 pub struct PactEffect {
     inst: PactInstance,
+    steps: Vec<TimelineEvent>,
+    next_step: usize,
+    pending: Vec<Event>,
     bypassed: bool,
     control_names: BTreeMap<String, usize>,
     control_ids: Vec<u32>,
@@ -591,6 +628,13 @@ pub struct PactEffect {
 }
 
 impl PactEffect {
+    pub fn with_automation(mut self, automation: &Value) -> Result<Self> {
+        self.steps = step_events(self.inst.manifest(), automation)?;
+        self.pending =
+            Vec::with_capacity(self.steps.len().min(pact_spec::abi::MAX_EVENTS_PER_BLOCK));
+        Ok(self)
+    }
+
     pub fn open(
         bundle: &PluginBundle,
         sample_rate: u32,
@@ -612,6 +656,9 @@ impl PactEffect {
         Ok(Self {
             inst,
             bypassed,
+            steps: Vec::new(),
+            next_step: 0,
+            pending: Vec::new(),
             control_names,
             control_ids,
             host,
@@ -638,6 +685,16 @@ impl Effect for PactEffect {
         if self.bypassed || self.inst.fault().is_some() {
             return input;
         }
+        while let Some(step) = self
+            .steps
+            .get(self.next_step)
+            .filter(|s| s.frame <= position)
+        {
+            if self.pending.len() < self.pending.capacity() {
+                self.pending.push(step.event);
+            }
+            self.next_step += 1;
+        }
         let in_l = [input[0]];
         let in_r = [input[1]];
         let mut out_l = [0.0f32];
@@ -646,24 +703,47 @@ impl Effect for PactEffect {
             self.host
                 .time
                 .transport(position, self.rate, self.host.playing, self.looping);
-        if self
+        let ok = self
             .inst
             .process(
                 &[&in_l, &in_r],
                 &mut [&mut out_l, &mut out_r],
                 1,
-                &[],
+                &self.pending,
                 &transport,
             )
-            .is_ok()
-        {
+            .is_ok();
+        self.pending.clear();
+        if ok {
             [out_l[0], out_r[0]]
         } else {
             [0.0, 0.0]
         }
     }
 
+    fn relocate(&mut self, position: u64) {
+        self.pending.clear();
+        self.next_step = self.steps.partition_point(|s| s.frame <= position);
+        // Replay just the last value of each parameter at the landing.
+        for step in self.steps[..self.next_step].iter().rev() {
+            let Event::ParamChange { id, .. } = step.event else {
+                continue;
+            };
+            if self.pending.len() < self.pending.capacity()
+                && !self
+                    .pending
+                    .iter()
+                    .any(|e| matches!(e,Event::ParamChange{id:k,..} if *k==id))
+            {
+                self.pending.push(step.event);
+            }
+        }
+        self.pending.reverse();
+    }
+
     fn reset(&mut self) {
+        self.next_step = 0;
+        self.pending.clear();
         let _ = self.inst.reset();
     }
 

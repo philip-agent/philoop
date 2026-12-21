@@ -521,15 +521,15 @@ fn compile_tracks(
                 }
                 spec["files"]["kernel"] = json!(source);
             }
+            if matches!(op, "plugin" | "pact") {
+                spec["tempo"] = json!(score.clock.tempo_changes());
+                spec["meter"] = json!(crate::audio::song_meter(raw));
+            }
             if op == "pact" {
                 let bundle = node["files"]["bundle"]
                     .as_str()
                     .context("pact bundle file")?;
                 ensure!(relative(bundle), "invalid pact bundle path");
-                // A PACT plugin hears the song's tempo map and meter where it
-                // plays, and its track, as it does in playback.
-                spec["tempo"] = json!(score.clock.tempo_changes());
-                spec["meter"] = json!(crate::audio::song_meter(raw));
                 let tracks = raw["tracks"].as_object();
                 let owner = tracks.and_then(|tracks| {
                     let list = if kind == "instruments" {

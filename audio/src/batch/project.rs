@@ -217,7 +217,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let op = text(n, "op");
     let extra: &[&str] = match op {
         "kernel" => &["source", "function", "events", "capabilities"],
-        "plugin" => &["path", "index", "binary_sha256", "events"],
+        "plugin" => &["path", "index", "binary_sha256", "events", "tempo", "meter"],
         "pact" => &[
             "events",
             "state",
@@ -334,6 +334,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
             "expected input ports and matching gain controls"
         ),
         "plugin" => {
+            crate::pact::Tempo::read(n.get("tempo"), n.get("meter"))?;
             let path = Path::new(text(n, "path"));
             let valid_ext = path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
                 e.eq_ignore_ascii_case("clap")
