@@ -159,6 +159,74 @@ pub fn invoke_bundle_tool(
     Ok((reply, next_state, next_params))
 }
 
+/// The song's tempo map as a PACT plugin hears it: each tempo's first
+/// frame and its BPM, in frame order from frame 0. A plugin reads the tempo
+/// at the start of each block it processes, and a block ends where the tempo
+/// changes, so every frame hears the tempo in effect there, live and offline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tempo(Vec<(u64, f64)>);
+
+impl Tempo {
+    /// One tempo for the whole song.
+    pub fn constant(bpm: f64) -> Self {
+        Self(vec![(0, bpm)])
+    }
+    /// The tempo from each frame on. The first starts at frame 0, frames
+    /// rise, and of two tempos on one frame the later one holds.
+    pub fn new(changes: impl IntoIterator<Item = (u64, f64)>) -> Result<Self> {
+        let mut map: Vec<(u64, f64)> = Vec::new();
+        for (frame, bpm) in changes {
+            ensure!(
+                bpm.is_finite() && bpm > 0.0,
+                "a tempo must be a positive number of beats per minute"
+            );
+            match map.last_mut() {
+                Some(last) if last.0 == frame => last.1 = bpm,
+                Some(last) => {
+                    ensure!(last.0 < frame, "tempo changes must be in frame order");
+                    map.push((frame, bpm));
+                }
+                None => {
+                    ensure!(frame == 0, "a tempo map starts at frame 0");
+                    map.push((frame, bpm));
+                }
+            }
+        }
+        ensure!(!map.is_empty(), "a tempo map needs a tempo");
+        Ok(Self(map))
+    }
+    /// A graph node's `tempo`, `[[frame, bpm], ...]`, or 120 BPM without one.
+    pub fn read(value: Option<&Value>) -> Result<Self> {
+        let Some(value) = value else {
+            return Ok(Self::constant(120.0));
+        };
+        let changes = value
+            .as_array()
+            .context("tempo must be a list of [frame, bpm] pairs")?
+            .iter()
+            .map(|pair| {
+                let frame = pair[0].as_u64().context("tempo frame")?;
+                let bpm = pair[1].as_f64().context("tempo BPM")?;
+                Ok((frame, bpm))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Self::new(changes)
+    }
+    /// The tempo at `frame`, and the next frame where it changes.
+    pub fn at(&self, frame: u64) -> (f64, Option<u64>) {
+        let next = self.0.partition_point(|&(from, _)| from <= frame);
+        (self.0[next - 1].1, self.0.get(next).map(|&(from, _)| from))
+    }
+    /// The tempo at `frame`, and how many of `frames` from there play at it.
+    pub(crate) fn run(&self, frame: u64, frames: usize) -> (f64, usize) {
+        let (bpm, next) = self.at(frame);
+        let until = next.map_or(frames, |next| {
+            usize::try_from(next - frame).map_or(frames, |n| n.min(frames))
+        });
+        (bpm, until)
+    }
+}
+
 /// Scheduled sample-accurate PACT timeline event (absolute song frame).
 #[derive(Debug, Clone, Copy)]
 pub struct TimelineEvent {
@@ -359,6 +427,7 @@ pub struct PactEffect {
     bypassed: bool,
     control_names: BTreeMap<String, usize>,
     control_ids: Vec<u32>,
+    tempo: Tempo,
     transport: Transport,
 }
 
@@ -368,7 +437,7 @@ impl PactEffect {
         sample_rate: u32,
         state: Option<&Value>,
         params: Option<&Value>,
-        tempo: f64,
+        tempo: Tempo,
         bypassed: bool,
     ) -> Result<Self> {
         ensure!(
@@ -387,9 +456,10 @@ impl PactEffect {
             control_ids,
             transport: Transport {
                 playing: true,
-                tempo,
+                tempo: tempo.at(0).0,
                 ..Transport::default()
             },
+            tempo,
         })
     }
 }
@@ -416,6 +486,7 @@ impl Effect for PactEffect {
         let mut out_l = [0.0f32];
         let mut out_r = [0.0f32];
         self.transport.sample_pos = position as i64;
+        self.transport.tempo = self.tempo.at(position).0;
         if self
             .inst
             .process(
@@ -461,6 +532,7 @@ pub struct PactInstrument {
     buf_pos: usize,
     control_names: BTreeMap<String, usize>,
     control_ids: Vec<u32>,
+    tempo: Tempo,
     transport: Transport,
 }
 
@@ -471,7 +543,7 @@ impl PactInstrument {
         mut events: Vec<TimelineEvent>,
         state: Option<&Value>,
         params: Option<&Value>,
-        tempo: f64,
+        tempo: Tempo,
     ) -> Result<Self> {
         ensure!(
             bundle.manifest.category == PluginCategory::Instrument,
@@ -502,14 +574,17 @@ impl PactInstrument {
             control_ids,
             transport: Transport {
                 playing: true,
-                tempo,
+                tempo: tempo.at(0).0,
                 ..Transport::default()
             },
+            tempo,
         })
     }
 
     fn render_chunk(&mut self, position: u64) -> bool {
-        let chunk_end = position.saturating_add(INSTRUMENT_CHUNK as u64);
+        // A chunk ends where the tempo changes.
+        let (tempo, len) = self.tempo.run(position, INSTRUMENT_CHUNK);
+        let chunk_end = position.saturating_add(len as u64);
         // A relocation or ring-out may have queued events for this chunk.
         if !self.ringing {
             while let Some(te) = self.events.get(self.cursor) {
@@ -554,12 +629,13 @@ impl PactInstrument {
         }
 
         self.transport.sample_pos = position as i64;
+        self.transport.tempo = tempo;
         let ok = self
             .inst
             .process(
                 &[],
-                &mut [&mut self.buf_l[..], &mut self.buf_r[..]],
-                INSTRUMENT_CHUNK,
+                &mut [&mut self.buf_l[..len], &mut self.buf_r[..len]],
+                len,
                 &self.frame_events,
                 &self.transport,
             )
@@ -567,7 +643,7 @@ impl PactInstrument {
         self.frame_events.clear();
         if ok {
             self.buf_start = position;
-            self.buf_len = INSTRUMENT_CHUNK;
+            self.buf_len = len;
             self.buf_pos = 0;
         } else {
             self.buf_len = 0;

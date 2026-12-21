@@ -169,8 +169,10 @@ impl Kind {
 pub struct Track {
     pub kind: Kind,
     pub name: String,
-    /// Playlist order top to bottom, and Mixer order after Master. Ops keep
-    /// the positions `0..n-1`.
+    /// Its place among the tracks with the same output, its siblings, from
+    /// 0. The Playlist and Mixer show the tree the outputs make: see
+    /// [`track_tree`]. Ops keep each bus's members, and the tracks on
+    /// Master, at `0..n-1`.
     pub position: u64,
     /// Optional `#RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +188,8 @@ pub struct Track {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solo: bool,
-    /// The bus the track outputs to. Absent means Master.
+    /// The bus the track outputs to, which it shows under as a member.
+    /// Absent means Master, the top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// The buses it sends to, each at a linear gain from 0 to `MAX_VOLUME`.
@@ -211,6 +214,9 @@ pub struct Track {
     pub eq: Option<[EqBand; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub separator: bool,
+    /// Buses: the Playlist and Mixer hide its members. It only shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
     /// Instrument tracks: the cut group this track's notes trigger (`1..=255`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_self: Option<u8>,
@@ -245,6 +251,7 @@ impl Track {
             delay_samples: 0,
             eq: None,
             separator: false,
+            folded: false,
             cut_self: None,
             cut_by: None,
             swing_mix: 1.0,
@@ -521,6 +528,8 @@ pub struct TrackChange {
     pub delay_samples: Option<u32>,
     pub fx_enabled: Option<bool>,
     pub separator: Option<bool>,
+    /// A bus's fold: the Playlist and Mixer hide its members.
+    pub folded: Option<bool>,
     #[serde(deserialize_with = "deserialize_some")]
     pub cut_self: Option<Option<u8>>,
     #[serde(deserialize_with = "deserialize_some")]
@@ -753,11 +762,167 @@ pub fn track_rows(score: &Value) -> Result<BTreeMap<String, Track>> {
     Ok(rows)
 }
 
-/// The tracks top to bottom: by position, ties by ID.
+/// A track's row in the Playlist and Mixer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRow {
+    pub id: String,
+    pub track: Track,
+    /// The bus it outputs to and shows under, `None` on the top level.
+    pub parent: Option<String>,
+    /// 0 on the top level, one more inside each bus.
+    pub depth: usize,
+    /// How many tracks output to it directly.
+    pub members: usize,
+}
+
+/// The tracks top to bottom, the tree their outputs make: the tracks on
+/// Master by position, each bus followed by its members, and theirs, by
+/// position (ties by ID). Sends make no members. A track whose output isn't
+/// a bus shows on the top level, and a loop's tracks, which a song refuses,
+/// at the end.
+pub fn track_tree(score: &Value) -> Result<Vec<TreeRow>> {
+    let rows = track_rows(score)?;
+    let parent = |t: &Track| {
+        t.output
+            .clone()
+            .filter(|bus| rows.get(bus).is_some_and(|b| b.kind == Kind::Bus))
+    };
+    let mut members: BTreeMap<Option<String>, Vec<(u64, &String)>> = BTreeMap::new();
+    for (id, t) in &rows {
+        members.entry(parent(t)).or_default().push((t.position, id));
+    }
+    for group in members.values_mut() {
+        group.sort();
+    }
+    let mut tree = Vec::with_capacity(rows.len());
+    let mut seen = BTreeSet::new();
+    let row = |id: &String, depth: usize, tree: &mut Vec<TreeRow>| {
+        let track = rows[id].clone();
+        tree.push(TreeRow {
+            id: id.clone(),
+            parent: parent(&track),
+            depth,
+            members: members.get(&Some(id.clone())).map_or(0, Vec::len),
+            track,
+        });
+    };
+    let mut stack: Vec<(&String, usize)> = members
+        .get(&None)
+        .into_iter()
+        .flatten()
+        .rev()
+        .map(|(_, id)| (*id, 0))
+        .collect();
+    while let Some((id, depth)) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        row(id, depth, &mut tree);
+        for (_, member) in members.get(&Some(id.clone())).into_iter().flatten().rev() {
+            stack.push((*member, depth + 1));
+        }
+    }
+    let mut lost: Vec<(u64, &String)> = rows
+        .iter()
+        .filter(|(id, _)| !seen.contains(id))
+        .map(|(id, t)| (t.position, id))
+        .collect();
+    lost.sort();
+    for (_, id) in lost {
+        row(id, 0, &mut tree);
+    }
+    Ok(tree)
+}
+
+/// The tracks top to bottom on the Playlist, left to right after Master in
+/// the Mixer: [`track_tree`]'s order.
 pub fn track_order(score: &Value) -> Result<Vec<(String, Track)>> {
-    let mut rows: Vec<_> = track_rows(score)?.into_iter().collect();
-    rows.sort_by(|(a, x), (b, y)| (x.position, a).cmp(&(y.position, b)));
-    Ok(rows)
+    Ok(track_tree(score)?
+        .into_iter()
+        .map(|row| (row.id, row.track))
+        .collect())
+}
+
+/// Each bus's members in order, and the tracks on Master under `None`.
+type Groups = BTreeMap<Option<String>, Vec<String>>;
+
+fn groups(score: &Value) -> Result<Groups> {
+    let mut groups = Groups::new();
+    for row in track_tree(score)? {
+        groups.entry(row.parent).or_default().push(row.id);
+    }
+    Ok(groups)
+}
+
+/// The output and position edits that give each track of a group that
+/// changed its bus and its place there. A track without a row yet is left
+/// to the edit that adds it.
+fn regroup(score: &Value, before: &Groups, after: &Groups) -> Vec<Value> {
+    let mut edits = vec![];
+    for (parent, members) in after {
+        if before.get(parent) == Some(members) {
+            continue;
+        }
+        for (i, id) in members.iter().enumerate() {
+            let row = &score["tracks"][id];
+            if !row.is_object() {
+                continue;
+            }
+            if row["output"].as_str() != parent.as_deref() {
+                edits.push(put(
+                    json!(["tracks", id, "output"]),
+                    parent.as_ref().map(|bus| json!(bus)),
+                ));
+            }
+            if row["position"].as_u64() != Some(i as u64) {
+                edits.push(json!({"path":["tracks",id,"position"],"value":i as u64}));
+            }
+        }
+    }
+    edits
+}
+
+/// The track on Master that `id` is under, or `id` on the top level.
+fn top_track(score: &Value, id: &str) -> String {
+    let mut at = id.to_owned();
+    let mut seen = BTreeSet::new();
+    while let Some(bus) = score["tracks"][&at]["output"].as_str() {
+        if !seen.insert(at.clone()) || !score["tracks"][bus].is_object() {
+            break;
+        }
+        at = bus.to_owned();
+    }
+    at
+}
+
+/// Take `id` out of its group.
+fn take(groups: &mut Groups, id: &str) {
+    for members in groups.values_mut() {
+        members.retain(|k| k != id);
+    }
+}
+
+/// Put `id` on Master, the top level, right after the block of the
+/// top-level track it was under.
+fn leave(groups: &mut Groups, score: &Value, id: &str) {
+    let top = top_track(score, id);
+    take(groups, id);
+    let group = groups.entry(None).or_default();
+    let at = group
+        .iter()
+        .position(|k| *k == top)
+        .map_or(group.len(), |i| i + 1);
+    group.insert(at, id.to_owned());
+}
+
+/// The group `id` is in and its place there.
+fn locate(groups: &Groups, id: &str) -> Option<(Option<String>, usize)> {
+    groups.iter().find_map(|(parent, members)| {
+        members
+            .iter()
+            .position(|k| k == id)
+            .map(|i| (parent.clone(), i))
+    })
 }
 
 /// One track's row. Master is not a track.
@@ -780,21 +945,6 @@ fn output_key(score: &Value, to: &str) -> Result<Option<String>> {
         "{to} isn't a bus. Tracks output to Master or a bus."
     );
     Ok(Some(to.to_owned()))
-}
-
-/// The position edits that put `order` (track IDs top to bottom) at
-/// positions 0, 1, 2 and so on. IDs without a row yet are skipped.
-fn renumber(score: &Value, order: &[String]) -> Vec<Value> {
-    order
-        .iter()
-        .enumerate()
-        .filter(|(_, id)| score["tracks"].get(id.as_str()).is_some())
-        .filter_map(|(i, id)| {
-            let at = i as u64;
-            (score["tracks"][id]["position"].as_u64() != Some(at))
-                .then(|| json!({"path":["tracks",id,"position"],"value":at}))
-        })
-        .collect()
 }
 
 /// An edit that sets `path` to `value`, or removes it when `None`.
@@ -988,12 +1138,13 @@ impl Playlist {
         })
     }
 
-    /// Add a track at 0-based position `at` (the end when `None`), moving
-    /// the tracks from there down by one. An instrument track gets its
-    /// instrument. The new track plays at 0 dB, centred, into `output` (a
-    /// bus's ID, or `master`) or Master. `id` defaults to one made from the
-    /// name. Add a Sampler's take to `takes` in the same edit. Returns the
-    /// track's ID and the edits.
+    /// Add a track at 0-based position `at` among the tracks with its
+    /// output (the end when `None`), moving them from there down by one. An
+    /// instrument track gets its instrument. The new track plays at 0 dB,
+    /// centred, into `output` (a bus's ID, or `master`) or Master, so it is
+    /// that bus's member. `id` defaults to one made from the name. Add a
+    /// Sampler's take to `takes` in the same edit. Returns the track's ID
+    /// and the edits.
     pub fn add_track_edits(
         &self,
         score: &Value,
@@ -1003,33 +1154,47 @@ impl Playlist {
         at: Option<usize>,
         output: Option<&str>,
     ) -> Result<(String, Vec<Value>)> {
-        ensure!(!name.trim().is_empty(), "A track needs a name");
-        let order = track_order(score)?;
-        ensure!(order.len() < TRACKS, "A song holds at most {TRACKS} tracks");
-        let id = id.map_or_else(|| self.track_id(score, name), str::to_owned);
-        ensure!(
-            valid_track_id(&id) && !self.track_taken(score, &id),
-            "Choose a new track ID"
-        );
+        let id = self.new_track_id(score, id, name)?;
         let output = output.map(|o| output_key(score, o)).transpose()?.flatten();
         let kind = track.kind();
         let mut edits = match track {
             NewTrack::Instrument(instrument) => self.instrument_rows(&id, instrument)?,
             _ => vec![],
         };
-        let at = at.unwrap_or(order.len()).min(order.len());
-        let mut ids: Vec<String> = order.into_iter().map(|(k, _)| k).collect();
-        ids.insert(at, id.clone());
-        edits.extend(renumber(score, &ids));
+        let before = groups(score)?;
+        let mut after = before.clone();
+        let siblings = after.entry(output.clone()).or_default();
+        let at = at.unwrap_or(siblings.len()).min(siblings.len());
+        siblings.insert(at, id.clone());
+        edits.extend(regroup(score, &before, &after));
         let mut row = Track::new(kind, name, at as u64);
         row.output = output;
         edits.push(json!({"path":["tracks",id],"value":row}));
         Ok((id, edits))
     }
 
+    /// A new track's ID, `id` or one made from `name`, checked along with
+    /// the name and the room for another track.
+    fn new_track_id(&self, score: &Value, id: Option<&str>, name: &str) -> Result<String> {
+        ensure!(!name.trim().is_empty(), "A track needs a name");
+        ensure!(
+            track_rows(score)?.len() < TRACKS,
+            "A song holds at most {TRACKS} tracks"
+        );
+        let id = id.map_or_else(|| self.track_id(score, name), str::to_owned);
+        ensure!(
+            valid_track_id(&id) && !self.track_taken(score, &id),
+            "Choose a new track ID"
+        );
+        Ok(id)
+    }
+
     /// Change a track's or Master's (`master`/`backing`) fields as one edit.
     /// `output` takes a bus or `master`, and refuses anything that isn't a
-    /// bus and feedback loops. A field set back to its default is removed.
+    /// bus and feedback loops. A bus as output makes the track its last
+    /// member; Master puts it on the top level right after the block of the
+    /// top-level track it was under. `folded` is for buses. A field set back
+    /// to its default is removed.
     pub fn track_edits(&self, score: &Value, id: &str, change: &TrackChange) -> Result<Vec<Value>> {
         let key = master_key(id);
         let master = key == "backing";
@@ -1057,6 +1222,10 @@ impl Playlist {
                 "Cut groups and swing mix are for instrument tracks"
             );
         }
+        ensure!(
+            change.folded.is_none() || track.as_ref().is_some_and(|t| t.kind == Kind::Bus),
+            "Only a bus folds"
+        );
         let mut edits = vec![];
         // Master's row is optional until its first setting.
         if master && !row.is_object() {
@@ -1102,6 +1271,7 @@ impl Playlist {
             ("swap_stereo", change.swap_stereo, false),
             ("invert_phase", change.invert_phase, false),
             ("separator", change.separator, false),
+            ("folded", change.folded, false),
             ("fx_enabled", change.fx_enabled, true),
         ] {
             let Some(value) = value else {
@@ -1148,7 +1318,16 @@ impl Playlist {
                 );
             }
             if track.output != target {
-                edits.push(put(field("output"), target.map(|b| json!(b))));
+                let before = groups(score)?;
+                let mut after = before.clone();
+                match &target {
+                    Some(bus) => {
+                        take(&mut after, key);
+                        after.entry(Some(bus.clone())).or_default().push(key.into());
+                    }
+                    None => leave(&mut after, score, key),
+                }
+                edits.extend(regroup(score, &before, &after));
             }
         }
         if edits.len() == 1 && edits[0]["path"] == json!(["tracks", "backing"]) {
@@ -1160,7 +1339,8 @@ impl Playlist {
     /// Put a track's or Master's strip back as a new track has it: no
     /// effects, 0 dB, centred, unmuted, unsoloed, flat EQ, no strip DSP,
     /// into Master with no sends. Its kind, name, position, color,
-    /// separator, cut groups and swing mix stay.
+    /// separator, fold, cut groups and swing mix stay. A bus's member goes
+    /// to Master as a new output puts it there, right after its group.
     pub fn track_reset_edits(&self, score: &Value, id: &str) -> Result<Vec<Value>> {
         let key = master_key(id);
         if key != "backing" {
@@ -1193,15 +1373,29 @@ impl Playlist {
             "position",
             "color",
             "separator",
+            "folded",
             "cut_self",
             "cut_by",
             "swing_mix",
         ];
-        let next: serde_json::Map<String, Value> = row
+        let mut next: serde_json::Map<String, Value> = row
             .iter()
             .filter(|(k, _)| keep.contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        if key != "backing" && row.contains_key("output") {
+            let before = groups(score)?;
+            let mut after = before.clone();
+            leave(&mut after, score, key);
+            if let Some((_, at)) = locate(&after, key) {
+                next.insert("position".into(), json!(at as u64));
+            }
+            edits.extend(
+                regroup(score, &before, &after)
+                    .into_iter()
+                    .filter(|e| e["path"][1] != key),
+            );
+        }
         if next != *row {
             edits.push(json!({"path":["tracks",key],"value":next}));
         }
@@ -1226,8 +1420,9 @@ impl Playlist {
 
     /// Delete a track with its clips (and their notes unless a clip
     /// elsewhere still plays them), its instrument, Sampler, pins and
-    /// effects. Sends to it go, and tracks that output to it output to
-    /// Master. Takes stay in the song.
+    /// effects. Sends to it go. A bus's members take its output and its
+    /// place, in their order, so they stay inside any group around it.
+    /// Takes stay in the song.
     pub fn delete_track_edits(&self, score: &Value, id: &str) -> Result<Vec<Value>> {
         ensure!(master_key(id) != "backing", "Master is always there");
         let order = track_order(score)?;
@@ -1278,13 +1473,7 @@ impl Playlist {
         }
         edits.extend(self.forget_effects(&dropped));
         for (other, t) in &order {
-            if other == id {
-                continue;
-            }
-            if t.output.as_deref() == Some(id) {
-                edits.push(json!({"path":["tracks",other,"output"]}));
-            }
-            if t.sends.contains_key(id) {
+            if other != id && t.sends.contains_key(id) {
                 let mut sends = t.sends.clone();
                 sends.remove(id);
                 edits.push(put_map(json!(["tracks", other, "sends"]), json!(sends)));
@@ -1294,20 +1483,24 @@ impl Playlist {
                 }
             }
         }
-        let ids: Vec<String> = order
-            .iter()
-            .map(|(k, _)| k.clone())
-            .filter(|k| k != id)
-            .collect();
-        edits.extend(renumber(score, &ids));
+        let before = groups(score)?;
+        let mut after = before.clone();
+        let members = after.remove(&Some(id.to_owned())).unwrap_or_default();
+        if let Some((parent, at)) = locate(&after, id) {
+            if let Some(group) = after.get_mut(&parent) {
+                group.splice(at..=at, members);
+            }
+        }
+        edits.extend(regroup(score, &before, &after));
         edits.push(json!({"path":["tracks",id]}));
         Ok(edits)
     }
 
-    /// Copy a track right below it, as "Name #2" unless named: its
-    /// instrument, effects (under new IDs), mixer settings, output and
-    /// sends, and its MIDI and audio clips as independent copies. Returns
-    /// the copy's ID and the edits.
+    /// Copy a track right after it among its siblings, as "Name #2" unless
+    /// named: its instrument, effects (under new IDs), mixer settings,
+    /// output and sends, and its MIDI and audio clips as independent copies.
+    /// A bus's copy has no members, so it isn't folded. Returns the copy's
+    /// ID and the edits.
     pub fn clone_track_edits(
         &self,
         score: &Value,
@@ -1424,10 +1617,20 @@ impl Playlist {
             row["track"] = json!(new_id);
             edits.push(json!({"path":["clips",copy],"value":row}));
         }
-        // The strip, just below the original.
+        // The strip, right after the original among its siblings.
+        let before = groups(score)?;
+        let mut after = before.clone();
+        let (parent, at) = locate(&after, id).with_context(|| format!("Unknown track {id}"))?;
+        after
+            .entry(parent)
+            .or_default()
+            .insert(at + 1, new_id.clone());
         let mut row = score["tracks"][id].clone();
         row["name"] = json!(name);
-        row["position"] = json!(index as u64 + 1);
+        row["position"] = json!(at as u64 + 1);
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("folded");
+        }
         if !original.effects.is_empty() {
             row["effects"] = json!(original
                 .effects
@@ -1435,17 +1638,17 @@ impl Playlist {
                 .map(|fx| &renamed[fx])
                 .collect::<Vec<_>>());
         }
-        let mut ids: Vec<String> = order.iter().map(|(k, _)| k.clone()).collect();
-        ids.insert(index + 1, new_id.clone());
-        edits.extend(renumber(score, &ids));
+        edits.extend(regroup(score, &before, &after));
         edits.push(json!({"path":["tracks",new_id],"value":row}));
         Ok((new_id, edits))
     }
 
-    /// Group (Ctrl+G): a new bus at the topmost selected track's position,
-    /// with each selected track outputting to it. The bus outputs where that
-    /// first track used to, or to Master if that would loop. `name`
-    /// defaults to "Bus N". Returns the bus's ID and the edits.
+    /// Group (Ctrl+G): a new bus where the topmost selected track was, among
+    /// that track's siblings, holding the selected tracks as its members in
+    /// their order top to bottom. The bus outputs where that first track
+    /// did, or to Master if that would loop, then right after the block of
+    /// the top-level track the first track was under. `name` defaults to
+    /// "Bus N". Returns the bus's ID and the edits.
     pub fn group_tracks_edits(
         &self,
         score: &Value,
@@ -1454,39 +1657,67 @@ impl Playlist {
         name: Option<&str>,
     ) -> Result<(String, Vec<Value>)> {
         ensure!(!tracks.is_empty(), "Select the tracks to group");
-        let order = track_order(score)?;
+        let tree = track_tree(score)?;
         let chosen: BTreeSet<&str> = tracks.iter().map(String::as_str).collect();
         for t in &chosen {
             ensure!(
-                order.iter().any(|(k, _)| k == t),
+                tree.iter().any(|row| row.id == *t),
                 "Unknown track {t}. Master can't join a group."
             );
         }
-        let at = order
+        let members: Vec<String> = tree
             .iter()
-            .position(|(k, _)| chosen.contains(k.as_str()))
-            .unwrap();
-        let first = order[at].1.clone();
+            .filter(|row| chosen.contains(row.id.as_str()))
+            .map(|row| row.id.clone())
+            .collect();
+        let first = tree.iter().find(|row| row.id == members[0]).unwrap();
         let name = name.map_or_else(|| numbered_name(score, "Bus"), str::to_owned);
-        let (bus, mut edits) =
-            self.add_track_edits(score, id, &name, NewTrack::Bus, Some(at), None)?;
+        let bus = self.new_track_id(score, id, &name)?;
+        let before = groups(score)?;
+        let mut after = before.clone();
+        // The bus's place: where the first track was, among the siblings
+        // that stay.
+        let at = before[&first.parent]
+            .iter()
+            .take_while(|k| **k != first.id)
+            .filter(|k| !chosen.contains(k.as_str()))
+            .count();
+        for group in after.values_mut() {
+            group.retain(|k| !chosen.contains(k.as_str()));
+        }
+        // Its way out, unless that would loop.
         let mut next = score.clone();
-        for t in &chosen {
-            next["tracks"][*t]["output"] = json!(bus);
-            if score["tracks"][*t]["output"] != json!(bus) {
-                edits.push(json!({"path":["tracks",t,"output"],"value":bus}));
+        for t in &members {
+            next["tracks"][t]["output"] = json!(bus);
+        }
+        next["tracks"][&bus] = json!({"kind":"bus","name":name,"position":0});
+        let mut output = first.parent.clone();
+        if let Some(out) = &output {
+            next["tracks"][&bus]["output"] = json!(out);
+            if Routes::read(&next).order().is_err() {
+                output = None;
             }
         }
-        if let Some(out) = &first.output {
-            next["tracks"][&bus] = json!({"output":out});
-            if Routes::read(&next).order().is_ok() {
-                let row = edits
-                    .iter_mut()
-                    .find(|e| e["path"] == json!(["tracks", bus]))
-                    .unwrap();
-                row["value"]["output"] = json!(out);
-            }
+        if output == first.parent {
+            after
+                .entry(output.clone())
+                .or_default()
+                .insert(at, bus.clone());
+        } else {
+            let top = top_track(score, &first.id);
+            let group = after.entry(None).or_default();
+            let i = group
+                .iter()
+                .position(|k| *k == top)
+                .map_or(group.len(), |i| i + 1);
+            group.insert(i, bus.clone());
         }
+        after.insert(Some(bus.clone()), members);
+        let mut edits = regroup(score, &before, &after);
+        let (_, position) = locate(&after, &bus).unwrap();
+        let mut row = Track::new(Kind::Bus, &name, position as u64);
+        row.output = output;
+        edits.push(json!({"path":["tracks",bus],"value":row}));
         Ok((bus, edits))
     }
 
@@ -2332,13 +2563,15 @@ impl Playlist {
             "A song holds at most {TRACKS} tracks"
         );
         let bus = |id: &str| tracks.get(id).is_some_and(|t| t.kind == Kind::Bus);
+        // Each position counts among the tracks with the same output.
         let mut positions = BTreeMap::new();
         for (id, t) in &tracks {
             ensure!(valid_track_id(id), "Choose another track ID than {id}");
             ensure!(!t.name.trim().is_empty(), "Track {id} needs a name");
-            if let Some(other) = positions.insert(t.position, id) {
+            if let Some(other) = positions.insert((t.output.as_deref(), t.position), id) {
                 bail!("Tracks {other} and {id} share position {}", t.position);
             }
+            ensure!(!t.folded || t.kind == Kind::Bus, "Only a bus folds ({id})");
             validate_track_dsp(score, id, &score["tracks"][id])?;
             ensure!(
                 t.gain.is_finite()
@@ -2579,17 +2812,42 @@ pub fn solo_edits(score: &Value, tracks: &BTreeSet<String>) -> Result<Vec<Value>
         .collect())
 }
 
-/// Move a track to 0-based position `to` (the end past the last), keeping
-/// the positions `0..n-1`.
+/// Move a track, a bus with all its members, so that it lands on row `to`
+/// (0-based, the end past the last) of the other rows top to bottom. It
+/// joins the bus of the track it lands before, a place inside that bus's
+/// block, and outputs to Master on the top level and at the end. Refuses
+/// feedback loops. The siblings it leaves and joins close up or make room.
 pub fn move_track_edits(score: &Value, id: &str, to: usize) -> Result<Vec<Value>> {
-    let mut ids: Vec<String> = track_order(score)?.into_iter().map(|(k, _)| k).collect();
-    let from = ids
+    let tree = track_tree(score)?;
+    let from = tree
         .iter()
-        .position(|k| k == id)
+        .position(|row| row.id == id)
         .with_context(|| format!("Unknown track {id}"))?;
-    let moved = ids.remove(from);
-    ids.insert(to.min(ids.len()), moved);
-    Ok(renumber(score, &ids))
+    let depth = tree[from].depth;
+    let end = tree[from + 1..]
+        .iter()
+        .position(|row| row.depth <= depth)
+        .map_or(tree.len(), |n| from + 1 + n);
+    let rest: Vec<&TreeRow> = tree[..from].iter().chain(&tree[end..]).collect();
+    let next = rest.get(to.min(rest.len()));
+    let parent = next.and_then(|row| row.parent.clone());
+    if let Some(bus) = &parent {
+        ensure!(
+            !Routes::read(score).would_loop(id, bus),
+            "Moving {} into {} would make a feedback loop",
+            tree[from].track.name,
+            score["tracks"][bus]["name"].as_str().unwrap_or(bus)
+        );
+    }
+    let before = groups(score)?;
+    let mut after = before.clone();
+    take(&mut after, id);
+    let group = after.entry(parent).or_default();
+    let at = next
+        .and_then(|row| group.iter().position(|k| *k == row.id))
+        .unwrap_or(group.len());
+    group.insert(at, id.to_owned());
+    Ok(regroup(score, &before, &after))
 }
 
 /// Add a send from a track or bus to bus `to` (at 0 dB unless `gain` says),

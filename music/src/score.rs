@@ -25,6 +25,7 @@ pub(crate) fn track_field(key: &str, playlist: bool) -> bool {
                 key,
                 "kind"
                     | "position"
+                    | "folded"
                     | "output"
                     | "sends"
                     | "pre_sends"
@@ -207,8 +208,11 @@ pub(crate) fn visual(e: &Value) -> bool {
     match (seg(0), seg(1), p.len()) {
         (Some("playlist"), Some("markers"), 2..=3) => true,
         (Some("playlist"), Some("patterns"), 4) => matches!(seg(3), Some("name" | "color")),
-        // A track's place in the Playlist and Mixer is only shown.
-        (Some("tracks"), Some(id), 3) => id != "backing" && seg(2) == Some("position"),
+        // A track's place in the Playlist and Mixer, and a bus's fold, are
+        // only shown.
+        (Some("tracks"), Some(id), 3) => {
+            id != "backing" && matches!(seg(2), Some("position" | "folded"))
+        }
         // The face a plugin shows. It sounds the same.
         (Some("instruments" | "effects"), Some(_), 3) => seg(2) == Some("view"),
         _ => false,

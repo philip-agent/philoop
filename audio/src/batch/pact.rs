@@ -71,14 +71,18 @@ pub(super) fn process(
     let mut out_r = vec![0.0f32; block_size];
     let mut block_events = Vec::new();
     let mut ev_idx = 0usize;
+    // The song's tempo where the plugin plays. A block ends where the tempo
+    // changes, as it does in playback.
+    let tempo = runtime::Tempo::read(node.get("tempo"))?;
     let mut transport = Transport {
         playing: true,
-        tempo: 120.0,
         ..Transport::default()
     };
 
-    for start in (0..frames).step_by(block_size) {
-        let count = (frames - start).min(block_size);
+    let mut start = 0usize;
+    while start < frames {
+        let (bpm, count) = tempo.run(start as u64, (frames - start).min(block_size));
+        transport.tempo = bpm;
         let end = (start + count) as u64;
         block_events.clear();
         while let Some(te) = events.get(ev_idx) {
@@ -195,6 +199,7 @@ pub(super) fn process(
 
         out.row_mut(0)[start..start + count].copy_from_slice(&out_l[..count]);
         out.row_mut(1)[start..start + count].copy_from_slice(&out_r[..count]);
+        start += count;
     }
 
     Ok(Product {

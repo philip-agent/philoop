@@ -23,6 +23,9 @@ const SEP_BAR: f32 = 8.;
 const BAR: f32 = 9.;
 /// A strip's number header height.
 const HEAD: f32 = 18.;
+/// Each group gets a guide above its strips. Bound the total for deep trees.
+const GROUP_STEP: f32 = 7.;
+const GROUP_SPACE: f32 = 42.;
 /// Output selector at the foot of each strip.
 const FOOT: f32 = 27.;
 /// Number of FX slots with keyboard shortcuts.
@@ -55,8 +58,9 @@ pub(crate) struct State {
     slot_drag: Option<(String, usize)>,
     /// Custom track delay samples popup `(track ID, text, needs_focus)`.
     delay_dialog: Option<(String, String, bool)>,
-    /// Track ID to scroll into view on the next strip layout pass.
-    reveal: Option<String>,
+    /// Scroll to the selection when it changes place, including after a
+    /// reroute. Scrolling away by hand then stays put.
+    selected_offset: Option<f32>,
     /// Where an effect dragged from the browser can land, as last drawn:
     /// each strip's visible rect with its track, and each FX slot's with
     /// its track and 0-based slot.
@@ -71,8 +75,24 @@ enum Route {
     Send,
 }
 
+/// Only a dragged strip header can set Output by landing on a bus header.
+struct StripDrag(String);
+
 fn track<'a>(d: &'a Pages, key: &str) -> Option<&'a TrackView> {
     d.view.tracks.iter().find(|t| t.id == key)
+}
+
+/// The model supplies preorder, including folded descendants. Keep model
+/// indices for edits and strip numbers, but skip entire closed subtrees here.
+fn visible_tracks(d: &Pages) -> impl Iterator<Item = &TrackView> {
+    let mut folded_depth = None;
+    d.view.tracks.iter().filter(move |t| {
+        if folded_depth.is_some_and(|depth| t.depth > depth) {
+            return false;
+        }
+        folded_depth = t.folded.then_some(t.depth);
+        true
+    })
 }
 
 fn strip_number(t: Option<&TrackView>) -> String {
@@ -458,6 +478,7 @@ impl Studio {
         }
         self.fl.mixer.drops.clear();
         self.fl.mixer.empty = None;
+        self.mixer_follow_folds(d);
         bar.title(format!("Mixer - {}", track_name(d, &self.fl.track)));
         let insp_tool = bar.tool(
             ph::SLIDERS_HORIZONTAL,
@@ -562,8 +583,10 @@ impl Studio {
                 self.inspector(ui, s, d, r)
             });
         }
-        Self::mixer_panel(ui, strips_rect, 278., "strips", |ui, r| {
-            self.strips(ui, s, d, r)
+        let levels = visible_tracks(d).map(|t| t.depth).max().unwrap_or(0) as f32;
+        let step = GROUP_STEP.min(GROUP_SPACE / levels.max(1.));
+        Self::mixer_panel(ui, strips_rect, 278. + step * levels, "strips", |ui, r| {
+            self.strips(ui, s, d, r, step)
         });
         self.show_delay_dialog(ui.ctx(), d);
     }
@@ -629,18 +652,40 @@ impl Studio {
         self.fl_edit(json!({"op":"solo","tracks":tracks}));
     }
 
+    /// A fold, undo or output change can put the inspected track inside a
+    /// closed group. Point Current and the inspector at the visible bus.
+    fn mixer_follow_folds(&mut self, d: &Pages) {
+        for bus in visible_tracks(d).filter(|t| t.folded && t.members > 0) {
+            for hidden in d.view.tracks[bus.index + 1..]
+                .iter()
+                .take_while(|t| t.depth > bus.depth)
+            {
+                self.fl.tracks.remove(&hidden.id);
+                if self.fl.track == hidden.id {
+                    self.fl.track.clone_from(&bus.id);
+                    self.fl.tracks.insert(bus.id.clone());
+                    if matches!(self.fl.focus, Focus::Track(_)) {
+                        self.focus(Focus::Track(bus.id.clone()));
+                    }
+                }
+            }
+        }
+    }
+
     /// A strip click updates the same selection that the Playlist uses.
     fn mixer_select(&mut self, d: &Pages, key: &str, mods: Modifiers) {
         if mods.shift {
             let position = |id| track(d, id).map_or(0, |t| t.index + 1);
             let a = position(&self.fl.track);
             let b = position(key);
+            if a == 0 || b == 0 {
+                self.fl.tracks.insert("backing".into());
+            }
+            let range = a.min(b)..=a.max(b);
             self.fl.tracks.extend(
-                std::iter::once("backing")
-                    .chain(d.view.tracks.iter().map(|t| t.id.as_str()))
-                    .skip(a.min(b))
-                    .take(a.abs_diff(b) + 1)
-                    .map(str::to_owned),
+                visible_tracks(d)
+                    .filter(|t| range.contains(&(t.index + 1)))
+                    .map(|t| t.id.clone()),
             );
             self.fl.track = key.into();
         } else if mods.ctrl || mods.command {
@@ -712,14 +757,21 @@ impl Studio {
             let current = track(d, &self.fl.track);
             if alt && !ctrl && !shift && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
                 if let Some(t) = current {
+                    // The landing row counts hidden tracks and excludes the
+                    // moved block. A last member can still move out to Master.
                     let to = if key == Key::ArrowLeft {
-                        t.index.saturating_sub(1)
+                        t.index.checked_sub(1)
+                    } else if t.parent.is_some()
+                        || d.view.tracks[t.index + 1..]
+                            .iter()
+                            .any(|row| row.depth <= t.depth)
+                    {
+                        Some(t.index + 1)
                     } else {
-                        (t.index + 1).min(d.view.tracks.len() - 1)
+                        None
                     };
-                    if to != t.index {
+                    if let Some(to) = to {
                         self.fl_edit(json!({"op":"move_track","track":t.id,"to":to}));
-                        self.fl.mixer.reveal = Some(t.id.clone());
                     }
                 }
                 continue;
@@ -733,19 +785,20 @@ impl Studio {
                     _ => 0,
                 };
                 if step != 0 || key == Key::Home {
-                    let index = current.map_or(0, |t| t.index + 1);
+                    let order: Vec<_> = std::iter::once("backing")
+                        .chain(visible_tracks(d).map(|t| t.id.as_str()))
+                        .collect();
+                    let index = order
+                        .iter()
+                        .position(|&id| id == self.fl.track)
+                        .unwrap_or(0);
                     let next = if key == Key::Home {
                         0
                     } else {
-                        index.saturating_add_signed(step).min(d.view.tracks.len())
+                        index.saturating_add_signed(step).min(order.len() - 1)
                     };
-                    let next_key = if next == 0 {
-                        "backing"
-                    } else {
-                        &d.view.tracks[next - 1].id
-                    };
+                    let next_key = order[next];
                     self.select_track(next_key);
-                    self.fl.mixer.reveal = Some(next_key.into());
                     continue;
                 }
                 if key == Key::S && !repeat {
@@ -765,7 +818,7 @@ impl Studio {
                         if current.is_none() {
                             self.select_track(&first.id);
                         }
-                        self.fl.tracks = d.view.tracks.iter().map(|t| t.id.clone()).collect();
+                        self.fl.tracks = visible_tracks(d).map(|t| t.id.clone()).collect();
                     }
                     continue;
                 }
@@ -1772,13 +1825,17 @@ impl Studio {
     }
 
     /// Current and Master stay pinned. Only Playlist tracks scroll sideways.
-    fn strips(&mut self, ui: &mut Ui, s: &Song, d: &Pages, area: Rect) {
+    fn strips(&mut self, ui: &mut Ui, s: &Song, d: &Pages, area: Rect, step: f32) {
         let strip_w = if self.fl.mixer.wide {
             STRIP_WIDE
         } else {
             STRIP_COMPACT
         };
         let height = area.height() - BAR;
+        // Nest the headers, keeping pan, mute and fader scales aligned.
+        let meter_fraction = if self.fl.mixer.wide { 0.38 } else { 0.27 };
+        let meter_bottom =
+            area.top() + HEAD + 4. + ((height - HEAD - FOOT) * meter_fraction).clamp(40., 200.);
         let p = ui.painter().clone();
         // 1. `C` (Current) column.
         let mut x = area.left();
@@ -1788,11 +1845,11 @@ impl Studio {
 
         // 2. Master (`M`) strip.
         let master_rect = Rect::from_min_size(pos2(x, area.top()), vec2(strip_w, height));
-        self.strip(ui, s, d, None, master_rect);
+        self.strip(ui, s, d, None, master_rect, meter_bottom);
         let lane = Rect::from_min_max(pos2(master_rect.right(), area.top()), area.max);
         let mut offsets = Vec::with_capacity(d.view.tracks.len());
         let mut total_w = 0.;
-        for t in &d.view.tracks {
+        for t in visible_tracks(d) {
             if t.separator {
                 total_w += SEP_BAR;
             }
@@ -1801,13 +1858,17 @@ impl Studio {
         }
         let max_scroll = (total_w - lane.width()).max(0.);
 
-        // Honor any pending scroll-into-view request.
-        if let Some(target) = self.fl.mixer.reveal.take() {
-            if let Some((_, off)) = offsets.iter().find(|(t, _)| t.id == target) {
-                if *off < self.fl.mixer.scroll {
-                    self.fl.mixer.scroll = *off;
-                } else if *off + strip_w > self.fl.mixer.scroll + lane.width() {
-                    self.fl.mixer.scroll = *off + strip_w - lane.width();
+        let selected = offsets
+            .iter()
+            .find(|(t, _)| t.id == self.fl.track)
+            .map(|(_, off)| *off);
+        if selected != self.fl.mixer.selected_offset {
+            self.fl.mixer.selected_offset = selected;
+            if let Some(off) = selected {
+                if off < self.fl.mixer.scroll {
+                    self.fl.mixer.scroll = off;
+                } else if off + strip_w > self.fl.mixer.scroll + lane.width() {
+                    self.fl.mixer.scroll = off + strip_w - lane.width();
                 }
             }
         }
@@ -1816,11 +1877,32 @@ impl Studio {
 
         let mut inner = ui.new_child(UiBuilder::new().max_rect(lane));
         inner.set_clip_rect(ui.clip_rect().intersect(lane));
-        for (t, off) in offsets {
+        // End each bracket at its last visible descendant. Track the left
+        // end even when the bus itself has scrolled out of the viewport.
+        let mut groups = Vec::new();
+        for (i, &(t, off)) in offsets.iter().enumerate() {
             let sx = lane.left() + off - scroll;
+            let top = lane.top() + t.depth as f32 * step;
+            if t.members > 0 && !t.folded {
+                let color = t
+                    .strip
+                    .color
+                    .as_deref()
+                    .and_then(parse_hex_color)
+                    .unwrap_or(rgb(0xc19663));
+                groups.push((pos2(sx + strip_w - 2., top + step * 0.5), color));
+            }
+            let next_depth = offsets.get(i + 1).map_or(0, |(next, _)| next.depth);
+            while groups.len() > next_depth {
+                let (start, color) = groups.pop().unwrap();
+                let end = pos2(sx + strip_w - 3., start.y);
+                let p = inner.painter();
+                p.rule(start, end, color.gamma_multiply(0.75));
+                p.rule(end, end + vec2(0., step * 0.5), color);
+            }
             if t.separator {
                 let sep_r =
-                    Rect::from_min_size(pos2(sx - SEP_BAR, lane.top()), vec2(SEP_BAR, height));
+                    Rect::from_min_max(pos2(sx - SEP_BAR, top), pos2(sx, lane.top() + height));
                 if sep_r.right() >= lane.left() && sep_r.left() <= lane.right() {
                     paint_separator(inner.painter(), sep_r);
                 }
@@ -1828,8 +1910,8 @@ impl Studio {
             if sx + strip_w < lane.left() || sx > lane.right() {
                 continue;
             }
-            let r = Rect::from_min_size(pos2(sx, lane.top()), vec2(strip_w, height));
-            self.strip(&mut inner, s, d, Some(t), r);
+            let r = Rect::from_min_max(pos2(sx, top), pos2(sx + strip_w, lane.top() + height));
+            self.strip(&mut inner, s, d, Some(t), r, meter_bottom);
         }
         let empty = Rect::from_min_max(
             pos2(lane.left() + total_w - scroll, lane.top()),
@@ -1961,7 +2043,15 @@ impl Studio {
         );
     }
 
-    fn strip(&mut self, ui: &mut Ui, s: &Song, d: &Pages, t: Option<&TrackView>, r: Rect) {
+    fn strip(
+        &mut self,
+        ui: &mut Ui,
+        s: &Song,
+        d: &Pages,
+        t: Option<&TrackView>,
+        r: Rect,
+        meter_bottom: f32,
+    ) {
         let key = t.map_or("backing", |t| t.id.as_str());
         let row = t.map_or(&d.view.master, |t| &t.strip);
         let selected = self.fl.track == key;
@@ -1982,7 +2072,7 @@ impl Studio {
             self.fl.mixer.drops.push((shown, key.to_owned(), None));
         }
         let id = Id::new(("mixer-strip", key));
-        let back = ui.interact(b, id, Sense::click());
+        let back = ui.interact(b, id, Sense::click_and_drag());
         if back.hovered() {
             self.hint(label);
         }
@@ -2010,14 +2100,75 @@ impl Studio {
         if let Some(c) = tint {
             p.block(Rect::from_min_size(head.min, vec2(head.width(), 2.)), 1, c);
         }
+        let mut number = head;
+        if let Some(t) = t.filter(|t| t.members > 0) {
+            let arrow = Rect::from_min_size(head.min, vec2(18., HEAD));
+            number.min.x = arrow.right();
+            let fold = ui
+                .interact(arrow, id.with("fold"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            self.pages
+                .probe(&format!("mixer-fold-{key}"), arrow.center());
+            if fold.hovered() {
+                p.block(arrow.shrink(1.), 2, rgb(0x32343b));
+                let action = if t.folded { "Show" } else { "Hide" };
+                self.hint(format!("{action} members of {} ({})", t.name, t.members));
+            }
+            p.label(
+                arrow.center(),
+                Align2::CENTER_CENTER,
+                if t.folded {
+                    ph::CARET_RIGHT
+                } else {
+                    ph::CARET_DOWN
+                },
+                13.,
+                WHITE,
+            );
+            if fold.clicked() {
+                self.fl_edit(json!({"op":"track","track":key,"folded":!t.folded}));
+            }
+        }
         p.bold(
-            head.center(),
+            number.center(),
             Align2::CENTER_CENTER,
             &strip_number(t),
             12.,
             if selected || multi { WHITE } else { QUIET },
         );
-        self.pages.probe(&format!("mixer-{key}"), head.center());
+        self.pages.probe(&format!("mixer-{key}"), number.center());
+
+        if let Some(t) = t {
+            if back.hovered() && ui.rect_contains_pointer(number) {
+                self.hint(format!("{label} · Drag onto a bus or Master to set Output"));
+            }
+            if back.drag_started_by(PointerButton::Primary)
+                && ui.input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .is_some_and(|pos| number.contains(pos))
+                })
+            {
+                back.dnd_set_drag_payload(StripDrag(t.id.clone()));
+            }
+        }
+        if t.is_none_or(|t| t.kind == Kind::Bus) && ui.rect_contains_pointer(head) {
+            if let Some(source) =
+                DragAndDrop::payload::<StripDrag>(ui.ctx()).and_then(|drag| track(d, &drag.0))
+            {
+                let feedback = Routes::read(&d.score).would_loop(&source.id, key);
+                if feedback {
+                    self.hint("This route would create a feedback loop.");
+                } else if source.output != key {
+                    p.outline(head.shrink(1.), 2, GREEN);
+                    self.hint(format!("Route {} to {label}", source.name));
+                    if ui.input(|i| i.pointer.primary_released()) {
+                        self.select_track(&source.id);
+                        self.fl_edit(json!({"op":"track","track":source.id,"output":key}));
+                    }
+                }
+            }
+        }
 
         if selected {
             p.outline(b, 2, GREEN);
@@ -2028,19 +2179,29 @@ impl Studio {
         // Layout regions inside strip.
         let wide = self.fl.mixer.wide;
         let foot = Rect::from_min_max(pos2(b.left(), b.bottom() - FOOT), b.max);
-        let room = (foot.top() - head.bottom()).max(80.);
-        let meter_frac = if wide { 0.38 } else { 0.27 };
-        let meter_h = (room * meter_frac).clamp(40., 200.);
+        let meter_h = meter_bottom - head.bottom() - 4.;
         let meter = Rect::from_min_size(
             pos2(b.right() - if wide { 18. } else { 15. }, head.bottom() + 4.),
             vec2(if wide { 14. } else { 12. }, meter_h),
         );
 
         // Upward track name beside the peak meter.
-        let column = Rect::from_min_max(
+        let mut column = Rect::from_min_max(
             pos2(b.left() + 2., meter.top()),
             pos2(meter.left() - 1., meter.bottom()),
         );
+        if let Some(bus) = t.filter(|t| t.folded && t.members > 0) {
+            let count = Rect::from_min_size(column.min, vec2(column.width(), 14.));
+            p.block(count, 2, head_bg);
+            p.bold(
+                count.center(),
+                Align2::CENTER_CENTER,
+                &format!("+{}", bus.members),
+                10.,
+                WHITE,
+            );
+            column.min.y = count.bottom() + 2.;
+        }
         let ink = if selected || multi {
             WHITE
         } else {
@@ -2242,7 +2403,9 @@ impl Studio {
                 ui.close_menu();
             }
             self.save_instrument_item(ui, t, "mixer-track-save-library");
-            ui.menu_button("Output", |ui| self.route_menu(ui, d, t, Route::Output));
+            let output = ui.menu_button("Output", |ui| self.route_menu(ui, d, t, Route::Output));
+            self.pages
+                .probe("mixer-item-output", output.response.rect.center());
             ui.menu_button("Add send", |ui| self.route_menu(ui, d, t, Route::Send));
             let group = ui.add(Button::new("Group selected").shortcut_text("Ctrl+G"));
             self.pages.probe("mixer-item-group", group.rect.center());

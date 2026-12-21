@@ -2140,3 +2140,200 @@ fn mono_clips_on_stereo_tracks_play_dual_mono_in_live_render_and_batch() -> Resu
         .all(|&x| x == 0.0));
     Ok(())
 }
+
+/// Master is always there. A field edit on a song without Master's row
+/// makes the row, for every field Master holds, as for its fader, and Undo
+/// takes the row away again.
+#[test]
+fn every_master_field_writes_on_a_new_song_and_undo_takes_the_row_away() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tone = wav(dir.path(), "tone.wav", vec![0.25; 4800])?;
+    let song = json!({
+        "files":{"tone.wav":tone},
+        "score":{
+            "tempo":[[0,120]],
+            "tracks":{"lead":track("audio", "Lead", 0)},
+            "effects":{"half":gain_patch(0.5)},
+            "takes":{"Tone":"tone.wav"},
+            "clips":{"a":{"take":"Tone","track":"lead","span":[0,4800]}},
+            "playlist":{"patterns":{},"placements":{}}
+        }
+    });
+    let mut eq = philoop_music::mixer::EqBand::defaults();
+    eq[0].db = 6.0;
+    for (field, value) in [
+        ("effects", json!(["half"])),
+        ("fx_enabled", json!(false)),
+        ("eq", json!(eq)),
+        ("delay_samples", json!(13)),
+        ("swap_stereo", json!(true)),
+        ("invert_phase", json!(true)),
+        ("stereo_sep", json!(0.5)),
+        ("gain", json!(0.5)),
+        ("pan", json!(0.25)),
+        ("mute", json!(true)),
+        ("color", json!("#336699")),
+    ] {
+        let db = dir.path().join(format!("{field}.phlp"));
+        let v = create(&db, &song)?;
+        assert!(v["score"]["tracks"].get("backing").is_none(), "{field}");
+        let dry = hear(&db, &v)?;
+        let next = edit(
+            &db,
+            &v,
+            json!([{"path":["tracks","backing",field],"value":value}]),
+        )?;
+        let mut row = json!({});
+        row[field] = value.clone();
+        assert_eq!(next["score"]["tracks"]["backing"], row, "{field}");
+        if field == "effects" {
+            // The effect acts on the whole mix.
+            assert!(loud(&dry));
+            let wet = hear(&db, &next)?;
+            for (a, b) in wet.iter().zip(&dry) {
+                assert_eq!(*a, b.map(|x| x * 0.5));
+            }
+        }
+        let undone = project(
+            &db,
+            json!({"op":"undo","expected":next["token"],"actor":"agent","checked":v["digest"]}),
+        )?;
+        assert_eq!(undone["score"], v["score"], "{field}");
+    }
+    Ok(())
+}
+
+/// A PACT effect whose gain is the tempo over 240 BPM.
+const TEMPO_GAIN: &str = r#"
+plugin "Tempo Gain" {
+    id: "org.philoop.test.tempo-gain",
+    kind: effect,
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    let g = tempo / 240.0;
+    (l * g, r * g)
+}
+"#;
+
+/// A PACT instrument whose notes hold the tempo over 1000 BPM.
+const TEMPO_TONE: &str = r#"
+plugin "Tempo Tone" {
+    id: "org.philoop.test.tempo-tone",
+    kind: instrument,
+    voices: 2,
+}
+
+voice {
+    fn render(note: Note) -> (f32, f32) {
+        let y = note.gate * tempo / 1000.0;
+        (y, y)
+    }
+}
+"#;
+
+/// A PACT bundle compiled from `source` under Plugins/ in `dir`, with its
+/// path and pin.
+fn pact(dir: &Path, name: &str, source: &str) -> Result<(String, String)> {
+    let out = philoop_engine::pact::lang::compile(source).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    std::fs::create_dir_all(dir.join("Plugins"))?;
+    let file = format!("Plugins/{name}.pact");
+    let path = dir.join(&file);
+    std::fs::write(&path, serde_json::to_vec(&out.bundle)?)?;
+    let pin = philoop_engine::batch::sha(&path)?;
+    Ok((file, pin))
+}
+
+/// PACT plugins hear the song's tempo where they play. At 80 BPM, 150 BPM
+/// from beat 1 and 100 BPM from beat 3, an effect and an instrument that
+/// sound their tempo change on the very frame the tempo does, inside a
+/// clip and inside a note, live as rendered and as the batch graph, and a
+/// clicked note hears the tempo where it sits.
+#[test]
+fn pact_plugins_follow_the_songs_tempo_map() -> Result<()> {
+    use philoop_music::playlist::Note;
+    let dir = tempfile::tempdir()?;
+    let (gain, gain_pin) = pact(dir.path(), "tempo-gain", TEMPO_GAIN)?;
+    let (tone, tone_pin) = pact(dir.path(), "tempo-tone", TEMPO_TONE)?;
+    let mut files = json!({"level.wav":wav(dir.path(), "level.wav", vec![0.25; 55200])?});
+    files[gain.as_str()] = json!(gain_pin);
+    files[tone.as_str()] = json!(tone_pin);
+    // A beat lasts 36000 frames at 80 BPM, 19200 at 150 and 28800 at 100,
+    // so the changes land between blocks, at frames 36000 and 74400.
+    let beat = |b: f64| -> usize {
+        let frames = if b <= 1. {
+            b * 36000.
+        } else if b <= 3. {
+            36000. + (b - 1.) * 19200.
+        } else {
+            74400. + (b - 3.) * 28800.
+        };
+        frames as usize
+    };
+    let song = json!({
+        "files":files,
+        "score":{
+            "tempo":[[0,80],[1,150],[3,100]],
+            "tracks":{
+                "lead":{"kind":"audio","name":"Lead","position":0,"effects":["tempo"]},
+                "keys":track("instrument", "Keys", 1)
+            },
+            "effects":{"tempo":{"op":"pact","files":{"bundle":gain}}},
+            "instruments":{"keys":{"op":"pact","files":{"bundle":tone}}},
+            "takes":{"Level":"level.wav"},
+            // The level through the tempo gain over beats 0 to 2, then a
+            // note held from beat 2.5 to 3.5.
+            "clips":{"a":{"take":"Level","track":"lead","span":[{"beat":0},{"beat":2}]}},
+            "playlist":{
+                "patterns":{"keys.1":{"name":"Keys","events":{"x":note(2400, 960, 60, 100)}}},
+                "placements":{"keys.1":{"pattern":"keys.1","tick":0,"track":"keys"}}
+            }
+        }
+    });
+    let db = dir.path().join("song.phlp");
+    let v = create(&db, &song)?;
+    let frames = v["frames"].as_u64().unwrap();
+    assert_eq!(frames as usize, beat(4.));
+    let fresh = render(
+        &db,
+        v["token"].as_str().unwrap(),
+        0,
+        frames,
+        Registry::default(),
+    )?;
+    let faded = |bpm: f32| [0.25 * (bpm / 240.); 2];
+    let held = |bpm: f32| [bpm / 1000.; 2];
+    assert_eq!(fresh[beat(0.5)], faded(80.));
+    assert_eq!(fresh[beat(1.) - 1], faded(80.));
+    assert_eq!(fresh[beat(1.)], faded(150.));
+    assert_eq!(fresh[beat(1.5)], faded(150.));
+    assert_eq!(fresh[beat(2.75)], held(150.));
+    assert_eq!(fresh[beat(3.) - 1], held(150.));
+    assert_eq!(fresh[beat(3.)], held(100.));
+    assert_eq!(fresh[beat(3.25)], held(100.));
+    // Played live, the song is the render, and the batch graph is too.
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(s.pull(frames as usize)?, fresh);
+    drop(s);
+    assert_eq!(render_batch(dir.path(), &v, frames as usize)?, fresh);
+    // A clicked note hears the tempo change in it, as it plays in the song.
+    let mut s = Session::open_native(&db, "editor", Stop::default())?;
+    s.prepare_audition(128, Output::Manual)?;
+    let x = Note {
+        tick: 2400,
+        duration: 960,
+        pitch: 60,
+        velocity: 100,
+        ..Default::default()
+    };
+    assert!(s.audition_note(0, "keys", &x, &Registry::default())?);
+    let played = &fresh[beat(2.5)..beat(3.5)];
+    let heard = s.pull(played.len())?;
+    for (i, (a, b)) in heard.iter().zip(played).enumerate() {
+        let error = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+        assert!(error <= 2e-6, "frame {i}: {a:?} expected {b:?}");
+    }
+    Ok(())
+}

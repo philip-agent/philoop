@@ -2699,3 +2699,38 @@ fn mono_and_stereo_audio_and_sampler_tracks_interoperate_with_built_in_effects()
     assert_eq!(check_live(&path, &desk, &v_back, 4800)?, samp_mono);
     Ok(())
 }
+
+/// Master is always there, so `arrange` writes any of its fields on a new
+/// song whose Master has no row yet, and Undo takes the row away again.
+#[test]
+fn arrange_writes_masters_effects_on_a_new_song_and_undo_takes_them_away() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut desk = Desk::default();
+    let path = dir.path().join("new.phlp");
+    let v = desk.request(&json!({"op":"new","path":path,"bpm":120}), false)?;
+    assert!(v["score"]["tracks"].get("backing").is_none());
+    let half = json!({"op":"patch","graph":{"nodes":{
+        "l":{"op":"input","channel":0},"r":{"op":"input","channel":1},
+        "g":{"op":"control","value":0.5},
+        "a":{"op":"mul","a":"l","b":"g"},"b":{"op":"mul","a":"r","b":"g"}
+    },"outputs":["a","b"]}});
+    let next = act(
+        &mut desk,
+        json!({"op":"arrange","edits":[
+            {"path":["effects","half"],"value":half},
+            {"path":["tracks","backing","effects"],"value":["half"]},
+            {"path":["tracks","backing","delay_samples"],"value":13}
+        ]}),
+        &v,
+    )?;
+    assert_eq!(
+        next["score"]["tracks"]["backing"],
+        json!({"effects":["half"],"delay_samples":13})
+    );
+    let undone = desk.request(
+        &json!({"op":"undo","token":next["token"],"checked":v["digest"]}),
+        false,
+    )?;
+    assert_eq!(undone["score"], v["score"]);
+    Ok(())
+}
