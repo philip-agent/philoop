@@ -79,8 +79,10 @@ the full score. Never save the partial display score as the project.
   `self.fl.tracks` is the selected set and includes `track`.
   `select_track(id)` selects just one and sets agent focus. Both headers
   and strips extend the set with Shift and toggle membership with Ctrl.
-- `self.fl.clip: Option<String>` names the open MIDI clip. `open_clip(d, id)`
-  selects its track, sets `Focus::Clip` and opens the Piano roll. Picking
+- `self.fl.clip: Option<String>` names the open MIDI clip. `open_clip(id)`
+  looks up its track in the current song, selects it, sets `Focus::Clip`
+  and opens the Piano roll. Keep song borrows within a frame. Session
+  updates need unique access to the song before the next frame. Picking
   another track or clip for a command leaves the open clip alone.
 - `fl_opened` selects the first track or Master and clears the open clip
   and focus. `fl_follow` repairs selection and
@@ -94,6 +96,9 @@ the full score. Never save the partial display score as the project.
   Playlist, Ctrl+L or Ctrl+Enter sets the range from the earliest selected
   clip start to the latest end using MIDI and audio frame bounds. With no
   selected clips it leaves the range alone. Repeat starts on.
+  The session loads the mix when the song opens. Play starts with fresh
+  effects. Dragging the ruler during playback calls `scrub` and sends live
+  jumps. The worker keeps the latest move. Release leaves the song playing.
 - The Piano roll draws the playing song position relative to the open
   clip's first tick only while the playhead is inside that clip. Ctrl+L
   in this pane applies Quick legato.
@@ -149,6 +154,11 @@ while the queued edit saves. `ride_op` maps these paths to commands.
 
 The Instrument window's swing mix is a per-track setting. PACT gestures
 draw locally during a drag and send the parameter change on commit.
+The plugin window and both track menus use `SavePluginTarget::Track` for
+a PACT instrument. An effect window or FX slot uses `SavePluginTarget::Effect`.
+The `save_plugin` reply refreshes the browser's User Library, which appears
+before Places in the categories and instrument menus. Graph effects expose
+their node editor in `Win::Effect`.
 
 ## Meters and audition
 
@@ -250,8 +260,9 @@ cargo test -p philoop --release --locked --bin philoop -- rehearsal::playlist --
 - Compare `d.pull(n)` with `d.reference()` for the whole song or
   `d.render(stop)` for a fresh render from zero. Match the same frames.
   `d.looped(range, frames)` plays a range in a separate Manual session.
-  Check the first pass against the corresponding frames of a fresh song
-  render, then compare across the wrap so carried tails count. See [workflow checks](../../../docs/testing.md#workflow-checks)
+  Compare both passes with that session to account for fresh effects on
+  Play and ringing tails across the wrap. For a single start at a nonzero
+  frame, use `d.played(start, frames)`. See [workflow checks](../../../docs/testing.md#workflow-checks)
   and [offscreen films](../../../docs/testing.md#offscreen-movement-rehearsal).
 
 ## Desktop tests to recreate

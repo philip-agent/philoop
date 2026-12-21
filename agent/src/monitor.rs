@@ -104,7 +104,9 @@ impl Desk {
             let mut session = music::Session::open_native(&path, "agent", music::Stop::default())?;
             let state = session.status();
             ensure!(state["token"] == token, "stale workspace token");
-            let mut play = json!({"op":"play","context":true,"version":state["version"],"expected":token,"epoch":state["epoch"]});
+            // Play starts at the first visit at once, like a DAW: effects
+            // start fresh and instruments strike the notes sounding there.
+            let mut play = json!({"op":"play","epoch":state["epoch"]});
             session.prepare(128, music::Output::Manual, music::Registry::default())?;
             play["visits"] = cmd["visits"].clone();
             play["repeat"] = json!(cmd["repeat"] == true);

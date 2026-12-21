@@ -145,7 +145,7 @@ fn a_playlist_song_shows_its_tracks_and_clips() {
     // Space plays the song as a fresh render does.
     let reference = d.reference();
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(9600), &reference[..9600]);
     d.space();
     assert!(!d.app.playing);
@@ -353,10 +353,10 @@ fn a_new_tempo_plays_on_from_the_same_beat() {
     settle(&mut d, &t);
     assert_eq!(d.app.song.as_ref().unwrap().bpm, "130");
     // Like FL Studio, it plays on from the same beat at the new tempo.
-    d.wait(|s| s.playing && !s.pending() && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing && !s.pending());
     let from = d.app.position;
     assert!(from.abs_diff(at * 120 / 130) <= 1, "{at} {from}");
-    compare(&d.pull(4800), &d.render(from + 4800)[from as usize..]);
+    compare(&d.pull(4800), &d.played(from, 4800));
     // Stop returns to where playback began.
     d.space();
     assert!(!d.app.playing);
@@ -482,12 +482,11 @@ fn wav(path: &std::path::Path) -> Vec<[f32; 2]> {
 #[test]
 fn marker_leaves_running_loop_unchanged() {
     let mut d = open();
-    let reference = d.reference();
+    let fresh = d.looped([672000, 676096], 8192);
     let before = token(&d);
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
-    d.wait(|s| !s.control.as_ref().unwrap().preparing());
-    compare(&d.pull(1024), &reference[672000..673024]);
+    compare(&d.pull(1024), &fresh[..1024]);
     // A marker only labels time, so the loop keeps playing through the
     // save. It counts ticks: beat 28 is frame 672,000 at 120 BPM.
     d.app.page_write(json!({"op":"arrange","edits":[
@@ -497,6 +496,6 @@ fn marker_leaves_running_loop_unchanged() {
     assert_eq!(data(&d).playlist.markers["Last"], 28 * 960);
     let last = data(&d).view.markers.iter().find(|m| m.name == "Last");
     assert_eq!(last.map(|m| m.frame), Some(672000));
-    compare(&d.pull(3072), &reference[673024..676096]);
-    compare(&d.pull(4096), &d.looped([672000, 676096], 8192)[4096..]);
+    compare(&d.pull(3072), &fresh[1024..4096]);
+    compare(&d.pull(4096), &fresh[4096..]);
 }

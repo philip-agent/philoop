@@ -403,6 +403,7 @@ pub struct Event {
     pub setup_failed: bool,
     pub setup_finished: bool,
     pub saved_song: Option<PathBuf>,
+    pub saved_plugin: Option<PathBuf>,
     pub saved_digest: Option<String>,
     pub digest: Option<String>,
     pub title: Option<String>,
@@ -574,6 +575,7 @@ fn author(
                         let title = match op {
                             "export" => Some("WAV export failed"),
                             "save_song" => Some("Save song failed"),
+                            "save_plugin" => Some("Save plugin failed"),
                             _ => None,
                         };
                         let message = match title {

@@ -243,6 +243,18 @@ impl Desktop {
         self.wait(|a| !a.pending() && !a.reloading && !a.bridge.unsettled());
         self.check();
     }
+    /// Waits until the playback session has the song the desktop shows.
+    fn caught_up(&mut self) {
+        let start = Instant::now();
+        while self.status()["token"] != json!(self.app.song.as_ref().unwrap().token) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the session never caught up"
+            );
+            self.frame(vec![]);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
     fn reference(&self) -> Vec<[f32; 2]> {
         let path = self.workspace();
         let v = philoop::snapshot(&path, None).unwrap();
@@ -259,7 +271,7 @@ impl Desktop {
         self.button(at, false);
     }
     /// `frames` of a range played on repeat by a separate Manual session,
-    /// starting with the song's history as the desktop does. Like FL
+    /// starting at once at the range's start as the desktop does. Like FL
     /// Studio, each pass carries the echoes of the one before.
     fn looped(&self, range: [u64; 2], frames: usize) -> Vec<[f32; 2]> {
         let path = &self.app.song.as_ref().unwrap().workspace;
@@ -268,7 +280,47 @@ impl Desktop {
         s.prepare(128, Output::Manual, philoop_music::Registry::default())
             .unwrap();
         let v = s.status();
-        s.command(json!({"op":"play","context":true,"epoch":v["epoch"],"version":v["version"],"expected":v["token"],"visits":[range],"repeat":true}))
+        s.command(json!({"op":"play","epoch":v["epoch"],"visits":[range],"repeat":true}))
+            .unwrap();
+        s.pull(frames).unwrap()
+    }
+    /// `frames` of `next` on repeat by a separate Manual session, after
+    /// `before` frames of `range` on repeat, moved at once to the start of
+    /// `next` as a new range moves the desktop's playing song: the mix
+    /// rings on, as at the loop point.
+    fn moved(
+        &self,
+        range: [u64; 2],
+        before: usize,
+        next: [u64; 2],
+        frames: usize,
+    ) -> Vec<[f32; 2]> {
+        let path = &self.app.song.as_ref().unwrap().workspace;
+        let mut s =
+            Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
+        s.prepare(128, Output::Manual, philoop_music::Registry::default())
+            .unwrap();
+        let v = s.status();
+        s.command(json!({"op":"play","epoch":v["epoch"],"visits":[range],"repeat":true}))
+            .unwrap();
+        s.pull(before).unwrap();
+        s.command(
+            json!({"op":"seek","epoch":v["epoch"],"visits":[next],"visit":0,
+            "frame":next[0],"repeat":true,"jump":true}),
+        )
+        .unwrap();
+        s.pull(frames).unwrap()
+    }
+    /// `frames` of the song played from `frame` by a separate Manual
+    /// session, as the desktop plays it: at once, with fresh effects.
+    fn played(&self, frame: u64, frames: usize) -> Vec<[f32; 2]> {
+        let path = &self.app.song.as_ref().unwrap().workspace;
+        let mut s =
+            Session::open_native(path, "reference", philoop_music::Stop::default()).unwrap();
+        s.prepare(128, Output::Manual, philoop_music::Registry::default())
+            .unwrap();
+        let v = s.status();
+        s.command(json!({"op":"play","epoch":v["epoch"],"frame":frame}))
             .unwrap();
         s.pull(frames).unwrap()
     }
@@ -566,7 +618,8 @@ fn pending_attack_is_silent_while_queued_and_after_stop() {
     d.space();
     assert!(!d.app.playing);
     resume.send(()).unwrap();
-    assert!(!d.inspect(|s| s.prepared()));
+    // The Play that Stop overtook never starts.
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.space();
     assert_eq!(d.pull(128)[0][0], 0.25);
 }

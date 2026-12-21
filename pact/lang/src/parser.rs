@@ -176,7 +176,6 @@ impl<'a> Parser<'a> {
                     | TokenKind::Voice
                     | TokenKind::Fn
                     | TokenKind::Tool
-                    | TokenKind::View
             ) {
                 break;
             }
@@ -192,7 +191,6 @@ impl<'a> Parser<'a> {
         let mut voice: Option<VoiceBlock> = None;
         let mut functions = Vec::new();
         let mut tools = Vec::new();
-        let mut views = Vec::new();
 
         while !self.at_eof() {
             match self.cur().kind {
@@ -244,10 +242,6 @@ impl<'a> Parser<'a> {
                     Ok(t) => tools.push(t),
                     Err(()) => self.sync_top_level(),
                 },
-                TokenKind::View => match self.parse_view() {
-                    Ok(v) => views.push(v),
-                    Err(()) => self.sync_top_level(),
-                },
                 _ => {
                     let tok = self.cur().clone();
                     self.error(
@@ -256,7 +250,7 @@ impl<'a> Parser<'a> {
                             "unexpected token `{}` at top level",
                             describe_token(&tok.kind)
                         ),
-                        Some("expected `plugin`, `param`, `telemetry`, `state`, `voice`, `fn`, `tool`, or `view`".into()),
+                        Some("expected `plugin`, `param`, `telemetry`, `state`, `voice`, `fn`, or `tool`".into()),
                     );
                     self.advance();
                     self.sync_top_level();
@@ -272,7 +266,6 @@ impl<'a> Parser<'a> {
             voice,
             functions,
             tools,
-            views,
         })
     }
 
@@ -792,192 +785,6 @@ impl<'a> Parser<'a> {
             span: start.merge(body.span),
             body,
         })
-    }
-
-    fn parse_view(&mut self) -> Result<ViewDecl, ()> {
-        let start = self.expect(&TokenKind::View, "`view`")?;
-        let (id, _) = self.expect_str("view id")?;
-        let title = if self.eat(&TokenKind::LParen) {
-            let t = self.expect_str("view title")?.0;
-            self.expect(&TokenKind::RParen, "`)`")?;
-            t
-        } else {
-            humanize_ident(&id)
-        };
-        let lbrace = self.expect(&TokenKind::LBrace, "`{`")?;
-        let mut items = Vec::new();
-        while !self.check(&TokenKind::RBrace) && !self.at_eof() {
-            items.push(self.parse_view_stmt()?);
-            let _ = self.eat(&TokenKind::Semi);
-            let _ = self.eat(&TokenKind::Comma);
-        }
-        let rbrace = self.expect(&TokenKind::RBrace, "`}`")?;
-        let root = if items.len() == 1 {
-            items.into_iter().next().unwrap()
-        } else {
-            ViewStmt::Col {
-                gap: 8.0,
-                children: items,
-                span: lbrace.merge(rbrace),
-            }
-        };
-        Ok(ViewDecl {
-            id,
-            title,
-            root,
-            span: start.merge(rbrace),
-        })
-    }
-
-    fn parse_view_children(&mut self) -> Result<(Vec<ViewStmt>, Span), ()> {
-        let start = self.expect(&TokenKind::LBrace, "`{`")?;
-        let mut children = Vec::new();
-        while !self.check(&TokenKind::RBrace) && !self.at_eof() {
-            children.push(self.parse_view_stmt()?);
-            let _ = self.eat(&TokenKind::Semi);
-            let _ = self.eat(&TokenKind::Comma);
-        }
-        let end = self.expect(&TokenKind::RBrace, "`}`")?;
-        Ok((children, start.merge(end)))
-    }
-
-    fn parse_view_stmt(&mut self) -> Result<ViewStmt, ()> {
-        let (kw, span) = self.expect_ident("view element")?;
-        match kw.as_str() {
-            "row" => {
-                let (children, cspan) = self.parse_view_children()?;
-                Ok(ViewStmt::Row {
-                    gap: 8.0,
-                    children,
-                    span: span.merge(cspan),
-                })
-            }
-            "col" => {
-                let (children, cspan) = self.parse_view_children()?;
-                Ok(ViewStmt::Col {
-                    gap: 8.0,
-                    children,
-                    span: span.merge(cspan),
-                })
-            }
-            "grid" => {
-                let mut cols = 2u32;
-                if self.eat(&TokenKind::LParen) {
-                    cols = self.expect_u32("grid columns")?.0.max(1);
-                    self.expect(&TokenKind::RParen, "`)`")?;
-                }
-                let (children, cspan) = self.parse_view_children()?;
-                Ok(ViewStmt::Grid {
-                    cols,
-                    gap: 8.0,
-                    children,
-                    span: span.merge(cspan),
-                })
-            }
-            "group" => {
-                let (title, _) = self.expect_str("group title")?;
-                let (children, cspan) = self.parse_view_children()?;
-                Ok(ViewStmt::Group {
-                    title,
-                    children,
-                    span: span.merge(cspan),
-                })
-            }
-            "knob" | "fader" | "toggle" | "select" => {
-                let (param, pspan) = self.expect_ident("parameter name")?;
-                let label = if let TokenKind::Str(s) = self.cur().kind.clone() {
-                    self.advance();
-                    Some(s)
-                } else {
-                    None
-                };
-                let s = span.merge(pspan);
-                Ok(match kw.as_str() {
-                    "knob" => ViewStmt::Knob {
-                        param,
-                        label,
-                        span: s,
-                    },
-                    "fader" => ViewStmt::Fader {
-                        param,
-                        label,
-                        span: s,
-                    },
-                    "toggle" => ViewStmt::Toggle {
-                        param,
-                        label,
-                        span: s,
-                    },
-                    _ => ViewStmt::Select {
-                        param,
-                        label,
-                        span: s,
-                    },
-                })
-            }
-            "meter" | "scope" => {
-                let (telemetry, tspan) = self.expect_ident("telemetry name")?;
-                let label = if let TokenKind::Str(s) = self.cur().kind.clone() {
-                    self.advance();
-                    Some(s)
-                } else {
-                    None
-                };
-                let s = span.merge(tspan);
-                Ok(if kw == "meter" {
-                    ViewStmt::Meter {
-                        telemetry,
-                        label,
-                        span: s,
-                    }
-                } else {
-                    ViewStmt::Scope {
-                        telemetry,
-                        label,
-                        span: s,
-                    }
-                })
-            }
-            "button" => {
-                let (tool, tspan) = self.expect_str("tool name")?;
-                let label = if let TokenKind::Str(s) = self.cur().kind.clone() {
-                    self.advance();
-                    s
-                } else {
-                    humanize_ident(&tool)
-                };
-                Ok(ViewStmt::Button {
-                    tool,
-                    label,
-                    span: span.merge(tspan),
-                })
-            }
-            "label" => {
-                let (text, tspan) = self.expect_str("label text")?;
-                Ok(ViewStmt::Label {
-                    text,
-                    span: span.merge(tspan),
-                })
-            }
-            "spacer" => {
-                let size = if self.eat(&TokenKind::LParen) {
-                    let s = self.parse_signed_number()?.0 as f32;
-                    self.expect(&TokenKind::RParen, "`)`")?;
-                    s
-                } else {
-                    8.0
-                };
-                Ok(ViewStmt::Spacer { size, span })
-            }
-            _ => {
-                self.error(
-                    span,
-                    format!("unknown view element `{kw}`"),
-                    Some("supported elements: row, col, grid, group, knob, fader, toggle, select, meter, scope, button, label, spacer".into()),
-                );
-                Err(())
-            }
-        }
     }
 
     fn parse_block(&mut self) -> Result<Block, ()> {
@@ -1592,7 +1399,6 @@ fn describe_token(kind: &TokenKind) -> String {
         TokenKind::Voice => "voice".into(),
         TokenKind::Fn => "fn".into(),
         TokenKind::Tool => "tool".into(),
-        TokenKind::View => "view".into(),
         TokenKind::Let => "let".into(),
         TokenKind::If => "if".into(),
         TokenKind::Else => "else".into(),

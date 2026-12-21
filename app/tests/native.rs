@@ -126,10 +126,11 @@ fn verify_mix(root: &Path, path: &Path, wav: &Path) -> Result<()> {
     }
     assert!(report["peak"].as_f64().unwrap() > 0.01);
     assert_eq!(report["pcm_sha256"], format!("{:x}", digest.finalize()));
-    // Loop a window over the 24,000-frame release. The first pass matches
-    // the export, which a new oscillator/filter at the left edge cannot.
-    // Repeat keeps the release and echoes ringing into the second pass,
-    // exactly as the agent's monitor hears the same loop.
+    // Loop a window over the 24,000-frame release. Like a DAW, it starts at
+    // once at its left edge with fresh effects, so the first pass is not the
+    // song played straight through. Repeat keeps the release and echoes
+    // ringing into the second pass, exactly as the agent's monitor hears the
+    // same loop.
     let window = run_desktop(root, path, true, Some([23936, 24448]))?;
     assert_eq!(window["captured_frames"], 1024);
     let mut reader = hound::WavReader::open(wav)?;
@@ -148,8 +149,9 @@ fn verify_mix(root: &Path, path: &Path, wav: &Path) -> Result<()> {
         heard.extend(audio.into_iter().flatten());
     }
     cli.call(json!({"op":"stop_monitor","token":token}))?;
-    assert_eq!(heard[..1024], passage);
-    assert_ne!(heard[1024..], passage);
+    assert!(heard[..1024].iter().any(|x| x.abs() > 0.01));
+    assert_ne!(heard[..1024], passage);
+    assert_ne!(heard[1024..], heard[..1024]);
     let mut loop_digest = Sha256::new();
     for x in &heard {
         loop_digest.update(x.to_le_bytes());

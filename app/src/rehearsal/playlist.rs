@@ -220,15 +220,13 @@ fn duplicate_and_shift_drag_copy_the_notes_and_only_linked_copies_follow_edits()
         assert_eq!(data(&d).playlist.linked("kick.9"), linked);
         remove_note(&mut d, "kick.9");
         assert_eq!(notes(&d, "kick.8"), if linked { 2 } else { 3 });
-        // Compare both the original bar and the edited bar.
-        let expected = d.reference();
+        // Start at the original bar with fresh effects and play into the copy.
+        let frames = BAR as usize + 4800;
+        let expected = d.played(7 * BAR, frames);
         d.app.song_position(7 * BAR);
         d.space();
         playing(&mut d);
-        compare(
-            &d.pull(BAR as usize + 4800),
-            &expected[7 * BAR as usize..8 * BAR as usize + 4800],
-        );
+        compare(&d.pull(frames), &expected);
         d.space();
         d.app.song_position(0);
         undo(&mut d);
@@ -313,7 +311,7 @@ fn lock_writer(d: &Desktop) -> rusqlite::Connection {
 }
 
 fn playing(d: &mut Desktop) {
-    d.wait(|s| s.playing && !s.pending() && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing && !s.pending());
 }
 
 /// A stereo WAV at the song's rate, at one level.
@@ -962,10 +960,8 @@ fn ctrl_l_loops_the_selected_clips_as_a_song_range() {
     // Hear the whole mix, including the gap and the tails across the wrap.
     let n = (range[1] - range[0]) as usize;
     let expected = d.looped(range, 2 * n);
-    compare(
-        &expected[..n],
-        &d.reference()[BAR as usize..range[1] as usize],
-    );
+    // A new range starts with fresh effects, just like Play at its left edge.
+    compare(&expected[..n], &d.played(range[0], n));
     d.space();
     playing(&mut d);
     compare(&d.pull(2 * n), &expected);
@@ -1025,8 +1021,7 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     d.frame(vec![]);
     assert_eq!(d.app.range, None);
     assert!(d.app.playing);
-    // Ctrl+click clears a range too. Changing the range while a restart is
-    // still being prepared stops playback instead, so let it start.
+    // Ctrl+click also clears a range without stopping playback.
     playing(&mut d);
     d.sweep(two, four, Modifiers::COMMAND);
     assert!(d.app.range.is_some());
@@ -1073,6 +1068,94 @@ fn the_playlist_ruler_clips_and_stop_work_like_fl_studio() {
     assert!((spot(&d, 3, 2. * TICKS).x - under.x).abs() < 0.01);
 }
 
+/// Like FL Studio, a press on the ruler while the song plays moves it at
+/// once, and the song follows the marker while it is dragged. Letting go
+/// plays on from there without moving it again.
+#[test]
+fn dragging_the_ruler_while_playing_moves_the_song_as_it_goes() {
+    // Two clips and a note on beat 2, with no effects or releases to ring
+    // on, so each move sounds as a fresh render there does.
+    let mut d = Desktop::open("basic", Output::Manual);
+    front(&mut d);
+    let r = d.reference();
+    d.space();
+    playing(&mut d);
+    compare(&d.pull(1000), &r[..1000]);
+    // Sixteenths of the first beat, with Alt so they don't snap.
+    let [two, three, four] = [240., 480., 720.].map(|tick| ruler(&d, tick));
+    d.pause();
+    d.app.probes.modifiers = Modifiers::ALT;
+    d.motion(three);
+    d.button(three, true);
+    // Heard from the next frame, before the button comes up.
+    assert_eq!(d.app.position, 12000);
+    compare(&d.pull(500), &r[12000..12500]);
+    d.motion(two);
+    assert_eq!(d.app.position, 6000);
+    compare(&d.pull(500), &r[6000..6500]);
+    d.motion(four);
+    compare(&d.pull(500), &r[18000..18500]);
+    d.button(four, false);
+    d.frame(vec![]);
+    compare(&d.pull(500), &r[18500..19000]);
+    // A click moves it on the press too, and its release moves nothing.
+    d.pause();
+    d.motion(two);
+    d.button(two, true);
+    compare(&d.pull(500), &r[6000..6500]);
+    d.button(two, false);
+    d.frame(vec![]);
+    d.app.probes.modifiers = Modifiers::NONE;
+    compare(&d.pull(500), &r[6500..7000]);
+    assert!(d.app.playing);
+    // Stop returns to where it was moved last, as in FL Studio.
+    d.space();
+    assert_eq!(d.app.position, 6000);
+}
+
+/// Like FL Studio, the song plays on through an edit the running mix
+/// cannot take, such as a new sample on the Playlist. There is no Stop and
+/// the playhead keeps its place.
+#[test]
+fn a_sample_dropped_while_playing_plays_on_from_where_the_song_is() {
+    let mut d = open();
+    d.space();
+    playing(&mut d);
+    let at = BAR + 4800;
+    d.pull(at as usize);
+    // Drop a WAV below the existing tracks late in bar 2.
+    let row = data(&d).view.tracks.len() + 1;
+    let loop_wav = d.dir.path().join("Loop.wav");
+    wav(&loop_wav, 4800, 0.25);
+    let t = token(&d);
+    d.files(
+        Some(spot(&d, row as u16, 1.5 * TICKS)),
+        std::slice::from_ref(&loop_wav),
+        true,
+    );
+    settle(&mut d, &t);
+    d.caught_up();
+    assert!(d.app.playing);
+    assert_eq!(d.status()["frame"], at);
+    // Past the first frames, where the Colour lowpass on Keys starts over
+    // with the new mix, it is the edited song from where it was.
+    let r = d.reference();
+    let heard = d.pull(48000);
+    compare(&heard[64..], &r[at as usize + 64..][..48000 - 64]);
+    let clip = data(&d)
+        .view
+        .audio
+        .iter()
+        .find(|a| a.track == data(&d).view.tracks[row - 1].id)
+        .unwrap();
+    assert!((at..at + 48000).contains(&clip.start), "{}", clip.start);
+    assert!(d.app.playing);
+    d.wait(|a| a.position == at + 48000);
+    // Stop returns to where playback started, as before.
+    d.space();
+    assert_eq!(d.app.position, 0);
+}
+
 #[test]
 fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     let mut d = open();
@@ -1107,13 +1190,16 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     d.app.repeat = true;
     d.space();
     playing(&mut d);
-    compare(&d.pull(96000), &reference[672000..768000]);
-    // The echoes at the end of the first pass ring into the second.
+    // Like a DAW, the range starts at once with fresh effects, as a fresh
+    // session plays it.
     let looped = d.looped([672000, 768000], 98048);
-    assert_ne!(looped[96000..], reference[672000..674048]);
+    compare(&d.pull(96000), &looped[..96000]);
+    // The echoes at the end of the first pass ring into the second.
+    assert_ne!(looped[96000..], looped[..2048]);
     compare(&d.pull(2048), &looped[96000..]);
     // Ctrl+drag another range while it plays. It waits for the button to
-    // come up, then plays from its start.
+    // come up, then plays from its start at once. The mix rings on, as
+    // for a click on the ruler.
     let (from, to) = (ruler(&d, TICKS), ruler(&d, 2. * TICKS));
     d.pause();
     d.app.probes.modifiers = Modifiers::COMMAND;
@@ -1124,7 +1210,10 @@ fn changing_the_playing_loop_follows_the_new_range_through_wrap() {
     d.button(to, false);
     d.app.probes.modifiers = Modifiers::NONE;
     assert_eq!(d.app.range, Some([BAR, 2 * BAR]));
-    compare(&d.pull(2048), &reference[BAR as usize..][..2048]);
+    compare(
+        &d.pull(2048),
+        &d.moved([672000, 768000], 98048, [BAR, 2 * BAR], 2048),
+    );
     d.space();
 }
 
@@ -1404,9 +1493,11 @@ fn drop_audio_on_a_track() {
     assert_eq!(token(&d), t);
     // And it plays where it was dropped.
     let reference = d.reference();
-    d.tap(ruler(&d, TICKS));
+    // From the song's start, as a fresh render plays it.
+    d.tap(ruler(&d, 0.));
     d.space();
     playing(&mut d);
+    d.pull(BAR as usize);
     compare(&d.pull(9600), &reference[BAR as usize..][..9600]);
     d.space();
 }
@@ -1559,7 +1650,7 @@ fn delayed_writes_keep_each_gesture_and_undo_in_order() {
     assert_eq!(data(&d).playlist.placements["kick.8"].tick, 25920);
     assert_eq!(on_track(&d, 5), [0, 3840, 7680, 11520]);
     assert!(!d.app.playing);
-    assert!(!d.inspect(|s| s.prepared()));
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     assert_eq!(d.status()["token"], token(&d));
     let db = rusqlite::Connection::open(d.workspace()).unwrap();
     assert_eq!(
@@ -1655,10 +1746,26 @@ fn playing_and_stopped_edits_follow_the_verified_score() {
     assert_eq!(on_track(&d, 5), [7680, 15360]);
     let moved = d.reference();
     assert_ne!(moved, revised);
-    d.tap(ruler(&d, 5. * TICKS));
+    // From the song's start, as a fresh render plays it.
+    d.tap(ruler(&d, 0.));
     d.space();
     playing(&mut d);
+    d.pull(3 * BAR as usize);
     compare(&d.pull(9600), &moved[3 * BAR as usize..][..9600]);
+    d.space();
+}
+
+/// The mix loads when the song opens. Space starts at the song position
+/// with fresh effects and no pre-roll.
+#[test]
+fn space_plays_at_once_from_anywhere_like_a_daw() {
+    let mut d = open();
+    assert!(d.inspect(|s| s.prepared()));
+    d.tap(ruler(&d, 6. * TICKS));
+    d.space();
+    assert!(!d.app.status.starts_with("Preparing"), "{}", d.app.status);
+    playing(&mut d);
+    compare(&d.pull(9600), &d.played(6 * BAR, 9600));
     d.space();
 }
 
@@ -2154,9 +2261,11 @@ fn drop_native_rate_audio_on_playlist_and_edit_it() {
 
     // Playback matches fresh Batch reference render bit-for-bit.
     let reference = d.reference();
-    d.tap(ruler(&d, TICKS));
+    // From the song's start, as a fresh render plays it.
+    d.tap(ruler(&d, 0.));
     d.space();
     playing(&mut d);
+    d.pull(BAR as usize);
     compare(&d.pull(9600), &reference[BAR as usize..][..9600]);
     d.space();
 

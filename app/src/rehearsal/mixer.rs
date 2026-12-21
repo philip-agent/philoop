@@ -62,7 +62,7 @@ fn pause(d: &mut Desktop) {
     }
 }
 
-fn right_click(d: &mut Desktop, key: &str) {
+pub(super) fn right_click(d: &mut Desktop, key: &str) {
     d.frame(vec![]);
     let at = at(d, key);
     d.motion(at);
@@ -585,11 +585,13 @@ fn late_ride_under_writer_lock() {
     let before = token(&d);
     let a = at(&d, "mixer-fader-kick");
     let start = 672000;
+    // Like a DAW, the range starts at once at its left edge, as a fresh
+    // session plays it.
+    let fresh = d.looped([start, start + 8192], 8192);
     d.app
         .send(json!({"op":"play","visits":[[start,start+8192]],"repeat":true}));
-    d.wait(|s| !s.control.as_ref().unwrap().preparing());
     let lock = lock_writer(&d);
-    compare(&d.pull(128), &original[start..start + 128]);
+    compare(&d.pull(128), &fresh[..128]);
     d.motion(a);
     d.button(a, true);
     film.snap(
@@ -601,7 +603,7 @@ fn late_ride_under_writer_lock() {
         let t = Instant::now();
         d.motion(a + vec2(0., y));
         let audio = d.pull(512);
-        let reference = &original[at..at + 512];
+        let reference = &fresh[(at - start) as usize..][..512];
         let first = audio
             .iter()
             .zip(reference)
@@ -618,7 +620,7 @@ fn late_ride_under_writer_lock() {
     d.button(a, false);
     d.pull(512);
     at += 512;
-    compare(&d.pull(256), &original[at..at + 256]);
+    compare(&d.pull(256), &fresh[(at - start) as usize..][..256]);
     film.snap(
         &mut d,
         "Esc restores the saved level while the writer is still blocked.",
@@ -656,7 +658,6 @@ fn pending_rides_hold_across_confirmations() {
         let gain = score(&d)["tracks"]["kick"]["gain"].clone();
         d.app
             .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
-        d.wait(|s| !s.control.as_ref().unwrap().preparing());
         settle_loop(&mut d, 4096);
         let prior = d.pull(4096);
         let a = at(&d, "mixer-fader-kick");
@@ -687,7 +688,6 @@ fn pending_rides_rejected_while_held() {
     let mut d = open();
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
-    d.wait(|s| !s.control.as_ref().unwrap().preparing());
     settle_loop(&mut d, 4096);
     let reference = d.pull(4096);
     let db = rusqlite::Connection::open(d.workspace()).unwrap();
@@ -726,7 +726,7 @@ fn escape_cancels_ride_in_actual_selected_loop() {
         d.app.set_range(range);
         d.app.repeat = true;
         d.space();
-        d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
+        d.wait(|a| a.playing);
         // The kick sounds the same in every pass. Once the Colour filter
         // on Keys' track settles, the rest of the mix repeats as well.
         settle_loop(&mut d, 4096);
@@ -906,7 +906,7 @@ fn patch_moves_and_automation_keep_the_running_mix() {
     let mut d = open();
     click(&mut d, "mixer-keys");
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     let epoch = d.status()["epoch"].clone();
     let first = d.reference();
     compare(&d.pull(256), &first[..256]);
@@ -1013,7 +1013,7 @@ fn rack(d: &mut Desktop) {
 
 fn play_probe(d: &mut Desktop) -> Value {
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.status()["epoch"].clone()
 }
 
@@ -1136,7 +1136,7 @@ fn rack_bypass_wrap_does_not_capture_the_dry_hit() {
     d.app.set_range(Some([0, 2048]));
     d.app.repeat = true;
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     let epoch = d.status()["epoch"].clone();
     let original = d.reference();
     compare(&d.pull(1800), &original[..1800]);
@@ -1184,17 +1184,13 @@ fn private_loop_bypass_cancel_and_commit() {
     let token = &opened["token"];
     let wet = d.reference();
     assert!(wet[4096..8192].iter().flatten().any(|x| x.abs() > 0.00001));
-    // Each pass continues the echo of the one before. A cancelled
+    compare(&racked((0..8192).map(|i| (x[i], true))), &wet[..8192]);
+    // Like a DAW, the first pass starts at once at frame 4096 with a fresh
+    // echo. Each pass continues the echo of the one before. A cancelled
     // audition leaves the echo and its history in place.
     let x = &x;
-    let pass = |from: usize| (from..8192).map(move |i| (x[i], true));
-    let looped = racked(
-        pass(0)
-            .chain(pass(4096))
-            .chain(pass(4096))
-            .chain(pass(4096)),
-    );
-    compare(&looped[..8192], &wet[..8192]);
+    let pass = || (4096..8192).map(move |i| (x[i], true));
+    let looped = racked(pass().chain(pass()).chain(pass()).chain(pass()));
     desk.request(
         &json!({"op":"start_monitor","token":token,"visits":[[4096,8192]],"repeat":true}),
         false,
@@ -1207,8 +1203,8 @@ fn private_loop_bypass_cancel_and_commit() {
         assert_eq!(v["state"]["epoch"], 0);
         serde_json::from_value(v["audio"].clone()).unwrap()
     };
-    compare(&pull(&mut desk, token, 4096), &wet[4096..8192]);
-    compare(&pull(&mut desk, token, 2791), &looped[8192..10983]);
+    compare(&pull(&mut desk, token, 4096), &looped[..4096]);
+    compare(&pull(&mut desk, token, 2791), &looped[4096..6887]);
     for action in ["cancel", "commit"] {
         // The agent auditions Probe without its echo, privately.
         desk.request(&json!({"op":"audition","gesture":action,"token":token,"edits":[{"path":["tracks","probe","effects"],"value":["amp"]}]}),false).unwrap();
@@ -1217,9 +1213,9 @@ fn private_loop_bypass_cancel_and_commit() {
             .request(&json!({"op":action,"gesture":action,"token":token}), false)
             .unwrap();
         if action == "cancel" {
-            compare(&pull(&mut desk, token, 1305), &looped[10983..12288]);
-            compare(&pull(&mut desk, token, 4096), &looped[12288..16384]);
-            compare(&pull(&mut desk, token, 2791), &looped[16384..19175]);
+            compare(&pull(&mut desk, token, 1305), &looped[6887..8192]);
+            compare(&pull(&mut desk, token, 4096), &looped[8192..12288]);
+            compare(&pull(&mut desk, token, 2791), &looped[12288..15079]);
         } else {
             let saved = &result["token"];
             assert_ne!(saved, token);
@@ -1268,14 +1264,14 @@ fn late_selection_refreshes_after_bypass() {
         );
         let epoch = play_probe(&mut d);
         let full = d.reference();
-        // From the song's history at frame 4096, each pass continues the
-        // echo of the one before.
+        compare(&racked((0..8192).map(|i| (x[i], true))), &full[..8192]);
+        // Like a DAW, the first pass starts at once at frame 4096 with a
+        // fresh echo, and each pass continues the echo of the one before.
         let x = &x;
-        let pass = |from: usize| (from..8192).map(move |i| (x[i], true));
-        let looped = racked(pass(0).chain(pass(4096)).chain(pass(4096)));
-        compare(&looped[..8192], &full[..8192]);
-        compare(&d.pull(4096), &full[4096..8192]);
-        compare(&d.pull(2791), &looped[8192..10983]);
+        let pass = || (4096..8192).map(move |i| (x[i], true));
+        let looped = racked(pass().chain(pass()).chain(pass()));
+        compare(&d.pull(4096), &looped[..4096]);
+        compare(&d.pull(2791), &looped[4096..6887]);
         lab_clock(&d, &epoch, 6887);
         film.snap(
             &mut d,
@@ -1296,7 +1292,7 @@ fn late_selection_refreshes_after_bypass() {
         compare(
             &remaining,
             if reconnect {
-                &looped[10983..12288]
+                &looped[6887..8192]
             } else {
                 &dry[6887..8192]
             },
@@ -1307,7 +1303,7 @@ fn late_selection_refreshes_after_bypass() {
         compare(
             &d.pull(4096),
             if reconnect {
-                &looped[12288..]
+                &looped[8192..]
             } else {
                 &new[4096..8192]
             },
@@ -1376,7 +1372,6 @@ fn reviewer_double() {
     let mut d = open();
     d.app
         .send(json!({"op":"play","visits":[[672000,676096]],"repeat":true}));
-    d.wait(|s| !s.control.as_ref().unwrap().preparing());
     d.pull(128);
     // Two rides of the Kick's fader, the second held while the first
     // waits for the writer.
@@ -1429,7 +1424,7 @@ fn film_the_mixer() {
     let mut d = open();
     click(&mut d, "mixer-keys");
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.fl_level_track("keys")[0] > 0.01 && a.fl_level_track("kick")[0] > 0.01);
     assert!(d.app.fl_level_track("backing")[0] > 0.01);
@@ -1462,7 +1457,7 @@ fn current_column_shows_3db_scale_and_follows_selected_track() {
     assert!(shown.iter().any(|t| t.starts_with("Current (Keys) - ")));
     // Live audio drives the currently selected track's meter.
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.fl_level_track("keys")[0] > 0.01);
     d.space();
@@ -1599,7 +1594,7 @@ fn track_eq_and_strip_dsp_controls_are_audible_and_resettable() {
     let reference = d.reference();
     assert!(reference != original);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(4800), &reference[..4800]);
     d.space();
     // Reset track to default from strip right-click menu.
@@ -1756,7 +1751,7 @@ fn space_plays_immediately_while_send_eq_and_fx_mix_rides_save() {
             d.app.pages.saves.play.is_none(),
             "{label}: Space must not stall behind an in-flight ride save"
         );
-        d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+        d.wait(|s| s.playing);
         let live = d.pull(4800);
         d.space();
         drop(lock);

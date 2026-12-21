@@ -11,9 +11,7 @@ use std::collections::BTreeMap;
 
 /// Open one of the fixture's clips, leaving every other clip alone.
 fn show(d: &mut Desktop, clip: &str) {
-    let song = d.app.song.clone().unwrap();
-    d.app.open_clip(song.pages.as_ref().unwrap(), clip);
-    drop(song);
+    d.app.open_clip(clip);
     d.frame(vec![]);
 }
 
@@ -611,7 +609,7 @@ fn every_clip_counts_from_its_own_bar_1() {
     // While the song plays, the playhead shows how far into that clip the
     // song is, counted from the clip's bar 1: eight steps and on.
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(4800);
     d.wait(|a| a.position > start);
     d.frame(vec![]);
@@ -655,7 +653,7 @@ fn trimmed_clip_starts_at_bar_one_and_edits_source_ticks() {
     let span = [start, start + 72000];
     d.app.set_range(Some(span));
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     compare(&d.pull(72000 + 6000), &d.looped(span, 72000 + 6000));
     d.wait(|a| a.position == start + 6000);
     d.frame(vec![]);
@@ -719,12 +717,12 @@ fn the_view_follows_the_pane_size_until_you_scroll() {
 #[test]
 fn space_plays_the_song_even_when_the_open_clip_is_elsewhere() {
     let mut d = keys();
-    let song = d.reference();
     let start = 3 * 96000;
+    let song = d.played(start, 9600);
     d.app.song_position(start);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
-    compare(&d.pull(4800), &song[start as usize..][..4800]);
+    d.wait(|s| s.playing);
+    compare(&d.pull(4800), &song[..4800]);
     d.wait(|s| s.position == start + 4800);
     d.app.pages.probes.remove("roll-cursor");
     d.frame(vec![]);
@@ -733,7 +731,7 @@ fn space_plays_the_song_even_when_the_open_clip_is_elsewhere() {
     // changing what plays or starting over.
     show(&mut d, "keys.4");
     assert!(d.app.pages.probes.contains_key("roll-cursor"));
-    compare(&d.pull(4800), &song[start as usize + 4800..][..4800]);
+    compare(&d.pull(4800), &song[4800..]);
     d.space();
     assert_eq!(d.app.position, start);
 }

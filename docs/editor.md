@@ -32,7 +32,7 @@ Philoop remembers the browser widths, lower pane height and tab, which panes you
 Click the round triangle button at the top left to hide the browser. The button stays on a thin rail so you can reopen it. **Alt+F8** and **VIEW → Browser** do the same. Drag the right edge to resize it. Drag left past its minimum width to collapse it to a rail, then right to reopen it. Right-click the divider to switch widths. Drag the divider between panes to resize the sidebar.
 
 - **Agents** lists the open song's agent sessions. Click **New session** to choose a harness (or offline file-only mode), model, reasoning effort and optional name in a modal, then click any created session to open its conversation. See [Ask for an edit](#ask-for-an-edit).
-- **Categories** lists **Instruments** (Sampler and indexed PACT instruments) and **Audio effects** (Gain, Lowpass and indexed PACT effects).
+- **Categories** lists **Instruments** (Sampler and PACT instruments from the User Library and Places) and **Audio effects** (Gain, Lowpass and PACT effects from the same locations).
 - **Places → Current project** lists **Tracks** and **Changes**. Click a track to select it in the Playlist and Mixer. Double-click to open its Instrument window or focus the Playlist for an audio track or bus.
 - In **Places**, choose **Add folder…** or drop a folder on the browser. Browse its subfolders, WAV and AIFF samples and `.pact` plugins. Right-click **Remove from sidebar** to remove a folder from the list. Its files stay put. Missing folders appear dimmed.
 
@@ -110,7 +110,7 @@ Ordinary copies own their notes, as in Ableton Live and Logic. Change a hit in t
 
 #### Ruler and navigation
 
-Click the ruler to seek. **Ctrl+drag** selects a range and double-click clears it. **Ctrl+L** or **Ctrl+Enter** [sets the range to the selected clips](#loop-a-passage). **Ctrl+Left/Right** jumps through bars or to a range boundary. **Shift+Left/Right** nudges clips. With a range selected, **Ctrl+Ins** adds space, **Ctrl+Alt+Ins** slices and adds space, and **Ctrl+Del** deletes that time across the arrangement.
+Click the ruler to seek or drag it during playback to hear the song follow the pointer. **Ctrl+drag** selects a range and double-click clears it. **Ctrl+L** or **Ctrl+Enter** [sets the range to the selected clips](#loop-a-passage). **Ctrl+Left/Right** jumps through bars or to a range boundary. **Shift+Left/Right** nudges clips. With a range selected, **Ctrl+Ins** adds space, **Ctrl+Alt+Ins** slices and adds space, and **Ctrl+Del** deletes that time across the arrangement.
 
 **Alt+T** adds a marker. Drag a marker to move it, or right-click to rename or delete it. Middle-drag pans. **Ctrl+wheel** zooms around the pointer. **PgUp/PgDn** and **Shift+1–5** change horizontal zoom, and **Ctrl+right-click** on empty space fits the view.
 
@@ -169,15 +169,21 @@ Each strip has **25 FX slots**. Scroll to reach later slots. Click **▸** to ch
 Click the instrument's name in a Playlist header. Each instrument track has its own window titled with the track name. The Mixer controls the track's level, pan and routing.
 
 - **Sampler** shows the sample name, length and waveform. Choose **Load…** or drop in a WAV or AIFF. Set **START** and **LENGTH** against the waveform. Turn **PITCH** to tune the sound and set **RANGE** from 1 to 48 semitones. **Reverse**, **Normalize**, **Swap stereo** and **Reverse polarity** change playback and leave the source file intact.
-- **PACT** instruments show the plugin's own controls when available. Choose **All controls** for its parameter list and actions, or **Plugin UI** to return to its custom panel when available. PACT effects use the same controls in their Mixer effect windows.
+- **PACT** instruments and effects show the plugin's control panel when available. A plugin without one gets a panel with its parameters and actions. If an agent supplies a temporary panel, **Plugin UI** or **Back** returns to the usual controls.
 
 Both instruments have cut groups and a **Swing** knob. **Cut itself** stops a previous hit when the next one starts. To make a closed hi-hat cut off an open one, give the closed hat's **Cut** and the open hat's **By** the same group number. Swing mix sets how much of the project's swing reaches this track.
+
+### Save a plugin to the User Library
+
+In a PACT instrument or effect window, click **Save to Library…**. You can also right-click the instrument's Playlist header or Mixer strip, or use a PACT effect's FX slot menu. Enter a name and leave **Include current settings** checked to reuse the sound you hear. Clear it for the plugin defaults. **Export .pact…** writes a standalone copy to a location you choose.
+
+The browser lists saved plugins under **Instruments** or **Audio effects** in every project. No Places folder is needed. Double-click a saved instrument to add a new track. Right-click a Library item and choose **Delete from Library** to remove the saved copy.
 
 ## Playlist songs
 
 The desktop opens songs with a Playlist. A plain score made with `playlist:false` stays available through `philoop-agent`. For an older song that reports “This song comes from an earlier Playlist”, use the earlier build or start a new song. Philoop leaves unsupported files untouched.
 
-Patches live in the score. Send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
+Patches live in the score. Click a graph effect's Mixer slot to search its nodes and adjust its controls. Send a complete graph with `edit_patch` through [philoop-agent](agent-api.md).
 
 The song folder holds the `.phlp` song file and a `Samples` folder with its imported audio. Philoop checks these files by hash, so changing one in place stops the song from playing.
 
@@ -217,11 +223,15 @@ Keep media, stores, local workspaces, renders, requests and audio notes out of s
 
 **Use only trusted projects and writers.**
 
-**Space** or the Play button starts and stops playback on the default output, and Stop stops it. With **Repeat** on, the song, a range or a section order repeats. Reverb, echoes and releases ring on from one pass into the next. A note still held at the loop point fades out quickly. Click Repeat to turn the song's looping off. Like FL Studio, Stop returns the playhead to where playback last started or where you last moved it while playing, also in a selection. During playback, move a fader, a note or a recording to hear the change about 40 ms later. Philoop keeps that much audio ready so a busy computer does not interrupt the music. The playhead follows the position reported by Philoop. You can stop while output is starting or while an edit is being saved. Playback uses no microphone. Only [recording an audio note](#record-audio-notes) opens one.
+Philoop opens the default output and loads the mix with the song. It keeps the output open until you switch or close the song. Nothing sounds until you play. **Space** or the Play button starts and stops playback. Play starts immediately from the song position with fresh effects, including any notes sounding there. Stop returns to where playback started or where you last moved the playhead while playing.
+
+While the song plays, press or drag the Playlist ruler to hear the new position immediately. Playback follows the pointer and continues from the point where you release it. The Playback tool (**Y**) also scrubs but stops on release. Echoes and reverb ring on across a jump. Held notes end and instruments strike the notes sounding at the new position. With **Repeat** on, the song, range or section order repeats with the same carryover between passes.
+
+Playback continues through edits. Philoop keeps about 40 ms of audio ready to protect playback on a busy computer and skips the queued audio when you press Play or move the song position. When a change such as loading a new sample or rerouting a track requires a new mix, the replacement starts at the current position with fresh effects. Changing a plugin's view leaves the sound alone. You can stop while an edit is saving. Playback uses no microphone. Only [recording an audio note](#record-audio-notes) opens one.
 
 If the computer falls behind anyway, you hear a brief dropout and playback continues. The hint bar counts dropouts for the current playback, for example **Playing · 2 dropouts**. Playback runs with real-time priority where the system allows it. When it cannot, the count adds **(no real-time priority)**.
 
-Starting mid-song, seeking and looping use the preceding audio state, including release tails. A late first start can take seconds. More than 30 minutes into a song, or after its last echo has faded, effects start fresh as in most DAWs. Philoop shows **Preparing selection** while the playback worker reconstructs that state. Press Space to stop at any time. A committed edit affecting audio before a future visit can stop the sequence. Press Space again to hear the changed passage. Mix faders and later notes stay live. A changed or missing asset causes an error.
+Choosing a new range during playback jumps to its start and lets the mix ring on. A changed or missing asset causes an error.
 
 If Philoop cannot play the arrangement, Philoop shows the reason. Play never renders in the background, substitutes an instrument or freezes the score.
 

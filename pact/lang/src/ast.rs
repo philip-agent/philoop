@@ -11,7 +11,6 @@ pub struct Program {
     pub voice: Option<VoiceBlock>,
     pub functions: Vec<FnDecl>,
     pub tools: Vec<ToolDecl>,
-    pub views: Vec<ViewDecl>,
 }
 
 #[derive(Debug, Clone)]
@@ -123,82 +122,6 @@ pub struct ToolDecl {
     pub description: String,
     pub body: Block,
     pub span: Span,
-}
-
-#[derive(Debug, Clone)]
-pub struct ViewDecl {
-    pub id: String,
-    pub title: String,
-    pub root: ViewStmt,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone)]
-pub enum ViewStmt {
-    Row {
-        gap: f32,
-        children: Vec<ViewStmt>,
-        span: Span,
-    },
-    Col {
-        gap: f32,
-        children: Vec<ViewStmt>,
-        span: Span,
-    },
-    Grid {
-        cols: u32,
-        gap: f32,
-        children: Vec<ViewStmt>,
-        span: Span,
-    },
-    Group {
-        title: String,
-        children: Vec<ViewStmt>,
-        span: Span,
-    },
-    Knob {
-        param: String,
-        label: Option<String>,
-        span: Span,
-    },
-    Fader {
-        param: String,
-        label: Option<String>,
-        span: Span,
-    },
-    Toggle {
-        param: String,
-        label: Option<String>,
-        span: Span,
-    },
-    Select {
-        param: String,
-        label: Option<String>,
-        span: Span,
-    },
-    Meter {
-        telemetry: String,
-        label: Option<String>,
-        span: Span,
-    },
-    Scope {
-        telemetry: String,
-        label: Option<String>,
-        span: Span,
-    },
-    Button {
-        tool: String,
-        label: String,
-        span: Span,
-    },
-    Label {
-        text: String,
-        span: Span,
-    },
-    Spacer {
-        size: f32,
-        span: Span,
-    },
 }
 
 #[derive(Debug, Clone)]

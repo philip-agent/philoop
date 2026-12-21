@@ -94,8 +94,7 @@ fn film_the_fl_workspace() {
     let mut d = pages::open();
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-skeleton-song", 0).snap(&mut d, "");
-    let song = d.app.song.clone().unwrap();
-    d.app.open_clip(song.pages.as_ref().unwrap(), "keys.1");
+    d.app.open_clip("keys.1");
     d.key(Key::F8, Modifiers::ALT);
     d.frame(vec![Input::PointerGone]);
     pages::motion::Film("fl-docked-roll", 0).snap(&mut d, "");
@@ -255,8 +254,7 @@ fn f2_renames_the_track_in_both_views_and_the_clip_in_the_roll() {
         (Pane::PianoRoll, "Hook"),
     ] {
         if window == Pane::PianoRoll {
-            let song = d.app.song.clone().unwrap();
-            d.app.open_clip(song.pages.as_ref().unwrap(), "keys.1");
+            d.app.open_clip("keys.1");
         } else {
             d.app.show_pane(window);
         }
@@ -378,11 +376,47 @@ fn dock_headers_keep_each_panes_menu_and_only_plugins_offer_detach() {
 }
 
 #[test]
+fn opening_a_clip_allows_a_session_reply_on_the_next_frame() {
+    let mut d = pages::open();
+    d.app.open_clip("keys.1");
+
+    // Play and the inspection share the worker's FIFO. Once it answers the
+    // inspection, the Play update is waiting for the very next frame.
+    d.app.play();
+    let control = d.app.control.as_ref().unwrap();
+    let sent = control.sent;
+    assert!(control.received < sent);
+    d.inspect(|_| ());
+    d.frame(vec![]);
+    d.check();
+    assert_eq!(d.app.control.as_ref().unwrap().received, sent);
+    assert!(d.app.playing);
+    assert_eq!(d.app.fl.clip.as_deref(), Some("keys.1"));
+    assert_eq!(d.app.active_pane(), Some(Pane::PianoRoll));
+
+    // A rendered floating window must also release its frame's projection.
+    let instrument = Win::Instrument("keys".into());
+    let effect = Win::Effect("colour".into());
+    d.app.open_window(instrument.clone());
+    d.app.open_window(effect.clone());
+    d.frame(vec![]);
+    assert!(d.app.fl.windows.is_visible(&instrument));
+    assert!(d.app.fl.windows.is_visible(&effect));
+    d.app.song_position(96_000);
+    d.inspect(|_| ());
+    d.frame(vec![]);
+    d.check();
+    let control = d.app.control.as_ref().unwrap();
+    assert_eq!(control.received, control.sent);
+    assert!(d.app.playing);
+    d.space();
+}
+
+#[test]
 fn dock_clicks_route_rename_between_panes_and_a_floating_plugin() {
     use crate::fl::RenameTarget;
     let mut d = pages::open();
-    let song = d.app.song.clone().unwrap();
-    d.app.open_clip(song.pages.as_ref().unwrap(), "keys.1");
+    d.app.open_clip("keys.1");
     d.frame(vec![]);
     let plugin = Win::Instrument("keys".into());
     d.app.open_window(plugin.clone());
@@ -546,10 +580,7 @@ fn draft_tracks_follow_the_mix_and_reuse_the_saved_waveform() {
 #[test]
 fn removing_a_track_forgets_its_clip_focus_and_instrument() {
     let mut d = pages::open();
-    {
-        let song = d.app.song.clone().unwrap();
-        d.app.open_clip(song.pages.as_ref().unwrap(), "keys.1");
-    }
+    d.app.open_clip("keys.1");
     d.app.open_instrument("keys");
     d.frame(vec![]);
     assert!(d.app.fl.windows.is_visible(&Win::Instrument("keys".into())));
@@ -763,7 +794,7 @@ fn meters_move_while_the_song_plays_and_fall_to_zero_after_stop() {
     let mut d = pages::open();
     assert_eq!(d.app.fl_level_track("backing"), [0.; 2]);
     d.space();
-    d.wait(|s| s.playing && !s.control.as_ref().unwrap().preparing());
+    d.wait(|s| s.playing);
     d.pull(9600);
     // The kick on bar 1 shows on Master and its own strip.
     d.wait(|a| a.fl_level_track("backing")[0] > 0.01);
@@ -799,9 +830,7 @@ fn stale_rename_and_type_value_popups_close_when_target_disappears() {
     );
 
     // 2. Open F2 Rename & color on kick.1 in Piano roll, then delete kick.1.
-    let song = d.app.song.clone().unwrap();
-    d.app.open_clip(song.pages.as_ref().unwrap(), "kick.1");
-    drop(song);
+    d.app.open_clip("kick.1");
     d.frame(vec![]);
     d.key(Key::F2, Modifiers::NONE);
     d.frame(vec![]);

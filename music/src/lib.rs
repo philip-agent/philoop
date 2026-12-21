@@ -34,7 +34,7 @@ mod time;
 use anyhow::{bail, ensure, Context, Result};
 use audio::Audio;
 pub use audio::{Levels, Processor, Registry};
-pub use philoop_engine::session::{Delay, Effect, Output, Stop, Timing, Voice};
+pub use philoop_engine::session::{Delay, Effect, Output, Stop, Superseded, Timing, Voice};
 use score::{Keys, Score};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -130,7 +130,11 @@ impl Session {
     }
     pub fn prepare(&mut self, block: usize, output: Output, registry: Registry) -> Result<()> {
         ensure!(!self.prepared(), "session already prepared");
-        // Release any reference-only sink before opening the song output.
+        // Like a DAW, an open output stays open. The song goes in place of a
+        // dry reference.
+        if let Some(audio) = self.audio.as_mut().filter(|a| a.plays(block, output)) {
+            return audio.install(&self.score, registry, self.version);
+        }
         self.release();
         self.audio = Some(Audio::prepare(
             &self.score,
@@ -143,16 +147,30 @@ impl Session {
         )?);
         Ok(())
     }
-    /// Let go of prepared playback, so it can be prepared again. Stop it first.
+    /// Let go of prepared playback and close the output, so it can be
+    /// prepared again. Stop it first.
     pub fn release(&mut self) {
         self.audio = None;
     }
-    /// Keep prepared playback in step with the song.
-    fn follow(&mut self, keys: &Keys, solo_changed: bool, version: u64) -> Result<()> {
-        if let Some(audio) = self.audio.as_mut() {
-            audio.update(&self.score, keys, solo_changed, version)?;
+    /// Let go of the prepared song but keep the output open, as a DAW does,
+    /// so the next Play needn't open it again. Stop it first.
+    pub fn rest(&mut self) {
+        if let Some(audio) = &mut self.audio {
+            if audio.clear(self.version).is_err() {
+                self.audio = None;
+            }
         }
-        Ok(())
+    }
+    /// Keep prepared playback in step with the song. Like FL Studio,
+    /// playback goes on through any change: one the running graph cannot
+    /// take builds the graph again.
+    fn follow(&mut self, keys: &Keys, solo_changed: bool, version: u64) -> Result<()> {
+        let Some(audio) = self.audio.as_mut().filter(|a| a.prepared()) else {
+            return Ok(());
+        };
+        audio
+            .update(&self.score, keys, solo_changed, version)
+            .or_else(|_| audio.rebuild(&self.score, version))
     }
     fn audio(&mut self) -> Result<&mut Audio> {
         self.audio.as_mut().context("prepare playback first")
@@ -293,7 +311,10 @@ impl Session {
         let epoch = cmd["epoch"]
             .as_u64()
             .context("capture stop epoch before queuing transport")?;
-        ensure!(epoch == self.stop.epoch(), "stale transport request");
+        ensure!(
+            epoch == self.stop.epoch(),
+            Superseded("stale transport request")
+        );
         if op == "repeat" {
             let repeat = cmd["repeat"].as_bool().context("repeat flag")?;
             let a = self.audio()?;
@@ -325,29 +346,11 @@ impl Session {
         let frame = cmd
             .get("frame")
             .map_or(Ok(start), |v| v.as_u64().context("frame"))?;
-        // Effects warm up from frame zero. Like other DAWs, start them cold
-        // far into a long song, and after the last echo of the song has faded.
-        let rate = u64::from(self.score.rate);
-        let warm = frame <= philoop_engine::session::WARM_SECONDS * rate
-            && visits
-                .iter()
-                .all(|v| v[0] <= philoop_engine::session::WARM_SECONDS * rate)
-            && !(song && frame >= self.score.frames + length::MAX_TAIL_SECONDS * rate);
-        let context = warm
-            && cmd
-                .get("context")
-                .map_or(Ok(false), |v| v.as_bool().context("context flag"))?;
-        let stop = self.stop.clone();
-        let guard = if context {
-            ensure!(cmd["version"] == self.version, "stale selection version");
-            ensure!(
-                cmd.get("expected").is_none_or(|v| v == &self.store.token()),
-                "stale selection token"
-            );
-            Some(self.store.priming(stop.clone(), epoch)?)
-        } else {
-            None
-        };
+        // Like a DAW, Play starts at once wherever it is. A jump moves a
+        // playing mix there, as at the loop point.
+        let jump = cmd
+            .get("jump")
+            .map_or(Ok(false), |v| v.as_bool().context("jump flag"))?;
         let end = self.score.frames;
         let a = self.audio()?;
         let repeat = cmd
@@ -355,19 +358,18 @@ impl Session {
             .map_or(Ok(op == "seek" && a.repeat), |v| {
                 v.as_bool().context("repeat")
             })?;
-        if song {
+        if jump && song {
             a.engine
-                .play_song_from(epoch, [end, horizon], repeat, frame, context)?;
-        } else if context {
+                .jump_song_from(epoch, [end, horizon], repeat, frame)?;
+        } else if jump {
             a.engine
-                .play_context_from(epoch, visits.clone(), repeat, visit, frame)?;
+                .jump_from(epoch, visits.clone(), repeat, visit, frame)?;
+        } else if song {
+            a.engine
+                .play_song_from(epoch, [end, horizon], repeat, frame)?;
         } else {
             a.engine
                 .play_from(epoch, visits.clone(), repeat, visit, frame)?;
-        }
-        if context {
-            drop(guard);
-            ensure!(stop.epoch() == epoch, "selection cancelled");
         }
         a.visits = visits;
         a.repeat = repeat;
@@ -538,9 +540,10 @@ impl Session {
         if let Err(e) = self.follow(&keys, solo_changed, self.version + 1) {
             if op == "cancel" {
                 // Cancelling must always discard the draft, even if a
-                // newly prepared sink cannot admit the prior media.
+                // newly prepared sink cannot admit the prior media. The
+                // output stays open.
                 self.stop.stop();
-                self.release();
+                self.rest();
             } else {
                 self.score.restore(&inverse);
                 self.score.restore(&restore_preview);
@@ -653,7 +656,7 @@ impl Session {
             .then(|| self.follow(&keys, solo_changed, self.version));
         if matches!(playback, Some(Err(_))) {
             self.stop.stop();
-            self.release();
+            self.rest();
         }
         self.follow_end(frames);
         // Every accepted change has exactly one ordered edit notification,
@@ -752,22 +755,34 @@ impl Session {
                             } else {
                                 None
                             };
-                            if let Some(keys) = &compatible {
+                            if let Some(audio) =
+                                self.audio.as_mut().filter(|audio| audio.prepared())
+                            {
+                                // Like FL Studio, the song plays on through
+                                // any change. One the running graph cannot
+                                // take builds the graph again.
                                 score.rides = self.score.rides.clone();
-                                if let Some(audio) = &mut self.audio {
-                                    if let Err(err) = audio.update(
-                                        &score,
-                                        keys,
-                                        self.score.silenced != score.silenced,
-                                        self.version + 1,
-                                    ) {
-                                        self.stop.stop();
-                                        self.release();
-                                        out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
-                                    }
+                                let next = self.version + 1;
+                                let played = match &compatible {
+                                    Some(keys) => audio
+                                        .update(
+                                            &score,
+                                            keys,
+                                            self.score.silenced != score.silenced,
+                                            next,
+                                        )
+                                        .or_else(|_| audio.rebuild(&score, next)),
+                                    None => audio.rebuild(&score, next),
+                                };
+                                if let Err(err) = played {
+                                    self.stop.stop();
+                                    self.rest();
+                                    out.push(json!({"kind":"error","error":format!("Playback stopped: {err:#}")}));
                                 }
-                            } else {
-                                self.stop.stop();
+                            } else if self.audio.as_ref().is_some_and(|a| a.rate() != score.rate) {
+                                // An open output holds no song to keep in
+                                // step, unless the song moves to another
+                                // rate. Nothing plays to stop.
                                 self.release();
                             }
 

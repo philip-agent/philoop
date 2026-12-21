@@ -15,7 +15,7 @@ The [`route_effect` operation](agent-api.md#playlist-operations) can bypass a pa
 
 While a live patch is parked, its dry signal passes unchanged. Each frame the session advances that patch once with silent input. Feedback rings decay on time, filter history follows silence and oscillators and automation keep running. A dry hit during bypass never enters the delayed signal. The patch costs one normal graph evaluation per sample while parked. Reconnecting requires no catch-up or file access. The change is immediate and can click if the dry and processed samples differ.
 
-A move at the same sample transfers compatible named state. A new delay length starts with an empty line. A seek or loop restart uses normal transport reset or prepared context. Live moves require an available slot in the prepared rack. Removing a processor, replacing incompatible routing or reloading the song can retire the old graph. A later render of the saved song uses its current routing for the entire song. Record automation to preserve a timed mix decision.
+A move at the same sample transfers compatible named state. A new delay length starts with an empty line. A start or a jump between visits starts effects fresh, and the loop point keeps them ringing. Live moves require an available slot in the prepared rack. Removing a processor, replacing incompatible routing or reloading the song can retire the old graph. A later render of the saved song uses its current routing for the entire song. Record automation to preserve a timed mix decision.
 
 ## Getting started
 
@@ -72,6 +72,17 @@ Keep a producer log or wait between submissions if intermediate receipts
 matter. Replaying a final schedule from zero cannot recover the history of
 edits heard during a gesture. The existing transport and Batch replay APIs
 retain their separate applied journals and dry capture.
+
+`replace(base, revision, edits)` takes the same revision rule, except that
+a new graph can keep the revision, and builds a whole new graph from
+`edits`, as a first `submit` would: every bus, insert,
+control, meter and hit, with bus and hit IDs of its own. It swaps in at the
+next writable block, and the running graph travels back to the writer
+whole. The output, its clock and the transport carry on, so a song plays on
+from where it is, as after a jump: instruments strike the notes that sound
+there and effects start fresh. Registered media stays registered. A graph
+that cannot be built changes nothing, and nothing queued is skipped.
+`Edit::Patch` cannot name a previous slot in a new graph.
 
 | Rust edit | Operation and inputs | Behavior |
 | --- | --- | --- |
@@ -196,10 +207,18 @@ zero.
   frames in `gaps` and keeps playing, as a DAW does after an overload.
   The producer targets the largest request observed plus about two blocks.
   While a route plays it keeps at least 40 ms queued, like a DAW's playback
-  buffer, so edits, seeks and level changes are heard about 40 ms later.
+  buffer, so edits and level changes are heard about 40 ms later.
   Stopped output keeps only the request margin, so Play stays prompt. Stop
-  silences queued audio at once. All targets are bounded by a 16,384-frame
-  ring. The initial request must fit in the
+  silences queued audio at once. A start, which is Play, a seek, a jump or
+  an audition, does not wait for the queue. The producer takes it as soon
+  as it is submitted and renders it after the queued audio. Once the
+  largest request plus two blocks of it are queued, or as much of that as
+  fits, the next request skips the audio queued before it. The skip waits
+  until the start covers the largest request, and it happens only at a
+  request's first fragment, so a request stays continuous. So a start is
+  heard at the next device request, and its first frames fall in the
+  device buffer. The skipped audio never reaches the meters. All targets
+  are bounded by a 16,384-frame ring. The initial request must fit in the
   whole blocks that fit in this ring. On later refills a partial block
   can cross the ring boundary. Its remaining samples keep the original
   epoch and its status is published at block end. The ring starts with at
@@ -221,9 +240,13 @@ route replacement. The starting
 frame must lie inside that visit. `set_repeat` changes wrapping in place.
 `audition(epoch, hit)` plays one dry interval in place of the route, honoring
 level, offset, speed and fades but ignoring the bus. Resume with a new Play.
-These direct Play and seek calls start cold. At every visit boundary, including a wrap,
+Like a DAW, these direct Play and seek calls start at once with nothing
+prepared. Effects start fresh, and like FL Studio's **Play truncated notes
+on transport** a scheduled instrument strikes the notes that started earlier
+and still sound at `frame`. Hits sounding there play from their current age.
+At every visit boundary, including a wrap,
 history continues if the next start equals the preceding exclusive end.
-Other jumps between visits reset effects, including oscillator phase and
+Other jumps between visits start fresh the same way, including oscillator phase and
 delay lines. Repeat is different. Like FL Studio, where plugins do not
 reset on transport, the loop point keeps effects ringing into the next
 pass. `Effect::relocate` lets an insert follow its automation from the new
@@ -242,7 +265,30 @@ hit supplies its current age if already sounding and never emits its replaced
 future attack. Audio already rendered cannot be recalled. Local edits do not
 crossfade or restart other signals.
 
-Use `play_song_from(epoch, [end, until], repeat, frame, context)` to play a
+Use `jump_from(epoch, visits, repeat, visit, frame)`, or
+`jump_song_from(epoch, [end, until], repeat, frame)` for a song as
+`play_song_from` plays it, to move playback the way a click or a drag on a
+DAW's ruler does. Nothing is prepared, so a jump costs no more than a cold
+start. While the route plays, the mix goes on as at the loop point, like
+FL Studio with **Reset plugins on transport** off. Effects keep their
+history and follow their automation from the new frame, and the pass so far
+rings on under the loop-point rules above. A scheduled instrument ends the
+notes it holds, as a note-off does, and like FL Studio's **Play truncated
+notes on transport** it strikes the notes that started earlier and still
+sound at the new frame. Hits sounding there play from their current age.
+Later jumps between visits start effects fresh. A jump that arrives once
+the route has stopped, or after Stop, starts cold, as `play_from` does.
+Compare a jump with what played before it rather than with a fresh render
+of the new frame.
+
+`reroute(epoch, visits, repeat)` gives a playing route new visits where it
+is, as a looping pattern takes its new length. A frame inside a visit stays
+where it is and the mix plays on untouched. A frame outside them moves to
+the same point of the first visit, as a range wraps a click after it, and
+the mix goes on as for a jump. Nothing queued is skipped, `started_at`
+and `iteration` stay, and stopped output waits for Play.
+
+Use `play_song_from(epoch, [end, until], repeat, frame)` to play a
 whole song as one visit from zero to `until`. With repeat it starts over at
 `end`, unless the start or the playhead is already past it. Without repeat
 it plays on through the tail and the silence after `end`, like the
@@ -254,68 +300,15 @@ remainder a DAW renders after a passage. From its end, which `ended_at`
 reports, the hits that pass the loop-point rules above play on, instruments
 get `Effect::ring_out` as a note-off and stop reading their schedules, and
 effects hold the last frame's automation while their history decays. The
-playhead keeps counting until Stop. A context start beyond `WARM_SECONDS` reports an
-error, so callers start later positions cold.
+playhead keeps counting until Stop.
 
-### Selections with prior DSP history
+### Hearing a passage within the song
 
-Use Rust `play_context_from(epoch, visits, repeat, visit, frame)` to hear
-a selection as part of the song. For example, after a note ends at frame
-15,472, call `s.play_context_from(epoch, vec![[15472, 16720]], true, 0, 15472)?`
-to hear the next 1,248 frames including its release. Each later pass
-carries on from the end of the one before. This is an explicit
-alternative to a cold seek. It needs the same authorized, prepared session.
-
-* Check the expected score revision on the session owner and capture a Stop
-  epoch at request time. Run the method there, off the UI and audio threads.
-  It takes exclusive writer access while preparing. On superseding intent
-  (including edits during preparation), signal the independent Stop before
-  queuing the next command. Reject stale queued requests. Preparation checks
-  the epoch between 128-frame chunks, stream reads and insert builds. The
-  publication and renderer fences also check it. An in-flight file read,
-  effect call or device buffer can take time to finish.
-* The writer advances independent instances with the same routing, timeline,
-  automation and per-frame mixing as normal playback. It saves state at
-  the requested frame and discontinuous visit destinations. It reads only
-  the required prefix, possibly from a cached checkpoint of this revision.
-  Streamed WAVs share immutable storage with private read heads. It retains
-  no rendered selection audio. The existing render worker restores state at
-  jumps between visits and keeps it at the loop point. Contiguous visits
-  continue normally. The device callback
-  continues to consume PCM. Manual playback remains deterministic.
-* Preparation errors include the failing frame for signal faults. Errors
-  publish no replacement start. A first start far into a song can take
-  seconds. A repeated start in the same revision can reuse state. Any
-  successful revision invalidates the writer cache. Keep the previous
-  revision available until adoption succeeds.
-* For a contextual loop, `submit` prepares new state for future visits
-  when an insert or schedule changes, or a hit starts before a later
-  entry point in either the old or new score. The current visit continues
-  with its running history, and so does the next pass after the loop
-  point. The next jump between visits uses the revised prefix.
-  Level changes alone skip this preparation. An incompatible layout can
-  require a new session.
-* A contextual start settles earlier bus ramps to their
-  committed targets once. Later changes still ramp across visit boundaries.
-  Preparation uses committed target levels, scheduled events
-  and the patch's declared automation. It cannot reconstruct earlier live
-  gestures, transient control overrides or in-progress fader ramps.
-* Supported inserts are `Delay` and `Patch`. Trusted stateless effects can implement `clone_stateless` to provide an equivalent independent instance. Custom stateful effects cannot supply history yet. A nonzero contextual start fails explicitly in that case. Effect objects are owned, static and downcastable via Rust `Any`.
-* For stateful routes the limits are 30 minutes of prefix, 128 distinct
-  nonzero entry points, 12 MiB of estimated state per point and 64 MiB
-  total snapshot storage including caches and pending routes. After a
-  natural end or a consumed Stop the renderer returns the route's history
-  through a bounded queue. The writer reclaims it before admitting further
-  work. Unchanged revisions can still reuse cached checkpoints. Patch
-  templates have a separate 64 MiB allowance. Temporary preparation also
-  needs private stream pages and one additional working instance per insert.
-  It shares immutable modules and lane data. Large state or frequent short
-  jumps can consume substantial memory bandwidth. Check timing at the
-  intended loop length before using a device.
-
-Run `cargo test --locked --test context`
-for device-free patch, delay, streaming, cancellation and cold-compatibility
-checks.
+A start never renders the song before it, so the echoes that ring into a
+passage from earlier in the song are not there, as in a DAW. To hear a
+passage as it sounds within the song, play from the song's start and listen
+from the passage, as a render does. The follower's bounded stream does this
+for a range that starts later.
 
 Call `stop.stop()`. It increments the epoch
 independently of the queue and writer. The next writable block is silent.
@@ -329,7 +322,8 @@ Only a new start with the current epoch can sound. Capture the
 token when the caller requests Play, before any slow preparation.
 
 `clock` counts completed output frames monotonically, including stopped
-silence. `position` is the next project frame, `visit` is zero-based and
+silence. On device output it also counts the queued frames a start skipped.
+`position` is the next project frame, `visit` is zero-based and
 `iteration` counts completed wraps since start. `starting` distinguishes a
 pending Play from `playing`. `applied_at` and `started_at` are output frames.
 A failure silences output and requires reopening. Inspect `failed`, `fault`,
@@ -485,7 +479,6 @@ cargo test --locked
 cargo test --locked --no-default-features --target-dir ../target/file-only
 cargo test --release --locked --test playback -- --include-ignored --nocapture --test-threads=1
 cargo run --release --locked --example session_latency
-cargo test --locked --test context
 ```
 
 The latency example schedules two independent signals and 1k, 10k or 50k

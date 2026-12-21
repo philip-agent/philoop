@@ -193,7 +193,6 @@ fn rounded_peer_time_and_pitch_edit_preserve_the_recorded_onset() {
         .unwrap();
         let mut d = Desktop { app, dir };
         d.wait(|a| !a.opening());
-        assert!(!d.inspect(|s| s.prepared()));
         d
     };
     let hear = |d: &mut Desktop| {

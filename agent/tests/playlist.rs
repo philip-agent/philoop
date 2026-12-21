@@ -279,11 +279,7 @@ fn an_agent_monitor_loops_a_song_range_and_reports_track_meters() -> Result<()> 
         philoop_music::Output::Manual,
         philoop_music::Registry::default(),
     )?;
-    let state = s.status();
-    s.command(
-        json!({"op":"play","epoch":0,"visits":[[0,BAR]],"repeat":true,"context":true,
-        "version":state["version"],"expected":state["token"]}),
-    )?;
+    s.command(json!({"op":"play","epoch":0,"visits":[[0,BAR]],"repeat":true}))?;
     assert_eq!(heard, s.pull(2 * BAR)?);
     assert_ne!(heard[..BAR], whole[..]);
     assert!(loud(&heard));

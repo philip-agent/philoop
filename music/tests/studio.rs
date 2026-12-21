@@ -809,6 +809,52 @@ fn sends_mutes_and_solos_change_live_as_fresh_renders() -> Result<()> {
     Ok(())
 }
 
+/// Like FL Studio, a routing change plays on. A new output or send target
+/// builds the mix again in place, with no Stop, and from there the song
+/// sounds as a fresh render of the edited song, sample for sample.
+#[test]
+fn a_routing_change_plays_on_as_a_fresh_render() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("song.phlp");
+    // A stateless Verb, so the new mix sounds at once as a fresh render.
+    let mut song = routed(dir.path())?;
+    let effects = song["score"]["effects"].as_object_mut().unwrap();
+    effects.remove("echo");
+    effects.insert("dim".into(), gain_patch(0.7));
+    song["score"]["tracks"]["verb"]["effects"] = json!(["dim"]);
+    let v = create(&db, &song)?;
+    let mut s = Session::open_native(&db, "musician", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    let at: u64 = 12800;
+    let mut heard = s.pull(at as usize)?;
+    // While Keys rings, a peer sends it straight to Master instead of
+    // Group, and to Verb before its fader.
+    let next = edit(
+        &db,
+        &v,
+        json!([
+            {"path":["tracks","keys","output"]},
+            {"path":["tracks","keys","sends"],"value":{"verb":0.6}},
+            {"path":["tracks","keys","pre_sends"],"value":["verb"]}
+        ]),
+    )?;
+    follow(&mut s, &next)?;
+    let status = s.status();
+    assert_eq!(
+        (&status["playing"], &status["frame"]),
+        (&json!(true), &json!(at))
+    );
+    heard.extend(s.pull((SONG - at) as usize)?);
+    let at = at as usize;
+    let before = variant(dir.path(), &song, "before", json!([]))?;
+    let after = hear(&db, &next)?;
+    assert_eq!(heard[..at], before[..at]);
+    assert_eq!(heard[at..], after[at..]);
+    assert_ne!(after[at..], before[at..]);
+    Ok(())
+}
+
 #[test]
 fn a_muted_audio_track_or_clip_is_silent_and_follows_while_playing() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1376,8 +1422,9 @@ fn meters_follow_tracks_as_they_come_and_go() -> Result<()> {
     s.command(json!({"op":"play","epoch":0}))?;
     s.pull(4800)?;
     assert!(s.levels().tracks["bass"][0] > 0.);
-    // A peer deletes the Bass and adds a bus. That needs new buses, so
-    // playback stops.
+    // A peer deletes the Bass and adds a bus. That needs new buses. Like FL
+    // Studio, the song plays on through the new mix, and the meters follow
+    // its tracks at once.
     let list = Playlist::read(&v["score"])?;
     let mut edits = list.delete_track_edits(&v["score"], "bass")?;
     let gone = apply_edits(&v["score"], &edits)?;
@@ -1397,24 +1444,25 @@ fn meters_follow_tracks_as_they_come_and_go() -> Result<()> {
         s.poll();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(!s.prepared());
+    assert!(s.prepared());
+    assert_eq!(s.status()["playing"], true);
     let keys = silent(&["backing", "drums", "keys", "kick", "verb"]);
     assert_eq!(s.levels(), keys);
-    // Played again, the new bus reads silence and the rest as rendered.
-    s.prepare(128, Output::Manual, Registry::default())?;
-    s.command(json!({"op":"play","epoch":s.status()["epoch"]}))?;
-    s.pull(BEAT as usize)?;
+    // Played on through the second kick, the new bus reads silence and the
+    // rest as rendered.
+    s.pull(2 * BEAT as usize)?;
     let heard = s.levels();
     assert_eq!(
         heard,
         rendered(
             &db,
             &next["token"],
-            [0, BEAT],
+            [4800, 4800 + 2 * BEAT],
             &["drums", "keys", "kick", "verb"]
         )?
     );
     assert_eq!(heard.tracks["verb"], [0.; 2]);
+    assert!(heard.tracks["kick"][0] > 0.);
     // Soloing Kick and looping a song range meters Kick's path: Kick, Drums, Master.
     s.command(json!({"op":"stop"}))?;
     s.release();
@@ -1434,8 +1482,14 @@ fn meters_follow_tracks_as_they_come_and_go() -> Result<()> {
         ["backing", "drums", "keys", "kick", "verb"]
     );
     assert_eq!(looped.tracks["keys"], [0.; 2]);
-    assert_eq!(looped.tracks["kick"], heard.tracks["kick"]);
-    assert_eq!(looped.tracks["drums"], heard.tracks["drums"]);
+    let first = rendered(
+        &db,
+        &soloed["token"],
+        [0, 4800],
+        &["drums", "keys", "kick", "verb"],
+    )?;
+    assert_eq!(looped, first);
+    assert!(looped.tracks["kick"][0] > 0. && looped.tracks["drums"][0] > 0.);
     Ok(())
 }
 
@@ -1719,8 +1773,8 @@ fn adding_or_swapping_a_send_on_an_already_routed_target_rebuilds_live_playback(
     s.command(json!({"op": "play", "epoch": 0}))?;
     s.pull(4800)?;
     // Case 1: Kick already outputs to Drums. Adding a send from Kick to Drums
-    // adds a new tap bus, so live playback must stop/rebuild instead of
-    // silently dropping the send.
+    // adds a new tap bus, so playback builds its mix again in place instead
+    // of silently dropping the send, and plays on.
     let add_send = playlist::send_edits(&v["score"], "kick", "drums", Some(0.5), None, false)?;
     let v2 = edit(&db, &v, json!(add_send))?;
     let start = std::time::Instant::now();
@@ -1730,16 +1784,16 @@ fn adding_or_swapping_a_send_on_an_already_routed_target_rebuilds_live_playback(
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(
-        !s.prepared(),
-        "adding a send to a track's own output bus must rebuild playback"
+        s.prepared() && s.status()["playing"] == true,
+        "adding a send to a track's own output bus must rebuild playback in place"
     );
-    // Re-prepared, playback matches the fresh render (including the extra send).
-    s.prepare(128, Output::Manual, Registry::default())?;
+    // Played from the start, the rebuilt mix matches the fresh render
+    // (including the extra send).
     s.command(json!({"op": "play", "epoch": s.status()["epoch"]}))?;
     assert_eq!(s.pull(SONG as usize)?, hear(&db, &v2)?);
     // Case 2: Keys outputs to Group and sends to Verb. Swapping them so Keys
     // outputs to Verb and sends to Group keeps Routes::read identical, yet
-    // requires a tap bus for Group and must rebuild playback.
+    // requires a tap bus for Group, so playback rebuilds in place.
     let mut song2 = song.clone();
     song2["score"]["tracks"]["keys"]["sends"] = json!({"verb": 0.5});
     // Keys outputs to Group and sends to Verb; swap to output Verb, send Group.
@@ -1764,9 +1818,11 @@ fn adding_or_swapping_a_send_on_an_already_routed_target_rebuilds_live_playback(
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(
-        !s2.prepared(),
-        "swapping output and send targets must rebuild playback"
+        s2.prepared() && s2.status()["playing"] == true,
+        "swapping output and send targets must rebuild playback in place"
     );
+    s2.command(json!({"op": "play", "epoch": s2.status()["epoch"]}))?;
+    assert_eq!(s2.pull(SONG as usize)?, hear(&db2, &swapped)?);
     Ok(())
 }
 

@@ -570,6 +570,9 @@ impl Studio {
         if ev.exported {
             self.exporting = false;
         }
+        if ev.saved_plugin.is_some() {
+            self.fl.browser.refresh_library();
+        }
         if let Some(e) = ev.error {
             if ev.load_id.is_some() || ev.save_finished {
                 self.after_save = None;
@@ -593,6 +596,9 @@ impl Studio {
         self.bounds(s).map_or(0, |b| b[0])
     }
 
+    /// Moves the song position. While the song plays, FL Studio moves it
+    /// at once and the mix rings on, as at the loop point, so a drag on the
+    /// ruler is heard as it goes.
     fn jump(&mut self, frame: u64, clear_range: bool) {
         if self.playing_file {
             return;
@@ -608,7 +614,7 @@ impl Studio {
         self.started = frame;
         // Without a selection, Play covers the song and the silence after it.
         if clear_range || (self.range.is_none() && self.order.is_empty()) {
-            self.send(json!({"op":"play","frame":frame,"repeat":self.repeat}));
+            self.send(json!({"op":"play","frame":frame,"repeat":self.repeat,"jump":true}));
             return;
         }
         let visit = self
@@ -627,9 +633,10 @@ impl Studio {
                 }
             })
             .unwrap_or(0);
-        // A previous start may still be priming. Resolve this intent with
-        // its own visits even if that earlier request never took effect.
-        let mut cmd = json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat});
+        // Resolve this intent with its own visits even if an earlier
+        // request never took effect.
+        let mut cmd =
+            json!({"op":"seek","visit":visit,"frame":frame,"repeat":self.repeat,"jump":true});
         cmd["visits"] = self.visits();
         self.send(cmd);
     }
@@ -669,13 +676,7 @@ impl Studio {
     /// range continues from the current position.
     fn set_range(&mut self, range: Option<[u64; 2]>) {
         let changed = self.range != range || !self.order.is_empty();
-        if changed
-            && (self.playing_file
-                || self
-                    .control
-                    .as_ref()
-                    .is_some_and(session::Control::preparing))
-        {
+        if changed && self.playing_file {
             self.stop();
         }
         let release = self.playing && range.is_none() && changed;
@@ -688,6 +689,8 @@ impl Studio {
             if !self.playing {
                 self.position = a;
             } else if changed {
+                // A new range plays from its start at once, and the mix
+                // rings on, as for a click on the ruler.
                 self.jump(a, false);
             }
         }
@@ -697,6 +700,16 @@ impl Studio {
     fn restart(&mut self, s: &Song) {
         self.visit = 0;
         self.jump(self.cue(s), false);
+    }
+
+    /// Keep the song loaded from the moment it opens, ready for Play.
+    fn standby(&mut self) {
+        if self.playing || self.opening() || self.reloading || self.pages.needs_refresh {
+            return;
+        }
+        if let Some(control) = &mut self.control {
+            control.standby();
+        }
     }
 
     /// Space plays the song from its position or stops playback.
@@ -880,6 +893,7 @@ impl Studio {
     fn draw(&mut self, ctx: &Context) {
         self.input(ctx);
         self.receive();
+        self.standby();
         self.note_tick(ctx);
         if !self.close_pending() {
             self.closing = false;

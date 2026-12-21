@@ -282,13 +282,10 @@ impl ArrangementEdit {
                 });
                 // A meter only regroups bars. It cannot make the song unplayable.
                 let meter = changes.iter().all(|e| e["path"] == json!(["meter"]));
-                let check = !mixer
-                    && !meter
-                    && (sound
-                        || changes
-                            .iter()
-                            .any(|e| !matches!(e["path"][0].as_str(), Some("playlist" | "clips"))));
-                Ok(Self::edit(changes, check))
+                // Like every Playlist edit, it checks that the mix builds
+                // without rendering the whole song first. Only a custom
+                // voice needs the song rendered to check it.
+                Ok(Self::edit(changes, !mixer && !meter && sound))
             }
             // Like FL Studio, a new tempo keeps everything on its bar.
             // MIDI clips and markers count ticks and follow by themselves.
@@ -781,7 +778,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
         ],
         "plugin_set" => &["track", "effect", "params", "state"],
         "plugin_tool" => &["track", "effect", "tool", "arguments"],
-        "plugin_view" => &["track", "effect", "clear", "stock", "view_id", "view"],
+        "plugin_view" => &["track", "effect", "clear", "view"],
         "move_effect" => &["track", "from", "to"],
         "effect_mix" => &["effect", "mix"],
         "remove_effect" => &["track", "slot"],
@@ -1151,16 +1148,19 @@ struct Sound {
 }
 
 impl Sound {
-    /// Save `edits` with this instrument's file pinned. A PACT instrument
-    /// is checked by playing the song through it.
+    /// Save `edits` with this instrument's file pinned. Like every Playlist
+    /// edit it checks that the mix builds. A PACT instrument is also checked
+    /// by rendering the song, as `render` asks for a song with a custom
+    /// voice.
     fn commit(
         self,
         path: &Path,
         edits: Result<Vec<Value>>,
         run: impl Fn(Value) -> Result<Value>,
+        render: bool,
     ) -> Result<Value> {
         let all: Vec<Value> = self.take.into_iter().chain(edits?).collect();
-        let playable = self.manifest.is_some();
+        let playable = self.manifest.is_some() && render;
         let mut result = match self.file {
             Some((copy, name, pin)) => finish_import(path, &name, &pin, copy, || {
                 run(json!({"op":"edit","edits":all,"files":{name.clone():pin},"playable":playable}))
@@ -1174,19 +1174,21 @@ impl Sound {
     }
 }
 
-/// Save `edits` with a staged PACT bundle pinned, checking the song plays,
-/// and report what the edit made.
+/// Save `edits` with a staged PACT bundle pinned, checking that the mix
+/// builds (and with `render`, for a song with a custom voice, that the song
+/// renders), and report what the edit made.
 fn staged_commit(
     path: &Path,
     staged: crate::pact::StagedBundle,
     edits: Vec<Value>,
     run: impl Fn(Value) -> Result<Value>,
     id: &str,
+    render: bool,
 ) -> Result<Value> {
     let manifest = serde_json::to_value(&staged.bundle.manifest)?;
     let (rel, pin) = (staged.rel_path, staged.pin);
     let mut result = finish_import(path, &rel, &pin, staged.copy, || {
-        run(json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":true}))
+        run(json!({"op":"edit","edits":edits,"files":{rel.clone():pin},"playable":render}))
     })?;
     result["id"] = json!(id);
     result["manifest"] = manifest;
@@ -1431,7 +1433,8 @@ impl Desk {
                         let name = named.unwrap_or_else(|| sound.name.clone());
                         let added = add(&name, NewTrack::Instrument(sound.instrument.clone()));
                         let id = added.as_ref().ok().map(|(id, _)| id.clone());
-                        let mut result = sound.commit(path, added.map(|(_, e)| e), run)?;
+                        let mut result =
+                            sound.commit(path, added.map(|(_, e)| e), run, custom_voice(score))?;
                         result["id"] = json!(id);
                         return Ok(result);
                     }
@@ -1459,7 +1462,7 @@ impl Desk {
                 if edits.as_ref().is_ok_and(Vec::is_empty) {
                     return unchanged();
                 }
-                sound.commit(path, edits, run)
+                sound.commit(path, edits, run, custom_voice(score))
             }
             // Put a WAV or AIFF into a Sampler track at its native sample
             // rate. Its notes play it from C5.
@@ -1576,13 +1579,14 @@ impl Desk {
                 if let Some((staged, spec)) = self.pact_effect(view, cmd, root)? {
                     let id = fx_id(&list, &staged.bundle.manifest.name);
                     let (_, edits) = list.place_effect_edits(score, track, &id, spec, slot)?;
-                    return staged_commit(path, staged, edits, run, &id);
+                    return staged_commit(path, staged, edits, run, &id, custom_voice(score));
                 }
                 let kind = field(cmd, "kind")?;
                 let patch = effect(kind, self.stereo_at(view, &list, track, slot, root)?)?;
                 let id = fx_id(&list, kind);
                 let (_, edits) = list.place_effect_edits(score, track, &id, patch, slot)?;
-                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                let mut result =
+                    run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["id"] = json!(id);
                 Ok(result)
             }
@@ -1598,13 +1602,14 @@ impl Desk {
                 if let Some((staged, spec)) = self.pact_effect(view, cmd, root)? {
                     let id = fx_id(&list, &staged.bundle.manifest.name);
                     let edits = list.replace_effect_edits(score, track, slot, &id, spec)?;
-                    return staged_commit(path, staged, edits, run, &id);
+                    return staged_commit(path, staged, edits, run, &id, custom_voice(score));
                 }
                 let kind = field(cmd, "kind")?;
                 let patch = effect(kind, self.stereo_at(view, &list, track, Some(slot), root)?)?;
                 let id = fx_id(&list, kind);
                 let edits = list.replace_effect_edits(score, track, slot, &id, patch)?;
-                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                let mut result =
+                    run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["id"] = json!(id);
                 Ok(result)
             }
@@ -1615,11 +1620,12 @@ impl Desk {
                 if edits.is_empty() {
                     return unchanged();
                 }
-                run(json!({"op":"edit","edits":edits,"playable":true}))
+                run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))
             }
             "plugin_tool" => {
                 let (reply, next_state, edits) = crate::pact::tool_edits(root, view, cmd)?;
-                let mut result = run(json!({"op":"edit","edits":edits,"playable":true}))?;
+                let mut result =
+                    run(json!({"op":"edit","edits":edits,"playable":custom_voice(score)}))?;
                 result["reply"] = reply;
                 result["state"] = next_state;
                 Ok(result)

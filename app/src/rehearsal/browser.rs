@@ -374,7 +374,7 @@ fn undo(d: &mut Desktop) {
 fn hear(d: &mut Desktop) {
     let expected = d.reference();
     d.space();
-    d.wait(|a| a.playing && !a.pending() && !a.control.as_ref().unwrap().preparing());
+    d.wait(|a| a.playing && !a.pending());
     compare(&d.pull(4800), &expected[..4800]);
     d.space();
 }
@@ -498,6 +498,86 @@ fn pact_and_sampler_drops_replace_only_the_instrument_and_respect_track_kind() {
         assert_eq!(super::pages::token(&d), t);
         undo(&mut d);
     }
+}
+
+/// Stop after the worker's last epoch check, before the engine admits the
+/// start. Inspection runs on the same queue, after the worker sends replies.
+fn interrupt_start(
+    d: &mut Desktop,
+    start: impl FnOnce(&mut Desktop),
+    replace: impl FnOnce(&mut Desktop),
+) {
+    let (reached, paused) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    let control = d.app.control.as_ref().unwrap();
+    let epoch = control.epoch();
+    control.before_start_for_test(move || {
+        reached.send(()).unwrap();
+        let _ = release.recv_timeout(Duration::from_secs(15));
+    });
+    start(d);
+    paused.recv_timeout(Duration::from_secs(15)).unwrap();
+    replace(d);
+    assert!(d.app.control.as_ref().unwrap().epoch() > epoch);
+    resume.send(()).unwrap();
+    d.inspect(|_| ());
+    d.frame(vec![]);
+}
+
+#[test]
+fn double_click_loads_the_sample_while_its_preview_is_starting() {
+    let mut d = super::untitled::launch();
+    let folder = tempfile::tempdir().unwrap();
+    wav(&folder.path().join("Kick.wav"));
+    d.app.probes.folder_path = Some(folder.path().to_owned());
+    click(&mut d, "browser-add-folder");
+    let before = super::pages::token(&d);
+    interrupt_start(
+        &mut d,
+        |d| {
+            click(d, "browser-item-Kick.wav");
+            assert!(d.app.playing_file);
+        },
+        |d| click(d, "browser-item-Kick.wav"),
+    );
+    d.check();
+    super::pages::settle(&mut d, &before);
+    assert!(data(&d).view.tracks[0]
+        .instrument
+        .as_ref()
+        .unwrap()
+        .sample
+        .is_some());
+    assert!(!d.app.playing);
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
+}
+
+#[test]
+fn stop_and_play_replace_an_in_flight_song_start() {
+    let mut d = super::pages::open();
+    let expected = d.reference();
+    interrupt_start(&mut d, Desktop::space, |d| {
+        d.space();
+        d.space();
+    });
+    d.check();
+    assert!(d.app.playing && !d.app.playing_file);
+    compare(&d.pull(4800), &expected[..4800]);
+}
+
+#[test]
+fn a_real_wav_error_still_surfaces_when_stop_races_the_preview() {
+    let mut d = super::untitled::launch();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Broken.wav"), b"invalid WAV contents").unwrap();
+    d.app.probes.folder_path = Some(folder.path().to_owned());
+    click(&mut d, "browser-add-folder");
+    interrupt_start(
+        &mut d,
+        |d| click(d, "browser-item-Broken.wav"),
+        |d| d.app.stop(),
+    );
+    assert!(matches!(&d.app.dialog, Dialog::Error(e) if e.contains("expected RIFF WAV")));
 }
 
 #[test]

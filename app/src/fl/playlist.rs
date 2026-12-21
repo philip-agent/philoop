@@ -268,12 +268,14 @@ enum Drag {
         add: bool,
     },
     /// The ruler moving the song position, or with Ctrl selecting a range,
-    /// in frames, and the position before the drag.
+    /// in frames, and the position before the drag. `live` while the song
+    /// plays and follows the marker.
     Ruler {
         range: bool,
         from: u64,
         to: u64,
         before: u64,
+        live: bool,
     },
     /// A marker moving along the ruler from its tick, held at a point.
     Marker {
@@ -912,7 +914,7 @@ impl Studio {
             self.playlist_select(d, picks);
         }
         if let Some(id) = self.fl.playlist.pending_open.take() {
-            self.open_clip(d, &id);
+            self.open_clip(&id);
         }
         self.playlist_bar(ui, bar, d);
         let v = self.playlist_layout(ui.max_rect(), s, d);
@@ -1532,7 +1534,7 @@ impl Studio {
 
     fn apply_clip_menu(&mut self, d: &Pages, menu: Menu) {
         match menu {
-            Menu::Edit(id) => self.open_clip(d, &id),
+            Menu::Edit(id) => self.open_clip(&id),
             Menu::Properties(id) => self.open_audio_props(d, &id),
             Menu::Rename(id, at) => {
                 self.fl.playlist.rename = Some(Rename {
@@ -2106,7 +2108,7 @@ impl Studio {
         if double {
             if let Some(at) = pointer {
                 match hit(at).map(|item| &item.pick) {
-                    Some(Pick::Midi(id)) => self.open_clip(d, id),
+                    Some(Pick::Midi(id)) => self.open_clip(id),
                     Some(Pick::Audio(id)) => self.open_audio_props(d, id),
                     None => {
                         let tick = floor(v.tick(at.x), self.playlist_unit(s, v, mods.alt));
@@ -4463,6 +4465,7 @@ impl Studio {
             self.pages
                 .probe("track-menu-instrument", inst.response.rect.center());
         }
+        self.save_instrument_item(ui, t, "track-menu-save-library");
         let output = ui.menu_button("Output", |ui| {
             let routes = philoop_music::mixer::Routes::read(&d.score);
             for (to, name) in std::iter::once(("backing", "Master")).chain(
@@ -4720,14 +4723,37 @@ impl Studio {
         let unit = self.playlist_unit(s, v, mods.alt);
         let frame = |x: f32| frame_of(d, nearest(v.tick(x), unit)).min(s.horizon.saturating_sub(1));
         if response.hovered() {
-            self.hint("Click to move the song position   Ctrl+drag selects a range   double-click clears it");
+            self.hint("Click or drag to move the song position   Ctrl+drag selects a range   double-click clears it");
         }
+        // While the song plays, FL Studio moves the song position as the
+        // ruler is pressed, and the song follows the marker as it moves.
+        if self.playing
+            && !self.playing_file
+            && !mods.command
+            && self.fl.playlist.drag.is_none()
+            && response.hovered()
+            && ui.input(|i| i.pointer.primary_pressed())
+        {
+            if let Some(at) = press.or(pointer) {
+                let to = frame(at.x);
+                self.fl.playlist.drag = Some(Drag::Ruler {
+                    range: false,
+                    from: to,
+                    to,
+                    before: self.position,
+                    live: true,
+                });
+                self.scrub(to);
+            }
+        }
+        // That press already moved it. Its release moves nothing.
+        let following = matches!(self.fl.playlist.drag, Some(Drag::Ruler { live: true, .. }));
         if response.double_clicked()
             || response.triple_clicked()
             || (response.clicked() && mods.command)
         {
             self.release_range();
-        } else if response.clicked() {
+        } else if response.clicked() && !following {
             if let Some(at) = response.interact_pointer_pos() {
                 self.song_position(frame(at.x));
             }
@@ -4790,6 +4816,28 @@ impl Studio {
                 self.playlist_delete_space(d, a, b);
             }
         }
+        if following {
+            // Each step of the pointer moves the playing song, and letting
+            // go leaves it playing from there.
+            let down = ui.input(|i| i.pointer.primary_down());
+            let mut step = None;
+            if let (true, Some(at), Some(Drag::Ruler { to, .. })) =
+                (down, pointer, &mut self.fl.playlist.drag)
+            {
+                let next = frame(at.x);
+                if next != *to {
+                    *to = next;
+                    step = Some(next);
+                }
+            }
+            if let Some(to) = step {
+                self.scrub(to);
+            }
+            if !down {
+                self.fl.playlist.drag = None;
+            }
+            return;
+        }
         if response.drag_started() {
             let from = frame(press.or(pointer).map_or(v.ruler.left(), |p| p.x));
             self.fl.playlist.drag = Some(Drag::Ruler {
@@ -4797,6 +4845,7 @@ impl Studio {
                 from,
                 to: from,
                 before: self.position,
+                live: false,
             });
         }
         if response.dragged() || response.drag_stopped() {
@@ -4827,6 +4876,14 @@ impl Studio {
                 }
             }
         }
+    }
+
+    /// Moves the playing song to `to` as the ruler is pressed or dragged.
+    /// The playhead shows there before the move is heard.
+    fn scrub(&mut self, to: u64) {
+        let at = self.in_range(to);
+        self.song_position(to);
+        self.position = at;
     }
 
     /// Clears the range and plays on through the whole song, as a
@@ -4981,6 +5038,7 @@ impl Studio {
             || self.fl.playlist.rename.is_some()
             || self.fl.playlist.props.is_some()
             || self.fl.rename.target.is_some()
+            || self.fl.save_plugin_prompt.is_some()
         {
             return;
         }

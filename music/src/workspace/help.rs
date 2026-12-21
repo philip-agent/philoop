@@ -95,11 +95,11 @@ pub(super) fn commands() -> Value {
             "",
         ),
         ("object", "open session", "kind id"),
-        ("prepare", "open session", "output? clip?"),
+        ("prepare", "open session", "output?"),
         (
             "play seek",
             "open session",
-            "epoch context? version? expected? visits? repeat? visit? frame?",
+            "epoch jump? visits? repeat? visit? frame?",
         ),
         ("repeat", "open session", "epoch repeat"),
         ("pull", "open session", "frames"),
@@ -130,7 +130,7 @@ pub(super) fn commands() -> Value {
             "Session and Playback expose the stateful session and follow commands in Rust.",
             "Create takes no frames. A song ends on the bar line after its last note or clip, and never before the end of a base project that makes sound. Render requires out for native WAV or store for Batch.",
             "Expected is a workspace token.",
-            "Use the captured epoch for transport and the current version for edits and contextual play or seek. Frames are zero-based. Stops are exclusive.",
+            "Use the captured epoch for transport and the current version for edits. Like a DAW, play and seek start at once: effects start fresh and instruments strike the notes that sound there. A play or seek with jump moves a playing mix, as at the loop point. Frames are zero-based. Stops are exclusive.",
             "For session recovery open as the original actor. Before commit use operation_id with gesture. After a lost reply query receipt by that id or by gesture. Null means no durable receipt yet. Poll and inspect before retrying.",
             "Cold edits sharing actor and gesture consecutively form one global Undo step. Session commit gestures must be unique per actor."
         ],

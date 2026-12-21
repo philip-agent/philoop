@@ -2,15 +2,10 @@
 //! place while its clips, cut groups, swing mix and mixer strip stay put.
 use super::*;
 use crate::controls::{Knob, Number, GREEN, ORANGE};
-use egui_phosphor::regular as ph;
 use philoop::TrackView;
 use philoop_music::playlist::{Panel, Sampler};
 
-/// The height of the window's top row.
-const STRIP: f32 = 46.;
-
 const BACK: Color32 = rgb(0x272d31);
-const HEAD: Color32 = rgb(0x21272b);
 const BOX: Color32 = rgb(0x363c40);
 const WELL: Color32 = rgb(0x2a3034);
 const INK: Color32 = rgb(0xdde3e6);
@@ -19,47 +14,10 @@ const LIT: Color32 = rgb(0x8dff7d);
 const WAVE_ACTIVE: Color32 = rgb(0xa8d4e6);
 const WAVE_TRIMMED: Color32 = rgb(0x52616a);
 
-#[derive(Default)]
-pub(crate) struct State {
-    /// Each instrument window's tab.
-    tabs: HashMap<String, Tab>,
-    /// Each window's node search on its Graph tab.
-    search: HashMap<String, String>,
-}
-
-/// An instrument window's tabs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Controls,
-    Graph,
-}
-
-/// A block of the signal flow: a name, and what it is in a color.
-fn node_block(p: &Painter, r: Rect, name: &str, description: &str, tint: Color32) {
-    p.block(r, 7, blend(PANEL, tint, 0.09));
-    p.outline(r, 7, blend(LINE, tint, 0.56));
-    let ink = p.with_clip_rect(r.shrink(4.).intersect(p.clip_rect()));
-    ink.bold(
-        r.min + vec2(10., 18.),
-        Align2::LEFT_CENTER,
-        name,
-        15.,
-        WHITE,
-    );
-    ink.label(
-        r.min + vec2(10., 40.),
-        Align2::LEFT_CENTER,
-        description,
-        12.,
-        tint,
-    );
-}
-
 /// A dragged value is one edit when it lets go, and Esc drops it. A typed
 /// value or a click is an edit of its own. The score stays as it is for
 /// the frame, so keep the last value the widget changed until release.
-fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<T> {
+pub(super) fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<T> {
     let key = r.id.with("widget-gesture");
     let cancel = r.ctx.input(|i| i.key_pressed(Key::Escape));
     let moved = r.drag_delta() != Vec2::ZERO;
@@ -104,91 +62,32 @@ impl Studio {
         bar.title(c.name.clone());
         let body = ui.max_rect();
         ui.painter().block(body, 0, BACK);
-        let (tab, rest) = if instrument.sampler || instrument.op == "pact" {
-            (Tab::Controls, body)
-        } else {
-            let head = Rect::from_min_size(body.min, vec2(body.width(), STRIP));
-            ui.painter().block(head, 0, HEAD);
-            (
-                self.instrument_tabs(ui, head, id),
-                Rect::from_min_max(pos2(body.left(), head.bottom()), body.max),
-            )
-        };
         let mut inner = ui.new_child(
             UiBuilder::new()
                 .id_salt(("instrument-body", id))
-                .max_rect(rest.shrink2(vec2(10., 8.)))
+                .max_rect(body.shrink2(vec2(10., 8.)))
                 .layout(Layout::top_down(Align::Min)),
         );
-        inner.set_clip_rect(rest.intersect(ui.clip_rect()));
-        match (instrument.sampler, tab) {
-            (true, _) => {
-                // Reserve space for the trim controls, the cut groups and a
-                // readable waveform even in a small detached window.
-                let size = inner.available_size().max(vec2(356., 328.));
-                ScrollArea::both()
-                    .id_salt(("sampler-settings", id))
-                    .drag_to_scroll(false)
-                    .show(&mut inner, |ui| {
-                        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                        let mut settings = ui.new_child(
-                            UiBuilder::new()
-                                .max_rect(r)
-                                .layout(Layout::top_down(Align::Min)),
-                        );
-                        self.sampler_body(&mut settings, s, d, c);
-                    });
-            }
-            (false, Tab::Controls) => self.instrument_body(&mut inner, s, d, c),
-            (false, Tab::Graph) => self.graph_tab(&mut inner, d, c, instrument),
+        inner.set_clip_rect(body.intersect(ui.clip_rect()));
+        if instrument.sampler {
+            // Reserve space for the trim controls, the cut groups and a
+            // readable waveform even in a small detached window.
+            let size = inner.available_size().max(vec2(356., 328.));
+            ScrollArea::both()
+                .id_salt(("sampler-settings", id))
+                .drag_to_scroll(false)
+                .show(&mut inner, |ui| {
+                    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let mut settings = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(r)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.sampler_body(&mut settings, s, d, c);
+                });
+        } else {
+            self.instrument_body(&mut inner, s, d, c)
         }
-    }
-
-    /// An instrument's tabs: its controls and its signal flow.
-    fn instrument_tabs(&mut self, ui: &Ui, head: Rect, id: &str) -> Tab {
-        let now = self
-            .fl
-            .instruments
-            .tabs
-            .get(id)
-            .copied()
-            .unwrap_or_default();
-        for (i, (tab, glyph, tip, key)) in [
-            (
-                Tab::Controls,
-                ph::SLIDERS_HORIZONTAL,
-                "Controls",
-                "controls",
-            ),
-            (Tab::Graph, ph::GRAPH, "Signal flow", "graph"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = Rect::from_min_size(head.min + vec2(8. + 40. * i as f32, 6.), vec2(36., 34.));
-            let response = target(ui, r, ("instrument-tab", id, key)).on_hover_text(tip);
-            self.pages.probe(&format!("tab-{key}-{id}"), r.center());
-            let p = ui.painter();
-            if tab == now {
-                p.block(r, 3, rgb(0x2f363b));
-            } else if response.hovered() {
-                p.block(r, 3, rgb(0x2a3136));
-            }
-            p.label(
-                r.center(),
-                Align2::CENTER_CENTER,
-                glyph,
-                20.,
-                if tab == now { LIT } else { rgb(0xc0c7cc) },
-            );
-            if response.hovered() {
-                self.hint(tip);
-            }
-            if response.clicked() && tab != now {
-                self.fl.instruments.tabs.insert(id.into(), tab);
-            }
-        }
-        now
     }
 
     /// A Sampler: its sample's name and length with Load…, precomputed
@@ -872,159 +771,6 @@ impl Studio {
                 self.fl_edit(json!({"op":"arrange","edits":[edit]}));
             }
         });
-    }
-
-    /// Follow the track's signal to its output and inspect individual FX patches.
-    fn graph_tab(
-        &mut self,
-        ui: &mut Ui,
-        d: &Pages,
-        c: &TrackView,
-        instrument: &philoop::InstrumentView,
-    ) {
-        let effects = &c.strip.effects;
-        let mut search = self.fl.instruments.search.remove(&c.id).unwrap_or_default();
-        ui.add(
-            TextEdit::singleline(&mut search)
-                .hint_text("Find a node…")
-                .desired_width(160.),
-        );
-        ScrollArea::both()
-            .id_salt(("instrument-graph", &c.id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let columns = effects.len() + 3;
-                let height = 84.;
-                let (r, _) = ui.allocate_exact_size(
-                    vec2((columns as f32 * 168.).max(ui.available_width()), height),
-                    Sense::hover(),
-                );
-                let p = ui.painter().clone();
-                let block = |col: usize, y: f32| {
-                    rect(r.left() + col as f32 * 168. + 2., y - 28., 141., 56.)
-                };
-                let middle = r.center().y;
-                let link = |a: Rect, b: Rect| {
-                    p.line_segment(
-                        [a.right_center(), b.left_center()],
-                        Stroke::new(1.6_f32, COLORS[2]),
-                    );
-                    p.circle_filled(a.right_center(), 3., WHITE);
-                    p.circle_filled(b.left_center(), 3., COLORS[2]);
-                };
-                node_block(
-                    &p,
-                    block(0, middle),
-                    &instrument.label,
-                    &instrument.op,
-                    COLORS[0],
-                );
-                link(block(0, middle), block(1, middle));
-                for (i, (id, op)) in effects.iter().enumerate() {
-                    let r = block(i + 1, middle);
-                    node_block(&p, r, id, op, COLORS[1]);
-                    link(r, block(i + 2, middle));
-                }
-                let fader = block(columns - 2, middle);
-                node_block(&p, fader, &c.name, &db(c.strip.gain as f32), COLORS[2]);
-                link(fader, block(columns - 1, middle));
-                node_block(
-                    &p,
-                    block(columns - 1, middle),
-                    &c.output_name,
-                    "Output",
-                    WHITE,
-                );
-                for (id, _) in effects {
-                    if let Some(nodes) = d.score["effects"][id]["graph"]["nodes"].as_object() {
-                        CollapsingHeader::new(format!("{}  /  {id}", c.name))
-                            .id_salt(("instrument-patch", &c.id, id))
-                            .default_open(true)
-                            .show(ui, |ui| self.patch_group(ui, d, id, nodes, "", &search));
-                    }
-                }
-            });
-        self.fl.instruments.search.insert(c.id.clone(), search);
-    }
-
-    /// A patch's nodes, grouped by their path: each control's value, each
-    /// shaper's curve and each input's source.
-    fn patch_group(
-        &mut self,
-        ui: &mut Ui,
-        d: &Pages,
-        id: &str,
-        nodes: &serde_json::Map<String, Value>,
-        prefix: &str,
-        search: &str,
-    ) {
-        let mut groups = std::collections::BTreeSet::new();
-        for (key, node) in nodes {
-            let Some(rest) = key.strip_prefix(prefix) else {
-                continue;
-            };
-            if let Some((part, _)) = rest.split_once('/') {
-                groups.insert(part);
-                continue;
-            }
-            if !format!("{key} {node}")
-                .to_lowercase()
-                .contains(&search.to_lowercase())
-            {
-                continue;
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{rest} · {}", node["op"].as_str().unwrap_or("")));
-                if node["op"] == "control" {
-                    let mut value = node["value"].as_f64().unwrap_or_default();
-                    let response = ui.add(DragValue::new(&mut value).speed(0.01));
-                    self.pages
-                        .probe(&format!("node-{id}-{key}"), response.rect.center());
-                    if let Some(value) = released(&response, value) {
-                        self.fl_edit(json!({"op":"arrange","edits":[
-                            {"path":["effects",id,"graph","nodes",key,"value"],"value":value}
-                        ]}));
-                    }
-                }
-                if matches!(node["op"].as_str(), Some("tanh" | "sin" | "abs")) {
-                    for op in ["tanh", "sin", "abs"] {
-                        if ui.selectable_label(node["op"] == op, op).clicked() && node["op"] != op {
-                            let mut graph = d.score["effects"][id]["graph"].clone();
-                            graph["nodes"][key]["op"] = json!(op);
-                            self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
-                        }
-                    }
-                }
-                for (pin, value) in node.as_object().into_iter().flatten() {
-                    let Some(input) = value
-                        .as_str()
-                        .filter(|v| pin != "op" && nodes.contains_key(*v))
-                    else {
-                        continue;
-                    };
-                    ui.label(RichText::new(format!("{pin} ←")).color(CAPTION));
-                    ComboBox::from_id_salt((id, key, pin))
-                        .selected_text(input)
-                        .show_ui(ui, |ui| {
-                            for option in nodes.keys().filter(|n| *n != key) {
-                                if ui.selectable_label(option == input, option).clicked()
-                                    && option != input
-                                {
-                                    let mut graph = d.score["effects"][id]["graph"].clone();
-                                    graph["nodes"][key][pin] = json!(option);
-                                    self.fl_edit(json!({"op":"edit_patch","id":id,"graph":graph}));
-                                }
-                            }
-                        });
-                }
-            });
-        }
-        for part in groups {
-            let path = format!("{prefix}{part}/");
-            CollapsingHeader::new(part)
-                .id_salt((id, &path))
-                .show(ui, |ui| self.patch_group(ui, d, id, nodes, &path, search));
-        }
     }
 
     /// Dropping a sample loads into a Sampler (keeping its settings) or

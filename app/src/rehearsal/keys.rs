@@ -33,7 +33,7 @@ fn report(d: &mut Desktop, stand_in: &Sender<session::Update>, missed: u64) {
 fn each_playback_counts_only_its_own_dropouts() {
     let mut d = Desktop::open("0", Output::Manual);
     d.space();
-    d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
+    d.wait(|a| a.playing);
     d.pull(128);
     let (stand_in, own) = intercept(&mut d);
     report(&mut d, &stand_in, 0);
@@ -47,7 +47,7 @@ fn each_playback_counts_only_its_own_dropouts() {
     // before, but this playback has heard none.
     let (stand_in, own) = intercept(&mut d);
     d.space();
-    d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
+    d.wait(|a| a.playing);
     report(&mut d, &stand_in, 1);
     assert_eq!(d.app.status, "Playing");
     report(&mut d, &stand_in, 2);
@@ -56,7 +56,7 @@ fn each_playback_counts_only_its_own_dropouts() {
     d.space();
     assert!(!d.app.playing);
     d.space();
-    d.wait(|a| a.playing && !a.control.as_ref().unwrap().preparing());
+    d.wait(|a| a.playing);
     report(&mut d, &stand_in, 2);
     assert_eq!(d.app.status, "Playing");
     d.space();

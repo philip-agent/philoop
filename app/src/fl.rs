@@ -82,6 +82,21 @@ pub(crate) struct TypeValue {
     pub(crate) focus: bool,
 }
 
+/// Which PACT plugin the "Save to Library…" modal is saving or exporting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SavePluginTarget {
+    Track(String),
+    Effect(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SavePluginPrompt {
+    pub(crate) target: SavePluginTarget,
+    pub(crate) name: String,
+    pub(crate) bake_state: bool,
+    pub(crate) focus: bool,
+}
+
 /// A muted palette for tracks and clips.
 pub(crate) fn fl_palette() -> [Color32; 24] {
     [
@@ -174,6 +189,8 @@ pub(crate) struct Fl {
     pub(crate) rename: RenameColor,
     /// Shared "Type in value…" popup for knobs and faders.
     pub(crate) type_value: TypeValue,
+    /// Modal prompt for saving/exporting a PACT instrument or effect to the User Library.
+    pub(crate) save_plugin_prompt: Option<SavePluginPrompt>,
     /// Toolbar global snap index (`0` = Line, `1` = Cell, `2` = None, `3` = 1/4 beat, `4` = 1/2 beat, `5` = Beat, `6` = Bar).
     pub(crate) global_snap: usize,
     /// Whether left-edge resizing is enabled (`Ctrl+Alt+Home`).
@@ -199,7 +216,6 @@ pub(crate) struct Fl {
     playlist: playlist::State,
     roll: roll::State,
     mixer: mixer::State,
-    instruments: instrument::State,
     plugins: plugin_ui::State,
 }
 
@@ -220,6 +236,7 @@ impl Default for Fl {
             clipboard: Clipboard::default(),
             rename: RenameColor::default(),
             type_value: TypeValue::default(),
+            save_plugin_prompt: None,
             global_snap: 0,
             allow_left_resize: true,
             clock_bars: false,
@@ -234,7 +251,6 @@ impl Default for Fl {
             playlist: Default::default(),
             roll: Default::default(),
             mixer: Default::default(),
-            instruments: Default::default(),
             plugins: Default::default(),
         }
     }
@@ -434,6 +450,35 @@ impl Studio {
                 focus: true,
             };
         }
+    }
+
+    /// Both track menus save the instrument of the clicked track.
+    fn save_instrument_item(&mut self, ui: &mut Ui, track: &philoop::TrackView, probe: &str) {
+        if track.instrument.as_ref().is_some_and(|i| i.op == "pact") {
+            let item = ui.button("Save to Library…");
+            self.pages.probe(probe, item.rect.center());
+            if item.clicked() {
+                self.open_save_plugin_prompt(
+                    SavePluginTarget::Track(track.id.clone()),
+                    track.name.clone(),
+                );
+                ui.close_menu();
+            }
+        }
+    }
+
+    /// Opens the "Save to Library…" modal for a PACT instrument or effect.
+    pub(crate) fn open_save_plugin_prompt(
+        &mut self,
+        target: SavePluginTarget,
+        default_name: String,
+    ) {
+        self.fl.save_plugin_prompt = Some(SavePluginPrompt {
+            target,
+            name: default_name,
+            bake_state: true,
+            focus: true,
+        });
     }
 
     /// Opens the shared FL Studio-style Rename & color popup.
@@ -642,6 +687,148 @@ impl Studio {
                 self.fl.type_value.path.clear();
             }
         }
+        if let Some(target) = self
+            .fl
+            .save_plugin_prompt
+            .as_ref()
+            .map(|p| p.target.clone())
+        {
+            let mut open = true;
+            let mut save_library = false;
+            let mut export_file = false;
+            let title = match &target {
+                SavePluginTarget::Track(_) => "Save instrument to Library",
+                SavePluginTarget::Effect(_) => "Save effect to Library",
+            };
+            let modal = crate::modal::Modal::new(Id::new("fl-save-plugin-prompt"), title)
+                .min_width(320.)
+                .show(ctx, |ui| {
+                    let mut can_save = false;
+                    if let Some(prompt) = &mut self.fl.save_plugin_prompt {
+                        ui.label(RichText::new("Name").size(12.).color(QUIET));
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut prompt.name)
+                                .desired_width(300.)
+                                .hint_text("Plugin name"),
+                        );
+                        self.pages.probe("save-plugin-name", resp.rect.center());
+                        if prompt.focus {
+                            resp.request_focus();
+                            prompt.focus = false;
+                        }
+                        can_save = !prompt.name.trim().is_empty();
+                        ui.add_space(6.);
+                        let bake = ui.checkbox(&mut prompt.bake_state, "Include current settings");
+                        self.pages.probe("save-plugin-bake", bake.rect.center());
+                        ui.add_space(4.);
+                        ui.label(
+                            RichText::new(
+                                "Saves to your Philoop Library so it appears in the Browser across all projects.",
+                            )
+                            .size(11.5)
+                            .color(QUIET),
+                        );
+                    }
+                    if can_save && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        save_library = true;
+                        open = false;
+                    }
+                    ui.add_space(10.);
+                    ui.horizontal(|ui| {
+                        let exp = ui.add_enabled(can_save, Button::new("Export .pact…"));
+                        self.pages.probe("save-plugin-export", exp.rect.center());
+                        if exp.clicked() {
+                            export_file = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let cancel = ui.button("Cancel");
+                            self.pages
+                                .probe("save-plugin-cancel", cancel.rect.center());
+                            if cancel.clicked() {
+                                open = false;
+                            }
+                            let ok = ui.add_enabled(can_save, Button::new("Save to Library"));
+                            self.pages.probe("save-plugin-confirm", ok.rect.center());
+                            if ok.clicked() {
+                                save_library = true;
+                                open = false;
+                            }
+                        });
+                    });
+                });
+            if modal.dismissed {
+                open = false;
+            }
+            if save_library || export_file {
+                let (name, bake_state) = self
+                    .fl
+                    .save_plugin_prompt
+                    .as_ref()
+                    .map(|p| (p.name.trim().to_owned(), p.bake_state))
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    let (field, id) = match &target {
+                        SavePluginTarget::Track(id) => ("track", id.as_str()),
+                        SavePluginTarget::Effect(id) => ("effect", id.as_str()),
+                    };
+                    if export_file {
+                        let slug: String = name
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                    c.to_ascii_lowercase()
+                                } else {
+                                    '-'
+                                }
+                            })
+                            .collect::<String>()
+                            .trim_matches('-')
+                            .to_owned();
+                        let file_name = if slug.is_empty() {
+                            "plugin.pact".to_owned()
+                        } else {
+                            format!("{slug}.pact")
+                        };
+                        #[cfg(not(test))]
+                        let picked = rfd::FileDialog::new()
+                            .set_title("Export PACT plugin")
+                            .add_filter("PACT plugins", &["pact"])
+                            .set_file_name(&file_name)
+                            .save_file();
+                        #[cfg(test)]
+                        let picked = {
+                            let _ = &file_name;
+                            self.probes.save_path.take()
+                        };
+                        if let Some(dest) = picked {
+                            self.send(json!({
+                                "op": "save_plugin",
+                                field: id,
+                                "name": name,
+                                "bake_state": bake_state,
+                                "path": dest,
+                                "overwrite": true,
+                            }));
+                            open = false;
+                        }
+                    } else if save_library {
+                        let mut cmd = json!({
+                            "op": "save_plugin",
+                            field: id,
+                            "name": name,
+                            "bake_state": bake_state,
+                        });
+                        if let Some(lib_dir) = self.plugin_library_dir() {
+                            cmd["library_dir"] = json!(lib_dir);
+                        }
+                        self.send(cmd);
+                    }
+                }
+            }
+            if !open {
+                self.fl.save_plugin_prompt = None;
+            }
+        }
     }
 
     /// Plays a specific note through an instrument track while stopped.
@@ -674,13 +861,20 @@ impl Studio {
     }
 
     /// Opens the clip in the Piano roll without moving the song position.
-    pub(crate) fn open_clip(&mut self, d: &Pages, clip: &str) {
-        if let Some(row) = d.playlist.placements.get(clip) {
-            self.select_track(&row.track);
-            self.fl.clip = Some(clip.into());
-            self.focus(Focus::Clip(clip.into()));
-            self.show_pane(Pane::PianoRoll);
-        }
+    pub(crate) fn open_clip(&mut self, clip: &str) {
+        // Borrow the projection here so callers never need a second song
+        // owner across the next frame's session updates.
+        let Some(d) = self.song.as_ref().and_then(|s| s.pages.as_ref()) else {
+            return;
+        };
+        let Some(row) = d.playlist.placements.get(clip) else {
+            return;
+        };
+        let track = row.track.clone();
+        self.select_track(&track);
+        self.fl.clip = Some(clip.into());
+        self.focus(Focus::Clip(clip.into()));
+        self.show_pane(Pane::PianoRoll);
     }
 
     /// Toggles the instrument window belonging to this track.
@@ -820,6 +1014,13 @@ impl Studio {
             Some(RenameTarget::Track(id)) => !exists(id),
             Some(RenameTarget::Clip(id)) => !d.playlist.placements.contains_key(id),
         };
+        let save_gone = self.fl.save_plugin_prompt.as_ref().is_some_and(|prompt| {
+            let spec = match &prompt.target {
+                SavePluginTarget::Track(id) => &d.score["instruments"][id],
+                SavePluginTarget::Effect(id) => &d.score["effects"][id],
+            };
+            spec["op"] != "pact"
+        });
         let type_value_gone = match self
             .fl
             .type_value
@@ -847,6 +1048,9 @@ impl Studio {
         if rename_gone {
             self.fl.rename.target = None;
         }
+        if save_gone {
+            self.fl.save_plugin_prompt = None;
+        }
         if type_value_gone {
             self.fl.type_value.path.clear();
         }
@@ -867,7 +1071,7 @@ impl Studio {
         self.fl.browser.forget_song();
         self.fl.plugins.forget_song();
         self.fl.later.clear();
-        self.fl.instruments = Default::default();
+        self.fl.save_plugin_prompt = None;
         self.fl.meters = Default::default();
         self.fl.rename = Default::default();
         self.fl.type_value = Default::default();

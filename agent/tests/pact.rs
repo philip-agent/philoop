@@ -6,7 +6,8 @@
 //! - `plugin_inspect` (OAC manifest, params, state, views, stock_ui)
 //! - `plugin_set` (validated parameter updates + rejection of unknown keys)
 //! - `plugin_tool` (semantic AI tool invocation with JSON args + atomic persistence)
-//! - `plugin_view` (custom just-in-time OAC ViewSpec + `stock: true` fallback)
+//! - `plugin_view` (custom just-in-time OAC ViewSpec + `clear: true` back to the faceplate)
+//! - `save_plugin` (User Library save with baked state, export, reload in a fresh song)
 //! - Atomic `undo` / `redo`
 //! - Cross-folder `.phlp` portability (`save_workspace` -> reopen on clean `Desk` -> bit-identical render!)
 use anyhow::Result;
@@ -53,20 +54,6 @@ tool "brighten" ("Raise filter cutoff and add drive") {
     cutoff = clamp(cutoff * mult, 40.0, 18000.0);
     drive = clamp(drive + arg("drive_db", 6.0), 0.0, 24.0);
 }
-
-view "main" ("Acid Sub") {
-    row {
-        group "Filter" {
-            knob cutoff
-            knob res
-        }
-        group "Tone" {
-            knob drive
-            button "brighten" "Brighten"
-            meter peak
-        }
-    }
-}
 "#;
 
 const FX_SRC: &str = r#"
@@ -93,6 +80,47 @@ fn rms(frames: &[[f32; 2]]) -> f32 {
 
 fn tok(v: &Value) -> &str {
     v["token"].as_str().unwrap()
+}
+
+/// A plugin knob saves at once. Like every other Playlist edit it checks
+/// that the mix builds, without rendering the whole song first, so a fault
+/// later in the song shows when it plays instead of holding up the knob.
+#[test]
+fn a_plugin_knob_saves_without_rendering_the_song() -> Result<()> {
+    let mut desk = Desk::default();
+    let dir = tempfile::tempdir()?;
+    let song = dir.path().join("knob.phlp");
+    let mut view = desk.request(&json!({"op": "new", "path": song, "bpm": 120}), false)?;
+    view = desk.request(
+        &json!({"op": "add_track", "token": tok(&view), "kind": "instrument",
+            "pact_source": SYNTH_SRC, "name": "Acid Sub"}),
+        false,
+    )?;
+    let track = view["id"].as_str().unwrap().to_owned();
+    // Master gets an effect that blows up half a bar in. The mix builds,
+    // and only playing or rendering that far meets it. A new song's Master
+    // has no row of its own yet, so the edit writes the row.
+    assert!(view["score"]["tracks"].get("backing").is_none());
+    view = desk.request(
+        &json!({"op": "arrange", "token": tok(&view), "edits": [
+            {"path": ["effects", "late"], "value": {"op": "patch", "graph": {"nodes": {
+                "x": {"op": "control", "value": 0.0, "events": [{"frame": 48000, "value": 1e30}]},
+                "y": {"op": "mul", "a": "x", "b": "x"}}, "outputs": ["y", "y"]}}},
+            {"path": ["tracks", "backing"], "value": {"effects": ["late"]}}
+        ]}),
+        false,
+    )?;
+    assert!(desk.preview(tok(&view), &json!([0, 96000])).is_err());
+    view = desk.request(
+        &json!({"op": "plugin_set", "token": tok(&view), "track": track,
+            "params": {"filter/cutoff": 2500.0}}),
+        false,
+    )?;
+    assert_eq!(
+        view["score"]["instruments"][&track]["params"]["filter/cutoff"],
+        2500.0
+    );
+    Ok(())
 }
 
 #[test]
@@ -329,24 +357,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
         )
         .is_err());
 
-    // Switch to Host Stock UI (`stock: true`), then clear back to Monolithic UI (`clear: true`).
-    view = desk.request(
-        &json!({
-            "op": "plugin_view",
-            "token": tok(&view),
-            "track": ch_id,
-            "stock": true
-        }),
-        false,
-    )?;
-    let inspected_stock = desk.request(
-        &json!({"op": "plugin_inspect", "token": tok(&view), "track": ch_id}),
-        false,
-    )?;
-    assert_eq!(inspected_stock["ui_mode"], "stock");
-    assert_eq!(inspected_stock["stock_ui"], true);
-    assert!(inspected_stock["active_view"].is_null());
-
+    // Dismiss the Agent OAC View (`clear: true`) -> returns cleanly to the plugin's Monolithic UI.
     view = desk.request(
         &json!({
             "op": "plugin_view",
@@ -362,6 +373,7 @@ fn headless_agent_compiles_plays_edits_tools_views_undoes_and_transfers_pact_son
     )?;
     assert_eq!(inspected_mono["ui_mode"], "monolithic");
     assert_eq!(inspected_mono["stock_ui"], false);
+    assert!(inspected_mono["active_view"].is_null());
 
     // 8. Add a headless PACT effect on Master (no View shipped -> stock_ui == true by default)
     let before_fx_digest = view["digest"].clone();
@@ -473,5 +485,204 @@ fn built_in_effects_replace_or_precede_pact_effects_on_mono_audio_tracks() -> Re
         false,
     )?;
     assert!(rms(&desk.preview(tok(&slot1), &json!([0, 4800]))?) > 0.05);
+    Ok(())
+}
+
+/// A clip on its own track plays the synth, from bar 1.
+fn play_a_note(desk: &mut Desk, view: Value, track: &str) -> Result<Value> {
+    let clip = desk.request(
+        &json!({"op": "add_clip", "token": tok(&view), "track": track, "tick": 0}),
+        false,
+    )?;
+    desk.request(
+        &json!({
+            "op": "notes",
+            "token": tok(&clip),
+            "clip": clip["id"],
+            "set": {
+                "n1": {"tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
+            }
+        }),
+        false,
+    )
+}
+
+#[test]
+fn save_plugin_bakes_tweaked_state_into_user_library_and_reloads_bit_identically() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("UserLibrary");
+    let song_a = dir.path().join("SongA").join("a.phlp");
+    std::fs::create_dir_all(song_a.parent().unwrap())?;
+
+    let mut desk_a = Desk::default();
+    let mut view_a = desk_a.request(&json!({"op": "new", "path": song_a, "bpm": 120}), false)?;
+    let faceplate = json!({
+        "width": 520,
+        "header": {"title": "ACID SUB", "subtitle": "SUB-BASS"},
+        "body": {
+            "type": "row",
+            "children": [
+                {"type": "knob", "param": "filter/cutoff"},
+                {"type": "knob", "param": "tone/drive"}
+            ]
+        }
+    });
+    view_a = desk_a.request(
+        &json!({
+            "op": "add_track",
+            "token": tok(&view_a),
+            "kind": "instrument",
+            "pact_source": SYNTH_SRC,
+            "pact_ui": faceplate,
+            "name": "Acid Sub",
+        }),
+        false,
+    )?;
+    let ch_a = view_a["id"].as_str().unwrap().to_owned();
+
+    // Tweak synth cutoff & drive and verify audible output in Song A.
+    view_a = desk_a.request(
+        &json!({
+            "op": "plugin_set",
+            "token": tok(&view_a),
+            "track": ch_a,
+            "params": {"filter/cutoff": 3400.0, "tone/drive": 14.0}
+        }),
+        false,
+    )?;
+    view_a = play_a_note(&mut desk_a, view_a, &ch_a)?;
+    let audio_a = desk_a.preview(tok(&view_a), &json!([0, 24000]))?;
+    assert!(rms(&audio_a) > 0.01);
+
+    // 1. Save tweaked synth to User Library with baked settings under a custom name.
+    let saved = desk_a.request(
+        &json!({
+            "op": "save_plugin",
+            "token": tok(&view_a),
+            "track": ch_a,
+            "name": "Heavy Sub",
+            "library_dir": lib_dir,
+            "bake_state": true,
+        }),
+        false,
+    )?;
+    assert_eq!(saved["saved"], true);
+    assert_eq!(saved["name"], "Heavy Sub");
+    assert_eq!(saved["baked"], true);
+    let saved_path = std::path::PathBuf::from(saved["path"].as_str().unwrap());
+    assert!(saved_path.is_file());
+    assert_eq!(saved_path.file_name().unwrap(), "heavy-sub.pact");
+
+    // Saving again without overwrite keeps the first copy intact and allocates `_2`.
+    let saved_2 = desk_a.request(
+        &json!({
+            "op": "save_plugin",
+            "token": tok(&view_a),
+            "track": ch_a,
+            "name": "Heavy Sub",
+            "library_dir": lib_dir,
+            "bake_state": false,
+        }),
+        false,
+    )?;
+    let saved_path_2 = std::path::PathBuf::from(saved_2["path"].as_str().unwrap());
+    assert_eq!(saved_path_2.file_name().unwrap(), "heavy-sub_2.pact");
+
+    // Verify faceplate title followed the renamed plugin and defaults were baked only when requested.
+    let bundle_baked = philoop_engine::pact::load_bundle(&saved_path)?;
+    assert_eq!(bundle_baked.manifest.name, "Heavy Sub");
+    assert_eq!(
+        bundle_baked
+            .ui
+            .as_ref()
+            .unwrap()
+            .header
+            .as_ref()
+            .unwrap()
+            .title,
+        "HEAVY SUB"
+    );
+    assert!(bundle_baked.default_state.is_some());
+    assert!(
+        (bundle_baked
+            .manifest
+            .param_by_key("filter/cutoff")
+            .unwrap()
+            .default
+            - 3400.0)
+            .abs()
+            < 1e-3
+    );
+
+    let bundle_clean = philoop_engine::pact::load_bundle(&saved_path_2)?;
+    assert!(bundle_clean.default_state.is_none());
+    assert!(
+        (bundle_clean
+            .manifest
+            .param_by_key("filter/cutoff")
+            .unwrap()
+            .default
+            - 500.0)
+            .abs()
+            < 1e-3
+    );
+
+    // 2. Open a brand-new Song B, load `heavy-sub.pact` with no params specified, and verify
+    // baked params AND bit-identical rendered audio!
+    let song_b = dir.path().join("SongB").join("b.phlp");
+    std::fs::create_dir_all(song_b.parent().unwrap())?;
+    let mut desk_b = Desk::default();
+    let mut view_b = desk_b.request(&json!({"op": "new", "path": song_b, "bpm": 120}), false)?;
+    view_b = desk_b.request(
+        &json!({
+            "op": "add_track",
+            "token": tok(&view_b),
+            "kind": "instrument",
+            "pact_file": saved_path,
+        }),
+        false,
+    )?;
+    let ch_b = view_b["id"].as_str().unwrap().to_owned();
+    assert_eq!(ch_b, "heavy-sub");
+    let info_b = desk_b.request(
+        &json!({"op": "plugin_inspect", "token": tok(&view_b), "track": ch_b}),
+        false,
+    )?;
+    assert_eq!(info_b["manifest"]["name"], "Heavy Sub");
+    assert!((info_b["params"]["filter/cutoff"]["value"].as_f64().unwrap() - 3400.0).abs() < 1e-3);
+    assert!((info_b["params"]["tone/drive"]["value"].as_f64().unwrap() - 14.0).abs() < 1e-3);
+
+    view_b = play_a_note(&mut desk_b, view_b, &ch_b)?;
+    let audio_b = desk_b.preview(tok(&view_b), &json!([0, 24000]))?;
+    assert_eq!(
+        audio_a, audio_b,
+        "baked User Library PACT instrument must render bit-identically in a fresh song"
+    );
+
+    // 3. Explicit export path refuses clobber without overwrite: true and appends .pact extension.
+    let export_base = dir.path().join("Exports").join("shared-sub");
+    let exp = desk_a.request(
+        &json!({
+            "op": "save_plugin",
+            "token": tok(&view_a),
+            "track": ch_a,
+            "path": export_base,
+        }),
+        false,
+    )?;
+    let exp_path = std::path::PathBuf::from(exp["path"].as_str().unwrap());
+    assert_eq!(exp_path.extension().unwrap(), "pact");
+    assert!(exp_path.is_file());
+    assert!(desk_a
+        .request(
+            &json!({
+                "op": "save_plugin",
+                "token": tok(&view_a),
+                "track": ch_a,
+                "path": exp_path,
+            }),
+            false,
+        )
+        .is_err());
     Ok(())
 }

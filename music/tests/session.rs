@@ -224,6 +224,36 @@ fn verified_voice_and_insert_follow_event_deltas() -> Result<()> {
     Ok(())
 }
 
+/// While the song plays, a seek with `jump` moves it at once with nothing
+/// to prepare, and the mix rings on as at the loop point. Stopped, a jump
+/// starts cold.
+#[test]
+fn a_jump_moves_the_playing_song_at_once_and_its_echoes_ring_on() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fixture(dir.path(), 4)?;
+    let mut s = open(dir.path(), Output::Manual)?;
+    // A note every 512 frames for 128, its echo on the right 200 later.
+    s.command(json!({"op":"play","epoch":0}))?;
+    assert_eq!(s.pull(128)?, vec![[0.5; 2]; 128]);
+    // Moved between the notes at 1024 and 1536, it plays the first note's
+    // echo, not the third's as a fresh render would there.
+    s.command(json!({"op":"seek","frame":1300,"epoch":0,"jump":true}))?;
+    let moved = s.pull(300)?;
+    assert_eq!(moved[..72], [[0.; 2]; 72]);
+    assert_eq!(moved[72..200], [[0., 0.25]; 128]);
+    assert_eq!(moved[200..236], [[0.; 2]; 36]);
+    assert_eq!(moved[236..], [[0.5; 2]; 64]);
+    assert_eq!(s.status()["frame"], 1600);
+    // Stopped, the effects start fresh.
+    s.command(json!({"op":"stop"}))?;
+    let epoch = s.status()["epoch"].clone();
+    s.command(json!({"op":"seek","frame":1300,"epoch":epoch,"jump":true}))?;
+    let cold = s.pull(300)?;
+    assert_eq!(cold[..236], [[0.; 2]; 236]);
+    assert_eq!(cold[236..], [[0.5; 2]; 64]);
+    Ok(())
+}
+
 #[test]
 fn dry_reference_and_note_edits_do_not_require_song_admission() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -376,6 +406,119 @@ fn a_clicked_note_sounds_as_its_track_plays_it() -> Result<()> {
     s.stop_handle().stop();
     assert!(s.audition_note(0, "keys", &riff, &registry).is_err());
     assert_eq!(s.pull(64)?, vec![[0.; 2]; 64]);
+    Ok(())
+}
+
+/// Like FL Studio, a song plays on through any change. One the running
+/// graph cannot take, such as a new track, builds the graph again in place:
+/// no Stop, and the song keeps its place and plays the change.
+#[test]
+fn a_change_the_running_graph_cannot_take_plays_on_where_the_song_is() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let files = json!({"tone.wav":wav(dir.path(), "tone.wav", (0..192000).map(|i| (i % 480) as f32 / 960.))?});
+    let path = dir.path().join("song.phlp");
+    let song = philoop_music::project(
+        &path,
+        json!({"op":"create","files":files,"score":{
+            "tempo":[[0,120]],
+            "tracks":{"tone":{"kind":"audio","name":"Tone","position":0}},
+            "takes":{"Tone":"tone.wav"},
+            "clips":{"long":{"take":"Tone","track":"tone","span":[0,192000]}},
+            "playlist":{"samplers":{},"patterns":{},"placements":{}}
+        }}),
+    )?;
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    s.pull(4800)?;
+    // A peer moves the tone to a new track at half gain.
+    let edited = philoop_music::project(
+        &path,
+        json!({"op":"edit","actor":"peer","expected":song["token"],"edits":[
+            {"path":["tracks","half"],"value":{"kind":"audio","name":"Half","position":1,"gain":0.5}},
+            {"path":["clips","long","track"],"value":"half"}
+        ]}),
+    )?;
+    let start = Instant::now();
+    while s.status()["token"] != edited["token"] {
+        ensure!(
+            start.elapsed() < Duration::from_secs(4),
+            "peer edit not delivered"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        s.poll();
+    }
+    // It plays on from frame 4800 through the new track, as a fresh render
+    // of the edited song does there.
+    let status = s.status();
+    assert_eq!(
+        (&status["playing"], &status["epoch"]),
+        (&json!(true), &json!(0))
+    );
+    let heard = s.pull(4800)?;
+    let fresh = philoop_music::render(
+        &path,
+        edited["token"].as_str().unwrap(),
+        0,
+        9600,
+        Registry::default(),
+    )?;
+    assert_eq!(heard, fresh[4800..]);
+    assert!(heard.iter().any(|x| x[0].abs() > 0.01));
+    assert_eq!(s.status()["frame"], 9600);
+    Ok(())
+}
+
+/// A one-bar song with a hit in the Hit track's clip.
+fn beat(dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    let files = json!({"hit.wav":wav(dir, "hit.wav", vec![0.5; 4800])?});
+    let path = dir.join("song.phlp");
+    philoop_music::project(
+        &path,
+        json!({"op":"create","files":files,"score":{
+            "tempo":[[0,120]],
+            "tracks":{"hit":{"kind":"instrument","name":"Hit","position":0}},
+            "takes":{"Hit":"hit.wav"},
+            "playlist":{
+                "samplers":{"hit":{"take":"Hit","frames":4800}},
+                "patterns":{"hit.1":{"name":"Beat","events":{
+                    "a":{"tick":0,"duration":240,"pitch":60,"velocity":100}}}},
+                "placements":{"hit.1":{"pattern":"hit.1","tick":0,"track":"hit"}}
+            }
+        }}),
+    )?;
+    Ok(path)
+}
+
+/// Like a DAW, playback keeps its output open: from a preview to the song,
+/// and after the song stops, when its mix stays loaded, Play starts on the
+/// same output. Its clock never starts over.
+#[test]
+fn playback_keeps_its_output_open_between_plays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = beat(dir.path())?;
+    let mut s = Session::open_native(&path, "editor", Stop::default())?;
+    let clock = |s: &Session| s.status()["output"].as_u64().unwrap();
+    // A preview opens the output.
+    s.prepare_audition(128, Output::Manual)?;
+    s.audition_voice(0, Arc::new(Tone(0.125)), 128)?;
+    s.pull(256)?;
+    // The song plays on it.
+    s.prepare(128, Output::Manual, Registry::default())?;
+    s.command(json!({"op":"play","epoch":0}))?;
+    let song = s.pull(4800)?;
+    assert!(song.iter().any(|x| x[0] > 0.1));
+    assert_eq!(clock(&s), 256 + 4800);
+    // Stopped, the song stays loaded on the open output.
+    s.command(json!({"op":"stop"}))?;
+    assert!(s.prepared());
+    assert_eq!(s.pull(128)?, vec![[0.; 2]; 128]);
+    // Played again, it starts at once.
+    let epoch = s.status()["epoch"].clone();
+    s.command(json!({"op":"play","epoch":epoch}))?;
+    assert_eq!(s.pull(4800)?, song);
+    assert_eq!(clock(&s), 256 + 2 * 4800 + 128);
     Ok(())
 }
 

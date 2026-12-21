@@ -209,6 +209,8 @@ pub(crate) fn visual(e: &Value) -> bool {
         (Some("playlist"), Some("patterns"), 4) => matches!(seg(3), Some("name" | "color")),
         // A track's place in the Playlist and Mixer is only shown.
         (Some("tracks"), Some(id), 3) => id != "backing" && seg(2) == Some("position"),
+        // The face a plugin shows. It sounds the same.
+        (Some("instruments" | "effects"), Some(_), 3) => seg(2) == Some("view"),
         _ => false,
     }
 }

@@ -75,21 +75,6 @@ tool "brighten" ("Open filter cutoff by a multiplier and boost drive") {
     cutoff = clamp(cutoff * mult, 20.0, 18000.0);
     drive = clamp(drive + arg("drive_db", 3.0), 0.0, 24.0);
 }
-
-view "main" ("Warm Sub") {
-    row {
-        group "Filter" {
-            knob cutoff
-            knob res
-            select mode
-        }
-        group "Tone" {
-            knob drive
-            button "brighten" "Brighten"
-            meter peak
-        }
-    }
-}
 "#;
 
 const HEADLESS_FX_CHAIN: &str = r#"
@@ -152,8 +137,7 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
     assert_eq!(compiled_src.manifest.category, PluginCategory::Instrument);
     assert_eq!(compiled_src.manifest.voices, 8);
     assert_eq!(compiled_src.manifest.params.len(), 6);
-    assert_eq!(compiled_src.views.len(), 1);
-    assert_eq!(compiled_src.views[0].id, "main");
+    assert!(compiled_src.bundle.ui.is_none());
     assert!(compiled_src.bundle.redistributable);
     assert!(
         compiled_src.wasm.len() < 10_240,
@@ -318,9 +302,8 @@ fn polyphonic_synth_compiles_fast_renders_notes_tails_tools_views_and_is_determi
 #[test]
 fn headless_effect_tests_biquad_delay_allpass_bypass_bounds_and_core_ref() {
     let out = compile(HEADLESS_FX_CHAIN).expect("Studio Tape & EQ must compile cleanly");
-    // No `view` declared -> headless core, host supplies its separate Stock UI!
-    assert!(out.views.is_empty());
-    assert!(out.bundle.views.is_empty());
+    // No monolithic faceplate attached -> headless core, host supplies its Stock UI!
+    assert!(out.bundle.ui.is_none());
     assert_eq!(out.manifest.category, PluginCategory::Effect);
 
     // Verify CoreRef for non-redistributable installed-core referencing.

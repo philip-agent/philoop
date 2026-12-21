@@ -66,7 +66,8 @@ fn repeated_space_down_cannot_restart_a_queued_play() {
     d.frame(vec![space(true, true)]);
     assert!(!d.app.playing);
     resume.send(()).unwrap();
-    assert!(!d.inspect(|s| s.prepared()));
+    // The Play that Stop overtook never starts.
+    assert_eq!(d.pull(128), vec![[0.; 2]; 128]);
     d.frame(vec![space(false, false)]);
     d.space();
     assert_eq!(d.pull(128)[0][0], 0.25);
