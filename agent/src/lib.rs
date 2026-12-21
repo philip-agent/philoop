@@ -464,25 +464,31 @@ impl Desk {
                     // FILE › Revert to last backup opens a backup as the song
                     // it backs up: that song's title and file, changes unsaved.
                     let revert = cmd.get("revert").filter(|_| op == "open");
+                    let recovering = revert.is_some() || untitled::is_backup(&path);
                     let (title, saved) = match revert {
                         Some(song) => (
                             field(song, "title")?.to_owned(),
                             song["saved_path"].as_str().map(PathBuf::from),
                         ),
-                        None => (title, Some(path)),
+                        None if recovering => (title, None),
+                        None => (title, Some(path.clone())),
                     };
                     let file = saved.clone();
-                    let observed = if revert.is_some() {
-                        saved.as_deref().map(hash).transpose()?
+                    let observed = if recovering {
+                        // A backup carries no authority to replace the file at
+                        // its old name. Only this open song can supply that.
+                        self.saved_stamp.clone().filter(|_| {
+                            saved.is_some() && saved == self.saved && saved.as_ref() != Some(&path)
+                        })
                     } else {
                         Some(stamp)
                     };
                     let mut reply = self.open(ws, saved, Some(title.clone()), cmd, true)?;
                     self.saved_stamp = observed;
                     let digest = reply["song"]["digest"].as_str();
-                    let digest = digest.filter(|_| revert.is_none());
+                    let digest = digest.filter(|_| !recovering);
                     let _ = work.describe(&title, digest, file.as_deref());
-                    if revert.is_some() {
+                    if recovering {
                         reply["reverted"] = json!(true);
                     }
                     self.working = Some(work);
@@ -503,7 +509,12 @@ impl Desk {
                 }
                 // A song's first save makes its own folder, and takes it back
                 // if the save fails.
-                let made = untitled::make_folder(Path::new(field(cmd, "path")?));
+                let requested = Path::new(field(cmd, "path")?);
+                let made = if overwrite {
+                    None
+                } else {
+                    untitled::make_folder(requested)
+                };
                 let saved = target().and_then(|dest| {
                     let observed = if overwrite {
                         ensure!(

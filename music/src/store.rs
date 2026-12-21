@@ -375,6 +375,7 @@ impl Db {
     }
 
     fn write(&mut self, req: &Request) -> Result<()> {
+        let _reservation = crate::workspace::reserve(&self.path.canonicalize()?)?;
         let mut db = self.connect(true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (identity, seq) = head(&tx)?;

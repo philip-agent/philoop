@@ -513,6 +513,32 @@ pub fn retained_inputs(path: &Path) -> Result<Vec<String>> {
     Ok(object(&evidence::pins(&tx)?)?.keys().cloned().collect())
 }
 
+/// Serialize SQLite writers with replacement of the database at this name.
+/// Lock a stable sibling, never the inode that is about to be replaced.
+/// Leave it in place: unlinking after unlock can split Unix waiters across
+/// two inodes. Closing the handle (including process exit) releases the lock.
+pub(crate) fn reserve(path: &Path) -> Result<std::fs::File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".saving");
+    if let Ok(meta) = std::fs::symlink_metadata(&name) {
+        ensure!(
+            meta.is_file() && meta.len() == 0,
+            "Invalid song reservation file"
+        );
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(3); // FILE_SHARE_READ | FILE_SHARE_WRITE, no deletion
+    }
+    let file = options.open(name)?;
+    file.try_lock()
+        .context("Song is being saved. Try again or use Save As.")?;
+    Ok(file)
+}
+
 /// Save a verified snapshot of workspace `src` to `dest`, syncing any pinned
 /// relative files referenced by the snapshot into `dest`'s folder.
 ///
@@ -536,20 +562,6 @@ pub fn save_snapshot(
     graph::editable(dest)?;
     let src_dir = root(&src)?;
     let dest_dir = root(dest)?;
-    // Reserve the name throughout asset staging and replacement. This
-    // sibling is removed on drop, including all ordinary error paths.
-    let _reservation = if overwrite && observed.is_some() {
-        Some(
-            tempfile::Builder::new()
-                .prefix(dest.file_name().context("Missing filename")?)
-                .suffix(".saving")
-                .rand_bytes(0)
-                .tempfile_in(&dest_dir)
-                .context("Song is being saved. Try again or use Save As.")?,
-        )
-    } else {
-        None
-    };
     let check_destination = || -> Result<()> {
         if let Some(expected) = observed {
             ensure!(
@@ -560,6 +572,11 @@ pub fn save_snapshot(
         Ok(())
     };
     check_destination()?;
+    let _reservation = if overwrite {
+        Some(reserve(dest)?)
+    } else {
+        None
+    };
     if overwrite {
         no_sidecars(dest)?;
         match std::fs::symlink_metadata(dest) {
@@ -713,6 +730,7 @@ fn save(
     // Detect a path replacement during preflight/render, even on a
     // retained asset. Re-read through the same immutable file pins.
     check_files(&v["project"], &root(path)?, &v["files"])?;
+    let _reservation = reserve(&path.canonicalize()?)?;
     let mut db = connect(path, true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure!(token(&tx)? == r["expected"], "stale workspace token");

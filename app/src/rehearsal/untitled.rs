@@ -474,6 +474,17 @@ fn revert_keeps_a_saved_songs_file_and_asks_before_losing_changes() {
         philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
         json!([[0, 120]])
     );
+    edit_bpm(&mut d, 115);
+    std::fs::remove_file(&groove).unwrap();
+    d.app.probes.save_path = Some(groove.clone());
+    d.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+    d.wait(|a| !a.saving && !a.bridge.unsettled());
+    d.check();
+    assert!(!d.app.dirty());
+    assert_eq!(
+        philoop::snapshot(&groove, None).unwrap()["score"]["tempo"],
+        json!([[0, 115]])
+    );
 }
 
 #[test]

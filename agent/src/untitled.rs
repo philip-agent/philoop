@@ -321,6 +321,23 @@ fn backup(name: &str) -> Option<(&str, NaiveDateTime, u32)> {
     Some((title, at, n))
 }
 
+/// Opening a dated backup directly (for example after losing the original)
+/// also recovers an unsaved copy. Never make the backup itself a Save target.
+pub(crate) fn is_backup(path: &Path) -> bool {
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    folder
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name.eq_ignore_ascii_case("Backup"))
+        && folder
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(backup)
+            .is_some_and(|(title, _, _)| path.file_stem() == Some(title.as_ref()))
+}
+
 /// The newest backup of the song titled `title`, as FL Studio's FILE ›
 /// Revert to last backup finds it.
 pub fn last_backup(backups: &Path, title: &str) -> Option<PathBuf> {

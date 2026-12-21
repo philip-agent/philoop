@@ -2344,3 +2344,233 @@ fn noisy_native_probe_leaves_both_protocols_usable() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn backup_never_adopts_an_unverified_destination() -> Result<()> {
+    use philoop_agent::Desk;
+    use std::fs;
+    for continuing in [false, true] {
+        for case in [
+            "peer",
+            "replacement",
+            "same",
+            "missing",
+            "renamed",
+            "deleted_after",
+            "other",
+        ] {
+            let dir = tempfile::tempdir()?;
+            let song = dir.path().join("song.phlp");
+            let backup = dir.path().join("backup.phlp");
+            let copy = dir.path().join("copy.phlp");
+            let work = dir.path().join("work");
+            let mut peer = Desk::default();
+            Desk::default().request(&json!({"op":"new","path":backup,"bpm":120}), false)?;
+            let bytes = fs::read(&backup)?;
+            let initial = peer.request(&json!({"op":"new","path":song,"bpm":100}), false)?;
+            let mut desk = Desk::default();
+            let original_path = song.canonicalize()?;
+            if continuing {
+                desk.request(&json!({"op":"open","path":song,"work_root":work}), true)?;
+            }
+            match case {
+                "missing" => fs::remove_file(&song)?,
+                "renamed" => fs::rename(&song, dir.path().join("moved.phlp"))?,
+                "peer" => {
+                    peer.request(
+                        &json!({"op":"tempo","token":initial["token"],"bpm":135}),
+                        false,
+                    )?;
+                }
+                "replacement" => fs::write(&song, b"unrelated")?,
+                "other" => {
+                    fs::copy(&song, &copy)?;
+                }
+                _ => {}
+            }
+            let target = if case == "other" { &copy } else { &song };
+            let old_name = if case == "other" {
+                target.canonicalize()?
+            } else {
+                original_path
+            };
+            let opened = desk.request(
+                &json!({
+                    "op":"open", "path":backup, "work_root":work,
+                    "revert":{"title":"song","saved_path":old_name}
+                }),
+                true,
+            )?;
+            assert_eq!(opened["reverted"], true);
+            assert_ne!(desk.path()?, backup.canonicalize()?);
+            let view = desk.request(&json!({"op":"inspect"}), false)?;
+            assert_eq!(view["score"]["tempo"], json!([[0, 120]]));
+            if case == "deleted_after" {
+                fs::remove_file(target)?;
+            }
+            let before = fs::read(target).ok();
+            let mut save =
+                json!({"op":"save_song","overwrite":true,"path":target,"token":view["token"]});
+            let result = desk.request(&save, true);
+            let verified = continuing && case == "same";
+            assert_eq!(
+                result.is_ok(),
+                verified,
+                "continuing={continuing} {case} {result:?}"
+            );
+            if !verified {
+                assert_eq!(fs::read(target).ok(), before);
+                save["overwrite"] = json!(false);
+                if before.is_some() {
+                    assert!(desk.request(&save, true).is_err());
+                    save["path"] = json!(dir.path().join("new.phlp"));
+                }
+                desk.request(&save, true)?;
+            }
+            let reopened = peer.request(&json!({"op":"open","path":save["path"]}), false)?;
+            assert_eq!(reopened["digest"], view["digest"]);
+            assert_eq!(bytes, fs::read(backup)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn save_reservation_releases_after_exit_and_excludes_writers() -> Result<()> {
+    use philoop_agent::Desk;
+    use std::fs;
+    // Exit with a live OS lock, bypassing Rust destructors in the child.
+    const CHILD: &str = "PHILOOP_TEST_INTERRUPTED_SAVE";
+    if let Some(marker) = std::env::var_os(CHILD) {
+        let held = fs::File::create_new(marker)?;
+        held.try_lock()?;
+        std::process::exit(73);
+    }
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("song.phlp");
+    let marker = path.with_extension("phlp.saving");
+    let mut agent = Desk::default();
+    let start = agent.request(&json!({"op":"new","path":path}), false)?;
+    let mut desk = Desk::default();
+    desk.request(
+        &json!({"op":"open","path":path,"work_root":d.path().join("work")}),
+        true,
+    )?;
+    let save = json!({"op":"save_song","path":path,"overwrite":true,"token":start["token"]});
+    let bytes = fs::read(&path)?;
+    let child = philoop_engine::helper(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "save_reservation_releases_after_exit_and_excludes_writers",
+        ])
+        .env(CHILD, &marker)
+        .status()?;
+    assert_eq!(child.code(), Some(73));
+    desk.request(&save, true)?;
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&marker)?;
+    locked.try_lock()?;
+    let saved = fs::read(&path)?;
+    assert!(desk.request(&save, true).is_err());
+    let edit = json!({"op":"tempo","token":start["token"],"bpm":135});
+    assert!(agent.request(&edit, false).is_err());
+    assert_eq!(saved, fs::read(&path)?);
+    drop(locked);
+    for suffix in ["phlp-journal", "phlp-wal", "phlp-shm"] {
+        let journal = path.with_extension(suffix);
+        fs::write(&journal, b"pending")?;
+        assert!(desk.request(&save, true).is_err());
+        assert_eq!(fs::read(&journal)?, b"pending");
+        fs::remove_file(journal)?;
+    }
+    desk.request(&save, true)?;
+    agent.request(&edit, false)?;
+    assert!(desk.request(&save, true).is_err());
+    assert_ne!(bytes, fs::read(path)?);
+    Ok(())
+}
+
+#[test]
+fn desktop_save_races_an_agent_or_a_new_file_without_overwriting_the_winner() -> Result<()> {
+    use philoop_agent::Desk;
+    for create in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("song.phlp");
+        let mut peer = Desk::default();
+        let original = peer.request(&json!({"op":"new","path":path}), false)?;
+        let mut desktop = Desk::default();
+        desktop.request(
+            &json!({"op":"open","path":path,"work_root":dir.path().join("work")}),
+            true,
+        )?;
+        let edited = desktop.request(
+            &json!({"op":"tempo","token":original["token"],"bpm":120}),
+            false,
+        )?;
+        if create {
+            std::fs::remove_file(&path)?;
+        }
+        let cmd = if create {
+            json!({"op":"new","path":path,"bpm":135})
+        } else {
+            json!({"op":"tempo","token":original["token"],"bpm":135})
+        };
+        let barrier = std::sync::Barrier::new(2);
+        let (ours, theirs) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                barrier.wait();
+                peer.request(&cmd, false).is_ok()
+            });
+            barrier.wait();
+            let ours = desktop.request(
+                &json!({"op":"save_song","path":path,"token":edited["token"],"overwrite":!create}),
+                true,
+            );
+            (ours.is_ok(), other.join().unwrap())
+        });
+        assert_ne!(ours, theirs);
+        let winner = if ours { 120 } else { 135 };
+        assert_eq!(
+            philoop_agent::snapshot(&path, None)?["score"]["tempo"],
+            json!([[0, winner]])
+        );
+        assert_eq!(
+            philoop_agent::snapshot(desktop.path()?, None)?["digest"],
+            edited["digest"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn directly_opening_an_autosave_never_targets_the_backup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir
+        .path()
+        .join("Backup")
+        .join("Groove (autosaved on 12-19-2026 at 9h05)_2");
+    std::fs::create_dir_all(&folder)?;
+    let backup = folder.join("Groove.phlp");
+    let mut desk = philoop_agent::Desk::default();
+    desk.request(&json!({"op":"new","path":backup,"bpm":100}), false)?;
+    let bytes = std::fs::read(&backup)?;
+    let opened = desk.request(
+        &json!({"op":"open","path":backup,"work_root":dir.path().join("work")}),
+        true,
+    )?;
+    assert!(opened["song"]["saved_path"].is_null());
+    assert_eq!(opened["reverted"], true);
+    let edit = desk.request(
+        &json!({"op":"tempo","bpm":120,"token":opened["song"]["token"]}),
+        false,
+    )?;
+    let mut save = json!({"op":"save_song","path":backup,"overwrite":true,"token":edit["token"]});
+    assert!(desk.request(&save, true).is_err());
+    save["path"] = json!(dir.path().join("recovered.phlp"));
+    save["overwrite"] = json!(false);
+    desk.request(&save, true)?;
+    assert_eq!(std::fs::read(&backup)?, bytes);
+    Ok(())
+}
