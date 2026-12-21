@@ -520,10 +520,46 @@ pub fn retained_inputs(path: &Path) -> Result<Vec<String>> {
 /// When `overwrite` is false, refuses an occupied destination. When true,
 /// atomically replaces `dest`.
 pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) -> Result<Value> {
+    save_snapshot(src, dest, overwrite, shared, None).map(|(view, _)| view)
+}
+
+/// A desktop overwrite compares the complete database observed at Open or
+/// the previous Save. A score digest alone cannot identify divergent history.
+pub fn save_snapshot(
+    src: &Path,
+    dest: &Path,
+    overwrite: bool,
+    shared: bool,
+    observed: Option<&str>,
+) -> Result<(Value, String)> {
     let src = src.canonicalize()?;
     graph::editable(dest)?;
     let src_dir = root(&src)?;
     let dest_dir = root(dest)?;
+    // Reserve the name throughout asset staging and replacement. This
+    // sibling is removed on drop, including all ordinary error paths.
+    let _reservation = if overwrite && observed.is_some() {
+        Some(
+            tempfile::Builder::new()
+                .prefix(dest.file_name().context("Missing filename")?)
+                .suffix(".saving")
+                .rand_bytes(0)
+                .tempfile_in(&dest_dir)
+                .context("Song is being saved. Try again or use Save As.")?,
+        )
+    } else {
+        None
+    };
+    let check_destination = || -> Result<()> {
+        if let Some(expected) = observed {
+            ensure!(
+                philoop_engine::batch::sha(dest).is_ok_and(|digest| digest == expected),
+                "The saved song changed. Your working copy is intact. Use Save As."
+            );
+        }
+        Ok(())
+    };
+    check_destination()?;
     if overwrite {
         no_sidecars(dest)?;
         match std::fs::symlink_metadata(dest) {
@@ -555,7 +591,7 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
     // Verify the snapshot and read every pinned asset it knows about.
     let mut created_files: Vec<PathBuf> = vec![];
     let mut created_dirs: Vec<PathBuf> = vec![];
-    let sync = (|| -> Result<Value> {
+    let sync = (|| -> Result<(Value, String)> {
         {
             let mut snap_db = open_database(&snap, false)?;
             let tx = snap_db.transaction()?;
@@ -635,14 +671,16 @@ pub fn save_workspace(src: &Path, dest: &Path, overwrite: bool, shared: bool) ->
         staged.flush()?;
         staged.as_file().sync_all()?;
         let verified = read(staged.path(), 0)?.0;
+        let stamp = philoop_engine::batch::sha(staged.path())?;
         if overwrite {
             no_sidecars(dest)?;
+            check_destination()?;
             staged.persist(dest)?;
         } else {
             vacant_workspace(dest)?;
             staged.persist_noclobber(dest)?;
         }
-        Ok(verified)
+        Ok((verified, stamp))
     })();
     if let Err(e) = sync {
         for file in created_files.into_iter().rev() {

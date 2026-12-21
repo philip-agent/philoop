@@ -323,6 +323,7 @@ pub struct Desk {
     /// The saved song a desktop working copy stands for. Sounds brought in
     /// take names its folder doesn't use yet.
     saved: Option<PathBuf>,
+    saved_stamp: Option<String>,
     listener: Option<listen::Listener>,
     working: Option<untitled::Working>,
 }
@@ -379,6 +380,7 @@ impl Desk {
         self.retire_monitor(&mut response);
         self.path = Some(path);
         self.saved = saved_path;
+        self.saved_stamp = None;
         self.listener = None;
         Ok(response)
     }
@@ -450,7 +452,12 @@ impl Desk {
                         .to_string_lossy()
                         .into_owned();
                     let ws = work.dir().join(file_name);
+                    let stamp = hash(&path)?;
                     music::save_workspace(&path, &ws, false, false)?;
+                    ensure!(
+                        stamp == hash(&path)?,
+                        "Song changed while opening. Try again."
+                    );
                     // FILE › Revert to last backup opens a backup as the song
                     // it backs up: that song's title and file, changes unsaved.
                     let revert = cmd.get("revert").filter(|_| op == "open");
@@ -462,7 +469,13 @@ impl Desk {
                         None => (title, Some(path)),
                     };
                     let file = saved.clone();
+                    let observed = if revert.is_some() {
+                        saved.as_deref().map(hash).transpose()?
+                    } else {
+                        Some(stamp)
+                    };
                     let mut reply = self.open(ws, saved, Some(title.clone()), cmd, true)?;
+                    self.saved_stamp = observed;
                     let digest = reply["song"]["digest"].as_str();
                     let digest = digest.filter(|_| revert.is_none());
                     let _ = work.describe(&title, digest, file.as_deref());
@@ -488,12 +501,30 @@ impl Desk {
                 // A song's first save makes its own folder, and takes it back
                 // if the save fails.
                 let made = untitled::make_folder(Path::new(field(cmd, "path")?));
-                let saved = target()
-                    .and_then(|dest| Ok((untitled::save(self.path()?, &dest, overwrite)?, dest)));
+                let saved = target().and_then(|dest| {
+                    let observed = if overwrite {
+                        ensure!(
+                            self.saved.as_ref() == Some(&dest),
+                            "Use Save As for another song"
+                        );
+                        Some(
+                            self.saved_stamp
+                                .as_deref()
+                                .context("Use Save As for a new song")?,
+                        )
+                    } else {
+                        None
+                    };
+                    Ok((
+                        untitled::save_observed(self.path()?, &dest, overwrite, observed)?,
+                        dest,
+                    ))
+                });
                 if let (Err(_), Some(folder)) = (&saved, &made) {
                     let _ = fs::remove_dir(folder);
                 }
-                let (saved, dest) = saved?;
+                let ((saved, stamp), dest) = saved?;
+                self.saved_stamp = Some(stamp);
                 self.saved = Some(dest.clone());
                 let title = dest
                     .file_stem()

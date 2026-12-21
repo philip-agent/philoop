@@ -363,6 +363,15 @@ fn prune(backups: &Path, keep: usize) {
 /// `dest` (for saving an already-named song). When false, refuses an
 /// occupied destination without touching anything.
 pub fn save(working: &Path, dest: &Path, overwrite: bool) -> Result<Value> {
+    save_observed(working, dest, overwrite, None).map(|(view, _)| view)
+}
+
+pub(crate) fn save_observed(
+    working: &Path,
+    dest: &Path,
+    overwrite: bool,
+    observed: Option<&str>,
+) -> Result<(Value, String)> {
     let working = working.canonicalize()?;
     let work_dir = working.parent().context("Missing working folder")?;
     let name = dest
@@ -380,7 +389,7 @@ pub fn save(working: &Path, dest: &Path, overwrite: bool) -> Result<Value> {
         "Choose a folder outside Philoop's working directory"
     );
     let dest = target_dir.join(format!("{name}.{EXTENSION}"));
-    music::save_workspace(&working, &dest, overwrite, true)
+    music::save_snapshot(&working, &dest, overwrite, true, observed)
 }
 
 /// Windows can hold a file a moment after its last use, for example while

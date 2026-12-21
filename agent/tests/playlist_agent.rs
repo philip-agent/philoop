@@ -2218,3 +2218,53 @@ fn preset_requests_validate_every_field_before_writing() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn desktop_save_refuses_a_divergent_history_at_the_same_sequence() -> Result<()> {
+    use philoop_agent::Desk;
+    for _ in 0..3 {
+        let dir = tempfile::tempdir()?;
+        let song = dir.path().join("test.phlp");
+        let mut client = Caller::start(false)?;
+        client.call(json!({"op":"new","path":song}))?;
+        let prepare = |bpm| -> Result<_> {
+            let mut desk = Desk::default();
+            desk.request(
+                &json!({"op":"open","path":song,"work_root":dir.path().join("work")}),
+                true,
+            )?;
+            let start = desk.request(&json!({"op":"inspect"}), false)?;
+            let edit = desk.request(
+                &json!({"op":"tempo","token":start["token"],"bpm":bpm}),
+                false,
+            )?;
+            Ok((desk, edit))
+        };
+        let (mut first, a) = prepare(110)?;
+        let (mut second, b) = prepare(120)?;
+        assert_eq!(a["token"], b["token"]);
+        let save = json!({"op":"save_song","token":a["token"],"overwrite":true,"path":song});
+        first.request(&save, true)?;
+        let seen = client.call(json!({"op":"inspect"}))?;
+        let disk = std::fs::read(&song)?;
+        assert!(second.request(&save, true).is_err());
+        assert_eq!(disk, std::fs::read(&song)?);
+        assert_eq!(
+            second.request(&json!({"op":"inspect"}), false)?["digest"],
+            b["digest"]
+        );
+        let copy = dir.path().join("copy.phlp");
+        second.request(
+            &json!({"op":"save_song","token":b["token"],"path":copy}),
+            true,
+        )?;
+        let reversed =
+            client.call(json!({"op":"reverse_edit","token":seen["token"],"target":a["token"]}))?;
+        assert_eq!(reversed["score"]["tempo"], json!([[0, 140]]));
+        assert_eq!(
+            client.call(json!({"op":"open","path":copy}))?["digest"],
+            b["digest"]
+        );
+    }
+    Ok(())
+}
