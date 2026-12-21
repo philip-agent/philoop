@@ -348,7 +348,8 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
         v["score"]["playlist"]["samplers"]["sampler"],
         json!({"take":"Clap 2","frames":4800})
     );
-    // A bus, and the bass's name, fader, pan and output to it as one edit.
+    // A bus, and the bass's name, fader, pan and output to it as one edit:
+    // the bass becomes its first member.
     let v = gesture(
         &mut mcp,
         r,
@@ -366,7 +367,7 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     assert_eq!(seen["token"], v["token"]);
     assert_eq!(
         seen["score"]["tracks"]["sub-bass"],
-        json!({"kind":"instrument","name":"Bass","position":2,"gain":0.8,"pan":-0.5,"output":"low-end"})
+        json!({"kind":"instrument","name":"Bass","position":0,"gain":0.8,"pan":-0.5,"output":"low-end"})
     );
     // The same values again change nothing.
     let same = mcp.call(
@@ -555,7 +556,8 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     assert!(v["score"]["tracks"].get("clap").is_none());
     assert!(v["score"]["playlist"]["samplers"].get("clap").is_none());
     assert!(v["score"]["takes"]["Clap"].is_string());
-    assert_eq!(v["score"]["tracks"]["sub-bass"]["position"], 1);
+    assert_eq!(v["score"]["tracks"]["kick"]["position"], 1);
+    assert_eq!(v["score"]["tracks"]["sub-bass"]["position"], 0);
     // A recording lands on a new audio track named after it at the end,
     // and the next one on that track.
     let v = gesture(&mut mcp, r, json!({"op":"import","path":wav,"start":0}), &v)?;
@@ -565,7 +567,7 @@ fn cli_and_mcp_build_a_song_from_the_empty_project() -> Result<()> {
     );
     assert_eq!(
         v["score"]["tracks"]["clap"],
-        json!({"kind":"audio","name":"Clap","position":4})
+        json!({"kind":"audio","name":"Clap","position":3})
     );
     assert_eq!(
         v["score"]["clips"]["clap"],
@@ -1761,7 +1763,8 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
         &v,
     )?;
     assert_eq!(tracks(&v)["backing"]["eq"][0]["db"], -3.0);
-    // Every strip field, the instrument track's own, and a reset.
+    // Every strip field, the instrument track's own, and a reset. Pad is
+    // third on the top level, after Drums and Keys.
     let v = t.go(
         json!({"op":"track","track":"pad","mute":true,"stereo_sep":0.5,"swap_stereo":true,
             "invert_phase":true,"delay_samples":64,"fx_enabled":false,"separator":true,"color":"#3366CC"}),
@@ -1769,7 +1772,7 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     )?;
     assert_eq!(
         tracks(&v)["pad"],
-        json!({"kind":"instrument","name":"Pad","position":5,"gain":created["score"]["tracks"]["pad"]["gain"],
+        json!({"kind":"instrument","name":"Pad","position":2,"gain":created["score"]["tracks"]["pad"]["gain"],
             "pan":-0.12,"mute":true,"stereo_sep":0.5,"swap_stereo":true,"invert_phase":true,"delay_samples":64,
             "fx_enabled":false,"separator":true,"color":"#3366CC"})
     );
@@ -1782,7 +1785,7 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
     let v = t.go(json!({"op":"track","track":"pad","reset":true}), &v)?;
     assert_eq!(
         tracks(&v)["pad"],
-        json!({"kind":"instrument","name":"Pad","position":5,"separator":true,"color":"#3366CC"})
+        json!({"kind":"instrument","name":"Pad","position":2,"separator":true,"color":"#3366CC"})
     );
     let v = t.go(
         json!({"op":"track","track":"master","gain":0.9,"pan":0.1,"color":"#101010","stereo_sep":0.2}),
@@ -2025,5 +2028,134 @@ fn every_track_and_clip_operation_works_through_cli_and_mcp() -> Result<()> {
         assert_eq!(back["score"][key], created["score"][key], "{key}");
     }
     assert!(t.fresh(&path, &back, 8 * BAR)? == original);
+    Ok(())
+}
+
+/// Each track in display order as `bus/track:position`, or `track:position`
+/// on the top level.
+fn places(v: &Value) -> Vec<String> {
+    philoop_music::playlist::track_order(&v["score"])
+        .unwrap()
+        .into_iter()
+        .map(|(id, row)| {
+            let parent = row.output.map(|bus| format!("{bus}/")).unwrap_or_default();
+            format!("{parent}{id}:{}", row.position)
+        })
+        .collect()
+}
+
+/// Tracks nest under the bus they output to, through CLI and MCP in turn.
+/// Ctrl+G, an Output change, a move into a bus and back out, a fold and
+/// deleting a bus each make one edit that places and routes together. A
+/// soloed bus hears the track moved into it, live as a fresh render, and
+/// Undo and reversals put every place and output back.
+#[test]
+fn tracks_nest_under_their_bus_through_cli_and_mcp() -> Result<()> {
+    const BAR: u64 = 96000;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("nest.phlp");
+    fixture::create(&path)?;
+    let mut cli = Caller::start(false)?;
+    let mcp = Caller::start(true)?;
+    let created = cli.call(json!({"op":"open","path":path}))?;
+    let mut t = Turns {
+        clients: [mcp, cli],
+        step: 0,
+        receipts: vec![],
+    };
+    t.clients[0].call(json!({"op":"open","path":path}))?;
+    let original = t.fresh(&path, &created, 4 * BAR)?;
+    // Ctrl+G on Hat and Snare: a bus at Snare's place holding both, in
+    // their order.
+    let v = t.go(
+        json!({"op":"group_tracks","tracks":["hat","snare"],"name":"Drums"}),
+        &created,
+    )?;
+    assert_eq!(v["id"], "drums");
+    assert_eq!(
+        places(&v),
+        [
+            "kick:0",
+            "drums:1",
+            "drums/snare:0",
+            "drums/hat:1",
+            "keys:2",
+            "pad:3",
+            "bass:4",
+            "pluck:5"
+        ]
+    );
+    // Drums as Kick's Output makes it the last member.
+    let v = t.go(json!({"op":"track","track":"kick","output":"drums"}), &v)?;
+    let grouped = [
+        "drums:0",
+        "drums/snare:0",
+        "drums/hat:1",
+        "drums/kick:2",
+        "keys:1",
+        "pad:2",
+        "bass:3",
+        "pluck:4",
+    ];
+    assert_eq!(places(&v), grouped);
+    // With Drums soloed Keys is silent, until it moves into Drums, before
+    // Snare on row 1.
+    let v = t.go(json!({"op":"solo","tracks":["drums"]}), &v)?;
+    let drums = t.fresh(&path, &v, 4 * BAR)?;
+    let v = t.go(json!({"op":"move_track","track":"keys","to":1}), &v)?;
+    assert_eq!(
+        places(&v),
+        [
+            "drums:0",
+            "drums/keys:0",
+            "drums/snare:1",
+            "drums/hat:2",
+            "drums/kick:3",
+            "pad:1",
+            "bass:2",
+            "pluck:3"
+        ]
+    );
+    assert!(t.fresh(&path, &v, 4 * BAR)? != drums);
+    // Master as its Output takes it back out, right after Drums.
+    let v = t.go(json!({"op":"track","track":"keys","output":"master"}), &v)?;
+    assert_eq!(places(&v), grouped);
+    assert!(t.fresh(&path, &v, 4 * BAR)? == drums);
+    let v = t.go(json!({"op":"solo","tracks":[]}), &v)?;
+    // A fold only shows. Only a bus folds.
+    let v = t.go(json!({"op":"track","track":"drums","folded":true}), &v)?;
+    assert_eq!(v["score"]["tracks"]["drums"]["folded"], true);
+    for client in &mut t.clients {
+        let refused =
+            client.call(json!({"op":"track","token":v["token"],"track":"keys","folded":true}));
+        let error = format!("{:#}", refused.unwrap_err());
+        assert!(error.contains("Only a bus folds"), "{error}");
+    }
+    // Deleting Drums leaves its members on Master in its place, heard as
+    // the song was.
+    let before = v.clone();
+    let v = t.go(json!({"op":"delete_track","track":"drums"}), &v)?;
+    assert_eq!(
+        places(&v),
+        ["snare:0", "hat:1", "kick:2", "keys:3", "pad:4", "bass:5", "pluck:6"]
+    );
+    assert!(t.fresh(&path, &v, 4 * BAR)? == original);
+    // A checked Undo brings the bus back, folded, its members in place.
+    let undo =
+        t.clients[1].call(json!({"op":"undo","token":v["token"],"checked":before["digest"]}))?;
+    assert_eq!(undo["score"], before["score"]);
+    // Every other gesture reverses on its own, back to the test song.
+    let last = t.receipts.pop().context("no gestures")?;
+    assert_eq!(last, v["edit_token"]);
+    let mut head = undo["token"].clone();
+    for (i, receipt) in t.receipts.iter().rev().enumerate() {
+        head = t.clients[i % 2].call(json!({"op":"reverse_edit","token":head,"target":receipt}))?
+            ["token"]
+            .clone();
+    }
+    let back = t.clients[0].call(json!({"op":"inspect"}))?;
+    assert_eq!(back["token"], head);
+    assert_eq!(back["score"]["tracks"], created["score"]["tracks"]);
+    assert!(t.fresh(&path, &back, 4 * BAR)? == original);
     Ok(())
 }

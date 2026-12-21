@@ -101,12 +101,17 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         .filter(|k| *k != "backing")
         .collect();
     if playlist {
-        // Like the Mixer: Master, then the tracks top to bottom.
+        // Like the Mixer: Master, then the tracks top to bottom, each bus
+        // followed by its members.
+        let order: HashMap<String, usize> = music::playlist::track_order(score)
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id, i))
+            .collect();
         names.sort_by_key(|id| {
             (
-                score["tracks"][*id]["position"]
-                    .as_u64()
-                    .unwrap_or(u64::MAX),
+                order.get(*id).copied().unwrap_or(usize::MAX),
                 id.to_string(),
             )
         });
@@ -421,9 +426,20 @@ pub struct TrackView {
     pub id: String,
     pub kind: Kind,
     pub name: String,
-    /// Its 0-based place, top to bottom on the Playlist and left to right
-    /// after Master in the Mixer, which numbers it `index + 1`.
+    /// Its 0-based place in display order, the tree the outputs make: top
+    /// to bottom on the Playlist and left to right after Master in the
+    /// Mixer, which numbers it `index + 1`. Its row and strip are indented
+    /// `depth` steps.
     pub index: usize,
+    /// 0 on the top level, one more inside each bus.
+    pub depth: usize,
+    /// The bus it outputs to and shows under, `None` on the top level.
+    pub parent: Option<String>,
+    /// A bus whose members, and theirs, the Playlist and Mixer hide.
+    pub folded: bool,
+    /// How many tracks output to it directly. A bus with members has a fold
+    /// arrow.
+    pub members: usize,
     /// An instrument track's instrument. Audio and bus tracks have none.
     pub instrument: Option<InstrumentView>,
     pub solo: bool,
@@ -569,16 +585,16 @@ impl PlaylistView {
     pub fn new(clock: &music::Clock, score: &Value) -> Result<Self> {
         let list = Playlist::read(score)?;
         let bar = music::Meter::read(score)?.bar();
-        let order = music::playlist::track_order(score)?;
-        let index: HashMap<&str, usize> = order
+        let tree = music::playlist::track_tree(score)?;
+        let index: HashMap<&str, usize> = tree
             .iter()
             .enumerate()
-            .map(|(i, (id, _))| (id.as_str(), i))
+            .map(|(i, row)| (row.id.as_str(), i))
             .collect();
         let place = |id: &str| index.get(id).copied().unwrap_or(usize::MAX);
         let name = |id: &str| -> String {
             match index.get(id) {
-                Some(&i) => order[i].1.name.clone(),
+                Some(&i) => tree[i].track.name.clone(),
                 None if id == "backing" => "Master".into(),
                 None => id.to_owned(),
             }
@@ -635,7 +651,8 @@ impl PlaylistView {
             master: strip("backing"),
             ..Default::default()
         };
-        for (i, (id, t)) in order.iter().enumerate() {
+        for (i, row) in tree.iter().enumerate() {
+            let (id, t) = (&row.id, &row.track);
             let output = t.output.clone().unwrap_or_else(|| "backing".into());
             let mut sends: Vec<SendView> = t
                 .sends
@@ -653,6 +670,10 @@ impl PlaylistView {
                 kind: t.kind,
                 name: t.name.clone(),
                 index: i,
+                depth: row.depth,
+                parent: row.parent.clone(),
+                folded: t.folded,
+                members: row.members,
                 instrument: (t.kind == Kind::Instrument).then(|| instrument(score, &list, id)),
                 solo: t.solo,
                 heard: !silenced.contains(id),
@@ -858,8 +879,9 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
     });
     let clock = music::Clock::new(48000, u64::MAX, &score)?;
     let view = PlaylistView::new(&clock, &score)?;
-    // Top to bottom, each with its kind, output and whether a solo leaves
-    // it audible: the soloed Kick and the bus it plays into.
+    // Top to bottom, Kick and Keys under Drums, the bus they play into,
+    // each with its kind, output and whether a solo leaves it audible: the
+    // soloed Kick and Drums.
     let rows: Vec<_> = view
         .tracks
         .iter()
@@ -877,9 +899,9 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
     assert_eq!(
         rows,
         [
-            ("kick", Kind::Instrument, 0, "drums", "Drums", true),
-            ("keys", Kind::Instrument, 1, "drums", "Drums", false),
-            ("drums", Kind::Bus, 2, "backing", "Master", true),
+            ("drums", Kind::Bus, 0, "backing", "Master", true),
+            ("kick", Kind::Instrument, 1, "drums", "Drums", true),
+            ("keys", Kind::Instrument, 2, "drums", "Drums", false),
             ("verb", Kind::Bus, 3, "backing", "Master", false),
             ("loops", Kind::Audio, 4, "backing", "Master", false),
             ("lead", Kind::Instrument, 5, "backing", "Master", false),
@@ -897,15 +919,15 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
     assert_eq!(
         labels,
         [
+            None,
             Some(("Sampler", true, Some("Kick"), true)),
             Some(("Keys", false, None, true)),
-            None,
             None,
             None,
             Some(("PACT instrument", false, None, true)),
         ]
     );
-    let keys = &view.tracks[1];
+    let keys = &view.tracks[2];
     assert_eq!(
         keys.sends,
         [SendView {
@@ -928,8 +950,8 @@ fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result
     );
     assert_eq!(view.tracks[5].cut_self, Some(2));
     // A bus lists what plays into it, and Master every track into Master.
-    assert_eq!(view.tracks[2].strip.gain, 0.5);
-    assert_eq!(view.tracks[2].strip.inputs, ["kick", "keys"]);
+    assert_eq!(view.tracks[0].strip.gain, 0.5);
+    assert_eq!(view.tracks[0].strip.inputs, ["kick", "keys"]);
     assert_eq!(view.tracks[3].strip.inputs, ["keys"]);
     assert!(view.tracks[4].strip.mute);
     assert_eq!(view.master.gain, 0.9);
@@ -1015,5 +1037,110 @@ fn song_projection_preserves_native_instrument_label() -> Result<()> {
         projected["pages"]["tracks"][0]["instrument"]["missing"],
         false
     );
+    Ok(())
+}
+
+#[test]
+fn the_playlist_view_nests_tracks_under_their_bus() -> Result<()> {
+    // Drums, folded, holds Kick and the Snares bus, which holds Snare. Keys
+    // and Verb are on Master, and Verb only receives Keys' send.
+    let score = json!({
+        "tempo":[[0,120]],
+        "tracks":{
+            "keys":{"kind":"instrument","name":"Keys","position":0,"sends":{"verb":0.5}},
+            "drums":{"kind":"bus","name":"Drums","position":1,"folded":true},
+            "kick":{"kind":"instrument","name":"Kick","position":0,"output":"drums"},
+            "snares":{"kind":"bus","name":"Snares","position":1,"output":"drums"},
+            "snare":{"kind":"instrument","name":"Snare","position":0,"output":"snares"},
+            "verb":{"kind":"bus","name":"Verb","position":2}
+        },
+        "playlist":{
+            "samplers":{"keys":{},"kick":{},"snare":{}},
+            "patterns":{},
+            "placements":{},
+            "markers":{}
+        }
+    });
+    let clock = music::Clock::new(48000, u64::MAX, &score)?;
+    let view = PlaylistView::new(&clock, &score)?;
+    let json = serde_json::to_value(&view)?;
+    // The tree, top to bottom: each bus followed by its members, one step
+    // deeper, with how many members it has directly.
+    let rows: Vec<Value> = json["tracks"]
+        .as_array()
+        .context("tracks")?
+        .iter()
+        .map(|t| {
+            json!([
+                t["id"],
+                t["index"],
+                t["depth"],
+                t["parent"],
+                t["folded"],
+                t["members"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            json!(["keys", 0, 0, null, false, 0]),
+            json!(["drums", 1, 0, null, true, 2]),
+            json!(["kick", 2, 1, "drums", false, 0]),
+            json!(["snares", 3, 1, "drums", false, 1]),
+            json!(["snare", 4, 2, "snares", false, 0]),
+            json!(["verb", 5, 0, null, false, 0]),
+        ]
+    );
+    // Strips list what plays into them in that order.
+    assert_eq!(
+        json["tracks"][1]["strip"]["inputs"],
+        json!(["kick", "snares"])
+    );
+    assert_eq!(json["tracks"][5]["strip"]["inputs"], json!(["keys"]));
+    assert_eq!(json["master"]["inputs"], json!(["keys", "drums", "verb"]));
+    // The desktop reads the same projection back.
+    let read: PlaylistView = serde_json::from_value(json)?;
+    assert_eq!(read, view);
+    Ok(())
+}
+
+#[test]
+fn the_song_rows_follow_the_tree_after_master() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("nest.phlp");
+    // Kick sits in Drums. Its position counts among Drums' members.
+    let view = music::project(
+        &path,
+        json!({
+            "op": "create",
+            "rate": 48000,
+            "files": {},
+            "score": {
+                "tempo": [[0, 120]],
+                "tracks": {
+                    "keys": {"kind": "instrument", "name": "Keys", "position": 0},
+                    "drums": {"kind": "bus", "name": "Drums", "position": 1},
+                    "kick": {"kind": "instrument", "name": "Kick", "position": 0, "output": "drums"},
+                    "pad": {"kind": "instrument", "name": "Pad", "position": 2}
+                },
+                "playlist": {
+                    "samplers": {"keys": {}, "kick": {}, "pad": {}},
+                    "patterns": {},
+                    "placements": {},
+                    "markers": {}
+                }
+            }
+        }),
+    )?;
+    let projected = song(&path, &view)?;
+    let rows: Vec<&str> = projected["tracks"]
+        .as_array()
+        .context("rows")?
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(rows, ["backing", "keys", "drums", "kick", "pad"]);
     Ok(())
 }

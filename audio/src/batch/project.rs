@@ -218,7 +218,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
     let extra: &[&str] = match op {
         "kernel" => &["source", "function", "events", "capabilities"],
         "plugin" => &["path", "index", "binary_sha256", "events"],
-        "pact" => &["events", "state", "view"],
+        "pact" => &["events", "state", "view", "tempo"],
         "patch" => &["graph", "edits", "input_gaps"],
         "sample" | "mix" => &[],
         _ => bail!("unknown op {op}"),
@@ -395,6 +395,7 @@ fn node(n: &Value, nodes: &Map, frames: usize) -> Result<()> {
                 n.get("view").is_none_or(|v| v.is_string() || v.is_object()),
                 "pact view must be a view id string or OAC ViewSpec object"
             );
+            crate::pact::Tempo::read(n.get("tempo"))?;
             ensure!(
                 curves.values().all(|c| c["mode"] == "step")
                     && params.values().all(|v| number(v) || v.is_boolean()),

@@ -192,8 +192,225 @@ fn strip_order(d: &mut Desktop, ids: &[&str]) {
         assert!(next > x, "{id} at {next} after {x}");
         x = next;
     }
-    assert_eq!(data(d).view.tracks.len(), ids.len());
+    if !data(d).view.tracks.iter().any(|t| t.folded) {
+        assert_eq!(data(d).view.tracks.len(), ids.len());
+    }
+    for row in &data(d).view.tracks {
+        assert_eq!(
+            d.app
+                .pages
+                .probes
+                .contains_key(&format!("mixer-{}", row.id)),
+            ids.contains(&row.id.as_str()),
+            "visibility of {} in {ids:?}",
+            row.id
+        );
+    }
     assert!(!d.app.pages.probes.contains_key("mixer-1"));
+}
+
+fn group(d: &mut Desktop, first: &str, second: &str) {
+    click(d, &format!("mixer-{first}"));
+    ctrl_click(d, &format!("mixer-{second}"));
+    let old = token(d);
+    d.key(Key::G, Modifiers::COMMAND);
+    settle(d, &old);
+}
+
+#[test]
+fn nested_strips_fold_selection_and_inspector_follow_and_undo_after_reopen() {
+    let mut d = open();
+    let dry = hear(&mut d);
+    group(&mut d, "kick", "hat");
+    group(&mut d, "bus-1", "snare");
+    let all = [
+        "bus-2", "bus-1", "kick", "hat", "snare", "keys", "pad", "bass", "pluck",
+    ];
+    strip_order(&mut d, &all);
+    let top = at(&d, "mixer-bus-2").y;
+    let inner = at(&d, "mixer-bus-1").y;
+    let member = at(&d, "mixer-kick").y;
+    assert!(top < inner && inner < member);
+    assert_eq!(at(&d, "mixer-snare").y, inner);
+    assert_eq!(at(&d, "mixer-keys").y, top);
+    assert_eq!(at(&d, "mixer-pan-kick").y, at(&d, "mixer-pan-keys").y);
+    assert!(!d.app.pages.probes.contains_key("mixer-fold-kick"));
+    // Dragging an outer bus into its own member would make a loop.
+    let old = token(&d);
+    let to = at(&d, "mixer-bus-1") - at(&d, "mixer-bus-2");
+    drag(&mut d, "mixer-bus-2", to);
+    assert!(!d.app.pending());
+    assert_eq!(token(&d), old);
+    click(&mut d, "mixer-kick");
+    clicks(&mut d, "mixer-fold-bus-1");
+    let inner_folded = ["bus-2", "bus-1", "snare", "keys", "pad", "bass", "pluck"];
+    strip_order(&mut d, &inner_folded);
+    assert_eq!(d.app.fl.track, "bus-1");
+    assert!(shows(&mut d, "Mixer - Bus 1"));
+    assert!(shows(&mut d, "Kick, Hat"));
+    assert!(shows(&mut d, "+2"));
+    clicks(&mut d, "mixer-fold-bus-2");
+    let folded = ["bus-2", "keys", "pad", "bass", "pluck"];
+    strip_order(&mut d, &folded);
+    assert!(d.app.pages.probes.contains_key("track-keys"));
+    assert!(!d.app.pages.probes.contains_key("track-kick"));
+    assert_eq!(d.app.fl.track, "bus-2");
+    assert!(shows(&mut d, "Bus 1, Snare"));
+    assert!(shows(&mut d, "+2")); // Direct members, not all four descendants.
+    assert!(!d.app.pages.probes.contains_key("mixer-fold-bus-1"));
+    d.key(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(d.app.fl.track, "keys");
+    assert!(shows(&mut d, "Mixer - Keys"));
+    shift_click(&mut d, "mixer-bus-2");
+    assert_eq!(
+        d.app.fl.tracks,
+        ["keys".to_string(), "bus-2".to_string()].into()
+    );
+    d.key(Key::A, Modifiers::COMMAND);
+    assert_eq!(d.app.fl.tracks, folded.map(str::to_owned).into());
+    compare(&hear(&mut d), &dry);
+    d.save_song();
+    d.app
+        .send(json!({"op":"open","path":d.dir.path().join("test.phlp")}));
+    d.wait(|a| !a.opening() && !a.bridge.unsettled());
+    front(&mut d);
+    strip_order(&mut d, &folded);
+    assert!(track(&d, "bus-2").folded && track(&d, "bus-1").folded);
+    undo(&mut d);
+    strip_order(&mut d, &inner_folded);
+    clicks(&mut d, "mixer-fold-bus-1");
+    strip_order(&mut d, &all);
+    undo(&mut d);
+    strip_order(&mut d, &inner_folded);
+    undo(&mut d);
+    strip_order(&mut d, &all);
+    // The same fold belongs to the song in both panes.
+    clicks(&mut d, "track-fold-bus-2");
+    strip_order(&mut d, &folded);
+    clicks(&mut d, "mixer-fold-bus-2");
+    strip_order(&mut d, &all);
+    assert!(d.app.pages.probes.contains_key("track-kick"));
+    compare(&hear(&mut d), &dry);
+}
+
+#[test]
+fn nested_outputs_from_strip_header_drop_and_menu_move_with_the_audio() {
+    let mut d = open();
+    let before = score(&d).clone();
+    let dry = hear(&mut d);
+    right_click(&mut d, "mixer-kick");
+    choose(&mut d, "mixer-item-add", "mixer-add-bus");
+    assert!(!d.app.pages.probes.contains_key("mixer-fold-bus-1"));
+    clicks(&mut d, "mixer-mute-bus-1");
+    // Drop the strip number onto an empty bus, then add another member via Output.
+    let to = at(&d, "mixer-bus-1") - at(&d, "mixer-kick");
+    let old = token(&d);
+    drag(&mut d, "mixer-kick", to);
+    assert_eq!(track(&d, "kick").parent.as_deref(), Some("bus-1"));
+    settle(&mut d, &old);
+    strip_order(
+        &mut d,
+        &[
+            "snare", "hat", "keys", "pad", "bass", "pluck", "bus-1", "kick",
+        ],
+    );
+    let no_kick = hear(&mut d);
+    assert_ne!(no_kick, dry);
+    // The final row can still move out of a muted parent and back via Undo.
+    let old = token(&d);
+    d.key(Key::ArrowRight, Modifiers::ALT);
+    settle(&mut d, &old);
+    assert_eq!(track(&d, "kick").output, "backing");
+    compare(&hear(&mut d), &dry);
+    undo(&mut d);
+    compare(&hear(&mut d), &no_kick);
+    choose(&mut d, "mixer-output-keys", "mixer-route-bus-1");
+    strip_order(
+        &mut d,
+        &[
+            "snare", "hat", "pad", "bass", "pluck", "bus-1", "kick", "keys",
+        ],
+    );
+    assert!(at(&d, "mixer-keys").y > at(&d, "mixer-bus-1").y);
+    let no_keys = hear(&mut d);
+    assert_ne!(no_keys, no_kick);
+    right_click(&mut d, "mixer-kick");
+    choose(&mut d, "mixer-item-output", "mixer-route-backing");
+    strip_order(
+        &mut d,
+        &[
+            "snare", "hat", "pad", "bass", "pluck", "bus-1", "keys", "kick",
+        ],
+    );
+    assert_eq!(track(&d, "kick").output, "backing");
+    assert_eq!(at(&d, "mixer-kick").y, at(&d, "mixer-bus-1").y);
+    assert_ne!(hear(&mut d), no_keys);
+    undo(&mut d);
+    compare(&hear(&mut d), &no_keys);
+    undo(&mut d);
+    compare(&hear(&mut d), &no_kick);
+    for _ in 0..3 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &before);
+    compare(&hear(&mut d), &dry);
+}
+
+#[test]
+fn nested_keyboard_moves_count_hidden_rows_and_deleting_a_bus_promotes_its_members() {
+    let mut d = open();
+    let dry = hear(&mut d);
+    group(&mut d, "kick", "snare");
+    group(&mut d, "bus-1", "hat");
+    let grouped = score(&d).clone();
+    clicks(&mut d, "mixer-fold-bus-1");
+    // Hat's preceding model row is Snare, even though Snare is hidden.
+    click(&mut d, "mixer-hat");
+    let old = token(&d);
+    d.key(Key::ArrowLeft, Modifiers::ALT);
+    settle(&mut d, &old);
+    assert_eq!(track(&d, "hat").output, "bus-1");
+    assert_eq!(d.app.fl.track, "bus-1");
+    strip_order(&mut d, &["bus-2", "bus-1", "keys", "pad", "bass", "pluck"]);
+    assert!(shows(&mut d, "+3"));
+    clicks(&mut d, "mixer-fold-bus-1");
+    strip_order(
+        &mut d,
+        &[
+            "bus-2", "bus-1", "kick", "hat", "snare", "keys", "pad", "bass", "pluck",
+        ],
+    );
+    // Move the whole inner bus out. Its members keep their order.
+    let old = token(&d);
+    d.key(Key::ArrowRight, Modifiers::ALT);
+    settle(&mut d, &old);
+    assert_eq!(track(&d, "bus-1").output, "backing");
+    assert_eq!(at(&d, "mixer-bus-1").y, at(&d, "mixer-bus-2").y);
+    strip_order(
+        &mut d,
+        &[
+            "bus-2", "keys", "bus-1", "kick", "hat", "snare", "pad", "bass", "pluck",
+        ],
+    );
+    compare(&hear(&mut d), &dry);
+    undo(&mut d);
+    right_click(&mut d, "mixer-bus-1");
+    clicks(&mut d, "mixer-item-delete-track");
+    strip_order(
+        &mut d,
+        &[
+            "bus-2", "kick", "hat", "snare", "keys", "pad", "bass", "pluck",
+        ],
+    );
+    for id in ["kick", "hat", "snare"] {
+        assert_eq!(track(&d, id).output, "bus-2");
+        assert_eq!(track(&d, id).depth, 1);
+    }
+    compare(&hear(&mut d), &dry);
+    for _ in 0..4 {
+        undo(&mut d);
+    }
+    assert_eq!(score(&d), &grouped);
 }
 
 #[test]
@@ -284,7 +501,7 @@ fn group_selected_tracks_and_route_buses_without_feedback() {
     assert_eq!(track(&d, "bus-1").output, "bus-2");
     click(&mut d, "mixer-snare");
     choose(&mut d, "mixer-output", "mixer-route-bus-1");
-    assert_eq!(track(&d, "bus-1").strip.inputs, ["kick", "snare", "hat"]);
+    assert_eq!(track(&d, "bus-1").strip.inputs, ["kick", "hat", "snare"]);
     compare(&hear(&mut d), &sound);
     click(&mut d, "mixer-bus-2");
     // Both the output and send selectors disable self and upstream targets.
@@ -327,6 +544,8 @@ fn post_and_pre_sends_follow_mute_solo_and_undo() {
     assert_eq!(send.gain, 1.);
     assert!(!send.pre);
     assert_eq!(track(&d, "bus-2").strip.inputs, ["kick"]);
+    assert_eq!(track(&d, "bus-2").members, 0);
+    assert!(!d.app.pages.probes.contains_key("mixer-fold-bus-2"));
     let doubled = hear(&mut d);
     assert!(doubled != original);
     play_probe(&mut d);

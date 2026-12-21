@@ -13,6 +13,7 @@ use philoop_music::Meter;
 use std::collections::{BTreeMap, BTreeSet};
 
 const HEADS: f32 = 160.;
+const FOLD: f32 = 20.;
 /// The scroll bars' thickness.
 const BAR: f32 = 9.;
 /// The ruler under the scroll bar: the markers, then the bar numbers.
@@ -340,6 +341,7 @@ struct ClipProps {
 struct View {
     body: Rect,
     heads: Rect,
+    indent: f32,
     ruler: Rect,
     grid: Rect,
     hbar: Rect,
@@ -360,6 +362,7 @@ impl Default for View {
         Self {
             body: Rect::NOTHING,
             heads: Rect::NOTHING,
+            indent: 0.,
             ruler: Rect::NOTHING,
             grid: Rect::NOTHING,
             hbar: Rect::NOTHING,
@@ -444,6 +447,8 @@ pub(crate) struct State {
     clip_menu: Option<(Pick, Pos2, bool)>,
     /// Where a right click on the ruler asked for a marker.
     marker_at: Option<u64>,
+    rows: Rows,
+    header_drag: Option<String>,
     /// The window as last drawn, for drops and rehearsals.
     view: View,
     /// The workspace of the song these belong to.
@@ -472,6 +477,8 @@ impl Default for State {
             clip_menu: None,
             marker_at: None,
             view: View::default(),
+            rows: Rows::default(),
+            header_drag: None,
             song: PathBuf::new(),
         }
     }
@@ -622,16 +629,55 @@ fn segment_rect_x(a: Pos2, b: Pos2, r: Rect) -> Option<f32> {
     Some(a.x + dx * tm)
 }
 
-/// Grid rows are one-based for hit testing. Musical operations always
-/// address the stable ID in the current projection.
-fn row(d: &Pages, n: u16) -> Option<&philoop::TrackView> {
-    d.view.tracks.get(usize::from(n.checked_sub(1)?))
+/// The grid counts visible rows from one. A move counts the whole tree
+/// from zero, including folded members. Both directions use this same map.
+#[derive(Default)]
+struct Rows {
+    indices: Vec<usize>,
+    number: BTreeMap<String, u16>,
 }
 
-fn instrument_at(d: &Pages, n: u16) -> Option<&str> {
-    row(d, n)
-        .filter(|t| t.kind == Kind::Instrument)
-        .map(|t| t.id.as_str())
+impl Rows {
+    fn track<'a>(&self, d: &'a Pages, n: u16) -> Option<&'a philoop::TrackView> {
+        d.view
+            .tracks
+            .get(*self.indices.get(usize::from(n.checked_sub(1)?))?)
+    }
+
+    fn instrument_at<'a>(&self, d: &'a Pages, n: u16) -> Option<&'a str> {
+        self.track(d, n)
+            .filter(|t| t.kind == Kind::Instrument)
+            .map(|t| t.id.as_str())
+    }
+
+    fn drop_area(&self) -> u16 {
+        self.indices.len() as u16 + 1
+    }
+
+    fn contains(&self, d: &Pages, pick: &Pick) -> bool {
+        match pick {
+            Pick::Midi(id) => d
+                .playlist
+                .placements
+                .get(id)
+                .is_some_and(|c| self.number.contains_key(&c.track)),
+            Pick::Audio(id) => d
+                .view
+                .audio
+                .iter()
+                .any(|a| a.id == *id && self.number.contains_key(&a.track)),
+        }
+    }
+}
+
+/// First row past a track and all its descendants, folded or open.
+fn block_end(d: &Pages, t: &philoop::TrackView) -> usize {
+    t.index
+        + 1
+        + d.view.tracks[t.index + 1..]
+            .iter()
+            .take_while(|r| r.depth > t.depth)
+            .count()
 }
 
 fn track_color(track: &philoop::TrackView) -> Color32 {
@@ -981,14 +1027,45 @@ impl Studio {
                 song: s.workspace.clone(),
                 ..Default::default()
             };
-            return;
+        }
+        let mut folded: Option<&philoop::TrackView> = None;
+        let mut follow = None;
+        let rows = &mut self.fl.playlist.rows;
+        rows.indices.clear();
+        rows.number.clear();
+        for t in &d.view.tracks {
+            if let Some(bus) = folded.filter(|bus| t.depth > bus.depth) {
+                self.fl.tracks.remove(&t.id);
+                if self.fl.track == t.id {
+                    follow = Some(&bus.id);
+                }
+                continue;
+            }
+            folded = t.folded.then_some(t);
+            rows.indices.push(t.index);
+            rows.number.insert(t.id.clone(), rows.indices.len() as u16);
+        }
+        if let Some(bus) = follow {
+            self.fl.track.clone_from(bus);
+            self.fl.tracks.insert(bus.clone());
+            if matches!(self.fl.focus, Focus::Track(_)) {
+                self.focus(Focus::Track(bus.clone()));
+            }
         }
         let st = &mut self.fl.playlist;
-        let exists = |pick: &Pick| match pick {
-            Pick::Midi(id) => d.playlist.placements.contains_key(id),
-            Pick::Audio(id) => d.view.audio.iter().any(|a| a.id == *id),
-        };
-        st.selected.retain(&exists);
+        let exists = |pick: &Pick| st.rows.contains(d, pick);
+        st.selected.retain(|pick| {
+            if exists(pick) {
+                return true;
+            }
+            // Don't leave a request aimed at a picked clip that's now hidden.
+            if matches!((&self.fl.focus, pick),
+                (Focus::Clip(a), Pick::Midi(b)) | (Focus::Audio(a), Pick::Audio(b)) if a == b)
+            {
+                self.fl.focus = Focus::Track(self.fl.track.clone());
+            }
+            false
+        });
         if st
             .clip_menu
             .as_ref()
@@ -1021,6 +1098,7 @@ impl Studio {
     /// Drops a drag where it began. A drag on the ruler gives the song
     /// position back; an audition drag stops playback.
     fn playlist_cancel(&mut self) {
+        self.fl.playlist.header_drag = None;
         match self.fl.playlist.drag.take() {
             Some(Drag::Ruler {
                 range: false,
@@ -1275,10 +1353,23 @@ impl Studio {
         st.track_h = st.track_h.clamp(TRACK_MIN, TRACK_MAX);
         let ppt = st.zoom / PPQ as f64;
         let left = body.left();
-        let right = (body.right() - BAR).max(left + HEADS);
+        // Keep the name and controls usable and the timeline still when folding.
+        let levels = d.view.tracks.iter().map(|t| t.depth).max().unwrap_or(0) as f32;
+        let indent = if levels > 0. {
+            FOLD.min(body.width() * 0.25 / levels)
+        } else {
+            0.
+        };
+        let width = HEADS
+            + if levels > 0. {
+                FOLD + levels * indent
+            } else {
+                0.
+            };
+        let right = (body.right() - BAR).max(left + width);
         let heads = Rect::from_min_max(
             pos2(left, (body.top() + RULER).min(body.bottom())),
-            pos2(left + HEADS, body.bottom()),
+            pos2(left + width, body.bottom()),
         );
         let hbar = Rect::from_min_max(
             pos2(heads.right(), body.top()),
@@ -1296,11 +1387,12 @@ impl Studio {
         let horizon = tick_of(d, s.horizon);
         let shown = f64::from(grid.width().max(0.)) / ppt;
         st.scroll = st.scroll.clamp(0., (horizon - shown).max(0.));
-        let tracks = (d.view.tracks.len() + 1) as f32 * st.track_h;
+        let tracks = f32::from(st.rows.drop_area()) * st.track_h;
         st.top = st.top.clamp(0., (tracks - grid.height()).max(0.));
         View {
             body,
             heads,
+            indent,
             ruler,
             grid,
             hbar,
@@ -1317,26 +1409,25 @@ impl Studio {
     /// picked ones over the rest, as FL Studio brings the clip in focus to
     /// the top.
     fn playlist_items(&self, d: &Pages) -> Vec<Item> {
-        let rows: BTreeMap<_, _> = d
-            .view
-            .tracks
-            .iter()
-            .map(|t| (t.id.as_str(), t.index as u16 + 1))
-            .collect();
+        let rows = &self.fl.playlist.rows.number;
         let mut items: Vec<Item> = d
             .view
             .clips
             .iter()
-            .map(|c| Item {
-                pick: Pick::Midi(c.id.clone()),
-                track: rows[c.track.as_str()],
-                span: [c.tick as f64, (c.tick + c.length) as f64],
+            .filter_map(|c| {
+                Some(Item {
+                    pick: Pick::Midi(c.id.clone()),
+                    track: *rows.get(&c.track)?,
+                    span: [c.tick as f64, (c.tick + c.length) as f64],
+                })
             })
             .collect();
-        items.extend(d.view.audio.iter().map(|a| Item {
-            pick: Pick::Audio(a.id.clone()),
-            track: rows[a.track.as_str()],
-            span: [tick_of(d, a.start), tick_of(d, a.end)],
+        items.extend(d.view.audio.iter().filter_map(|a| {
+            Some(Item {
+                pick: Pick::Audio(a.id.clone()),
+                track: *rows.get(&a.track)?,
+                span: [tick_of(d, a.start), tick_of(d, a.end)],
+            })
         }));
         let picked = |i: &Item| self.fl.playlist.selected.contains(&i.pick);
         items.sort_by(|a, b| {
@@ -1414,7 +1505,9 @@ impl Studio {
         let tracks = v.tracks();
         for n in tracks.clone() {
             let y = v.y(n);
-            let Some(track) = row(d, n) else { break };
+            let Some(track) = self.fl.playlist.rows.track(d, n) else {
+                break;
+            };
             if track.strip.mute || !track.heard || track.kind == Kind::Bus {
                 p.block(
                     Rect::from_min_max(pos2(v.grid.left(), y), pos2(v.grid.right(), y + v.track_h)),
@@ -1455,7 +1548,7 @@ impl Studio {
             );
         }
         // Keep the drop position visible below the last track too.
-        let bottom = v.y(d.view.tracks.len() as u16 + 1);
+        let bottom = v.y(self.fl.playlist.rows.drop_area());
         if bottom < v.grid.bottom() {
             p.block(
                 Rect::from_min_max(pos2(v.grid.left(), bottom), v.grid.max),
@@ -1496,7 +1589,14 @@ impl Studio {
             } else {
                 1.
             };
-            if row(d, item.track).is_some_and(|t| t.strip.mute || !t.heard) || clip_muted {
+            if self
+                .fl
+                .playlist
+                .rows
+                .track(d, item.track)
+                .is_some_and(|t| t.strip.mute || !t.heard)
+                || clip_muted
+            {
                 alpha *= 0.4;
             }
             if let Some(menu) = self.playlist_clip(ui, &p, s, d, v, item, r, alpha, clip_muted) {
@@ -1511,7 +1611,7 @@ impl Studio {
             if let Some(at) = hover_at.filter(|q| v.grid.contains(*q)) {
                 let alt = ui.ctx().input(|i| i.modifiers.alt);
                 let unit = self.playlist_unit(s, v, alt);
-                let track = v.track(at.y).min(d.view.tracks.len() as u16 + 1);
+                let track = v.track(at.y).min(self.fl.playlist.rows.drop_area());
                 let tick = floor(v.tick(at.x), unit);
                 let x = v.x(tick as f64);
                 let top = v.y(track);
@@ -2056,7 +2156,11 @@ impl Studio {
         };
         if let Some(at) = response.hover_pos() {
             let tick = v.tick(at.x);
-            let track = row(d, v.track(at.y))
+            let track = self
+                .fl
+                .playlist
+                .rows
+                .track(d, v.track(at.y))
                 .map_or("Drop an instrument or sample here", |t| t.name.as_str());
             let under = hit(at);
             let resize_edge = under.and_then(|item| {
@@ -2310,7 +2414,7 @@ impl Studio {
                 }
             } else {
                 let track = v.track(from.y);
-                instrument_at(d, track).map(|_| {
+                self.fl.playlist.rows.instrument_at(d, track).map(|_| {
                     if tool == Tool::Paint || mods.shift {
                         let start = floor(v.tick(from.x), Some(s.meter.bar()));
                         Drag::Paint {
@@ -2343,7 +2447,7 @@ impl Studio {
     }
 
     fn playlist_draw(&mut self, d: &Pages, n: u16, tick: u64, open: bool) {
-        let Some(track) = instrument_at(d, n) else {
+        let Some(track) = self.fl.playlist.rows.instrument_at(d, n) else {
             return;
         };
         self.select_track(track);
@@ -2567,7 +2671,7 @@ impl Studio {
                 self.playlist_draw(d, track, tick, false);
             }
             Drag::Paint { track, start, to } => {
-                let Some(id) = instrument_at(d, track) else {
+                let Some(id) = self.fl.playlist.rows.instrument_at(d, track) else {
                     return;
                 };
                 self.playlist_select(d, BTreeSet::new());
@@ -2613,7 +2717,8 @@ impl Studio {
                         Pick::Midi(_) => (Kind::Instrument, "MIDI clips go on instrument tracks"),
                         Pick::Audio(_) => (Kind::Audio, "Audio clips go on audio tracks"),
                     };
-                    let Some(target) = row(d, n).filter(|t| t.kind == kind) else {
+                    let Some(target) = self.fl.playlist.rows.track(d, n).filter(|t| t.kind == kind)
+                    else {
                         self.playlist_refuse(message);
                         return;
                     };
@@ -2979,12 +3084,18 @@ impl Studio {
         };
         match &self.fl.playlist.drag {
             Some(Drag::Place { track, tick }) => {
-                if let Some(t) = row(d, *track).filter(|t| t.kind == Kind::Instrument) {
+                if let Some(t) = self
+                    .fl
+                    .playlist
+                    .rows
+                    .track(d, *track)
+                    .filter(|t| t.kind == Kind::Instrument)
+                {
                     ghost(*track, [*tick as f64, *tick as f64 + len], track_color(t));
                 }
             }
             Some(Drag::Paint { track, start, to }) => {
-                if let Some(t) = row(d, *track) {
+                if let Some(t) = self.fl.playlist.rows.track(d, *track) {
                     for tick in painted(*start, s.meter.bar(), *to) {
                         ghost(*track, [tick as f64, tick as f64 + len], track_color(t));
                     }
@@ -3753,7 +3864,8 @@ impl Studio {
     /// Picks clips, and the first of them in time is what a request to the
     /// agent is about. Letting go of them all gives a request back to the
     /// whole song or the range, unless another window's pick has it.
-    fn playlist_select(&mut self, d: &Pages, picked: BTreeSet<Pick>) {
+    fn playlist_select(&mut self, d: &Pages, mut picked: BTreeSet<Pick>) {
+        picked.retain(|pick| self.fl.playlist.rows.contains(d, pick));
         let first = picked
             .iter()
             .filter_map(|pick| {
@@ -3767,11 +3879,7 @@ impl Studio {
                         (tick_of(d, a.start), &a.track)
                     }
                 };
-                Some((
-                    start,
-                    d.view.tracks.iter().position(|t| t.id == *track)?,
-                    pick,
-                ))
+                Some((start, *self.fl.playlist.rows.number.get(track)?, pick))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, _, pick)| pick.clone());
@@ -4141,10 +4249,31 @@ impl Studio {
             .label(corner.center(), Align2::CENTER_CENTER, "Tracks", 13., QUIET);
         p.block(v.heads, 0, PANEL);
         p.rule(v.heads.right_top(), v.heads.right_bottom(), LINE);
+        // Join each member to the parent's arrow. Draw the guides behind
+        // the headers, including those that cross the viewport edge.
+        let rows = &self.fl.playlist.rows;
+        let left = v.heads.left() + 2. + if v.indent > 0. { FOLD } else { 0. };
+        let guide = blend(PANEL, QUIET, 0.5);
+        let mut drawn = BTreeSet::new();
+        for (i, &index) in rows.indices.iter().enumerate().rev() {
+            let t = &d.view.tracks[index];
+            let Some(parent) = &t.parent else { continue };
+            let x = left + t.depth as f32 * v.indent;
+            let y = v.y(i as u16 + 1) + v.track_h / 2.;
+            let branch = x - v.indent - FOLD / 2.;
+            // A single vertical from the last direct child up to the bus.
+            if drawn.insert(parent) {
+                let top = v.y(rows.number[parent]) + v.track_h / 2.;
+                p.rule(pos2(branch, top), pos2(branch, y), guide);
+            }
+            p.rule(pos2(branch, y), pos2(x, y), guide);
+        }
         for n in v.tracks() {
-            let Some(t) = row(d, n) else { break };
+            let Some(t) = self.fl.playlist.rows.track(d, n) else {
+                break;
+            };
             let id = t.id.as_str();
-            let r = Rect::from_min_size(
+            let mut r = Rect::from_min_size(
                 pos2(v.heads.left() + 2., v.y(n) + 1.),
                 vec2(v.heads.width() - 4., v.track_h - 2.),
             );
@@ -4152,7 +4281,12 @@ impl Studio {
             if !shown.is_positive() {
                 continue;
             }
-            let head = ui.interact(shown, ui.id().with(("playlist-head", id)), Sense::click());
+            let head = ui.interact(
+                shown,
+                ui.id().with(("playlist-head", id)),
+                Sense::click_and_drag(),
+            );
+            r.min.x = left + t.depth as f32 * v.indent;
             let color = track_color(t);
             let selected = self.fl.tracks.contains(id);
             let fill = blend(HEAD_FILL, color, if selected { 0.24 } else { 0.09 });
@@ -4169,7 +4303,49 @@ impl Studio {
             if selected {
                 p.outline(r, 3, ACCENT.gamma_multiply(0.8));
             }
-            let text_y = if t.instrument.is_some() {
+            if t.members > 0 {
+                let center = pos2(r.left() - FOLD / 2., r.center().y);
+                let arrow = Rect::from_center_size(center, Vec2::splat(FOLD - 2.));
+                let fold = ui.interact(
+                    arrow.intersect(v.heads),
+                    ui.id().with(("playlist-fold", id)),
+                    Sense::click(),
+                );
+                self.pages.probe(&format!("track-fold-{id}"), center);
+                p.rect_filled(arrow, 3, PANEL);
+                p.label(
+                    center,
+                    Align2::CENTER_CENTER,
+                    if t.folded {
+                        ph::CARET_RIGHT
+                    } else {
+                        ph::CARET_DOWN
+                    },
+                    15.,
+                    if fold.hovered() { ACCENT } else { WHITE },
+                );
+                if fold.hovered() {
+                    self.hint(if t.folded {
+                        "Show member tracks"
+                    } else {
+                        "Fold member tracks"
+                    });
+                }
+                if fold.clicked() {
+                    self.fl_edit(json!({"op":"track","track":id,"folded":!t.folded}));
+                }
+                if t.folded {
+                    let noun = if t.members == 1 { "track" } else { "tracks" };
+                    p.label(
+                        pos2(r.left() + 25., r.center().y + 9.),
+                        Align2::LEFT_CENTER,
+                        &format!("{} {noun}", t.members),
+                        11.,
+                        QUIET,
+                    );
+                }
+            }
+            let text_y = if t.instrument.is_some() || (t.folded && t.members > 0) {
                 r.top() + 11.
             } else {
                 r.center().y
@@ -4195,9 +4371,13 @@ impl Studio {
 
             if head.hovered() {
                 self.hint(format!(
-                    "{}   Click to select   Right-click for menu",
+                    "{}   Click to select   Drag to move or drop on a bus   Right-click for menu",
                     t.name
                 ));
+            }
+            if head.drag_started_by(PointerButton::Primary) {
+                self.fl.playlist.header_drag = Some(id.into());
+                self.playlist_pick_track(d, t, Modifiers::NONE);
             }
             if head.clicked() {
                 self.playlist_pick_track(d, t, ui.input(|i| i.modifiers));
@@ -4310,7 +4490,7 @@ impl Studio {
                     .show(ui, ui.id().with(("playlist-meter", id)), meter);
             }
         }
-        let y = v.y(d.view.tracks.len() as u16 + 1);
+        let y = v.y(self.fl.playlist.rows.drop_area());
         if y < v.grid.bottom() {
             let area = Rect::from_min_max(pos2(v.heads.left(), y.max(v.grid.top())), v.grid.max);
             let p = ui.painter().with_clip_rect(area);
@@ -4337,6 +4517,69 @@ impl Studio {
                 });
             }
         }
+        if self.fl.playlist.header_drag.is_some() {
+            self.playlist_header_drag(ui, d, v, &p);
+        }
+    }
+
+    /// A bus header takes a new last member. A gap lands before the
+    /// next visible row, counted in the full tree without the dragged block.
+    fn playlist_header_drag(&mut self, ui: &Ui, d: &Pages, v: &View, p: &Painter) {
+        let (pointer, released) =
+            ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_released()));
+        let Some(id) = self.fl.playlist.header_drag.clone() else {
+            return;
+        };
+        if released {
+            self.fl.playlist.header_drag = None;
+        }
+        let Some(at) = pointer.filter(|&at| v.heads.contains(at)) else {
+            return;
+        };
+        let rows = &self.fl.playlist.rows;
+        let Some(&source) = rows.number.get(&id) else {
+            return;
+        };
+        let Some(t) = rows.track(d, source) else {
+            return;
+        };
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let n = v.track(at.y);
+        let y = v.y(n);
+        let offset = at.y - y;
+        let middle = offset > EDGE && offset < v.track_h - EDGE;
+        if n == source && middle {
+            return;
+        }
+        let op = if let Some(bus) = rows.track(d, n).filter(|r| r.kind == Kind::Bus && middle) {
+            let target =
+                Rect::from_min_size(pos2(v.heads.left(), y), vec2(v.heads.width(), v.track_h));
+            p.outline(target.shrink(1.), 3, ACCENT);
+            self.hint(format!("Output to {}", bus.name));
+            json!({"op":"track","track":id,"output":bus.id})
+        } else {
+            let gap = v.track(at.y + v.track_h / 2.).min(rows.drop_area());
+            let before = rows.track(d, gap).map_or(d.view.tracks.len(), |r| r.index);
+            let end = block_end(d, t);
+            if (t.index..end).contains(&before) {
+                return;
+            }
+            let to = if before >= end {
+                before - (end - t.index)
+            } else {
+                before
+            };
+            let y = v.y(gap);
+            p.line_segment(
+                [pos2(v.heads.left(), y), pos2(v.heads.right(), y)],
+                Stroke::new(2_f32, ACCENT),
+            );
+            self.hint(format!("Move {}", t.name));
+            json!({"op":"move_track","track":id,"to":to})
+        };
+        if released {
+            self.playlist_send(d, vec![op]);
+        }
     }
 
     fn playlist_pick_track(&mut self, d: &Pages, t: &philoop::TrackView, mods: Modifiers) {
@@ -4344,16 +4587,14 @@ impl Studio {
         self.fl.tracks.remove("backing");
         let id = &t.id;
         if mods.shift {
-            let anchor = d
-                .view
-                .tracks
-                .iter()
-                .position(|row| row.id == self.fl.track)
-                .unwrap_or(t.index);
+            let rows = &self.fl.playlist.rows;
+            let n = rows.number[id];
+            let anchor = rows.number.get(&self.fl.track).copied().unwrap_or(n);
+            let range = usize::from(anchor.min(n) - 1)..usize::from(anchor.max(n));
             self.fl.tracks.extend(
-                d.view.tracks[anchor.min(t.index)..=anchor.max(t.index)]
+                rows.indices[range]
                     .iter()
-                    .map(|r| r.id.clone()),
+                    .map(|&i| d.view.tracks[i].id.clone()),
             );
             self.fl.track = id.clone();
         } else if mods.command || mods.ctrl {
@@ -4410,8 +4651,8 @@ impl Studio {
         } else {
             t.index.saturating_sub(1)
         };
-        if to != t.index && to < d.view.tracks.len() {
-            self.fl_edit(json!({"op":"move_track","track":t.id,"to":to}));
+        if to != t.index {
+            self.playlist_send(d, vec![json!({"op":"move_track","track":t.id,"to":to})]);
         }
     }
 
@@ -4511,7 +4752,7 @@ impl Studio {
                 "down",
                 "Move down",
                 "Alt+Down",
-                t.index + 1 < d.view.tracks.len(),
+                t.parent.is_some() || block_end(d, t) < d.view.tracks.len(),
             ),
         ] {
             let b = ui.add_enabled(enabled, Button::new(label).shortcut_text(shortcut));
@@ -4944,7 +5185,7 @@ impl Studio {
         if grab.dragged() {
             self.fl.playlist.scroll += f64::from(grab.drag_delta().x) / w * extent;
         }
-        let tracks = (d.view.tracks.len() + 1) as f32 * v.track_h;
+        let tracks = f32::from(self.fl.playlist.rows.drop_area()) * v.track_h;
         let h = v.vbar.height();
         let top = v.vbar.top() + v.top / tracks * h;
         let thumb = Rect::from_min_max(
@@ -5004,7 +5245,7 @@ impl Studio {
                 raw_wheel.x
             };
             if dir != 0. {
-                if let Some(t) = row(d, v.track(at.y)) {
+                if let Some(t) = self.fl.playlist.rows.track(d, v.track(at.y)) {
                     self.select_track(&t.id);
                     self.playlist_move_track(d, t, dir < 0.);
                 }
@@ -5372,7 +5613,7 @@ impl Studio {
         let v = &self.fl.playlist.view;
         match item {
             browser::Item::Effect(_) | browser::Item::PactEffect(_) => {
-                v.heads.contains(at) && row(d, v.track(at.y)).is_some()
+                v.heads.contains(at) && self.fl.playlist.rows.track(d, v.track(at.y)).is_some()
             }
             _ => v.grid.contains(at) || v.heads.contains(at),
         }
@@ -5384,7 +5625,7 @@ impl Studio {
         use browser::Item as Load;
         let v = self.fl.playlist.view;
         let header = v.heads.contains(at);
-        let track = row(d, v.track(at.y));
+        let track = self.fl.playlist.rows.track(d, v.track(at.y));
         match item {
             Load::Sampler | Load::PactInstrument(_) => {
                 if track.is_some_and(|t| t.kind != Kind::Instrument) {

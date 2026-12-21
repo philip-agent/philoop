@@ -128,14 +128,14 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
         timeline,
         None,
         Some(&json!({"filter/cutoff": 2400.0})),
-        120.0,
+        pact::Tempo::constant(120.0),
     )?;
     let fx = pact::PactEffect::open(
         &fx_bundle,
         rate,
         None,
         Some(&json!({"drive/drive": 8.0})),
-        120.0,
+        pact::Tempo::constant(120.0),
         false,
     )?;
 
@@ -224,6 +224,163 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
     Ok(())
 }
 
+/// An instrument whose held notes sound their tempo over 1000 BPM.
+const TEMPO_SYNTH: &str = r#"
+plugin "Tempo Synth" {
+    id: "org.pact.test.tempo-synth",
+    kind: instrument,
+    voices: 2,
+}
+
+voice {
+    fn render(note: Note) -> (f32, f32) {
+        let y = note.gate * tempo / 1000.0;
+        (y, y)
+    }
+}
+"#;
+
+/// An effect whose gain is its tempo over 240 BPM.
+const TEMPO_FX: &str = r#"
+plugin "Tempo Fx" {
+    id: "org.pact.test.tempo-fx",
+    kind: effect,
+}
+
+fn process(l: f32, r: f32) -> (f32, f32) {
+    let g = tempo / 240.0;
+    (l * g, r * g)
+}
+"#;
+
+/// A PACT plugin hears the tempo in effect at each frame. A block ends
+/// where the tempo changes, so a change inside a block lands on its frame,
+/// live and offline alike, bit for bit.
+#[test]
+fn pact_plugins_hear_each_tempo_from_its_frame_live_and_offline() -> Result<()> {
+    let synth_out = pact_lang::compile(TEMPO_SYNTH).expect("compile synth");
+    let fx_out = pact_lang::compile(TEMPO_FX).expect("compile fx");
+    let dir = tempfile::tempdir()?;
+    let proj_dir = dir.path().join("song");
+    let plugins_dir = proj_dir.join("Plugins");
+    let store_dir = dir.path().join("store");
+    fs::create_dir_all(&plugins_dir)?;
+    let synth_path = plugins_dir.join("tempo-synth.pact");
+    let fx_path = plugins_dir.join("tempo-fx.pact");
+    fs::write(&synth_path, serde_json::to_vec(&synth_out.bundle)?)?;
+    fs::write(&fx_path, serde_json::to_vec(&fx_out.bundle)?)?;
+    let rate = 48_000u32;
+    let frames = 512usize;
+    // 80 BPM, then 150 from frame 100 and 100 from frame 300: neither on a
+    // block boundary. A note holds from frame 50 to 400.
+    let tempo = json!([[0, 80.0], [100, 150.0], [300, 100.0]]);
+    let raw_events = json!([
+        {"frame": 50,  "midi": [144, 60, 100], "note_id": "n"},
+        {"frame": 400, "midi": [128, 60, 0],   "note_id": "n"}
+    ]);
+    let project = json!({
+        "format": "philoop.graph/1",
+        "rate": rate,
+        "frames": frames,
+        "output": "fx",
+        "nodes": {
+            "synth": {
+                "op": "pact",
+                "files": {"bundle": "Plugins/tempo-synth.pact"},
+                "events": raw_events,
+                "tempo": tempo,
+            },
+            "fx": {
+                "op": "pact",
+                "files": {"bundle": "Plugins/tempo-fx.pact"},
+                "inputs": {"audio": "synth"},
+                "tempo": tempo,
+            }
+        }
+    });
+    let (rendered, _) = batch::local::run(
+        &json!({
+            "action": "render",
+            "project": project,
+            "root": proj_dir,
+            "store": store_dir,
+            "targets": ["fx"],
+        }),
+        |_| bail!("unexpected kernel"),
+    )?;
+    let manifest = Path::new(rendered["manifest"].as_str().unwrap());
+    let batch_audio = batch::local::audio(manifest, "fx", [0, frames])?;
+
+    let stop = Stop::default();
+    let epoch = stop.epoch();
+    let mut session = Session::with_stop(rate, 128, Output::Manual, stop)?;
+    let map = pact::Tempo::read(Some(&tempo))?;
+    let inst = pact::PactInstrument::open(
+        &pact::load_bundle(&synth_path)?,
+        rate,
+        pact::parse_midi_events(&raw_events)?,
+        None,
+        None,
+        map.clone(),
+    )?;
+    let fx = pact::PactEffect::open(&pact::load_bundle(&fx_path)?, rate, None, None, map, false)?;
+    session.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.0, 1.0],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(fx),
+            },
+            Edit::Bus {
+                id: 2,
+                parent: Some(1),
+                level: [1.0, 1.0],
+            },
+            Edit::Insert {
+                id: 2,
+                effect: Box::new(inst),
+            },
+        ],
+    )?;
+    session.play(epoch, vec![[0, frames as u64]], false)?;
+    let live = session.pull(frames)?;
+    // The note through the effect: the tempo over 1000, times the tempo
+    // over 240, from the frame each tempo starts.
+    let heard = |bpm: f32| (bpm / 1000.) * (bpm / 240.);
+    for (frame, bpm) in [(99, 80.), (100, 150.), (299, 150.), (300, 100.)] {
+        assert_eq!(live[frame], [heard(bpm); 2], "frame {frame}");
+    }
+    assert_eq!(live[49], [0.; 2]);
+    for (i, pair) in live.iter().enumerate() {
+        assert_eq!(
+            pair[0].to_bits(),
+            batch_audio.row(0)[i].to_bits(),
+            "left {i}"
+        );
+        assert_eq!(
+            pair[1].to_bits(),
+            batch_audio.row(1)[i].to_bits(),
+            "right {i}"
+        );
+    }
+    // A song without a tempo map plays at 120 BPM, and a bad one is refused.
+    assert_eq!(pact::Tempo::read(None)?, pact::Tempo::constant(120.0));
+    for bad in [
+        json!([[10, 120.0]]),
+        json!([[0, 120.0], [0, 0.0]]),
+        json!([[0, 90.0], [50, 100.0], [20, 80.0]]),
+    ] {
+        assert!(pact::Tempo::read(Some(&bad)).is_err(), "{bad}");
+    }
+    Ok(())
+}
+
 /// Moved while it plays, an instrument ends the notes it holds, as a
 /// note-off does, and like FL Studio's Play truncated notes on transport it
 /// strikes the notes that sound where it lands.
@@ -247,7 +404,14 @@ fn a_jump_ends_held_notes_and_strikes_the_ones_sounding_where_it_lands() -> Resu
         let epoch = stop.epoch();
         let mut s = Session::with_stop(rate, 128, Output::Manual, stop)?;
         let timeline = pact::parse_midi_events(&events)?;
-        let inst = pact::PactInstrument::open(&bundle, rate, timeline, None, None, 120.0)?;
+        let inst = pact::PactInstrument::open(
+            &bundle,
+            rate,
+            timeline,
+            None,
+            None,
+            pact::Tempo::constant(120.0),
+        )?;
         s.submit(
             0,
             1,

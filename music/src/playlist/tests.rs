@@ -469,7 +469,9 @@ fn earlier_playlists_are_rejected_with_a_reason() {
 fn tracks_are_added_in_place_with_their_instrument() -> Result<()> {
     let score = studio();
     let list = Playlist::read(&score)?;
-    // An empty Sampler at the end, a voice at the top, a bus into Master.
+    // An empty Sampler at the end of the top level (Keys, Sub, Drums and
+    // Loop; Kick is in Drums), a PACT instrument first in Drums, a bus into
+    // Master.
     let (id, edits) = list.add_track_edits(
         &score,
         None,
@@ -482,7 +484,7 @@ fn tracks_are_added_in_place_with_their_instrument() -> Result<()> {
     let next = applied(&score, &edits)?;
     assert_eq!(
         next["tracks"]["sampler"],
-        json!({"kind":"instrument","name":"Sampler","position":5})
+        json!({"kind":"instrument","name":"Sampler","position":4})
     );
     assert_eq!(next["playlist"]["samplers"]["sampler"], json!({}));
     let list = Playlist::read(&next)?;
@@ -501,16 +503,23 @@ fn tracks_are_added_in_place_with_their_instrument() -> Result<()> {
     assert_eq!(
         order(&next),
         [
-            "glass-keys",
             "keys",
             "sub",
-            "kick",
             "drums",
+            "glass-keys",
+            "kick",
             "loop",
             "sampler"
         ]
     );
     assert_eq!(next["tracks"]["glass-keys"]["output"], "drums");
+    assert_eq!(
+        (
+            next["tracks"]["glass-keys"]["position"].clone(),
+            next["tracks"]["kick"]["position"].clone()
+        ),
+        (json!(0), json!(1))
+    );
     assert_eq!(
         next["instruments"]["glass-keys"],
         json!({"op":"pact","files":{"bundle":"lead.pact"}})
@@ -622,17 +631,30 @@ fn track_fields_change_one_at_a_time_and_refuse_loops() -> Result<()> {
         assert!(list.track_edits(&score, "master", &refused).is_err());
     }
     // Output to a bus, back to Master, never to a non-bus or into a loop.
+    // Keys joins Drums after Kick, and the tracks on Master close up; Kick
+    // leaves Drums for the place right after it.
     let to = |out: &str| TrackChange {
         output: Some(out.into()),
         ..Default::default()
     };
     assert_eq!(
         list.track_edits(&score, "keys", &to("drums"))?,
-        vec![json!({"path":["tracks","keys","output"],"value":"drums"})]
+        vec![
+            json!({"path":["tracks","sub","position"],"value":0}),
+            json!({"path":["tracks","drums","position"],"value":1}),
+            json!({"path":["tracks","loop","position"],"value":2}),
+            json!({"path":["tracks","kick","position"],"value":0}),
+            json!({"path":["tracks","keys","output"],"value":"drums"}),
+            json!({"path":["tracks","keys","position"],"value":1}),
+        ]
     );
     assert_eq!(
         list.track_edits(&score, "kick", &to("master"))?,
-        vec![json!({"path":["tracks","kick","output"]})]
+        vec![
+            json!({"path":["tracks","drums","position"],"value":2}),
+            json!({"path":["tracks","kick","output"]}),
+            json!({"path":["tracks","kick","position"],"value":3}),
+        ]
     );
     for (track, out, reason) in [
         ("keys", "sub", "isn't a bus"),
@@ -701,9 +723,10 @@ fn a_deleted_track_takes_its_clips_instrument_effects_and_routes() -> Result<()>
     score["clips"] = json!({"bed":{"take":"Loop","span":[0,48000],"track":"loop"}});
     load(&score)?;
     let list = Playlist::read(&score)?;
-    // Deleting the bus sends its sources to Master and drops its effects.
+    // Deleting the bus leaves its members, Keys and Kick, on Master in its
+    // place, after Sub, and drops its effects.
     let next = applied(&score, &list.delete_track_edits(&score, "drums")?)?;
-    assert_eq!(order(&next), ["keys", "sub", "kick", "loop"]);
+    assert_eq!(order(&next), ["sub", "keys", "kick", "loop"]);
     assert_eq!(next["tracks"]["loop"]["position"], 3);
     for track in ["keys", "kick"] {
         assert!(next["tracks"][track].get("output").is_none());
@@ -743,7 +766,7 @@ fn a_cloned_track_copies_its_instrument_effects_and_clips_independently() -> Res
     let next = applied(&score, &edits)?;
     assert_eq!(
         order(&next),
-        ["keys", "keys-2", "sub", "kick", "drums", "loop"]
+        ["keys", "keys-2", "sub", "drums", "kick", "loop"]
     );
     let row = &next["tracks"]["keys-2"];
     assert_eq!(row["name"], "Keys #2");
@@ -771,9 +794,13 @@ fn a_cloned_track_copies_its_instrument_effects_and_clips_independently() -> Res
 
 #[test]
 fn moving_a_track_keeps_positions_without_gaps() -> Result<()> {
-    let score = studio();
+    // Keys, Sub, Drums and Loop on Master at 0 to 3, Kick in Drums at 0.
+    let mut score = studio();
+    for (track, at) in [("kick", 0), ("drums", 2), ("loop", 3)] {
+        score["tracks"][track]["position"] = json!(at);
+    }
     let next = applied(&score, &move_track_edits(&score, "loop", 0)?)?;
-    assert_eq!(order(&next), ["loop", "keys", "sub", "kick", "drums"]);
+    assert_eq!(order(&next), ["loop", "keys", "sub", "drums", "kick"]);
     let next = applied(&next, &move_track_edits(&next, "loop", 99)?)?;
     assert_eq!(next, score);
     assert!(move_track_edits(&score, "gone", 0).is_err());
@@ -805,12 +832,18 @@ fn grouping_makes_a_bus_where_the_first_track_was() -> Result<()> {
     let next = applied(&score, &edits)?;
     assert_eq!(next["tracks"][&bus]["output"], "drums");
     assert_eq!(next["tracks"]["kit"]["name"], "Kit");
-    // Grouping Kick with Drums, where it went, would loop: Master instead.
+    // Grouping Kick with Drums, which holds it: Drums comes first, on
+    // Master, so the bus takes its place there and holds Drums, then Kick.
     let (bus, edits) =
         list.group_tracks_edits(&score, &["kick".into(), "drums".into()], None, None)?;
     let next = applied(&score, &edits)?;
     assert!(next["tracks"][&bus].get("output").is_none());
     assert_eq!(next["tracks"]["drums"]["output"], json!(bus));
+    assert_eq!(next["tracks"]["kick"]["output"], json!(bus));
+    assert_eq!(
+        order(&next),
+        ["keys", "sub", bus.as_str(), "drums", "kick", "loop"]
+    );
     assert!(list.group_tracks_edits(&score, &[], None, None).is_err());
     assert!(list
         .group_tracks_edits(&score, &["backing".into()], None, None)
@@ -1385,5 +1418,510 @@ fn slicing_an_auto_sized_clip_keeps_both_parts_lengths_when_notes_change() -> Re
     )?;
     let after_left = Playlist::read(&cleared_left)?;
     assert_eq!(after_left.clip_length("one", four)?, 3840);
+    Ok(())
+}
+
+/// Drums, a bus on Master, holds Kick and the Snares bus, which holds
+/// Snare. Keys and Pad sit on Master around it, and Verb, a bus on Master,
+/// only receives Keys' send. Each position counts among the tracks with the
+/// same output.
+fn nested() -> Value {
+    json!({
+        "tracks":{
+            "keys":{"kind":"instrument","name":"Keys","position":0,"sends":{"verb":0.5}},
+            "drums":{"kind":"bus","name":"Drums","position":1},
+            "kick":{"kind":"instrument","name":"Kick","position":0,"output":"drums"},
+            "snares":{"kind":"bus","name":"Snares","position":1,"output":"drums"},
+            "snare":{"kind":"instrument","name":"Snare","position":0,"output":"snares"},
+            "pad":{"kind":"instrument","name":"Pad","position":2},
+            "verb":{"kind":"bus","name":"Verb","position":3}
+        },
+        "playlist":{
+            "samplers":{"keys":{},"kick":{},"snare":{},"pad":{}},
+            "patterns":{},
+            "placements":{},
+            "markers":{}
+        }
+    })
+}
+
+/// Each track in display order as `bus/track:position`, or `track:position`
+/// on the top level.
+fn places(score: &Value) -> Vec<String> {
+    order(score)
+        .into_iter()
+        .map(|id| {
+            let row = &score["tracks"][&id];
+            let parent = row["output"]
+                .as_str()
+                .map(|bus| format!("{bus}/"))
+                .unwrap_or_default();
+            format!("{parent}{id}:{}", row["position"])
+        })
+        .collect()
+}
+
+fn to(output: &str) -> TrackChange {
+    TrackChange {
+        output: Some(output.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn tracks_nest_under_the_bus_they_output_to() -> Result<()> {
+    let score = nested();
+    load(&score)?;
+    // Top-level tracks by position, each bus followed by its members by
+    // position. Verb only receives a send, so it has no members.
+    assert_eq!(
+        places(&score),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0",
+            "pad:2",
+            "verb:3"
+        ]
+    );
+    // Positions repeat across buses, never among one bus's members.
+    let mut clash = score.clone();
+    clash["tracks"]["kick"]["position"] = json!(1);
+    let error = format!("{:#}", load(&clash).err().expect("a clash"));
+    assert!(error.contains("share position 1"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn choosing_an_output_joins_a_bus_last_or_leaves_it_after_its_group() -> Result<()> {
+    let score = nested();
+    let list = Playlist::read(&score)?;
+    // Pad joins Snares as its last member. Verb closes up.
+    let next = applied(&score, &list.track_edits(&score, "pad", &to("snares"))?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0",
+            "snares/pad:1",
+            "verb:2"
+        ]
+    );
+    // Snare leaves for Master right after Drums, its top-level group, so its
+    // row stays where it was.
+    let next = applied(&score, &list.track_edits(&score, "snare", &to("master"))?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snare:2",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    // A bus moves with its members.
+    let next = applied(&score, &list.track_edits(&score, "snares", &to("master"))?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "snares:2",
+            "snares/snare:0",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    // Keys joins Drums after Snares' block.
+    let next = applied(&score, &list.track_edits(&score, "keys", &to("drums"))?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "drums:0",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0",
+            "drums/keys:2",
+            "pad:1",
+            "verb:2"
+        ]
+    );
+    // The output it has changes nothing, and loops stay refused: Drums
+    // can't output into Snares, its own member.
+    assert!(list.track_edits(&score, "kick", &to("drums"))?.is_empty());
+    let error = list
+        .track_edits(&score, "drums", &to("snares"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("feedback loop"), "{error}");
+    // Resetting a member's strip puts it on Master after its group too.
+    let next = applied(&score, &list.track_reset_edits(&score, "kick")?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/snares:0",
+            "snares/snare:0",
+            "kick:2",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_a_track_into_a_bus_block_joins_it_and_out_of_it_leaves_it() -> Result<()> {
+    let score = nested();
+    // The rows are Keys, Drums, Kick, Snares, Snare, Pad and Verb. `to` is
+    // the row the track lands on among the others, and it joins the bus of
+    // the track it lands before.
+    let next = applied(&score, &move_track_edits(&score, "pad", 2)?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/pad:0",
+            "drums/kick:1",
+            "drums/snares:2",
+            "snares/snare:0",
+            "verb:2"
+        ]
+    );
+    // Kick moved to the top leaves for Master.
+    let next = applied(&score, &move_track_edits(&score, "kick", 0)?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "kick:0",
+            "keys:1",
+            "drums:2",
+            "drums/snares:0",
+            "snares/snare:0",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    // The place after a bus's last member is outside it: Snare keeps its
+    // row and leaves its buses for Master, before Pad.
+    let next = applied(&score, &move_track_edits(&score, "snare", 4)?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snare:2",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    // A bus moves with its members, to the end and back.
+    let next = applied(&score, &move_track_edits(&score, "drums", 99)?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "pad:1",
+            "verb:2",
+            "drums:3",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0"
+        ]
+    );
+    assert_eq!(
+        applied(&next, &move_track_edits(&next, "drums", 1)?)?,
+        score
+    );
+    // Landing in a bus it feeds would loop: Snares sends to Verb.
+    let mut sends = score.clone();
+    sends["tracks"]["snares"]["sends"] = json!({"verb":0.5});
+    let error = move_track_edits(&sends, "verb", 4).unwrap_err().to_string();
+    assert!(error.contains("feedback loop"), "{error}");
+    assert!(move_track_edits(&score, "gone", 0).is_err());
+    Ok(())
+}
+
+#[test]
+fn grouping_nests_the_selected_tracks_where_the_first_was() -> Result<()> {
+    let score = nested();
+    let list = Playlist::read(&score)?;
+    // Kick comes before Snare, so the new bus takes Kick's place in Drums,
+    // outputs to Drums and holds Kick, then Snare.
+    let (bus, edits) = list.group_tracks_edits(
+        &score,
+        &["snare".into(), "kick".into()],
+        Some("hits"),
+        Some("Hits"),
+    )?;
+    assert_eq!(bus, "hits");
+    let next = applied(&score, &edits)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/hits:0",
+            "hits/kick:0",
+            "hits/snare:1",
+            "drums/snares:1",
+            "pad:2",
+            "verb:3"
+        ]
+    );
+    // On the top level, at Keys' place.
+    let (bus, edits) =
+        list.group_tracks_edits(&score, &["pad".into(), "keys".into()], None, None)?;
+    let next = applied(&score, &edits)?;
+    assert_eq!(
+        places(&next),
+        [
+            format!("{bus}:0"),
+            format!("{bus}/keys:0"),
+            format!("{bus}/pad:1"),
+            "drums:1".into(),
+            "drums/kick:0".into(),
+            "drums/snares:1".into(),
+            "snares/snare:0".into(),
+            "verb:2".into()
+        ]
+    );
+    // When Kick's way out would loop, the bus goes to Master, right after
+    // Drums: Drums sends to Verb, which the bus would hold.
+    let mut sends = score.clone();
+    sends["tracks"]["drums"]["sends"] = json!({"verb":0.5});
+    let list = Playlist::read(&sends)?;
+    let (bus, edits) =
+        list.group_tracks_edits(&sends, &["verb".into(), "kick".into()], Some("mix"), None)?;
+    let next = applied(&sends, &edits)?;
+    assert!(next["tracks"][&bus].get("output").is_none());
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/snares:0",
+            "snares/snare:0",
+            "mix:2",
+            "mix/kick:0",
+            "mix/verb:1",
+            "pad:3"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deleted_bus_leaves_its_members_in_its_place() -> Result<()> {
+    let score = nested();
+    let list = Playlist::read(&score)?;
+    // Snare takes Snares' place in Drums.
+    let next = applied(&score, &list.delete_track_edits(&score, "snares")?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snare:1",
+            "pad:2",
+            "verb:3"
+        ]
+    );
+    // Kick and Snares take Drums' place on the top level, in order, and
+    // Snares keeps Snare.
+    let next = applied(&score, &list.delete_track_edits(&score, "drums")?)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "kick:1",
+            "snares:2",
+            "snares/snare:0",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_or_cloned_track_takes_its_place_among_its_siblings() -> Result<()> {
+    let score = nested();
+    let list = Playlist::read(&score)?;
+    let clap = |at: Option<usize>, output: Option<&str>| -> Result<Vec<String>> {
+        let (_, edits) =
+            list.add_track_edits(&score, Some("clap"), "Clap", NewTrack::Audio, at, output)?;
+        Ok(places(&applied(&score, &edits)?))
+    };
+    // Into Snares: its last member, or its first at 0.
+    assert_eq!(
+        clap(None, Some("snares"))?,
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0",
+            "snares/clap:1",
+            "pad:2",
+            "verb:3"
+        ]
+    );
+    assert_eq!(
+        clap(Some(0), Some("snares"))?,
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/clap:0",
+            "snares/snare:1",
+            "pad:2",
+            "verb:3"
+        ]
+    );
+    // On Master, `at` counts the top-level tracks.
+    assert_eq!(
+        clap(Some(2), None)?,
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0",
+            "clap:2",
+            "pad:3",
+            "verb:4"
+        ]
+    );
+    // A copy sits right after its original among its siblings. A folded
+    // bus's copy has no members to hide, so it isn't folded.
+    let mut folded = score.clone();
+    folded["tracks"]["snares"]["folded"] = json!(true);
+    let list = Playlist::read(&folded)?;
+    let (copy, edits) = list.clone_track_edits(&folded, "snares", None, None)?;
+    assert_eq!(copy, "snares-2");
+    let next = applied(&folded, &edits)?;
+    assert_eq!(
+        places(&next),
+        [
+            "keys:0",
+            "drums:1",
+            "drums/kick:0",
+            "drums/snares:1",
+            "snares/snare:0",
+            "drums/snares-2:2",
+            "pad:2",
+            "verb:3"
+        ]
+    );
+    assert!(next["tracks"]["snares-2"].get("folded").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_bus_folds_as_a_display_only_field() -> Result<()> {
+    let score = nested();
+    let list = Playlist::read(&score)?;
+    let fold = |on: bool| -> TrackChange {
+        serde_json::from_value(json!({ "folded": on })).expect("a fold change")
+    };
+    let edits = list.track_edits(&score, "drums", &fold(true))?;
+    assert_eq!(
+        edits,
+        vec![json!({"path":["tracks","drums","folded"],"value":true})]
+    );
+    // Only the Playlist and Mixer show it: playback takes it without a new
+    // graph.
+    assert!(edits.iter().all(crate::score::visual));
+    let next = applied(&score, &edits)?;
+    assert_eq!(places(&next), places(&score));
+    // A reset strip keeps its fold, like its name and place.
+    let list2 = Playlist::read(&next)?;
+    assert!(list2.track_reset_edits(&next, "drums")?.is_empty());
+    // Unfolding removes the field.
+    assert_eq!(
+        applied(&next, &list2.track_edits(&next, "drums", &fold(false))?)?,
+        score
+    );
+    // Only a bus folds.
+    for track in ["kick", "master"] {
+        assert!(
+            list.track_edits(&score, track, &fold(true)).is_err(),
+            "{track}"
+        );
+    }
+    let mut odd = score.clone();
+    odd["tracks"]["kick"]["folded"] = json!(true);
+    assert!(load(&odd).is_err());
+    Ok(())
+}
+
+#[test]
+fn undo_puts_a_track_back_in_its_place_and_bus_together() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("nest.phlp");
+    let mut score = nested();
+    for (key, value) in [
+        ("tempo", json!([[0, 120]])),
+        ("takes", json!({})),
+        ("clips", json!({})),
+        ("regions", json!({})),
+        ("instruments", json!({})),
+        ("effects", json!({})),
+        ("notes", json!({})),
+    ] {
+        score[key] = value;
+    }
+    let v = crate::project(
+        &db,
+        json!({"op":"create","rate":48000,"score":score,"files":{}}),
+    )?;
+    let edit = |v: &Value, edits: Vec<Value>| {
+        crate::project(
+            &db,
+            json!({"op":"edit","expected":v["token"],"actor":"agent","edits":edits}),
+        )
+    };
+    let undo = |v: &Value, back: &Value| {
+        crate::project(
+            &db,
+            json!({"op":"undo","expected":v["token"],"actor":"agent","checked":back["digest"]}),
+        )
+    };
+    let list = Playlist::read(&v["score"])?;
+    // Each change of place or bus is one edit, and Undo takes all of it
+    // back: the moved track's output and place, and its old and new
+    // siblings' places.
+    let changes = [
+        move_track_edits(&v["score"], "kick", 99)?,
+        move_track_edits(&v["score"], "pad", 2)?,
+        list.track_edits(&v["score"], "snare", &to("master"))?,
+        list.track_edits(&v["score"], "keys", &to("drums"))?,
+        list.group_tracks_edits(&v["score"], &["pad".into(), "kick".into()], None, None)?
+            .1,
+        list.delete_track_edits(&v["score"], "drums")?,
+    ];
+    let mut head = v.clone();
+    for edits in changes {
+        let changed = edit(&head, edits)?;
+        assert_ne!(places(&changed["score"]), places(&v["score"]));
+        head = undo(&changed, &head)?;
+        assert_eq!(head["score"], v["score"]);
+    }
     Ok(())
 }

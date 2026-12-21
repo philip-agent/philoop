@@ -97,11 +97,14 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 }
             }
         }
+        // Master is always there, but its row only once a field differs
+        // from its default. Writing any field a track row holds makes the
+        // row, and the score's checks refuse one Master cannot hold.
         if path.len() == 3
             && path[0] == "tracks"
             && path[1] == "backing"
             && e.get("value").is_some()
-            && crate::score::supported(e)
+            && crate::score::track_field(path[2].as_str().unwrap(), score["playlist"].is_object())
             && score["tracks"].is_object()
             && score["tracks"].get("backing").is_none()
         {

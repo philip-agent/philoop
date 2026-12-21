@@ -144,6 +144,11 @@ fn names(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
+/// The song's tempo map as its PACT plugins hear it.
+fn pact_tempo(score: &Score) -> Result<philoop_engine::pact::Tempo> {
+    philoop_engine::pact::Tempo::new(score.clock.tempo_changes())
+}
+
 /// The instruments a track plays: those a plain score lists on it, or an
 /// instrument track's own in a Playlist song.
 fn instruments_of<'a>(raw: &'a Value, id: &'a str) -> Vec<&'a str> {
@@ -875,14 +880,13 @@ impl Audio {
                     let bundle = self
                         .load_pact_bundle(score, spec)
                         .with_context(|| format!("effect {key}"))?;
-                    let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
                     Box::new(
                         philoop_engine::pact::PactEffect::open(
                             &bundle,
                             score.rate,
                             spec.get("state"),
                             spec.get("params"),
-                            bpm,
+                            pact_tempo(score)?,
                             !fx_on,
                         )
                         .with_context(|| format!("effect {key}"))?,
@@ -997,14 +1001,13 @@ impl Audio {
                 let events = self
                     .pact_timeline_events(score, key, spec)
                     .with_context(|| format!("instrument {key}"))?;
-                let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
                 let inst = philoop_engine::pact::PactInstrument::open(
                     &bundle,
                     score.rate,
                     events,
                     spec.get("state"),
                     spec.get("params"),
-                    bpm,
+                    pact_tempo(score)?,
                 )
                 .with_context(|| format!("instrument {key}"))?;
                 edits.push(Edit::Insert {
@@ -1571,9 +1574,11 @@ impl Audio {
                 .min(u64::from(score.rate) * 2)
                 .max(u64::from(score.rate) / 10);
             let total = dur.saturating_add(tail).min(u64::from(score.rate) * 8) as usize;
+            // The note plays where it sits in the song, so it hears the
+            // tempo there.
             let events = vec![
                 philoop_engine::pact::TimelineEvent {
-                    frame: 0,
+                    frame: start,
                     event: philoop_engine::pact::spec::Event::NoteOn {
                         frame: 0,
                         channel: n.color,
@@ -1583,7 +1588,7 @@ impl Audio {
                     },
                 },
                 philoop_engine::pact::TimelineEvent {
-                    frame: dur,
+                    frame: stop,
                     event: philoop_engine::pact::spec::Event::NoteOff {
                         frame: 0,
                         channel: n.color,
@@ -1593,18 +1598,17 @@ impl Audio {
                     },
                 },
             ];
-            let bpm = score.raw["tempo"].as_f64().unwrap_or(120.0);
             let mut inst = philoop_engine::pact::PactInstrument::open(
                 &bundle,
                 score.rate,
                 events,
                 spec.get("state"),
                 spec.get("params"),
-                bpm,
+                pact_tempo(score)?,
             )?;
             let mut samples = Vec::with_capacity(total);
-            for frame in 0..total {
-                samples.push(inst.tick(frame as u64, [0.0, 0.0]));
+            for frame in start..start + total as u64 {
+                samples.push(inst.tick(frame, [0.0, 0.0]));
             }
             struct RenderedVoice(Vec<[f32; 2]>);
             impl Voice for RenderedVoice {

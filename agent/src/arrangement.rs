@@ -352,6 +352,7 @@ impl ArrangementEdit {
                     delay_samples: opt(cmd, "delay_samples")?,
                     fx_enabled: opt(cmd, "fx_enabled")?,
                     separator: opt(cmd, "separator")?,
+                    folded: opt(cmd, "folded")?,
                     cut_self: opt_nullable(cmd, "cut_self")?,
                     cut_by: opt_nullable(cmd, "cut_by")?,
                     swing_mix: opt(cmd, "swing_mix")?,
@@ -384,11 +385,12 @@ impl ArrangementEdit {
             "move_track" => {
                 let to = cmd["to"]
                     .as_u64()
-                    .context("Choose the 0-based position to move it to")?;
+                    .context("Choose the 0-based row to move it to")?;
                 let to = usize::try_from(to).unwrap_or(usize::MAX);
+                // A move into or out of a bus changes its output.
                 Ok(Self::edit(
                     playlist::move_track_edits(score, track_arg(cmd, "track")?, to)?,
-                    false,
+                    sound,
                 ))
             }
             // Ctrl+G: a new bus at the first selected track, which each
@@ -711,6 +713,7 @@ pub(crate) fn fields(op: &str) -> Option<&'static [&'static str]> {
             "delay_samples",
             "fx_enabled",
             "separator",
+            "folded",
             "cut_self",
             "cut_by",
             "swing_mix",

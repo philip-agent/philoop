@@ -526,6 +526,8 @@ fn compile_tracks(
                     .as_str()
                     .context("pact bundle file")?;
                 ensure!(relative(bundle), "invalid pact bundle path");
+                // A PACT plugin hears the song's tempo where it plays.
+                spec["tempo"] = json!(score.clock.tempo_changes());
             }
             if kind == "effects" {
                 ensure!(

@@ -619,16 +619,289 @@ fn clip_menu_actions_address_the_clicked_clip() {
     assert_eq!(d.app.active_pane(), Some(crate::fl::Pane::PianoRoll));
 }
 
+fn output_menu(d: &mut Desktop, id: &str) {
+    d.right_click(at(d, &format!("track-{id}")));
+    d.motion(at(d, "track-menu-output"));
+    d.pause();
+}
+
+/// Check the actual header positions, including the indentation step.
+fn headers(d: &Desktop, rows: &[(&str, usize)]) {
+    let x = at(d, &format!("track-{}", rows[0].0)).x;
+    let step = at(
+        d,
+        &format!("track-{}", rows.iter().find(|r| r.1 == 1).unwrap().0),
+    )
+    .x - x;
+    assert!(step > 0.);
+    for (i, (id, depth)) in rows.iter().enumerate() {
+        let p = at(d, &format!("track-{id}"));
+        assert!((p.x - (x + *depth as f32 * step)).abs() < 1., "{id}");
+        assert!((p.y - spot(d, i as u16 + 1, 0.).y).abs() < 22., "{id}");
+    }
+}
+
+fn nested_drums() -> Desktop {
+    let mut d = open();
+    for op in [
+        json!({"op":"group_tracks","id":"drums","tracks":["kick","snare","hat"]}),
+        json!({"op":"group_tracks","id":"kit","tracks":["kick","snare"]}),
+        json!({"op":"track","track":"kit","gain":0.25}),
+    ] {
+        let old = token(&d);
+        d.app.fl_edit(op);
+        settle(&mut d, &old);
+    }
+    d
+}
+
+fn fold(d: &mut Desktop, bus: &str) {
+    let old = token(d);
+    click(d, &format!("track-fold-{bus}"));
+    settle(d, &old);
+}
+
+#[test]
+fn nested_folds_hide_the_whole_branch_and_survive_save_reopen_and_undo() {
+    let mut d = nested_drums();
+    headers(
+        &d,
+        &[
+            ("drums", 0),
+            ("kit", 1),
+            ("kick", 2),
+            ("snare", 2),
+            ("hat", 1),
+            ("keys", 0),
+        ],
+    );
+    d.tap_with(spot(&d, 3, TICKS / 2.), Modifiers::COMMAND);
+    assert_eq!(d.app.playlist_picked(), ["kick.1"]);
+    fold(&mut d, "kit");
+    assert!(d.app.playlist_picked().is_empty());
+    assert_eq!(d.app.fl.track, "kit");
+    assert_eq!(d.app.fl.focus, Focus::Track("kit".into()));
+    headers(&d, &[("drums", 0), ("kit", 1), ("hat", 1), ("keys", 0)]);
+    assert!(texts(&mut d).iter().any(|s| s == "2 tracks"));
+    fold(&mut d, "drums");
+    d.app.pages.probes.clear();
+    d.frame(vec![]);
+    for key in [
+        "track-kit",
+        "track-kick",
+        "track-snare",
+        "track-hat",
+        "clip-menu-kick.1",
+    ] {
+        assert!(!d.app.pages.probes.contains_key(key), "{key}");
+    }
+    d.tap(at(&d, "track-drums"));
+    d.tap_with(at(&d, "track-keys"), Modifiers::SHIFT);
+    assert_eq!(d.app.fl.tracks, ["drums".into(), "keys".into()].into());
+    d.tap_with(spot(&d, 2, TICKS / 2.), Modifiers::COMMAND);
+    assert_eq!(d.app.playlist_picked(), ["keys.1"]);
+    d.key(Key::A, Modifiers::COMMAND);
+    let picked = d.app.playlist_picked();
+    assert_eq!(picked.len(), 8);
+    assert!(picked.iter().all(|id| id.starts_with("keys.")));
+    hear(&mut d);
+    d.save_song();
+    let Desktop { app, dir } = d;
+    drop(app);
+    let app = Studio::start(
+        &Context::default(),
+        json!({"op":"open","path":dir.path().join("test.phlp"),"work_root":dir.path().join("Working")}),
+        Output::Manual,
+    ).unwrap();
+    let mut d = Desktop { app, dir };
+    d.wait(|s| !s.opening() && s.song.is_some());
+    front(&mut d);
+    assert!(data(&d).view.tracks[0].folded);
+    assert!(!d.app.pages.probes.contains_key("track-kit"));
+    fold(&mut d, "drums");
+    headers(&d, &[("drums", 0), ("kit", 1), ("hat", 1), ("keys", 0)]);
+    fold(&mut d, "kit");
+    headers(
+        &d,
+        &[
+            ("drums", 0),
+            ("kit", 1),
+            ("kick", 2),
+            ("snare", 2),
+            ("hat", 1),
+        ],
+    );
+    undo(&mut d);
+    headers(&d, &[("drums", 0), ("kit", 1), ("hat", 1), ("keys", 0)]);
+    undo(&mut d);
+    assert!(data(&d).view.tracks[0].folded);
+    hear(&mut d);
+}
+
+#[test]
+fn nested_folds_leave_draw_and_file_drops_on_the_visible_lanes() {
+    let mut d = nested_drums();
+    fold(&mut d, "drums");
+    let old = token(&d);
+    d.tap(spot(&d, 3, 100.));
+    settle(&mut d, &old);
+    assert_eq!(on_track(&d, 7), [0]); // Pad
+    undo(&mut d);
+    let path = d.dir.path().join("take.wav");
+    wav(&path, 4800, 0.125);
+    for tick in [0., TICKS] {
+        let old = token(&d);
+        d.files(Some(spot(&d, 6, tick)), std::slice::from_ref(&path), true);
+        settle(&mut d, &old);
+        assert_eq!(data(&d).view.tracks.len(), 10);
+        assert_eq!(
+            data(&d).view.audio.last().unwrap().track,
+            data(&d).view.tracks[9].id
+        );
+    }
+    assert_eq!(data(&d).view.audio.len(), 2);
+    hear(&mut d);
+    // Move the audio track into the closed group. Both waveforms disappear.
+    let id = &data(&d).view.tracks[9].id;
+    let header = at(&d, &format!("track-{id}"));
+    d.sweep(header, at(&d, "track-drums"), Modifiers::NONE);
+    pages::saved(&mut d);
+    d.app.pages.probes.clear();
+    d.frame(vec![]);
+    for audio in &data(&d).view.audio {
+        assert!(!d
+            .app
+            .pages
+            .probes
+            .contains_key(&format!("audio-{}", audio.id)));
+    }
+    assert_eq!(data(&d).view.tracks[5].output, "drums");
+    hear(&mut d);
+    undo(&mut d);
+    assert_eq!(
+        at(&d, &format!("audio-{}", data(&d).view.audio[0].id)).y,
+        spot(&d, 6, 0.).y
+    );
+    undo(&mut d);
+    undo(&mut d);
+}
+
+#[test]
+fn nested_master_and_delete_keep_sibling_order_and_undo_restores_the_route() {
+    let mut d = nested_drums();
+    let original = d.reference();
+    output_menu(&mut d, "kick");
+    click(&mut d, "track-menu-output-backing");
+    pages::saved(&mut d);
+    headers(
+        &d,
+        &[
+            ("drums", 0),
+            ("kit", 1),
+            ("snare", 2),
+            ("hat", 1),
+            ("kick", 0),
+            ("keys", 0),
+        ],
+    );
+    assert_eq!(data(&d).view.tracks[4].output, "backing");
+    assert_ne!(original[..4800], d.reference()[..4800]);
+    hear(&mut d);
+    undo(&mut d);
+    fold(&mut d, "kit");
+    d.right_click(at(&d, "track-kit"));
+    click(&mut d, "track-menu-delete");
+    pages::saved(&mut d);
+    headers(
+        &d,
+        &[
+            ("drums", 0),
+            ("kick", 1),
+            ("snare", 1),
+            ("hat", 1),
+            ("keys", 0),
+        ],
+    );
+    assert_eq!(data(&d).view.tracks[1].output, "drums");
+    hear(&mut d);
+    undo(&mut d);
+    assert!(data(&d).view.tracks[1].folded);
+    assert_eq!(data(&d).view.tracks[2].output, "kit");
+    assert_eq!(original[..4800], d.reference()[..4800]);
+    hear(&mut d);
+}
+
+#[test]
+fn nested_header_drops_and_keys_count_folded_members_and_move_whole_buses() {
+    let mut d = nested_drums();
+    let old = token(&d);
+    d.sweep(at(&d, "track-drums"), at(&d, "track-kit"), Modifiers::NONE);
+    pages::saved(&mut d);
+    assert_eq!(token(&d), old);
+    // A small drag inside the last member must not pull it out of its bus.
+    let snare = at(&d, "track-snare");
+    d.sweep(snare, snare + vec2(0., 22.), Modifiers::NONE);
+    pages::saved(&mut d);
+    assert_eq!(token(&d), old);
+    // The header joins the bus at its end. The gap before a member joins at that row.
+    let from = at(&d, "track-keys");
+    d.sweep(from, at(&d, "track-kit"), Modifiers::NONE);
+    pages::saved(&mut d);
+    assert_eq!(data(&d).view.tracks[4].id, "keys");
+    assert_eq!(data(&d).view.tracks[4].output, "kit");
+    hear(&mut d);
+    undo(&mut d);
+    let before =
+        |d: &Desktop, row| pos2(from.x, (spot(d, row, 0.).y + spot(d, row - 1, 0.).y) / 2.);
+    d.sweep(from, before(&d, 4), Modifiers::NONE);
+    pages::saved(&mut d);
+    headers(
+        &d,
+        &[
+            ("drums", 0),
+            ("kit", 1),
+            ("kick", 2),
+            ("keys", 2),
+            ("snare", 2),
+            ("hat", 1),
+        ],
+    );
+    hear(&mut d);
+    undo(&mut d);
+    fold(&mut d, "kit");
+    // Drag all three hidden/visible rows of Kit to just before Keys.
+    d.sweep(at(&d, "track-kit"), before(&d, 4), Modifiers::NONE);
+    pages::saved(&mut d);
+    headers(&d, &[("drums", 0), ("hat", 1), ("kit", 0), ("keys", 0)]);
+    assert_eq!(data(&d).view.tracks[3].output, "kit");
+    assert_eq!(data(&d).view.tracks[4].id, "snare");
+    hear(&mut d);
+    undo(&mut d);
+    // Moving Hat one row up lands before Snare, inside the folded Kit.
+    d.tap(at(&d, "track-hat"));
+    let old = token(&d);
+    d.key(Key::ArrowUp, Modifiers::ALT);
+    settle(&mut d, &old);
+    assert_eq!(data(&d).view.tracks[3].id, "hat");
+    assert_eq!(data(&d).view.tracks[3].output, "kit");
+    headers(&d, &[("drums", 0), ("kit", 1), ("keys", 0)]);
+    hear(&mut d);
+    undo(&mut d);
+    d.tap(at(&d, "track-kit"));
+    let old = token(&d);
+    d.key(Key::ArrowDown, Modifiers::ALT);
+    settle(&mut d, &old);
+    headers(&d, &[("drums", 0), ("hat", 1), ("kit", 0), ("keys", 0)]);
+    hear(&mut d);
+    undo(&mut d);
+}
+
 #[test]
 fn headers_select_group_and_move_tracks_with_their_strips() {
     let mut d = open();
     let t = token(&d);
     d.app
-        .fl_edit_later(json!({"op":"add_track","kind":"bus","id":"mix"}));
-    settle(&mut d, &t);
-    let t = token(&d);
-    d.app
-        .fl_edit(json!({"op":"track","track":"kick","output":"mix"}));
+        .fl_edit(json!({"op":"group_tracks","id":"mix","tracks":["kick","snare","hat"]}));
     settle(&mut d, &t);
     d.tap(at(&d, "track-kick"));
     d.tap_with(at(&d, "track-hat"), Modifiers::SHIFT);
@@ -642,21 +915,34 @@ fn headers_select_group_and_move_tracks_with_their_strips() {
     d.key(Key::G, Modifiers::COMMAND);
     settle(&mut d, &t);
     let tracks = &data(&d).view.tracks;
-    assert_eq!(tracks[0].kind, philoop_music::playlist::Kind::Bus);
-    assert_eq!(tracks[0].output, "mix");
-    assert_eq!(tracks[1].output, tracks[0].id);
-    assert_eq!(tracks[3].output, tracks[0].id);
-    assert_eq!(tracks[2].output, "backing");
+    assert_eq!(tracks[1].kind, philoop_music::playlist::Kind::Bus);
+    assert_eq!(tracks[1].output, "mix");
+    assert_eq!(tracks[2].output, tracks[1].id);
+    assert_eq!(tracks[3].output, tracks[1].id);
+    assert_eq!(tracks[4].output, "mix");
+    let bus = tracks[1].id.clone();
+    headers(
+        &d,
+        &[
+            ("mix", 0),
+            (&bus, 1),
+            ("kick", 2),
+            ("hat", 2),
+            ("snare", 1),
+            ("keys", 0),
+        ],
+    );
+    hear(&mut d);
     let t = token(&d);
     d.tap(spot(&d, 1, TICKS / 2.));
     d.sweep(
+        spot(&d, 3, TICKS / 2.),
         spot(&d, 2, TICKS / 2.),
-        spot(&d, 1, TICKS / 2.),
         Modifiers::NONE,
     );
     pages::saved(&mut d);
     assert_eq!(token(&d), t);
-    hear(&mut d);
+    undo(&mut d);
     undo(&mut d);
     assert_eq!(data(&d).view.tracks[0].id, "kick");
     d.tap(at(&d, "track-snare"));
@@ -708,28 +994,40 @@ fn add_menu_and_output_choices_only_offer_routes_without_feedback() {
     click(&mut d, "track-menu-add-bus");
     pages::saved(&mut d);
     let target = data(&d).view.tracks[7].id.clone();
-    let output_menu = |d: &mut Desktop, id: &str| {
-        d.right_click(at(d, &format!("track-{id}")));
-        d.motion(at(d, "track-menu-output"));
-        d.pause();
-    };
+    assert!(!d
+        .app
+        .pages
+        .probes
+        .contains_key(&format!("track-fold-{target}")));
+    d.sweep(
+        at(&d, "track-kick"),
+        at(&d, &format!("track-{target}")),
+        Modifiers::NONE,
+    );
+    pages::saved(&mut d);
+    assert_eq!(data(&d).view.tracks[7].output, target);
+    hear(&mut d);
+    undo(&mut d);
     output_menu(&mut d, "kick");
     click(&mut d, &format!("track-menu-output-{target}"));
     pages::saved(&mut d);
-    assert_eq!(data(&d).view.tracks[0].output, target);
+    assert_eq!(data(&d).view.tracks[7].output, target);
+    assert!(at(&d, "track-kick").x > at(&d, &format!("track-{target}")).x);
+    hear(&mut d);
     output_menu(&mut d, "kick");
     click(&mut d, "track-menu-output-new");
     pages::saved(&mut d);
-    let bus = data(&d).view.tracks[0].id.clone();
-    assert_eq!(data(&d).view.tracks[0].output, target);
-    assert_eq!(data(&d).view.tracks[1].output, bus);
+    let bus = data(&d).view.tracks[7].id.clone();
+    assert_eq!(data(&d).view.tracks[7].output, target);
+    assert_eq!(data(&d).view.tracks[8].output, bus);
+    hear(&mut d);
     // The original bus must not feed back into its new input.
     let old = token(&d);
     output_menu(&mut d, &target);
     click(&mut d, &format!("track-menu-output-{bus}"));
     pages::saved(&mut d);
     assert_eq!(token(&d), old);
-    assert_eq!(data(&d).view.tracks[8].output, "backing");
+    assert_eq!(data(&d).view.tracks[6].output, "backing");
     d.key(Key::Escape, Modifiers::NONE);
     d.key(Key::Escape, Modifiers::NONE);
     undo(&mut d);
