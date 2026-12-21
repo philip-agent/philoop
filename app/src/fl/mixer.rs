@@ -1,22 +1,13 @@
-//! The Mixer (F9), matching FL Studio 2026: on the left (or right, toggleable
-//! with Ctrl+Enter) sits the track inspector with Input, 25 fixed FX slots (10
-//! visible at once with per-slot wet/dry mix knob, enable light, Replace,
-//! drag-and-drop and Shift+wheel reordering), an interactive 3-band Track EQ
-//! with frequency-response curve, and Output. Beside it sit the Current (`C`)
-//! tall stereo peak meter with FL Studio's exact 3 dB scale, Master (`M`),
-//! Left-docked inserts, a scrollable Middle lane (up to 500 persistent inserts
-//! with `+` and visual separators), and Right-docked inserts. Each strip offers
-//! mute/solo-by-muting/Alt-solo/Shift-lock, pan, stereo separation, polarity
-//! reverse, stereo swap, master FX enable, track delay compensation, FL's exact
-//! +5.6 dB volume fader, and interactive DAG routing cables and send knobs.
+//! Mixer (F9). Master and Current stay visible as Playlist tracks scroll.
+//! A strip's output and sends are independent. The inspector shows what
+//! feeds it, its effect slots and EQ, and its outgoing routes.
 use super::*;
-use crate::controls::{self, Fader, Knob, Light, Meter, GREEN, ORANGE, RED};
+use crate::controls::{self, Fader, Knob, Light, Meter, Toggle, GREEN, ORANGE, RED};
+use philoop::{FxSlotView, Strip, TrackView};
 use philoop_music::playlist::{
-    commit_slots_edits, has_custom_sends, insert_sends, resolve_slots, would_cycle, Dock, EqBand,
-    Playlist, DEFAULT_EQ_HZ, DEFAULT_EQ_WIDTH, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ, FX_SLOTS, INSERTS,
-    MAX_DELAY_SAMPLES, MAX_VOLUME, MAX_VOLUME_NORM,
+    commit_slots_edits, numbered_name, resolve_slots, EqBand, Kind, Routes, DEFAULT_EQ_HZ,
+    DEFAULT_EQ_WIDTH, EQ_MAX_DB, EQ_MAX_HZ, EQ_MIN_HZ, FX_SLOTS, MAX_DELAY_SAMPLES, MAX_VOLUME,
 };
-use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
 
 /// The track inspector's width.
@@ -26,19 +17,15 @@ const CURRENT: f32 = 54.;
 /// A strip's width in compact and wide layouts.
 const STRIP_COMPACT: f32 = 48.;
 const STRIP_WIDE: f32 = 62.;
-/// The divider between docked sections.
-const DOCK_BAR: f32 = 6.;
-/// Visual separator gap bar before an insert with `separator == true`.
+/// Visual separator gap bar before a track with `separator == true`.
 const SEP_BAR: f32 = 8.;
-/// The **+** after the last insert.
-const PLUS: f32 = 30.;
-/// The scroll bar under the middle inserts.
+/// The scroll bar under the tracks.
 const BAR: f32 = 9.;
 /// A strip's number header height.
 const HEAD: f32 = 18.;
-/// The routing & send-knob foot height.
-const FOOT: f32 = 44.;
-/// Number of FX slots visible simultaneously without scrolling.
+/// Output selector at the foot of each strip.
+const FOOT: f32 = 27.;
+/// Number of FX slots with keyboard shortcuts.
 const VISIBLE_SLOTS: usize = 10;
 /// Built-in effects an FX slot can hold.
 pub(super) const EFFECTS: [(&str, &str); 2] = [("gain", "Gain"), ("lowpass", "Lowpass")];
@@ -54,7 +41,7 @@ const EQ_BAND_SHORT: [&str; 3] = ["L", "M", "H"];
 pub(crate) struct State {
     /// The song the rest is for.
     song: PathBuf,
-    /// How far the middle inserts are scrolled, in points.
+    /// How far the tracks are scrolled, in points.
     scroll: f32,
     /// The scroll bar's thumb while dragged: pointer x and start scroll.
     thumb: Option<(f32, f32)>,
@@ -64,30 +51,32 @@ pub(crate) struct State {
     inspector_right: bool,
     /// Compact (`false`) vs wide/tall meter layout (`true`, `Shift+Enter`).
     wide: bool,
-    /// Multi-selected insert keys (always synchronized with `self.fl.insert`).
-    selected: BTreeSet<String>,
-    /// Anchor key for `Ctrl+Shift+click` contiguous range selection.
-    anchor: Option<String>,
-    /// Last primary insert observed so external selection changes resync `selected`.
-    last_primary: String,
-    /// Active drag of a filled FX slot `(insert_key, 0-based slot index)`.
+    /// Active drag of a filled FX slot `(track ID, 0-based slot index)`.
     slot_drag: Option<(String, usize)>,
-    /// Custom track delay samples popup `(insert_key, text, needs_focus)`.
+    /// Custom track delay samples popup `(track ID, text, needs_focus)`.
     delay_dialog: Option<(String, String, bool)>,
-    /// Insert key to scroll into view on the next strip layout pass.
+    /// Track ID to scroll into view on the next strip layout pass.
     reveal: Option<String>,
     /// Where an effect dragged from the browser can land, as last drawn:
-    /// each strip's visible rect with its insert, and each FX slot's with
-    /// its insert and 0-based slot.
+    /// each strip's visible rect with its track, and each FX slot's with
+    /// its track and 0-based slot.
     pub(super) drops: Vec<(Rect, String, Option<usize>)>,
+    /// The unused area after the last strip takes instrument drops.
+    pub(super) empty: Option<Rect>,
 }
 
-/// One fixed FX slot entry resolved for display.
-#[derive(Clone, Debug, PartialEq)]
-struct Slot {
-    id: String,
-    enabled: bool,
-    mix: f64,
+#[derive(Clone, Copy, PartialEq)]
+enum Route {
+    Output,
+    Send,
+}
+
+fn track<'a>(d: &'a Pages, key: &str) -> Option<&'a TrackView> {
+    d.view.tracks.iter().find(|t| t.id == key)
+}
+
+fn strip_number(t: Option<&TrackView>) -> String {
+    t.map_or_else(|| "M".into(), |t| (t.index + 1).to_string())
 }
 
 /// What a slot's `▸` or right-click menu asked for.
@@ -100,119 +89,6 @@ enum SlotAct {
     Delete,
     Up,
     Down,
-}
-
-/// What a strip's right-click menu asked for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum StripAct {
-    Rename,
-    Dock(Dock),
-    Separator,
-    AddOne,
-    InsertOne,
-    AddTen,
-    Delete,
-    Trim,
-    Submix,
-    Reset,
-}
-
-/// What a route arrow's right-click menu asked for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum RouteAct {
-    Send,
-    Only,
-    Sidechain,
-    SidechainOnly,
-    Remove,
-    Reset,
-    UnrouteIncoming,
-}
-
-/// What Master or an insert shows: its saved settings or FL Studio's defaults.
-struct Row {
-    name: String,
-    gain: f64,
-    pan: f64,
-    mute: bool,
-    solo: bool,
-    locked: bool,
-    color: Option<String>,
-    dock: Dock,
-    separator: bool,
-    fx_enabled: bool,
-    stereo_sep: f64,
-    swap_stereo: bool,
-    invert_phase: bool,
-    delay_samples: u32,
-    eq: [EqBand; 3],
-    sends: BTreeMap<String, f64>,
-    slots: Vec<Option<Slot>>,
-}
-
-fn row(d: &Pages, key: &str) -> Row {
-    match d.view.mixer.iter().find(|m| m.key == key) {
-        Some(m) => {
-            let mut slots: Vec<Option<Slot>> = m
-                .slots
-                .iter()
-                .map(|s| {
-                    s.as_ref().map(|fx| Slot {
-                        id: fx.id.clone(),
-                        enabled: fx.enabled,
-                        mix: fx.mix,
-                    })
-                })
-                .collect();
-            slots.resize(FX_SLOTS, None);
-            Row {
-                name: m.name.clone(),
-                gain: m.gain,
-                pan: m.pan,
-                mute: m.mute,
-                solo: m.solo,
-                locked: m.locked,
-                color: m.color.clone(),
-                dock: m.dock,
-                separator: m.separator,
-                fx_enabled: m.fx_enabled,
-                stereo_sep: m.stereo_sep,
-                swap_stereo: m.swap_stereo,
-                invert_phase: m.invert_phase,
-                delay_samples: m.delay_samples,
-                eq: m.eq,
-                sends: m.sends.clone(),
-                slots,
-            }
-        }
-        None => Row {
-            name: if key == "backing" {
-                "Master".into()
-            } else {
-                format!("Insert {key}")
-            },
-            gain: 1.,
-            pan: 0.,
-            mute: false,
-            solo: false,
-            locked: false,
-            color: None,
-            dock: Dock::Middle,
-            separator: false,
-            fx_enabled: true,
-            stereo_sep: 0.,
-            swap_stereo: false,
-            invert_phase: false,
-            delay_samples: 0,
-            eq: EqBand::defaults(),
-            sends: if key == "backing" {
-                BTreeMap::new()
-            } else {
-                BTreeMap::from([("backing".into(), 1.0)])
-            },
-            slots: vec![None; FX_SLOTS],
-        },
-    }
 }
 
 /// Active drag state for a vertical 3-band EQ dB slider.
@@ -233,45 +109,6 @@ struct EqCurveHold {
     now_db: f64,
     moved: bool,
     cancelled: bool,
-}
-
-/// Visual grouping of visible inserts into docked sections and full left-to-right order.
-struct Lanes {
-    left: Vec<String>,
-    middle: Vec<String>,
-    right: Vec<String>,
-    order: Vec<String>,
-}
-
-fn build_lanes(d: &Pages, count: u32) -> Lanes {
-    let mut left = vec![];
-    let mut middle = vec![];
-    let mut right = vec![];
-    for n in 1..=count {
-        let key = n.to_string();
-        let dock = d
-            .view
-            .mixer
-            .iter()
-            .find(|m| m.key == key)
-            .map_or(Dock::Middle, |m| m.dock);
-        match dock {
-            Dock::Left => left.push(key),
-            Dock::Middle => middle.push(key),
-            Dock::Right => right.push(key),
-        }
-    }
-    let mut order = Vec::with_capacity(1 + count as usize);
-    order.push("backing".into());
-    order.extend(left.iter().cloned());
-    order.extend(middle.iter().cloned());
-    order.extend(right.iter().cloned());
-    Lanes {
-        left,
-        middle,
-        right,
-        order,
-    }
 }
 
 /// Combined magnitude response (in dB) of the 3 RBJ biquad bands at frequency `hz`.
@@ -340,67 +177,6 @@ fn eq_response_db(bands: &[EqBand; 3], hz: f64, sr: f64) -> f64 {
         total_db += 10.0 * (num / den).max(1e-30).log10();
     }
     total_db
-}
-
-/// Computes the new 1-based positions after `reorder_inserts_edits` moves `indices` by `delta`.
-fn reordered_positions(count: u16, indices: &[u16], delta: i32) -> BTreeMap<u16, u16> {
-    let sel: BTreeSet<u16> = indices
-        .iter()
-        .copied()
-        .filter(|&n| (1..=count).contains(&n))
-        .collect();
-    let mut order: Vec<u16> = (1..=count).collect();
-    if delta < 0 {
-        for i in 1..order.len() {
-            if sel.contains(&order[i]) && !sel.contains(&order[i - 1]) {
-                order.swap(i - 1, i);
-            }
-        }
-    } else if delta > 0 {
-        for i in (0..order.len().saturating_sub(1)).rev() {
-            if sel.contains(&order[i]) && !sel.contains(&order[i + 1]) {
-                order.swap(i, i + 1);
-            }
-        }
-    }
-    order
-        .into_iter()
-        .enumerate()
-        .map(|(i, old)| (old, i as u16 + 1))
-        .collect()
-}
-
-/// Summary of outgoing sends for an insert's Output box or route hint.
-fn sends_summary(d: &Pages, key: &str, sends: &BTreeMap<String, f64>) -> String {
-    if key == "backing" {
-        return "Out 1 - Out 2".into();
-    }
-    if sends.is_empty() {
-        return "(none)".into();
-    }
-    if sends.len() == 1 && sends.get("backing").is_some_and(|&g| g > 0.0) {
-        return "→ Master".into();
-    }
-    let parts: Vec<String> = sends
-        .iter()
-        .map(|(dst, &gain)| {
-            let name = if dst == "backing" {
-                "Master".to_owned()
-            } else {
-                d.view
-                    .mixer
-                    .iter()
-                    .find(|m| m.key == *dst)
-                    .map_or_else(|| dst.clone(), |m| m.name.clone())
-            };
-            if gain <= 0.0 {
-                format!("{name} (SC)")
-            } else {
-                name
-            }
-        })
-        .collect();
-    format!("→ {}", parts.join(", "))
 }
 
 /// A slot's `▸` / right-click menu. Returns the chosen action and item probes.
@@ -496,39 +272,6 @@ fn field(p: &Painter, r: Rect, glyph: &str, text: &str, quiet: bool) {
         12.5,
         if quiet { QUIET } else { WHITE },
     );
-}
-
-/// An arrow with a stem, as FL Studio's routes at the foot of a strip.
-fn arrow(p: &Painter, c: Pos2, up: bool, size: f32, color: Color32) {
-    let (w, h) = (size * 0.5, size * 0.45);
-    let head = if up {
-        vec![c + vec2(-w, 0.), c + vec2(0., -h), c + vec2(w, 0.)]
-    } else {
-        vec![c + vec2(w, 0.), c + vec2(0., h), c + vec2(-w, 0.)]
-    };
-    p.add(Shape::convex_polygon(head, color, Stroke::NONE));
-    let tail = if up { h } else { -h };
-    p.block(
-        Rect::from_two_pos(c + vec2(-w * 0.4, 0.), c + vec2(w * 0.4, tail)),
-        0,
-        color,
-    );
-}
-
-/// Paints a dashed horizontal segment between two points.
-fn dashed_line(p: &Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, stroke: Stroke) {
-    let diff = b - a;
-    let len = diff.length();
-    if len <= 0.5 {
-        return;
-    }
-    let dir = diff / len;
-    let mut t = 0.;
-    while t < len {
-        let end = (t + dash).min(len);
-        p.line_segment([a + dir * t, a + dir * end], stroke);
-        t += dash + gap;
-    }
 }
 
 /// Paints a crisp visual separator gap bar before a strip.
@@ -693,16 +436,7 @@ fn eq_slider(
     (live, cap.center())
 }
 
-/// Cable endpoints collected across Left, Middle, and Right strips.
-struct Cables {
-    src: Option<Pos2>,
-    /// `(dst_pos, audible)` where `audible == false` is a 0% sidechain.
-    dsts: Vec<(Pos2, bool)>,
-}
-
 impl Studio {
-    /// Draws the Mixer window: title bar tools, menu, inspector, `C` column,
-    /// Master, docked inserts, scrollable middle lane, and routing cables.
     pub(super) fn mixer(&mut self, ui: &mut Ui, bar: &mut TitleBar, s: &Song, d: &Pages) {
         if self.fl.mixer.song != s.workspace {
             self.fl.mixer = State {
@@ -711,27 +445,8 @@ impl Studio {
             };
         }
         self.fl.mixer.drops.clear();
-        let count = self.inserts_shown(d);
-        self.sync_mixer_selection(count);
-        let lanes = build_lanes(d, count);
-        bar.title(format!("Mixer - {}", insert_label(d, &self.fl.insert)));
-
-        // Title bar tools: Insert track (+), Track inspector toggle, Layout aspect.
-        let add_tool = bar.tool(ph::PLUS, "Insert track after selected", false);
-        self.pages
-            .probe("mixer-tool-insert", add_tool.rect.center());
-        if add_tool.hovered() {
-            self.hint("Insert one mixer track after the selected track");
-        }
-        if add_tool.clicked() {
-            let at = self
-                .fl
-                .insert
-                .parse::<u16>()
-                .map_or(1, |n| n.saturating_add(1));
-            self.insert_tracks(count, at, 1);
-        }
-
+        self.fl.mixer.empty = None;
+        bar.title(format!("Mixer - {}", track_name(d, &self.fl.track)));
         let insp_tool = bar.tool(
             ph::SLIDERS_HORIZONTAL,
             "Toggle track inspector   Ctrl+Enter (right-click swaps side)",
@@ -763,16 +478,14 @@ impl Studio {
             self.fl.mixer.wide = !self.fl.mixer.wide;
         }
 
-        // Window menu.
-        let key = self.fl.insert.clone();
-        let mut menu_act = None;
         bar.menu(|ui| {
-            let rename_btn = ui.add_enabled(key != "backing", Button::new("Rename, color…"));
-            self.pages
-                .probe("mixer-menu-rename", rename_btn.rect.center());
-            if rename_btn.clicked() {
-                menu_act = Some(0);
-                ui.close_menu();
+            if let Some(t) = track(d, &self.fl.track) {
+                let rename = ui.button("Rename & color…");
+                self.pages.probe("mixer-menu-rename", rename.rect.center());
+                if rename.clicked() {
+                    self.mixer_rename(t);
+                    ui.close_menu();
+                }
             }
             ui.separator();
             let mut vis = !self.fl.mixer.inspector_hidden;
@@ -796,42 +509,10 @@ impl Studio {
                 self.fl.mixer.wide = wide;
                 ui.close_menu();
             }
-            ui.separator();
-            if ui.button("Insert track").clicked() {
-                menu_act = Some(1);
-                ui.close_menu();
-            }
-            if ui.button("Add 10 tracks").clicked() {
-                menu_act = Some(2);
-                ui.close_menu();
-            }
-            if ui.button("Trim unused tracks").clicked() {
-                menu_act = Some(3);
-                ui.close_menu();
-            }
-            if ui.button("Reset selected track(s) to default").clicked() {
-                menu_act = Some(4);
-                ui.close_menu();
-            }
         });
-        match menu_act {
-            Some(0) => {
-                let r = row(d, &key);
-                self.open_rename_color(RenameTarget::Insert(key.clone()), r.name, r.color);
-            }
-            Some(1) => {
-                let at = key.parse::<u16>().map_or(1, |n| n.saturating_add(1));
-                self.insert_tracks(count, at, 1);
-            }
-            Some(2) => self.insert_tracks(count, count as u16 + 1, 10),
-            Some(3) => self.fl_edit(json!({"op":"trim_inserts"})),
-            Some(4) => self.reset_inserts(&self.action_targets(&key)),
-            _ => {}
-        }
-
         // Keyboard shortcuts when Mixer has focus and no text field is active.
         if bar.focused() {
-            self.mixer_keys(ui, d, count, &lanes);
+            self.mixer_keys(ui, d);
         }
 
         let r = ui.max_rect();
@@ -865,200 +546,123 @@ impl Studio {
         };
 
         if show_insp {
-            self.inspector(ui, s, d, inspector_rect);
+            Self::mixer_panel(ui, inspector_rect, 332., "inspector", |ui, r| {
+                self.inspector(ui, s, d, r)
+            });
         }
-        self.strips(ui, s, d, strips_rect, count, &lanes);
-        self.show_delay_dialog(ui.ctx());
+        Self::mixer_panel(ui, strips_rect, 278., "strips", |ui, r| {
+            self.strips(ui, s, d, r)
+        });
+        self.show_delay_dialog(ui.ctx(), d);
     }
 
-    /// Synchronizes multi-select state with `self.fl.insert` and visible count.
-    fn sync_mixer_selection(&mut self, count: u32) {
-        if let Ok(n) = self.fl.insert.parse::<u32>() {
-            if n > count {
-                let fallback = count.to_string();
-                self.select_insert(&fallback);
-            }
-        }
-        self.fl
-            .mixer
-            .selected
-            .retain(|k| k == "backing" || k.parse::<u32>().is_ok_and(|n| (1..=count).contains(&n)));
-        if self.fl.insert != self.fl.mixer.last_primary || self.fl.mixer.selected.is_empty() {
-            self.fl.mixer.selected.clear();
-            self.fl.mixer.selected.insert(self.fl.insert.clone());
-            self.fl.mixer.anchor = Some(self.fl.insert.clone());
-            self.fl.mixer.last_primary = self.fl.insert.clone();
-        }
-    }
-
-    /// Selects a single insert cleanly (clearing any multi-selection).
-    fn select_only(&mut self, key: &str) {
-        self.select_insert(key);
-        self.fl.mixer.selected.clear();
-        self.fl.mixer.selected.insert(key.to_owned());
-        self.fl.mixer.anchor = Some(key.to_owned());
-        self.fl.mixer.last_primary = key.to_owned();
-    }
-
-    /// Returns the insert keys targeted by a context action on `key`.
-    fn action_targets(&self, key: &str) -> Vec<String> {
-        if self.fl.mixer.selected.contains(key) {
-            self.fl.mixer.selected.iter().cloned().collect()
-        } else {
-            vec![key.to_owned()]
-        }
-    }
-
-    /// How many inserts show: persistent `d.view.inserts`, any used insert, and
-    /// the selected insert, clamped to `1..=500`.
-    fn inserts_shown(&self, d: &Pages) -> u32 {
-        let base = u32::from(d.view.inserts);
-        let used = d.view.mixer.iter().map(|m| m.number).max().unwrap_or(0);
-        let selected = self.fl.insert.parse::<u32>().unwrap_or(0);
-        base.max(used).max(selected).clamp(1, INSERTS)
-    }
-
-    /// Inserts `add` mixer tracks at 1-based position `at` (clamped to 500 max).
-    fn insert_tracks(&mut self, count: u32, at: u16, add: u16) {
-        let room = (INSERTS as u16).saturating_sub(count as u16);
-        let add = add.min(room);
-        if add == 0 {
-            self.status = format!("Maximum {INSERTS} mixer inserts reached.");
+    /// Small windows scroll instead of overlapping the controls.
+    fn mixer_panel(
+        ui: &mut Ui,
+        area: Rect,
+        min_height: f32,
+        id: &str,
+        draw: impl FnOnce(&mut Ui, Rect),
+    ) {
+        if area.height() >= min_height {
+            draw(ui, area);
             return;
         }
-        let at = at.clamp(1, count as u16 + 1);
-        self.fl_edit(json!({"op":"insert_mixer_tracks","at":at,"count":add}));
-        let key = at.to_string();
-        self.select_only(&key);
-        self.fl.mixer.reveal = Some(key);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(area));
+        child.set_clip_rect(ui.clip_rect().intersect(area));
+        ScrollArea::vertical()
+            .id_salt(("mixer-small", id))
+            .drag_to_scroll(false)
+            .show(&mut child, |ui| {
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), min_height), Sense::hover());
+                draw(ui, r);
+            });
     }
 
-    /// Deletes the specified numeric inserts and updates selection.
-    fn delete_tracks(&mut self, count: u32, targets: &[String]) {
-        let mut indices: Vec<u16> = targets
-            .iter()
-            .filter_map(|k| k.parse::<u16>().ok())
-            .filter(|&n| (1..=count as u16).contains(&n))
-            .collect();
-        indices.sort_unstable();
-        indices.dedup();
-        if indices.is_empty() {
-            return;
-        }
-        let min_del = indices[0];
-        let remaining = (count as usize).saturating_sub(indices.len()).max(1) as u16;
-        self.fl_edit(json!({"op":"delete_mixer_tracks","inserts":indices}));
-        let next = min_del.min(remaining).to_string();
-        self.select_only(&next);
-        self.fl.mixer.reveal = Some(next);
+    fn mixer_rename(&mut self, t: &TrackView) {
+        self.open_rename_color(
+            RenameTarget::Track(t.id.clone()),
+            t.name.clone(),
+            t.strip.color.clone(),
+        );
     }
 
-    /// Reorders selected numeric inserts by `delta` (-1 left, +1 right) and
-    /// moves the selection along with them.
-    fn reorder_selected(&mut self, count: u32, delta: i32) {
-        let indices: Vec<u16> = self
+    fn mixer_group(&mut self) {
+        let tracks: Vec<_> = self
             .fl
-            .mixer
-            .selected
+            .tracks
             .iter()
-            .filter_map(|k| k.parse::<u16>().ok())
-            .filter(|&n| (1..=count as u16).contains(&n))
+            .filter(|id| *id != "backing")
             .collect();
-        if indices.is_empty() {
-            return;
-        }
-        let map = reordered_positions(count as u16, &indices, delta);
-        if map.iter().all(|(a, b)| a == b) {
-            return;
-        }
-        self.fl_edit(json!({"op":"reorder_inserts","inserts":indices,"delta":delta}));
-        let mut next_sel = BTreeSet::new();
-        for k in &self.fl.mixer.selected {
-            if let Ok(n) = k.parse::<u16>() {
-                if let Some(&to) = map.get(&n) {
-                    next_sel.insert(to.to_string());
-                    continue;
-                }
-            }
-            next_sel.insert(k.clone());
-        }
-        if let Ok(n) = self.fl.insert.parse::<u16>() {
-            if let Some(&to) = map.get(&n) {
-                let to_key = to.to_string();
-                self.select_insert(&to_key);
-                self.fl.mixer.last_primary = to_key.clone();
-                self.fl.mixer.reveal = Some(to_key);
-            }
-        }
-        self.fl.mixer.selected = next_sel;
-    }
-
-    /// Resets one or more inserts back to FL Studio defaults.
-    fn reset_inserts(&mut self, targets: &[String]) {
-        for key in targets {
-            self.fl_edit(json!({"op":"insert","insert":key,"reset":true}));
+        if !tracks.is_empty() {
+            self.fl_edit(json!({"op":"group_tracks","tracks":tracks}));
         }
     }
 
-    /// Routes the given non-master inserts exclusively to the next free insert.
-    fn create_submix(&mut self, d: &Pages, targets: &[String]) {
-        let sources: Vec<String> = targets
-            .iter()
-            .filter(|k| k.as_str() != "backing")
-            .cloned()
-            .collect();
-        if sources.is_empty() {
-            return;
-        }
-        let is_used = |n: u32| -> bool {
-            let k = n.to_string();
-            d.score["tracks"].get(&k).is_some()
-                || d.view.rack.iter().any(|c| c.insert == k)
-                || d.view.audio.iter().any(|a| a.insert == k)
-                || sources.contains(&k)
+    fn mixer_solo(&mut self, d: &Pages, t: &TrackView, additive: bool) {
+        let sole = t.solo && d.view.tracks.iter().filter(|other| other.solo).count() == 1;
+        let tracks: Vec<_> = if additive {
+            d.view
+                .tracks
+                .iter()
+                .filter(|other| other.solo != (other.id == t.id))
+                .map(|other| &other.id)
+                .collect()
+        } else if sole {
+            vec![]
+        } else {
+            vec![&t.id]
         };
-        let Some(dst_num) = (1..=INSERTS).find(|&n| !is_used(n)) else {
-            self.status = "No free mixer insert available for submix.".into();
-            return;
-        };
-        let dst = dst_num.to_string();
-        if sources.iter().any(|src| would_cycle(&d.score, src, &dst)) {
-            self.status = "Cannot create submix: routing cycle.".into();
-            return;
-        }
-        let name = (1..)
-            .map(|n| {
-                if n == 1 {
-                    "Submix".to_owned()
-                } else {
-                    format!("Submix {n}")
+        self.fl_edit(json!({"op":"solo","tracks":tracks}));
+    }
+
+    /// A strip click updates the same selection that the Playlist uses.
+    fn mixer_select(&mut self, d: &Pages, key: &str, mods: Modifiers) {
+        if mods.shift {
+            let position = |id| track(d, id).map_or(0, |t| t.index + 1);
+            let a = position(&self.fl.track);
+            let b = position(key);
+            self.fl.tracks.extend(
+                std::iter::once("backing")
+                    .chain(d.view.tracks.iter().map(|t| t.id.as_str()))
+                    .skip(a.min(b))
+                    .take(a.abs_diff(b) + 1)
+                    .map(str::to_owned),
+            );
+            self.fl.track = key.into();
+        } else if mods.ctrl || mods.command {
+            if self.fl.tracks.contains(key) {
+                if self.fl.tracks.len() > 1 {
+                    self.fl.tracks.remove(key);
+                    if self.fl.track == key {
+                        self.fl.track = self.fl.tracks.first().unwrap().clone();
+                    }
                 }
-            })
-            .find(|cand| !d.view.mixer.iter().any(|m| m.name == *cand))
-            .unwrap();
-        let mut edits = vec![json!({"path":["tracks",dst],"value":{"name":name}})];
-        let sends = BTreeMap::from([(dst.clone(), 1.0)]);
-        for src in &sources {
-            if d.score["tracks"].get(src).is_some() {
-                edits.push(json!({"path":["tracks",src,"sends"],"value":sends}));
             } else {
-                edits.push(json!({"path":["tracks",src],"value":{"sends":sends}}));
+                self.fl.tracks.insert(key.into());
+                self.fl.track = key.into();
             }
+        } else {
+            self.select_track(key);
+            return;
         }
-        if dst_num > u32::from(d.view.inserts) {
-            edits.push(json!({"path":["playlist","inserts"],"value":dst_num}));
-        }
-        self.fl_edit(json!({"op":"arrange","edits":edits}));
-        self.select_only(&dst);
-        self.fl.mixer.reveal = Some(dst);
+        self.focus(Focus::Track(self.fl.track.clone()));
     }
 
-    /// Handles Mixer keyboard shortcuts while the Mixer window has focus.
-    fn mixer_keys(&mut self, ui: &Ui, d: &Pages, count: u32, lanes: &Lanes) {
+    fn select_if_needed(&mut self, key: &str) {
+        if !self.fl.tracks.contains(key) {
+            self.select_track(key);
+        } else {
+            self.fl.track = key.into();
+            self.focus(Focus::Track(key.into()));
+        }
+    }
+
+    fn mixer_keys(&mut self, ui: &Ui, d: &Pages) {
         if self.editing_paused()
             || ui.ctx().wants_keyboard_input()
             || self.fl.rename.target.is_some()
-            || self.fl.filter_group_prompt.is_some()
             || !self.fl.type_value.path.is_empty()
             || self.fl.mixer.delay_dialog.is_some()
         {
@@ -1092,128 +696,67 @@ impl Studio {
                 }
             }
 
-            // Reorder selected inserts left/right: Alt+Left / Alt+Right.
+            let current = track(d, &self.fl.track);
             if alt && !ctrl && !shift && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
-                let delta = if key == Key::ArrowLeft { -1 } else { 1 };
-                self.reorder_selected(count, delta);
-                continue;
-            }
-
-            // Navigation: Left/Right (±1), Up/Down (±4), Home (Master).
-            if !ctrl && !alt && !shift {
-                match key {
-                    Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
-                        let step: isize = match key {
-                            Key::ArrowLeft => -1,
-                            Key::ArrowRight => 1,
-                            Key::ArrowUp => -4,
-                            _ => 4,
-                        };
-                        let cur = lanes
-                            .order
-                            .iter()
-                            .position(|k| *k == self.fl.insert)
-                            .unwrap_or(0);
-                        let max_idx = lanes.order.len().saturating_sub(1);
-                        let next_idx = (cur as isize + step).clamp(0, max_idx as isize) as usize;
-                        if let Some(next_key) = lanes.order.get(next_idx) {
-                            let next_key = next_key.clone();
-                            self.select_only(&next_key);
-                            self.fl.mixer.reveal = Some(next_key);
-                        }
-                        continue;
-                    }
-                    Key::Home if !repeat => {
-                        self.select_only("backing");
-                        self.fl.mixer.scroll = 0.;
-                        continue;
-                    }
-                    Key::Delete if !repeat => {
-                        let targets: Vec<String> = self.fl.mixer.selected.iter().cloned().collect();
-                        self.delete_tracks(count, &targets);
-                        continue;
-                    }
-                    Key::S if !repeat => {
-                        self.trigger_solo_selected(false);
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-
-            // Alt+S: Alt-solo selected insert(s) keeping upstream sources.
-            if key == Key::S && alt && !ctrl && !shift && !repeat {
-                self.trigger_solo_selected(true);
-                continue;
-            }
-
-            // Ctrl+A: select all visible inserts.
-            if key == Key::A && ctrl && !shift && !alt && !repeat {
-                self.fl.mixer.selected.clear();
-                for n in 1..=count {
-                    self.fl.mixer.selected.insert(n.to_string());
-                }
-                if self.fl.insert == "backing" && count >= 1 {
-                    self.select_insert("1");
-                    self.fl.mixer.last_primary = "1".into();
-                }
-                self.fl.mixer.anchor = Some(self.fl.insert.clone());
-                continue;
-            }
-
-            // Channel <-> Mixer routing shortcuts: Ctrl+L, Ctrl+Shift+L, Alt+L, Ctrl+Alt+L.
-            if key == Key::L && !repeat {
-                if ctrl && !shift && !alt {
-                    if d.view.rack.iter().any(|c| c.id == self.fl.channel) {
-                        self.fl_edit(json!({
-                            "op": "channel",
-                            "channel": self.fl.channel,
-                            "insert": self.fl.insert
-                        }));
-                    }
-                    continue;
-                }
-                if ctrl && shift && !alt {
-                    self.route_channels_sequential(d);
-                    continue;
-                }
-                if alt && !ctrl && !shift {
-                    let matching: Vec<&str> = d
-                        .view
-                        .rack
-                        .iter()
-                        .filter(|c| c.insert == self.fl.insert)
-                        .map(|c| c.id.as_str())
-                        .collect();
-                    if !matching.is_empty() {
-                        let next_ch = matching
-                            .iter()
-                            .position(|&id| id == self.fl.channel)
-                            .map_or(0, |i| (i + 1) % matching.len());
-                        self.fl.channel = matching[next_ch].to_owned();
-                    }
-                    continue;
-                }
-                if ctrl && alt && !shift {
-                    let target = self.fl.insert.clone();
-                    let sources: Vec<String> = (1..=count)
-                        .map(|n| n.to_string())
-                        .filter(|k| *k != target && insert_sends(&d.score, k).contains_key(&target))
-                        .collect();
-                    if let Some(first) = sources.first().cloned() {
-                        self.fl.mixer.selected = sources.into_iter().collect();
-                        self.select_insert(&first);
-                        self.fl.mixer.last_primary = first.clone();
-                        self.fl.mixer.anchor = Some(first.clone());
-                        self.fl.mixer.reveal = Some(first);
+                if let Some(t) = current {
+                    let to = if key == Key::ArrowLeft {
+                        t.index.saturating_sub(1)
                     } else {
-                        self.status =
-                            format!("No mixer tracks routed into {}.", insert_label(d, &target));
+                        (t.index + 1).min(d.view.tracks.len() - 1)
+                    };
+                    if to != t.index {
+                        self.fl_edit(json!({"op":"move_track","track":t.id,"to":to}));
+                        self.fl.mixer.reveal = Some(t.id.clone());
+                    }
+                }
+                continue;
+            }
+            if !ctrl && !alt && !shift {
+                let step = match key {
+                    Key::ArrowLeft => -1,
+                    Key::ArrowRight => 1,
+                    Key::ArrowUp => -4,
+                    Key::ArrowDown => 4,
+                    _ => 0,
+                };
+                if step != 0 || key == Key::Home {
+                    let index = current.map_or(0, |t| t.index + 1);
+                    let next = if key == Key::Home {
+                        0
+                    } else {
+                        index.saturating_add_signed(step).min(d.view.tracks.len())
+                    };
+                    let next_key = if next == 0 {
+                        "backing"
+                    } else {
+                        &d.view.tracks[next - 1].id
+                    };
+                    self.select_track(next_key);
+                    self.fl.mixer.reveal = Some(next_key.into());
+                    continue;
+                }
+                if key == Key::S && !repeat {
+                    if let Some(t) = current {
+                        self.mixer_solo(d, t, false);
                     }
                     continue;
                 }
             }
-
+            if ctrl && !shift && !alt && !repeat {
+                if key == Key::G {
+                    self.mixer_group();
+                    continue;
+                }
+                if key == Key::A {
+                    if let Some(first) = d.view.tracks.first() {
+                        if current.is_none() {
+                            self.select_track(&first.id);
+                        }
+                        self.fl.tracks = d.view.tracks.iter().map(|t| t.id.clone()).collect();
+                    }
+                    continue;
+                }
+            }
             // FX slot quick keys: 1..=0 toggle, Ctrl+1..=0 solo slot, Ctrl+` enable all 10.
             if !repeat && !alt && !shift {
                 if key == Key::Backtick && ctrl {
@@ -1237,8 +780,8 @@ impl Studio {
                     if ctrl {
                         self.solo_fx_slot(d, n - 1);
                     } else {
-                        let sel = self.fl.insert.clone();
-                        let r = row(d, &sel);
+                        let sel = self.fl.track.clone();
+                        let r = current.map_or(&d.view.master, |t| &t.strip);
                         if let Some(Some(fx)) = r.slots.get(n - 1) {
                             self.fl_edit(json!({
                                 "op": "route_effect",
@@ -1253,61 +796,9 @@ impl Studio {
         }
     }
 
-    /// Solos all currently selected inserts (or the primary insert).
-    fn trigger_solo_selected(&mut self, alt: bool) {
-        if self.fl.mixer.selected.len() > 1 {
-            let list: Vec<String> = self.fl.mixer.selected.iter().cloned().collect();
-            self.fl_edit(json!({"op":"solo_insert","inserts":list,"alt":alt}));
-        } else {
-            self.fl_edit(json!({"op":"solo_insert","insert":self.fl.insert,"alt":alt}));
-        }
-    }
-
-    /// Routes Channel rack channels sequentially starting at the selected insert (`Ctrl+Shift+L`).
-    fn route_channels_sequential(&mut self, d: &Pages) {
-        if d.view.rack.is_empty() {
-            return;
-        }
-        let start_idx = d
-            .view
-            .rack
-            .iter()
-            .position(|c| c.id == self.fl.channel)
-            .unwrap_or(0);
-        let start_insert = self.fl.insert.parse::<u32>().unwrap_or(1);
-        let mut tmp = d.score.clone();
-        let mut edits = vec![];
-        let mut highest = d.view.inserts;
-        for (offset, ch) in d.view.rack[start_idx..].iter().enumerate() {
-            let n = start_insert + offset as u32;
-            if n > INSERTS {
-                break;
-            }
-            let dst = n.to_string();
-            let Ok(pl) = Playlist::read(&tmp) else {
-                break;
-            };
-            if let Ok(step) = pl.route_edits(&tmp, &ch.id, &dst) {
-                if !step.is_empty() {
-                    if let Ok(next) = philoop_music::project_edits(&tmp, &step) {
-                        tmp = next;
-                        edits.extend(step);
-                        highest = highest.max(n as u16);
-                    }
-                }
-            }
-        }
-        if highest > d.view.inserts {
-            edits.push(json!({"path":["playlist","inserts"],"value":highest}));
-        }
-        if !edits.is_empty() {
-            self.fl_edit(json!({"op":"arrange","edits":edits}));
-        }
-    }
-
-    /// Solos occupied FX slot `idx` (`0..10`) on the selected insert in one undoable edit.
+    /// Solos occupied FX slot `idx` (`0..10`) on the selected track in one undoable edit.
     fn solo_fx_slot(&mut self, d: &Pages, idx: usize) {
-        let key = self.fl.insert.clone();
+        let key = self.fl.track.clone();
         let mut slots = resolve_slots(&d.score, &d.playlist.bypassed, &d.playlist.fx, &key);
         if slots.get(idx).and_then(Option::as_ref).is_none() {
             return;
@@ -1329,9 +820,9 @@ impl Studio {
         }
     }
 
-    /// Enables all occupied FX slots in `1..=10` on the selected insert (`Ctrl+\``).
+    /// Enables all occupied FX slots in `1..=10` on the selected track (`Ctrl+\``).
     fn enable_all_fx_slots(&mut self, d: &Pages) {
-        let key = self.fl.insert.clone();
+        let key = self.fl.track.clone();
         let mut slots = resolve_slots(&d.score, &d.playlist.bypassed, &d.playlist.fx, &key);
         let mut changed = false;
         for (_, on, _) in slots.iter_mut().take(VISIBLE_SLOTS).flatten() {
@@ -1348,9 +839,7 @@ impl Studio {
         }
     }
 
-    /// Handles a knob, fader, or slider with no-op return cancellation and FL's
-    /// right-click value menu. When `route_fallback` is `Some((src, dst))`,
-    /// commits directly via `route_insert` (used before a custom send DAG exists).
+    /// A return to the saved value cancels the temporary ride.
     #[allow(clippy::too_many_arguments)]
     fn mixer_control_menu(
         &mut self,
@@ -1363,70 +852,216 @@ impl Studio {
         min: f64,
         max: f64,
         percent: bool,
-        route_fallback: Option<(&str, &str)>,
     ) {
         if live.commit && (live.value - from).abs() < 1e-9 {
             live.commit = false;
             live.cancel = true;
         }
-        if let Some((src, dst)) = route_fallback {
-            let make_op = |v: f64| {
-                json!({
-                    "op": "route_insert",
-                    "insert": src,
-                    "mode": "send",
-                    "target": dst,
-                    "gain": v
-                })
-            };
-            if let Some(hint) = &live.hint {
-                self.hint(hint.clone());
-            }
-            if live.commit {
-                self.fl_edit(make_op(live.value));
-            }
-            let popup = live.response.id.with("val-menu");
-            if live.menu {
-                ui.memory_mut(|m| m.open_popup(popup));
-            }
-            let mut commit = None;
-            let copied = self.fl.clipboard.value;
-            popup_below_widget(
-                ui,
-                popup,
-                &live.response,
-                PopupCloseBehavior::CloseOnClick,
-                |ui| {
-                    ui.set_min_width(136.);
-                    if ui.button("Reset").clicked() {
-                        commit = Some(default);
-                    }
-                    if ui.button("Copy value").clicked() {
-                        self.fl.clipboard.value = Some(live.value);
-                    }
-                    if ui
-                        .add_enabled(copied.is_some(), Button::new("Paste value"))
-                        .clicked()
-                    {
-                        if let Some(v) = copied {
-                            commit = Some(v.clamp(min, max));
-                        }
-                    }
-                },
-            );
-            if let Some(v) = commit {
-                self.fl_edit(make_op(v));
-            }
-            return;
-        }
         self.fl_control_menu(ui, path, label, &live, default, min, max, percent);
     }
 
-    /// The track inspector: Input, 25 fixed FX slots (10 visible in scroll area),
-    /// 3-band Track EQ with live curve preview, and Output.
+    /// The strip, track menu and inspector share the same route choices.
+    fn route_menu(&mut self, ui: &mut Ui, d: &Pages, t: &TrackView, route: Route) {
+        ui.set_min_width(146.);
+        ui.spacing_mut().interact_size.y = 22.;
+        let routes = Routes::read(&d.score);
+        let mut destination = None;
+        ScrollArea::vertical().max_height(310.).show(ui, |ui| {
+            let mut entry = |ui: &mut Ui, id: &str, label: &str| {
+                let present = match route {
+                    Route::Output => t.output == id,
+                    Route::Send => t.sends.iter().any(|s| s.bus == id),
+                };
+                let feedback = routes.would_loop(&t.id, id);
+                let b = ui.add_enabled(!feedback && !present, Button::new(label).selected(present));
+                self.pages
+                    .probe(&format!("mixer-route-{id}"), b.rect.center());
+                if feedback {
+                    b.on_disabled_hover_text("This route would create a feedback loop.");
+                } else if b.clicked() {
+                    destination = Some(id.to_owned());
+                }
+            };
+            if route == Route::Output {
+                entry(ui, "backing", "Master");
+            }
+            for bus in d.view.tracks.iter().filter(|b| b.kind == Kind::Bus) {
+                entry(ui, &bus.id, &bus.name);
+            }
+        });
+        let new = ui.button("New bus…");
+        self.pages.probe("mixer-route-new", new.rect.center());
+        if new.clicked() {
+            if route == Route::Output {
+                // Grouping one track inserts the new bus in its existing path
+                // and gives the musician a single Undo.
+                self.fl_edit(json!({"op":"group_tracks","tracks":[t.id]}));
+            } else {
+                // Creating a send return and connecting it are separate edits.
+                // Reserve the same ID for both and wait for the filed track.
+                let name = numbered_name(&d.score, "Bus");
+                let bus = d.playlist.track_id(&d.score, &name);
+                self.fl_edit_later(json!({"op":"add_track","kind":"bus","id":bus,"name":name}));
+                self.fl_edit_later(json!({"op":"send","track":t.id,"to":bus}));
+            }
+        } else if let Some(to) = destination {
+            match route {
+                Route::Output => self.fl_edit(json!({"op":"track","track":t.id,"output":to})),
+                Route::Send => self.fl_edit(json!({"op":"send","track":t.id,"to":to})),
+            }
+        } else {
+            return;
+        }
+        ui.close_menu();
+        ui.memory_mut(|m| m.close_popup());
+    }
+
+    fn route_button(
+        &mut self,
+        ui: &mut Ui,
+        d: &Pages,
+        t: &TrackView,
+        rect: Rect,
+        route: Route,
+        probe: &str,
+    ) {
+        let r = ui
+            .interact(rect, Id::new((probe, &t.id)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let popup = r.id.with("routes");
+        let (text, hint) = match route {
+            Route::Output => (
+                t.output_name.as_str(),
+                format!("{} output → {}", t.name, t.output_name),
+            ),
+            Route::Send => ("Add send ▸", format!("Send {} to a bus", t.name)),
+        };
+        self.pages.probe(probe, rect.center());
+        let p = ui.painter();
+        p.block(
+            rect,
+            3,
+            if r.hovered() {
+                rgb(0x373a42)
+            } else {
+                rgb(0x151619)
+            },
+        );
+        p.outline(rect, 3, rgb(0x3a3c43));
+        p.with_clip_rect(rect.shrink(2.).intersect(ui.clip_rect()))
+            .label(rect.center(), Align2::CENTER_CENTER, text, 11., WHITE);
+        if r.hovered() {
+            self.hint(hint);
+        }
+        if r.clicked() {
+            self.select_if_needed(&t.id);
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        popup_below_widget(
+            ui,
+            popup,
+            &r,
+            PopupCloseBehavior::CloseOnClickOutside,
+            |ui| self.route_menu(ui, d, t, route),
+        );
+    }
+
+    fn sends(&mut self, ui: &mut Ui, d: &Pages, t: &TrackView, area: Rect) {
+        let add = Rect::from_min_size(pos2(area.right() - 77., area.top()), vec2(77., 20.));
+        ui.painter().label(
+            area.left_top() + vec2(2., 10.),
+            Align2::LEFT_CENTER,
+            "Sends",
+            12.,
+            QUIET,
+        );
+        self.route_button(ui, d, t, add, Route::Send, "mixer-add-send");
+        if t.sends.is_empty() {
+            return;
+        }
+        let list = Rect::from_min_max(pos2(area.left(), add.bottom() + 2.), area.max);
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("mixer-sends", &t.id))
+                .max_rect(list)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.set_clip_rect(ui.clip_rect().intersect(list));
+        child.spacing_mut().item_spacing.y = 2.;
+        child.spacing_mut().scroll.floating = false;
+        child.spacing_mut().scroll.bar_width = 5.;
+        ScrollArea::vertical()
+            .max_height(list.height())
+            .min_scrolled_height(0.)
+            .auto_shrink([false, false])
+            .drag_to_scroll(false)
+            .show(&mut child, |ui| {
+                for send in &t.sends {
+                    let bus = &send.bus;
+                    let id = ui.id().with(bus);
+                    let (row, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+                    let remove =
+                        Rect::from_center_size(row.right_center() - vec2(11., 0.), vec2(19., 19.));
+                    let pre = Rect::from_center_size(
+                        remove.left_center() - vec2(18., 0.),
+                        vec2(32., 19.),
+                    );
+                    let knob =
+                        Rect::from_center_size(pre.left_center() - vec2(14., 0.), vec2(20., 20.));
+                    let name = Rect::from_min_max(row.min, pos2(knob.left() - 2., row.bottom()));
+                    let p = ui.painter();
+                    p.block(row, 2, rgb(0x2e3035));
+                    p.with_clip_rect(name.intersect(ui.clip_rect())).label(
+                        name.left_center() + vec2(4., 0.),
+                        Align2::LEFT_CENTER,
+                        &send.name,
+                        12.,
+                        WHITE,
+                    );
+                    if ui.rect_contains_pointer(name) {
+                        self.hint(format!("Send to {} · {}", send.name, db(send.gain as f32)));
+                    }
+                    let label = format!("Send to {}", send.name);
+                    let live = Knob::level(&label, send.gain, 0.0..=MAX_VOLUME, 1.)
+                        .format(|v| db(v as f32))
+                        .probe(&format!("mixer-send-{bus}"))
+                        .show(ui, id.with("level"), knob);
+                    self.mixer_control_menu(
+                        ui,
+                        &["tracks", &t.id, "sends", bus],
+                        &label,
+                        send.gain,
+                        live,
+                        1.,
+                        0.,
+                        MAX_VOLUME,
+                        false,
+                    );
+                    let toggle = Toggle::new("Pre", send.pre)
+                        .probe(&format!("mixer-pre-{bus}"))
+                        .show(ui, id.with("pre"), pre)
+                        .on_hover_text("Send before the fader");
+                    if toggle.clicked() {
+                        self.fl_edit(json!({"op":"send","track":t.id,"to":bus,"pre":!send.pre}));
+                    }
+                    let cut = Toggle::new("×", false)
+                        .probe(&format!("mixer-remove-{bus}"))
+                        .show(ui, id.with("remove"), remove)
+                        .on_hover_text("Remove send");
+                    if cut.clicked() {
+                        self.fl_edit(json!({"op":"send","track":t.id,"to":bus,"remove":true}));
+                    }
+                }
+            });
+    }
+
+    /// Input, 25 fixed FX slots, 3-band EQ, sends and main output.
     fn inspector(&mut self, ui: &mut Ui, s: &Song, d: &Pages, r: Rect) {
-        let key = self.fl.insert.clone();
-        let track = row(d, &key);
+        let key = self.fl.track.clone();
+        let selected = track(d, &key);
+        let track = selected.map_or(&d.view.master, |t| &t.strip);
+
         let p = ui.painter().clone();
         p.block(r, 0, rgb(0x232428));
         if self.fl.mixer.inspector_right {
@@ -1439,19 +1074,19 @@ impl Studio {
         let input = Rect::from_min_size(inner.min, vec2(inner.width(), 22.));
         let output = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 22.), inner.max);
 
-        // Input: channels and audio clips routed into this insert.
-        let mut sources: Vec<String> = d
-            .view
-            .rack
-            .iter()
-            .filter(|c| c.insert == key)
-            .map(|c| c.name.clone())
-            .collect();
-        for a in d.view.audio.iter().filter(|a| a.insert == key) {
-            if !sources.contains(&a.take) {
-                sources.push(a.take.clone());
+        let sources: Vec<String> = match selected {
+            Some(t) if t.kind == Kind::Audio => d
+                .view
+                .audio
+                .iter()
+                .filter(|a| a.track == key)
+                .map(|a| a.take.clone())
+                .collect(),
+            Some(t) if t.kind == Kind::Instrument => {
+                t.instrument.iter().map(|i| i.label.clone()).collect()
             }
-        }
+            _ => track.inputs.iter().map(|id| track_name(d, id)).collect(),
+        };
         let in_text = if sources.is_empty() {
             "(none)".to_owned()
         } else {
@@ -1465,39 +1100,44 @@ impl Studio {
         {
             self.hint(format!("Input: {in_text}"));
         }
-
-        // Output: outgoing send target summary or Out 1 - Out 2 on Master.
-        let out_text = sends_summary(d, &key, &track.sends);
-        let out_quiet = out_text == "(none)";
-        field(&p, output, ph::SIGN_OUT, &out_text, out_quiet);
-        self.pages.probe("mixer-output", output.center());
-        if ui
-            .interact(output, Id::new("mixer-output"), Sense::hover())
-            .hovered()
-        {
-            self.hint(format!("Output: {out_text}"));
-        }
-
-        // Split middle space between 25 fixed FX slots (showing 10 at once) and 3-band EQ.
         let mid_top = input.bottom() + 5.;
-        let mid_bot = output.top() - 5.;
-        let avail = (mid_bot - mid_top).max(40.);
-        let eq_h = if avail >= 280. {
-            136.
-        } else if avail >= 190. {
-            (avail * 0.38).clamp(80., 136.)
+        let mut mid_bot = output.top() - 5.;
+        if let Some(t) = selected {
+            p.label(
+                pos2(output.left() + 9., output.center().y),
+                Align2::CENTER_CENTER,
+                ph::SIGN_OUT,
+                14.,
+                QUIET,
+            );
+            self.route_button(
+                ui,
+                d,
+                t,
+                Rect::from_min_max(output.min + vec2(22., 0.), output.max),
+                Route::Output,
+                "mixer-output",
+            );
+            let rows = t.sends.len().min(if r.height() >= 440. { 3 } else { 2 });
+            let sends = Rect::from_min_max(
+                pos2(inner.left(), mid_bot - 22. - 26. * rows as f32),
+                pos2(inner.right(), mid_bot),
+            );
+            self.sends(ui, d, t, sends);
+            mid_bot = sends.top() - 5.;
         } else {
-            0.
-        };
-        let slots_h = (avail - if eq_h > 0. { eq_h + 6. } else { 0. }).max(40.);
+            field(&p, output, ph::SIGN_OUT, "Out 1 - Out 2", false);
+        }
+        let eq_h = ((mid_bot - mid_top) * 0.44).clamp(106., 136.);
+        let slots_h = mid_bot - mid_top - eq_h - 6.;
         let slots_rect =
             Rect::from_min_size(pos2(inner.left(), mid_top), vec2(inner.width(), slots_h));
 
-        // 25 fixed FX slots inside a vertical ScrollArea (10 visible at once).
+        // All 25 slots remain reachable even in a compact Mixer.
         let slot_gap = 2.;
         let slot_h = ((slots_rect.height() - (VISIBLE_SLOTS as f32 - 1.) * slot_gap)
             / VISIBLE_SLOTS as f32)
-            .clamp(14., 22.);
+            .clamp(16., 22.);
         let mut slot_rects: Vec<(usize, Rect)> = Vec::with_capacity(FX_SLOTS);
         let mut child = ui.new_child(
             UiBuilder::new()
@@ -1514,6 +1154,7 @@ impl Studio {
         ScrollArea::vertical()
             .id_salt("mixer-slots-scroll")
             .max_height(slots_rect.height())
+            .min_scrolled_height(0.)
             .auto_shrink([false, false])
             .drag_to_scroll(false)
             .show(&mut child, |ui| {
@@ -1521,9 +1162,10 @@ impl Studio {
                 let w = (ui.available_width() - 2.).max(40.);
                 for (i, slot) in track.slots.iter().enumerate().take(FX_SLOTS) {
                     let (at, _) = ui.allocate_exact_size(vec2(w, slot_h), Sense::hover());
-                    slot_rects.push((i, at));
+
                     let shown = at.intersect(ui.clip_rect());
                     if shown.is_positive() {
+                        slot_rects.push((i, shown));
                         self.fl.mixer.drops.push((shown, key.clone(), Some(i)));
                     }
                     self.slot(ui, &key, slot.as_ref(), i, at);
@@ -1541,7 +1183,7 @@ impl Studio {
                         if *to != from {
                             self.fl_edit(json!({
                                 "op": "move_effect",
-                                "insert": key,
+                                "track": key,
                                 "from": from + 1,
                                 "to": *to + 1
                             }));
@@ -1551,19 +1193,16 @@ impl Studio {
             }
         }
 
-        // 3-band Track EQ below slots, above Output.
-        if eq_h > 0. {
-            let eq_rect = Rect::from_min_max(
-                pos2(inner.left(), slots_rect.bottom() + 6.),
-                pos2(inner.right(), mid_bot),
-            );
-            self.track_eq_panel(ui, s, &key, &track.eq, eq_rect);
-        }
+        let eq_rect = Rect::from_min_max(
+            pos2(inner.left(), slots_rect.bottom() + 6.),
+            pos2(inner.right(), mid_bot),
+        );
+        self.track_eq_panel(ui, s, &key, &track.eq, eq_rect);
     }
 
     /// One fixed FX slot (`0..25`): `▸` menu, effect name or italic `"Slot N"`,
     /// per-slot wet/dry mix knob, enable light, drag-and-drop & `Shift+wheel`.
-    fn slot(&mut self, ui: &mut Ui, key: &str, slot: Option<&Slot>, i: usize, r: Rect) {
+    fn slot(&mut self, ui: &mut Ui, key: &str, slot: Option<&FxSlotView>, i: usize, r: Rect) {
         let n = i + 1;
         let id = Id::new(("mixer-slot", key, i));
         let row = ui.interact(r, id, Sense::click_and_drag());
@@ -1667,7 +1306,6 @@ impl Studio {
                     0.0,
                     1.0,
                     true,
-                    None,
                 );
             }
             None => {
@@ -1721,7 +1359,7 @@ impl Studio {
                 if to != i {
                     self.fl_edit(json!({
                         "op": "move_effect",
-                        "insert": key,
+                        "track": key,
                         "from": n,
                         "to": to + 1
                     }));
@@ -1766,7 +1404,7 @@ impl Studio {
             Some(SlotAct::Add(kind)) => {
                 self.fl_edit_later(json!({
                     "op": "add_effect",
-                    "insert": key,
+                    "track": key,
                     "kind": kind,
                     "slot": n
                 }));
@@ -1782,7 +1420,7 @@ impl Studio {
                 if let Some(file) = picked {
                     self.fl_edit_later(json!({
                         "op": "add_effect",
-                        "insert": key,
+                        "track": key,
                         "pact_file": file,
                         "slot": n
                     }));
@@ -1791,7 +1429,7 @@ impl Studio {
             Some(SlotAct::Replace(kind)) => {
                 self.fl_edit_later(json!({
                     "op": "replace_effect",
-                    "insert": key,
+                    "track": key,
                     "slot": n,
                     "kind": kind
                 }));
@@ -1807,7 +1445,7 @@ impl Studio {
                 if let Some(file) = picked {
                     self.fl_edit_later(json!({
                         "op": "replace_effect",
-                        "insert": key,
+                        "track": key,
                         "slot": n,
                         "pact_file": file
                     }));
@@ -1816,7 +1454,7 @@ impl Studio {
             Some(SlotAct::Up) if i > 0 => {
                 self.fl_edit(json!({
                     "op": "move_effect",
-                    "insert": key,
+                    "track": key,
                     "from": n,
                     "to": n - 1
                 }));
@@ -1824,7 +1462,7 @@ impl Studio {
             Some(SlotAct::Down) if i + 1 < FX_SLOTS => {
                 self.fl_edit(json!({
                     "op": "move_effect",
-                    "insert": key,
+                    "track": key,
                     "from": n,
                     "to": n + 1
                 }));
@@ -1832,7 +1470,7 @@ impl Studio {
             Some(SlotAct::Delete) if slot.is_some() => {
                 self.fl_edit(json!({
                     "op": "remove_effect",
-                    "insert": key,
+                    "track": key,
                     "slot": n
                 }));
             }
@@ -1892,7 +1530,6 @@ impl Studio {
                 -EQ_MAX_DB,
                 EQ_MAX_DB,
                 false,
-                None,
             );
             p.label(
                 pos2(slider_r.center().x, band_r.bottom() - 5.),
@@ -1928,7 +1565,6 @@ impl Studio {
                 EQ_MIN_HZ,
                 EQ_MAX_HZ,
                 false,
-                None,
             );
 
             let bw_rect = Rect::from_center_size(
@@ -1952,7 +1588,6 @@ impl Studio {
                 0.0,
                 1.0,
                 true,
-                None,
             );
         }
 
@@ -2095,13 +1730,12 @@ impl Studio {
         curve_resp.context_menu(|ui| show_eq_menu(ui, &mut self.pages, &mut reset));
         eq_bg.context_menu(|ui| show_eq_menu(ui, &mut self.pages, &mut reset));
         if reset {
-            self.fl_edit(json!({"op":"insert_eq","insert":key,"reset":true}));
+            self.fl_edit(json!({"op":"track_eq","track":key,"reset":true}));
         }
     }
 
-    /// `C` (Current) column, Master (`M`), Left-docked inserts, scrollable
-    /// Middle inserts with `+`, Right-docked inserts, and interactive cables.
-    fn strips(&mut self, ui: &mut Ui, s: &Song, d: &Pages, area: Rect, count: u32, lanes: &Lanes) {
+    /// Current and Master stay pinned. Only Playlist tracks scroll sideways.
+    fn strips(&mut self, ui: &mut Ui, s: &Song, d: &Pages, area: Rect) {
         let strip_w = if self.fl.mixer.wide {
             STRIP_WIDE
         } else {
@@ -2109,11 +1743,6 @@ impl Studio {
         };
         let height = area.height() - BAR;
         let p = ui.painter().clone();
-        let mut cables = Cables {
-            src: None,
-            dsts: vec![],
-        };
-
         // 1. `C` (Current) column.
         let mut x = area.left();
         let current_rect = Rect::from_min_size(pos2(x, area.top()), vec2(CURRENT, height));
@@ -2122,61 +1751,22 @@ impl Studio {
 
         // 2. Master (`M`) strip.
         let master_rect = Rect::from_min_size(pos2(x, area.top()), vec2(strip_w, height));
-        self.strip(ui, s, d, "backing", master_rect, count, lanes, &mut cables);
-        x = master_rect.right();
-
-        // 3. Left-docked inserts.
-        for key in &lanes.left {
-            let r_row = row(d, key);
-            if r_row.separator {
-                let sep = Rect::from_min_size(pos2(x, area.top()), vec2(SEP_BAR, height));
-                paint_separator(&p, sep);
-                x = sep.right();
+        self.strip(ui, s, d, None, master_rect);
+        let lane = Rect::from_min_max(pos2(master_rect.right(), area.top()), area.max);
+        let mut offsets = Vec::with_capacity(d.view.tracks.len());
+        let mut total_w = 0.;
+        for t in &d.view.tracks {
+            if t.separator {
+                total_w += SEP_BAR;
             }
-            let r = Rect::from_min_size(pos2(x, area.top()), vec2(strip_w, height));
-            self.strip(ui, s, d, key, r, count, lanes, &mut cables);
-            x = r.right();
+            offsets.push((t, total_w));
+            total_w += strip_w;
         }
-
-        // Left dock divider.
-        p.block(
-            Rect::from_min_size(pos2(x + 1., area.top()), vec2(DOCK_BAR - 2., area.height())),
-            0,
-            rgb(0x0e0f11),
-        );
-        let lane_left = x + DOCK_BAR;
-
-        // Measure Right-docked section width.
-        let right_w: f32 = lanes
-            .right
-            .iter()
-            .map(|k| strip_w + if row(d, k).separator { SEP_BAR } else { 0. })
-            .sum();
-        let has_right = !lanes.right.is_empty();
-        let lane_right = if has_right {
-            (area.right() - right_w - DOCK_BAR).max(lane_left + strip_w)
-        } else {
-            area.right()
-        };
-
-        // 4. Scrollable Middle lane with separator offsets.
-        let lane = Rect::from_min_max(pos2(lane_left, area.top()), pos2(lane_right, area.bottom()));
-        let mut offsets: Vec<(String, f32, bool)> = Vec::with_capacity(lanes.middle.len());
-        let mut cursor = 0f32;
-        for key in &lanes.middle {
-            let sep = row(d, key).separator;
-            if sep {
-                cursor += SEP_BAR;
-            }
-            offsets.push((key.clone(), cursor, sep));
-            cursor += strip_w;
-        }
-        let total_w = cursor + if count < INSERTS { PLUS } else { 0. };
         let max_scroll = (total_w - lane.width()).max(0.);
 
         // Honor any pending scroll-into-view request.
         if let Some(target) = self.fl.mixer.reveal.take() {
-            if let Some((_, off, _)) = offsets.iter().find(|(k, _, _)| *k == target) {
+            if let Some((_, off)) = offsets.iter().find(|(t, _)| t.id == target) {
                 if *off < self.fl.mixer.scroll {
                     self.fl.mixer.scroll = *off;
                 } else if *off + strip_w > self.fl.mixer.scroll + lane.width() {
@@ -2189,9 +1779,9 @@ impl Studio {
 
         let mut inner = ui.new_child(UiBuilder::new().max_rect(lane));
         inner.set_clip_rect(ui.clip_rect().intersect(lane));
-        for (key, off, has_sep) in &offsets {
-            let sx = lane.left() + *off - scroll;
-            if *has_sep {
+        for (t, off) in offsets {
+            let sx = lane.left() + off - scroll;
+            if t.separator {
                 let sep_r =
                     Rect::from_min_size(pos2(sx - SEP_BAR, lane.top()), vec2(SEP_BAR, height));
                 if sep_r.right() >= lane.left() && sep_r.left() <= lane.right() {
@@ -2202,42 +1792,19 @@ impl Studio {
                 continue;
             }
             let r = Rect::from_min_size(pos2(sx, lane.top()), vec2(strip_w, height));
-            self.strip(&mut inner, s, d, key, r, count, lanes, &mut cables);
+            self.strip(&mut inner, s, d, Some(t), r);
+        }
+        let empty = Rect::from_min_max(
+            pos2(lane.left() + total_w - scroll, lane.top()),
+            pos2(lane.right(), lane.bottom() - BAR),
+        )
+        .intersect(inner.clip_rect());
+        if empty.is_positive() {
+            self.fl.mixer.empty = Some(empty);
+            self.pages.probe("mixer-empty", empty.center());
         }
 
-        // `+` button after the last insert: persists `count + 1` via `set_inserts` up to 500.
-        let plus_x = lane.left() + cursor - scroll;
-        let plus = Rect::from_min_size(pos2(plus_x + 3., lane.top()), vec2(PLUS - 6., HEAD));
-        if count < INSERTS && plus.right() > lane.left() && plus.left() < lane.right() {
-            let add = inner
-                .interact(plus, Id::new("mixer-add"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let ip = inner.painter();
-            ip.block(
-                plus,
-                3,
-                if add.hovered() {
-                    rgb(0x41444c)
-                } else {
-                    rgb(0x2c2d32)
-                },
-            );
-            ip.label(plus.center(), Align2::CENTER_CENTER, ph::PLUS, 13., WHITE);
-            self.pages.probe("mixer-add", plus.center());
-            if add.hovered() {
-                self.hint("Add an insert (up to 500)");
-            }
-            if add.clicked() {
-                let next = count + 1;
-                self.fl_edit(json!({"op":"set_inserts","count":next}));
-                let next_key = next.to_string();
-                self.select_only(&next_key);
-                self.fl.mixer.reveal = Some(next_key);
-                self.fl.mixer.scroll = ((cursor + strip_w + PLUS) - lane.width()).max(0.);
-            }
-        }
-
-        // Horizontal scroll bar under the middle inserts.
+        // Horizontal scroll bar under the tracks.
         if max_scroll > 0. {
             let track = Rect::from_min_max(
                 pos2(lane.left() + 2., lane.bottom() - BAR + 2.),
@@ -2272,8 +1839,8 @@ impl Studio {
             }
         }
 
-        // Wheel over the middle lane scrolls horizontally.
-        if ui.rect_contains_pointer(lane) {
+        // Wheel over the track area scrolls horizontally.
+        if max_scroll > 0. && ui.rect_contains_pointer(lane) {
             let delta = ui.input(|i| i.raw_scroll_delta);
             if delta != Vec2::ZERO {
                 self.fl.mixer.scroll =
@@ -2284,66 +1851,9 @@ impl Studio {
                 });
             }
         }
-
-        // 5. Right-docked section.
-        if has_right {
-            let mut rx = lane.right();
-            p.block(
-                Rect::from_min_size(
-                    pos2(rx + 1., area.top()),
-                    vec2(DOCK_BAR - 2., area.height()),
-                ),
-                0,
-                rgb(0x0e0f11),
-            );
-            rx += DOCK_BAR;
-            for key in &lanes.right {
-                if row(d, key).separator {
-                    let sep = Rect::from_min_size(pos2(rx, area.top()), vec2(SEP_BAR, height));
-                    paint_separator(&p, sep);
-                    rx = sep.right();
-                }
-                let r = Rect::from_min_size(pos2(rx, area.top()), vec2(strip_w, height));
-                self.strip(ui, s, d, key, r, count, lanes, &mut cables);
-                rx = r.right();
-            }
-        }
-
-        // 6. Routing cables along the foot rail.
-        if !cables.dsts.is_empty() {
-            let rail_y = (area.top() + height - 3.).round() + 0.5;
-            let src_pt = cables.src.unwrap_or_else(|| {
-                // If selected middle strip is scrolled off-screen, anchor wire at lane edge.
-                let off_left = offsets
-                    .iter()
-                    .find(|(k, _, _)| *k == self.fl.insert)
-                    .is_some_and(|(_, off, _)| lane.left() + *off - scroll < lane.left());
-                pos2(if off_left { lane.left() } else { lane.right() }, rail_y)
-            });
-            let cable_p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-            for (dst_pt, audible) in cables.dsts {
-                let s_bot = pos2(src_pt.x, rail_y);
-                let d_bot = pos2(dst_pt.x, rail_y);
-                if audible {
-                    let stroke = Stroke::new(1.6_f32, GREEN);
-                    if cables.src.is_some() {
-                        cable_p.line_segment([src_pt + vec2(0., 4.), s_bot], stroke);
-                    }
-                    cable_p.line_segment([s_bot, d_bot], stroke);
-                    cable_p.line_segment([d_bot, dst_pt + vec2(0., 4.)], stroke);
-                } else {
-                    let stroke = Stroke::new(1.2_f32, rgb(0x69a8b8));
-                    if cables.src.is_some() {
-                        cable_p.line_segment([src_pt + vec2(0., 4.), s_bot], stroke);
-                    }
-                    dashed_line(&cable_p, s_bot, d_bot, 4., 3., stroke);
-                    cable_p.line_segment([d_bot, dst_pt + vec2(0., 4.)], stroke);
-                }
-            }
-        }
     }
 
-    /// The `C` (Current) column: live tall stereo meter of the selected insert
+    /// The `C` (Current) column: live tall stereo meter of the selected track
     /// beside FL Studio's exact 3 dB scale ticks (`3, 0, 3, 6, ..., 48`).
     fn current_column(&mut self, ui: &mut Ui, d: &Pages, r: Rect) {
         let p = ui.painter().clone();
@@ -2357,26 +1867,20 @@ impl Studio {
             .interact(head, Id::new("mixer-current-head"), Sense::hover())
             .hovered()
         {
-            self.hint(format!(
-                "Current meter ({})",
-                insert_label(d, &self.fl.insert)
-            ));
+            self.hint(format!("Current meter ({})", track_name(d, &self.fl.track)));
         }
 
         let meter_rect = Rect::from_min_max(
             pos2(r.right() - 26., head.bottom() + 6.),
-            pos2(
-                r.right() - 4.,
-                (r.bottom() - FOOT + 14.).max(head.bottom() + 40.),
-            ),
+            pos2(r.right() - 4., (r.bottom() - FOOT).max(head.bottom() + 40.)),
         );
-        let reading = Meter::new(self.fl_level_insert(&self.fl.insert))
+        let reading = Meter::new(self.fl_level_track(&self.fl.track))
             .probe("mixer-meter-current")
             .show(ui, Id::new("mixer-current-meter"), meter_rect);
         if let Some(level) = reading.hint {
             self.hint(format!(
                 "Current ({}) - {level}",
-                insert_label(d, &self.fl.insert)
+                track_name(d, &self.fl.track)
             ));
         }
 
@@ -2410,42 +1914,30 @@ impl Studio {
             );
         }
 
-        let short = if self.fl.insert == "backing" {
-            "M"
-        } else {
-            self.fl.insert.as_str()
-        };
+        let short = strip_number(track(d, &self.fl.track));
         p.label(
             pos2(r.center().x, r.bottom() - 12.),
             Align2::CENTER_CENTER,
-            short,
+            &short,
             10.,
             QUIET,
         );
     }
 
-    /// One mixer strip: header, name + peak meter, mute/solo/lock light, pan &
-    /// stereo separation knobs, DSP mini-toggles, volume fader, send knob & route.
-    #[allow(clippy::too_many_arguments)]
-    fn strip(
-        &mut self,
-        ui: &mut Ui,
-        s: &Song,
-        d: &Pages,
-        key: &str,
-        r: Rect,
-        count: u32,
-        lanes: &Lanes,
-        cables: &mut Cables,
-    ) {
-        let row = row(d, key);
-        let master = key == "backing";
-        let selected = self.fl.insert == key;
-        let multi = self.fl.mixer.selected.contains(key);
-        let label = insert_label(d, key);
-        let any_legacy_solo = d.view.mixer.iter().any(|m| m.key != "backing" && m.solo);
-        let heard = !row.mute && (master || !any_legacy_solo || row.solo);
-        let tint = row.color.as_deref().and_then(parse_hex_color);
+    fn strip(&mut self, ui: &mut Ui, s: &Song, d: &Pages, t: Option<&TrackView>, r: Rect) {
+        let key = t.map_or("backing", |t| t.id.as_str());
+        let row = t.map_or(&d.view.master, |t| &t.strip);
+        let selected = self.fl.track == key;
+        let multi = self.fl.tracks.contains(key);
+        let label = t.map_or("Master", |t| t.name.as_str());
+        let heard = !row.mute && t.is_none_or(|t| t.heard);
+        let tint = row.color.as_deref().and_then(parse_hex_color).or_else(|| {
+            t.map(|t| match t.kind {
+                Kind::Instrument => rgb(0x75ad91),
+                Kind::Audio => rgb(0x70a4c7),
+                Kind::Bus => rgb(0xc19663),
+            })
+        });
 
         let b = r.shrink2(vec2(1., 0.));
         let shown = b.intersect(ui.clip_rect());
@@ -2455,7 +1947,7 @@ impl Studio {
         let id = Id::new(("mixer-strip", key));
         let back = ui.interact(b, id, Sense::click());
         if back.hovered() {
-            self.hint(label.clone());
+            self.hint(label);
         }
 
         let p = ui.painter().clone();
@@ -2484,7 +1976,7 @@ impl Studio {
         p.bold(
             head.center(),
             Align2::CENTER_CENTER,
-            if master { "M" } else { key },
+            &strip_number(t),
             12.,
             if selected || multi { WHITE } else { QUIET },
         );
@@ -2517,12 +2009,12 @@ impl Studio {
         } else {
             rgb(0xc8ccd2)
         };
-        let g = p.layout_no_wrap(row.name.clone(), FontId::proportional(11.5), ink);
+        let g = p.layout_no_wrap(label.to_owned(), FontId::proportional(11.5), ink);
         let at = pos2(column.center().x - g.size().y / 2., column.bottom());
         p.with_clip_rect(column.intersect(ui.clip_rect()))
             .add(epaint::TextShape::new(at, g, ink).with_angle(-FRAC_PI_2));
 
-        let reading = Meter::new(self.fl_level_insert(key))
+        let reading = Meter::new(self.fl_level_track(key))
             .probe(&format!("mixer-meter-{key}"))
             .show(ui, id.with("meter"), meter);
         if selected {
@@ -2532,43 +2024,47 @@ impl Studio {
             self.hint(format!("{label} - {level}"));
         }
 
-        // Mute / Solo-by-muting / Alt-solo / Shift-lock light.
-        let mute_probe = format!("mixer-mute-{key}");
-        let light =
-            Rect::from_center_size(pos2(b.center().x, meter.bottom() + 10.), vec2(12., 12.));
-        let lit = Light::new(heard)
-            .locked(row.locked)
-            .probe(&mute_probe)
-            .show(ui, id.with("mute"), light);
+        let cy = meter.bottom() + 12.;
+        let light = Rect::from_center_size(
+            pos2(b.center().x - if t.is_some() { 10. } else { 0. }, cy),
+            vec2(12., 12.),
+        );
+        let lit =
+            Light::new(heard)
+                .probe(&format!("mixer-mute-{key}"))
+                .show(ui, id.with("mute"), light);
         if lit.response.hovered() {
-            let is_solo_owner = row.solo || d.playlist.solo_insert_owners.contains(key);
-            let silenced_by_solo =
-                (row.mute && !d.playlist.solo_insert_owners.is_empty() && !is_solo_owner)
-                    || (!row.mute && !heard);
-            let state = if silenced_by_solo {
-                "Silenced by a solo"
-            } else if row.mute {
+            let state = if row.mute {
                 "Muted"
-            } else if is_solo_owner {
-                "Soloed"
+            } else if !heard {
+                "Silenced by a solo"
             } else {
                 "On"
             };
-            let lock_tag = if row.locked { " (locked)" } else { "" };
-            self.hint(format!(
-                "{label} - {state}{lock_tag} · Click to mute, right-click or Ctrl+click to solo"
-            ));
+            let action = if t.is_some() {
+                "Click to mute, right-click to solo"
+            } else {
+                "Click to mute"
+            };
+            self.hint(format!("{label} - {state} · {action}"));
         }
-        if lit.lock {
-            self.fl_edit(json!({"op":"insert","insert":key,"locked":!row.locked}));
-        } else if lit.alt_solo {
-            self.fl_edit(json!({"op":"solo_insert","insert":key,"alt":true}));
-        } else if lit.solo {
-            self.fl_edit(json!({"op":"solo_insert","insert":key,"alt":false}));
-        } else if lit.toggle {
-            self.fl_edit(json!({"op":"insert","insert":key,"mute":!row.mute}));
+        if lit.response.clicked() {
+            self.fl_edit(json!({"op":"track","track":key,"mute":!row.mute}));
         }
-
+        if let Some(t) = t {
+            let button = Rect::from_center_size(pos2(b.center().x + 9., cy), vec2(16., 16.));
+            let solo = Toggle::new("S", t.solo)
+                .probe(&format!("mixer-solo-{key}"))
+                .show(ui, id.with("solo"), button);
+            if solo.hovered() {
+                self.hint(format!("{label} - Solo · Ctrl+click to add or remove"));
+            }
+            if solo.clicked() || lit.response.secondary_clicked() {
+                let additive =
+                    solo.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                self.mixer_solo(d, t, additive);
+            }
+        }
         // Pan knob & Stereo separation knob.
         let (pan_rect, sep_rect, knobs_bottom) = if wide {
             let cy = light.bottom() + 15.;
@@ -2602,7 +2098,6 @@ impl Studio {
             -1.0,
             1.0,
             true,
-            None,
         );
 
         let sep_probe = format!("mixer-sep-{key}");
@@ -2623,7 +2118,6 @@ impl Studio {
             -1.0,
             1.0,
             true,
-            None,
         );
 
         // Strip DSP mini-toggles: Reverse polarity, Swap L/R, Master FX enable, Delay clock.
@@ -2635,7 +2129,7 @@ impl Studio {
                 pos2(b.left() + 2., toggles_top),
                 vec2(b.width() - 4., toggles_h),
             );
-            self.strip_dsp_toggles(ui, s, key, &row, &label, toggle_area, wide);
+            self.strip_dsp_toggles(ui, s, key, row, label, toggle_area, wide);
             toggle_area.bottom() + 4.
         } else {
             knobs_bottom + 4.
@@ -2665,178 +2159,112 @@ impl Studio {
             0.0,
             MAX_VOLUME,
             false,
-            None,
         );
 
-        // Routing foot: send-level knob (when routed from selected) + interactive route arrow.
-        self.strip_routing_foot(ui, d, key, &label, master, selected, foot, cables);
-
-        // Strip click / Ctrl+click / Ctrl+Shift+click selection.
-        if back.clicked() {
-            let (ctrl, shift) =
-                ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-            if ctrl && shift {
-                let anchor = self
-                    .fl
-                    .mixer
-                    .anchor
-                    .clone()
-                    .unwrap_or_else(|| self.fl.insert.clone());
-                if let (Some(a), Some(z)) = (
-                    lanes.order.iter().position(|k| *k == anchor),
-                    lanes.order.iter().position(|k| *k == key),
-                ) {
-                    let (lo, hi) = (a.min(z), a.max(z));
-                    for item in &lanes.order[lo..=hi] {
-                        self.fl.mixer.selected.insert(item.clone());
-                    }
-                    self.select_insert(key);
-                    self.fl.mixer.last_primary = key.to_owned();
-                } else {
-                    self.select_only(key);
-                }
-            } else if ctrl {
-                if self.fl.mixer.selected.contains(key) {
-                    if self.fl.mixer.selected.len() > 1 {
-                        self.fl.mixer.selected.remove(key);
-                        if self.fl.insert == key {
-                            if let Some(next) = self.fl.mixer.selected.iter().next().cloned() {
-                                self.select_insert(&next);
-                                self.fl.mixer.last_primary = next;
-                            }
-                        }
-                    }
-                } else {
-                    self.fl.mixer.selected.insert(key.to_owned());
-                    self.select_insert(key);
-                    self.fl.mixer.last_primary = key.to_owned();
-                    self.fl.mixer.anchor = Some(key.to_owned());
-                }
-            } else {
-                self.select_only(key);
-            }
-        }
-
-        // Middle-click opens FL Studio Rename & color dialog (Master stays Master).
-        if !master && back.middle_clicked() {
-            self.open_rename_color(
-                RenameTarget::Insert(key.into()),
-                row.name.clone(),
-                row.color.clone(),
+        if let Some(t) = t {
+            self.route_button(
+                ui,
+                d,
+                t,
+                foot.shrink(3.),
+                Route::Output,
+                &format!("mixer-output-{key}"),
+            );
+        } else {
+            p.label(
+                foot.center(),
+                Align2::CENTER_CENTER,
+                ph::SIGN_OUT,
+                14.,
+                QUIET,
             );
         }
+        if back.clicked() {
+            self.mixer_select(d, key, ui.input(|i| i.modifiers));
+        }
+        if back.secondary_clicked() {
+            self.select_if_needed(key);
+        }
+        if back.middle_clicked() {
+            if let Some(t) = t {
+                self.mixer_rename(t);
+            }
+        }
+        back.context_menu(|ui| self.strip_menu(ui, d, t));
+    }
 
-        // Right-click strip context menu.
-        let mut strip_act = None;
-        let cur_dock = row.dock;
-        let cur_sep = row.separator;
-        back.context_menu(|ui| {
-            let sp = ui.spacing_mut();
-            sp.interact_size.y = 22.;
-            sp.item_spacing.y = 0.;
-            sp.button_padding = vec2(8., 2.);
-            ui.set_min_width(180.);
-            if !master {
-                let ren = ui.button("Rename, color…");
-                self.pages.probe("mixer-item-rename", ren.rect.center());
-                if ren.clicked() {
-                    strip_act = Some(StripAct::Rename);
+    fn strip_menu(&mut self, ui: &mut Ui, d: &Pages, t: Option<&TrackView>) {
+        ui.spacing_mut().interact_size.y = 22.;
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.set_min_width(184.);
+        if let Some(t) = t {
+            let rename = ui.button("Rename & color…");
+            self.pages.probe("mixer-item-rename", rename.rect.center());
+            if rename.clicked() {
+                self.mixer_rename(t);
+                ui.close_menu();
+            }
+            ui.menu_button("Output", |ui| self.route_menu(ui, d, t, Route::Output));
+            ui.menu_button("Add send", |ui| self.route_menu(ui, d, t, Route::Send));
+            let group = ui.add(Button::new("Group selected").shortcut_text("Ctrl+G"));
+            self.pages.probe("mixer-item-group", group.rect.center());
+            if group.clicked() {
+                self.mixer_group();
+                ui.close_menu();
+            }
+        }
+        let add = ui.menu_button("Add track", |ui| {
+            ui.menu_button("Instrument track", |ui| {
+                if ui.button("Sampler").clicked() {
+                    self.load_track_instrument(None, None);
                     ui.close_menu();
                 }
-                let dock_btn = ui.menu_button("Dock to", |ui| {
-                    for (dk, name, pkey) in [
-                        (Dock::Left, "Left", "left"),
-                        (Dock::Middle, "Middle", "middle"),
-                        (Dock::Right, "Right", "right"),
-                    ] {
-                        let btn = ui.selectable_label(cur_dock == dk, name);
-                        self.pages
-                            .probe(&format!("mixer-item-dock-{pkey}"), btn.rect.center());
-                        if btn.clicked() {
-                            strip_act = Some(StripAct::Dock(dk));
-                            ui.close_menu();
-                        }
-                    }
-                });
-                self.pages
-                    .probe("mixer-item-dock", dock_btn.response.rect.center());
-                let mut sep_on = cur_sep;
-                let sep_btn = ui.checkbox(&mut sep_on, "Separator");
-                self.pages
-                    .probe("mixer-item-separator", sep_btn.rect.center());
-                if sep_btn.clicked() {
-                    strip_act = Some(StripAct::Separator);
-                    ui.close_menu();
-                }
-                ui.separator();
-                for (pkey, text, act) in [
-                    ("add-one", "Add one", StripAct::AddOne),
-                    ("insert-one", "Insert one", StripAct::InsertOne),
-                    ("add-ten", "Add 10 tracks", StripAct::AddTen),
-                    ("delete-track", "Delete", StripAct::Delete),
-                    ("trim", "Trim unused tracks", StripAct::Trim),
-                ] {
-                    let btn = ui.button(text);
-                    self.pages
-                        .probe(&format!("mixer-item-{pkey}"), btn.rect.center());
-                    if btn.clicked() {
-                        strip_act = Some(act);
+                for (name, path) in self.fl.browser.pact_instruments() {
+                    if ui.button(name).clicked() {
+                        self.load_track_instrument(None, Some(path));
                         ui.close_menu();
                     }
                 }
-                ui.separator();
-                let sub = ui.button("Create submix…");
-                self.pages.probe("mixer-item-submix", sub.rect.center());
-                if sub.clicked() {
-                    strip_act = Some(StripAct::Submix);
+            });
+            for (kind, label) in [("audio", "Audio track"), ("bus", "Bus")] {
+                let b = ui.button(label);
+                self.pages
+                    .probe(&format!("mixer-add-{kind}"), b.rect.center());
+                if b.clicked() {
+                    self.fl_edit_later(json!({"op":"add_track","kind":kind}));
                     ui.close_menu();
                 }
-                ui.separator();
-            }
-            let rst = ui.button("Reset selected track(s) to default");
-            self.pages.probe("mixer-item-reset", rst.rect.center());
-            if rst.clicked() {
-                strip_act = Some(StripAct::Reset);
-                ui.close_menu();
             }
         });
-
-        let targets = self.action_targets(key);
-        let num = key.parse::<u16>().unwrap_or(1);
-        match strip_act {
-            Some(StripAct::Rename) if !master => {
-                self.open_rename_color(RenameTarget::Insert(key.into()), row.name, row.color);
+        self.pages
+            .probe("mixer-item-add", add.response.rect.center());
+        if let Some(t) = t {
+            let delete = ui.button("Delete track");
+            self.pages
+                .probe("mixer-item-delete-track", delete.rect.center());
+            if delete.clicked() {
+                self.fl_edit(json!({"op":"delete_track","track":t.id}));
+                ui.close_menu();
             }
-            Some(StripAct::Dock(dk)) => {
-                for t in targets.into_iter().filter(|k| k != "backing") {
-                    self.fl_edit(json!({"op":"insert","insert":t,"dock":dk}));
-                }
+        }
+        let reset = ui.button("Reset");
+        self.pages.probe("mixer-item-reset", reset.rect.center());
+        if reset.clicked() {
+            self.fl_edit(
+                json!({"op":"track","track":t.map_or("backing",|t|t.id.as_str()),"reset":true}),
+            );
+            ui.close_menu();
+        }
+        if let Some(t) = t {
+            let mut enabled = t.separator;
+            let sep = ui.checkbox(&mut enabled, "Separator");
+            self.pages.probe("mixer-item-separator", sep.rect.center());
+            if sep.changed() {
+                self.fl_edit(json!({"op":"track","track":t.id,"separator":enabled}));
+                ui.close_menu();
             }
-            Some(StripAct::Separator) => {
-                self.fl_edit(json!({"op":"insert","insert":key,"separator":!cur_sep}));
-            }
-            Some(StripAct::AddOne) => self.insert_tracks(count, num.saturating_add(1), 1),
-            Some(StripAct::InsertOne) => self.insert_tracks(count, num, 1),
-            Some(StripAct::AddTen) => self.insert_tracks(count, count as u16 + 1, 10),
-            Some(StripAct::Delete) => self.delete_tracks(count, &targets),
-            Some(StripAct::Trim) => self.fl_edit(json!({"op":"trim_inserts"})),
-            Some(StripAct::Submix) => self.create_submix(d, &targets),
-            Some(StripAct::Reset) => self.reset_inserts(&targets),
-            _ => {}
         }
     }
-
-    /// Selects `key` when pressing a control on an unselected strip, preserving
-    /// multi-select if `key` is already in the selection.
-    fn select_if_needed(&mut self, key: &str) {
-        if !self.fl.mixer.selected.contains(key) {
-            self.select_only(key);
-        } else if self.fl.insert != key {
-            self.select_insert(key);
-            self.fl.mixer.last_primary = key.to_owned();
-        }
-    }
-
     /// Draws the 4 strip DSP mini-toggles: Reverse polarity, Swap stereo,
     /// Master FX enable lightbulb, and Track delay clock menu.
     #[allow(clippy::too_many_arguments)]
@@ -2845,7 +2273,7 @@ impl Studio {
         ui: &mut Ui,
         s: &Song,
         key: &str,
-        row: &Row,
+        row: &Strip,
         label: &str,
         area: Rect,
         wide: bool,
@@ -2927,7 +2355,7 @@ impl Studio {
             ));
         }
         if inv.clicked() {
-            self.fl_edit(json!({"op":"insert","insert":key,"invert_phase":!row.invert_phase}));
+            self.fl_edit(json!({"op":"track","track":key,"invert_phase":!row.invert_phase}));
         }
 
         // 1: Swap stereo L/R.
@@ -2949,7 +2377,7 @@ impl Studio {
             ));
         }
         if swp.clicked() {
-            self.fl_edit(json!({"op":"insert","insert":key,"swap_stereo":!row.swap_stereo}));
+            self.fl_edit(json!({"op":"track","track":key,"swap_stereo":!row.swap_stereo}));
         }
 
         // 2: Master FX enable lightbulb.
@@ -2973,7 +2401,7 @@ impl Studio {
             ));
         }
         if fx_btn.clicked() {
-            self.fl_edit(json!({"op":"insert","insert":key,"fx_enabled":!row.fx_enabled}));
+            self.fl_edit(json!({"op":"track","track":key,"fx_enabled":!row.fx_enabled}));
         }
 
         // 3: Track delay clock popup.
@@ -3037,7 +2465,7 @@ impl Studio {
             }
         });
         if let Some(samples) = set_delay {
-            self.fl_edit(json!({"op":"insert","insert":key,"delay_samples":samples}));
+            self.fl_edit(json!({"op":"track","track":key,"delay_samples":samples}));
         }
         if open_custom {
             self.fl.mixer.delay_dialog =
@@ -3046,10 +2474,13 @@ impl Studio {
     }
 
     /// Popup window for typing an exact manual track delay (`0..=96_000` samples).
-    fn show_delay_dialog(&mut self, ctx: &Context) {
+    fn show_delay_dialog(&mut self, ctx: &Context, d: &Pages) {
         let Some((key, mut text, mut focus)) = self.fl.mixer.delay_dialog.take() else {
             return;
         };
+        if key != "backing" && track(d, &key).is_none() {
+            return;
+        }
         let mut open = true;
         let mut commit: Option<u32> = None;
         let modal =
@@ -3083,323 +2514,58 @@ impl Studio {
             open = false;
         }
         if let Some(samples) = commit {
-            self.fl_edit(json!({"op":"insert","insert":key,"delay_samples":samples}));
+            self.fl_edit(json!({"op":"track","track":key,"delay_samples":samples}));
         } else if open {
             self.fl.mixer.delay_dialog = Some((key, text, focus));
         }
     }
 
-    /// Draws the routing foot at the bottom of strip `key`: send-level knob
-    /// (when `sel` routes to `key`), interactive route arrow, and right-click
-    /// routing menu. Records cable endpoints into `cables`.
-    #[allow(clippy::too_many_arguments)]
-    fn strip_routing_foot(
-        &mut self,
-        ui: &mut Ui,
-        d: &Pages,
-        key: &str,
-        label: &str,
-        master: bool,
-        selected: bool,
-        foot: Rect,
-        cables: &mut Cables,
-    ) {
-        let sel = self.fl.insert.clone();
-        let sel_sends = insert_sends(&d.score, &sel);
-        let p = ui.painter().clone();
-        let id = Id::new(("mixer-foot", key));
-
-        // Upper half: send-level knob when `sel` sends/sidechains to `key`.
-        let knob_rect =
-            Rect::from_center_size(pos2(foot.center().x, foot.top() + 10.), vec2(18., 18.));
-        let arrow_rect = Rect::from_min_max(pos2(foot.left(), foot.top() + 21.), foot.max);
-        let send_entry = (sel != "backing" && key != sel)
-            .then(|| sel_sends.get(key).copied())
-            .flatten();
-
-        if let Some(send_gain) = send_entry {
-            let send_probe = format!("mixer-send-{key}");
-            let send_label = format!("{} → {label} send", insert_label(d, &sel));
-            let mut live = Knob::level(&send_label, send_gain, 0.0..=MAX_VOLUME_NORM, 1.0)
-                .arc_color(if send_gain <= 0.0 {
-                    rgb(0x69a8b8)
-                } else {
-                    GREEN
-                })
-                .probe(&send_probe)
-                .show(ui, id.with("send"), knob_rect);
-            if live.hint.is_some() {
-                live.hint = Some(if live.value <= 0.0 {
-                    format!("{send_label} (sidechain 0%)")
-                } else {
-                    format!("{send_label} {:.0}%", live.value * 100.)
-                });
-            }
-            let fallback = (!has_custom_sends(&d.score)).then_some((sel.as_str(), key));
-            self.mixer_control_menu(
-                ui,
-                &["tracks", &sel, "sends", key],
-                &send_label,
-                send_gain,
-                live,
-                1.0,
-                0.0,
-                MAX_VOLUME_NORM,
-                true,
-                fallback,
-            );
-        } else if master {
-            // Subtle output indicator above Master's arrow when no send knob is shown.
-            arrow(&p, pos2(foot.center().x, foot.top() + 12.), true, 7., QUIET);
-        }
-
-        // Lower half: interactive route arrow.
-        let c = arrow_rect.center();
-        let route_sense = if sel != "backing" {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let route_resp = ui.interact(arrow_rect, id.with("route"), route_sense);
-        self.pages.probe(&format!("mixer-route-{key}"), c);
-
-        if selected {
-            if master {
-                arrow(&p, c, true, 12., GREEN);
-            } else {
-                arrow(&p, c, false, 12., GREEN);
-                cables.src = Some(c);
-            }
-        } else if let Some(gain) = send_entry {
-            let audible = gain > 0.0;
-            let col = if audible { GREEN } else { rgb(0x69a8b8) };
-            arrow(&p, c, true, 12., col);
-            cables.dsts.push((c, audible));
-        } else {
-            let col = if route_resp.hovered() && sel != "backing" {
-                rgb(0x9a9fa8)
-            } else {
-                rgb(0x55585f)
-            };
-            arrow(&p, c, true, 10., col);
-        }
-
-        // Hover hint.
-        if route_resp.hovered() {
-            if selected {
-                if master {
-                    self.hint("Master → Out 1 - Out 2");
-                } else {
-                    self.hint(format!("{label} {}", sends_summary(d, key, &sel_sends)));
-                }
-            } else if sel == "backing" {
-                let s_map = insert_sends(&d.score, key);
-                self.hint(format!("{label} {}", sends_summary(d, key, &s_map)));
-            } else if let Some(gain) = send_entry {
-                if gain > 0.0 {
-                    self.hint(format!(
-                        "{} → {label} ({:.0}%) · Click to disconnect, right-click for routing",
-                        insert_label(d, &sel),
-                        gain * 100.
-                    ));
-                } else {
-                    self.hint(format!(
-                        "{} → {label} (sidechain) · Click to disconnect, right-click for routing",
-                        insert_label(d, &sel)
-                    ));
-                }
-            } else {
-                self.hint(format!(
-                    "Click to route {} → {label}, right-click for routing options",
-                    insert_label(d, &sel)
-                ));
-            }
-        }
-
-        if sel == "backing" {
-            return;
-        }
-
-        // Left-click route arrow on another strip toggles send (with cycle rejection).
-        if !selected && route_resp.clicked() {
-            if send_entry.is_some() {
-                self.fl_edit(json!({
-                    "op": "route_insert",
-                    "insert": sel,
-                    "mode": "remove",
-                    "target": key
-                }));
-            } else if would_cycle(&d.score, &sel, key) {
-                let msg = format!(
-                    "Cannot route {} to {label}: routing cycle.",
-                    insert_label(d, &sel)
-                );
-                self.status = msg.clone();
-                self.hint(msg);
-            } else {
-                self.fl_edit(json!({
-                    "op": "route_insert",
-                    "insert": sel,
-                    "mode": "send",
-                    "target": key,
-                    "gain": 1.0
-                }));
-            }
-        }
-
-        // Right-click routing menu.
-        let mut route_act = None;
-        route_resp.context_menu(|ui| {
-            let sp = ui.spacing_mut();
-            sp.interact_size.y = 22.;
-            sp.item_spacing.y = 0.;
-            sp.button_padding = vec2(8., 2.);
-            ui.set_min_width(185.);
-            if !selected {
-                for (pkey, text, act) in [
-                    ("send", "Route to this track", RouteAct::Send),
-                    ("only", "Route to this track only", RouteAct::Only),
-                    ("sidechain", "Sidechain to this track", RouteAct::Sidechain),
-                    (
-                        "sidechain-only",
-                        "Sidechain to this track only",
-                        RouteAct::SidechainOnly,
-                    ),
-                ] {
-                    let btn = ui.button(text);
-                    self.pages
-                        .probe(&format!("mixer-route-{pkey}"), btn.rect.center());
-                    if btn.clicked() {
-                        route_act = Some(act);
-                        ui.close_menu();
-                    }
-                }
-                let disc = ui.add_enabled(send_entry.is_some(), Button::new("Disconnect"));
-                self.pages.probe("mixer-route-remove", disc.rect.center());
-                if disc.clicked() {
-                    route_act = Some(RouteAct::Remove);
-                    ui.close_menu();
-                }
-                ui.separator();
-            }
-            let rst = ui.button("Reset routing");
-            self.pages.probe("mixer-route-reset", rst.rect.center());
-            if rst.clicked() {
-                route_act = Some(RouteAct::Reset);
-                ui.close_menu();
-            }
-            let unin = ui.button("Unroute tracks routed to selected");
-            self.pages
-                .probe("mixer-route-unroute-in", unin.rect.center());
-            if unin.clicked() {
-                route_act = Some(RouteAct::UnrouteIncoming);
-                ui.close_menu();
-            }
-        });
-
-        let wants_route = matches!(
-            route_act,
-            Some(RouteAct::Send | RouteAct::Only | RouteAct::Sidechain | RouteAct::SidechainOnly)
-        );
-        if wants_route && would_cycle(&d.score, &sel, key) {
-            let msg = format!(
-                "Cannot route {} to {label}: routing cycle.",
-                insert_label(d, &sel)
-            );
-            self.status = msg.clone();
-            self.hint(msg);
-            return;
-        }
-        match route_act {
-            Some(RouteAct::Send) => {
-                self.fl_edit(
-                    json!({"op":"route_insert","insert":sel,"mode":"send","target":key,"gain":1.0}),
-                );
-            }
-            Some(RouteAct::Only) => {
-                self.fl_edit(
-                    json!({"op":"route_insert","insert":sel,"mode":"only","target":key,"gain":1.0}),
-                );
-            }
-            Some(RouteAct::Sidechain) => {
-                self.fl_edit(
-                    json!({"op":"route_insert","insert":sel,"mode":"sidechain","target":key}),
-                );
-            }
-            Some(RouteAct::SidechainOnly) => {
-                self.fl_edit(
-                    json!({"op":"route_insert","insert":sel,"mode":"sidechain_only","target":key}),
-                );
-            }
-            Some(RouteAct::Remove) => {
-                self.fl_edit(
-                    json!({"op":"route_insert","insert":sel,"mode":"remove","target":key}),
-                );
-            }
-            Some(RouteAct::Reset) => {
-                self.fl_edit(json!({"op":"route_insert","insert":sel,"mode":"reset"}));
-            }
-            Some(RouteAct::UnrouteIncoming) => {
-                self.fl_edit(json!({"op":"route_insert","insert":sel,"mode":"unroute_incoming"}));
-            }
-            None => {}
-        }
-    }
-
-    /// `.pact` effect bundles dropped onto the Mixer: loads into the hovered
-    /// insert or FX slot, or the selected insert's first empty slot.
+    /// Target determines whether the shared editor should expect an instrument
+    /// or an effect. The bundle category is checked before queueing an edit.
     pub(super) fn mixer_drop(&mut self, d: &Pages, files: Vec<PathBuf>, at: Option<Pos2>) {
-        let spot = at.and_then(|pt| {
-            self.fl
-                .mixer
-                .drops
-                .iter()
-                .find(|(r, ..)| r.contains(pt))
-                .map(|(_, insert, slot)| (insert.clone(), *slot))
-        });
-        let (insert, slot) = spot.unwrap_or_else(|| (self.fl.insert.clone(), None));
-        let slots = d
-            .view
-            .mixer
-            .iter()
-            .find(|m| m.key == insert)
-            .map(|m| m.slots.clone())
-            .unwrap_or_default();
-        let filled = |i: usize| slots.get(i).is_some_and(Option::is_some);
-        let mut next_slot = slot;
-        for file in files {
-            let is_pact = file
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("pact"));
-            if !is_pact {
-                continue;
-            }
-            let chosen = next_slot
-                .take()
-                .or_else(|| (0..FX_SLOTS).find(|i| !filled(*i)));
-            match chosen {
-                Some(i) if filled(i) => self.fl_edit_later(json!({
-                    "op": "replace_effect",
-                    "insert": insert,
-                    "slot": i + 1,
-                    "pact_file": file,
-                })),
-                Some(i) => self.fl_edit_later(json!({
-                    "op": "add_effect",
-                    "insert": insert,
-                    "slot": i + 1,
-                    "pact_file": file,
-                })),
-                None => {
-                    self.status = format!("{} has no empty effect slot", insert_label(d, &insert));
-                    break;
+        let Some(point) = at else {
+            return;
+        };
+        let items: Vec<_> = files
+            .into_iter()
+            .filter_map(browser::Item::from_file)
+            .collect();
+        if self.fl.mixer.empty.is_some_and(|r| r.contains(point)) {
+            let mut loaded = false;
+            for item in items {
+                if let browser::Item::PactInstrument(file) = item {
+                    self.load_track_instrument(None, Some(file));
+                    loaded = true;
                 }
             }
+            if !loaded {
+                self.status = "Drop an instrument plugin on empty Mixer space".into();
+            }
+            return;
+        }
+        let Some((_, key, mut slot)) = self
+            .fl
+            .mixer
+            .drops
+            .iter()
+            .find(|(r, ..)| r.contains(point))
+            .cloned()
+        else {
+            return;
+        };
+        // Subsequent files take the next empty slot *after* the previous save.
+        let mut loaded = false;
+        for item in items {
+            if let fx @ browser::Item::PactEffect(_) = item {
+                self.load_track_effect(d, &key, slot.take(), fx);
+                loaded = true;
+            }
+        }
+        if !loaded {
+            self.status = "Drop an effect plugin on a Mixer strip or FX slot".into();
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3426,18 +2592,5 @@ mod tests {
         high[2].hz = 6000.0;
         assert!((eq_response_db(&high, 18_000.0, 48_000.0) - 8.0).abs() < 0.8);
         assert!(eq_response_db(&high, 60.0, 48_000.0).abs() < 0.2);
-    }
-
-    #[test]
-    fn reordered_positions_follow_left_and_right_moves() {
-        let left = reordered_positions(6, &[3, 5], -1);
-        assert_eq!(left[&3], 2);
-        assert_eq!(left[&5], 4);
-        assert_eq!(left[&2], 3);
-        let clamped = reordered_positions(6, &[1], -1);
-        assert_eq!(clamped[&1], 1);
-        let right = reordered_positions(6, &[2, 4], 1);
-        assert_eq!(right[&2], 3);
-        assert_eq!(right[&4], 5);
     }
 }

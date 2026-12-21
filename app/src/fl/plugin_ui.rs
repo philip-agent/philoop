@@ -21,7 +21,7 @@ use philoop_engine::pact::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
-// Philoop channel/mixer surface tones.
+// Philoop track/mixer surface tones.
 const CARD: Color32 = rgb(0x2f3539);
 const CARD_LINE: Color32 = rgb(0x454d52);
 const PILL_BG: Color32 = rgb(0x23292d);
@@ -85,30 +85,44 @@ pub(super) fn philoop_oac_theme() -> ThemeSpec {
     }
 }
 
+/// The owning strip stays the same when the musician selects a different track.
+fn effect_track<'a>(d: &'a Pages, effect: &str) -> Option<&'a str> {
+    std::iter::once(("backing", &d.view.master))
+        .chain(d.view.tracks.iter().map(|t| (t.id.as_str(), &t.strip)))
+        .find_map(|(id, strip)| {
+            strip
+                .slots
+                .iter()
+                .flatten()
+                .any(|fx| fx.id == effect)
+                .then_some(id)
+        })
+}
+
 /// Which score collection a PACT surface belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target<'a> {
-    Channel(&'a str),
+    Track(&'a str),
     Effect(&'a str),
 }
 
 impl<'a> Target<'a> {
     fn id(self) -> &'a str {
         match self {
-            Target::Channel(id) | Target::Effect(id) => id,
+            Target::Track(id) | Target::Effect(id) => id,
         }
     }
 
     fn cmd_field(self) -> &'static str {
         match self {
-            Target::Channel(_) => "channel",
+            Target::Track(_) => "track",
             Target::Effect(_) => "effect",
         }
     }
 
     fn spec(self, d: &'a Pages) -> &'a Value {
         match self {
-            Target::Channel(id) => &d.score["instruments"][id],
+            Target::Track(id) => &d.score["instruments"][id],
             Target::Effect(id) => &d.score["effects"][id],
         }
     }
@@ -220,7 +234,7 @@ fn resolve_mode(ui: Option<&FaceplateSpec>, views: &[ViewSpec], spec: &Value) ->
 }
 
 impl Studio {
-    /// Render a PACT channel or effect surface:
+    /// Render a PACT track or effect surface:
     /// - Monolithic faceplate when the plugin ships `ui` (loaded deterministically, zero chrome clutter)
     /// - Philoop's separate Stock UI when headless (zero useless switcher bar)
     /// - Sleek `✦ Agent View` switcher ONLY when an AI agent actively pins an OAC micro-surface
@@ -251,8 +265,8 @@ impl Studio {
         // Telemetry snapshot (stereo live level fed into any Meter telemetry key).
         let mut telemetry: BTreeMap<String, Vec<f32>> = BTreeMap::new();
         let levels = match target {
-            Target::Channel(cid) => self.fl_level_channel(cid),
-            Target::Effect(_) => self.fl_level_insert(&self.fl.insert),
+            Target::Track(id) => self.fl_level_track(id),
+            Target::Effect(id) => effect_track(d, id).map_or([0.; 2], |id| self.fl_level_track(id)),
         };
         for t in &manifest.telemetry {
             if t.kind == oac_spec::TelemetryKind::Meter {
@@ -666,14 +680,8 @@ impl Studio {
         let Some(spec) = d.score["effects"].get(id) else {
             return;
         };
-        let insert_title = d
-            .view
-            .mixer
-            .iter()
-            .find(|m| m.slots.iter().flatten().any(|fx| fx.id == id))
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| "Mixer".into());
-        bar.title(format!("{id} ({insert_title})"));
+        let owner = effect_track(d, id).map_or_else(|| "Mixer".into(), |id| track_name(d, id));
+        bar.title(format!("{id} ({owner})"));
 
         let body = ui.max_rect();
         ui.painter().block(body, 0, rgb(0x272d31));

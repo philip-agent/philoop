@@ -34,7 +34,7 @@ struct Rig {
     shown: Shown,
     /// Every menu arrow click so far.
     menus: Vec<(Win, Rect)>,
-    /// A text field in the Mixer, while set.
+    /// A text field in the Bass instrument, while set.
     text: Option<String>,
     /// The OS of the detached windows, and whether the main window has
     /// keyboard focus.
@@ -45,14 +45,14 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        Self::with(Windows::default())
+        Self::with(plugins())
     }
     fn with(windows: Windows) -> Self {
         Self::build(windows, false)
     }
     /// Detached windows get OS windows, and the main window has focus.
     fn detached() -> Self {
-        Self::detached_with(Windows::default())
+        Self::detached_with(plugins())
     }
     fn detached_with(windows: Windows) -> Self {
         Self::build(windows, true)
@@ -542,25 +542,14 @@ fn pressed(events: &[Event]) -> Vec<(Key, Modifiers)> {
         .collect()
 }
 
-/// FL's titles with context, a few tools and the window's name. The
-/// Channel rack has a button egui could focus. The Playlist's menu has an
-/// item of its own.
+/// The effect adds its own menu item. Bass has a focusable widget.
 fn body(win: &Win, ui: &mut Ui, bar: &mut TitleBar, text: &mut Option<String>) {
-    bar.title(match win {
-        Win::Playlist => "Playlist - Arrangement › Pattern 1",
-        Win::PianoRoll => "Piano roll - Sampler",
-        Win::Mixer => "Mixer - Master",
-        win => win.name(),
-    });
-    let tools: &[&str] = match win {
-        Win::Playlist | Win::PianoRoll => &[ph::MAGNET, ph::PENCIL_SIMPLE, ph::SCISSORS],
-        Win::Mixer => &[ph::SLIDERS_HORIZONTAL],
-        _ => &[ph::FUNNEL],
-    };
+    bar.title(win.name());
+    let tools = [ph::SLIDERS_HORIZONTAL];
     for (i, glyph) in tools.iter().enumerate() {
         bar.tool(glyph, "Tool", i == 0);
     }
-    if *win == Win::Playlist {
+    if *win == echo() {
         bar.menu(|ui| {
             let snap = ui.button("Snap to grid");
             ui.ctx()
@@ -572,10 +561,10 @@ fn body(win: &Win, ui: &mut Ui, bar: &mut TitleBar, text: &mut Option<String>) {
         .label(r.center(), Align2::CENTER_CENTER, win.name(), 18., QUIET);
     let field = Rect::from_min_size(r.min + vec2(20., 20.), vec2(200., 24.));
     match (win, text) {
-        (Win::Mixer, Some(text)) => {
+        (id, Some(text)) if *id == bass() => {
             ui.put(field, TextEdit::singleline(text));
         }
-        (Win::ChannelRack, _) => {
+        (id, None) if *id == bass() => {
             let at = pos2(r.right() - 72., r.top() + 8.);
             ui.put(Rect::from_min_size(at, vec2(60., 24.)), Button::new("Fill"));
         }
@@ -659,108 +648,83 @@ fn film(rig: &mut Rig, name: &str) {
     std::fs::write(PathBuf::from(folder).join(format!("{name}.rgb")), rgb).unwrap();
 }
 
-const EDITORS: [Win; 4] = [Win::Mixer, Win::Playlist, Win::ChannelRack, Win::PianoRoll];
-/// The default stack, back to front.
-const DEFAULT: [Win; 4] = [Win::Mixer, Win::Playlist, Win::ChannelRack, Win::PianoRoll];
+fn bass() -> Win {
+    Win::Instrument("Bass".into())
+}
+fn echo() -> Win {
+    Win::Effect("Echo".into())
+}
+fn lead() -> Win {
+    Win::Instrument("Lead".into())
+}
+fn ids() -> [Win; 3] {
+    [bass(), echo(), lead()]
+}
+
+/// Three overlapping plugins with exposed corners for pointer tests.
+fn plugins() -> Windows {
+    let mut w = Windows::default();
+    for (win, r) in ids().into_iter().zip([
+        rect(0.003, 0.51, 0.994, 0.49),
+        rect(0.003, 0., 0.994, 0.98),
+        rect(0.42, 0.1, 0.53, 0.79),
+    ]) {
+        w.open(&win);
+        w.place_mut(&win).unwrap().rect = r;
+    }
+    w
+}
 
 #[test]
-fn the_default_layout_keeps_fl_studios_proportions_at_any_size() {
-    let mut rig = Rig::new();
-    for size in [
-        vec2(1536., 960. - TOP),
-        vec2(1020., 680. - TOP),
-        vec2(2560., 1440. - TOP),
-    ] {
-        rig.space = Rect::from_min_size(pos2(0., TOP), size);
-        rig.idle();
-        for (win, [l, t, r, b]) in [
-            (Win::ChannelRack, [0.003, 0., 0.335, 0.12]),
-            (Win::Mixer, [0.003, 0.51, 0.997, 1.]),
-            (Win::Playlist, [0.345, 0., 0.997, 0.98]),
-            (Win::PianoRoll, [0.42, 0.1, 0.95, 0.89]),
-        ] {
-            let want = Rect::from_min_max(
-                rig.space.min + vec2(l, t) * size,
-                rig.space.min + vec2(r, b) * size,
-            );
-            let got = rig.rect(&win);
-            // A window narrower than its smallest width keeps that width
-            // inside the workspace.
-            if want.width() < win.min_size().x {
-                assert_eq!(got.right(), rig.space.right(), "{win:?}");
-                assert_eq!(got.width(), win.min_size().x, "{win:?}");
-                continue;
-            }
-            assert!(
-                got.min.distance(want.min) < 1. && got.max.distance(want.max) < 1.,
-                "{win:?} {got:?} {want:?}"
-            );
-        }
-        // The agent's sessions are in the browser beside the workspace, so
-        // the Playlist reaches its right edge, above the Mixer.
-        let playlist = rig.rect(&Win::Playlist);
-        let low = pos2(playlist.right() - 20., playlist.bottom() - 20.);
-        assert!(rig.rect(&Win::Mixer).contains(low));
-        assert_eq!(rig.ctx.layer_id_at(low), Some(Win::Playlist.layer()));
-    }
-    // The Playlist is above the Mixer, and the Piano roll above both with
-    // focus.
-    assert_eq!(rig.stack(), DEFAULT);
-    assert_eq!(rig.focused(), Some(Win::PianoRoll));
-    let piano = rig.rect(&Win::PianoRoll);
-    let overlap = pos2(piano.center().x, piano.bottom() - 20.);
-    assert!(rig.rect(&Win::Mixer).contains(overlap));
-    assert!(rig.rect(&Win::Playlist).contains(overlap));
-    assert_eq!(rig.ctx.layer_id_at(overlap), Some(Win::PianoRoll.layer()));
+fn plugins_start_closed_and_panes_can_take_focus_without_hiding_them() {
+    let mut rig = Rig::with(Windows::default());
+    assert!(rig.stack().is_empty());
+    rig.windows.open(&bass());
+    rig.idle();
+    rig.idle();
+    rig.windows.blur();
+    rig.idle();
+    assert_eq!(rig.focused(), None);
+    assert_eq!(rig.stack(), [bass()]);
+    rig.click(rig.rect(&bass()).center());
+    assert_eq!(rig.focused(), Some(bass()));
 }
 
 #[test]
 fn a_click_anywhere_in_a_window_raises_and_focuses_it() {
     let mut rig = Rig::new();
-    let before = EDITORS.map(|w| rig.rect(&w));
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    assert_eq!(
-        rig.stack(),
-        [Win::Playlist, Win::ChannelRack, Win::PianoRoll, Win::Mixer]
-    );
-    assert_eq!(rig.focused(), Some(Win::Mixer));
-    assert_eq!(rig.shown.focused, Some(Win::Mixer));
-    let playlist = rig.rect(&Win::Playlist);
-    rig.click(pos2(playlist.right() - 30., playlist.top() + 60.));
-    assert_eq!(
-        rig.stack(),
-        [Win::ChannelRack, Win::PianoRoll, Win::Mixer, Win::Playlist]
-    );
+    let before = ids().map(|w| rig.rect(&w));
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    assert_eq!(rig.stack(), [echo(), lead(), bass()]);
+    assert_eq!(rig.focused(), Some(bass()));
+    assert_eq!(rig.shown.focused, Some(bass()));
+    let effect = rig.rect(&echo());
+    rig.click(pos2(effect.right() - 30., effect.top() + 60.));
+    assert_eq!(rig.stack(), [lead(), bass(), echo()]);
     // The empty workspace takes no focus.
-    rig.click(pos2(200., 300.));
-    assert_eq!(rig.focused(), Some(Win::Playlist));
+    rig.click(pos2(1., 300.));
+    assert_eq!(rig.focused(), Some(echo()));
     // Nothing moved.
-    assert_eq!(EDITORS.map(|w| rig.rect(&w)), before);
+    assert_eq!(ids().map(|w| rig.rect(&w)), before);
 }
 
 #[test]
 fn drag_a_title_bar_to_move_a_window_but_not_from_its_buttons_or_tools() {
     let mut rig = Rig::new();
-    let piano = rig.rect(&Win::PianoRoll);
-    let at = rig.title(&Win::PianoRoll, piano.width() / 2.);
+    let synth = rig.rect(&lead());
+    let at = rig.title(&lead(), synth.width() / 2.);
     rig.drag(at, at + vec2(-100., 40.));
-    let piano = piano.translate(vec2(-100., 40.));
-    assert_eq!(rig.rect(&Win::PianoRoll), piano);
+    let synth = synth.translate(vec2(-100., 40.));
+    assert_eq!(rig.rect(&lead()), synth);
     assert!(rig.shown.changed);
-    // The menu arrow, a tool, maximize, minimize and close.
-    for x in [
-        17.,
-        42.,
-        piano.width() - 42.,
-        piano.width() - 66.,
-        piano.width() - 18.,
-    ] {
-        let at = rig.title(&Win::PianoRoll, x);
+    // The menu arrow, a tool, minimize and close.
+    for x in [17., 42., synth.width() - 42., synth.width() - 18.] {
+        let at = rig.title(&lead(), x);
         rig.drag(at, at + vec2(-80., 60.));
-        assert_eq!(rig.rect(&Win::PianoRoll), piano, "{x}");
-        assert_eq!(rig.windows.state(&Win::PianoRoll), Some(State::Normal));
-        assert!(rig.windows.is_visible(&Win::PianoRoll));
+        assert_eq!(rig.rect(&lead()), synth, "{x}");
+        assert_eq!(rig.windows.state(&lead()), Some(State::Normal));
+        assert!(rig.windows.is_visible(&lead()));
     }
     assert!(rig.menus.is_empty());
 }
@@ -769,99 +733,103 @@ fn drag_a_title_bar_to_move_a_window_but_not_from_its_buttons_or_tools() {
 fn moving_snaps_to_the_workspace_and_to_other_windows_unless_alt_is_held() {
     let mut rig = Rig::new();
     rig.key(Key::F12);
-    rig.key(Key::F7);
-    let piano = rig.rect(&Win::PianoRoll);
+    rig.windows.open(&lead());
+    rig.idle();
+    let synth = rig.rect(&lead());
     // Left 5 points from the workspace's edge, it lands on the edge.
-    let at = rig.title(&Win::PianoRoll, 300.);
-    rig.drag(at, at - vec2(piano.left() - 5., 0.));
-    assert_eq!(
-        rig.rect(&Win::PianoRoll),
-        piano.translate(vec2(-piano.left(), 0.))
-    );
+    let at = rig.title(&lead(), 300.);
+    rig.drag(at, at - vec2(synth.left() - 5., 0.));
+    assert_eq!(rig.rect(&lead()), synth.translate(vec2(-synth.left(), 0.)));
     rig.modifiers = Modifiers::ALT;
-    let at = rig.title(&Win::PianoRoll, 300.);
+    let at = rig.title(&lead(), 300.);
     rig.drag(at, at + vec2(5., 0.));
-    assert_eq!(rig.rect(&Win::PianoRoll).left(), 5.);
+    assert_eq!(rig.rect(&lead()).left(), 5.);
     rig.modifiers = Modifiers::NONE;
-    // The Channel rack's right edge lands on the Playlist's left.
-    rig.key(Key::F6);
-    rig.key(Key::F5);
-    let rack = rig.rect(&Win::ChannelRack);
-    let gap = rig.rect(&Win::Playlist).left() - rack.right();
-    let at = rig.title(&Win::ChannelRack, 150.);
-    rig.drag(at, at + vec2(gap - 4., 0.));
-    assert_eq!(rig.rect(&Win::ChannelRack), rack.translate(vec2(gap, 0.)));
+    // Move an Instrument window alongside the Lead instrument and snap their edges.
+    let win = Win::Instrument("keys".into());
+    rig.windows.open(&win);
+    rig.windows.place_mut(&win).unwrap().rect = rect(0.68, 0.15, 0.25, 0.42);
+    rig.idle();
+    rig.idle();
+    let before = rig.rect(&win);
+    let gap = rig.rect(&lead()).right() - before.left();
+    let at = rig.title(&win, 150.);
+    rig.drag(at, at + vec2(gap + 4., 0.));
+    assert_eq!(rig.rect(&win), before.translate(vec2(gap, 0.)));
     rig.modifiers = Modifiers::ALT;
-    let at = rig.title(&Win::ChannelRack, 150.);
-    rig.drag(at, at - vec2(4., 0.));
-    assert_eq!(
-        rig.rect(&Win::ChannelRack),
-        rack.translate(vec2(gap - 4., 0.))
-    );
+    let at = rig.title(&win, 150.);
+    rig.drag(at, at + vec2(4., 0.));
+    assert_eq!(rig.rect(&win), before.translate(vec2(gap + 4., 0.)));
 }
 
 #[test]
 fn resize_from_an_edge_or_a_corner_down_to_the_minimum_size() {
     let mut rig = Rig::new();
-    let piano = rig.rect(&Win::PianoRoll);
-    let y = piano.center().y;
-    // Short of the Playlist's right edge, which a right edge would snap to.
-    rig.drag(pos2(piano.right() - 2., y), pos2(piano.right() + 38., y));
-    let wider = Rect::from_min_max(piano.min, piano.max + vec2(40., 0.));
-    assert_eq!(rig.rect(&Win::PianoRoll), wider);
+    let synth = rig.rect(&lead());
+    let y = synth.center().y;
+    // Short of the Echo effect's right edge, which a right edge would snap to.
+    rig.drag(pos2(synth.right() - 2., y), pos2(synth.right() + 38., y));
+    let wider = Rect::from_min_max(synth.min, synth.max + vec2(40., 0.));
+    assert_eq!(rig.rect(&lead()), wider);
     let corner = wider.right_bottom() - vec2(3., 3.);
     rig.drag(corner, corner - vec2(50., 30.));
     let smaller = Rect::from_min_max(wider.min, wider.max - vec2(50., 30.));
-    assert_eq!(rig.rect(&Win::PianoRoll), smaller);
+    assert_eq!(rig.rect(&lead()), smaller);
     // Far past the minimum, the left and top edges stop there.
     rig.drag(pos2(smaller.left() + 2., y), pos2(1500., y));
-    let r = rig.rect(&Win::PianoRoll);
+    let r = rig.rect(&lead());
     rig.drag(pos2(r.center().x, r.top() + 2.), pos2(r.center().x, 950.));
-    let min = Win::PianoRoll.min_size();
+    let min = lead().min_size();
     assert_eq!(
-        rig.rect(&Win::PianoRoll),
+        rig.rect(&lead()),
         Rect::from_min_max(smaller.max - min, smaller.max)
     );
     // And the right edge stops at the workspace's.
-    let r = rig.rect(&Win::PianoRoll);
+    let r = rig.rect(&lead());
     rig.drag(
         pos2(r.right() - 2., r.center().y),
         pos2(1600., r.center().y),
     );
-    assert_eq!(rig.rect(&Win::PianoRoll).right(), rig.space.right());
+    assert_eq!(rig.rect(&lead()).right(), rig.space.right());
 }
 
 #[test]
 fn minimize_leaves_the_title_bar_under_the_old_top_right_corner() {
     let mut rig = Rig::new();
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    rig.click(rig.button_at(&Win::Mixer, 2));
-    assert_eq!(rig.windows.state(&Win::Mixer), Some(State::Minimized));
-    let bar = Rect::from_min_size(pos2(mixer.right() - MINI, mixer.top()), vec2(MINI, BAR));
-    assert_eq!(rig.rect(&Win::Mixer), bar);
-    assert_eq!(rig.focused(), Some(Win::Mixer));
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    rig.click(rig.button_at(&bass(), 1));
+    assert_eq!(rig.windows.state(&bass()), Some(State::Minimized));
+    let bar = Rect::from_min_size(
+        pos2(instrument.right() - MINI, instrument.top()),
+        vec2(MINI, BAR),
+    );
+    assert_eq!(rig.rect(&bass()), bar);
+    assert_eq!(rig.focused(), Some(bass()));
     // Minimize again restores it, in front.
-    rig.click(rig.button_at(&Win::Mixer, 2));
-    assert_eq!(rig.rect(&Win::Mixer), mixer);
-    assert_eq!(rig.windows.state(&Win::Mixer), Some(State::Normal));
-    assert_eq!(rig.stack().last(), Some(&Win::Mixer));
+    rig.click(rig.button_at(&bass(), 1));
+    assert_eq!(rig.rect(&bass()), instrument);
+    assert_eq!(rig.windows.state(&bass()), Some(State::Normal));
+    assert_eq!(rig.stack().last(), Some(&bass()));
     // So does a double click on the bar.
-    rig.click(rig.button_at(&Win::Mixer, 2));
-    rig.double_click(rig.title(&Win::Mixer, 120.));
-    assert_eq!(rig.rect(&Win::Mixer), mixer);
+    rig.click(rig.button_at(&bass(), 1));
+    rig.double_click(rig.title(&bass(), 120.));
+    assert_eq!(rig.rect(&bass()), instrument);
     // A bar moved while minimized takes the window's top-right corner.
-    rig.click(rig.button_at(&Win::Mixer, 2));
-    let at = rig.title(&Win::Mixer, 120.);
+    rig.click(rig.button_at(&bass(), 1));
+    let at = rig.title(&bass(), 120.);
     rig.drag(at, at - vec2(300., 100.));
     let moved = bar.translate(vec2(-300., -100.));
-    assert_eq!(rig.rect(&Win::Mixer), moved);
-    rig.click(rig.button_at(&Win::Mixer, 2));
+    assert_eq!(rig.rect(&bass()), moved);
+    rig.click(rig.button_at(&bass(), 1));
     let want = inside(
-        Rect::from_min_size(moved.right_top() - vec2(mixer.width(), 0.), mixer.size()),
+        Rect::from_min_size(
+            moved.right_top() - vec2(instrument.width(), 0.),
+            instrument.size(),
+        ),
         rig.space,
     );
-    let got = rig.rect(&Win::Mixer);
+    let got = rig.rect(&bass());
     assert!(
         got.min.distance(want.min) <= 1. && got.max.distance(want.max) <= 1.,
         "{got:?} {want:?}"
@@ -869,142 +837,40 @@ fn minimize_leaves_the_title_bar_under_the_old_top_right_corner() {
 }
 
 #[test]
-fn maximize_fills_the_workspace_and_ignores_drags_until_restored() {
-    let mut rig = Rig::new();
-    let playlist = rig.rect(&Win::Playlist);
-    rig.click(rig.button_at(&Win::Playlist, 1));
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Maximized));
-    assert_eq!(rig.rect(&Win::Playlist), rig.space);
-    assert_eq!(rig.stack().last(), Some(&Win::Playlist));
-    // Neither the title bar nor an edge moves it.
-    let at = rig.title(&Win::Playlist, 600.);
-    rig.drag(at, at + vec2(-200., 150.));
-    let edge = pos2(rig.space.right() - 2., 500.);
-    rig.drag(edge, edge - vec2(300., 0.));
-    assert_eq!(rig.rect(&Win::Playlist), rig.space);
-    // The same button, now Restore, puts it back.
-    rig.click(rig.button_at(&Win::Playlist, 1));
-    assert_eq!(rig.rect(&Win::Playlist), playlist);
-    // A double click on the title bar toggles it too.
-    rig.double_click(rig.title(&Win::Playlist, 600.));
-    assert_eq!(rig.rect(&Win::Playlist), rig.space);
-    rig.double_click(rig.title(&Win::Playlist, 600.));
-    assert_eq!(rig.rect(&Win::Playlist), playlist);
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Normal));
-    // Maximized in mid-drag, it stops following the pointer.
-    let at = rig.title(&Win::Playlist, 600.);
-    rig.hold(at, at - vec2(150., 0.));
-    let moved = playlist.translate(vec2(-150., 0.));
-    assert_eq!(rig.rect(&Win::Playlist), moved);
-    rig.key(Key::Enter);
-    rig.frame(vec![Event::PointerMoved(at + vec2(-300., 100.))]);
-    rig.button(at + vec2(-300., 100.), false);
-    assert_eq!(rig.rect(&Win::Playlist), rig.space);
-    rig.key(Key::Enter);
-    assert_eq!(rig.rect(&Win::Playlist), moved);
-}
-
-#[test]
 fn a_closed_window_reopens_as_it_was() {
     let mut rig = Rig::new();
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    let edge = pos2(mixer.left() + 40., mixer.top() + 2.);
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    let edge = pos2(instrument.left() + 40., instrument.top() + 2.);
     rig.drag(edge, edge - vec2(0., 42.));
-    let taller = Rect::from_min_max(mixer.min - vec2(0., 42.), mixer.max);
-    assert_eq!(rig.rect(&Win::Mixer), taller);
-    rig.click(rig.button_at(&Win::Mixer, 0));
-    assert!(!rig.windows.is_visible(&Win::Mixer));
-    rig.key(Key::F9);
-    assert_eq!(rig.rect(&Win::Mixer), taller);
-    assert_eq!(rig.focused(), Some(Win::Mixer));
-    // Closed maximized, it comes back maximized.
-    rig.key(Key::Enter);
-    rig.click(rig.button_at(&Win::Playlist, 0));
-    assert!(!rig.windows.is_visible(&Win::Playlist));
-    rig.key(Key::F5);
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Maximized));
-    assert_eq!(rig.rect(&Win::Playlist), rig.space);
+    let taller = Rect::from_min_max(instrument.min - vec2(0., 42.), instrument.max);
+    assert_eq!(rig.rect(&bass()), taller);
+    rig.click(rig.button_at(&bass(), 0));
+    assert!(!rig.windows.is_visible(&bass()));
+    rig.windows.open(&bass());
+    rig.idle();
+    assert_eq!(rig.rect(&bass()), taller);
+    assert_eq!(rig.focused(), Some(bass()));
 }
 
 #[test]
-fn f5_f6_f7_and_f9_show_raise_or_hide_their_windows() {
+fn pane_keys_and_retired_keys_leave_floating_windows_alone() {
     let mut rig = Rig::new();
-    for (key, win) in [
-        (Key::F5, Win::Playlist),
-        (Key::F6, Win::ChannelRack),
-        (Key::F7, Win::PianoRoll),
-        (Key::F9, Win::Mixer),
-    ] {
-        let other = rig.stack().into_iter().find(|w| *w != win).unwrap();
-        rig.windows.raise(&other);
-        rig.idle();
-        let at = rig.rect(&win);
-        // Unfocused: raised with focus.
+    for key in [Key::F5, Key::F7, Key::F9, Key::Enter, Key::Tab] {
         rig.key(key);
-        assert_eq!(rig.focused(), Some(win.clone()), "{win:?}");
-        assert_eq!(rig.stack().last(), Some(&win));
-        // Focused: hidden.
-        rig.key(key);
-        assert!(!rig.windows.is_visible(&win));
-        assert!(rig.focused().is_some_and(|f| f != win));
-        // Hidden: shown with focus, where it was.
-        rig.key(key);
-        assert_eq!(rig.stack().last(), Some(&win));
-        assert_eq!(rig.rect(&win), at);
+        assert_eq!(rig.stack(), ids());
+        assert_eq!(rig.focused(), Some(lead()));
     }
-}
-
-#[test]
-fn enter_maximizes_the_playlist() {
-    let mut rig = Rig::new();
-    let playlist = rig.rect(&Win::Playlist);
-    rig.key(Key::Enter);
-    assert_eq!(rig.rect(&Win::Playlist), rig.space);
-    assert_eq!(rig.focused(), Some(Win::Playlist));
-    rig.key(Key::Enter);
-    assert_eq!(rig.rect(&Win::Playlist), playlist);
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Normal));
-    // Closed, it opens maximized.
-    rig.key(Key::F12);
-    rig.key(Key::Enter);
-    assert_eq!(rig.stack(), [Win::Playlist]);
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Maximized));
 }
 
 #[test]
 fn f12_closes_every_window() {
     let mut rig = Rig::new();
-    rig.windows.open(&Win::Channel("Kick".into()));
+    rig.windows.open(&Win::Instrument("Kick".into()));
     rig.key(Key::F12);
     assert!(rig.stack().is_empty());
     assert_eq!(rig.shown.focused, None);
     assert!(rig.shown.changed);
-    rig.key(Key::F5);
-    assert_eq!(rig.stack(), [Win::Playlist]);
-}
-
-#[test]
-fn tab_moves_focus_through_the_open_windows_in_f_key_order() {
-    let mut rig = Rig::new();
-    let mut seen = vec![];
-    for _ in 0..4 {
-        rig.key(Key::Tab);
-        seen.push(rig.focused().unwrap());
-    }
-    assert_eq!(
-        seen,
-        [Win::Mixer, Win::Playlist, Win::ChannelRack, Win::PianoRoll]
-    );
-    // Egui never saw the Tab, so it focused no widget.
-    assert_eq!(rig.ctx.memory(|m| m.focused()), None);
-    rig.windows.close(&Win::ChannelRack);
-    seen.clear();
-    for _ in 0..3 {
-        rig.key(Key::Tab);
-        seen.push(rig.focused().unwrap());
-    }
-    assert_eq!(seen, [Win::Mixer, Win::Playlist, Win::PianoRoll]);
 }
 
 #[test]
@@ -1012,25 +878,24 @@ fn windows_raised_together_settle_in_order_a_frame_each() {
     let mut rig = Rig::new();
     // Egui keeps its own order among layers raised in the same frame, and
     // puts a new one last.
-    for win in [Win::Mixer, Win::ChannelRack, Win::Playlist] {
+    for win in [bass(), echo()] {
         rig.windows.open(&win);
     }
     rig.idle();
     rig.idle();
-    assert_eq!(
-        rig.stack(),
-        [Win::PianoRoll, Win::Mixer, Win::ChannelRack, Win::Playlist]
-    );
-    assert_eq!(rig.focused(), Some(Win::Playlist));
+    assert_eq!(rig.stack(), [lead(), bass(), echo()]);
+    assert_eq!(rig.focused(), Some(echo()));
 }
 
 #[test]
 fn text_fields_and_dialogs_keep_their_keys() {
     let mut rig = Rig::new();
     rig.text = Some(String::new());
+    rig.windows.open(&bass());
     rig.idle();
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(mixer.min + vec2(100., BAR + 30.));
+    rig.idle();
+    let instrument = rig.rect(&bass());
+    rig.click(instrument.min + vec2(100., BAR + 30.));
     assert!(rig.ctx.wants_keyboard_input());
     let stack = rig.stack();
     for key in [Key::F5, Key::F7, Key::F12] {
@@ -1038,18 +903,21 @@ fn text_fields_and_dialogs_keep_their_keys() {
     }
     assert_eq!(rig.stack(), stack);
     let mut raw = RawInput {
-        events: taps(Key::F5, Modifiers::NONE),
+        events: taps(Key::F12, Modifiers::NONE),
         ..Default::default()
     };
     rig.windows.keys(&rig.ctx, &mut raw);
     assert_eq!(raw.events.len(), 2);
-    // Out of the field, F5 is the window manager's again. It leaves the
+    // Out of the field, F12 is the window manager's again. It leaves the
     // release.
     rig.key(Key::Escape);
     assert!(!rig.ctx.wants_keyboard_input());
     rig.windows.keys(&rig.ctx, &mut raw);
     assert_eq!(raw.events.len(), 1);
-    assert_eq!(rig.focused(), Some(Win::Playlist));
+    assert_eq!(rig.focused(), None);
+    rig.windows = plugins();
+    rig.windows.raise(&echo());
+    rig.idle();
     // Other chords stay with the app.
     let mut raw = RawInput {
         events: taps(Key::F9, Modifiers::CTRL),
@@ -1058,30 +926,30 @@ fn text_fields_and_dialogs_keep_their_keys() {
     rig.windows.keys(&rig.ctx, &mut raw);
     assert_eq!(raw.events.len(), 2);
     rig.idle();
-    assert_eq!(rig.stack().last(), Some(&Win::Playlist));
+    assert_eq!(rig.stack().last(), Some(&echo()));
     // While a dialog is open, windows take no keys and no clicks.
     rig.windows.paused = true;
     rig.key(Key::F12);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    assert_eq!(rig.stack().len(), 4);
-    assert_eq!(rig.focused(), Some(Win::Playlist));
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    assert_eq!(rig.stack().len(), 3);
+    assert_eq!(rig.focused(), Some(echo()));
     // Egui takes a frame to let the pointer back in.
     rig.windows.paused = false;
     rig.idle();
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    assert_eq!(rig.focused(), Some(Win::Mixer));
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    assert_eq!(rig.focused(), Some(bass()));
 }
 
 #[test]
 fn every_window_stays_inside_a_smaller_workspace_and_returns_after() {
     let mut rig = Rig::new();
-    rig.windows.minimize(&Win::Mixer);
+    rig.windows.minimize(&bass());
     rig.idle();
-    let before = EDITORS.map(|w| rig.rect(&w));
+    let before = ids().map(|w| rig.rect(&w));
     let full = rig.space;
     rig.space = Rect::from_min_size(full.min, vec2(700., 400.));
     rig.idle();
-    for win in &EDITORS {
+    for win in &ids() {
         let r = rig.rect(win);
         assert!(rig.space.contains_rect(r), "{win:?} {r:?}");
         let min = if rig.windows.state(win) == Some(State::Minimized) {
@@ -1096,87 +964,65 @@ fn every_window_stays_inside_a_smaller_workspace_and_returns_after() {
     }
     rig.space = full;
     rig.idle();
-    assert_eq!(EDITORS.map(|w| rig.rect(&w)), before);
+    assert_eq!(ids().map(|w| rig.rect(&w)), before);
 }
 
 #[test]
 fn the_layout_round_trips_through_settings_and_survives_bad_values() {
     let mut rig = Rig::new();
-    let at = rig.title(&Win::PianoRoll, 300.);
+    let at = rig.title(&lead(), 300.);
     rig.drag(at, at + vec2(-120., 30.));
-    rig.windows.minimize(&Win::Mixer);
-    rig.windows.open(&Win::Channel("Kick".into()));
-    rig.windows.close(&Win::ChannelRack);
+    rig.windows.minimize(&bass());
+    rig.windows.open(&Win::Instrument("Kick".into()));
+    rig.windows.close(&lead());
     rig.idle();
-    rig.key(Key::Enter);
     let json = serde_json::to_value(&rig.windows).unwrap();
     let copy = Rig::with(serde_json::from_value(json.clone()).unwrap());
     assert_eq!(serde_json::to_value(&copy.windows).unwrap(), json);
     assert_eq!(copy.stack(), rig.stack());
-    for win in [
-        Win::Playlist,
-        Win::ChannelRack,
-        Win::PianoRoll,
-        Win::Mixer,
-        Win::Channel("Kick".into()),
-    ] {
+    for win in [echo(), lead(), bass(), Win::Instrument("Kick".into())] {
         assert_eq!(copy.windows.is_visible(&win), rig.windows.is_visible(&win));
         assert_eq!(copy.windows.state(&win), rig.windows.state(&win));
         assert_eq!(copy.rect(&win), rig.rect(&win), "{win:?}");
     }
     // A damaged or hand-edited layout is data. Out of range comes back in.
     let bad = serde_json::json!({"windows": [
-        {"win": "Mixer", "open": true, "state": "Maximized", "rect": [2.0, -1.0, 0.5, 1e39],
+        {"win": {"Instrument":"Bass"}, "open": true, "state": "Maximized", "rect": [2.0, -1.0, 0.5, 1e39],
             "restore": "Minimized", "bar": [9.0, -3.0]},
-        {"win": "ChannelRack", "open": true, "state": "Minimized", "rect": [0.1, 0.1, 0.05, 0.2],
+        {"win": {"Instrument":"Synth"}, "open": true, "state": "Normal", "rect": [0.1, 0.1, 0.05, 0.2],
             "restore": "Maximized", "bar": null},
-        {"win": "Mixer", "open": false, "state": "Normal", "rect": [0.0, 0.0, 1.0, 1.0],
+        {"win": {"Instrument":"Bass"}, "open": false, "state": "Normal", "rect": [0.0, 0.0, 1.0, 1.0],
             "restore": "Normal", "bar": null},
-        {"win": {"Channel": "Pad"}, "open": true, "state": "Maximized", "rect": [0.2, 0.2, 0.6, 0.7],
+        {"win": {"Instrument": "Pad"}, "open": true, "state": "Maximized", "rect": [0.2, 0.2, 0.6, 0.7],
             "restore": "Normal", "bar": null}
     ]});
-    let mut odd = Rig::with(serde_json::from_value(bad).unwrap());
-    let pad = Win::Channel("Pad".into());
-    // Windows it lacks go at the back, as they first open.
-    assert_eq!(
-        odd.stack(),
-        [
-            Win::Playlist,
-            Win::PianoRoll,
-            Win::Mixer,
-            Win::ChannelRack,
-            pad.clone()
-        ]
-    );
-    assert_eq!(odd.rect(&Win::Mixer), odd.space);
-    assert_eq!(odd.windows.state(&Win::ChannelRack), Some(State::Normal));
-    assert_eq!(
-        odd.rect(&Win::ChannelRack),
-        px(Win::ChannelRack.home(), odd.space)
-    );
+    let odd = Rig::with(serde_json::from_value(bad).unwrap());
+    let pad = Win::Instrument("Pad".into());
+    let synth = Win::Instrument("Synth".into());
+    assert_eq!(odd.stack(), [bass(), synth.clone(), pad.clone()]);
+    assert_eq!(odd.windows.state(&synth), Some(State::Normal));
+    assert_eq!(odd.rect(&synth), px(synth.home(), odd.space));
     assert_eq!(odd.windows.state(&pad), Some(State::Normal));
-    odd.windows.maximize(&Win::Mixer);
-    odd.idle();
-    assert_eq!(odd.rect(&Win::Mixer), px(Win::Mixer.home(), odd.space));
+    assert_eq!(odd.rect(&bass()), px(bass().home(), odd.space));
 }
 
 #[test]
 fn the_menu_arrow_says_where_to_open_the_window_menu() {
     let mut rig = Rig::new();
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    let arrow = rig.title(&Win::Mixer, 17.);
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    let arrow = rig.title(&bass(), 17.);
     rig.click(arrow);
     let (win, at) = rig.menus.last().cloned().unwrap();
-    assert_eq!(win, Win::Mixer);
+    assert_eq!(win, bass());
     assert!(at.contains(arrow));
-    assert_eq!(rig.rect(&Win::Mixer), mixer);
+    assert_eq!(rig.rect(&bass()), instrument);
 }
 
 #[test]
-fn a_channel_window_minimizes_but_never_maximizes() {
-    let mut rig = Rig::new();
-    let kick = Win::Channel("Kick".into());
+fn an_instrument_window_minimizes_but_never_maximizes() {
+    let mut rig = Rig::with(Windows::default());
+    let kick = Win::Instrument("Kick".into());
     rig.windows.open(&kick);
     rig.idle();
     rig.idle();
@@ -1184,14 +1030,13 @@ fn a_channel_window_minimizes_but_never_maximizes() {
     let r = rig.rect(&kick);
     assert_eq!(r, px(kick.home(), rig.space));
     rig.double_click(rig.title(&kick, 150.));
-    rig.windows.maximize(&kick);
     rig.idle();
     assert_eq!(rig.rect(&kick), r);
     // Its buttons are minimize and close.
     rig.click(rig.button_at(&kick, 1));
     assert_eq!(rig.windows.state(&kick), Some(State::Minimized));
-    // A second channel's window cascades from the first.
-    let pad = Win::Channel("Pad".into());
+    // A second Instrument window cascades from the first.
+    let pad = Win::Instrument("Pad".into());
     rig.windows.open(&pad);
     rig.idle();
     rig.idle();
@@ -1208,38 +1053,32 @@ fn film_the_windows() {
     let mut rig = Rig::new();
     rig.frame(vec![Event::PointerGone]);
     film(&mut rig, "windows-default");
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    rig.click(rig.button_at(&Win::Mixer, 2));
-    assert_eq!(rig.windows.state(&Win::Mixer), Some(State::Minimized));
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    rig.click(rig.button_at(&bass(), 1));
+    assert_eq!(rig.windows.state(&bass()), Some(State::Minimized));
     rig.frame(vec![Event::PointerGone]);
     film(&mut rig, "windows-minimized");
-    rig.click(rig.button_at(&Win::Mixer, 2));
-    // The Piano roll floats over the maximized Playlist.
-    rig.key(Key::Enter);
-    rig.key(Key::F7);
-    assert_eq!(rig.stack().last(), Some(&Win::PianoRoll));
-    rig.frame(vec![Event::PointerGone]);
-    film(&mut rig, "windows-maximized");
-    rig.key(Key::Enter);
-    // The Channel rack in mid-drag, its right edge snapped to the Playlist.
-    let at = rig.title(&Win::ChannelRack, 150.);
-    let gap = rig.rect(&Win::Playlist).left() - rig.rect(&Win::ChannelRack).right();
+    rig.click(rig.button_at(&bass(), 1));
+    // The Instrument window in mid-drag, snapped to the Lead instrument.
+    let win = Win::Instrument("Keys".into());
+    rig.windows.open(&win);
+    rig.idle();
+    rig.idle();
+    let at = rig.title(&win, 150.);
+    let gap = rig.rect(&lead()).left() - rig.rect(&win).left();
     let to = at + vec2(gap - 5., 120.);
     rig.hold(at, to);
     film(&mut rig, "windows-dragging");
-    assert_eq!(
-        rig.rect(&Win::ChannelRack).right(),
-        rig.rect(&Win::Playlist).left()
-    );
+    assert_eq!(rig.rect(&win).left(), rig.rect(&lead()).left());
     rig.button(to, false);
 }
 
 #[test]
 fn every_window_menu_ends_with_detached() {
     let mut rig = Rig::new();
-    // The Playlist's own item comes first.
-    rig.click(rig.title(&Win::Playlist, 17.));
+    // The Echo effect's own item comes first.
+    rig.click(rig.title(&echo(), 17.));
     let snap = rig
         .ctx
         .data(|d| d.get_temp::<Rect>(Id::new("snap-item")))
@@ -1248,16 +1087,16 @@ fn every_window_menu_ends_with_detached() {
     rig.key(Key::Escape);
     // A window whose content adds nothing has Detached alone, under its
     // arrow.
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
     rig.ctx
         .data_mut(|d| d.remove::<Rect>(Id::new("detached-item")));
-    let arrow = rig.title(&Win::Mixer, 17.);
+    let arrow = rig.title(&bass(), 17.);
     rig.click(arrow);
     let item = rig.detached_item();
     assert!(item.y > arrow.y && item.y < arrow.y + 60., "{item:?}");
     // A click elsewhere closes it, and the window stays in the workspace.
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
     rig.ctx
         .data_mut(|d| d.remove::<Rect>(Id::new("detached-item")));
     rig.idle();
@@ -1265,95 +1104,92 @@ fn every_window_menu_ends_with_detached() {
         .ctx
         .data(|d| d.get_temp::<Rect>(Id::new("detached-item")))
         .is_none());
-    assert!(!rig.windows.is_detached(&Win::Mixer));
+    assert!(!rig.windows.is_detached(&bass()));
 }
 
 #[test]
 fn detached_keeps_its_place_on_screen_and_unchecked_comes_back_inside_the_workspace() {
     let mut rig = Rig::detached();
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    rig.click(rig.title(&Win::Mixer, 17.));
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    rig.click(rig.title(&bass(), 17.));
     let item = rig.detached_item();
     rig.click(item);
-    assert!(rig.windows.is_detached(&Win::Mixer));
+    assert!(rig.windows.is_detached(&bass()));
     assert!(rig.shown.changed);
     rig.idle();
     // Its own OS window, at the same rect on screen, has FL's title bar
     // and no other: no frame and no taskbar button.
-    let native = rig.native(&Win::Mixer);
-    assert_eq!(native.rect, mixer.translate(ROOT_AT));
+    let native = rig.native(&bass());
+    assert_eq!(native.rect, instrument.translate(ROOT_AT));
     assert_eq!(native.builder.decorations, Some(false));
     assert_eq!(native.builder.taskbar, Some(false));
-    assert_eq!(native.builder.min_inner_size, Some(Win::Mixer.min_size()));
-    assert_eq!(native.title, "Mixer - Philoop");
+    assert_eq!(native.builder.min_inner_size, Some(bass().min_size()));
+    assert_eq!(native.title, "Bass - Instrument - Philoop");
     // It had focus, and its OS window took it.
     assert!(native.focused);
     assert_eq!(rig.os.borrow().main, Some(false));
-    assert_eq!(rig.focused(), Some(Win::Mixer));
+    assert_eq!(rig.focused(), Some(bass()));
     // The workspace no longer draws it.
-    assert_eq!(
-        rig.stack(),
-        [Win::Playlist, Win::ChannelRack, Win::PianoRoll]
-    );
+    assert_eq!(rig.stack(), [echo(), lead()]);
     // The musician moves it, half off the main window.
     let moved = native.rect.translate(vec2(700., 200.));
-    rig.os_does(&Win::Mixer, |n| n.rect = moved);
-    assert_eq!(rig.rect(&Win::Mixer), moved.translate(-ROOT_AT));
+    rig.os_does(&bass(), |n| n.rect = moved);
+    assert_eq!(rig.rect(&bass()), moved.translate(-ROOT_AT));
     // Its menu opens in its own OS window, and closes when the musician
     // goes back to the main window.
-    let menu = |rig: &Rig| rig.ctx.memory(|m| m.is_popup_open(Win::Mixer.menu()));
-    rig.click_in(&Win::Mixer, pos2(17., BAR / 2.));
+    let menu = |rig: &Rig| rig.ctx.memory(|m| m.is_popup_open(bass().menu()));
+    rig.click_in(&bass(), pos2(17., BAR / 2.));
     assert!(menu(&rig));
     rig.os_focus(None);
     assert!(!menu(&rig));
     // Unchecked there, it comes back where it is on screen, moved inside
     // the workspace.
-    rig.click_in(&Win::Mixer, pos2(17., BAR / 2.));
+    rig.click_in(&bass(), pos2(17., BAR / 2.));
     let item = rig.detached_item();
-    rig.click_in(&Win::Mixer, item);
-    assert!(!rig.windows.is_detached(&Win::Mixer));
+    rig.click_in(&bass(), item);
+    assert!(!rig.windows.is_detached(&bass()));
     rig.idle();
-    assert!(!rig.has_native(&Win::Mixer));
+    assert!(!rig.has_native(&bass()));
     assert_eq!(
-        rig.rect(&Win::Mixer),
+        rig.rect(&bass()),
         inside(moved.translate(-ROOT_AT), rig.space)
     );
-    assert_eq!(rig.stack().last(), Some(&Win::Mixer));
+    assert_eq!(rig.stack().last(), Some(&bass()));
 }
 
 #[test]
 fn dragging_a_detached_title_bar_hands_the_move_to_the_os() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::PianoRoll);
-    rig.commands(&Win::PianoRoll);
+    rig.detach(&lead());
+    rig.commands(&lead());
     // The OS moves the window from there, to any monitor.
     let at = pos2(300., BAR / 2.);
-    rig.drag_in(&Win::PianoRoll, at, at + vec2(400., 120.));
-    assert_eq!(rig.commands(&Win::PianoRoll), [ViewportCommand::StartDrag]);
+    rig.drag_in(&lead(), at, at + vec2(400., 120.));
+    assert_eq!(rig.commands(&lead()), [ViewportCommand::StartDrag]);
     // Not from the menu arrow, a tool or a button.
-    let w = rig.native(&Win::PianoRoll).rect.width();
-    for x in [17., 42., w - 18., w - 42., w - 66.] {
+    let w = rig.native(&lead()).rect.width();
+    for x in [17., 42., w - 18., w - 42.] {
         let at = pos2(x, BAR / 2.);
-        rig.drag_in(&Win::PianoRoll, at, at + vec2(-80., 60.));
-        assert!(rig.commands(&Win::PianoRoll).is_empty(), "{x}");
+        rig.drag_in(&lead(), at, at + vec2(-80., 60.));
+        assert!(rig.commands(&lead()).is_empty(), "{x}");
     }
-    assert_eq!(rig.windows.state(&Win::PianoRoll), Some(State::Normal));
-    assert!(rig.windows.is_visible(&Win::PianoRoll));
+    assert_eq!(rig.windows.state(&lead()), Some(State::Normal));
+    assert!(rig.windows.is_visible(&lead()));
     // A maximized one stays put.
-    rig.windows.maximize(&Win::PianoRoll);
+    rig.os_does(&lead(), |n| n.maximize(true));
     rig.idle();
-    rig.commands(&Win::PianoRoll);
-    rig.drag_in(&Win::PianoRoll, at, at + vec2(400., 120.));
-    assert!(rig.commands(&Win::PianoRoll).is_empty());
+    rig.commands(&lead());
+    rig.drag_in(&lead(), at, at + vec2(400., 120.));
+    assert!(rig.commands(&lead()).is_empty());
 }
 
 #[test]
 fn edges_and_corners_of_a_detached_window_hand_the_resize_to_the_os() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::Mixer);
-    rig.commands(&Win::Mixer);
-    let size = rig.native(&Win::Mixer).rect.size();
+    rig.detach(&bass());
+    rig.commands(&bass());
+    let size = rig.native(&bass()).rect.size();
     let (w, h) = (size.x, size.y);
     for (at, direction) in [
         (pos2(2., h / 2.), ResizeDirection::West),
@@ -1365,9 +1201,9 @@ fn edges_and_corners_of_a_detached_window_hand_the_resize_to_the_os() {
         (pos2(3., h - 3.), ResizeDirection::SouthWest),
         (pos2(w - 3., h - 3.), ResizeDirection::SouthEast),
     ] {
-        rig.drag_in(&Win::Mixer, at, at + vec2(30., 30.));
+        rig.drag_in(&bass(), at, at + vec2(30., 30.));
         assert_eq!(
-            rig.commands(&Win::Mixer),
+            rig.commands(&bass()),
             [ViewportCommand::BeginResize(direction)],
             "{direction:?}"
         );
@@ -1378,75 +1214,56 @@ fn edges_and_corners_of_a_detached_window_hand_the_resize_to_the_os() {
             .iter()
             .any(|c| matches!(c, ViewportCommand::BeginResize(_)))
     };
-    rig.windows.minimize(&Win::Mixer);
+    rig.windows.minimize(&bass());
     rig.idle();
-    rig.drag_in(&Win::Mixer, pos2(MINI - 2., 2.), pos2(MINI + 40., 40.));
-    assert!(!resizes(rig.commands(&Win::Mixer)));
-    rig.windows.maximize(&Win::Mixer);
+    rig.drag_in(&bass(), pos2(MINI - 2., 2.), pos2(MINI + 40., 40.));
+    assert!(!resizes(rig.commands(&bass())));
+    rig.windows.minimize(&bass());
     rig.idle();
-    let edge = rig.native(&Win::Mixer).rect.size() - vec2(2., 2.);
-    rig.drag_in(&Win::Mixer, edge.to_pos2(), edge.to_pos2() - vec2(50., 50.));
-    assert!(!resizes(rig.commands(&Win::Mixer)));
+    rig.idle();
+    rig.os_does(&bass(), |n| n.maximize(true));
+    rig.idle();
+    let edge = rig.native(&bass()).rect.size() - vec2(2., 2.);
+    rig.drag_in(&bass(), edge.to_pos2(), edge.to_pos2() - vec2(50., 50.));
+    assert!(!resizes(rig.commands(&bass())));
 }
 
 #[test]
-fn maximize_fills_the_monitor_but_its_taskbar_and_restore_returns_it() {
+fn native_maximize_and_restore_follow_the_os() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::Playlist);
-    let before = rig.native(&Win::Playlist).rect;
-    rig.click_in(&Win::Playlist, rig.button_of(&Win::Playlist, 1));
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Maximized));
-    rig.idle();
-    let native = rig.native(&Win::Playlist);
-    assert!(native.maximized);
-    assert_eq!(native.rect, work(before.center()));
-    // The same button, now Restore, puts it back.
-    rig.click_in(&Win::Playlist, rig.button_of(&Win::Playlist, 1));
-    rig.idle();
-    assert_eq!(rig.native(&Win::Playlist).rect, before);
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Normal));
-    // So does a double click on its title bar, both ways.
-    rig.double_click_in(&Win::Playlist, pos2(600., BAR / 2.));
-    rig.idle();
-    assert!(rig.native(&Win::Playlist).maximized);
-    rig.double_click_in(&Win::Playlist, pos2(600., BAR / 2.));
-    rig.idle();
-    assert_eq!(rig.native(&Win::Playlist).rect, before);
-    // When the OS maximizes or restores it, as Win+Up and Win+Down do,
-    // the window follows.
-    rig.os_does(&Win::Playlist, |n| n.maximize(true));
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Maximized));
-    rig.os_does(&Win::Playlist, |n| n.maximize(false));
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Normal));
-    assert_eq!(rig.native(&Win::Playlist).rect, before);
+    rig.detach(&echo());
+    let before = rig.native(&echo()).rect;
+    rig.os_does(&echo(), |n| n.maximize(true));
+    assert_eq!(rig.windows.state(&echo()), Some(State::Maximized));
+    rig.os_does(&echo(), |n| n.maximize(false));
+    assert_eq!(rig.windows.state(&echo()), Some(State::Normal));
+    assert_eq!(rig.native(&echo()).rect, before);
 }
 
 #[test]
 fn minimize_collapses_a_detached_window_to_its_title_bar_and_back() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::Mixer);
-    let before = rig.native(&Win::Mixer).rect;
-    rig.click_in(&Win::Mixer, rig.button_of(&Win::Mixer, 2));
-    assert_eq!(rig.windows.state(&Win::Mixer), Some(State::Minimized));
+    rig.detach(&bass());
+    let before = rig.native(&bass()).rect;
+    rig.click_in(&bass(), rig.button_of(&bass(), 1));
+    assert_eq!(rig.windows.state(&bass()), Some(State::Minimized));
     rig.idle();
     let bar = Rect::from_min_size(before.right_top() - vec2(MINI, 0.), vec2(MINI, BAR));
-    assert_eq!(rig.native(&Win::Mixer).rect, bar);
+    assert_eq!(rig.native(&bass()).rect, bar);
     // The same button restores it.
-    rig.click_in(&Win::Mixer, rig.button_of(&Win::Mixer, 2));
+    rig.click_in(&bass(), rig.button_of(&bass(), 1));
     rig.idle();
-    assert_eq!(rig.native(&Win::Mixer).rect, before);
-    assert_eq!(rig.windows.state(&Win::Mixer), Some(State::Normal));
+    assert_eq!(rig.native(&bass()).rect, before);
+    assert_eq!(rig.windows.state(&bass()), Some(State::Normal));
     // A bar the musician moved takes the window's top-right corner along,
     // and a double click on it restores too.
-    rig.click_in(&Win::Mixer, rig.button_of(&Win::Mixer, 2));
+    rig.click_in(&bass(), rig.button_of(&bass(), 1));
     rig.idle();
-    rig.os_does(&Win::Mixer, |n| {
-        n.rect = n.rect.translate(vec2(-300., 120.))
-    });
-    rig.double_click_in(&Win::Mixer, pos2(100., BAR / 2.));
+    rig.os_does(&bass(), |n| n.rect = n.rect.translate(vec2(-300., 120.)));
+    rig.double_click_in(&bass(), pos2(100., BAR / 2.));
     rig.idle();
     assert_eq!(
-        rig.native(&Win::Mixer).rect,
+        rig.native(&bass()).rect,
         before.translate(vec2(-300., 120.))
     );
 }
@@ -1454,155 +1271,139 @@ fn minimize_collapses_a_detached_window_to_its_title_bar_and_back() {
 #[test]
 fn close_hides_a_detached_window_which_comes_back_detached() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::Mixer);
-    let at = rig.native(&Win::Mixer).rect;
-    rig.click_in(&Win::Mixer, rig.button_of(&Win::Mixer, 0));
-    assert!(!rig.windows.is_visible(&Win::Mixer));
-    assert!(rig.windows.is_detached(&Win::Mixer));
+    rig.detach(&bass());
+    let at = rig.native(&bass()).rect;
+    rig.click_in(&bass(), rig.button_of(&bass(), 0));
+    assert!(!rig.windows.is_visible(&bass()));
+    assert!(rig.windows.is_detached(&bass()));
     rig.idle();
-    assert!(!rig.has_native(&Win::Mixer));
-    // F9 shows it again in its own OS window, as it was, with focus.
-    rig.key(Key::F9);
-    assert_eq!(rig.native(&Win::Mixer).rect, at);
-    assert!(rig.native(&Win::Mixer).focused);
-    assert_eq!(rig.os.borrow().made, ["Mixer - Philoop", "Mixer - Philoop"]);
+    assert!(!rig.has_native(&bass()));
+    // Open shows it again in its own OS window, as it was, with focus.
+    rig.windows.open(&bass());
+    rig.idle();
+    assert_eq!(rig.native(&bass()).rect, at);
+    assert!(rig.native(&bass()).focused);
+    assert_eq!(
+        rig.os.borrow().made,
+        ["Bass - Instrument - Philoop", "Bass - Instrument - Philoop"]
+    );
     // Alt+F4 there hides it too.
-    rig.os_does(&Win::Mixer, |n| n.closing = true);
-    assert!(!rig.windows.is_visible(&Win::Mixer));
-    assert!(rig.windows.is_detached(&Win::Mixer));
+    rig.os_does(&bass(), |n| n.closing = true);
+    assert!(!rig.windows.is_visible(&bass()));
+    assert!(rig.windows.is_detached(&bass()));
 }
 
 #[test]
-fn window_keys_typed_in_a_detached_window_work_as_in_the_main_window() {
+fn f12_in_a_detached_plugin_closes_every_plugin() {
     let mut rig = Rig::detached();
-    let rack = Win::ChannelRack;
-    rig.detach(&rack);
-    rig.os_focus(Some(&rack));
-    assert_eq!(rig.focused(), Some(rack.clone()));
-    // F7 there raises the Piano roll, and the main window takes focus.
-    rig.key_in(&rack, Key::F7);
-    assert_eq!(rig.focused(), Some(Win::PianoRoll));
-    assert_eq!(rig.os.borrow().main, Some(true));
-    assert!(pressed(&rig.shown.keys).is_empty());
-    // F6 there hides the focused rack.
-    rig.os_focus(Some(&rack));
-    rig.key_in(&rack, Key::F6);
-    assert!(!rig.windows.is_visible(&rack));
-    // Tab moves focus on, and egui's to no widget, though the rack has a
-    // button egui could focus: F5 there still works.
-    rig.key(Key::F6);
-    rig.key_in(&rack, Key::Tab);
-    assert_eq!(rig.focused(), Some(Win::PianoRoll));
-    rig.key_in(&rack, Key::F5);
-    assert_eq!(rig.focused(), Some(Win::Playlist));
-    // Enter maximizes the Playlist, and F12 closes every window.
-    rig.key_in(&rack, Key::Enter);
-    assert_eq!(rig.windows.state(&Win::Playlist), Some(State::Maximized));
-    rig.key_in(&rack, Key::F12);
-    assert!(rig.windows.opened().is_empty());
-    assert!(pressed(&rig.shown.keys).is_empty());
-    rig.idle();
-    assert!(!rig.has_native(&rack));
+    rig.detach(&bass());
+    rig.os_focus(Some(&bass()));
+    rig.key_in(&bass(), Key::F12);
+    assert!(rig.stack().is_empty());
+    assert_eq!(rig.focused(), None);
 }
 
 #[test]
 fn other_keys_typed_in_a_detached_window_reach_the_callers_shortcuts() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::Mixer);
-    rig.os_focus(Some(&Win::Mixer));
-    rig.key_in(&Win::Mixer, Key::Space);
+    rig.detach(&bass());
+    rig.os_focus(Some(&bass()));
+    rig.key_in(&bass(), Key::Space);
     assert_eq!(pressed(&rig.shown.keys), [(Key::Space, Modifiers::NONE)]);
     rig.modifiers = Modifiers::CTRL;
-    rig.key_in(&Win::Mixer, Key::Z);
+    rig.key_in(&bass(), Key::Z);
     rig.modifiers = Modifiers::NONE;
     assert_eq!(pressed(&rig.shown.keys), [(Key::Z, Modifiers::CTRL)]);
-    // The window keys stay with the windows.
-    rig.key_in(&Win::Mixer, Key::F5);
-    assert!(pressed(&rig.shown.keys).is_empty());
-    assert_eq!(rig.focused(), Some(Win::Playlist));
+    for key in [Key::F7, Key::F9] {
+        rig.key_in(&bass(), key);
+        assert_eq!(pressed(&rig.shown.keys), [(key, Modifiers::NONE)]);
+    }
     // The main window's keys stay in its own input.
     rig.key(Key::Space);
     assert!(rig.shown.keys.is_empty());
     // A text field there keeps every key.
     rig.text = Some(String::new());
     rig.idle();
-    rig.click_in(&Win::Mixer, pos2(100., BAR + 30.));
-    assert_eq!(rig.focused(), Some(Win::Mixer));
+    rig.click_in(&bass(), pos2(100., BAR + 30.));
+    assert_eq!(rig.focused(), Some(bass()));
     for key in [Key::Space, Key::F5] {
-        rig.key_in(&Win::Mixer, key);
+        rig.key_in(&bass(), key);
         assert!(rig.shown.keys.is_empty(), "{key:?}");
     }
-    assert_eq!(rig.focused(), Some(Win::Mixer));
+    assert_eq!(rig.focused(), Some(bass()));
 }
 
 #[test]
 fn the_window_whose_os_window_has_keyboard_focus_is_focused() {
     let mut rig = Rig::detached();
-    rig.detach(&Win::Mixer);
+    rig.detach(&bass());
     // Detached without focus, its OS window leaves the main window focused.
-    assert_eq!(rig.focused(), Some(Win::PianoRoll));
-    assert!(!rig.native(&Win::Mixer).focused);
+    assert_eq!(rig.focused(), Some(lead()));
+    assert!(!rig.native(&bass()).focused);
     // The musician clicks into it, and back into the main window, where
     // the window on top has focus.
-    rig.os_focus(Some(&Win::Mixer));
-    assert_eq!(rig.shown.focused, Some(Win::Mixer));
+    rig.os_focus(Some(&bass()));
+    assert_eq!(rig.shown.focused, Some(bass()));
     rig.os_focus(None);
-    assert_eq!(rig.shown.focused, Some(Win::PianoRoll));
-    // F9 there raises the Mixer, and its OS window takes focus.
-    rig.key(Key::F9);
-    assert_eq!(rig.focused(), Some(Win::Mixer));
-    assert!(rig.native(&Win::Mixer).focused);
+    assert_eq!(rig.shown.focused, Some(lead()));
+    // Raising the plugin gives its OS window focus.
+    rig.windows.open(&bass());
+    rig.idle();
+    assert_eq!(rig.focused(), Some(bass()));
+    assert!(rig.native(&bass()).focused);
     assert_eq!(rig.os.borrow().main, Some(false));
-    // F7 typed there gives the Piano roll focus, in the main window.
-    rig.key_in(&Win::Mixer, Key::F7);
-    assert_eq!(rig.focused(), Some(Win::PianoRoll));
+    rig.idle(); // The detached viewport reports the OS focus change.
+                // Giving a pane focus returns keyboard input to the main window.
+    rig.windows.blur();
+    rig.idle();
+    assert_eq!(rig.focused(), None);
     assert_eq!(rig.os.borrow().main, Some(true));
-    assert!(!rig.native(&Win::Mixer).focused);
+    assert!(!rig.native(&bass()).focused);
     // In another program, Philoop takes no focus.
     rig.os
         .borrow_mut()
         .focus(ViewportId::from_hash_of("another program"));
     rig.idle();
-    rig.windows.raise(&Win::Mixer);
+    rig.windows.raise(&bass());
     rig.idle();
-    assert_eq!(rig.focused(), Some(Win::Mixer));
+    assert_eq!(rig.focused(), Some(bass()));
     assert_eq!(rig.os.borrow().main, Some(false));
-    assert!(!rig.native(&Win::Mixer).focused);
+    assert!(!rig.native(&bass()).focused);
 }
 
 #[test]
 fn files_dropped_on_a_window_reach_the_caller_with_it() {
     let mut rig = Rig::detached();
     rig.idle();
-    rig.detach(&Win::Playlist);
+    rig.detach(&echo());
     let wav = DroppedFile {
         path: Some("kick.wav".into()),
         ..Default::default()
     };
-    // On the detached Playlist, where the pointer is.
+    // On the detached Echo effect, where the pointer is.
     rig.os
         .borrow_mut()
         .natives
-        .get_mut(&Win::Playlist.viewport())
+        .get_mut(&echo().viewport())
         .unwrap()
         .files
         .push(wav.clone());
-    rig.frame_in(&Win::Playlist, vec![Event::PointerMoved(pos2(120., 300.))]);
+    rig.frame_in(&echo(), vec![Event::PointerMoved(pos2(120., 300.))]);
     let [dropped] = &rig.shown.dropped[..] else {
         panic!("{:?}", rig.shown.dropped)
     };
-    assert_eq!(dropped.win, Win::Playlist);
+    assert_eq!(dropped.win, echo());
     assert_eq!(dropped.files, std::slice::from_ref(&wav));
     assert_eq!(dropped.at, Some(pos2(120., 300.)));
-    // On the Channel rack in the workspace.
-    let rack = rig.rect(&Win::ChannelRack);
+    // On the Lead instrument in the workspace.
+    let roll = rig.rect(&lead());
     rig.files.push(wav.clone());
-    rig.frame(vec![Event::PointerMoved(rack.center())]);
+    rig.frame(vec![Event::PointerMoved(roll.center())]);
     let [dropped] = &rig.shown.dropped[..] else {
         panic!("{:?}", rig.shown.dropped)
     };
-    assert_eq!(dropped.win, Win::ChannelRack);
-    assert_eq!(dropped.at, Some(rack.center()));
+    assert_eq!(dropped.win, lead());
+    assert_eq!(dropped.at, Some(roll.center()));
     // Off the windows, the main window keeps it.
     rig.files.push(wav);
     rig.frame(vec![Event::PointerMoved(pos2(300., 20.))]);
@@ -1612,37 +1413,36 @@ fn files_dropped_on_a_window_reach_the_caller_with_it() {
 #[test]
 fn the_layout_round_trips_with_detached_windows() {
     let mut rig = Rig::detached();
-    let detached = [Win::Mixer, Win::PianoRoll, Win::Playlist];
+    let detached = [bass(), lead(), echo()];
     for win in &detached {
         rig.detach(win);
     }
-    rig.windows.maximize(&Win::PianoRoll);
-    rig.windows.minimize(&Win::Mixer);
+    rig.os_does(&lead(), |n| n.maximize(true));
+    rig.windows.minimize(&bass());
     rig.idle();
-    // The musician put the Playlist on the second monitor.
-    let playlist = rig.native(&Win::Playlist).rect.translate(vec2(1920., 0.));
-    rig.os_does(&Win::Playlist, |n| n.rect = playlist);
+    // The musician put the Echo effect on the second monitor.
+    let effect = rig.native(&echo()).rect.translate(vec2(1920., 0.));
+    rig.os_does(&echo(), |n| n.rect = effect);
     rig.idle();
     let json = serde_json::to_value(&rig.windows).unwrap();
-    let saved = |win: &str| {
+    let saved = |win: Win| {
         json["windows"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|w| w["win"] == win)
+            .find(|w| w["win"] == serde_json::to_value(&win).unwrap())
             .unwrap()
             .clone()
     };
     assert_eq!(
-        saved("Playlist")["detached"]["rect"],
-        serde_json::json!([
-            playlist.min.x,
-            playlist.min.y,
-            playlist.max.x,
-            playlist.max.y
-        ])
+        saved(echo())["detached"]["rect"],
+        serde_json::json!([effect.min.x, effect.min.y, effect.max.x, effect.max.y])
     );
-    assert!(saved("ChannelRack").get("detached").is_none());
+    assert!(json["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|w| w.get("detached").is_some()));
     let natives: Vec<Native> = detached.iter().map(|w| rig.native(w)).collect();
     // Another OS makes each window again as it was.
     let copy = Rig::detached_with(serde_json::from_value(json.clone()).unwrap());
@@ -1656,37 +1456,37 @@ fn the_layout_round_trips_with_detached_windows() {
     }
     // A detached rect that is not whole comes back in the workspace.
     let bad = serde_json::json!({"windows": [
-        {"win": "Mixer", "open": true, "state": "Normal", "rect": [0.0, 0.5, 1.0, 1.0],
+        {"win": {"Instrument":"Bass"}, "open": true, "state": "Normal", "rect": [0.0, 0.5, 1.0, 1.0],
             "restore": "Normal", "bar": null,
             "detached": {"rect": [900.0, 500.0, 100.0, 800.0], "bar": null}}
     ]});
     let odd: Windows = serde_json::from_value(bad).unwrap();
-    assert!(!odd.is_detached(&Win::Mixer));
+    assert!(!odd.is_detached(&bass()));
 }
 
 #[test]
 fn a_detached_window_whose_monitor_is_gone_comes_back_on_screen() {
     let layout = serde_json::json!({"windows": [
-        {"win": "Mixer", "open": true, "state": "Normal", "rect": [0.003, 0.51, 0.997, 1.0],
+        {"win": {"Instrument":"Bass"}, "open": true, "state": "Normal", "rect": [0.003, 0.51, 0.997, 1.0],
             "restore": "Normal", "bar": null,
             "detached": {"rect": [4000.0, 200.0, 4800.0, 600.0], "bar": null}},
-        {"win": "Playlist", "open": true, "state": "Normal", "rect": [0.3, 0.0, 0.997, 0.98],
+        {"win": {"Effect":"Echo"}, "open": true, "state": "Normal", "rect": [0.3, 0.0, 0.997, 0.98],
             "restore": "Normal", "bar": null,
             "detached": {"rect": [2000.0, 100.0, 3000.0, 900.0], "bar": null}}
     ]});
     let mut windows: Windows = serde_json::from_value(layout).unwrap();
-    // The Mixer was on a third monitor, which is gone.
+    // The Bass instrument was on a third monitor, which is gone.
     windows.screens = MONITORS.to_vec();
     let rig = Rig::detached_with(windows);
-    let mixer = rig.native(&Win::Mixer).rect;
+    let instrument = rig.native(&bass()).rect;
     assert!(
-        rig.space.translate(ROOT_AT).contains_rect(mixer),
-        "{mixer:?}"
+        rig.space.translate(ROOT_AT).contains_rect(instrument),
+        "{instrument:?}"
     );
-    assert_eq!(mixer.size(), vec2(800., 400.));
+    assert_eq!(instrument.size(), vec2(800., 400.));
     // A window on a monitor still there stays put.
     assert_eq!(
-        rig.native(&Win::Playlist).rect,
+        rig.native(&echo()).rect,
         Rect::from_min_max(pos2(2000., 100.), pos2(3000., 900.))
     );
     // It saves where it came back.
@@ -1695,28 +1495,35 @@ fn a_detached_window_whose_monitor_is_gone_comes_back_on_screen() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|w| w["win"] == "Mixer")
+        .find(|w| w["win"]["Instrument"] == "Bass")
         .unwrap()["detached"]["rect"]
         .clone();
     assert_eq!(
         saved,
-        serde_json::json!([mixer.min.x, mixer.min.y, mixer.max.x, mixer.max.y])
+        serde_json::json!([
+            instrument.min.x,
+            instrument.min.y,
+            instrument.max.x,
+            instrument.max.y
+        ])
     );
 }
 
 #[test]
-fn into_workspace_puts_every_detached_window_back_inside() {
+fn reattaching_a_plugin_restores_its_size_inside_the_workspace() {
     let mut rig = Rig::detached();
-    let detached = [Win::Mixer, Win::Playlist, Win::PianoRoll];
+    let detached = [bass(), echo(), lead()];
     for win in &detached {
         rig.detach(win);
     }
     // One went to the second monitor, and one is maximized.
-    let far = rig.native(&Win::Playlist).rect.translate(vec2(1920., 0.));
-    rig.os_does(&Win::Playlist, |n| n.rect = far);
-    rig.windows.maximize(&Win::PianoRoll);
+    let far = rig.native(&echo()).rect.translate(vec2(1920., 0.));
+    rig.os_does(&echo(), |n| n.rect = far);
+    rig.os_does(&lead(), |n| n.maximize(true));
     rig.idle();
-    rig.windows.arrange_into_workspace();
+    for win in &detached {
+        rig.windows.attach(win);
+    }
     // Egui raises the three a frame each.
     rig.idle();
     rig.idle();
@@ -1726,51 +1533,53 @@ fn into_workspace_puts_every_detached_window_back_inside() {
         assert!(!rig.has_native(win));
         assert!(rig.space.contains_rect(rig.rect(win)), "{win:?}");
     }
-    assert_eq!(rig.rect(&Win::Playlist).right(), rig.space.right());
-    assert_eq!(rig.windows.state(&Win::PianoRoll), Some(State::Maximized));
-    assert_eq!(rig.rect(&Win::PianoRoll), rig.space);
-    assert_eq!(rig.stack().len(), 4);
+    assert_eq!(rig.rect(&echo()).right(), rig.space.right());
+    assert_eq!(rig.windows.state(&lead()), Some(State::Normal));
+    assert_ne!(rig.rect(&lead()), rig.space);
+    assert_eq!(rig.stack().len(), 3);
 }
 
 #[test]
 fn without_viewports_a_detached_window_stays_in_the_workspace() {
     // Egui embeds viewports by default, as where a backend has none.
     let mut rig = Rig::new();
-    let mixer = rig.rect(&Win::Mixer);
-    rig.click(pos2(mixer.left() + 40., mixer.bottom() - 40.));
-    rig.click(rig.title(&Win::Mixer, 17.));
+    let instrument = rig.rect(&bass());
+    rig.click(pos2(instrument.left() + 40., instrument.bottom() - 10.));
+    rig.click(rig.title(&bass(), 17.));
     let item = rig.detached_item();
     rig.click(item);
-    assert!(rig.windows.is_detached(&Win::Mixer));
+    assert!(rig.windows.is_detached(&bass()));
     let output = rig.frame(vec![]);
     assert_eq!(output.viewport_output.len(), 1);
-    assert_eq!(rig.rect(&Win::Mixer), mixer);
-    assert_eq!(rig.stack().last(), Some(&Win::Mixer));
+    assert_eq!(rig.rect(&bass()), instrument);
+    assert_eq!(rig.stack().last(), Some(&bass()));
     // It moves and hides as any window in the workspace. Alt keeps its
     // left edge from snapping to the workspace's.
-    let at = rig.title(&Win::Mixer, 300.);
+    let at = rig.title(&bass(), 300.);
     rig.modifiers = Modifiers::ALT;
     rig.drag(at, at - vec2(0., 50.));
     rig.modifiers = Modifiers::NONE;
-    let moved = mixer.translate(vec2(0., -50.));
-    assert_eq!(rig.rect(&Win::Mixer), moved);
-    rig.key(Key::F9);
-    assert!(!rig.windows.is_visible(&Win::Mixer));
-    rig.key(Key::F9);
-    assert_eq!(rig.rect(&Win::Mixer), moved);
+    let moved = instrument.translate(vec2(0., -50.));
+    assert_eq!(rig.rect(&bass()), moved);
+    rig.windows.close(&bass());
+    rig.idle();
+    assert!(!rig.windows.is_visible(&bass()));
+    rig.windows.open(&bass());
+    rig.idle();
+    assert_eq!(rig.rect(&bass()), moved);
     // Unchecked, it stays where it is.
-    rig.click(rig.title(&Win::Mixer, 17.));
+    rig.click(rig.title(&bass(), 17.));
     let item = rig.detached_item();
     rig.click(item);
-    assert!(!rig.windows.is_detached(&Win::Mixer));
-    assert_eq!(rig.rect(&Win::Mixer), moved);
+    assert!(!rig.windows.is_detached(&bass()));
+    assert_eq!(rig.rect(&bass()), moved);
     // Without a renderer, egui embeds the viewport too.
     let mut bare = Rig::new();
     bare.ctx.set_embed_viewports(false);
-    let mixer = bare.rect(&Win::Mixer);
-    bare.windows.detach(&Win::Mixer);
+    let instrument = bare.rect(&bass());
+    bare.windows.detach(&bass());
     bare.idle();
     bare.idle();
-    assert!(bare.stack().contains(&Win::Mixer));
-    assert_eq!(bare.rect(&Win::Mixer), mixer);
+    assert!(bare.stack().contains(&bass()));
+    assert_eq!(bare.rect(&bass()), instrument);
 }

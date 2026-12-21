@@ -8,7 +8,7 @@
 //! Alt+F8 shows or hides the browser, as FL Studio's, and Ctrl+F searches
 //! all of it, as Ableton's.
 use super::*;
-use philoop_music::playlist::FX_SLOTS;
+use philoop_music::playlist::Kind;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -25,7 +25,7 @@ const COLUMN: f32 = 26.;
 /// How far either side of a divider grabs it, and the collapsed left rail's
 /// width (as FL Studio's collapsed browser edge).
 const GRAB: f32 = 4.;
-const RAIL: f32 = 6.;
+const RAIL: f32 = 34.;
 /// The browser's width and its sidebar's at first, and the least each
 /// can be dragged to. The content pane keeps room for a conversation.
 const WIDTH: f32 = 440.;
@@ -52,7 +52,7 @@ pub(crate) enum Label {
     #[default]
     Instruments,
     Effects,
-    /// The open song: its patterns, channels and changes.
+    /// The open song’s tracks and changes.
     Project,
     /// A folder the musician added to Places.
     Folder(PathBuf),
@@ -69,7 +69,7 @@ fn categories() -> [(Label, &'static str, &'static str); 2] {
 /// What the content pane lists.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
-    /// An empty Sampler channel, as ADD › Channel › Sampler adds it.
+    /// An empty Sampler.
     Sampler,
     /// A portable PACT instrument bundle (`.pact`).
     PactInstrument(PathBuf),
@@ -79,8 +79,7 @@ pub(crate) enum Item {
     PactEffect(PathBuf),
     /// A heading that folds, such as a part of the current project.
     Group(&'static str),
-    Pattern(String),
-    Channel(String),
+    Track(String),
     /// An audio file in a Places folder.
     Sample(PathBuf),
     Folder(PathBuf),
@@ -91,6 +90,21 @@ pub(crate) enum Item {
 }
 
 impl Item {
+    pub(super) fn from_file(path: PathBuf) -> Option<Self> {
+        if audio(&path) {
+            Some(Self::Sample(path))
+        } else if is_pact(&path) {
+            let (_, instrument) = pact_meta(&path)?;
+            Some(if instrument {
+                Self::PactInstrument(path)
+            } else {
+                Self::PactEffect(path)
+            })
+        } else {
+            None
+        }
+    }
+
     /// Whether dragging it onto a window loads it there.
     fn loads(&self) -> bool {
         matches!(
@@ -107,8 +121,7 @@ impl Item {
             Item::Sampler => "browser-item-Sampler".into(),
             Item::Group(name) => format!("browser-item-{name}"),
             Item::Effect(kind) => format!("browser-item-{kind}"),
-            Item::Pattern(id) => format!("browser-pattern-{id}"),
-            Item::Channel(id) => format!("browser-channel-{id}"),
+            Item::Track(id) => format!("browser-track-{id}"),
             Item::Sample(path)
             | Item::Folder(path)
             | Item::PactInstrument(path)
@@ -304,12 +317,11 @@ impl Drop for Done {
     }
 }
 
-/// A channel's icon: a Sampler's waveform or an instrument's keys.
-fn channel_glyph(c: &philoop::RackRow) -> &'static str {
-    if c.sampler {
-        ph::WAVEFORM
-    } else {
-        ph::PIANO_KEYS
+pub(super) fn track_glyph(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Instrument => ph::PIANO_KEYS,
+        Kind::Audio => ph::WAVEFORM,
+        Kind::Bus => ph::SLIDERS_HORIZONTAL,
     }
 }
 
@@ -420,11 +432,15 @@ fn listing(dir: &Path) -> Arc<Vec<Entry>> {
     Arc::new(list)
 }
 
+enum DropTarget {
+    Playlist,
+    Mixer,
+    Instrument(String),
+}
+
 /// The browser's state, and what it keeps for the next launch.
 pub(crate) struct State {
-    pub(crate) open: bool,
-    /// Dragged past half its minimum width, leaving FL Studio's thin edge
-    /// on the left to drag back out or right-click to restore.
+    /// The Show/Hide control remains available on the collapsed rail.
     pub(crate) collapsed: bool,
     width: f32,
     /// FL Studio's right-click alternate size on the browser edge.
@@ -455,7 +471,6 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            open: true,
             collapsed: false,
             width: WIDTH,
             alternate: None,
@@ -465,7 +480,7 @@ impl Default for State {
             find: false,
             folders: vec![],
             // The current project's parts start open.
-            unfolded: ["Patterns", "Channels", "Changes"].map(Item::Group).into(),
+            unfolded: ["Tracks", "Changes"].map(Item::Group).into(),
             listings: HashMap::new(),
             picked: None,
             clicked: None,
@@ -481,7 +496,6 @@ impl Default for State {
 /// What settings.json keeps of the browser.
 #[derive(Serialize, Deserialize)]
 struct Kept {
-    open: bool,
     #[serde(default)]
     collapsed: bool,
     width: f32,
@@ -494,10 +508,17 @@ struct Kept {
 }
 
 impl State {
+    /// Discovered instruments in the same order as the Instruments category.
+    pub(super) fn pact_instruments(&self) -> Vec<(String, PathBuf)> {
+        self.index
+            .pact_plugins(EntryKind::PactInstrument)
+            .into_iter()
+            .map(|f| (f.display, f.path))
+            .collect()
+    }
     /// What to keep for the next launch.
     pub(crate) fn kept(&self) -> Value {
         serde_json::to_value(Kept {
-            open: self.open,
             collapsed: self.collapsed,
             width: self.width,
             alternate: self.alternate,
@@ -510,9 +531,9 @@ impl State {
     /// Take up what the last launch kept. Anything damaged gives way to
     /// the default.
     pub(crate) fn restore(&mut self, kept: &Value) {
+        let hidden = kept["open"] == false;
         if let Ok(kept) = serde_json::from_value::<Kept>(kept.clone()) {
-            self.open = kept.open;
-            self.collapsed = kept.collapsed;
+            self.collapsed = hidden || kept.collapsed;
             self.width = kept.width.max(LEAST);
             self.alternate = kept.alternate.map(|size| match size {
                 Size::Collapsed => Size::Collapsed,
@@ -529,7 +550,7 @@ impl State {
     /// Whether the browser is open and expanded (neither hidden nor
     /// collapsed to the left rail).
     pub(crate) fn visible(&self) -> bool {
-        self.open && !self.collapsed
+        !self.collapsed
     }
     /// The browser's width in a workspace this wide, leaving the windows
     /// at least as much.
@@ -547,7 +568,6 @@ impl State {
     }
     /// VIEW › Default layout: open, expanded, at its first widths.
     pub(crate) fn default_layout(&mut self) {
-        self.open = true;
         self.collapsed = false;
         self.width = WIDTH;
         self.alternate = None;
@@ -569,12 +589,7 @@ impl Studio {
     /// Shows or hides the browser, as FL Studio's Alt+F8. When dragged
     /// collapsed to the left rail, expands it back open.
     pub(crate) fn toggle_browser(&mut self) {
-        if !self.fl.browser.open || self.fl.browser.collapsed {
-            self.fl.browser.open = true;
-            self.fl.browser.collapsed = false;
-        } else {
-            self.fl.browser.open = false;
-        }
+        self.fl.browser.collapsed = !self.fl.browser.collapsed;
         self.fl.browser.dragging = None;
         self.fl.browser.resizing = None;
         self.remember_browser();
@@ -671,6 +686,7 @@ impl Studio {
         self.fl.browser.rect = r;
         if self.fl.browser.collapsed {
             self.collapsed_rail(ui, r);
+            self.browser_button(ui, r);
             return;
         }
         if self.fl.browser.label == Label::Session && self.agent.shown().is_none() {
@@ -679,7 +695,11 @@ impl Studio {
         let p = ui.painter().clone();
         p.block(r, 0, PANEL);
         self.fl.browser.index.of(&self.fl.browser.folders);
-        self.search_bar(ui, rect(r.left(), r.top(), r.width(), SEARCH));
+        self.browser_button(ui, r);
+        self.search_bar(
+            ui,
+            rect(r.left() + RAIL - 6., r.top(), r.width() - RAIL + 6., SEARCH),
+        );
         let below = r.top() + SEARCH;
         let split = self.fl.browser.split.clamp(
             LEAST_SIDEBAR,
@@ -703,6 +723,38 @@ impl Studio {
         });
         self.dividers(ui, r, side.right());
         self.drag_onto_windows(ui, s, d);
+    }
+
+    fn browser_button(&mut self, ui: &mut Ui, r: Rect) {
+        let c = r.min + vec2(RAIL / 2., SEARCH / 2.);
+        let button = target(
+            ui,
+            Rect::from_center_size(c, vec2(26., 26.)),
+            "browser-toggle",
+        );
+        self.pages.probe("browser-toggle", c);
+        let p = ui.painter();
+        p.circle_filled(c, 11., if button.hovered() { LINE } else { BG });
+        let direction = if self.fl.browser.collapsed { -1. } else { 1. };
+        p.add(Shape::convex_polygon(
+            vec![
+                c + vec2(-3. * direction, -5.),
+                c + vec2(5. * direction, 0.),
+                c + vec2(-3. * direction, 5.),
+            ],
+            if button.hovered() { WHITE } else { QUIET },
+            Stroke::NONE,
+        ));
+        if button.hovered() {
+            self.hint(if self.fl.browser.collapsed {
+                "Show Browser   Alt+F8"
+            } else {
+                "Hide Browser   Alt+F8"
+            });
+        }
+        if button.clicked() {
+            self.toggle_browser();
+        }
     }
 
     /// FL Studio's thin left strip when the browser is dragged shut: drag
@@ -1016,7 +1068,7 @@ impl Studio {
                 });
         });
         for (act, item) in acts {
-            self.act(s, d, act, item);
+            self.act(d, act, item);
         }
     }
 
@@ -1111,25 +1163,38 @@ impl Studio {
         }
         if let Item::Sample(_) = row.item {
             response.context_menu(|ui| {
-                let sampler = self
+                let instrument = self
                     .song
                     .as_ref()
                     .and_then(|s| s.pages.as_ref())
-                    .and_then(|d| d.view.rack.iter().find(|c| c.id == self.fl.channel))
-                    .is_some_and(|c| c.sampler);
-                let new = ui.button("Open in new channel");
-                self.pages
-                    .probe("browser-open-new-channel", new.rect.center());
-                if new.clicked() {
-                    act = Some(Use::NewChannel);
-                    ui.close_menu();
-                }
-                let send = ui.add_enabled(sampler, Button::new("Send to selected channel"));
-                self.pages
-                    .probe("browser-send-to-channel", send.rect.center());
-                if send.clicked() {
-                    act = Some(Use::Load);
-                    ui.close_menu();
+                    .is_some_and(|d| {
+                        d.view
+                            .tracks
+                            .iter()
+                            .any(|t| t.id == self.fl.track && t.kind == Kind::Instrument)
+                    });
+                for (key, label, action, enabled) in [
+                    (
+                        "new-sampler",
+                        "Open in new Sampler track",
+                        Use::NewSampler,
+                        true,
+                    ),
+                    ("new-audio", "Open in new audio track", Use::NewAudio, true),
+                    (
+                        "selected",
+                        "Load into selected track",
+                        Use::Selected,
+                        instrument,
+                    ),
+                ] {
+                    let button = ui.add_enabled(enabled, Button::new(label));
+                    self.pages
+                        .probe(&format!("browser-open-{key}"), button.rect.center());
+                    if button.clicked() {
+                        act = Some(action);
+                        ui.close_menu();
+                    }
                 }
             });
         }
@@ -1142,14 +1207,8 @@ impl Studio {
             Label::Session => vec![],
             Label::Instruments => {
                 let mut rows = vec![Row::new(Item::Sampler, "Sampler", ph::WAVEFORM, 0)];
-                for f in self
-                    .fl
-                    .browser
-                    .index
-                    .pact_plugins(EntryKind::PactInstrument)
-                {
-                    let mut row =
-                        Row::new(Item::PactInstrument(f.path), f.display, ph::PIANO_KEYS, 0);
+                for (name, path) in self.fl.browser.pact_instruments() {
+                    let mut row = Row::new(Item::PactInstrument(path), name, ph::PIANO_KEYS, 0);
                     row.note = "PACT".into();
                     rows.push(row);
                 }
@@ -1181,8 +1240,7 @@ impl Studio {
         }
     }
 
-    /// The current project, as FL Studio's: its patterns and channels,
-    /// and the song's changes in this session.
+    /// Tracks in Playlist order, then this session’s changes.
     fn project_rows(&self, d: &Pages) -> Vec<Row> {
         let mut rows = vec![];
         let group = |rows: &mut Vec<Row>, name: &'static str, glyph| {
@@ -1193,22 +1251,12 @@ impl Studio {
             rows.push(row);
             open
         };
-        if group(&mut rows, "Patterns", ph::MUSIC_NOTES) {
-            rows.extend(d.view.patterns.iter().map(|pattern| {
-                Row::new(
-                    Item::Pattern(pattern.id.clone()),
-                    &pattern.name,
-                    ph::MUSIC_NOTE,
-                    1,
-                )
-            }));
-        }
-        if group(&mut rows, "Channels", ph::DOTS_NINE) {
+        if group(&mut rows, "Tracks", ph::MUSIC_NOTES) {
             rows.extend(
                 d.view
-                    .rack
+                    .tracks
                     .iter()
-                    .map(|c| Row::new(Item::Channel(c.id.clone()), &c.name, channel_glyph(c), 1)),
+                    .map(|t| Row::new(Item::Track(t.id.clone()), &t.name, track_glyph(t.kind), 1)),
             );
         }
         if group(&mut rows, "Changes", ph::CLOCK_COUNTER_CLOCKWISE) {
@@ -1329,19 +1377,11 @@ impl Studio {
                 "Audio effects",
             ));
         }
-        for pattern in d.view.patterns.iter().filter(|p| has(&p.name)) {
+        for track in d.view.tracks.iter().filter(|t| has(&t.name)) {
             rows.push(found(
-                Item::Pattern(pattern.id.clone()),
-                &pattern.name,
-                ph::MUSIC_NOTE,
-                "Current project",
-            ));
-        }
-        for c in d.view.rack.iter().filter(|c| has(&c.name)) {
-            rows.push(found(
-                Item::Channel(c.id.clone()),
-                &c.name,
-                channel_glyph(c),
+                Item::Track(track.id.clone()),
+                &track.name,
+                track_glyph(track.kind),
                 "Current project",
             ));
         }
@@ -1379,8 +1419,7 @@ impl Studio {
         rows
     }
 
-    /// What a click, a double-click or a menu does to a row.
-    fn act(&mut self, s: &Song, d: &Pages, act: Use, item: Item) {
+    fn act(&mut self, d: &Pages, act: Use, item: Item) {
         self.fl.browser.picked = Some(item.clone());
         match (act, item) {
             (Use::Pick, item @ (Item::Group(_) | Item::Folder(_))) => {
@@ -1395,112 +1434,101 @@ impl Studio {
             }
             (Use::Load, Item::Group(_) | Item::Folder(_)) => {}
             (Use::Pick, Item::Sample(path)) => self.preview_sample(&path),
-            (Use::Pick, Item::Pattern(id)) => self.select_pattern(&id),
-            (Use::Load, Item::Pattern(id)) => {
-                self.select_pattern(&id);
-                self.open_window(Win::PianoRoll);
-            }
-            (Use::Pick, Item::Channel(id)) => self.select_channel(&id),
-            (Use::Load, Item::Channel(id)) => {
-                self.select_channel(&id);
-                self.open_window(Win::Channel(id));
-            }
-            (_, Item::Session(id)) => self.show_session(id),
-            (Use::Load, Item::Sampler) => self.add_sampler(d, None),
-            (Use::Load, Item::PactInstrument(path)) => self.add_pact_channel(d, path, None),
-            (Use::Load, Item::Effect(kind)) => {
-                let insert = self.fl.insert.clone();
-                self.add_effect(d, &insert, kind, None);
-            }
-            (Use::Load, Item::PactEffect(path)) => {
-                let insert = self.fl.insert.clone();
-                self.add_pact_effect(d, &insert, path, None);
-            }
-            // FL Studio's Enter: the selected Sampler takes the sample, or
-            // a new Sampler does.
-            (Use::Load, Item::Sample(path)) => {
-                let sampler = d
-                    .view
-                    .rack
-                    .iter()
-                    .find(|c| c.id == self.fl.channel && c.sampler)
-                    .map(|c| c.id.clone());
-                match sampler {
-                    Some(id) => self.channel_drop(s, d, &id, vec![path]),
-                    None => self.rack_drop(s, d, vec![path], None),
+            (_, Item::Track(id)) => {
+                self.select_track(&id);
+                if act == Use::Load {
+                    if d.view
+                        .tracks
+                        .iter()
+                        .any(|t| t.id == id && t.kind == Kind::Instrument)
+                    {
+                        self.open_window(Win::Instrument(id));
+                    } else {
+                        self.show_pane(Pane::Playlist);
+                    }
                 }
             }
-            (Use::NewChannel, Item::Sample(path)) => self.rack_drop(s, d, vec![path], None),
+            (_, Item::Session(id)) => self.show_session(id),
+            (Use::Load, Item::Sampler) => self.load_track_instrument(None, None),
+            (Use::Load, Item::PactInstrument(path)) => self.load_track_instrument(None, Some(path)),
+            (Use::Load, fx @ (Item::Effect(_) | Item::PactEffect(_))) => {
+                self.load_track_effect(d, &self.fl.track.clone(), None, fx);
+            }
+            (action, Item::Sample(path)) => {
+                if self.playing_file {
+                    self.stop();
+                }
+                let selected = &self.fl.track;
+                match action {
+                    Use::NewSampler => self
+                        .fl_edit_later(json!({"op":"add_track","kind":"instrument","file":path})),
+                    Use::Selected => self.load_track_sample(d, &selected.clone(), path),
+                    Use::Load if d.playlist.samplers.contains_key(selected) => {
+                        self.fl_edit_later(json!({"op":"load_sample","track":selected,"file":path}))
+                    }
+                    _ => {
+                        self.fl_edit_later(json!({"op":"import","path":path,"start":self.position}))
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    /// An empty Sampler channel, as ADD › Channel › Sampler adds it, at a
-    /// rack index or after the others.
-    fn add_sampler(&mut self, d: &Pages, at: Option<usize>) {
-        let mut cmd = json!({"op":"add_channel"});
-        if let Some(at) = at.filter(|at| *at < d.view.rack.len()) {
-            cmd["at"] = json!(at);
-        }
-        if let Some(group) = self.rack_group() {
-            cmd["group"] = json!(group);
-        }
-        self.fl_edit_later(cmd);
-    }
-
-    /// Load a portable `.pact` instrument bundle into the Channel rack.
-    fn add_pact_channel(&mut self, d: &Pages, path: PathBuf, at: Option<usize>) {
-        let mut cmd = json!({"op":"add_channel","pact_file":path});
-        if let Some(at) = at.filter(|at| *at < d.view.rack.len()) {
-            cmd["at"] = json!(at);
-        }
-        if let Some(group) = self.rack_group() {
-            cmd["group"] = json!(group);
+    /// A browser instrument either replaces the one on this track or
+    /// creates a track at the end. Both edits wait for earlier saves.
+    pub(super) fn load_track_instrument(&mut self, track: Option<&str>, bundle: Option<PathBuf>) {
+        let mut cmd = match track {
+            Some(id) => json!({"op":"instrument","track":id}),
+            None => json!({"op":"add_track","kind":"instrument"}),
+        };
+        if let Some(path) = bundle {
+            cmd["pact_file"] = json!(path);
         }
         self.fl_edit_later(cmd);
     }
 
-    /// An effect into an insert's FX slot, replacing what it holds, or
-    /// into its first empty slot, as FL Studio's browser and plugin
-    /// picker load effects.
-    fn add_effect(&mut self, d: &Pages, insert: &str, kind: &str, slot: Option<usize>) {
-        let slots = d
-            .view
-            .mixer
-            .iter()
-            .find(|m| m.key == insert)
-            .map(|m| m.slots.clone())
-            .unwrap_or_default();
-        let filled = |i: usize| slots.get(i).is_some_and(Option::is_some);
-        match slot.or_else(|| (0..FX_SLOTS).find(|i| !filled(*i))) {
-            Some(i) if filled(i) => self.fl_edit_later(
-                json!({"op":"replace_effect","insert":insert,"slot":i + 1,"kind":kind}),
-            ),
-            Some(i) => self
-                .fl_edit_later(json!({"op":"add_effect","insert":insert,"kind":kind,"slot":i + 1})),
-            None => self.status = format!("{} has no empty effect slot", insert_label(d, insert)),
-        }
+    pub(super) fn load_track_sample(&mut self, d: &Pages, track: &str, path: PathBuf) {
+        let op = if d.playlist.samplers.contains_key(track) {
+            "load_sample"
+        } else {
+            "instrument"
+        };
+        self.fl_edit_later(json!({"op":op,"track":track,"file":path}));
     }
 
-    /// Load a portable `.pact` effect bundle into a Mixer insert's FX slot.
-    fn add_pact_effect(&mut self, d: &Pages, insert: &str, path: PathBuf, slot: Option<usize>) {
-        let slots = d
-            .view
-            .mixer
-            .iter()
-            .find(|m| m.key == insert)
-            .map(|m| m.slots.clone())
-            .unwrap_or_default();
-        let filled = |i: usize| slots.get(i).is_some_and(Option::is_some);
-        match slot.or_else(|| (0..FX_SLOTS).find(|i| !filled(*i))) {
-            Some(i) if filled(i) => self.fl_edit_later(
-                json!({"op":"replace_effect","insert":insert,"slot":i + 1,"pact_file":path}),
-            ),
-            Some(i) => self.fl_edit_later(
-                json!({"op":"add_effect","insert":insert,"pact_file":path,"slot":i + 1}),
-            ),
-            None => self.status = format!("{} has no empty effect slot", insert_label(d, insert)),
+    /// A strip or header uses the first free slot. Only a drop aimed
+    /// directly at a filled slot replaces an effect.
+    pub(super) fn load_track_effect(
+        &mut self,
+        d: &Pages,
+        track: &str,
+        slot: Option<usize>,
+        fx: Item,
+    ) {
+        let slots = if track == "backing" {
+            &d.view.master.slots
+        } else if let Some(row) = d.view.tracks.iter().find(|t| t.id == track) {
+            &row.strip.slots
+        } else {
+            return;
+        };
+        let replace = slot.is_some_and(|i| slots.get(i).is_some_and(Option::is_some));
+        let op = if replace {
+            "replace_effect"
+        } else {
+            "add_effect"
+        };
+        let mut cmd = json!({"op":op,"track":track});
+        if let Some(slot) = slot {
+            cmd["slot"] = json!(slot + 1);
         }
+        match fx {
+            Item::Effect(kind) => cmd["kind"] = json!(kind),
+            Item::PactEffect(path) => cmd["pact_file"] = json!(path),
+            _ => return,
+        }
+        self.fl_edit_later(cmd);
     }
 
     /// Plays a WAV in the browser on its own, as FL Studio's browser does
@@ -1550,7 +1578,7 @@ impl Studio {
             )
         });
         let grab = if self.fl.browser.collapsed {
-            Rect::from_min_max(r.min, pos2(r.right() + GRAB, r.bottom()))
+            Rect::from_min_max(r.min + vec2(0., SEARCH), pos2(r.right() + GRAB, r.bottom()))
         } else {
             Rect::from_min_max(
                 pos2(r.right() - GRAB, r.top()),
@@ -1684,9 +1712,7 @@ impl Studio {
     }
 
     /// While an item is dragged out of the browser its name follows the
-    /// pointer. Let go over a window and it loads there: a channel on the
-    /// Channel rack, an effect on a Mixer strip or slot, a sample on the
-    /// Channel rack, the Playlist or a Sampler's window. Esc lets go of it.
+    /// pointer. Esc lets go without loading anything.
     fn drag_onto_windows(&mut self, ui: &mut Ui, s: &Song, d: &Pages) {
         let Some((item, name, glyph)) = self.fl.browser.dragging.clone() else {
             return;
@@ -1745,15 +1771,23 @@ impl Studio {
     }
 
     /// The window under the pointer that takes the item, if any.
-    fn drop_target(&self, d: &Pages, item: &Item, at: Pos2) -> Option<Win> {
-        let win = self.fl.windows.at(&self.ctx, at)?;
+    fn drop_target(&self, d: &Pages, item: &Item, at: Pos2) -> Option<DropTarget> {
+        let win = match self.fl.windows.at(&self.ctx, at) {
+            Some(Win::Instrument(id)) => DropTarget::Instrument(id),
+            Some(Win::Effect(_)) => return None,
+            None => match self.pane_at(at)? {
+                Pane::Playlist => DropTarget::Playlist,
+                Pane::Mixer => DropTarget::Mixer,
+                Pane::PianoRoll => return None,
+            },
+        };
         let takes = match (item, &win) {
-            (Item::Sampler | Item::PactInstrument(_), Win::ChannelRack) => true,
-            (Item::Sample(_), Win::ChannelRack | Win::Playlist) => true,
-            (Item::Sample(_), Win::Channel(id)) => {
-                d.view.rack.iter().any(|c| c.id == *id && c.sampler)
+            (_, DropTarget::Playlist) => self.playlist_accepts_drop(d, item, at),
+            (Item::Sample(_), DropTarget::Instrument(_)) => true,
+            (Item::Sampler | Item::PactInstrument(_), DropTarget::Mixer) => {
+                self.fl.mixer.empty.is_some_and(|r| r.contains(at))
             }
-            (Item::Effect(_) | Item::PactEffect(_), Win::Mixer) => {
+            (Item::Effect(_) | Item::PactEffect(_), DropTarget::Mixer) => {
                 self.fl.mixer.drops.iter().any(|(r, ..)| r.contains(at))
             }
             _ => false,
@@ -1761,41 +1795,26 @@ impl Studio {
         takes.then_some(win)
     }
 
-    fn browser_drop(&mut self, s: &Song, d: &Pages, item: Item, win: Win, at: Pos2) {
+    fn browser_drop(&mut self, s: &Song, d: &Pages, item: Item, win: DropTarget, at: Pos2) {
         match (item, win) {
-            (Item::Sampler, Win::ChannelRack) => {
-                let index = self.rack_drop_index(d, at);
-                self.add_sampler(d, Some(index));
+            (item, DropTarget::Playlist) => self.playlist_load(s, d, item, at),
+            (Item::Sample(path), DropTarget::Instrument(id)) => {
+                self.instrument_drop(s, d, &id, vec![path])
             }
-            (Item::PactInstrument(path), Win::ChannelRack) => {
-                let index = self.rack_drop_index(d, at);
-                self.add_pact_channel(d, path, Some(index));
+            (Item::Sampler, DropTarget::Mixer) => self.load_track_instrument(None, None),
+            (Item::PactInstrument(path), DropTarget::Mixer) => {
+                self.load_track_instrument(None, Some(path))
             }
-            (Item::Sample(path), Win::ChannelRack) => self.rack_drop(s, d, vec![path], Some(at)),
-            (Item::Sample(path), Win::Playlist) => self.playlist_drop(s, d, vec![path], Some(at)),
-            (Item::Sample(path), Win::Channel(id)) => self.channel_drop(s, d, &id, vec![path]),
-            (Item::Effect(kind), Win::Mixer) => {
-                let spot = self
+            (fx @ (Item::Effect(_) | Item::PactEffect(_)), DropTarget::Mixer) => {
+                if let Some((_, track, slot)) = self
                     .fl
                     .mixer
                     .drops
                     .iter()
                     .find(|(r, ..)| r.contains(at))
-                    .map(|(_, insert, slot)| (insert.clone(), *slot));
-                if let Some((insert, slot)) = spot {
-                    self.add_effect(d, &insert, kind, slot);
-                }
-            }
-            (Item::PactEffect(path), Win::Mixer) => {
-                let spot = self
-                    .fl
-                    .mixer
-                    .drops
-                    .iter()
-                    .find(|(r, ..)| r.contains(at))
-                    .map(|(_, insert, slot)| (insert.clone(), *slot));
-                if let Some((insert, slot)) = spot {
-                    self.add_pact_effect(d, &insert, path, slot);
+                    .cloned()
+                {
+                    self.load_track_effect(d, &track, slot, fx);
                 }
             }
             _ => {}
@@ -1830,8 +1849,9 @@ enum Use {
     Pick,
     /// A double-click: load it, as FL Studio's and Ableton's browsers do.
     Load,
-    /// Open in new channel, from a sample's menu.
-    NewChannel,
+    NewSampler,
+    NewAudio,
+    Selected,
 }
 
 /// Text cut to a width with an ellipsis, as a browser row shows a long name.

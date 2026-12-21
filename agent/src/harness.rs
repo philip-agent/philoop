@@ -80,36 +80,43 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
         ensure!(interval.is_array(), "Supply a frame pair");
         t["frames"] = json!(span(v, interval)?)
     }
+    // A selected MIDI clip, or notes in it. A linked copy's notes are the
+    // same notes.
     if let Some(selection) = cmd.get("selection") {
-        let pattern = field(selection, "pattern")?;
-        let events = super::selected_events(selection)?;
-        let list = music::playlist::Playlist::read(&v["score"])?;
-        let p = list.patterns.get(pattern).context("Missing pattern")?;
-        // The notes are in the pattern, and every clip of it plays them.
-        ensure!(
-            events.iter().all(|id| p.events.contains_key(*id)),
-            "Selected notes changed"
-        );
-        if let Some(place) = selection.get("placement") {
-            ensure!(
-                list.placements
-                    .get(place.as_str().context("Missing placement")?)
-                    .is_some_and(|a| a.pattern == pattern),
-                "Placement changed"
-            );
-        }
         ensure!(
             selection
                 .as_object()
-                .unwrap()
-                .keys()
-                .all(|k| matches!(k.as_str(), "pattern" | "event" | "events" | "placement")),
-            "Unexpected selection fields"
+                .is_some_and(|m| m.keys().all(|k| matches!(k.as_str(), "clip" | "events"))),
+            "Unexpected selection fields. A selection names a clip and optionally its events."
         );
+        let clip = field(selection, "clip")?;
+        let list = music::playlist::Playlist::read(&v["score"])?;
+        let notes = list
+            .placements
+            .get(clip)
+            .and_then(|place| list.patterns.get(&place.pattern))
+            .context("Selected clip changed")?;
+        if let Some(ids) = selection.get("events") {
+            let mut selected = BTreeSet::new();
+            for id in ids
+                .as_array()
+                .filter(|ids| !ids.is_empty())
+                .context("Expected event IDs")?
+            {
+                ensure!(
+                    selected.insert(id.as_str().context("Expected event ID")?),
+                    "Duplicate event"
+                );
+            }
+            ensure!(
+                selected.iter().all(|id| notes.events.contains_key(*id)),
+                "Selected notes changed"
+            );
+        }
         t["selection"] = selection.clone();
     }
     if let Some(track) = cmd.get("track") {
-        let key = field(cmd, "track")?;
+        let key = music::playlist::master_key(field(cmd, "track")?);
         let row = &v["score"]["tracks"][key];
         ensure!(key == "backing" || row.is_object(), "Track changed");
         t["track"] = track.clone();
@@ -121,12 +128,18 @@ pub fn task(path: &Path, v: &Value, cmd: &Value) -> Result<Value> {
                     .context("Invalid selection")?
                 {
                     let entry = &v["score"][kind][id.as_str().context("Invalid ID")?];
+                    // A Playlist track plays the instrument under its own
+                    // ID, and a plain score's track the ones it lists.
                     ensure!(
                         entry.is_object()
                             && if kind == "notes" {
-                                row["instruments"]
-                                    .as_array()
-                                    .is_some_and(|a| a.contains(&entry["instrument"]))
+                                if v["score"].get("playlist").is_some() {
+                                    entry["instrument"] == key
+                                } else {
+                                    row["instruments"]
+                                        .as_array()
+                                        .is_some_and(|a| a.contains(&entry["instrument"]))
+                                }
                             } else {
                                 entry["track"].as_str().unwrap_or("backing") == key
                             },
@@ -835,7 +848,7 @@ fn review(desk: &Desk, cmd: &Value, earlier: Option<Value>, path_only: bool) -> 
         host.clone()
     };
     data["listening"] = json!({"server":server,"tool":"listen","rate":v["rate"],"max_windows":64,"max_seconds":15,"philoop_agent":agent_host,
-        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op describe (for Playlist ops, PACT DSP syntax, and pact_ui monolithic faceplate schema) and op open with the absolute path. Check token and digest, call listen before editing. You can synthesize portable PACT instruments and effects with pact_compile, add_channel (pact_source + optional pact_ui bespoke monolithic faceplate), and add_effect (pact_source + optional pact_ui). Use OAC (plugin_inspect, plugin_set, plugin_tool) to control plugins headlessly, and use plugin_view only when surfacing a temporary focused agent micro-UI for the musician. Preserve IDs. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
+        "workflow":"Verify the approved workspace independently. Use philoop_agent JSON lines on stdin with op describe (for Playlist ops, PACT DSP syntax, and pact_ui monolithic faceplate schema) and op open with the absolute path. Check token and digest, call listen before editing. You can synthesize portable PACT instruments and effects with pact_compile, add_track with kind instrument or instrument (pact_source + optional pact_ui bespoke monolithic faceplate), and add_effect (pact_source + optional pact_ui). Use OAC (plugin_inspect, plugin_set, plugin_tool) to control plugins headlessly, and use plugin_view only when surfacing a temporary focused agent micro-UI for the musician. Preserve IDs. Repeat listen on the new revision and compare audio. Explain the changes and controls. Never use a device or send other files."});
     if key == "codex" {
         data["listening"]["code_mode"] = json!("In Code Mode, use audio(block) for MCP audio and text(block.text) for metadata. Never print base64.");
     } else {

@@ -1,18 +1,19 @@
-//! A song for tests, in FL Studio's model, laid out as the After Hours demo
-//! was. Philoop has no built-in instruments, so every channel is a Sampler
-//! playing a WAV made here: Kick, Snare and Hat on inserts 1 to 3, and Keys,
-//! Pad, Bass and Pluck, tones at C5, on inserts 4 to 7. Each insert is named
-//! after its channel, and Keys keeps its Colour lowpass on insert 4. Pocket
-//! plays the drums and Glass a chord on Keys, on Playlist tracks 1 and 2 for
-//! eight bars at 120 BPM, so a bar is 96,000 frames. Markers Opening and
-//! Turn sit on bars 1 and 5.
+//! A song for tests, laid out as the After Hours demo was, in tracks.
+//! Philoop has no built-in instruments, so every track is a Sampler playing
+//! a WAV made here: Kick, Snare and Hat, and Keys, Pad, Bass and Pluck,
+//! tones at C5, each on an instrument track of its own into Master, at the
+//! loudness the demo's channels and inserts gave them. Keys keeps its
+//! Colour lowpass. The drums and a chord on Keys play eight one-bar clips
+//! each, `kick.1` to `kick.8`, `snare.1`.., `hat.1`.. and `keys.1`.., each
+//! with notes of its own, at 120 BPM, so a bar is 96,000 frames. Markers
+//! Opening and Turn sit on bars 1 and 5.
 //!
 //! The integration tests include it with `mod fixture;` and the desktop's
 //! rehearsals with a `#[path]` to this file.
 #![allow(dead_code)]
 use anyhow::Result;
 use philoop_music::playlist::{
-    self, Channel, Note, Pattern, Placement, Playlist, Sampler, BAR, STEP,
+    self, Kind, Note, Pattern, Placement, Playlist, Sampler, Track, BAR, STEP,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -67,7 +68,7 @@ fn tone(seconds: f64, decay: f64, level: f64, harmonics: &[f64]) -> Vec<[f32; 2]
         .collect()
 }
 
-/// The seven samples by channel name, in rack order.
+/// The seven samples by track name, in track order.
 pub fn sounds() -> Vec<(&'static str, Vec<[f32; 2]>)> {
     let mut all: Vec<_> = drums().into_iter().collect();
     all.extend([
@@ -109,6 +110,37 @@ pub fn write_sound(path: &Path, name: &str) -> Result<u64> {
     Ok(samples.len() as u64)
 }
 
+/// A track's fader at the loudness the demo's insert `gain` gave it through
+/// a channel at FL Studio's 78% volume and the Circular pan law's centre.
+pub fn fader(gain: f64) -> f64 {
+    gain * philoop_music::mixer::fl_volume_gain(100. / 128.) * std::f64::consts::FRAC_1_SQRT_2
+}
+
+/// Eight one-bar clips `track.1` to `track.8`, each with notes of its own,
+/// named after the track.
+fn bars(list: &mut Playlist, track: &str, name: &str, events: &BTreeMap<String, Note>) {
+    for bar in 0..8 {
+        let id = format!("{track}.{}", bar + 1);
+        list.patterns.insert(
+            id.clone(),
+            Pattern {
+                name: name.into(),
+                events: events.clone(),
+                color: None,
+            },
+        );
+        list.placements.insert(
+            id.clone(),
+            Placement {
+                pattern: id,
+                tick: bar * BAR,
+                track: track.into(),
+                ..Default::default()
+            },
+        );
+    }
+}
+
 /// The song's score and its pinned media, the samples written into
 /// `media` beside the song at `root`.
 pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
@@ -118,65 +150,60 @@ pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
         "regions":{},"instruments":{},"effects":{},"notes":{}});
     let mut files = json!({});
     let mut list = Playlist::default();
-    let mut pocket = Pattern {
-        name: "Pocket".into(),
-        events: BTreeMap::new(),
-        ..Default::default()
-    };
     for (i, (name, samples)) in sounds().into_iter().enumerate() {
         let file = format!("{name}.wav");
         let bytes = wav(&samples)?;
         fs::write(dir.join(&file), &bytes)?;
         files[format!("{media}/{file}")] = json!(format!("{:x}", Sha256::digest(&bytes)));
         let id = name.to_lowercase();
-        let insert = (i + 1).to_string();
         score["takes"][name] = json!(format!("{media}/{file}"));
-        score["tracks"][&insert] = match name {
-            "Keys" => json!({"name":name,"gain":0.9,"pan":0.0}),
-            "Pad" => json!({"name":name,"gain":0.72,"pan":-0.12}),
-            "Bass" => json!({"name":name,"gain":0.84,"pan":0.0}),
-            "Pluck" => json!({"name":name,"gain":0.8,"pan":0.18}),
-            _ => json!({"name":name,"gain":0.76}),
+        let (gain, pan) = match name {
+            "Keys" => (0.9, 0.),
+            "Pad" => (0.72, -0.12),
+            "Bass" => (0.84, 0.),
+            "Pluck" => (0.8, 0.18),
+            _ => (0.76, 0.),
         };
+        let mut row = Track::new(Kind::Instrument, name, i as u64);
+        row.gain = fader(gain);
+        row.pan = pan;
+        score["tracks"][&id] = serde_json::to_value(row)?;
         list.samplers.insert(
             id.clone(),
             Sampler {
-                track: insert,
                 take: Some(name.into()),
                 frames: samples.len() as u64,
-                ..Default::default()
+                ..Sampler::empty()
             },
         );
-        list.channels
-            .insert(id.clone(), Channel::new(name, i as u64));
-        // The kit's steps, each drum on its own channel at C5.
+        // The kit's steps, each drum on its own track at C5.
         let steps: &[u64] = match name {
             "Kick" => &[0, 6, 10],
             "Snare" => &[4, 12],
             "Hat" => &[0, 2, 4, 6, 8, 10, 12, 14],
-            _ => &[],
+            _ => continue,
         };
-        for &step in steps {
-            let velocity = match name {
-                "Hat" if step % 4 == 0 => 69,
-                "Hat" => 90,
-                _ => 105,
-            };
-            pocket.events.insert(
-                format!("{id}-{step}"),
-                Note {
-                    channel: id.clone(),
+        let events = steps
+            .iter()
+            .map(|&step| {
+                let velocity = match name {
+                    "Hat" if step % 4 == 0 => 69,
+                    "Hat" => 90,
+                    _ => 105,
+                };
+                let note = Note {
                     tick: step * STEP,
                     duration: STEP,
                     pitch: playlist::ROOT,
                     velocity,
-                    pan: 0,
                     ..Default::default()
-                },
-            );
-        }
+                };
+                (format!("{id}-{step}"), note)
+            })
+            .collect();
+        bars(&mut list, &id, name, &events);
     }
-    score["tracks"]["4"]["effects"] = json!(["colour"]);
+    score["tracks"]["keys"]["effects"] = json!(["colour"]);
     score["effects"]["colour"] = json!({"op":"patch","graph":{"nodes":{
         "left":{"op":"input","channel":0}, "right":{"op":"input","channel":1},
         "Brightness":{"op":"control","value":3600.0},
@@ -184,40 +211,21 @@ pub fn score(root: &Path, media: &str) -> Result<(Value, Value)> {
         "warm_r":{"op":"lowpass","input":"right","hz":"Brightness"}
     },"outputs":["warm_l","warm_r"]}});
     // A chord on Keys, strummed, with a short answer.
-    let mut glass = Pattern {
-        name: "Glass".into(),
-        events: BTreeMap::new(),
-        ..Default::default()
-    };
-    for (i, pitch) in [53, 60, 64, 69, 67].into_iter().enumerate() {
-        glass.events.insert(
-            format!("key{i}"),
-            Note {
-                channel: "keys".into(),
+    let chord = [53, 60, 64, 69, 67]
+        .into_iter()
+        .enumerate()
+        .map(|(i, pitch)| {
+            let note = Note {
                 tick: if i == 4 { 12 * STEP } else { i as u64 * 14 },
                 duration: if i == 4 { 2 * STEP } else { 9 * STEP },
                 pitch,
                 velocity: 75,
-                pan: 0,
                 ..Default::default()
-            },
-        );
-    }
-    list.patterns.insert("pocket".into(), pocket);
-    list.patterns.insert("glass".into(), glass);
-    for bar in 0..8 {
-        for (track, id) in [(1, "pocket"), (2, "glass")] {
-            list.placements.insert(
-                format!("{id}.{}", bar + 1),
-                Placement {
-                    pattern: id.into(),
-                    tick: bar * BAR,
-                    track,
-                    ..Default::default()
-                },
-            );
-        }
-    }
+            };
+            (format!("key{i}"), note)
+        })
+        .collect();
+    bars(&mut list, "keys", "Keys", &chord);
     list.markers.insert("Opening".into(), 0);
     list.markers.insert("Turn".into(), 4 * BAR);
     score["playlist"] = serde_json::to_value(list)?;

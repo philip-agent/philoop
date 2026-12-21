@@ -95,7 +95,7 @@ pub(super) fn commands() -> Value {
             "",
         ),
         ("object", "open session", "kind id"),
-        ("prepare", "open session", "output? pattern?"),
+        ("prepare", "open session", "output? clip?"),
         (
             "play seek",
             "open session",
@@ -104,7 +104,7 @@ pub(super) fn commands() -> Value {
         ("repeat", "open session", "epoch repeat"),
         ("pull", "open session", "frames"),
         ("audition_wav", "open session", "epoch path"),
-        ("audition_note", "open session", "epoch note"),
+        ("audition_note", "open session", "epoch track note"),
         ("commit audition", "open session", "version gesture edits"),
         ("cancel", "open session", "version"),
         ("undo redo", "open session", "version gesture? target?"),
@@ -124,8 +124,8 @@ pub(super) fn commands() -> Value {
     ]);
     json!({"cold":cold,"session":session,"follow":follow,
         "usage":[
-            "Optional score.playlist is FL Studio's song: channels (instruments or samplers, each sent to one insert or Master, with volume, pan, mute and solo), patterns of notes for any channels (960 ticks per beat), pattern clips as placements at a tick on Playlist tracks 1 to 500, track names and mutes, and markers in ticks. Score tracks are mixer inserts and backing is Master, which sums them. An audio clip shows on a Playlist lane and plays through its insert. Edit the source notes, never generated @pattern/ rows. See docs/arrangement.md.",
-            "Optional score.meter [beats, unit] groups quarter-note beats into bars for display, the end of the song and new patterns. It defaults to [4,4]. It never moves events, but like FL Studio a new meter moves the end to one of its bar lines.",
+            "Optional score.playlist makes a song like a traditional DAW's. Every score track except backing (Master, always there) is a Playlist track and a Mixer strip with a kind: instrument, audio or bus, a name and a position. An instrument track holds one instrument, its Sampler in playlist.samplers or its PACT instrument in instruments under the track's ID. Its MIDI clips (playlist.placements, at a tick, 960 per beat) play their notes (playlist.patterns): a pattern used by one clip is that clip's own, and clips sharing one are linked copies. Audio clips are score clips on audio tracks. Bus tracks hold no clips. Each track outputs to Master or a bus and sends to buses after its fader, or before it with pre_sends; loops are refused. Mute silences a track and its pre-fader sends; solo keeps each soloed track's path and what feeds it. Edit the source notes, never generated @pattern/ rows. See docs/arrangement.md.",
+            "Optional score.meter [beats, unit] groups quarter-note beats into bars for display, the end of the song and new clips. It defaults to [4,4]. It never moves events, but like FL Studio a new meter moves the end to one of its bar lines.",
             "philoop_music::project(path, request) takes one JSON object with op. Use . for unused paths. New outputs must be absent.",
             "Session and Playback expose the stateful session and follow commands in Rust.",
             "Create takes no frames. A song ends on the bar line after its last note or clip, and never before the end of a base project that makes sound. Render requires out for native WAV or store for Batch.",

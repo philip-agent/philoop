@@ -1,6 +1,6 @@
-//! Floating editor windows in the workspace under the toolbar, as in FL
+//! Floating plugin windows in the workspace under the toolbar, as in FL
 //! Studio. Each window is an egui area, so egui stacks and hit-tests them
-//! as drawn. The top open window has focus.
+//! as drawn. A press in a docked pane gives it focus instead.
 //!
 //! As in FL, any window can be detached from its menu. It gets its own OS
 //! window where it showed on screen, for the musician to move to another
@@ -25,7 +25,7 @@ use egui_phosphor::regular as ph;
 use serde::{Deserialize, Serialize};
 
 /// The height of a title bar.
-const BAR: f32 = 26.;
+pub(crate) const BAR: f32 = 26.;
 /// Edges this close snap together.
 const SNAP: f32 = 8.;
 /// The width of a minimized window.
@@ -63,12 +63,8 @@ const GRABS: [Grab; 9] = [
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Win {
-    Playlist,
-    ChannelRack,
-    PianoRoll,
-    Mixer,
-    /// One channel's settings, by channel.
-    Channel(String),
+    /// One instrument window per instrument track.
+    Instrument(String),
     /// One mixer effect's plugin window, by effect id.
     Effect(String),
 }
@@ -76,42 +72,20 @@ pub enum Win {
 impl Win {
     fn name(&self) -> &str {
         match self {
-            Win::Playlist => "Playlist",
-            Win::ChannelRack => "Channel rack",
-            Win::PianoRoll => "Piano roll",
-            Win::Mixer => "Mixer",
-            Win::Channel(name) | Win::Effect(name) => name,
+            Win::Instrument(name) | Win::Effect(name) => name,
         }
     }
     /// Where the window first opens, as fractions of the workspace, which
-    /// starts right of the browser. The four editors sit as in Philip's FL
-    /// Studio.
+    /// starts right of the browser.
     fn home(&self) -> Rect {
         let [l, t, r, b] = match self {
-            Win::ChannelRack => [0.003, 0., 0.335, 0.12],
-            Win::Mixer => [0.003, 0.51, 0.997, 1.],
-            Win::Playlist => [0.345, 0., 0.997, 0.98],
-            Win::PianoRoll => [0.42, 0.1, 0.95, 0.89],
-            Win::Channel(_) => [0.35, 0.13, 0.85, 0.6],
+            Win::Instrument(_) => [0.35, 0.13, 0.85, 0.6],
             Win::Effect(_) => [0.40, 0.16, 0.86, 0.58],
         };
         Rect::from_min_max(pos2(l, t), pos2(r, b))
     }
     fn min_size(&self) -> Vec2 {
-        match self {
-            Win::ChannelRack => vec2(220., 70.),
-            Win::Mixer => vec2(320., 140.),
-            Win::Channel(_) | Win::Effect(_) => vec2(240., 120.),
-            _ => vec2(300., 140.),
-        }
-    }
-    /// The Channel rack has only a close button. A channel's settings
-    /// window has no maximize, like FL's plugin windows.
-    fn minimizes(&self) -> bool {
-        *self != Win::ChannelRack
-    }
-    fn maximizes(&self) -> bool {
-        !matches!(self, Win::ChannelRack | Win::Channel(_) | Win::Effect(_))
+        vec2(240., 120.)
     }
     fn layer(&self) -> LayerId {
         LayerId::new(Order::Middle, Id::new(("window", self)))
@@ -121,12 +95,11 @@ impl Win {
         ViewportId::from_hash_of(("philoop-window", self))
     }
     /// The title of its own OS window. Philoop finds the window by it, so
-    /// no two are the same: a channel's or effect's says so.
+    /// no two are the same: an instrument's or effect's says so.
     fn os_title(&self) -> String {
         match self {
-            Win::Channel(name) => format!("{name} - Channel - Philoop"),
+            Win::Instrument(name) => format!("{name} - Instrument - Philoop"),
             Win::Effect(name) => format!("{name} - Effect - Philoop"),
-            win => format!("{} - Philoop", win.name()),
         }
     }
     /// Its window menu.
@@ -287,13 +260,64 @@ pub struct TitleBar {
     /// The menu arrow, while the window menu is open.
     menu: Option<Response>,
     popup: Id,
-    detached: bool,
+    detached: Option<bool>,
     /// The musician checked or unchecked Detached.
     toggled: bool,
 }
 
 impl TitleBar {
-    /// The title with its context, as "Playlist - Arrangement › Pattern 1".
+    /// The same tools and menu in a fixed pane. Leave space for tabs on the left.
+    pub(crate) fn pane(
+        parent: &mut Ui,
+        name: &str,
+        r: Rect,
+        left: f32,
+        focused: bool,
+        content: impl FnOnce(&mut Ui, &mut TitleBar),
+    ) {
+        let mut ui = parent.new_child(UiBuilder::new().id_salt(name).max_rect(r));
+        ui.set_clip_rect(r);
+        let p = ui.painter().clone();
+        let header = Rect::from_min_max(pos2(left, r.top()), pos2(r.right(), r.top() + BAR));
+        p.block(header, 0, if focused { rgb(0x37393f) } else { HEADER });
+        let ink = if focused { WHITE } else { QUIET };
+        let arrow = Rect::from_center_size(header.left_center() + vec2(17., 0.), vec2(20., 20.));
+        let opener = menu_arrow(&ui, arrow, ui.id(), ink, &format!("{name} menu"));
+        let popup = ui.id().with("pane-menu");
+        if opener.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        let mut title = TitleBar {
+            ui: ui.new_child(UiBuilder::new().id_salt("bar").max_rect(header)),
+            x: arrow.right() + 4.,
+            end: r.right() - 4.,
+            tools: 0,
+            title: name.to_owned(),
+            focused,
+            minimized: false,
+            menu: ui.memory(|m| m.is_popup_open(popup)).then_some(opener),
+            popup,
+            detached: None,
+            toggled: false,
+        };
+        let body = Rect::from_min_max(pos2(r.left(), header.bottom() + 1.), r.max);
+        p.block(body, 0, PANEL);
+        let mut inner = ui.new_child(UiBuilder::new().id_salt("body").max_rect(body));
+        inner.set_clip_rect(body);
+        content(&mut inner, &mut title);
+        let text = Rect::from_min_max(pos2(title.x + 4., header.top()), header.max);
+        if text.is_positive() {
+            p.with_clip_rect(text).label(
+                text.left_center(),
+                Align2::LEFT_CENTER,
+                &title.title,
+                13.,
+                ink,
+            );
+        }
+    }
+
+    /// The title with its context, as "Piano roll - Keys › Chord".
     pub fn title(&mut self, title: impl Into<String>) {
         self.title = title.into();
     }
@@ -327,8 +351,7 @@ impl TitleBar {
         );
         response
     }
-    /// A custom widget slot in the title bar (e.g. swing knob, pattern length,
-    /// note color swatch). A minimized window skips it.
+    /// A title bar widget such as a note color swatch. Minimized windows skip it.
     pub fn custom<R>(&mut self, width: f32, add: impl FnOnce(&mut Ui, Rect) -> R) -> Option<R> {
         let r = Rect::from_min_size(
             pos2(self.x, self.ui.max_rect().center().y - 10.),
@@ -368,10 +391,12 @@ impl TitleBar {
                 ui.set_min_width(150.);
                 let top = ui.next_widget_position();
                 let inner = add(ui);
-                if ui.next_widget_position() != top {
-                    ui.separator();
+                if let Some(detached) = detached {
+                    if ui.next_widget_position() != top {
+                        ui.separator();
+                    }
+                    toggled = detached_check(ui, detached).clicked();
                 }
-                toggled = detached_check(ui, detached).clicked();
                 inner
             },
         );
@@ -380,12 +405,13 @@ impl TitleBar {
     }
 }
 
-/// The editor windows, back to front, and how each sits in the workspace
+/// The plugin windows, back to front, and how each sits in the workspace
 /// or on screen.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(from = "Layout", into = "Layout")]
 pub struct Windows {
     list: Vec<Place>,
+    blurred: bool,
     /// While a dialog is open the windows ignore keys and the pointer.
     pub paused: bool,
     space: Rect,
@@ -407,26 +433,10 @@ pub struct Windows {
 }
 
 impl Default for Windows {
-    /// Every window open, back to front, and the Piano roll in front with
-    /// focus.
     fn default() -> Self {
-        let list = [
-            (Win::Mixer, true),
-            (Win::Playlist, true),
-            (Win::ChannelRack, true),
-            (Win::PianoRoll, true),
-        ]
-        .map(|(win, open)| Place {
-            rect: win.home(),
-            win,
-            open,
-            state: State::Normal,
-            restore: State::Normal,
-            bar: None,
-            detached: None,
-        });
         Self {
-            list: list.to_vec(),
+            list: vec![],
+            blurred: false,
             paused: false,
             space: Rect::ZERO,
             gesture: None,
@@ -450,13 +460,6 @@ impl Windows {
     }
     fn place_mut(&mut self, win: &Win) -> Option<&mut Place> {
         self.list.iter_mut().find(|p| p.win == *win)
-    }
-    fn opened(&self) -> Vec<Win> {
-        self.list
-            .iter()
-            .filter(|p| p.open)
-            .map(|p| p.win.clone())
-            .collect()
     }
     /// Whether egui shows the window in its own OS window.
     fn floats(&self, p: &Place) -> bool {
@@ -493,17 +496,28 @@ impl Windows {
             .find(|p| p.open && !self.floats(p) && p.win.layer() == layer)
             .map(|p| p.win.clone())
     }
+    pub fn blur(&mut self) {
+        self.blurred = true;
+    }
     pub fn focused(&self) -> Option<&Win> {
+        if self.blurred {
+            None
+        } else {
+            self.front()
+        }
+    }
+    /// A click on a pane can take keyboard focus without changing plugin order.
+    pub fn front(&self) -> Option<&Win> {
         self.list.iter().rev().find(|p| p.open).map(|p| &p.win)
     }
     pub fn state(&self, win: &Win) -> Option<State> {
         self.place(win).map(|p| p.state)
     }
-    /// The channel settings windows known, open or not.
-    pub fn channels(&self) -> Vec<Win> {
+    /// The instrument windows known, open or not.
+    pub fn instruments(&self) -> Vec<Win> {
         self.list
             .iter()
-            .filter(|p| matches!(p.win, Win::Channel(_)))
+            .filter(|p| matches!(p.win, Win::Instrument(_)))
             .map(|p| p.win.clone())
             .collect()
     }
@@ -565,38 +579,11 @@ impl Windows {
         }
     }
 
-    /// Resizes an undocked `Normal` window's body height in points (used by
-    /// the Channel rack to grow with its channel count when not being dragged).
-    pub fn set_height(&mut self, win: &Win, body_height: f32) {
-        if self.space.height() <= 0. || self.gesture.as_ref().is_some_and(|g| &g.win == win) {
-            return;
-        }
-        let Some(p) = self.list.iter_mut().find(|p| &p.win == win) else {
-            return;
-        };
-        if p.state != State::Normal || p.detached.is_some() {
-            return;
-        }
-        let total = (body_height + BAR).clamp(win.min_size().y, self.space.height());
-        let frac = (total / self.space.height()).clamp(0.05, 1.);
-        if (p.rect.height() - frac).abs() > 0.002 {
-            let max_top = (1. - frac).max(0.);
-            let top = p.rect.top().clamp(0., max_top);
-            p.rect.set_top(top);
-            p.rect.set_bottom((top + frac).min(1.));
-        }
-    }
-
-    /// Shows a window in front with focus, as it was when it closed. A
-    /// channel's window opens the first time near the Channel rack.
+    /// Shows a window in front with focus, as it was when it closed.
     pub fn open(&mut self, win: &Win) {
         if self.index(win).is_none() {
-            // Channel and effect windows cascade, like FL's plugin windows.
-            let n = self
-                .list
-                .iter()
-                .filter(|p| matches!(p.win, Win::Channel(_) | Win::Effect(_)))
-                .count();
+            // Instrument and effect windows cascade, like FL's plugin windows.
+            let n = self.list.len();
             let step = 0.02 * (n % 8) as f32;
             self.list.push(Place {
                 win: win.clone(),
@@ -634,26 +621,16 @@ impl Windows {
     }
     /// Brings a window to the front, which gives an open one focus.
     pub fn raise(&mut self, win: &Win) {
+        self.blurred = false;
         if let Some(i) = self.index(win).filter(|i| i + 1 < self.list.len()) {
             let p = self.list.remove(i);
             self.list.push(p);
             self.dirty = true;
         }
     }
-    /// As FL's F-keys and toolbar buttons: shows a hidden window, raises an
-    /// unfocused one and hides the focused one.
-    pub fn toggle(&mut self, win: &Win) {
-        if !self.is_visible(win) {
-            self.open(win)
-        } else if self.focused() == Some(win) {
-            self.close(win)
-        } else {
-            self.raise(win)
-        }
-    }
     /// Minimizes a window to its title bar, or restores a minimized one.
     pub fn minimize(&mut self, win: &Win) {
-        let Some(p) = self.place_mut(win).filter(|_| win.minimizes()) else {
+        let Some(p) = self.place_mut(win) else {
             return;
         };
         if p.state == State::Minimized {
@@ -692,24 +669,6 @@ impl Windows {
         self.open(win);
         self.dirty = true;
     }
-    /// Fills the workspace with a window, or its monitor if detached, or
-    /// restores a maximized one.
-    pub fn maximize(&mut self, win: &Win) {
-        let Some(p) = self.place_mut(win).filter(|_| win.maximizes()) else {
-            return;
-        };
-        p.state = if p.state == State::Maximized {
-            State::Normal
-        } else {
-            State::Maximized
-        };
-        p.bar = None;
-        if let Some(d) = &mut p.detached {
-            d.bar = None;
-        }
-        self.open(win);
-        self.dirty = true;
-    }
     /// Gives a window its own OS window where it shows on screen, as FL's
     /// Detached, for the musician to move to any monitor. A minimized one
     /// stays a title bar there, and a maximized one keeps its size. Needs
@@ -745,7 +704,7 @@ impl Windows {
         self.dirty = true;
     }
     /// Puts a detached window back in the workspace where its OS window is
-    /// on screen, moved inside the workspace. It keeps its state.
+    /// on screen, moved inside the workspace. Only the OS can maximize a plugin.
     pub fn attach(&mut self, win: &Win) {
         let (space, origin) = (self.space, self.origin);
         let Some(p) = self.list.iter_mut().find(|p| p.win == *win) else {
@@ -754,6 +713,10 @@ impl Windows {
         let Some(d) = p.detached.take() else {
             return;
         };
+        if p.state == State::Maximized {
+            p.state = State::Normal;
+        }
+        p.restore = State::Normal;
         if space.is_positive() {
             let normal = fit(d.screen.translate(-origin), win.min_size(), space);
             p.rect = frac(normal, space);
@@ -768,28 +731,6 @@ impl Windows {
         }
         self.dirty = true;
     }
-    /// As FL's View › Arrange windows › Into workspace: every detached
-    /// window back in the workspace, inside it, as after a monitor is gone.
-    pub fn arrange_into_workspace(&mut self) {
-        let detached: Vec<Win> = self
-            .list
-            .iter()
-            .filter(|p| p.detached.is_some())
-            .map(|p| p.win.clone())
-            .collect();
-        for win in &detached {
-            self.attach(win);
-        }
-    }
-    /// FL's Detached checkbox for a window, for a menu drawn outside
-    /// `show`. Every window menu ends with it already.
-    pub fn detached_item(&mut self, ui: &mut Ui, win: &Win) -> Response {
-        let response = detached_check(ui, self.is_detached(win));
-        if response.clicked() {
-            self.flip(win);
-        }
-        response
-    }
     fn flip(&mut self, win: &Win) {
         if self.is_detached(win) {
             self.attach(win)
@@ -797,34 +738,15 @@ impl Windows {
             self.detach(win)
         }
     }
-    /// Removes a channel or effect window, as when it is deleted.
+    /// Removes an instrument or effect window, as when it is deleted.
     pub fn forget(&mut self, win: &Win) {
-        if let Some(i) = self
-            .index(win)
-            .filter(|_| matches!(win, Win::Channel(_) | Win::Effect(_)))
-        {
+        if let Some(i) = self.index(win) {
             self.close(win);
             self.list.remove(i);
             self.dirty = true;
         }
     }
-    /// Gives focus to the next open window, in F5, F6, F7, F9 order.
-    fn cycle(&mut self) {
-        let mut open = self.opened();
-        open.sort();
-        let next = self
-            .focused()
-            .and_then(|f| open.iter().position(|w| w == f))
-            .map_or(0, |i| i + 1);
-        if let Some(win) = open.get(next % open.len().max(1)).cloned() {
-            self.raise(&win);
-        }
-    }
-
-    /// Takes the window keys out of the main window's input that egui has
-    /// not seen, so a Tab never moves egui's keyboard focus. Call from
-    /// `raw_input_hook`; `show` reads detached windows' keys itself. Text
-    /// fields and dialogs keep every key.
+    /// F12 closes floating plugins. Text fields and dialogs keep their keys.
     pub fn keys(&mut self, ctx: &Context, input: &mut RawInput) {
         if self.paused || ctx.wants_keyboard_input() {
             return;
@@ -842,23 +764,21 @@ impl Windows {
     }
     /// Whether the key is a window key, and if `act`, what it does.
     fn key(&mut self, key: Key, act: bool) -> bool {
-        let run: fn(&mut Self) = match key {
-            Key::F5 => |w| w.toggle(&Win::Playlist),
-            Key::F6 => |w| w.toggle(&Win::ChannelRack),
-            Key::F7 => |w| w.toggle(&Win::PianoRoll),
-            Key::F9 => |w| w.toggle(&Win::Mixer),
-            Key::Enter => |w| w.maximize(&Win::Playlist),
-            Key::F12 => Self::close_all,
-            Key::Tab => Self::cycle,
-            _ => return false,
-        };
+        // Outside text fields, keep Tab from moving focus to an arbitrary
+        // egui widget and swallowing subsequent transport and pane keys.
+        if key == Key::Tab {
+            return true;
+        }
+        if key != Key::F12 {
+            return false;
+        }
         if act {
-            run(self);
+            self.close_all();
         }
         true
     }
 
-    /// Paints the workspace and draws the open windows in it, back to
+    /// Draws the open plugins over the panes in the workspace, back to
     /// front, and the detached ones in their own OS windows. `content`
     /// sets each window's title, tools and menu and fills its body.
     pub fn show(
@@ -868,8 +788,6 @@ impl Windows {
         mut content: impl FnMut(&Win, &mut Ui, &mut TitleBar),
     ) -> Shown {
         let space = Rect::from_min_max(space.min.round(), space.max.round());
-        ctx.layer_painter(LayerId::background())
-            .rect_filled(space, 0., BG);
         let mut shown = Shown::default();
         let main = ctx.input(|i| i.viewport().clone());
         if let Some(inner) = main.inner_rect {
@@ -892,6 +810,8 @@ impl Windows {
         {
             if let Some(top) = self.in_workspace().pop() {
                 self.raise(&top);
+            } else {
+                self.blur();
             }
         }
         if space.is_positive() {
@@ -1004,16 +924,11 @@ impl Windows {
         if clicked("min").is_some() {
             self.minimize(win);
         }
-        if clicked("max").is_some() {
-            self.maximize(win);
-        }
         let read = |grab: Grab| ctx.read_response(id.with(grab));
-        if read(Grab::Move).is_some_and(|r| r.double_clicked()) {
-            if self.state(win) == Some(State::Minimized) {
-                self.minimize(win);
-            } else {
-                self.maximize(win);
-            }
+        if read(Grab::Move).is_some_and(|r| r.double_clicked())
+            && self.state(win) == Some(State::Minimized)
+        {
+            self.minimize(win);
         }
         let state = self.state(win);
         if self.place(win).is_some_and(|p| self.floats(p)) {
@@ -1045,8 +960,7 @@ impl Windows {
             let Some(response) = read(grab) else {
                 continue;
             };
-            // A maximized window stays put, and only a normal one resizes,
-            // even if Enter maximizes it mid-drag.
+            // The OS can maximize a detached plugin during a drag.
             let allowed = match grab {
                 Grab::Move => state != Some(State::Maximized),
                 Grab::Size(..) => state == Some(State::Normal),
@@ -1575,29 +1489,15 @@ impl Windows {
                 };
                 ui.interact(bar, id.with(Grab::Move), sense);
                 let arrow = Rect::from_center_size(pos2(r.left() + 17., y), vec2(20., 20.));
-                let opener = chrome(&ui, arrow, id.with("menu"), "Window menu");
-                let hot = opener.hovered();
-                let c = arrow.center();
-                p.add(Shape::convex_polygon(
-                    vec![c + vec2(-3., -5.), c + vec2(4., 0.), c + vec2(-3., 5.)],
-                    if hot { WHITE } else { ink },
-                    Stroke::NONE,
-                ));
-                let mut buttons = vec![("close", ph::X, "Close")];
-                if win.maximizes() {
-                    buttons.push(if state == State::Maximized {
-                        ("max", ph::COPY, "Restore")
-                    } else {
-                        ("max", ph::SQUARE, "Maximize")
-                    });
-                }
-                if win.minimizes() {
-                    buttons.push((
+                let opener = menu_arrow(&ui, arrow, id, ink, "Window menu");
+                let buttons = [
+                    ("close", ph::X, "Close"),
+                    (
                         "min",
                         ph::MINUS,
                         if minimized { "Restore" } else { "Minimize" },
-                    ));
-                }
+                    ),
+                ];
                 let mut x = r.right() - 18.;
                 for (part, glyph, tip) in buttons {
                     let b = Rect::from_center_size(pos2(x, y), vec2(22., 20.));
@@ -1622,7 +1522,7 @@ impl Windows {
                     minimized,
                     menu: menu.then_some(opener),
                     popup: win.menu(),
-                    detached,
+                    detached: Some(detached),
                     toggled: false,
                 };
                 let body = if minimized {
@@ -1708,6 +1608,18 @@ fn chrome(ui: &Ui, r: Rect, id: Id, tip: &str) -> Response {
         ui.painter().block(r, 4, LINE);
     }
     response
+}
+
+fn menu_arrow(ui: &Ui, arrow: Rect, id: Id, ink: Color32, tip: &str) -> Response {
+    let opener = chrome(ui, arrow, id.with("menu"), tip);
+    let hot = opener.hovered();
+    let c = arrow.center();
+    ui.painter().add(Shape::convex_polygon(
+        vec![c + vec2(-3., -5.), c + vec2(4., 0.), c + vec2(-3., 5.)],
+        if hot { WHITE } else { ink },
+        Stroke::NONE,
+    ));
+    opener
 }
 
 /// A resize handle just inside an edge or a corner. Edges stop short of
@@ -1988,14 +1900,10 @@ impl From<Windows> for Layout {
 }
 
 impl From<Layout> for Windows {
-    /// A saved layout is data. Values out of range come back inside, and a
-    /// window it lacks opens as it first would.
+    /// Clamp saved sizes and ignore duplicate plugin windows.
     fn from(layout: Layout) -> Self {
         let clamp = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
-        let mut windows = Self {
-            list: vec![],
-            ..Self::default()
-        };
+        let mut windows = Self::default();
         for s in layout.windows {
             if windows.index(&s.win).is_some() {
                 continue;
@@ -2005,21 +1913,6 @@ impl From<Layout> for Windows {
                 Rect::from_min_max(pos2(l, t), pos2(r, b))
             } else {
                 s.win.home()
-            };
-            let allowed = |state| match state {
-                State::Normal => true,
-                State::Minimized => s.win.minimizes(),
-                State::Maximized => s.win.maximizes(),
-            };
-            let state = if allowed(s.state) {
-                s.state
-            } else {
-                State::Normal
-            };
-            let restore = if s.restore == State::Maximized && allowed(State::Maximized) {
-                State::Maximized
-            } else {
-                State::Normal
             };
             // A detached window needs a whole rect. Monitors decide where
             // it may be, when it shows.
@@ -2032,6 +1925,16 @@ impl From<Layout> for Windows {
                     Detached::new(Rect::from_min_size(pos2(l, t), size), d.bar.and_then(point))
                 })
             });
+            let state = if s.state == State::Maximized && detached.is_none() {
+                State::Normal
+            } else {
+                s.state
+            };
+            let restore = if s.restore == State::Maximized && detached.is_some() {
+                State::Maximized
+            } else {
+                State::Normal
+            };
             windows.list.push(Place {
                 open: s.open,
                 state,
@@ -2041,11 +1944,6 @@ impl From<Layout> for Windows {
                 detached,
                 win: s.win,
             });
-        }
-        for p in Self::default().list.into_iter().rev() {
-            if windows.index(&p.win).is_none() {
-                windows.list.insert(0, p);
-            }
         }
         windows
     }

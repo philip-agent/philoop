@@ -1,7 +1,7 @@
 //! A song ends on the first bar line of its meter after the last thing in
-//! it: a note, audio clip, pattern clip, section, marker or automation
-//! point. A pattern clip is as long as its pattern.
-//! Releases, echoes and the rest of a sample after its pattern clip are not
+//! it: a note, audio clip, MIDI clip, section, marker or automation
+//! point. A MIDI clip is as long as its notes reach, or its own length.
+//! Releases, echoes and the rest of a sample after its MIDI clip are not
 //! part of the song. Playback keeps sounding after the end, and Export
 //! renders them until they fade out.
 use crate::{
@@ -98,16 +98,16 @@ pub fn end(score: &Value, rate: u32, floor: u64) -> Result<u64> {
     if score.get("playlist").is_some() {
         let list = Playlist::read(score)?;
         let at = |tick: u64| clock.position(&json!({"beat":beat(tick)}));
-        // Muted or not, every pattern clip and marker is part of the song.
+        // Muted or not, every MIDI clip and marker is part of the song.
         for (key, place) in &list.placements {
             let p = list
                 .patterns
                 .get(&place.pattern)
-                .with_context(|| format!("Pattern clip {key} plays an unknown pattern"))?;
+                .with_context(|| format!("Clip {key} plays unknown notes {}", place.pattern))?;
             reach(at(place
                 .tick
                 .checked_add(place.span_ticks(p, bar))
-                .context("Pattern position overflow")?)?);
+                .context("Clip position overflow")?)?);
         }
         for &marker in list.markers.values() {
             reach(at(marker)?);

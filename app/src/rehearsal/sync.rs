@@ -14,10 +14,10 @@ impl Desktop {
         assert_eq!(self.app.save_label, "Saved");
 
         assert!(self.app.unconfirmed.is_empty());
-        let one = song.tracks.iter().find(|t| t.id == "1").unwrap();
+        let one = song.tracks.iter().find(|t| t.id == "tape").unwrap();
         assert_eq!(one.gain, 0.3);
         assert_eq!(
-            self.inspect(|s| s.object("tracks", "1")["value"]["gain"].clone()),
+            self.inspect(|s| s.object("tracks", "tape")["value"]["gain"].clone()),
             0.3
         );
         assert_eq!(one.clips.iter().any(|c| c.id == "stereo"), stereo);
@@ -95,12 +95,12 @@ fn structural_reset_replaces_the_complete_display_before_replay() {
     fixtures::edit(
         &d.workspace(),
         json!([
-         {"path":["tracks","1","gain"],"value":0.3},
-         {"path":["tracks","1","name"],"value":"Swapped"},
+         {"path":["tracks","tape","gain"],"value":0.3},
+         {"path":["tracks","tape","name"],"value":"Swapped"},
          {"path":["clips","mono","span"],"value":[0,256]},
          {"path":["regions"],"value":{"intro":[0,256]}},
-         {"path":["tracks","2"]},
-         {"path":["tracks","3"],"value":{}}
+         {"path":["tracks","reference"]},
+         {"path":["tracks","return"],"value":{"kind":"bus","position":1,"name":"Return"}}
         ]),
     )
     .unwrap();
@@ -112,7 +112,7 @@ fn structural_reset_replaces_the_complete_display_before_replay() {
             .iter()
             .map(|t| t.id.as_str())
             .collect::<Vec<_>>(),
-        ["backing", "1", "3"]
+        ["backing", "tape", "return"]
     );
     let one = &song.tracks[1];
     assert_eq!(one.name, "Swapped");
@@ -129,11 +129,17 @@ fn invalid_peer_layout_cannot_partially_commit_gain() {
     let mut d = Desktop::open("layout", Output::Manual);
     d.space();
     assert_eq!(d.pull(128)[0], [1., 0.75]);
-    let gain = json!({"path":["tracks","1","gain"],"value":0.3});
+    let gain = json!({"path":["tracks","tape","gain"],"value":0.3});
     let path = d.workspace();
     let before = philoop::snapshot(&path, None).unwrap();
-    let error = fixtures::edit(&path, json!([gain,{"path":["clips","stereo"]}])).unwrap_err();
-    assert!(format!("{error:#}").contains("channel"), "{error:#}");
+    // A mono clip plays on both channels of a stereo track, so an output
+    // to a track that isn't a bus is the invalid layout here.
+    let error = fixtures::edit(
+        &path,
+        json!([gain,{"path":["tracks","tape","output"],"value":"reference"}]),
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("isn't a bus"), "{error:#}");
     assert_eq!(philoop::snapshot(&path, None).unwrap(), before);
     fixtures::edit(&path, json!([gain])).unwrap();
     d.wait_for_layout(1);
@@ -181,7 +187,7 @@ fn desk_refresh_never_fails_with_stale_token_during_concurrent_writes() {
                     "op": "edit",
                     "actor": "agent",
                     "expected": token,
-                    "edits": [{"path": ["tracks", "1", "gain"], "value": gain}]
+                    "edits": [{"path": ["tracks", "kick", "gain"], "value": gain}]
                 }),
             )
             .unwrap();

@@ -55,9 +55,6 @@ impl Studio {
         }
         self.playing = false;
         self.playing_file = false;
-        // A pattern looping on its own never moved the song, so its
-        // playhead stays where playback started.
-        self.looping = None;
         self.visit = 0;
     }
 
@@ -384,19 +381,7 @@ impl Studio {
                     missed.saturating_sub(before),
                     state["realtime"] == true,
                 );
-                if let Some(pattern) = &self.looping {
-                    // A pattern looping on its own keeps the song's playhead
-                    // where it was and counts its own time.
-                    self.loop_frame = state["frame"].as_u64().unwrap_or(self.loop_frame);
-                    let name = self
-                        .song
-                        .as_ref()
-                        .and_then(|s| s.pages.as_ref())
-                        .map_or(pattern.as_str(), |d| fl::pattern_name(d, pattern));
-                    self.status = self
-                        .status
-                        .replacen("Playing", &format!("Looping {name}"), 1);
-                } else if !self.playing_file {
+                if !self.playing_file {
                     self.position = state["frame"].as_u64().unwrap_or(self.position);
                     self.visit = state["visit"].as_u64().unwrap_or_default() as usize;
                 }
@@ -441,8 +426,7 @@ impl Studio {
             changes.push(format!("{what} {} {}", change.kind, change.id));
             refresh = true;
         }
-        // A saved live edit can move the end of the song. Redraw the End
-        // and the empty bars after it.
+        // A saved live edit can change the song length for Repeat and Export.
         if !following
             && self.gesture.is_none()
             && state["pending"] == 0
@@ -558,8 +542,7 @@ impl Studio {
     /// Latch before egui layout, authoring messages or queued save feedback.
     pub fn urgent_input(&mut self, ctx: &Context, input: &mut RawInput) {
         use eframe::egui::Event;
-        // FL Studio's window keys, F5 to F12, Enter and Tab, go to the
-        // windows before egui sees them. A dialog or a text field keeps them.
+        // Handle Close all before egui. A dialog or text field keeps its keys.
         self.fl.windows.paused = self.editing_paused();
         self.fl.windows.keys(ctx, input);
         // A Stop in this batch, or a reply processed before layout, must
@@ -587,8 +570,8 @@ impl Studio {
             }
         }
         let line_speed = ctx.options(|o| o.line_scroll_speed).max(1.);
-        let roll_rect = self.fl.windows.rect(&windows::Win::PianoRoll);
-        let roll_focused = self.fl.windows.focused() == Some(&windows::Win::PianoRoll);
+        let roll_rect = self.fl.bottom_rect;
+        let roll_focused = self.active_pane() == Some(fl::Pane::PianoRoll);
         let raw_alt = input.modifiers.alt;
         self.fl.roll_alt_wheel = 0.;
         input.events.retain(|event| match *event {
@@ -607,7 +590,7 @@ impl Studio {
                 && !modifiers.command
                 && !modifiers.ctrl
                 && roll_focused
-                && roll_rect.is_some_and(|r| ptr.is_some_and(|p| r.contains(p))) =>
+                && ptr.is_some_and(|p| roll_rect.contains(p)) =>
             {
                 let scale = match unit {
                     eframe::egui::MouseWheelUnit::Point => 1.0,

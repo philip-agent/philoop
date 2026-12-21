@@ -1,5 +1,6 @@
 //! Read-only projection. Never round-trip this display data into a score.
 use super::*;
+use music::playlist::{EqBand, Kind, PanLaw, Playlist};
 use philoop_engine::Wave;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -92,31 +93,45 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     let mut tracks = vec![];
     let mut voices = HashMap::new();
     let mut ids = HashMap::new();
-    let names: Vec<&str> = score["tracks"]
+    let mut names: Vec<&str> = score["tracks"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
         .map(String::as_str)
         .filter(|k| *k != "backing")
         .collect();
-    let order: Vec<&str> = if playlist {
-        // Like FL Studio's mixer: Master, then the inserts by number.
-        mixer_order(names)
+    if playlist {
+        // Like the Mixer: Master, then the tracks top to bottom.
+        names.sort_by_key(|id| {
+            (
+                score["tracks"][*id]["position"]
+                    .as_u64()
+                    .unwrap_or(u64::MAX),
+                id.to_string(),
+            )
+        });
     } else {
         // Tracks that play an instrument come first, then audio tracks, so a
         // new audio track lands at the bottom of the timeline and mixer.
-        let mut names = names;
         names.sort_by_key(|id| {
             score["tracks"][*id]["instruments"]
                 .as_array()
                 .is_none_or(|ids| ids.is_empty())
         });
-        std::iter::once("backing").chain(names).collect()
-    };
-    for id in order {
+    }
+    for id in std::iter::once("backing").chain(names) {
         let row = &score["tracks"][id];
-        let name = insert_name(score, id, playlist);
-        let instruments = row.get("instruments").cloned().unwrap_or(json!([]));
+        let name = track_name(score, id, playlist);
+        // A Playlist track plays the instrument under its own ID. A plain
+        // score's track lists the instruments it plays.
+        let instruments = if playlist {
+            match score["instruments"].get(id) {
+                Some(_) => json!([id]),
+                None => json!([]),
+            }
+        } else {
+            row.get("instruments").cloned().unwrap_or(json!([]))
+        };
         for key in instruments.as_array().into_iter().flatten() {
             voices.insert(field_str(key)?, tracks.len());
         }
@@ -125,8 +140,8 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         });
         ids.insert(id, tracks.len());
         let mut processors = vec![];
-        for kind in ["instruments", "effects"] {
-            for key in row[kind].as_array().into_iter().flatten() {
+        for (kind, keys) in [("instruments", &instruments), ("effects", &row["effects"])] {
+            for key in keys.as_array().into_iter().flatten() {
                 let name = field_str(key)?;
                 let n = &score[kind][&name];
                 if let Some(hash) = n["identity"].as_str() {
@@ -198,6 +213,11 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                 // Never copy compiler artifacts and executable bytes to the GUI.
                 data["score"][kind][id] =
                     json!({"op":node["op"],"params":node["params"],"graph":node["graph"]});
+                if node["op"] == "native" {
+                    if let Some(s) = node.get("source") {
+                        data["score"][kind][id]["source"] = s.clone();
+                    }
+                }
                 if kind == "effects" {
                     for k in ["gain", "cutoff_hz"] {
                         if let Some(v) = node.get(k) {
@@ -231,9 +251,12 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
         // precise clock for every selected, played and exported boundary.
         let mut projection = PlaylistView::new(&clock, &data["score"])?;
         let root = path.parent().unwrap();
-        if let Ok(list) = music::playlist::Playlist::read(score) {
-            for row in &mut projection.rack {
-                if let Some(s) = list.samplers.get(&row.id) {
+        if let Ok(list) = Playlist::read(score) {
+            for track in &mut projection.tracks {
+                let Some(instrument) = track.instrument.as_mut() else {
+                    continue;
+                };
+                if let Some(s) = list.samplers.get(&track.id) {
                     if let Some(take) = &s.take {
                         let file = score["takes"][take].as_str().unwrap_or_default();
                         let peaks = waves
@@ -242,24 +265,31 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
                             .as_ref();
                         if let Some(p) = peaks {
                             projection.sampler_waves.insert(
-                                row.id.clone(),
+                                track.id.clone(),
                                 p.cut(&json!({}), s.frames.max(1), p.rate as u32),
                             );
                         } else {
-                            row.missing = true;
+                            instrument.missing = true;
                         }
                     }
-                } else if let Some(inst) = score["instruments"].get(&row.id) {
-                    if inst["op"] == "native" {
-                        let missing = inst["source"]
+                } else if let Some(spec) = score["instruments"].get(&track.id) {
+                    if spec["op"] == "native" {
+                        instrument.missing = spec["source"]
                             .as_str()
                             .is_none_or(|src| !root.join(src).is_file());
-                        row.missing = missing;
-                    } else if inst["op"] == "pact" {
-                        let missing = inst["files"]["bundle"]
-                            .as_str()
-                            .is_none_or(|b| !root.join(b).is_file());
-                        row.missing = missing;
+                    } else if spec["op"] == "pact" {
+                        let bundle = spec["files"]["bundle"].as_str().map(|b| root.join(b));
+                        instrument.missing = bundle.as_ref().is_none_or(|b| !b.is_file());
+                        // A PACT instrument goes by the plugin's own name.
+                        let named = bundle
+                            .and_then(|b| b.canonicalize().ok())
+                            .filter(|b| b.starts_with(root))
+                            .and_then(|b| fs::read(b).ok())
+                            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                            .and_then(|b| b["manifest"]["name"].as_str().map(str::to_owned));
+                        if let Some(name) = named.filter(|_| instrument.label == PACT) {
+                            instrument.label = name;
+                        }
                     }
                 }
             }
@@ -290,20 +320,13 @@ pub fn song(path: &Path, view: &Value) -> Result<Value> {
     )
 }
 
-/// Master first, then the inserts by number, then any other mixer track.
-fn mixer_order(mut names: Vec<&str>) -> Vec<&str> {
-    names.sort_by_key(|id| (id.parse::<u32>().unwrap_or(u32::MAX), id.to_string()));
-    std::iter::once("backing").chain(names).collect()
-}
-
-/// What the mixer calls a track: Master, its own name or "Insert N".
-fn insert_name(score: &Value, id: &str, playlist: bool) -> String {
+/// What the timeline calls a track: Master, its own name or its ID.
+fn track_name(score: &Value, id: &str, playlist: bool) -> String {
     let named = score["tracks"][id]["name"].as_str();
     match (id, playlist) {
         ("backing", true) => "Master".into(),
         ("backing", false) => named.unwrap_or("Backing").into(),
-        (_, true) => named.map_or_else(|| format!("Insert {id}"), str::to_owned),
-        (_, false) => named.unwrap_or(id).into(),
+        _ => named.unwrap_or(id).into(),
     }
 }
 
@@ -320,108 +343,7 @@ fn room(clock: &music::Clock, frames: u64, meter: music::Meter) -> Result<u64> {
     bar((bars + 8).max(16))
 }
 
-fn one_f64() -> f64 {
-    1.0
-}
-fn default_true() -> bool {
-    true
-}
-fn default_inserts() -> u16 {
-    music::playlist::DEFAULT_INSERTS
-}
-fn default_eq() -> [music::playlist::EqBand; 3] {
-    music::playlist::EqBand::defaults()
-}
-
-/// One row of the Channel rack.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RackRow {
-    pub id: String,
-    pub name: String,
-    /// A Sampler, or an instrument that plays notes.
-    pub sampler: bool,
-    /// The insert it plays through: `backing` for Master, or its number.
-    pub insert: String,
-    /// Linear gain from 0 to `MAX_VOLUME`.
-    pub volume: f64,
-    /// From -1, hard left, to 1, hard right.
-    pub pan: f64,
-    pub mute: bool,
-    pub solo: bool,
-    /// Shift+click mute lock.
-    #[serde(default)]
-    pub locked: bool,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub cut_self: Option<u8>,
-    #[serde(default)]
-    pub cut_by: Option<u8>,
-    #[serde(default = "one_f64")]
-    pub swing_mix: f64,
-    /// Optional Channel rack filter group (`None` = Unsorted).
-    #[serde(default)]
-    pub group: Option<String>,
-    /// True when the Sampler's WAV or instrument source file is missing on disk.
-    #[serde(default)]
-    pub missing: bool,
-    /// A Sampler's sample. An empty Sampler has none and is silent.
-    pub sample: Option<String>,
-}
-
-/// A pattern and how long it is.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PatternRow {
-    pub id: String,
-    pub name: String,
-    /// FL Studio's length in ticks: explicit `length_steps` or bars holding a note.
-    pub length: u64,
-    pub notes: usize,
-    /// How many pattern clips play it.
-    pub clips: usize,
-    /// The channels with notes in it, in rack order.
-    pub channels: Vec<String>,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub length_steps: Option<u64>,
-}
-
-/// A pattern clip on its Playlist track.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PatternClip {
-    pub id: String,
-    pub pattern: String,
-    /// Playlist track 1 to 500.
-    pub track: u16,
-    pub tick: u64,
-    /// Visible/audible span in ticks.
-    pub length: u64,
-    #[serde(default)]
-    pub offset: u64,
-    #[serde(default)]
-    pub length_override: Option<u64>,
-    #[serde(default)]
-    pub mute: bool,
-    #[serde(default)]
-    pub group: Option<String>,
-}
-
-/// A Playlist track with a name, mute, lock, color or content lock.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PlaylistTrack {
-    pub number: u16,
-    pub name: String,
-    pub mute: bool,
-    #[serde(default)]
-    pub locked: bool,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub lock_to_content: Option<String>,
-}
-
-/// One fixed FX slot (`0..25`) on a Mixer insert.
+/// One fixed FX slot (`0..25`) on a mixer strip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FxSlotView {
     pub id: String,
@@ -430,48 +352,118 @@ pub struct FxSlotView {
     pub mix: f64,
 }
 
-/// Master or a mixer insert that has changed. FL Studio shows the inserts
-/// that never changed at their defaults.
+/// A mixer strip: a track's or Master's fader, pan, mute, strip DSP and
+/// effects, and what plays into it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct MixerInsert {
-    /// `backing` for Master, or the insert number.
-    pub key: String,
-    /// Zero for Master.
-    pub number: u32,
-    pub name: String,
+pub struct Strip {
+    /// Linear fader gain from 0 to `MAX_VOLUME`, 1 for 0 dB.
     pub gain: f64,
+    /// From -1, hard left, to 1, hard right, with the project pan law.
     pub pan: f64,
+    /// Silences the strip, its pre-fader sends included.
     pub mute: bool,
-    pub solo: bool,
-    #[serde(default)]
-    pub locked: bool,
-    #[serde(default)]
     pub color: Option<String>,
-    #[serde(default)]
-    pub dock: music::playlist::Dock,
-    #[serde(default)]
-    pub separator: bool,
-    #[serde(default = "default_true")]
     pub fx_enabled: bool,
-    #[serde(default)]
     pub stereo_sep: f64,
-    #[serde(default)]
     pub swap_stereo: bool,
-    #[serde(default)]
     pub invert_phase: bool,
-    #[serde(default)]
     pub delay_samples: u32,
-    #[serde(default = "default_eq")]
-    pub eq: [music::playlist::EqBand; 3],
-    #[serde(default)]
-    pub sends: std::collections::BTreeMap<String, f64>,
-    /// Fixed 25 FX slots in slot order (`None` when empty).
-    #[serde(default)]
+    pub eq: [EqBand; 3],
+    /// The 25 fixed FX slots in order, `None` when empty.
     pub slots: Vec<Option<FxSlotView>>,
-    /// The active effects in chain order, each with its kind.
+    /// The playing effects in chain order, each with its kind.
     pub effects: Vec<(String, String)>,
-    /// The channels that play into it, in rack order.
-    pub channels: Vec<String>,
+    /// The tracks playing straight into it through their outputs or sends,
+    /// top to bottom: a bus's inputs, or for Master every track whose
+    /// output is Master. Other tracks have none.
+    pub inputs: Vec<String>,
+}
+
+/// The instrument of an instrument track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentView {
+    /// What the track header and Instrument window call it: its pinned
+    /// panel's name, "Sampler", a PACT plugin's own name (the song's
+    /// projection reads it from the bundle; a draft says "PACT instrument"),
+    /// a native instrument's source file name, or its kind.
+    pub label: String,
+    /// A Sampler, which plays a sample for each note.
+    pub sampler: bool,
+    /// A Sampler's sample, the take it plays. An empty Sampler has none
+    /// and is silent.
+    pub sample: Option<String>,
+    /// `sampler`, or the declaration's op: `pact`, `native`, `patch` or
+    /// `sample`.
+    pub op: String,
+    /// It plays notes. A `patch` or `sample` instrument simply plays.
+    pub notes: bool,
+    /// The Sampler's WAV, the PACT bundle or the native source file is
+    /// missing on disk.
+    /// Only the song's projection checks, so a draft reads false.
+    pub missing: bool,
+}
+
+/// A send from a track to a bus.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SendView {
+    pub bus: String,
+    /// The bus's name.
+    pub name: String,
+    /// Linear send level from 0 to `MAX_VOLUME`, 1 for 0 dB.
+    pub gain: f64,
+    /// Taps before the fader instead of after it.
+    pub pre: bool,
+}
+
+/// A Playlist track and its mixer strip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackView {
+    pub id: String,
+    pub kind: Kind,
+    pub name: String,
+    /// Its 0-based place, top to bottom on the Playlist and left to right
+    /// after Master in the Mixer, which numbers it `index + 1`.
+    pub index: usize,
+    /// An instrument track's instrument. Audio and bus tracks have none.
+    pub instrument: Option<InstrumentView>,
+    pub solo: bool,
+    /// A solo elsewhere leaves it audible. Mute is separate.
+    pub heard: bool,
+    /// The bus it outputs to, or `backing` for Master.
+    pub output: String,
+    /// That bus's name, or "Master".
+    pub output_name: String,
+    /// Its sends in track order.
+    pub sends: Vec<SendView>,
+    pub separator: bool,
+    pub cut_self: Option<u8>,
+    pub cut_by: Option<u8>,
+    pub swing_mix: f64,
+    pub strip: Strip,
+}
+
+/// A MIDI clip on its instrument track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MidiClip {
+    pub id: String,
+    pub track: String,
+    /// The notes it plays, shared with any linked copy.
+    pub pattern: String,
+    pub tick: u64,
+    /// Visible and audible length in ticks.
+    pub length: u64,
+    pub offset: u64,
+    /// Its explicit length, or `None` when it follows its notes.
+    pub length_override: Option<u64>,
+    pub mute: bool,
+    pub group: Option<String>,
+    /// The name and color its notes show on the clip.
+    pub name: String,
+    pub color: Option<String>,
+    /// Another clip shares its notes.
+    pub linked: bool,
+    /// How many notes it has.
+    pub notes: usize,
 }
 
 /// A Playlist marker, which counts ticks.
@@ -482,162 +474,198 @@ pub struct Marker {
     pub frame: u64,
 }
 
-/// An audio clip on its Playlist track, through Master or an insert. Its
-/// waveform is with its insert's row in the song's mixer tracks.
+/// An audio clip on its audio track. Its waveform is with its track's row
+/// in the song's timeline tracks.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AudioClip {
     pub id: String,
     pub take: String,
-    /// Playlist track 1 to 500.
-    pub lane: u16,
-    /// `backing` for Master, or the insert number.
-    pub insert: String,
+    pub track: String,
     pub start: u64,
     pub end: u64,
-    /// Silenced by its Playlist track or its own clip mute.
+    /// The clip's own mute. A muted track is a mixer mute.
     pub mute: bool,
-    /// Individually muted (separate from track mute).
-    #[serde(default)]
-    pub clip_mute: bool,
-    #[serde(default)]
     pub group: Option<String>,
-    #[serde(default)]
     pub color: Option<String>,
-    #[serde(default)]
     pub reverse: bool,
-    #[serde(default = "one_f64")]
     pub speed: f64,
-    #[serde(default = "one_f64")]
     pub gain: f64,
-    #[serde(default)]
     pub pan: f64,
-    #[serde(default)]
     pub offset: u64,
-    #[serde(default)]
     pub source_frames: u64,
-    #[serde(default)]
     pub source_rate: u32,
 }
 
-/// What FL Studio's Channel rack, Playlist and Mixer show of a song, from
-/// its score alone, so an unsaved edit can be shown the same way.
+/// What the Playlist, the Mixer, the Piano roll and the Instrument windows
+/// show of a song, from its score alone, so an unsaved edit can be shown
+/// the same way.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlaylistView {
-    /// The Channel rack in order.
-    pub rack: Vec<RackRow>,
-    /// Patterns by name.
-    pub patterns: Vec<PatternRow>,
-    /// Pattern clips by Playlist track and tick.
-    pub clips: Vec<PatternClip>,
-    /// Named, muted, locked or colored Playlist tracks.
-    pub tracks: Vec<PlaylistTrack>,
-    /// Master, then the inserts by number.
-    pub mixer: Vec<MixerInsert>,
+    /// The tracks top to bottom.
+    pub tracks: Vec<TrackView>,
+    /// Master's strip, always there.
+    pub master: Strip,
+    /// MIDI clips by track and tick.
+    pub clips: Vec<MidiClip>,
     /// Markers in order.
     pub markers: Vec<Marker>,
-    /// Audio clips by Playlist track and start.
+    /// Audio clips by track and start.
     pub audio: Vec<AudioClip>,
-    /// Each pattern clip's frames.
+    /// Each MIDI clip's frames.
     pub bounds: HashMap<String, [u64; 2]>,
-    /// Each pattern clip's notes as start and end frames and pitch.
+    /// Each MIDI clip's notes as start and end frames and pitch.
     pub miniatures: HashMap<String, Vec<(u64, u64, u8)>>,
-    /// Persistent visible mixer insert count (`1..=500`, default `16`).
-    #[serde(default = "default_inserts")]
-    pub inserts: u16,
     /// Project panning law.
-    #[serde(default)]
-    pub pan_law: music::playlist::PanLaw,
+    pub pan_law: PanLaw,
     /// Main swing (`0.0..=1.0`).
-    #[serde(default)]
     pub swing: f64,
-    /// Custom Channel rack filter groups, sorted case-insensitively.
-    #[serde(default)]
-    pub filter_groups: Vec<String>,
-    /// Downsampled waveform bins for Sampler channels (display-only).
-    #[serde(default)]
+    /// Downsampled waveform bins of each Sampler's sample (display only).
     pub sampler_waves: HashMap<String, Vec<f32>>,
 }
 
-/// Names in natural order, so "Pattern 2" comes before "Pattern 10".
-fn natural(name: &str) -> Vec<(bool, u64, String)> {
-    let mut parts = vec![];
-    let mut rest = name;
-    while let Some(c) = rest.chars().next() {
-        let digit = c.is_ascii_digit();
-        let len = rest
-            .find(|c: char| c.is_ascii_digit() != digit)
-            .unwrap_or(rest.len());
-        let (part, tail) = rest.split_at(len);
-        parts.push((
-            digit,
-            if digit {
-                part.parse().unwrap_or(u64::MAX)
-            } else {
-                0
-            },
-            part.to_lowercase(),
-        ));
-        rest = tail;
+/// What a draft view calls a PACT instrument. The song's projection reads
+/// the plugin's own name from its bundle.
+const PACT: &str = "PACT instrument";
+
+/// What the header calls an instrument track's instrument.
+fn instrument(score: &Value, list: &Playlist, id: &str) -> InstrumentView {
+    let panel = list.panels.get(id).map(|p| p.name.clone());
+    if let Some(s) = list.samplers.get(id) {
+        return InstrumentView {
+            label: panel.unwrap_or_else(|| "Sampler".into()),
+            sampler: true,
+            sample: s.take.clone(),
+            op: "sampler".into(),
+            notes: true,
+            missing: false,
+        };
     }
-    parts
+    let spec = &score["instruments"][id];
+    let op = spec["op"].as_str().unwrap_or_default();
+    // A native instrument goes by its source file.
+    let source = (op == "native")
+        .then(|| spec["source"].as_str())
+        .flatten()
+        .and_then(|src| Path::new(src).file_stem())
+        .map(|stem| stem.to_string_lossy().into_owned());
+    let kind = match op {
+        "pact" => PACT,
+        "patch" => "Patch",
+        "sample" => "Sample",
+        _ => "Instrument",
+    };
+    InstrumentView {
+        label: panel.or(source).unwrap_or_else(|| kind.into()),
+        sampler: false,
+        sample: None,
+        op: op.into(),
+        notes: music::playlist::plays_notes(spec),
+        missing: false,
+    }
 }
 
 impl PlaylistView {
     /// Use the same exact beat boundaries for drafts and saved projections.
     pub fn new(clock: &music::Clock, score: &Value) -> Result<Self> {
-        let list = music::playlist::Playlist::read(score)?;
+        let list = Playlist::read(score)?;
         let bar = music::Meter::read(score)?.bar();
+        let order = music::playlist::track_order(score)?;
+        let index: HashMap<&str, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.as_str(), i))
+            .collect();
+        let place = |id: &str| index.get(id).copied().unwrap_or(usize::MAX);
+        let name = |id: &str| -> String {
+            match index.get(id) {
+                Some(&i) => order[i].1.name.clone(),
+                None if id == "backing" => "Master".into(),
+                None => id.to_owned(),
+            }
+        };
+        let routes = music::playlist::Routes::read(score);
+        let silenced = music::playlist::silenced(score);
+        let strip = |id: &str| -> Strip {
+            let row = &score["tracks"][id];
+            let mut inputs: Vec<&str> = routes.sources(id).collect();
+            inputs.sort_by_key(|k| (place(k), k.to_string()));
+            let effects = row["effects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|fx| {
+                    let op = score["effects"][fx]["op"].as_str().unwrap_or_default();
+                    (fx.to_owned(), op.to_owned())
+                })
+                .collect();
+            let slots = music::playlist::resolve_slots(score, &list.bypassed, &list.fx, id)
+                .into_iter()
+                .map(|slot| {
+                    slot.map(|(fx, enabled, mix)| FxSlotView {
+                        op: score["effects"][&fx]["op"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        id: fx,
+                        enabled,
+                        mix,
+                    })
+                })
+                .collect();
+            Strip {
+                gain: row["gain"].as_f64().unwrap_or(1.),
+                pan: row["pan"].as_f64().unwrap_or(0.),
+                mute: row["mute"] == true,
+                color: row["color"].as_str().map(str::to_owned),
+                fx_enabled: row["fx_enabled"] != false,
+                stereo_sep: row["stereo_sep"].as_f64().unwrap_or(0.),
+                swap_stereo: row["swap_stereo"] == true,
+                invert_phase: row["invert_phase"] == true,
+                delay_samples: row["delay_samples"].as_u64().unwrap_or(0) as u32,
+                eq: music::playlist::track_eq(row).unwrap_or_else(|_| EqBand::defaults()),
+                slots,
+                effects,
+                inputs: inputs.into_iter().map(str::to_owned).collect(),
+            }
+        };
         let mut view = Self {
-            inserts: list.inserts,
             pan_law: list.pan_law,
             swing: list.swing,
-            filter_groups: list.filter_groups.clone(),
+            master: strip("backing"),
             ..Default::default()
         };
-        let rack = list.rack(score);
-        let position = |id: &str| rack.iter().position(|c| c.id == id);
-        view.rack = rack
-            .iter()
-            .map(|c| RackRow {
-                id: c.id.clone(),
-                name: c.channel.name.clone(),
-                sampler: c.sampler,
-                insert: c.insert.clone(),
-                volume: c.channel.volume,
-                pan: c.channel.pan,
-                mute: c.channel.mute,
-                solo: c.channel.solo,
-                locked: c.channel.locked,
-                color: c.channel.color.clone(),
-                cut_self: c.channel.cut_self,
-                cut_by: c.channel.cut_by,
-                swing_mix: c.channel.swing_mix,
-                group: c.channel.group.clone(),
-                missing: false,
-                sample: list.samplers.get(&c.id).and_then(|s| s.take.clone()),
-            })
-            .collect();
-        for (id, p) in &list.patterns {
-            let mut channels: Vec<&String> = p.events.values().map(|n| &n.channel).collect();
-            channels.sort_by_key(|c| (position(c), c.to_string()));
-            channels.dedup();
-            view.patterns.push(PatternRow {
+        for (i, (id, t)) in order.iter().enumerate() {
+            let output = t.output.clone().unwrap_or_else(|| "backing".into());
+            let mut sends: Vec<SendView> = t
+                .sends
+                .iter()
+                .map(|(bus, gain)| SendView {
+                    bus: bus.clone(),
+                    name: name(bus),
+                    gain: *gain,
+                    pre: t.pre_sends.contains(bus),
+                })
+                .collect();
+            sends.sort_by_key(|s| (place(&s.bus), s.bus.clone()));
+            view.tracks.push(TrackView {
                 id: id.clone(),
-                name: p.name.clone(),
-                length: p.length(bar),
-                notes: p.events.len(),
-                clips: list
-                    .placements
-                    .values()
-                    .filter(|c| c.pattern == *id)
-                    .count(),
-                channels: channels.into_iter().cloned().collect(),
-                color: p.color.clone(),
-                length_steps: p.length_steps,
+                kind: t.kind,
+                name: t.name.clone(),
+                index: i,
+                instrument: (t.kind == Kind::Instrument).then(|| instrument(score, &list, id)),
+                solo: t.solo,
+                heard: !silenced.contains(id),
+                output_name: name(&output),
+                output,
+                sends,
+                separator: t.separator,
+                cut_self: t.cut_self,
+                cut_by: t.cut_by,
+                swing_mix: t.swing_mix,
+                strip: strip(id),
             });
         }
-        view.patterns
-            .sort_by_cached_key(|p| (natural(&p.name), p.id.clone()));
         let mut boundaries = HashMap::new();
         let mut at = |tick: u64| -> Result<u64> {
             if let std::collections::hash_map::Entry::Vacant(row) = boundaries.entry(tick) {
@@ -646,12 +674,15 @@ impl PlaylistView {
             Ok(boundaries[&tick])
         };
         for (id, p) in &list.placements {
-            let pattern = list.patterns.get(&p.pattern).context("Unknown pattern")?;
+            let pattern = list
+                .patterns
+                .get(&p.pattern)
+                .context("Unknown clip notes")?;
             let length = p.span_ticks(pattern, bar);
             let end = p
                 .tick
                 .checked_add(length)
-                .context("Pattern position overflow")?;
+                .context("Clip position overflow")?;
             view.bounds.insert(id.clone(), [at(p.tick)?, at(end)?]);
             // The Playlist is linear in frames. Convert musical event times
             // once per projection, including changes inside a clip.
@@ -669,100 +700,25 @@ impl PlaylistView {
                 miniatures.push((at(start)?, at(stop)?, note.pitch));
             }
             view.miniatures.insert(id.clone(), miniatures);
-            view.clips.push(PatternClip {
+            view.clips.push(MidiClip {
                 id: id.clone(),
+                track: p.track.clone(),
                 pattern: p.pattern.clone(),
-                track: p.track,
                 tick: p.tick,
                 length,
                 offset: p.offset,
                 length_override: p.length,
                 mute: p.mute,
                 group: p.group.clone(),
+                name: pattern.name.clone(),
+                color: pattern.color.clone(),
+                linked: list.linked(id),
+                notes: pattern.events.len(),
             });
         }
-        view.clips
-            .sort_by(|a, b| (a.track, a.tick, &a.id).cmp(&(b.track, b.tick, &b.id)));
-        for (key, t) in &list.tracks {
-            if let Some(number) = music::playlist::track_number(key) {
-                view.tracks.push(PlaylistTrack {
-                    number,
-                    name: list.track_name(number),
-                    mute: t.mute,
-                    locked: t.locked,
-                    color: t.color.clone(),
-                    lock_to_content: t.lock_to_content.clone(),
-                });
-            }
-        }
-        view.tracks.sort_by_key(|t| t.number);
-        let inserts: Vec<&str> = score["tracks"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.keys())
-            .map(String::as_str)
-            .filter(|k| *k != "backing")
-            .collect();
-        for key in mixer_order(inserts) {
-            let row = &score["tracks"][key];
-            let effects = row["effects"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|fx| {
-                    let op = score["effects"][fx]["op"].as_str().unwrap_or_default();
-                    (fx.to_owned(), op.to_owned())
-                })
-                .collect();
-            let slots = music::playlist::resolve_slots(score, &list.bypassed, &list.fx, key)
-                .into_iter()
-                .map(|slot| {
-                    slot.map(|(fx_id, enabled, mix)| FxSlotView {
-                        op: score["effects"][&fx_id]["op"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
-                        id: fx_id,
-                        enabled,
-                        mix,
-                    })
-                })
-                .collect();
-            let dock = row
-                .get("dock")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            let eq = music::playlist::track_eq(row)
-                .unwrap_or_else(|_| music::playlist::EqBand::defaults());
-            view.mixer.push(MixerInsert {
-                key: key.into(),
-                number: key.parse().unwrap_or(0),
-                name: insert_name(score, key, true),
-                gain: row["gain"].as_f64().unwrap_or(1.),
-                pan: row["pan"].as_f64().unwrap_or(0.),
-                mute: row["mute"] == true,
-                solo: row["solo"] == true,
-                locked: row["locked"] == true,
-                color: row["color"].as_str().map(str::to_owned),
-                dock,
-                separator: row["separator"] == true,
-                fx_enabled: row["fx_enabled"] != false,
-                stereo_sep: row["stereo_sep"].as_f64().unwrap_or(0.),
-                swap_stereo: row["swap_stereo"] == true,
-                invert_phase: row["invert_phase"] == true,
-                delay_samples: row["delay_samples"].as_u64().unwrap_or(0) as u32,
-                eq,
-                sends: music::playlist::insert_sends(score, key),
-                slots,
-                effects,
-                channels: rack
-                    .iter()
-                    .filter(|c| c.insert == key)
-                    .map(|c| c.id.clone())
-                    .collect(),
-            });
-        }
+        view.clips.sort_by(|a, b| {
+            (place(&a.track), a.tick, &a.id).cmp(&(place(&b.track), b.tick, &b.id))
+        });
         for (name, &tick) in &list.markers {
             view.markers.push(Marker {
                 name: name.clone(),
@@ -774,20 +730,13 @@ impl PlaylistView {
             .sort_by(|a, b| (a.tick, &a.name).cmp(&(b.tick, &b.name)));
         for (id, clip) in score["clips"].as_object().into_iter().flatten() {
             let [start, end] = clock.span(score, &clip["span"])?;
-            let lane = clip["lane"]
-                .as_u64()
-                .and_then(|n| u16::try_from(n).ok())
-                .unwrap_or(1);
-            let clip_mute = clip["mute"] == true;
             view.audio.push(AudioClip {
                 id: id.clone(),
                 take: clip["take"].as_str().unwrap_or_default().into(),
-                lane,
-                insert: clip["track"].as_str().unwrap_or("backing").into(),
+                track: clip["track"].as_str().unwrap_or_default().into(),
                 start,
                 end,
-                mute: clip_mute || list.muted(lane.into()),
-                clip_mute,
+                mute: clip["mute"] == true,
                 group: clip["group"].as_str().map(str::to_owned),
                 color: clip["color"].as_str().map(str::to_owned),
                 reverse: clip["reverse"] == true || clip["speed"].as_f64().is_some_and(|s| s < 0.),
@@ -799,8 +748,9 @@ impl PlaylistView {
                 source_rate: 0,
             });
         }
-        view.audio
-            .sort_by(|a, b| (a.lane, a.start, &a.id).cmp(&(b.lane, b.start, &b.id)));
+        view.audio.sort_by(|a, b| {
+            (place(&a.track), a.start, &a.id).cmp(&(place(&b.track), b.start, &b.id))
+        });
         Ok(view)
     }
 }
@@ -868,115 +818,145 @@ fn waveform_keeps_an_isolated_transient_between_columns() -> Result<()> {
 }
 
 #[test]
-fn the_playlist_view_follows_the_tempo_map_and_fl_studios_model() -> Result<()> {
-    let channel = |name: &str, position: u64| json!(music::playlist::Channel::new(name, position));
-    let note = |channel: &str, tick: u64, pitch: u8| json!({"channel":channel,"tick":tick,"duration":960,"pitch":pitch,"velocity":90});
-    // Twice as fast from beat 4, the second bar.
+fn the_playlist_view_shows_tracks_routing_and_clips_on_the_tempo_map() -> Result<()> {
+    let note =
+        |tick: u64, pitch: u8| json!({"tick":tick,"duration":960,"pitch":pitch,"velocity":90});
+    // Twice as fast from beat 4, the second bar. Kick and Keys play into the
+    // Drums bus, Keys sends to Verb before its fader, and Kick is soloed.
     let score = json!({
         "tempo":[[0,120],[4,240]],
         "tracks":{
-            "4":{"name":"Keys","instruments":["keys"],"effects":["warm"]},
-            "10":{},
-            "2":{"mute":true,"gain":0.5}
+            "keys":{"kind":"instrument","name":"Keys","position":1,"effects":["warm"],
+                "output":"drums","sends":{"verb":0.5},"pre_sends":["verb"]},
+            "kick":{"kind":"instrument","name":"Kick","position":0,"output":"drums","solo":true},
+            "drums":{"kind":"bus","name":"Drums","position":2,"gain":0.5},
+            "verb":{"kind":"bus","name":"Verb","position":3},
+            "loops":{"kind":"audio","name":"Loops","position":4,"mute":true},
+            "lead":{"kind":"instrument","name":"Lead","position":5,"cut_self":2},
+            "backing":{"gain":0.9}
         },
         "effects":{"warm":{"op":"patch","graph":{"nodes":{},"outputs":[]}}},
-        "instruments":{"keys":{"op":"native","source":"Keys.rs"}},
+        "instruments":{
+            "keys":{"op":"native","source":"Keys.rs"},
+            "lead":{"op":"pact","files":{"bundle":"Plugins/lead.pact"}}
+        },
         "takes":{"Kick":"kick.wav"},
-        "clips":{"loop":{"take":"Kick","span":[0,24000],"lane":3,"track":"2"}},
+        "clips":{"loop":{"take":"Kick","span":[0,24000],"track":"loops"}},
         "playlist":{
-            "channels":{"kick":channel("Kick", 1),"keys":channel("Keys", 0)},
-            "samplers":{"kick":{"track":"backing","take":"Kick","frames":12000}},
+            "samplers":{"kick":{"take":"Kick","frames":12000}},
             "patterns":{
-                "ten":{"name":"Pattern 10","events":{}},
-                "two":{"name":"Pattern 2","events":{"a":note("kick", 0, 60),"b":note("keys", 0, 64)}}
+                "two":{"name":"Two","events":{"a":note(0, 60),"b":note(0, 64)}},
+                "kick.1":{"name":"Kick","events":{}}
             },
-            "placements":{"two.1":{"pattern":"two","tick":3840,"track":2}},
-            "tracks":{"3":{"name":"Loops","mute":true}},
+            "placements":{
+                "two":{"pattern":"two","tick":3840,"track":"keys"},
+                "copy":{"pattern":"two","tick":7680,"track":"keys","mute":true},
+                "kick.1":{"pattern":"kick.1","tick":0,"track":"kick"}
+            },
             "markers":{"Drop":7680}
         }
     });
     let clock = music::Clock::new(48000, u64::MAX, &score)?;
     let view = PlaylistView::new(&clock, &score)?;
-    let rack: Vec<_> = view
-        .rack
+    // Top to bottom, each with its kind, output and whether a solo leaves
+    // it audible: the soloed Kick and the bus it plays into.
+    let rows: Vec<_> = view
+        .tracks
         .iter()
-        .map(|c| {
+        .map(|t| {
             (
-                c.id.as_str(),
-                c.sampler,
-                c.insert.as_str(),
-                c.sample.as_deref(),
+                t.id.as_str(),
+                t.kind,
+                t.index,
+                t.output.as_str(),
+                t.output_name.as_str(),
+                t.heard,
             )
         })
         .collect();
     assert_eq!(
-        rack,
+        rows,
         [
-            ("keys", false, "4", None),
-            ("kick", true, "backing", Some("Kick"))
+            ("kick", Kind::Instrument, 0, "drums", "Drums", true),
+            ("keys", Kind::Instrument, 1, "drums", "Drums", false),
+            ("drums", Kind::Bus, 2, "backing", "Master", true),
+            ("verb", Kind::Bus, 3, "backing", "Master", false),
+            ("loops", Kind::Audio, 4, "backing", "Master", false),
+            ("lead", Kind::Instrument, 5, "backing", "Master", false),
         ]
     );
-    // Patterns in natural order, each as long as the bars its notes reach,
-    // with its channels in rack order.
-    let patterns: Vec<_> = view
-        .patterns
+    let labels: Vec<_> = view
+        .tracks
         .iter()
-        .map(|p| {
-            (
-                p.name.as_str(),
-                p.length,
-                p.notes,
-                p.clips,
-                p.channels.clone(),
-            )
+        .map(|t| {
+            t.instrument
+                .as_ref()
+                .map(|i| (i.label.as_str(), i.sampler, i.sample.as_deref(), i.notes))
         })
         .collect();
     assert_eq!(
-        patterns,
+        labels,
         [
-            (
-                "Pattern 2",
-                3840,
-                2,
-                1,
-                vec!["keys".to_owned(), "kick".to_owned()]
-            ),
-            ("Pattern 10", 3840, 0, 0, vec![])
+            Some(("Sampler", true, Some("Kick"), true)),
+            Some(("Keys", false, None, true)),
+            None,
+            None,
+            None,
+            Some(("PACT instrument", false, None, true)),
         ]
     );
-    // The clip's frames follow the tempo change: beat 4 at 120 BPM, then
-    // four beats at 240.
-    assert_eq!(view.clips[0].track, 2);
-    assert_eq!(view.bounds["two.1"], [96000, 144000]);
+    let keys = &view.tracks[1];
     assert_eq!(
-        view.miniatures["two.1"],
-        [(96000, 108000, 60), (96000, 108000, 64)]
-    );
-    assert_eq!(
-        view.tracks,
-        [PlaylistTrack {
-            number: 3,
-            name: "Loops".into(),
-            mute: true,
-            ..Default::default()
+        keys.sends,
+        [SendView {
+            bus: "verb".into(),
+            name: "Verb".into(),
+            gain: 0.5,
+            pre: true
         }]
     );
-    let mixer: Vec<_> = view
-        .mixer
+    assert_eq!(keys.strip.effects, [("warm".into(), "patch".into())]);
+    assert_eq!(keys.strip.slots.len(), 25);
+    assert_eq!(
+        keys.strip.slots[0],
+        Some(FxSlotView {
+            id: "warm".into(),
+            op: "patch".into(),
+            enabled: true,
+            mix: 1.
+        })
+    );
+    assert_eq!(view.tracks[5].cut_self, Some(2));
+    // A bus lists what plays into it, and Master every track into Master.
+    assert_eq!(view.tracks[2].strip.gain, 0.5);
+    assert_eq!(view.tracks[2].strip.inputs, ["kick", "keys"]);
+    assert_eq!(view.tracks[3].strip.inputs, ["keys"]);
+    assert!(view.tracks[4].strip.mute);
+    assert_eq!(view.master.gain, 0.9);
+    assert_eq!(view.master.inputs, ["drums", "verb", "loops", "lead"]);
+    // The clips' frames follow the tempo change: beat 4 at 120 BPM, then
+    // four beats at 240. The two Keys clips share their notes.
+    let clips: Vec<_> = view
+        .clips
         .iter()
-        .map(|m| (m.key.as_str(), m.name.as_str(), m.mute, m.channels.clone()))
+        .map(|c| (c.id.as_str(), c.track.as_str(), c.linked, c.notes, c.mute))
         .collect();
     assert_eq!(
-        mixer,
+        clips,
         [
-            ("backing", "Master", false, vec!["kick".to_owned()]),
-            ("2", "Insert 2", true, vec![]),
-            ("4", "Keys", false, vec!["keys".to_owned()]),
-            ("10", "Insert 10", false, vec![])
+            ("kick.1", "kick", false, 0, false),
+            ("two", "keys", true, 2, false),
+            ("copy", "keys", true, 2, true),
         ]
     );
-    assert_eq!(view.mixer[1].gain, 0.5);
-    assert_eq!(view.mixer[2].effects, [("warm".into(), "patch".into())]);
+    assert_eq!(view.clips[1].name, "Two");
+    assert_eq!(view.clips[1].length, 3840);
+    assert_eq!(view.bounds["two"], [96000, 144000]);
+    assert_eq!(view.bounds["copy"], [144000, 192000]);
+    assert_eq!(
+        view.miniatures["two"],
+        [(96000, 108000, 60), (96000, 108000, 64)]
+    );
     assert_eq!(
         view.markers,
         [Marker {
@@ -990,11 +970,9 @@ fn the_playlist_view_follows_the_tempo_map_and_fl_studios_model() -> Result<()> 
         [AudioClip {
             id: "loop".into(),
             take: "Kick".into(),
-            lane: 3,
-            insert: "2".into(),
+            track: "loops".into(),
             start: 0,
             end: 24000,
-            mute: true,
             speed: 1.,
             gain: 1.,
             ..Default::default()
@@ -1003,5 +981,39 @@ fn the_playlist_view_follows_the_tempo_map_and_fl_studios_model() -> Result<()> 
     // The desktop reads the same projection back.
     let read: PlaylistView = serde_json::from_value(serde_json::to_value(&view)?)?;
     assert_eq!(read, view);
+    Ok(())
+}
+
+#[test]
+fn song_projection_preserves_native_instrument_label() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let src = root.join("Keys.rs");
+    fs::write(&src, "caller-supplied test instrument")?;
+    let pin = hash(&src)?;
+    let path = root.join("native.phlp");
+    let view = music::project(
+        &path,
+        json!({
+            "op": "create",
+            "rate": 48000,
+            "files": {"Keys.rs": pin},
+            "score": {
+                "tempo": [[0, 120]],
+                "tracks": {"keys": {"kind": "instrument", "name": "Keys", "position": 0}},
+                "instruments": {"keys": {"op": "native", "source": "Keys.rs"}},
+                "playlist": {"samplers": {}, "patterns": {}, "placements": {}, "markers": {}}
+            }
+        }),
+    )?;
+    let projected = song(&path, &view)?;
+    assert_eq!(
+        projected["pages"]["tracks"][0]["instrument"]["label"], "Keys",
+        "song projection must preserve native instrument source stem as label"
+    );
+    assert_eq!(
+        projected["pages"]["tracks"][0]["instrument"]["missing"],
+        false
+    );
     Ok(())
 }

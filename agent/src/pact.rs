@@ -181,15 +181,16 @@ pub fn node_spec(
     Ok(spec)
 }
 
-/// Resolve `(collection, id, spec)` for either `channel` or `effect` in `cmd`.
+/// Resolve `(collection, id, spec)` for either `track` (an instrument track,
+/// whose instrument has the track's ID) or `effect` in `cmd`.
 fn resolve_target<'a>(score: &'a Value, cmd: &Value) -> Result<(&'static str, String, &'a Value)> {
-    let channel = cmd.get("channel").and_then(Value::as_str);
+    let track = cmd.get("track").and_then(Value::as_str);
     let effect = cmd.get("effect").and_then(Value::as_str);
-    match (channel, effect) {
+    match (track, effect) {
         (Some(id), None) => {
             let spec = score["instruments"]
                 .get(id)
-                .with_context(|| format!("Unknown instrument channel {id}"))?;
+                .with_context(|| format!("Track {id} has no plugin instrument"))?;
             Ok(("instruments", id.to_owned(), spec))
         }
         (None, Some(id)) => {
@@ -198,7 +199,7 @@ fn resolve_target<'a>(score: &'a Value, cmd: &Value) -> Result<(&'static str, St
                 .with_context(|| format!("Unknown effect {id}"))?;
             Ok(("effects", id.to_owned(), spec))
         }
-        _ => bail!("Specify either channel or effect"),
+        _ => bail!("Specify either track or effect"),
     }
 }
 
@@ -222,8 +223,9 @@ fn load_verified_bundle(root: &Path, view: &Value, spec: &Value) -> Result<Plugi
     pact::load_bundle(&full)
 }
 
-/// Inspect any PACT channel/effect in the open song OR probe a local CLAP/VST3
-/// plugin path, returning a unified OAC inspection document.
+/// Inspect any PACT instrument (by its track) or effect in the open song OR
+/// probe a local CLAP/VST3 plugin path, returning a unified OAC inspection
+/// document.
 pub fn inspect_op(root: Option<&Path>, view: Option<&Value>, cmd: &Value) -> Result<Value> {
     if let Some(raw_path) = cmd.get("plugin_path").and_then(Value::as_str) {
         let index = cmd.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -341,7 +343,8 @@ pub fn tool_edits(root: &Path, view: &Value, cmd: &Value) -> Result<(Value, Valu
     Ok((reply, next_state, edits))
 }
 
-/// Manage an agent OAC dynamic View on a PACT channel or effect:
+/// Manage an agent OAC dynamic View on a PACT instrument (by its track) or
+/// effect:
 /// - `clear: true`: clear any agent OAC View and return to the plugin's default UI
 ///   (its monolithic faceplate if present, otherwise Philoop's Stock UI).
 /// - `stock: true`: switch to Philoop's Stock UI (all parameters).
@@ -394,7 +397,7 @@ pub fn view_edits(root: &Path, view: &Value, cmd: &Value) -> Result<Vec<Value>> 
 pub fn ensure_instrument(bundle: &PluginBundle) -> Result<()> {
     ensure!(
         bundle.manifest.category == PluginCategory::Instrument,
-        "PACT core {:?} is {:?}, expected an instrument for add_channel",
+        "PACT core {:?} is {:?}, expected an instrument for an instrument track",
         bundle.manifest.name,
         bundle.manifest.category
     );
@@ -404,7 +407,7 @@ pub fn ensure_instrument(bundle: &PluginBundle) -> Result<()> {
 pub fn ensure_effect(bundle: &PluginBundle) -> Result<()> {
     ensure!(
         bundle.manifest.category != PluginCategory::Instrument,
-        "PACT core {:?} is an instrument; add it via add_channel instead of add_effect",
+        "PACT core {:?} is an instrument; put it on an instrument track (add_track or instrument) instead of add_effect",
         bundle.manifest.name
     );
     Ok(())

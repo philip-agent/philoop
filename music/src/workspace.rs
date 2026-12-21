@@ -12,8 +12,9 @@ pub(crate) mod reversal;
 pub use reversal::{advance_history, edit_history};
 mod revision;
 use layout::import;
-pub use layout::insert_channels;
+pub use layout::track_channels;
 use playback::listen;
+pub(crate) use playback::Wav;
 pub use playback::{render, write_stem};
 pub(crate) use revision::valid_hash;
 use revision::{check_files, view};
@@ -73,7 +74,7 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
             .context("invalid edit path")?;
         // Playlist maps are optional until the first row. Materialize just
         // that collection, so the inverse removes it again on Undo. Never
-        // fabricate a missing instrument, placement or event for a field edit.
+        // fabricate a missing instrument, clip or event for a field edit.
         if score["playlist"].is_object() && e.get("value").is_some() {
             let kind = path[0].as_str().unwrap();
             if (path.len() == 2 || (path.len() == 3 && kind == "tracks" && path[1] == "backing"))
@@ -89,13 +90,7 @@ fn apply(score: &mut Value, edits: &[Value]) -> Result<()> {
                 let map = path[1].as_str().unwrap();
                 if matches!(
                     map,
-                    "channels"
-                        | "samplers"
-                        | "patterns"
-                        | "placements"
-                        | "tracks"
-                        | "markers"
-                        | "panels"
+                    "samplers" | "patterns" | "placements" | "markers" | "panels"
                 ) && score[kind].get(map).is_none()
                 {
                     score[kind][map] = json!({});
@@ -835,7 +830,7 @@ fn change(path: &Path, r: &Value, registry: Registry, op: &str) -> Result<Value>
         };
         ensure!(
             reversing || v["score"].get("playlist").is_none() || raw.get("playlist").is_some(),
-            "Keep the Playlist. Remove individual placements or patterns instead."
+            "Keep the Playlist. Remove individual clips or tracks instead."
         );
         // A bypassed patch can still be compiled before accepting its source.
         if raw.get("playlist").is_some() {

@@ -190,7 +190,7 @@ fn bass_client(name: &str, request: &Value) -> Result<()> {
     let first = request["request"] == LOWER;
     let gain = if first { 0.55 } else { 0.3 };
     let changed = desk.request(
-        &json!({"op":"insert","token":opened["token"],"insert":1,"gain":gain}),
+        &json!({"op":"track","token":opened["token"],"track":"low","gain":gain}),
         false,
     )?;
     let new = desk.preview(changed["token"].as_str().unwrap(), &json!([0, 36000]))?;
@@ -663,24 +663,22 @@ fn main() -> Result<()> {
         &json!({"op":"new","path":song.join("main.phlp"),"playlist":true,"bpm":120}),
         false,
     )?;
-    // A bass Sampler on insert 1 with a one-note riff.
+    // A bass Sampler track with a one-note riff.
     let bass = root.join("Bass.wav");
     fixture::write_sound(&bass, "Bass")?;
     let added = d.request(
-        &json!({"op":"add_channel","token":original["token"],"file":bass,"id":"low","name":"Bass Synth"}),
+        &json!({"op":"add_track","token":original["token"],"kind":"instrument","file":bass,"id":"low","name":"Bass"}),
         false,
     )?;
     let v=d.request(&json!({"op":"arrange","token":added["token"],"edits":[
-        {"path":["tracks","1"],"value":{"name":"Bass"}},
-        {"path":["playlist","samplers","low","track"],"value":"1"},
-        {"path":["playlist","patterns","riff"],"value":{"name":"Bass","events":{"x":{"channel":"low","tick":0,"duration":240,"velocity":92,"pitch":38}}}},
-        {"path":["playlist","placements","p"],"value":{"pattern":"riff","tick":0,"track":1}}
+        {"path":["playlist","patterns","riff"],"value":{"name":"Bass","events":{"x":{"tick":0,"duration":240,"velocity":92,"pitch":38}}}},
+        {"path":["playlist","placements","riff"],"value":{"pattern":"riff","tick":0,"track":"low"}}
     ]}),false)?;
     let approved = song.join("main.phlp");
     fs::write(song.join("approved.json"), serde_json::to_vec(&approved)?)?;
     request["token"] = v["token"].clone();
     request["text"] = json!(LOWER);
-    request["track"] = json!("1");
+    request["track"] = json!("low");
     request.as_object_mut().unwrap().remove("frames");
     let plan = h.handle(&mut d, &request)?;
     h.handle(
@@ -701,8 +699,8 @@ fn main() -> Result<()> {
     h.handle(&mut d, &json!({"op":"cancel_harness"}))?;
     finish(&mut h, &mut d)?;
     let kept = d.request(&json!({"op":"inspect"}), false)?;
-    assert_eq!(kept["score"]["tracks"]["1"]["gain"], 0.55);
-    let hand=d.request(&json!({"op":"arrange","token":kept["token"],"edits":[{"path":["tracks","1","pan"],"value":0.25}]}),true)?;
+    assert_eq!(kept["score"]["tracks"]["low"]["gain"], 0.55);
+    let hand=d.request(&json!({"op":"arrange","token":kept["token"],"edits":[{"path":["tracks","low","pan"],"value":0.25}]}),true)?;
     request["token"] = hand["token"].clone();
     request["text"] = json!(RESUME);
     let plan = h.handle(&mut d, &request)?;
@@ -717,8 +715,8 @@ fn main() -> Result<()> {
     );
     let done = d.request(&json!({"op":"inspect"}), false)?;
     assert_eq!(
-        done["score"]["tracks"]["1"],
-        json!({"name":"Bass","gain":0.3,"pan":0.25})
+        done["score"]["tracks"]["low"],
+        json!({"kind":"instrument","name":"Bass","position":1,"gain":0.3,"pan":0.25})
     );
     fs::remove_file(exe("agy"))?;
     fs::remove_file(exe("codex"))?;

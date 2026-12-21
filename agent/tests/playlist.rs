@@ -1,8 +1,8 @@
 //! A single project, exercised through the same requests as the desktop.
-//! The test song follows FL Studio: the Kick, Snare, Hat, Keys, Pad, Bass
-//! and Pluck Samplers each play through inserts 1 to 7, and the Pocket and
-//! Glass patterns play on Playlist tracks 1 and 2 for eight bars of 96,000
-//! frames.
+//! The test song is laid out like a traditional DAW's: the Kick, Snare,
+//! Hat, Keys, Pad, Bass and Pluck Samplers each play on a track of their
+//! own into Master, and the drums and Keys play eight one-bar clips with
+//! notes of their own, bars of 96,000 frames.
 mod fixture;
 
 use anyhow::{Context, Result};
@@ -19,8 +19,17 @@ fn song(dir: &Path) -> Result<(Desk, Value)> {
     let v = desk.request(&json!({"op":"open","path":path}), false)?;
     Ok((desk, v))
 }
+/// A fixture sound written beside the song for a test that loads it.
+fn sound(dir: &Path, file: &str, name: &str) -> Result<std::path::PathBuf> {
+    let path = dir.join(file);
+    fixture::write_sound(&path, name)?;
+    Ok(path)
+}
 fn hear(desk: &Desk, v: &Value) -> Result<Vec<[f32; 2]>> {
     desk.preview(v["token"].as_str().unwrap(), &json!([0, 768000]))
+}
+fn bars(desk: &Desk, v: &Value, n: usize) -> Result<Vec<[f32; 2]>> {
+    desk.preview(v["token"].as_str().unwrap(), &json!([0, n * BAR]))
 }
 /// One operation on the current token.
 fn act(desk: &mut Desk, mut cmd: Value, v: &Value) -> Result<Value> {
@@ -33,9 +42,20 @@ fn reverse(desk: &mut Desk, v: &Value, target: &Value) -> Result<Value> {
         false,
     )
 }
-/// A note of a pattern as the score has it, with new fields.
-fn note(v: &Value, pattern: &str, id: &str, change: Value) -> Value {
-    let mut n = v["score"]["playlist"]["patterns"][pattern]["events"][id].clone();
+/// Operations in order, then the song after them.
+fn run(desk: &mut Desk, v: &Value, operations: Value) -> Result<Value> {
+    let done = desk.request(
+        &json!({"op":"sequence","token":v["token"],"operations":operations}),
+        false,
+    )?;
+    anyhow::ensure!(done.get("stopped").is_none(), "{done}");
+    desk.request(&json!({"op":"inspect"}), false)
+}
+/// A note of a clip as the score has it, with new fields.
+fn note(v: &Value, clip: &str, id: &str, change: Value) -> Value {
+    let list = &v["score"]["playlist"];
+    let pattern = list["placements"][clip]["pattern"].as_str().unwrap();
+    let mut n = list["patterns"][pattern]["events"][id].clone();
     for (key, value) in change.as_object().unwrap() {
         n[key] = value.clone();
     }
@@ -44,63 +64,80 @@ fn note(v: &Value, pattern: &str, id: &str, change: Value) -> Value {
 fn silent(audio: &[[f32; 2]]) -> bool {
     audio.iter().all(|f| *f == [0.; 2])
 }
+/// The same sound up to the rounding of a sum taken in another order, as
+/// when a track joins or leaves the mix.
+fn close(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| (x[0] - y[0]).abs() <= 2e-6 && (x[1] - y[1]).abs() <= 2e-6)
+}
+fn loud(audio: &[[f32; 2]]) -> bool {
+    audio.iter().any(|f| f[0].abs() > 0.001)
+}
 
 #[test]
-fn a_pattern_plays_its_channels_on_any_playlist_track() -> Result<()> {
+fn a_clip_plays_its_own_notes_and_a_linked_copy_shares_them() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let original = hear(&desk, &v)?;
-    // Playlist tracks are lanes for clips. A clip on another track sounds
-    // the same, as in FL Studio.
-    let moved = act(
+    // The last Keys clip moves past the end, and the song grows by a bar.
+    let later = act(
         &mut desk,
-        json!({"op":"move_clip","placement":"glass.8","track":5}),
+        json!({"op":"move_clip","clip":"keys.8","tick":30720}),
         &v,
     )?;
     assert_eq!(
-        moved["score"]["playlist"]["placements"]["glass.8"],
-        json!({"pattern":"glass","tick":26880,"track":5})
+        later["score"]["playlist"]["placements"]["keys.8"],
+        json!({"pattern":"keys.8","tick":30720,"track":"keys"})
     );
-    assert_eq!(hear(&desk, &moved)?, original);
-    // Later, past the End, the song grows by a bar.
-    let later = act(
-        &mut desk,
-        json!({"op":"move_clip","placement":"glass.8","tick":30720}),
-        &moved,
-    )?;
     assert_eq!(later["frames"], 9 * BAR);
-    let late = desk.preview(later["token"].as_str().unwrap(), &json!([0, 9 * BAR]))?;
+    let late = bars(&desk, &later, 9)?;
     assert_eq!(late[..7 * BAR], original[..7 * BAR]);
     assert_ne!(late[7 * BAR..8 * BAR], original[7 * BAR..]);
-    // A note changed in the pattern plays in every clip of it.
-    let lower = note(&v, "glass", "key0", json!({"pitch":57}));
+    // Each clip owns its notes: a softer snare in bar 1 leaves every other
+    // bar as it was.
+    let soft = note(&later, "snare.1", "snare-4", json!({"velocity":40}));
     let edited = act(
         &mut desk,
-        json!({"op":"notes","pattern":"glass","set":{"key0":lower}}),
+        json!({"op":"notes","clip":"snare.1","set":{"snare-4":soft}}),
         &later,
     )?;
-    let shared = desk.preview(edited["token"].as_str().unwrap(), &json!([0, 9 * BAR]))?;
-    assert_ne!(late[..BAR], shared[..BAR]);
-    assert_ne!(late[8 * BAR..], shared[8 * BAR..]);
-    // Keys sent straight to Master skips insert 4 and its Colour.
-    let routed = act(
+    let own = bars(&desk, &edited, 9)?;
+    assert_ne!(own[..BAR], late[..BAR]);
+    assert_eq!(own[BAR..], late[BAR..]);
+    // A linked copy right after bar 8's snare shares its notes.
+    let linked = act(
         &mut desk,
-        json!({"op":"channel","channel":"keys","insert":"master"}),
+        json!({"op":"duplicate_clip","clip":"snare.8","linked":true}),
         &edited,
     )?;
+    assert_eq!(linked["id"], "snare.9");
     assert_eq!(
-        routed["score"]["playlist"]["samplers"]["keys"]["track"],
-        "backing"
+        linked["score"]["playlist"]["placements"]["snare.9"],
+        json!({"pattern":"snare.8","tick":30720,"track":"snare"})
     );
+    let copied = bars(&desk, &linked, 9)?;
+    assert_eq!(copied[..8 * BAR], own[..8 * BAR]);
+    assert_ne!(copied[8 * BAR..], own[8 * BAR..]);
+    // An edit to either is heard in both.
+    let quiet = note(&linked, "snare.9", "snare-12", json!({"velocity":30}));
+    let shared = act(
+        &mut desk,
+        json!({"op":"notes","clip":"snare.9","set":{"snare-12":quiet}}),
+        &linked,
+    )?;
     assert_eq!(
-        routed["score"]["tracks"]["4"],
-        edited["score"]["tracks"]["4"]
+        shared["score"]["playlist"]["patterns"]["snare.8"]["events"]["snare-12"]["velocity"],
+        30
     );
-    let direct = desk.preview(routed["token"].as_str().unwrap(), &json!([0, 9 * BAR]))?;
-    assert_ne!(direct[..BAR], shared[..BAR]);
+    let both = bars(&desk, &shared, 9)?;
+    assert_eq!(both[..7 * BAR], copied[..7 * BAR]);
+    assert_ne!(both[7 * BAR..8 * BAR], copied[7 * BAR..8 * BAR]);
+    assert_ne!(both[8 * BAR..], copied[8 * BAR..]);
     // Every change reverses on its own.
-    let mut back = routed.clone();
-    for target in [&routed, &edited, &later, &moved] {
+    let mut back = shared.clone();
+    for target in [&shared, &linked, &edited, &later] {
         back = reverse(&mut desk, &back, target)?;
     }
     assert_eq!(back["score"]["playlist"], v["score"]["playlist"]);
@@ -110,30 +147,44 @@ fn a_pattern_plays_its_channels_on_any_playlist_track() -> Result<()> {
 }
 
 #[test]
-fn delete_a_pattern_with_every_clip() -> Result<()> {
+fn deleting_a_track_takes_its_clips_instrument_and_effects() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let original = hear(&desk, &v)?;
-    // Like FL Studio, deleting Glass takes all eight clips with it.
-    let deleted = act(
-        &mut desk,
-        json!({"op":"delete_pattern","pattern":"glass"}),
-        &v,
-    )?;
-    let list = &deleted["score"]["playlist"];
-    assert!(list["patterns"].get("glass").is_none());
-    let placements = list["placements"].as_object().unwrap();
-    assert!(placements.values().all(|p| p["pattern"] == "pocket"));
-    assert_eq!(placements.len(), 8);
+    let deleted = act(&mut desk, json!({"op":"delete_track","track":"keys"}), &v)?;
+    let score = &deleted["score"];
+    assert!(score["tracks"].get("keys").is_none());
+    assert!(score["playlist"]["samplers"].get("keys").is_none());
+    assert!(score["effects"].get("colour").is_none());
+    let list = &score["playlist"];
+    assert!(list["placements"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|p| p["track"] != "keys"));
+    assert!((1..=8).all(|n| list["patterns"].get(format!("keys.{n}")).is_none()));
+    // The tracks below it move up.
+    assert_eq!(score["tracks"]["pad"]["position"], 3);
     let without = hear(&desk, &deleted)?;
-    assert_ne!(original, without);
+    assert_ne!(without, original);
     // Undo brings it back with every clip.
     let back = reverse(&mut desk, &deleted, &deleted)?;
     assert_eq!(back["score"]["playlist"], v["score"]["playlist"]);
+    assert_eq!(back["score"]["tracks"], v["score"]["tracks"]);
+    assert_eq!(back["score"]["instruments"], v["score"]["instruments"]);
     assert_eq!(hear(&desk, &back)?, original);
-    // It sounds as if each clip had been deleted by hand, one edit each.
+    // Deleting each clip by hand, one edit each, leaves a silent track, as
+    // muting it does.
+    let muted = act(
+        &mut desk,
+        json!({"op":"track","track":"keys","mute":true}),
+        &back,
+    )?;
+    let quiet = hear(&desk, &muted)?;
+    assert!(close(&quiet, &without));
+    let back = reverse(&mut desk, &muted, &muted)?;
     let operations: Vec<Value> = (1..=8)
-        .map(|n| json!({"op":"delete_clip","placement":format!("glass.{n}")}))
+        .map(|n| json!({"op":"delete_clip","clip":format!("keys.{n}")}))
         .collect();
     let by_hand = desk.request(
         &json!({"op":"sequence","token":back["token"],"operations":operations}),
@@ -141,29 +192,43 @@ fn delete_a_pattern_with_every_clip() -> Result<()> {
     )?;
     assert_eq!(by_hand["receipts"].as_array().unwrap().len(), 8);
     let by_hand = desk.request(&json!({"op":"inspect"}), false)?;
-    assert!(by_hand["score"]["playlist"]["patterns"]["glass"].is_object());
-    assert_eq!(hear(&desk, &by_hand)?, without);
-    let unknown = act(
-        &mut desk,
-        json!({"op":"delete_pattern","pattern":"gone"}),
-        &by_hand,
-    );
-    assert!(format!("{:#}", unknown.unwrap_err()).contains("Unknown pattern"));
+    // A clip's notes go with it.
+    assert!(by_hand["score"]["playlist"]["patterns"]
+        .get("keys.1")
+        .is_none());
+    assert!(by_hand["score"]["tracks"]["keys"].is_object());
+    assert_eq!(hear(&desk, &by_hand)?, quiet);
+    for (track, reason) in [("gone", "Unknown track gone"), ("master", "Master")] {
+        let refused = act(
+            &mut desk,
+            json!({"op":"delete_track","track":track}),
+            &by_hand,
+        );
+        assert!(format!("{:#}", refused.unwrap_err()).contains(reason));
+    }
     Ok(())
 }
 
-/// An agent hears one pattern on its own, as FL Studio's pattern mode plays
-/// it, through the same shared session.
+/// An agent monitor loops a range of the song with `visits` and `repeat`,
+/// matching the shared session, and reports per-track meters.
 #[test]
-fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
+fn an_agent_monitor_loops_a_song_range_and_reports_track_meters() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let path = dir.path().join("song.phlp");
-    let refused = desk.request(
-        &json!({"op":"start_monitor","token":v["token"],"pattern":"glass","visits":[[0,4096]]}),
-        false,
-    );
-    assert!(format!("{:#}", refused.unwrap_err()).contains("Omit visits"));
+    for (cmd, reason) in [
+        (
+            json!({"op":"start_monitor","token":v["token"],"pattern":"kick.1"}),
+            "Unexpected field pattern",
+        ),
+        (
+            json!({"op":"start_monitor","token":v["token"],"clip":"kick.1"}),
+            "Unexpected field clip",
+        ),
+    ] {
+        let refused = desk.request(&cmd, false);
+        assert!(format!("{:#}", refused.unwrap_err()).contains(reason));
+    }
     let pulls = |desk: &mut Desk, m: &Value, passes: usize| -> Result<Vec<[f32; 2]>> {
         let mut heard: Vec<[f32; 2]> = vec![];
         let mut token = m["token"].clone();
@@ -176,33 +241,60 @@ fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
         }
         Ok(heard)
     };
+    // Solo Kick and loop bar 1: plays Kick alone on every pass and reports
+    // meters for every track and Master.
+    let whole = bars(&desk, &v, 1)?;
+    let solo_kick = act(&mut desk, json!({"op":"solo","tracks":["kick"]}), &v)?;
+    let alone = bars(&desk, &solo_kick, 1)?;
+    assert!(loud(&alone));
     let m = desk.request(
-        &json!({"op":"start_monitor","token":v["token"],"pattern":"glass"}),
+        &json!({"op":"start_monitor","token":solo_kick["token"],"visits":[[0,BAR]],"repeat":true}),
         false,
     )?;
-    // Two passes of the one-bar pattern.
+    let levels = m["levels"]["tracks"].as_object().unwrap();
+    let mut metered: Vec<&str> = levels.keys().map(String::as_str).collect();
+    metered.sort();
+    assert_eq!(
+        metered,
+        ["backing", "bass", "hat", "keys", "kick", "pad", "pluck", "snare"]
+    );
     let heard = pulls(&mut desk, &m, 2)?;
-    // The shared session's pattern mode, as the desktop will play it.
+    assert_eq!(heard[..BAR], alone[..]);
+    assert_eq!(heard[BAR..], alone[..]);
+    // Solo Keys and loop bar 1 through its Colour lowpass: matches Session.
+    let solo_keys = act(
+        &mut desk,
+        json!({"op":"solo","tracks":["keys"]}),
+        &solo_kick,
+    )?;
+    let m = desk.request(
+        &json!({"op":"start_monitor","token":solo_keys["token"],"visits":[[0,BAR]],"repeat":true}),
+        false,
+    )?;
+    let heard = pulls(&mut desk, &m, 2)?;
     let mut s =
         philoop_music::Session::open_native(&path, "check", philoop_music::Stop::default())?;
-    s.prepare_pattern(
-        "glass",
+    s.prepare(
         128,
         philoop_music::Output::Manual,
         philoop_music::Registry::default(),
     )?;
     let state = s.status();
-    s.command(json!({"op":"play","epoch":0,"repeat":true,"context":true,
-        "version":state["version"],"expected":state["token"]}))?;
-    let alone = s.pull(2 * BAR)?;
-    assert_eq!(heard, alone);
-    // It is Glass alone, never the whole song.
-    assert_ne!(heard[..BAR], hear(&desk, &v)?[..BAR]);
-    assert!(heard.iter().any(|x| x[0].abs() > 0.01));
-    // It plays through the normal mixer: with insert 4 muted, it is silent.
-    let muted = act(&mut desk, json!({"op":"insert","insert":4,"mute":true}), &v)?;
+    s.command(
+        json!({"op":"play","epoch":0,"visits":[[0,BAR]],"repeat":true,"context":true,
+        "version":state["version"],"expected":state["token"]}),
+    )?;
+    assert_eq!(heard, s.pull(2 * BAR)?);
+    assert_ne!(heard[..BAR], whole[..]);
+    assert!(loud(&heard));
+    // Muting Keys silences the looped range.
+    let muted = act(
+        &mut desk,
+        json!({"op":"track","track":"keys","mute":true}),
+        &solo_keys,
+    )?;
     let m = desk.request(
-        &json!({"op":"start_monitor","token":muted["token"],"pattern":"glass"}),
+        &json!({"op":"start_monitor","token":muted["token"],"visits":[[0,BAR]],"repeat":true}),
         false,
     )?;
     assert!(silent(&pulls(&mut desk, &m, 1)?));
@@ -210,113 +302,156 @@ fn an_agent_monitor_loops_one_pattern_through_the_mixer() -> Result<()> {
 }
 
 #[test]
-fn audio_lands_on_its_playlist_track_and_insert() -> Result<()> {
+fn audio_lands_on_an_audio_track() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let original = hear(&desk, &v)?;
     let wav = dir
         .path()
         .join(v["score"]["takes"]["Kick"].as_str().unwrap());
-    let error = format!(
-        "{:#}",
-        act(
-            &mut desk,
+    for (cmd, reason) in [
+        (
             json!({"op":"import","path":wav,"start":0,"lane":2}),
-            &v
-        )
-        .unwrap_err()
-    );
-    assert!(error.contains("Unexpected field lane"), "{error}");
-    // Like a drop on FL Studio's Playlist: on track 3, through insert 2.
+            "Unexpected field lane",
+        ),
+        (
+            json!({"op":"import","path":wav,"start":0,"insert":2}),
+            "Unexpected field insert",
+        ),
+        (
+            json!({"op":"import","path":wav,"start":0,"track":"keys"}),
+            "Audio clips go on audio tracks",
+        ),
+        (
+            json!({"op":"import","path":wav,"start":0,"track":"gone"}),
+            "Unknown track",
+        ),
+    ] {
+        let error = format!("{:#}", act(&mut desk, cmd, &v).unwrap_err());
+        assert!(error.contains(reason), "{error}");
+    }
+    // Like a drop below the last track: a new audio track at the end,
+    // named after the file, holding the clip.
     let onto = act(
         &mut desk,
-        json!({"op":"import","path":wav,"start":96000,"track":3,"insert":2}),
+        json!({"op":"import","path":wav,"start":96000}),
         &v,
     )?;
-    assert_eq!(onto["id"], "kick");
+    assert_eq!(
+        (onto["id"].clone(), onto["track"].clone()),
+        (json!("kick"), json!("kick-2"))
+    );
+    assert_eq!(
+        onto["score"]["tracks"]["kick-2"],
+        json!({"kind":"audio","name":"Kick","position":7})
+    );
     assert_eq!(
         onto["score"]["clips"]["kick"],
-        json!({"take":"Kick 2","span":[96000,115200],"lane":3,"track":"2"})
+        json!({"take":"Kick 2","span":[96000,115200],"track":"kick-2"})
     );
-    assert_eq!(onto["score"]["tracks"], v["score"]["tracks"]);
-    assert_ne!(hear(&desk, &onto)?, original);
-    // A muted Playlist track silences its audio clips too.
+    let with = hear(&desk, &onto)?;
+    assert_ne!(with, original);
+    assert_eq!(with[..BAR], original[..BAR]);
+    // Its fader carries it: muted, it is as if the clip were gone.
     let muted = act(
         &mut desk,
-        json!({"op":"arrange","edits":[{"path":["playlist","tracks","3"],"value":{"mute":true}}]}),
+        json!({"op":"track","track":"kick-2","mute":true}),
         &onto,
     )?;
-    assert_eq!(hear(&desk, &muted)?, original);
-    // Without a track or insert it lands on track 1 and plays into Master.
-    // An insert that never changed appears for it.
-    let first = act(
+    let quiet = hear(&desk, &muted)?;
+    assert!(close(&quiet, &original));
+    let gone = run(
         &mut desk,
-        json!({"op":"import","path":wav,"start":0}),
         &muted,
+        json!([
+            {"op":"track","track":"kick-2","mute":false},
+            {"op":"arrange","edits":[{"path":["clips","kick"]}]}
+        ]),
+    )?;
+    assert_eq!(hear(&desk, &gone)?, quiet);
+    let onto = reverse(&mut desk, &gone, &gone)?;
+    // A second recording lands on the track it names.
+    let second = act(
+        &mut desk,
+        json!({"op":"import","path":wav,"track":"kick-2"}),
+        &onto,
     )?;
     assert_eq!(
-        first["score"]["clips"]["kick-2"],
-        json!({"take":"Kick 3","span":[0,19200]})
+        (second["id"].clone(), second["track"].clone()),
+        (json!("kick-2"), json!("kick-2"))
     );
-    let fresh = act(
-        &mut desk,
-        json!({"op":"import","path":wav,"start":0,"insert":9}),
-        &first,
-    )?;
-    assert_eq!(fresh["score"]["tracks"]["9"], json!({}));
-    assert_eq!(fresh["score"]["clips"]["kick-3"]["track"], "9");
-    // Moving an audio clip is a score edit of its lane and insert.
+    assert_eq!(
+        second["score"]["clips"]["kick-2"],
+        json!({"take":"Kick 3","span":[0,19200],"track":"kick-2"})
+    );
+    // Moving an audio clip to another audio track is a score edit of its
+    // track. An instrument track refuses it.
+    let other = act(&mut desk, json!({"op":"add_track","kind":"audio"}), &second)?;
+    assert_eq!(other["id"], "audio-1");
+    assert_eq!(other["score"]["tracks"]["audio-1"]["name"], "Audio 1");
+    let there = hear(&desk, &other)?;
     let moved = act(
         &mut desk,
-        json!({"op":"arrange","edits":[
-            {"path":["clips","kick","lane"],"value":4},
-            {"path":["clips","kick","track"],"value":"9"}]}),
-        &fresh,
+        json!({"op":"arrange","edits":[{"path":["clips","kick","track"],"value":"audio-1"}]}),
+        &other,
     )?;
-    assert_eq!(moved["score"]["clips"]["kick"]["lane"], 4);
-    assert!(act(
+    assert!(close(&hear(&desk, &moved)?, &there));
+    let refused = act(
         &mut desk,
-        json!({"op":"import","path":wav,"start":0,"track":501}),
-        &moved
-    )
-    .is_err());
+        json!({"op":"arrange","edits":[{"path":["clips","kick","track"],"value":"keys"}]}),
+        &moved,
+    );
+    assert!(format!("{:#}", refused.unwrap_err()).contains("needs an audio track"));
     Ok(())
 }
 
 #[test]
-fn a_shared_pattern_and_a_unique_ending_survive_reopen() -> Result<()> {
+fn a_linked_copy_and_its_unlinked_ending_survive_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     assert_eq!(v["score"]["clips"], json!({}));
     assert_eq!(v["score"]["notes"], json!({}));
     let original = hear(&desk, &v)?;
-    let fill = json!({"channel":"snare","tick":1920,"duration":240,"pitch":60,"velocity":110});
+    // The last bar's snare becomes a linked copy of the first's. Their
+    // notes are the same, so it sounds the same.
+    let linked = run(
+        &mut desk,
+        &v,
+        json!([
+            {"op":"delete_clip","clip":"snare.8"},
+            {"op":"duplicate_clip","clip":"snare.1","linked":true,"tick":26880,"id":"ending"}
+        ]),
+    )?;
+    assert_eq!(
+        linked["score"]["playlist"]["placements"]["ending"]["pattern"],
+        "snare.1"
+    );
+    assert_eq!(hear(&desk, &linked)?, original);
+    let fill = json!({"tick":1920,"duration":240,"pitch":60,"velocity":110});
     let a = act(
         &mut desk,
-        json!({"op":"notes","pattern":"pocket","set":{"fill":fill}}),
-        &v,
+        json!({"op":"notes","clip":"snare.1","set":{"fill":fill}}),
+        &linked,
     )?;
     let shared = hear(&desk, &a)?;
     for bar in 0..8 {
         let at = bar * BAR + 48000;
-        assert_ne!(original[at..at + 500], shared[at..at + 500]);
+        let changed = original[at..at + 500] != shared[at..at + 500];
+        assert_eq!(changed, bar == 0 || bar == 7, "bar {}", bar + 1);
     }
     // A stale token changes nothing.
     let stale = act(
         &mut desk,
-        json!({"op":"make_unique","placement":"pocket.8","id":"ending"}),
-        &v,
+        json!({"op":"unlink_clip","clip":"ending"}),
+        &linked,
     );
     assert!(stale.is_err());
-    // Make unique gives the last clip its own copy. It sounds the same.
-    let b = act(
-        &mut desk,
-        json!({"op":"make_unique","placement":"pocket.8","id":"ending"}),
-        &a,
-    )?;
+    // Unlink gives the last clip notes of its own. It sounds the same.
+    let b = act(&mut desk, json!({"op":"unlink_clip","clip":"ending"}), &a)?;
+    assert_eq!(b["id"], "ending");
     assert_eq!(
-        b["score"]["playlist"]["patterns"]["ending"]["name"],
-        "Pocket #2"
+        b["score"]["playlist"]["patterns"]["ending"]["events"],
+        a["score"]["playlist"]["patterns"]["snare.1"]["events"]
     );
     assert_eq!(shared, hear(&desk, &b)?);
     // Its fill moves alone. Markers count ticks.
@@ -324,7 +459,7 @@ fn a_shared_pattern_and_a_unique_ending_survive_reopen() -> Result<()> {
     let moves = act(
         &mut desk,
         json!({"op":"sequence","operations":[
-            {"op":"notes","pattern":"ending","set":{"fill":later}},
+            {"op":"notes","clip":"ending","set":{"fill":later}},
             {"op":"arrange","edits":[{"path":["playlist","markers","Turn"],"value":28800}]}
         ]}),
         &b,
@@ -359,7 +494,7 @@ fn a_shared_pattern_and_a_unique_ending_survive_reopen() -> Result<()> {
 }
 
 #[test]
-fn undo_keeps_a_peers_other_hit_in_a_shared_pattern() -> Result<()> {
+fn undo_keeps_a_peers_other_note_in_a_clip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut first, start) = song(dir.path())?;
     let mut peer = Desk::default();
@@ -368,19 +503,19 @@ fn undo_keeps_a_peers_other_hit_in_a_shared_pattern() -> Result<()> {
         false,
     )?;
     let edit = |v: &Value, key: &str, velocity: u8| {
-        json!({"op":"notes","token":v["token"],"pattern":"pocket",
-            "set":{key:note(v, "pocket", key, json!({"velocity":velocity}))}})
+        json!({"op":"notes","token":v["token"],"clip":"keys.1",
+            "set":{key:note(v, "keys.1", key, json!({"velocity":velocity}))}})
     };
-    let kick = first.request(&edit(&start, "kick-0", 42), false)?;
-    let snare = peer.request(&edit(&kick, "snare-4", 87), false)?;
+    let low = first.request(&edit(&start, "key0", 42), false)?;
+    let answer = peer.request(&edit(&low, "key4", 87), false)?;
     let undo = first.request(
-        &json!({"op":"reverse_edit","token":snare["token"],"target":kick["token"]}),
+        &json!({"op":"reverse_edit","token":answer["token"],"target":low["token"]}),
         false,
     )?;
-    let hits = &undo["score"]["playlist"]["patterns"]["pocket"]["events"];
-    assert_eq!(hits["kick-0"]["velocity"], 105);
-    assert_eq!(hits["snare-4"]["velocity"], 87);
-    let changed = peer.request(&edit(&undo, "kick-0", 78), false)?;
+    let notes = &undo["score"]["playlist"]["patterns"]["keys.1"]["events"];
+    assert_eq!(notes["key0"]["velocity"], 75);
+    assert_eq!(notes["key4"]["velocity"], 87);
+    let changed = peer.request(&edit(&undo, "key0", 78), false)?;
     assert!(first
         .request(
             &json!({"op":"reverse_edit","token":changed["token"],"target":undo["token"]}),
@@ -400,8 +535,9 @@ fn waveform_edits_keep_independent_beat_and_frame_endpoints() -> Result<()> {
     let (mut desk, song) = song(dir.path())?;
     let clips = desk.request(
         &json!({"op":"arrange","token":song["token"],"edits":[
-            {"path":["clips","beats"],"value":{"take":"Kick","span":[{"beat":1},{"beat":2}]}},
-            {"path":["clips","mixed"],"value":{"take":"Snare","span":[12000,{"beat":1}]}}
+            {"path":["tracks","loops"],"value":{"kind":"audio","name":"Loops","position":7}},
+            {"path":["clips","beats"],"value":{"take":"Kick","track":"loops","span":[{"beat":1},{"beat":2}]}},
+            {"path":["clips","mixed"],"value":{"take":"Snare","track":"loops","span":[12000,{"beat":1}]}}
         ]}),
         false,
     )?;
@@ -439,21 +575,23 @@ fn streaming_limits_are_checked_in_both_edit_orders() -> Result<()> {
         &wav,
         philoop_agent::listen::wav(48000, &vec![[0.05, 0.03]; 288000], true)?,
     )?;
-    // The Hat Sampler plays its whole sample for each note.
+    // The Hat Sampler plays its whole sample for each note, in each of its
+    // eight clips.
     let hits = |token: &Value, count: usize| {
         let events = (0..count)
             .map(|i| {
                 (
                     format!("hat{i}"),
-                    json!({"channel":"hat","pitch":60,"tick":192*i,"duration":120,"velocity":90}),
+                    json!({"pitch":60,"tick":192*i,"duration":120,"velocity":90}),
                 )
             })
             .collect::<serde_json::Map<_, _>>();
-        json!({"op":"arrange","token":token,"edits":[
-            {"path":["playlist","patterns","pocket","events"],"value":events}
-        ]})
+        let edits: Vec<Value> = (1..=8)
+            .map(|n| json!({"path":["playlist","patterns",format!("hat.{n}"),"events"],"value":events}))
+            .collect();
+        json!({"op":"arrange","token":token,"edits":edits})
     };
-    let load = |token: &Value| json!({"op":"load_sample","token":token,"channel":"hat","file":wav});
+    let load = |token: &Value| json!({"op":"load_sample","token":token,"track":"hat","file":wav});
     let refuse = |desk: &mut Desk, cmd: Value| -> Result<()> {
         let err = desk.request(&cmd, false).unwrap_err();
         assert!(
@@ -480,20 +618,49 @@ fn streaming_limits_are_checked_in_both_edit_orders() -> Result<()> {
 fn playlist_refuses_destructive_or_unplayable_edits() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, state) = song(dir.path())?;
-    for (edit, reason) in [
-        (json!({"path":["playlist"]}), "Keep the Playlist"),
+    let loops =
+        json!({"path":["tracks","loops"],"value":{"kind":"audio","name":"Loops","position":7}});
+    for (edits, reason) in [
+        (json!([{"path":["playlist"]}]), "Keep the Playlist"),
         (
-            json!({"path":["clips","extra"],"value":{"take":"Kick","span":[0,12000],"gain":1e100}}),
+            json!([loops, {"path":["clips","extra"],"value":{"take":"Kick","track":"loops","span":[0,12000],"gain":1e100}}]),
             "Clip gain",
         ),
         (
-            json!({"path":["playlist","channels","keys"]}),
-            "needs a channel",
+            json!([{"path":["clips","extra"],"value":{"take":"Kick","span":[0,12000]}}]),
+            "needs an audio track",
+        ),
+        (
+            json!([{"path":["playlist","samplers","keys"]}]),
+            "needs one instrument or Sampler",
+        ),
+        (
+            json!([{"path":["tracks","keys","kind"],"value":"bus"}]),
+            "Only an instrument track",
+        ),
+        (
+            json!([
+                {"path":["tracks","a"],"value":{"kind":"bus","name":"A","position":7,"output":"b"}},
+                {"path":["tracks","b"],"value":{"kind":"bus","name":"B","position":8,"sends":{"a":0.0}}}
+            ]),
+            "feedback loop",
+        ),
+        (
+            json!([{"path":["tracks","kick","output"],"value":"keys"}]),
+            "isn't a bus",
+        ),
+        (
+            json!([{"path":["tracks","kick","position"],"value":1}]),
+            "share position",
+        ),
+        (
+            json!([{"path":["playlist","channels"],"value":{}}]),
+            "earlier Playlist",
         ),
     ] {
         let err = desk
             .request(
-                &json!({"op":"arrange","edits":[edit],"token":state["token"]}),
+                &json!({"op":"arrange","edits":edits,"token":state["token"]}),
                 false,
             )
             .unwrap_err();
@@ -530,10 +697,10 @@ fn inactive_patch_edits_cannot_break_a_reconnect() -> Result<()> {
         Ok(())
     };
     reject(&mut desk, &live, "cycle")?;
-    // Bypassed on insert 4, the Colour patch is still checked before an edit.
+    // Bypassed on Keys, the Colour patch is still checked before an edit.
     let route = |state: &Value, effects: Value| {
         json!({"op":"arrange","token":state["token"],
-        "edits":[{"path":["tracks","4","effects"],"value":effects}]})
+        "edits":[{"path":["tracks","keys","effects"],"value":effects}]})
     };
     let bypassed = desk.request(&route(&live, json!([])), false)?;
     assert_ne!(hear(&desk, &bypassed)?, original);
@@ -544,7 +711,7 @@ fn inactive_patch_edits_cannot_break_a_reconnect() -> Result<()> {
 }
 
 #[test]
-fn invalid_pattern_is_atomic() -> Result<()> {
+fn invalid_clip_notes_are_atomic() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     for (field, value) in [
@@ -553,21 +720,18 @@ fn invalid_pattern_is_atomic() -> Result<()> {
         ("patterns", json!({})),
         ("track", json!(1)),
         ("length", json!(3840)),
+        ("length_steps", json!(16)),
         ("name", json!(" ")),
         (
             "events",
-            json!({"bad":{"channel":"kick","tick":2,"pitch":111,"velocity":0,"duration":500}}),
+            json!({"bad":{"tick":2,"pitch":111,"velocity":0,"duration":500}}),
         ),
         (
             "events",
-            json!({"bare":{"tick":0,"pitch":60,"velocity":90,"duration":240}}),
-        ),
-        (
-            "events",
-            json!({"lost":{"channel":"gone","tick":0,"pitch":60,"velocity":90,"duration":240}}),
+            json!({"named":{"channel":"kick","tick":0,"pitch":60,"velocity":90,"duration":240}}),
         ),
     ] {
-        let result=desk.request(&json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","patterns","pocket",field],"value":value}]}),false);
+        let result=desk.request(&json!({"op":"arrange","token":v["token"],"edits":[{"path":["playlist","patterns","kick.1",field],"value":value}]}),false);
         assert!(result.is_err(), "{field} {value}");
     }
     assert_eq!(
@@ -578,7 +742,7 @@ fn invalid_pattern_is_atomic() -> Result<()> {
 }
 
 #[test]
-fn automation_and_nested_undo_on_an_insert_effect() -> Result<()> {
+fn automation_and_nested_undo_on_a_track_effect() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let before = hear(&desk, &v)?;
@@ -611,10 +775,10 @@ fn automation_and_nested_undo_on_an_insert_effect() -> Result<()> {
 fn markers_leave_tails_intact() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
-    let pickup = json!({"channel":"snare","tick":3839,"duration":120,"pitch":60,"velocity":127});
+    let pickup = json!({"tick":3839,"duration":120,"pitch":60,"velocity":127});
     let a = act(
         &mut desk,
-        json!({"op":"notes","pattern":"pocket","set":{"pickup":pickup}}),
+        json!({"op":"notes","clip":"snare.1","set":{"pickup":pickup}}),
         &v,
     )?;
     let before = hear(&desk, &a)?;
@@ -695,8 +859,6 @@ fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
         &wav,
         philoop_agent::listen::wav(48000, &[[0.5; 2]; 4800], false)?,
     )?;
-    let kick = dir.path().join("Kick.wav");
-    fixture::write_sound(&kick, "Kick")?;
     // FL Studio's empty project needs no takes or clips at all.
     let a = act(
         &mut desk,
@@ -705,8 +867,9 @@ fn first_audio_rows_on_a_minimal_playlist() -> Result<()> {
     )?;
     assert!(a["score"].get("clips").is_none() && a["score"].get("takes").is_none());
     for cmd in [
-        json!({"op":"load_sample","channel":"sampler","file":wav}),
-        json!({"op":"add_channel","file":kick}),
+        json!({"op":"load_sample","track":"sampler","file":wav}),
+        json!({"op":"add_track","kind":"instrument","file":sound(dir.path(), "Kick.wav", "Kick")?}),
+        json!({"op":"instrument","track":"sampler","file":wav}),
         json!({"op":"import","path":wav,"start":1000}),
     ] {
         let now = desk.request(&json!({"op":"inspect"}), false)?;
@@ -723,7 +886,7 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
     let path = desk.path()?.to_owned();
-    let selection = json!({"pattern":"pocket","event":"snare-4","placement":"pocket.8"});
+    let selection = json!({"clip":"snare.8","events":["snare-4"]});
     let request = philoop_agent::harness::task(
         &path,
         &v,
@@ -731,13 +894,14 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
     )?;
     philoop_agent::harness::verify_request(&path, &request)?;
     let old = hear(&desk, &v)?;
-    // FL Studio's way to change one clip: Make unique, then edit its notes.
-    let soft = note(&v, "pocket", "snare-4", json!({"velocity":39}));
+    // The last clip's notes are its own, so the softer hit is heard there
+    // alone.
+    let soft = note(&v, "snare.8", "snare-4", json!({"velocity":39}));
     let done = act(
         &mut desk,
         json!({"op":"sequence","operations":[
-            {"op":"make_unique","placement":request["selection"]["placement"],"id":"ending"},
-            {"op":"notes","pattern":"ending","set":{"snare-4":soft}}
+            {"op":"notes","clip":request["selection"]["clip"],"set":{"snare-4":soft}},
+            {"op":"clip","clip":"snare.8","name":"Ending"}
         ]}),
         &v,
     )?;
@@ -749,15 +913,13 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
     assert!(old[696000..708000] != changed[696000..708000]);
     assert!(old[708000..] == changed[708000..]);
     // Undo and redo each gesture after reopening.
-    let mut after_unique = v["score"].clone();
-    after_unique["playlist"]["patterns"]["ending"] =
-        json!({"name":"Pocket #2","events":v["score"]["playlist"]["patterns"]["pocket"]["events"]});
-    after_unique["playlist"]["placements"]["pocket.8"]["pattern"] = json!("ending");
+    let mut softer = v["score"].clone();
+    softer["playlist"]["patterns"]["snare.8"]["events"]["snare-4"]["velocity"] = json!(39);
     let mut current = change.clone();
     for (stack, expected) in [
-        (0, &after_unique),
+        (0, &softer),
         (0, &v["score"]),
-        (1, &after_unique),
+        (1, &softer),
         (1, &change["score"]),
     ] {
         desk = Desk::default();
@@ -774,84 +936,99 @@ fn a_scoped_snare_and_a_shared_choice_survive_reopen() -> Result<()> {
         )?;
         assert_eq!(current["score"], *expected);
     }
-    // A shared change and a fader in one sequence, each its own receipt.
-    let shared = note(&v, "pocket", "snare-4", json!({"velocity":39}));
+    // A choice shared by linked copies and a fader in one sequence, each
+    // its own receipt. Bar 7's snare becomes a linked copy of bar 6's.
+    let shared = note(&v, "snare.6", "snare-4", json!({"velocity":39}));
     let done = desk.request(
         &json!({"op":"sequence","token":current["token"],"operations":[
-            {"op":"notes","pattern":"pocket","set":{"snare-4":shared}},
-            {"op":"insert","insert":"master","gain":0.6}
+            {"op":"delete_clip","clip":"snare.7"},
+            {"op":"duplicate_clip","clip":"snare.6","linked":true,"id":"snare.7"},
+            {"op":"notes","clip":"snare.7","set":{"snare-4":shared}},
+            {"op":"track","track":"master","gain":0.6}
         ]}),
         false,
     )?;
-    assert_eq!(done["receipts"].as_array().unwrap().len(), 2);
+    assert_eq!(done["receipts"].as_array().unwrap().len(), 4);
+    assert_eq!(done["outcomes"][1]["id"], "snare.7");
     let undone = desk.request(
-        &json!({"op":"reverse_edit","token":done["token"],"target":done["receipts"][1]}),
+        &json!({"op":"reverse_edit","token":done["token"],"target":done["receipts"][3]}),
         false,
     )?;
     let all = hear(&desk, &undone)?;
-    for bar in 0..7 {
-        let start = bar * BAR + 24000;
-        assert!(all[start..start + 512] != old[start..start + 512]);
+    for bar in 0..8 {
+        let at = bar * BAR + 24000;
+        let soft = all[at..at + 512] != old[at..at + 512];
+        assert_eq!(soft, bar == 5 || bar == 6 || bar == 7, "bar {}", bar + 1);
     }
     Ok(())
 }
 
 #[test]
-fn selective_undo_keeps_a_unique_clips_own_notes() -> Result<()> {
-    for unique in [false, true] {
+fn selective_undo_keeps_an_unlinked_copys_own_notes() -> Result<()> {
+    for unlink in [false, true] {
         let dir = tempfile::tempdir()?;
-        let (mut desk, base) = song(dir.path())?;
-        let soft = note(&base, "pocket", "kick-0", json!({"velocity":18}));
+        let (mut desk, start) = song(dir.path())?;
+        // Bar 8's kick plays bar 1's notes.
+        let base = run(
+            &mut desk,
+            &start,
+            json!([
+                {"op":"delete_clip","clip":"kick.8"},
+                {"op":"duplicate_clip","clip":"kick.1","linked":true,"tick":26880,"id":"kick.8"}
+            ]),
+        )?;
+        let soft = note(&base, "kick.1", "kick-0", json!({"velocity":18}));
         let kick = act(
             &mut desk,
-            json!({"op":"notes","pattern":"pocket","set":{"kick-0":soft}}),
+            json!({"op":"notes","clip":"kick.1","set":{"kick-0":soft}}),
             &base,
         )?;
-        let next = if unique {
+        let next = if unlink {
             act(
                 &mut desk,
-                json!({"op":"make_unique","placement":"pocket.8","id":"ending"}),
+                json!({"op":"unlink_clip","clip":"kick.8"}),
                 &kick,
             )?
         } else {
-            let snare = note(&base, "pocket", "snare-4", json!({"velocity":41}));
+            let snare = note(&base, "snare.1", "snare-4", json!({"velocity":41}));
             act(
                 &mut desk,
-                json!({"op":"notes","pattern":"pocket","set":{"snare-4":snare}}),
+                json!({"op":"notes","clip":"snare.1","set":{"snare-4":snare}}),
                 &kick,
             )?
         };
         let mix = act(
             &mut desk,
-            json!({"op":"insert","insert":1,"gain":0.39}),
+            json!({"op":"track","track":"kick","gain":0.39}),
             &next,
         )?;
         let undo = reverse(&mut desk, &mix, &kick)?;
         let list = &undo["score"]["playlist"];
-        // The shared kick returns. A unique copy keeps the kick it was made
-        // with, and the fader stays.
+        // The shared kick returns. An unlinked copy keeps the kick it was
+        // given, and the fader stays.
         assert_eq!(
-            list["patterns"]["pocket"]["events"]["kick-0"]["velocity"],
+            list["patterns"]["kick.1"]["events"]["kick-0"]["velocity"],
             105
         );
-        let last = list["placements"]["pocket.8"]["pattern"].as_str().unwrap();
+        let last = list["placements"]["kick.8"]["pattern"].as_str().unwrap();
+        assert_eq!(last, if unlink { "kick.8" } else { "kick.1" });
         assert_eq!(
             list["patterns"][last]["events"]["kick-0"]["velocity"],
-            if unique { 18 } else { 105 }
+            if unlink { 18 } else { 105 }
         );
-        if !unique {
+        if !unlink {
             assert_eq!(
-                list["patterns"]["pocket"]["events"]["snare-4"]["velocity"],
+                list["patterns"]["snare.1"]["events"]["snare-4"]["velocity"],
                 41
             );
         }
-        assert_eq!(undo["score"]["tracks"]["1"]["gain"], 0.39);
+        assert_eq!(undo["score"]["tracks"]["kick"]["gain"], 0.39);
     }
     Ok(())
 }
 
 #[test]
-fn four_bar_chord_on_eighth_repeat() -> Result<()> {
+fn a_chord_in_the_last_of_eight_linked_clips() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("song.phlp");
     let mut desk = Desk::default();
@@ -859,21 +1036,24 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
         false,
     )?;
-    let bass = dir.path().join("Sub Bass.wav");
-    fixture::write_sound(&bass, "Bass")?;
-    let v = act(&mut desk, json!({"op":"add_channel","file":bass}), &v)?;
+    let v = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"instrument","file":sound(dir.path(), "Sub Bass.wav", "Bass")?}),
+        &v,
+    )?;
+    // Eight linked copies of one answer, every four bars.
     let mut edits = vec![
         json!({"path":["playlist","patterns","bass"],"value":{"name":"Answer","events":{
-        "a":{"channel":"sub-bass","tick":0,"duration":960,"velocity":88,"pitch":36},
-        "b":{"channel":"sub-bass","tick":0,"duration":960,"velocity":74,"pitch":43},
-        "c":{"channel":"sub-bass","tick":7680,"duration":960,"velocity":90,"pitch":40}
+        "a":{"tick":0,"duration":960,"velocity":88,"pitch":36},
+        "b":{"tick":0,"duration":960,"velocity":74,"pitch":43},
+        "c":{"tick":7680,"duration":960,"velocity":90,"pitch":40}
         }}}),
     ];
     for i in 0..8 {
-        edits.push(json!({"path":["playlist","placements",format!("bar{i}")],"value":{"pattern":"bass","tick":i*15360,"track":1}}));
+        edits.push(json!({"path":["playlist","placements",format!("bar{i}")],"value":{"pattern":"bass","tick":i*15360,"track":"sub-bass"}}));
     }
     let v = act(&mut desk, json!({"op":"arrange","edits":edits}), &v)?;
-    let scope = json!({"pattern":"bass","placement":"bar7","event":"a","events":["a","b"]});
+    let scope = json!({"clip":"bar7","events":["a","b"]});
     let task = philoop_agent::harness::task(
         &path,
         &v,
@@ -883,18 +1063,18 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     let listen =
         |d: &Desk, s: &Value| d.preview(s["token"].as_str().unwrap(), &json!([0, 3072000]));
     let old = listen(&desk, &v)?;
-    // Make the last clip unique, then soften its chord and pan it left.
-    let quiet = |id: &str| note(&v, "bass", id, json!({"velocity":42,"pan":-100}));
+    // Unlink the last clip, then soften its chord and pan it left.
+    let quiet = |id: &str| note(&v, "bar7", id, json!({"velocity":42,"pan":-100}));
     let done = act(
         &mut desk,
         json!({"op":"sequence","operations":[
-            {"op":"make_unique","placement":task["selection"]["placement"]},
-            {"op":"notes","pattern":"answer-2","set":{"a":quiet("a"),"b":quiet("b")}}
+            {"op":"unlink_clip","clip":task["selection"]["clip"]},
+            {"op":"notes","clip":"bar7","set":{"a":quiet("a"),"b":quiet("b")}}
         ]}),
         &v,
     )?;
     let receipts = done["receipts"].as_array().unwrap().clone();
-    assert_eq!(done["outcomes"][0]["id"], "answer-2");
+    assert_eq!(done["outcomes"][0]["id"], "bar7");
     let changed = desk.request(&json!({"op":"inspect"}), false)?;
     let after = listen(&desk, &changed)?;
     let start = 7 * 384000;
@@ -904,7 +1084,7 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
     assert!(old[start + 192000..] == after[start + 192000..]);
     let list = &changed["score"]["playlist"];
     let last = list["placements"]["bar7"]["pattern"].as_str().unwrap();
-    assert_eq!(last, "answer-2");
+    assert_eq!(last, "bar7");
     for id in ["a", "b"] {
         assert_eq!(list["patterns"][last]["events"][id]["velocity"], 42);
     }
@@ -922,10 +1102,10 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
         )?;
     }
     assert_eq!(restored["score"], v["score"]);
-    // Softened in the pattern, every clip plays it.
-    let soft = |id: &str| note(&v, "bass", id, json!({"velocity":42}));
+    // Softened in one linked copy, every copy plays it.
+    let soft = |id: &str| note(&v, "bar0", id, json!({"velocity":42}));
     let shared = fresh.request(
-        &json!({"op":"notes","pattern":"bass","set":{"a":soft("a"),"b":soft("b")},"token":restored["token"]}),
+        &json!({"op":"notes","clip":"bar0","set":{"a":soft("a"),"b":soft("b")},"token":restored["token"]}),
         false,
     )?;
     let all = listen(&fresh, &shared)?;
@@ -938,9 +1118,8 @@ fn four_bar_chord_on_eighth_repeat() -> Result<()> {
 
 #[test]
 fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
-    // A Sampler repitched two octaves down on insert 6, and one at C5 on
-    // insert 1.
-    for (sound, insert, pitch) in [("Bass", "6", 36), ("Kick", "1", 60)] {
+    // A Sampler repitched two octaves down, and one at C5.
+    for (name, pitch) in [("Bass", 36), ("Kick", 60)] {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("song.phlp");
         let mut d = Desk::default();
@@ -948,27 +1127,21 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
             &json!({"op":"new","playlist":true,"path":path,"bpm":120}),
             false,
         )?;
-        let file = dir.path().join(format!("{sound}.wav"));
-        fixture::write_sound(&file, sound)?;
         let added = act(
             &mut d,
-            json!({"op":"add_channel","file":file,"id":"part"}),
+            json!({"op":"add_track","kind":"instrument","id":"part",
+                "file":sound(dir.path(), &format!("{name}.wav"), name)?}),
             &new,
         )?;
-        let routed = act(
+        let clip = act(
             &mut d,
-            json!({"op":"channel","channel":"part","insert":insert}),
+            json!({"op":"add_clip","track":"part","tick":0,"id":"p"}),
             &added,
-        )?;
-        let notes = act(
-            &mut d,
-            json!({"op":"notes","pattern":"pattern-1","set":{"n":{"channel":"part","tick":0,"duration":1920,"pitch":pitch,"velocity":86}}}),
-            &routed,
         )?;
         let initial = act(
             &mut d,
-            json!({"op":"place","pattern":"pattern-1","track":1,"tick":0,"id":"p"}),
-            &notes,
+            json!({"op":"notes","clip":"p","set":{"n":{"tick":0,"duration":1920,"pitch":pitch,"velocity":86}}}),
+            &clip,
         )?;
         let prepare = |v: &Value, name: &str| {
             philoop_music::project_with_registry(
@@ -983,7 +1156,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
                     &path,
                     json!({"op":op,"expected":v["token"],"bank":b,"visits":[[0,8192]]}),
                 );
-                assert_eq!(r.is_ok(), valid, "{sound} {op} {r:?}");
+                assert_eq!(r.is_ok(), valid, "{name} {op} {r:?}");
             }
         };
         let before = prepare(&initial, "center.wav")?;
@@ -991,10 +1164,10 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
         assert!(center.iter().any(|f| f[0].abs() > 0.001));
         let mut v = initial.clone();
         for pan in [-100, 35] {
-            let panned = note(&initial, "pattern-1", "n", json!({"pan":pan}));
+            let panned = note(&initial, "p", "n", json!({"pan":pan}));
             v = act(
                 &mut d,
-                json!({"op":"notes","pattern":"pattern-1","set":{"n":panned}}),
+                json!({"op":"notes","clip":"p","set":{"n":panned}}),
                 &v,
             )?;
             d = Desk::default();
@@ -1008,9 +1181,9 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
                 .as_object()
                 .unwrap()
                 .keys()
-                .position(|k| k == insert)
+                .position(|k| k == "part")
                 .unwrap();
-            let gain = bank["controls"][insert]["gain"].as_f64().unwrap() as f32;
+            let gain = bank["controls"]["part"]["gain"].as_f64().unwrap() as f32;
             let data = wav.samples::<f32>().collect::<Result<Vec<_>, _>>()?;
             let audio = d.preview(opened["token"].as_str().unwrap(), &json!([0, 8192]))?;
             let sides = philoop_music::mixer::PanLaw::Circular.balance(f64::from(pan) / 100.);
@@ -1023,7 +1196,7 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
                     assert!((stereo[i] - frame[ix + i] * gain).abs() < 0.000001);
                 }
             }
-            let mixed=d.request(&json!({"op":"arrange","token":opened["token"],"edits":[{"path":["tracks",insert,"gain"],"value":0.37},{"path":["playlist","markers","Check"],"value":0}]}),false)?;
+            let mixed=d.request(&json!({"op":"arrange","token":opened["token"],"edits":[{"path":["tracks","part","gain"],"value":0.37},{"path":["playlist","markers","Check"],"value":0}]}),false)?;
             check(&mixed, &bank, true);
             v = d.request(
                 &json!({"op":"reverse_edit","token":mixed["token"],"target":v["edit_token"]}),
@@ -1035,101 +1208,115 @@ fn prepared_mix_follows_note_and_sampler_balance() -> Result<()> {
                 false,
             )?;
             assert_eq!(v["score"], initial["score"]);
-            eprintln!("{sound} {pan}: rejected stale bank, checked 8192 frames, reused on gain and marker, restored after Undo");
+            eprintln!("{name} {pan}: rejected stale bank, checked 8192 frames, reused on gain and marker, restored after Undo");
         }
+        // A bank holds stems that play straight into Master, so a bus or a
+        // send refuses it.
+        let bus = act(&mut d, json!({"op":"add_track","kind":"bus"}), &v)?;
+        let routed = act(
+            &mut d,
+            json!({"op":"track","track":"part","output":bus["id"]}),
+            &bus,
+        )?;
+        let refused = prepare(&routed, "routed.wav").unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("Buses and sends"),
+            "{refused:#}"
+        );
     }
     Ok(())
 }
 
-/// The rack knobs and lights, the mixer and its effect slots work like FL
-/// Studio's, and each is heard.
+/// Each track's fader, mute, solo and effect slots work like a mixer's
+/// strip, and each is heard.
 #[test]
-fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
+fn tracks_play_through_their_strips_like_a_mixer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut desk, v) = song(dir.path())?;
-    let bar = |d: &Desk, v: &Value| d.preview(v["token"].as_str().unwrap(), &json!([0, BAR]));
-    // Run operations in order and return the song after them.
-    let run = |desk: &mut Desk, v: &Value, operations: Value| -> Result<Value> {
-        desk.request(
-            &json!({"op":"sequence","token":v["token"],"operations":operations}),
-            false,
-        )?;
-        desk.request(&json!({"op":"inspect"}), false)
-    };
+    let bar = |d: &Desk, v: &Value| bars(d, v, 1);
     let original = bar(&desk, &v)?;
     let muted = act(
         &mut desk,
-        json!({"op":"channel","channel":"keys","mute":true}),
+        json!({"op":"track","track":"keys","mute":true}),
         &v,
     )?;
     let no_glass = bar(&desk, &muted)?;
     assert_ne!(no_glass, original);
     let v = reverse(&mut desk, &muted, &muted)?;
-    // A soloed channel silences the others, as if each were muted.
+    // A soloed track silences the others, as if each were muted.
     let solo = act(
         &mut desk,
-        json!({"op":"channel","channel":"keys","solo":true}),
+        json!({"op":"track","track":"keys","solo":true}),
         &v,
     )?;
     let glass = bar(&desk, &solo)?;
     assert_ne!(glass, original);
+    assert!(loud(&glass));
     let others = ["kick", "snare", "hat", "pad", "bass", "pluck"];
     let mute = |on: bool| -> Vec<Value> {
         others
             .iter()
-            .map(|c| json!({"op":"channel","channel":c,"mute":on}))
+            .map(|t| json!({"op":"track","track":t,"mute":on}))
             .collect()
     };
-    let mut operations = vec![json!({"op":"channel","channel":"keys","solo":false})];
+    let mut operations = vec![json!({"op":"track","track":"keys","solo":false})];
     operations.extend(mute(true));
     let mutes = run(&mut desk, &solo, json!(operations))?;
     assert_eq!(bar(&desk, &mutes)?, glass);
     let clear = run(&mut desk, &mutes, json!(mute(false)))?;
     assert_eq!(bar(&desk, &clear)?, original);
-    // A soloed insert silences the other inserts but never Master.
-    let soloed = act(
+    // solo sets exactly the soloed set, as a click on S does, and [] clears it.
+    let exclusive = act(&mut desk, json!({"op":"solo","tracks":["keys"]}), &clear)?;
+    assert_eq!(bar(&desk, &exclusive)?, glass);
+    let two = act(
         &mut desk,
-        json!({"op":"insert","insert":4,"solo":true}),
-        &clear,
+        json!({"op":"solo","tracks":["keys","kick"]}),
+        &exclusive,
     )?;
-    assert_eq!(bar(&desk, &soloed)?, glass);
-    // Volume at zero is silence.
+    assert_eq!(two["score"]["tracks"]["kick"]["solo"], true);
+    assert_ne!(bar(&desk, &two)?, glass);
+    // A fader at zero is silence.
+    let quiet = act(&mut desk, json!({"op":"solo","tracks":["keys"]}), &two)?;
     let quiet = act(
         &mut desk,
-        json!({"op":"channel","channel":"keys","volume":0}),
-        &soloed,
+        json!({"op":"track","track":"keys","gain":0}),
+        &quiet,
     )?;
     assert!(silent(&bar(&desk, &quiet)?));
+    let keys_gain = v["score"]["tracks"]["keys"]["gain"].clone();
     let reset = run(
         &mut desk,
         &quiet,
         json!([
-            {"op":"insert","insert":4,"solo":false},
-            {"op":"channel","channel":"keys","volume":philoop_music::mixer::default_channel_volume()}
+            {"op":"solo","tracks":[]},
+            {"op":"track","track":"keys","gain":keys_gain}
         ]),
     )?;
     assert_eq!(bar(&desk, &reset)?, original);
     // Removing the Colour slot changes the sound. Undo puts it back.
     let removed = act(
         &mut desk,
-        json!({"op":"remove_effect","insert":4,"slot":1}),
+        json!({"op":"remove_effect","track":"keys","slot":1}),
         &reset,
     )?;
     assert!(removed["score"]["effects"].get("colour").is_none());
     assert_ne!(bar(&desk, &removed)?, original);
     let back = reverse(&mut desk, &removed, &removed)?;
-    assert_eq!(back["score"]["tracks"]["4"]["effects"], json!(["colour"]));
+    assert_eq!(
+        back["score"]["tracks"]["keys"]["effects"],
+        json!(["colour"])
+    );
     assert_eq!(bar(&desk, &back)?, original);
-    // The 25th effect fills Keys' insert. FL Studio 2026 has 25 FX slots.
+    // The 25th effect fills Keys' strip. FL Studio 2026 has 25 FX slots.
     let mut full = back;
     for _ in 0..24 {
         full = act(
             &mut desk,
-            json!({"op":"add_effect","insert":4,"kind":"gain"}),
+            json!({"op":"add_effect","track":"keys","kind":"gain"}),
             &full,
         )?;
     }
-    let chain = full["score"]["tracks"]["4"]["effects"]
+    let chain = full["score"]["tracks"]["keys"]["effects"]
         .as_array()
         .unwrap()
         .clone();
@@ -1141,13 +1328,13 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
     assert_eq!(bar(&desk, &full)?, original);
     let error = act(
         &mut desk,
-        json!({"op":"add_effect","insert":4,"kind":"gain"}),
+        json!({"op":"add_effect","track":"keys","kind":"gain"}),
         &full,
     )
     .unwrap_err()
     .to_string();
     assert!(error.contains("slot"), "{error}");
-    // A gain effect at zero silences the insert.
+    // A gain effect at zero silences the track.
     let off = act(
         &mut desk,
         json!({"op":"arrange","edits":[{"path":["effects","gain","graph","nodes","Gain","value"],"value":0.0}]}),
@@ -1156,27 +1343,48 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
     assert_eq!(bar(&desk, &off)?, no_glass);
     for (cmd, reason) in [
         (
-            json!({"op":"remove_effect","insert":4,"slot":26}),
+            json!({"op":"remove_effect","track":"keys","slot":26}),
             "slot from 1 to 25",
         ),
         (
-            json!({"op":"insert","insert":4,"pan":2}),
+            json!({"op":"track","track":"keys","pan":2}),
             "pan from -1 to 1",
         ),
+        (json!({"op":"track","track":4,"gain":1}), "by its track ID"),
         (
-            json!({"op":"insert","insert":0,"gain":1}),
-            "insert from 1 to 500",
+            json!({"op":"track","track":"keys"}),
+            "Supply at least one track field",
         ),
         (
-            json!({"op":"insert","insert":4}),
-            "Supply at least one insert field",
+            json!({"op":"track","track":"gone","gain":1}),
+            "Unknown track gone",
         ),
         (
-            json!({"op":"channel","channel":"keys","pan":-1.5}),
-            "pan from -1 to 1",
+            json!({"op":"track","track":"master","solo":true}),
+            "no name, solo",
+        ),
+        (
+            json!({"op":"track","track":"keys","reset":true,"gain":1}),
+            "on its own",
+        ),
+        (
+            json!({"op":"send","track":"keys","to":"kick"}),
+            "isn't a bus",
+        ),
+        (
+            json!({"op":"send","track":"master","to":"kick"}),
+            "Master has no sends",
+        ),
+        (
+            json!({"op":"add_effect","track":"gone","kind":"gain"}),
+            "Unknown track gone",
+        ),
+        (
+            json!({"op":"track","track":"pad","swing_mix":2}),
+            "swing mix from 0 to 1",
         ),
     ] {
-        let error = act(&mut desk, cmd, &off).unwrap_err().to_string();
+        let error = format!("{:#}", act(&mut desk, cmd, &off).unwrap_err());
         assert!(error.contains(reason), "{error}");
     }
     assert_eq!(
@@ -1186,12 +1394,508 @@ fn channels_play_through_their_inserts_like_fl_studio() -> Result<()> {
     Ok(())
 }
 
-/// A Sampler plays its whole sample from C5 like FL Studio's Sampler in
-/// Resample mode, and a WAV added to the rack plays into Master.
+/// Buses, outputs and sends route sound like a mixer's: a send doubles a
+/// track, a pre-fader send outlasts the fader, a bus's fader carries what
+/// plays into it, and loops are refused.
 #[test]
-fn samplers_play_like_fl_studio() -> Result<()> {
+fn buses_sends_and_track_actions_are_heard() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("voices.phlp");
+    let (mut desk, v) = song(dir.path())?;
+    let original = bars(&desk, &v, 1)?;
+    // Keys at 0 dB, alone.
+    let unity = act(&mut desk, json!({"op":"track","track":"keys","gain":1}), &v)?;
+    let solo = act(&mut desk, json!({"op":"solo","tracks":["keys"]}), &unity)?;
+    let glass = bars(&desk, &solo, 1)?;
+    assert!(loud(&glass));
+    // A send to an empty bus at 0 dB doubles it. The bus a solo reaches
+    // stays audible.
+    let verb = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"bus","name":"Verb"}),
+        &solo,
+    )?;
+    assert_eq!(verb["id"], "verb");
+    assert_eq!(
+        verb["score"]["tracks"]["verb"],
+        json!({"kind":"bus","name":"Verb","position":7})
+    );
+    let sent = act(
+        &mut desk,
+        json!({"op":"send","track":"keys","to":"verb"}),
+        &verb,
+    )?;
+    assert_eq!(
+        sent["score"]["tracks"]["keys"]["sends"],
+        json!({"verb":1.0})
+    );
+    let doubled = bars(&desk, &sent, 1)?;
+    for (x, y) in doubled.iter().zip(&glass) {
+        assert_eq!(*x, [2. * y[0], 2. * y[1]]);
+    }
+    // A pre-fader send keeps sounding with the fader down, until a mute
+    // silences it too.
+    let pre = act(
+        &mut desk,
+        json!({"op":"send","track":"keys","to":"verb","pre":true}),
+        &sent,
+    )?;
+    assert_eq!(pre["score"]["tracks"]["keys"]["pre_sends"], json!(["verb"]));
+    let down = act(
+        &mut desk,
+        json!({"op":"track","track":"keys","gain":0}),
+        &pre,
+    )?;
+    assert_eq!(bars(&desk, &down, 1)?, glass);
+    let off = act(
+        &mut desk,
+        json!({"op":"track","track":"keys","mute":true}),
+        &down,
+    )?;
+    assert!(silent(&bars(&desk, &off, 1)?));
+    let removed = run(
+        &mut desk,
+        &off,
+        json!([
+            {"op":"track","track":"keys","mute":false,"gain":1},
+            {"op":"send","track":"keys","to":"verb","remove":true}
+        ]),
+    )?;
+    assert!(removed["score"]["tracks"]["keys"].get("sends").is_none());
+    assert!(removed["score"]["tracks"]["keys"]
+        .get("pre_sends")
+        .is_none());
+    assert_eq!(bars(&desk, &removed, 1)?, glass);
+    // Output to a bus at 0 dB: the same Keys.
+    let routed = act(
+        &mut desk,
+        json!({"op":"track","track":"keys","output":"verb"}),
+        &removed,
+    )?;
+    assert_eq!(bars(&desk, &routed, 1)?, glass);
+    // The bus's fader carries what plays into it.
+    let half = act(
+        &mut desk,
+        json!({"op":"track","track":"verb","gain":0.5}),
+        &routed,
+    )?;
+    for (x, y) in bars(&desk, &half, 1)?.iter().zip(&glass) {
+        assert_eq!(*x, [0.5 * y[0], 0.5 * y[1]]);
+    }
+    // A bus can't play into what feeds it.
+    let looped = act(
+        &mut desk,
+        json!({"op":"send","track":"verb","to":"verb"}),
+        &half,
+    );
+    assert!(format!("{:#}", looped.unwrap_err()).contains("itself"));
+    let drums = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"bus","name":"Drums","output":"verb"}),
+        &half,
+    )?;
+    assert_eq!(drums["score"]["tracks"]["drums"]["output"], "verb");
+    let looped = act(
+        &mut desk,
+        json!({"op":"send","track":"verb","to":"drums"}),
+        &drums,
+    );
+    assert!(format!("{:#}", looped.unwrap_err()).contains("feedback loop"));
+    let looped = act(
+        &mut desk,
+        json!({"op":"track","track":"verb","output":"drums"}),
+        &drums,
+    );
+    assert!(format!("{:#}", looped.unwrap_err()).contains("feedback loop"));
+    // Deleting a bus takes the sends to it and sends what plays into it
+    // to Master.
+    let sent = act(
+        &mut desk,
+        json!({"op":"send","track":"pad","to":"verb","gain":0.25}),
+        &drums,
+    )?;
+    let deleted = act(
+        &mut desk,
+        json!({"op":"delete_track","track":"verb"}),
+        &sent,
+    )?;
+    let score = &deleted["score"]["tracks"];
+    assert!(score["pad"].get("sends").is_none());
+    assert!(score["keys"].get("output").is_none());
+    assert!(score["drums"].get("output").is_none());
+    assert_eq!(bars(&desk, &deleted, 1)?, glass);
+    // Each step reverses on its own, back to the song as it was.
+    let history = desk.request(
+        &json!({"op":"edit_history","token":deleted["token"]}),
+        false,
+    )?;
+    let mut head = deleted.clone();
+    for target in history["history"][0].as_array().unwrap().iter().rev() {
+        head = desk.request(
+            &json!({"op":"reverse_edit","token":head["token"],"target":target}),
+            false,
+        )?;
+    }
+    assert_eq!(head["score"]["tracks"], v["score"]["tracks"]);
+    assert_eq!(bars(&desk, &head, 1)?, original);
+    Ok(())
+}
+
+/// A cloned, moved or grouped track, or one with another sound, is heard
+/// as it should be.
+#[test]
+fn cloned_moved_grouped_and_revoiced_tracks_are_heard() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut desk, v) = song(dir.path())?;
+    let original = hear(&desk, &v)?;
+    // A track soloed alone, and the song back as it was.
+    let alone = |desk: &mut Desk, v: &Value, track: &str| -> Result<Vec<[f32; 2]>> {
+        let soloed = act(desk, json!({"op":"solo","tracks":[track]}), v)?;
+        let heard = bars(desk, &soloed, 2)?;
+        reverse(desk, &soloed, &soloed)?;
+        Ok(heard)
+    };
+    let keys = alone(&mut desk, &v, "keys")?;
+    let v = desk.request(&json!({"op":"inspect"}), false)?;
+    let cloned = act(&mut desk, json!({"op":"clone_track","track":"keys"}), &v)?;
+    assert_eq!(cloned["id"], "keys-2");
+    let score = &cloned["score"];
+    assert_eq!(score["tracks"]["keys-2"]["name"], "Keys #2");
+    assert_eq!(score["tracks"]["keys-2"]["position"], 4);
+    assert_eq!(score["tracks"]["pad"]["position"], 5);
+    assert_eq!(score["tracks"]["keys-2"]["effects"], json!(["colour-2"]));
+    assert_eq!(
+        score["playlist"]["samplers"]["keys-2"],
+        score["playlist"]["samplers"]["keys"]
+    );
+    for n in 1..=8 {
+        let copy = format!("keys-2.{n}");
+        let place = &score["playlist"]["placements"][&copy];
+        assert_eq!(
+            (place["pattern"].as_str(), place["track"].as_str()),
+            (Some(copy.as_str()), Some("keys-2"))
+        );
+        assert_eq!(
+            score["playlist"]["patterns"][&copy]["events"],
+            score["playlist"]["patterns"][format!("keys.{n}")]["events"]
+        );
+    }
+    let cloned = desk.request(&json!({"op":"inspect"}), false)?;
+    assert_eq!(alone(&mut desk, &cloned, "keys-2")?, keys);
+    // A track moved up the Playlist sounds the same.
+    let cloned = desk.request(&json!({"op":"inspect"}), false)?;
+    let both = hear(&desk, &cloned)?;
+    let moved = act(
+        &mut desk,
+        json!({"op":"move_track","track":"keys-2","to":0}),
+        &cloned,
+    )?;
+    assert_eq!(moved["score"]["tracks"]["keys-2"]["position"], 0);
+    assert_eq!(moved["score"]["tracks"]["kick"]["position"], 1);
+    assert_eq!(hear(&desk, &moved)?, both);
+    // Ctrl+G: a bus at the first selected track, which each plays into.
+    let grouped = act(
+        &mut desk,
+        json!({"op":"group_tracks","tracks":["snare","kick","hat"],"name":"Drums"}),
+        &moved,
+    )?;
+    assert_eq!(grouped["id"], "drums");
+    let score = &grouped["score"];
+    assert_eq!(
+        score["tracks"]["drums"],
+        json!({"kind":"bus","name":"Drums","position":1})
+    );
+    for t in ["kick", "snare", "hat"] {
+        assert_eq!(score["tracks"][t]["output"], "drums");
+    }
+    assert!(close(&hear(&desk, &grouped)?, &both));
+    // Soloing the bus keeps the drums that feed it.
+    let drums = act(&mut desk, json!({"op":"solo","tracks":["drums"]}), &grouped)?;
+    let bus = bars(&desk, &drums, 2)?;
+    assert!(loud(&bus));
+    let kit = act(
+        &mut desk,
+        json!({"op":"solo","tracks":["kick","snare","hat"]}),
+        &drums,
+    )?;
+    assert_eq!(bars(&desk, &kit, 2)?, bus);
+    let grouped = act(&mut desk, json!({"op":"solo","tracks":[]}), &kit)?;
+    // Deleting the bus sends its tracks to Master.
+    let ungrouped = act(
+        &mut desk,
+        json!({"op":"delete_track","track":"drums"}),
+        &grouped,
+    )?;
+    assert!(ungrouped["score"]["tracks"]["kick"].get("output").is_none());
+    let flat = hear(&desk, &ungrouped)?;
+    assert!(close(&flat, &both));
+    // The EQ shapes Keys, and resets flat.
+    let eq = act(
+        &mut desk,
+        json!({"op":"track_eq","track":"keys","band":1,"db":6.0,"hz":1200.0}),
+        &ungrouped,
+    )?;
+    assert_eq!(eq["score"]["tracks"]["keys"]["eq"][1]["db"], 6.0);
+    assert_ne!(hear(&desk, &eq)?, flat);
+    let reset = act(
+        &mut desk,
+        json!({"op":"track_eq","track":"keys","reset":true}),
+        &eq,
+    )?;
+    assert!(reset["score"]["tracks"]["keys"].get("eq").is_none());
+    assert_eq!(hear(&desk, &reset)?, flat);
+    // Another sample on the copy keeps its clips and effects. An empty
+    // Sampler is silent.
+    let bass = act(
+        &mut desk,
+        json!({"op":"instrument","track":"keys-2","file":sound(dir.path(), "Bass.wav", "Bass")?}),
+        &reset,
+    )?;
+    assert_eq!(
+        bass["score"]["playlist"]["samplers"]["keys-2"]["take"],
+        "Bass 2"
+    );
+    assert_eq!(
+        bass["score"]["tracks"]["keys-2"]["effects"],
+        json!(["colour-2"])
+    );
+    let bass = desk.request(&json!({"op":"inspect"}), false)?;
+    let low = alone(&mut desk, &bass, "keys-2")?;
+    assert!(loud(&low) && low != keys);
+    let bass = desk.request(&json!({"op":"inspect"}), false)?;
+    let empty = act(
+        &mut desk,
+        json!({"op":"instrument","track":"keys-2"}),
+        &bass,
+    )?;
+    assert_eq!(empty["score"]["playlist"]["samplers"]["keys-2"], json!({}));
+    let empty = desk.request(&json!({"op":"inspect"}), false)?;
+    assert!(silent(&alone(&mut desk, &empty, "keys-2")?));
+    let empty = desk.request(&json!({"op":"inspect"}), false)?;
+    let same = act(
+        &mut desk,
+        json!({"op":"instrument","track":"keys-2"}),
+        &empty,
+    )?;
+    assert_eq!(same["changed"], false);
+    // Deleting the copy leaves the song as it was.
+    let gone = act(
+        &mut desk,
+        json!({"op":"delete_track","track":"keys-2"}),
+        &empty,
+    )?;
+    assert!(close(&hear(&desk, &gone)?, &original));
+    Ok(())
+}
+
+/// Clips on a Kick Sampler, heard exactly where they place their notes.
+#[test]
+fn clip_actions_are_heard_where_they_place_notes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("clips.phlp");
+    let mut desk = Desk::default();
+    let new = desk.request(
+        &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
+        false,
+    )?;
+    let kick = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"instrument","file":sound(dir.path(), "Kick.wav", "Kick")?}),
+        &new,
+    )?;
+    // An empty clip a bar long is silent and makes the song a bar long.
+    let empty = act(
+        &mut desk,
+        json!({"op":"add_clip","track":"kick","tick":0}),
+        &kick,
+    )?;
+    assert_eq!(empty["id"], "kick.1");
+    assert_eq!(empty["frames"], BAR);
+    assert!(silent(&bars(&desk, &empty, 1)?));
+    let hit = |tick: u64, velocity: u8| json!({"tick":tick,"duration":240,"pitch":60,"velocity":velocity});
+    let one = act(
+        &mut desk,
+        json!({"op":"notes","clip":"kick.1","set":{"a":hit(0, 127),"b":hit(1920, 100)}}),
+        &empty,
+    )?;
+    let first = bars(&desk, &one, 1)?;
+    assert!(loud(&first[..19200]) && loud(&first[48000..67200]));
+    let at = |audio: &[[f32; 2]], bar: usize| audio[bar * BAR..(bar + 1) * BAR].to_vec();
+    // Ctrl+D: an independent copy right after it plays the same hits.
+    let copy = act(
+        &mut desk,
+        json!({"op":"duplicate_clip","clip":"kick.1"}),
+        &one,
+    )?;
+    assert_eq!(copy["id"], "kick.2");
+    assert_eq!(copy["frames"], 2 * BAR);
+    let two = bars(&desk, &copy, 2)?;
+    assert_eq!(at(&two, 1), first);
+    // Its notes are its own.
+    let softer = act(
+        &mut desk,
+        json!({"op":"notes","clip":"kick.2","set":{"a":hit(0, 30)}}),
+        &copy,
+    )?;
+    let own = bars(&desk, &softer, 2)?;
+    assert_eq!(at(&own, 0), first);
+    assert_ne!(at(&own, 1), first);
+    // A linked copy in bar 3 shares bar 1's notes, and an edit to it is
+    // heard in both. Unlink gives it notes of its own again.
+    let linked = act(
+        &mut desk,
+        json!({"op":"duplicate_clip","clip":"kick.1","tick":7680,"linked":true}),
+        &softer,
+    )?;
+    assert_eq!(linked["id"], "kick.3");
+    let three = bars(&desk, &linked, 3)?;
+    assert_eq!(at(&three, 2), first);
+    let edited = act(
+        &mut desk,
+        json!({"op":"notes","clip":"kick.3","remove":["b"]}),
+        &linked,
+    )?;
+    let both = bars(&desk, &edited, 3)?;
+    assert_eq!(at(&both, 0), at(&both, 2));
+    assert!(silent(&at(&both, 0)[48000..]));
+    let unlinked = act(
+        &mut desk,
+        json!({"op":"unlink_clip","clip":"kick.3"}),
+        &edited,
+    )?;
+    assert_eq!(bars(&desk, &unlinked, 3)?, both);
+    let alone = act(
+        &mut desk,
+        json!({"op":"notes","clip":"kick.3","set":{"b":hit(1920, 100)}}),
+        &unlinked,
+    )?;
+    let apart = bars(&desk, &alone, 3)?;
+    assert_eq!(at(&apart, 2), first);
+    assert_eq!(at(&apart, 0), at(&both, 0));
+    // A clip moved to bar 4 plays there.
+    let moved = act(
+        &mut desk,
+        json!({"op":"move_clip","clip":"kick.3","tick":11520}),
+        &alone,
+    )?;
+    let four = bars(&desk, &moved, 4)?;
+    assert_eq!(at(&four, 3), first);
+    assert!(silent(&at(&four, 2)));
+    // Muted, it is silent.
+    let muted = act(
+        &mut desk,
+        json!({"op":"mute_clip","clip":"kick.3","mute":true}),
+        &moved,
+    )?;
+    assert!(silent(&at(&bars(&desk, &muted, 4)?, 3)));
+    let moved = reverse(&mut desk, &muted, &muted)?;
+    // Sliced in two, it plays the same hits.
+    let sliced = act(
+        &mut desk,
+        json!({"op":"slice_clip","clip":"kick.3","tick":11520 + 960}),
+        &moved,
+    )?;
+    let right = sliced["id"].as_str().unwrap().to_owned();
+    assert_eq!(right, "kick.4");
+    assert_eq!(
+        sliced["score"]["playlist"]["placements"]["kick.3"]["length"],
+        960
+    );
+    assert_eq!(
+        sliced["score"]["playlist"]["placements"][&right]["offset"],
+        960
+    );
+    assert_eq!(bars(&desk, &sliced, 4)?, four);
+    // Merged again, one new clip plays the same hits.
+    let merged = act(
+        &mut desk,
+        json!({"op":"merge_clips","clips":["kick.3",right]}),
+        &sliced,
+    )?;
+    let whole = merged["id"].as_str().unwrap().to_owned();
+    assert!(merged["score"]["playlist"]["placements"]
+        .get("kick.3")
+        .is_none());
+    assert_eq!(
+        merged["score"]["playlist"]["placements"][&whole]["tick"],
+        11520
+    );
+    assert_eq!(bars(&desk, &merged, 4)?, four);
+    // Trimmed to its first half, the second hit goes.
+    let trimmed = act(
+        &mut desk,
+        json!({"op":"trim_clip","clip":&whole,"length":1920}),
+        &merged,
+    )?;
+    let half = at(&bars(&desk, &trimmed, 4)?, 3);
+    assert_eq!(half[..48000], first[..48000]);
+    assert!(silent(&half[48000..]));
+    // Slipped by a beat, the second hit moves into the window at its start.
+    let slipped = act(
+        &mut desk,
+        json!({"op":"slip_clip","clip":&whole,"delta":1920}),
+        &trimmed,
+    )?;
+    assert_eq!(
+        slipped["score"]["playlist"]["placements"][&whole]["offset"],
+        1920
+    );
+    let slid = bars(&desk, &slipped, 4)?;
+    let shifted = at(&slid, 3);
+    assert_eq!(shifted[..19200], first[48000..67200]);
+    // A name, a color and a clip group change nothing heard.
+    let named = act(
+        &mut desk,
+        json!({"op":"clip","clip":&whole,"name":"Fill","color":"#AA3311"}),
+        &slipped,
+    )?;
+    assert_eq!(
+        named["score"]["playlist"]["patterns"][&whole]["name"],
+        "Fill"
+    );
+    let grouped = act(
+        &mut desk,
+        json!({"op":"group_clips","clips":["kick.1","kick.2"],"group":"verse"}),
+        &named,
+    )?;
+    assert_eq!(
+        grouped["score"]["playlist"]["placements"]["kick.2"]["group"],
+        "verse"
+    );
+    assert_eq!(bars(&desk, &grouped, 4)?, slid);
+    // Deleted, a clip's bar is silent and its notes are gone.
+    let deleted = act(
+        &mut desk,
+        json!({"op":"delete_clip","clip":"kick.2"}),
+        &grouped,
+    )?;
+    assert!(deleted["score"]["playlist"]["patterns"]
+        .get("kick.2")
+        .is_none());
+    assert!(silent(&at(&bars(&desk, &deleted, 4)?, 1)));
+    // Every edit reverses, back to the empty project.
+    let history = desk.request(
+        &json!({"op":"edit_history","token":deleted["token"]}),
+        false,
+    )?;
+    let mut head = deleted.clone();
+    for target in history["history"][0].as_array().unwrap().iter().rev() {
+        head = desk.request(
+            &json!({"op":"reverse_edit","token":head["token"],"target":target}),
+            false,
+        )?;
+    }
+    assert_eq!(head["score"]["playlist"], new["score"]["playlist"]);
+    assert_eq!(head["score"]["tracks"], new["score"]["tracks"]);
+    Ok(())
+}
+
+/// A Sampler plays its whole sample from C5 like FL Studio's Sampler in
+/// Resample mode, and each WAV added gets a track of its own named after
+/// its file.
+#[test]
+fn samplers_play_on_their_tracks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("samplers.phlp");
     let mut desk = Desk::default();
     let v = desk.request(
         &json!({"op":"new","path":path,"playlist":true,"bpm":120}),
@@ -1204,71 +1908,122 @@ fn samplers_play_like_fl_studio() -> Result<()> {
     )?;
     let loaded = act(
         &mut desk,
-        json!({"op":"load_sample","channel":"sampler","file":wav}),
+        json!({"op":"load_sample","track":"sampler","file":wav}),
         &v,
     )?;
     act(
         &mut desk,
-        json!({"op":"place","pattern":"pattern-1","track":1,"tick":0}),
+        json!({"op":"add_clip","track":"sampler","tick":0,"id":"one"}),
         &loaded,
     )?;
-    // Play one note in Pattern 1 and hear the first quarter second.
-    let play = |desk: &mut Desk, n: Value| -> Result<Vec<[f32; 2]>> {
+    // Play one note in a clip and hear the first quarter second.
+    let play = |desk: &mut Desk, clip: &str, n: Value| -> Result<Vec<[f32; 2]>> {
         let now = desk.request(&json!({"op":"inspect"}), false)?;
-        let played = act(
-            desk,
-            json!({"op":"notes","pattern":"pattern-1","set":{"n":n}}),
-            &now,
-        )?;
+        let played = act(desk, json!({"op":"notes","clip":clip,"set":{"n":n}}), &now)?;
         desk.preview(played["token"].as_str().unwrap(), &json!([0, 12000]))
     };
-    let hit = |pitch: u8, velocity: u8| json!({"channel":"sampler","tick":0,"duration":240,"pitch":pitch,"velocity":velocity});
+    let hit = |pitch: u8, velocity: u8| json!({"tick":0,"duration":240,"pitch":pitch,"velocity":velocity});
     let sounding = |audio: &[[f32; 2]]| {
         audio
             .iter()
             .rposition(|f| *f != [0.; 2])
             .map_or(0, |i| i + 1)
     };
-    // C5 plays the sample as it is, scaled by FL's 78% default channel volume
-    // and Circular center pan law (-3 dB).
-    let expected_c5 = (0.5
-        * philoop_music::mixer::default_channel_volume()
-        * std::f64::consts::FRAC_1_SQRT_2) as f32;
-    let c5 = play(&mut desk, hit(60, 127))?;
+    // C5 plays the sample as it is, through a track at 0 dB, centred.
+    let c5 = play(&mut desk, "one", hit(60, 127))?;
     assert_eq!(sounding(&c5), 4800);
-    assert!((c5[100][0] - expected_c5).abs() < 1e-6);
-    assert!((c5[100][1] - expected_c5).abs() < 1e-6);
+    assert_eq!(c5[100], [0.5, 0.5]);
     // An octave up plays twice as fast, half as long. An octave down lasts
     // twice as long, up to its last half sample.
-    assert_eq!(sounding(&play(&mut desk, hit(72, 127))?), 2400);
-    assert!((9599..=9600).contains(&sounding(&play(&mut desk, hit(48, 127))?)));
+    assert_eq!(sounding(&play(&mut desk, "one", hit(72, 127))?), 2400);
+    assert!((9599..=9600).contains(&sounding(&play(&mut desk, "one", hit(48, 127))?)));
     // Velocity sets the level.
-    let soft = play(&mut desk, hit(60, 64))?;
-    assert!((soft[100][0] - expected_c5 * 64. / 127.).abs() < 1e-6);
-    // Each WAV joins the rack, named after its file, and sounds.
+    let soft = play(&mut desk, "one", hit(60, 64))?;
+    assert!((soft[100][0] - 0.5 * 64. / 127.).abs() < 1e-6);
+    // Each WAV gets an instrument track of its own, a Sampler named after
+    // its file, whose clips take its name, and sounds.
     for (name, _) in fixture::sounds() {
-        let file = dir.path().join(format!("{name}.wav"));
-        fixture::write_sound(&file, name)?;
+        let file = sound(dir.path(), &format!("{name}.wav"), name)?;
         let now = desk.request(&json!({"op":"inspect"}), false)?;
-        let added = act(&mut desk, json!({"op":"add_channel","file":file}), &now)?;
-        let id = added["id"].as_str().context("channel")?;
-        assert_eq!(added["score"]["playlist"]["channels"][id]["name"], name);
-        let n = json!({"channel":id,"tick":0,"duration":960,"pitch":60,"velocity":100});
+        let added = act(
+            &mut desk,
+            json!({"op":"add_track","kind":"instrument","file":file}),
+            &now,
+        )?;
+        let id = added["id"].as_str().context("track")?.to_owned();
+        assert_eq!(added["score"]["tracks"][&id]["name"], name);
+        assert_eq!(added["score"]["tracks"][&id]["kind"], "instrument");
+        assert!(added["score"]["playlist"]["samplers"][&id]["take"].is_string());
+        let clip = act(
+            &mut desk,
+            json!({"op":"add_clip","track":id,"tick":0}),
+            &added,
+        )?;
+        assert_eq!(
+            clip["score"]["playlist"]["patterns"][clip["id"].as_str().unwrap()]["name"],
+            name
+        );
+        let n = json!({"tick":0,"duration":960,"pitch":60,"velocity":100});
         assert!(
-            play(&mut desk, n)?.iter().any(|f| f[0].abs() > 0.001),
+            loud(&play(&mut desk, clip["id"].as_str().unwrap(), n)?),
             "{name}"
         );
     }
     // An empty Sampler is silent, as in FL Studio's empty project.
     let now = desk.request(&json!({"op":"inspect"}), false)?;
-    let empty = act(&mut desk, json!({"op":"add_channel","name":"Empty"}), &now)?;
+    let empty = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"instrument","name":"Empty"}),
+        &now,
+    )?;
     assert_eq!(empty["id"], "empty");
+    assert_eq!(empty["score"]["playlist"]["samplers"]["empty"], json!({}));
+    let clip = act(
+        &mut desk,
+        json!({"op":"add_clip","track":"empty","tick":0,"id":"quiet"}),
+        &empty,
+    )?;
+    let others = desk.preview(clip["token"].as_str().unwrap(), &json!([0, 12000]))?;
+    let n = json!({"tick":0,"duration":240,"pitch":60,"velocity":127});
+    assert_eq!(play(&mut desk, "quiet", n)?, others);
+    // A Sampler's own settings shape its sample.
+    let now = desk.request(&json!({"op":"inspect"}), false)?;
+    let forward = desk.preview(now["token"].as_str().unwrap(), &json!([0, 12000]))?;
+    let reversed = act(
+        &mut desk,
+        json!({"op":"sampler","track":"sampler","reverse":true,"pitch_cents":200}),
+        &now,
+    )?;
     assert_eq!(
-        empty["score"]["playlist"]["samplers"]["empty"],
-        json!({"track":"backing"})
+        reversed["score"]["playlist"]["samplers"]["sampler"]["reverse"],
+        true
     );
-    let n = json!({"channel":"empty","tick":0,"duration":240,"pitch":60,"velocity":127});
-    assert!(silent(&play(&mut desk, n)?));
+    assert_ne!(
+        desk.preview(reversed["token"].as_str().unwrap(), &json!([0, 12000]))?,
+        forward
+    );
+    let audio = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"audio"}),
+        &reversed,
+    )?;
+    for (cmd, reason) in [
+        (
+            json!({"op":"sampler","track":"audio-1","reverse":true}),
+            "Choose a Sampler track",
+        ),
+        (
+            json!({"op":"load_sample","track":"audio-1","file":wav}),
+            "Choose a Sampler track",
+        ),
+        (
+            json!({"op":"instrument","track":"audio-1","file":wav}),
+            "Instruments go on instrument tracks",
+        ),
+    ] {
+        let refused = act(&mut desk, cmd, &audio);
+        assert!(format!("{:#}", refused.unwrap_err()).contains(reason));
+    }
     Ok(())
 }
 
@@ -1353,8 +2108,8 @@ fn synthetic_wav_with_junk_and_id3(rate: u32, stereo: &[[i16; 2]]) -> Vec<u8> {
 
 /// Like FL Studio, Playlist songs preserve imported WAVs at their native sample
 /// rate without import-time resampling and play them via playback-rate ratio,
-/// decode AIFF at its native sample rate, and support inserting channels at an
-/// explicit rack position.
+/// decode AIFF at its native sample rate, and add tracks at an explicit
+/// position.
 #[test]
 fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1403,15 +2158,22 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     std::fs::write(&aiff44, synthetic_aiff_16be(44_100, &sine44[..4_410]))?;
     let aiff44_before = std::fs::read(&aiff44)?;
 
-    // 1. add_channel with 44.1 kHz WAV preserves the original WAV verbatim (native rate).
-    let added = act(&mut desk, json!({"op":"add_channel","file":wav44}), &v)?;
-    let ch = added["id"].as_str().unwrap().to_owned();
+    // 1. A Sampler track on a 44.1 kHz WAV keeps the original WAV verbatim (native rate).
+    let added = act(
+        &mut desk,
+        json!({"op":"add_track","kind":"instrument","file":wav44}),
+        &v,
+    )?;
+    let track = added["id"].as_str().unwrap().to_owned();
     assert_eq!(
-        added["score"]["playlist"]["samplers"][&ch]["frames"],
+        added["score"]["playlist"]["samplers"][&track]["frames"],
         11_025
     );
-    assert_eq!(added["score"]["playlist"]["samplers"][&ch]["rate"], 44_100);
-    let take_key = added["score"]["playlist"]["samplers"][&ch]["take"]
+    assert_eq!(
+        added["score"]["playlist"]["samplers"][&track]["rate"],
+        44_100
+    );
+    let take_key = added["score"]["playlist"]["samplers"][&track]["take"]
         .as_str()
         .unwrap();
     let take_file = added["score"]["takes"][take_key].as_str().unwrap();
@@ -1421,22 +2183,20 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     assert_eq!(take_file, "Samples/Bright Pop Key (@pack).wav");
 
     // Playing C5 on that Sampler renders 440 Hz for 12000 song frames (0.25 s) at 48 kHz.
-    let noted = act(
+    let clip = act(
         &mut desk,
-        json!({"op":"notes","pattern":"pattern-1","set":{"n":{"channel":ch,"tick":0,"duration":240,"pitch":60,"velocity":127}}}),
+        json!({"op":"add_clip","track":track,"tick":0}),
         &added,
     )?;
     let placed = act(
         &mut desk,
-        json!({"op":"place","pattern":"pattern-1","track":1,"tick":0}),
-        &noted,
+        json!({"op":"notes","clip":clip["id"],"set":{"n":{"tick":0,"duration":240,"pitch":60,"velocity":127}}}),
+        &clip,
     )?;
     let audio = desk.preview(placed["token"].as_str().unwrap(), &json!([0, 12_500]))?;
-    let scale = philoop_music::mixer::default_channel_volume() * std::f64::consts::FRAC_1_SQRT_2;
     let mut max_err = 0.0f32;
     for (i, frame) in audio.iter().enumerate().take(11_500).skip(500) {
-        let expected =
-            (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin() * 0.5 * scale;
+        let expected = (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin() * 0.5;
         max_err = max_err.max((frame[0] - expected as f32).abs());
         max_err = max_err.max((frame[1] + expected as f32).abs());
     }
@@ -1455,10 +2215,10 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     )?;
     assert_eq!(audio, batch);
 
-    // 2. load_sample with 96 kHz mono WAV onto default empty Sampler preserves native bytes & rate.
+    // 2. load_sample with 96 kHz mono WAV onto the empty Sampler preserves native bytes & rate.
     let loaded = act(
         &mut desk,
-        json!({"op":"load_sample","channel":"sampler","file":wav96}),
+        json!({"op":"load_sample","track":"sampler","file":wav96}),
         &placed,
     )?;
     assert_eq!(
@@ -1476,13 +2236,16 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     assert_eq!(loaded["files"][file96], wav96_hash);
     assert_eq!(file96, "Samples/HiRate.wav");
 
-    // 3. Playlist audio clip import with 44.1 kHz WAV preserves original bytes and computes song-frame span.
+    // 3. An audio clip of the 44.1 kHz WAV, on a new audio track, keeps the original bytes
+    // and computes its span in song frames.
     let imported = act(
         &mut desk,
-        json!({"op":"import","path":wav44,"start":0,"track":2}),
+        json!({"op":"import","path":wav44,"start":0}),
         &loaded,
     )?;
     let clip_id = imported["id"].as_str().unwrap().to_owned();
+    let audio_track = imported["track"].as_str().unwrap().to_owned();
+    assert_eq!(imported["score"]["tracks"][&audio_track]["kind"], "audio");
     assert_eq!(
         imported["score"]["clips"][&clip_id]["span"],
         json!([0, 12_000])
@@ -1492,35 +2255,30 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
         .unwrap();
     let clip_file = imported["score"]["takes"][clip_take].as_str().unwrap();
     assert_eq!(imported["files"][clip_file], wav44_hash);
-    // The same sound in a Sampler and on the Playlist is one file.
+    // The same sound in a Sampler and on an audio track is one file.
     assert_eq!(clip_file, take_file);
 
-    // 4. AIFF at 44.1 kHz imports losslessly at native 44.1 kHz into both Channel rack (with `at`) and Playlist.
+    // 4. AIFF at 44.1 kHz imports losslessly at native 44.1 kHz into a Sampler track (at
+    // position 1) and onto the audio track.
     let inserted = act(
         &mut desk,
-        json!({"op":"add_channel","file":aiff44,"at":1}),
+        json!({"op":"add_track","kind":"instrument","file":aiff44,"at":1}),
         &imported,
     )?;
-    let aiff_ch = inserted["id"].as_str().unwrap().to_owned();
+    let aiff_track = inserted["id"].as_str().unwrap().to_owned();
+    assert_eq!(inserted["score"]["tracks"][&aiff_track]["position"], 1);
+    assert_eq!(inserted["score"]["tracks"][&track]["position"], 2);
     assert_eq!(
-        inserted["score"]["playlist"]["channels"][&aiff_ch]["position"],
-        1
-    );
-    assert_eq!(
-        inserted["score"]["playlist"]["channels"][&ch]["position"],
-        2
-    );
-    assert_eq!(
-        inserted["score"]["playlist"]["samplers"][&aiff_ch]["frames"],
+        inserted["score"]["playlist"]["samplers"][&aiff_track]["frames"],
         4_410
     );
     assert_eq!(
-        inserted["score"]["playlist"]["samplers"][&aiff_ch]["rate"],
+        inserted["score"]["playlist"]["samplers"][&aiff_track]["rate"],
         44_100
     );
     let aiff_clip = act(
         &mut desk,
-        json!({"op":"import","path":aiff44,"start":24_000,"track":3}),
+        json!({"op":"import","path":aiff44,"start":24_000,"track":audio_track}),
         &inserted,
     )?;
     let aiff_clip_id = aiff_clip["id"].as_str().unwrap().to_owned();
@@ -1530,11 +2288,11 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
     );
 
     // The AIFF becomes one WAV under its own name, for the Sampler and the
-    // Playlist alike.
+    // audio track alike.
     let aiff_take = &aiff_clip["score"]["clips"][&aiff_clip_id]["take"];
     let aiff_file = aiff_clip["score"]["takes"][aiff_take.as_str().unwrap()].clone();
     assert_eq!(aiff_file, "Samples/WarmPad.wav");
-    let sampled = &aiff_clip["score"]["playlist"]["samplers"][&aiff_ch]["take"];
+    let sampled = &aiff_clip["score"]["playlist"]["samplers"][&aiff_track]["take"];
     assert_eq!(
         aiff_clip["score"]["takes"][sampled.as_str().unwrap()],
         aiff_file
@@ -1556,151 +2314,392 @@ fn native_rate_wav_and_aiff_load_like_fl_studio_without_import_resampling() -> R
 }
 
 #[test]
-fn channel_rack_filter_groups_create_assign_rename_delete_and_undo() -> Result<()> {
+fn load_sample_recomputes_normalize_gain_when_normalize_is_on() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut desk, base) = song(dir.path())?;
+    let write_quiet = |name: &str, level: f32| -> Result<std::path::PathBuf> {
+        let p = dir.path().join(name);
+        let samples = vec![[level; 2]; 2400];
+        std::fs::write(&p, fixture::wav(&samples)?)?;
+        Ok(p)
+    };
+    let a = write_quiet("quiet-a.wav", 0.1)?;
+    let b = write_quiet("quiet-b.wav", 0.2)?;
+    let path = dir.path().join("norm.phlp");
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op": "new", "path": path, "bpm": 120}), false)?;
+    // Turn normalize on while the Sampler is still empty, then load a quiet sample.
+    let v = act(
+        &mut desk,
+        json!({"op": "sampler", "track": "sampler", "normalize": true}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "add_clip", "track": "sampler", "tick": 0}),
+        &v,
+    )?;
+    let clip = v["id"].as_str().unwrap().to_owned();
+    let v = act(
+        &mut desk,
+        json!({"op": "notes", "clip": clip, "set": {"n": {"tick": 0, "duration": 240, "pitch": 60, "velocity": 127}}}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "load_sample", "track": "sampler", "file": a}),
+        &v,
+    )?;
+    let peak = |audio: &[[f32; 2]]| {
+        audio
+            .iter()
+            .flatten()
+            .map(|x| x.abs())
+            .fold(0.0f32, f32::max)
+    };
+    let audio_a = desk.preview(v["token"].as_str().unwrap(), &json!([0, 2400]))?;
+    assert!(
+        (peak(&audio_a) - 1.0).abs() < 1e-4,
+        "loading sample into normalized empty Sampler gave peak {}",
+        peak(&audio_a)
+    );
+    // Replace with a second quiet sample (0.2 amplitude): normalize_gain must update to 5.0.
+    let v = act(
+        &mut desk,
+        json!({"op": "load_sample", "track": "sampler", "file": b}),
+        &v,
+    )?;
+    let audio_b = desk.preview(v["token"].as_str().unwrap(), &json!([0, 2400]))?;
+    assert!(
+        (peak(&audio_b) - 1.0).abs() < 1e-4,
+        "replacing sample on normalized Sampler gave peak {}",
+        peak(&audio_b)
+    );
+    Ok(())
+}
 
-    // Reserved names ("All", "Unsorted") and blank names are rejected.
-    for bad in ["", "   ", "All", "all", "Unsorted", "UNSORTED"] {
-        assert!(desk
-            .request(
-                &json!({"op":"add_filter_group","token":base["token"],"name":bad}),
-                false
-            )
-            .is_err());
+#[test]
+fn route_effect_can_move_a_bypassed_effect_onto_master_without_a_prior_row() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("route-fx.phlp");
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op": "new", "path": path, "bpm": 120}), false)?;
+    assert!(v["score"]["tracks"].get("backing").is_none());
+    let v = act(
+        &mut desk,
+        json!({"op": "add_effect", "track": "sampler", "kind": "gain", "slot": 3}),
+        &v,
+    )?;
+    let fx = v["id"].as_str().unwrap().to_owned();
+    let v = act(
+        &mut desk,
+        json!({"op": "route_effect", "track": "sampler", "effect": fx, "connected": false}),
+        &v,
+    )?;
+    // Connecting the bypassed effect onto Master when tracks.backing doesn't
+    // exist yet must create Master's row instead of failing with missing parent.
+    let v = act(
+        &mut desk,
+        json!({"op": "route_effect", "track": "master", "effect": fx, "connected": true}),
+        &v,
+    )?;
+    assert_eq!(v["score"]["tracks"]["backing"]["effects"], json!([fx]));
+    // Also verify moving an effect onto a track whose old slot is already occupied
+    // does not leave a colliding slot index in playlist.fx.
+    let v = act(
+        &mut desk,
+        json!({"op": "add_effect", "track": "sampler", "kind": "lowpass", "slot": 1}),
+        &v,
+    )?;
+    let lp = v["id"].as_str().unwrap().to_owned();
+    let v = act(
+        &mut desk,
+        json!({"op": "route_effect", "track": "master", "effect": fx, "connected": false}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "route_effect", "track": "sampler", "effect": fx, "connected": true}),
+        &v,
+    )?;
+    assert_ne!(
+        v["score"]["playlist"]["fx"][&fx]["slot"], v["score"]["playlist"]["fx"][&lp]["slot"],
+        "moved effect must not collide with occupied slot on destination track"
+    );
+    Ok(())
+}
+
+#[test]
+fn slice_clip_preserves_right_length_after_deleting_notes_and_undoes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("slice-len.phlp");
+    let kick = sound(dir.path(), "Kick.wav", "Kick")?;
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op": "new", "path": path, "bpm": 120}), false)?;
+    let v = act(
+        &mut desk,
+        json!({"op": "load_sample", "track": "sampler", "file": kick}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "add_clip", "track": "sampler", "tick": 0}),
+        &v,
+    )?;
+    let clip = v["id"].as_str().unwrap().to_owned();
+    // Auto-sized 2-bar clip (note in bar 1 and note in bar 2) plus a linked copy.
+    let v = act(
+        &mut desk,
+        json!({
+            "op": "notes",
+            "clip": clip,
+            "set": {
+                "a": {"tick": 0, "duration": 240, "pitch": 60, "velocity": 100},
+                "b": {"tick": 4800, "duration": 240, "pitch": 64, "velocity": 100}
+            }
+        }),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "duplicate_clip", "clip": clip, "tick": 7680, "linked": true, "id": "linked"}),
+        &v,
+    )?;
+    assert!(v["score"]["playlist"]["placements"][&clip]
+        .get("length")
+        .is_none());
+    let before = bars(&desk, &v, 4)?;
+
+    // Slice at bar 1 (tick 3840): left keeps the clip and link, right gets an
+    // independent copy, and BOTH get explicit 3840-tick lengths.
+    let sliced = act(
+        &mut desk,
+        json!({"op": "slice_clip", "clip": clip, "tick": 3840}),
+        &v,
+    )?;
+    let right = sliced["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        sliced["score"]["playlist"]["placements"][&clip]["length"],
+        3840
+    );
+    assert_eq!(
+        sliced["score"]["playlist"]["placements"][&right],
+        json!({"pattern": right, "tick": 3840, "track": "sampler", "offset": 3840, "length": 3840})
+    );
+    let list = philoop_music::playlist::Playlist::read(&sliced["score"])?;
+    assert!(list.linked(&clip) && !list.linked(&right));
+    assert_eq!(bars(&desk, &sliced, 4)?, before);
+
+    // Deleting the right half's notes must keep its 3840-tick length (not 1 tick).
+    let emptied = act(
+        &mut desk,
+        json!({"op": "notes", "clip": right, "remove": ["a", "b"]}),
+        &sliced,
+    )?;
+    let list_after = philoop_music::playlist::Playlist::read(&emptied["score"])?;
+    assert_eq!(
+        list_after.clip_length(&right, philoop_music::Meter::default())?,
+        3840
+    );
+
+    // Undo note delete, then undo slice: original auto-sized clip and audio return.
+    let restored_notes = reverse(&mut desk, &emptied, &emptied)?;
+    assert_eq!(bars(&desk, &restored_notes, 4)?, before);
+    let restored = reverse(&mut desk, &restored_notes, &sliced)?;
+    assert!(restored["score"]["playlist"]["placements"][&clip]
+        .get("length")
+        .is_none());
+    assert!(restored["score"]["playlist"]["placements"]
+        .get(&right)
+        .is_none());
+    assert_eq!(bars(&desk, &restored, 4)?, before);
+    Ok(())
+}
+
+#[test]
+fn mono_and_stereo_audio_and_sampler_tracks_interoperate_with_built_in_effects() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mono_path = dir.path().join("mono.wav");
+    {
+        let mut w = hound::WavWriter::create(
+            &mono_path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )?;
+        for _ in 0..4800 {
+            w.write_sample(0.4)?;
+        }
+        w.finalize()?;
     }
+    let stereo_path = dir.path().join("stereo.wav");
+    {
+        let mut w = hound::WavWriter::create(
+            &stereo_path,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )?;
+        for _ in 0..4800 {
+            w.write_sample(0.6)?;
+            w.write_sample(-0.2)?;
+        }
+        w.finalize()?;
+    }
+    let check_live = |path: &Path, desk: &Desk, v: &Value, n: usize| -> Result<Vec<[f32; 2]>> {
+        let rendered = desk.preview(v["token"].as_str().unwrap(), &json!([0, n]))?;
+        let mut s =
+            philoop_music::Session::open_native(path, "musician", philoop_music::Stop::default())?;
+        s.prepare(
+            128,
+            philoop_music::Output::Manual,
+            philoop_music::Registry::default(),
+        )?;
+        s.command(json!({"op": "play", "epoch": 0}))?;
+        let live = s.pull(n)?;
+        assert_eq!(live, rendered, "live playback must match render");
+        Ok(rendered)
+    };
+    let path = dir.path().join("dual-mono.phlp");
+    let mut desk = Desk::default();
+    let v = desk.request(&json!({"op": "new", "path": path, "bpm": 120}), false)?;
 
-    // Create two groups out of alphabetical order; stored sorted case-insensitively.
+    // Case 1: Add built-in effect to an empty audio track, then import mono WAV.
+    let v = act(
+        &mut desk,
+        json!({"op": "add_track", "name": "EmptyAudio", "kind": "audio", "id": "empty-audio"}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "track", "track": "empty-audio", "pan": 0.5}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "add_effect", "track": "empty-audio", "kind": "gain"}),
+        &v,
+    )?;
     let v1 = act(
         &mut desk,
-        json!({"op":"add_filter_group","name":"Synths"}),
-        &base,
+        json!({"op": "import", "path": mono_path, "track": "empty-audio", "start": 0}),
+        &v,
     )?;
-    let v2 = act(
-        &mut desk,
-        json!({"op":"add_filter_group","name":"Drums"}),
-        &v1,
-    )?;
-    assert_eq!(
-        v2["score"]["playlist"]["filter_groups"],
-        json!(["Drums", "Synths"])
-    );
-    // Case-insensitive duplicate is rejected.
-    assert!(desk
-        .request(
-            &json!({"op":"add_filter_group","token":v2["token"],"name":"drums"}),
-            false
-        )
-        .is_err());
+    let out1 = check_live(&path, &desk, &v1, 4800)?;
+    let [pl, pr] = philoop_music::mixer::PanLaw::Circular.balance(0.5);
+    assert!((out1[100][0] - (0.4 * pl) as f32).abs() <= 1e-5);
+    assert!((out1[100][1] - (0.4 * pr) as f32).abs() <= 1e-5);
+    // Undo removes the mono clip cleanly.
+    let v = reverse(&mut desk, &v1, &v1)?;
+    assert!(silent(&check_live(&path, &desk, &v, 4800)?));
 
-    // Group Kick and Snare into "Drums" in one edit, and Keys into a brand-new "Keys" group.
-    let v3 = act(
+    // Case 2: Import stereo WAV onto an audio track, add stereo built-in effect, then import mono WAV.
+    let vs = act(
         &mut desk,
-        json!({"op":"group_channels","channels":["kick","snare"],"group":"Drums"}),
-        &v2,
+        json!({"op": "import", "path": stereo_path, "start": 0}),
+        &v,
     )?;
-    assert_eq!(
-        v3["score"]["playlist"]["channels"]["kick"]["group"],
-        json!("Drums")
-    );
-    assert_eq!(
-        v3["score"]["playlist"]["channels"]["snare"]["group"],
-        json!("Drums")
-    );
-    assert!(v3["score"]["playlist"]["channels"]["hat"]
-        .get("group")
-        .is_none());
-
-    let v4 = act(
+    let st_track = vs["track"].as_str().unwrap().to_owned();
+    let vs = act(
         &mut desk,
-        json!({"op":"group_channels","channels":["keys"],"group":"Keys"}),
-        &v3,
+        json!({"op": "add_effect", "track": st_track, "kind": "lowpass"}),
+        &vs,
     )?;
-    assert_eq!(
-        v4["score"]["playlist"]["filter_groups"],
-        json!(["Drums", "Keys", "Synths"])
-    );
-    assert_eq!(
-        v4["score"]["playlist"]["channels"]["keys"]["group"],
-        json!("Keys")
-    );
-
-    // Add a new channel directly into "Drums".
-    let v5 = act(
+    let stereo_only = check_live(&path, &desk, &vs, 4800)?;
+    let vs_both = act(
         &mut desk,
-        json!({"op":"add_channel","name":"Rim","group":"Drums"}),
-        &v4,
+        json!({"op": "import", "path": mono_path, "track": st_track, "start": 0}),
+        &vs,
     )?;
-    let rim = v5["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        v5["score"]["playlist"]["channels"][&rim]["group"],
-        json!("Drums")
-    );
-
-    // Rename "Drums" -> "Percussion": updates both filter_groups (re-sorted) and member channels.
-    assert!(desk
-        .request(
-            &json!({"op":"rename_filter_group","token":v5["token"],"from":"Drums","to":"All"}),
-            false
-        )
-        .is_err());
-    assert!(desk
-        .request(
-            &json!({"op":"rename_filter_group","token":v5["token"],"from":"Drums","to":"synths"}),
-            false
-        )
-        .is_err());
-    let v6 = act(
+    let both = check_live(&path, &desk, &vs_both, 4800)?;
+    assert!((both[1000][0] - 1.0).abs() <= 1e-4);
+    assert!((both[1000][1] - 0.2).abs() <= 1e-4);
+    let vs_undone = reverse(&mut desk, &vs_both, &vs_both)?;
+    assert_eq!(check_live(&path, &desk, &vs_undone, 4800)?, stereo_only);
+    let v = act(
         &mut desk,
-        json!({"op":"rename_filter_group","from":"Drums","to":"Percussion"}),
-        &v5,
+        json!({"op": "track", "track": st_track, "mute": true}),
+        &vs_undone,
     )?;
-    assert_eq!(
-        v6["score"]["playlist"]["filter_groups"],
-        json!(["Keys", "Percussion", "Synths"])
-    );
-    for ch in ["kick", "snare", rim.as_str()] {
-        assert_eq!(
-            v6["score"]["playlist"]["channels"][ch]["group"],
-            json!("Percussion")
-        );
-    }
 
-    // Deleting "Percussion" keeps all channels intact and returns them to Unsorted (None).
-    assert!(desk
-        .request(
-            &json!({"op":"delete_filter_group","token":v6["token"],"name":"Unsorted"}),
-            false
-        )
-        .is_err());
-    let v7 = act(
+    // Case 3: Import mono WAV onto an audio track, add built-in effect, then import stereo WAV.
+    let vm = act(
         &mut desk,
-        json!({"op":"delete_filter_group","name":"Percussion"}),
-        &v6,
+        json!({"op": "import", "path": mono_path, "start": 0}),
+        &v,
     )?;
-    assert_eq!(
-        v7["score"]["playlist"]["filter_groups"],
-        json!(["Keys", "Synths"])
-    );
-    for ch in ["kick", "snare", rim.as_str()] {
-        assert!(v7["score"]["playlist"]["channels"].get(ch).is_some());
-        assert!(v7["score"]["playlist"]["channels"][ch]
-            .get("group")
-            .is_none());
-    }
-
-    // Undo restores "Percussion" and its member channels in one step.
-    let undone = reverse(&mut desk, &v7, &v7)?;
-    assert_eq!(undone["score"], v6["score"]);
-
-    // Group selected with null or empty moves channels back to Unsorted.
-    let v8 = act(
+    let m_track = vm["track"].as_str().unwrap().to_owned();
+    let vm = act(
         &mut desk,
-        json!({"op":"group_channels","channels":["keys"],"group":null}),
-        &undone,
+        json!({"op": "add_effect", "track": m_track, "kind": "gain"}),
+        &vm,
     )?;
-    assert!(v8["score"]["playlist"]["channels"]["keys"]
-        .get("group")
-        .is_none());
+    let mono_only = check_live(&path, &desk, &vm, 4800)?;
+    assert!((mono_only[100][0] - 0.4).abs() <= 1e-5);
+    assert_eq!(mono_only[100][0], mono_only[100][1]);
+    let vm_stereo = act(
+        &mut desk,
+        json!({"op": "import", "path": stereo_path, "track": m_track, "start": 0}),
+        &vm,
+    )?;
+    let with_stereo = check_live(&path, &desk, &vm_stereo, 4800)?;
+    // Stereo clip must keep distinct L (+0.6 -> sum 1.0) and R (-0.2 -> sum 0.2).
+    assert!((with_stereo[100][0] - 1.0).abs() <= 1e-5);
+    assert!((with_stereo[100][1] - 0.2).abs() <= 1e-5);
+    let vm_undone = reverse(&mut desk, &vm_stereo, &vm_stereo)?;
+    assert_eq!(check_live(&path, &desk, &vm_undone, 4800)?, mono_only);
+    let v = act(
+        &mut desk,
+        json!({"op": "track", "track": m_track, "mute": true}),
+        &vm_undone,
+    )?;
+
+    // Case 4: Sampler track with stereo built-in effect -> load mono sample, play panned ->
+    // load stereo sample -> undo restores mono sample.
+    let v = act(
+        &mut desk,
+        json!({"op": "add_effect", "track": "sampler", "kind": "gain"}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "track", "track": "sampler", "pan": -0.5}),
+        &v,
+    )?;
+    let v = act(
+        &mut desk,
+        json!({"op": "add_clip", "track": "sampler", "tick": 0}),
+        &v,
+    )?;
+    let sclip = v["id"].as_str().unwrap().to_owned();
+    let v = act(
+        &mut desk,
+        json!({"op": "notes", "clip": sclip, "set": {"n": {"tick": 0, "duration": 240, "pitch": 60, "velocity": 127}}}),
+        &v,
+    )?;
+    let v_mono_s = act(
+        &mut desk,
+        json!({"op": "load_sample", "track": "sampler", "file": mono_path}),
+        &v,
+    )?;
+    let samp_mono = check_live(&path, &desk, &v_mono_s, 4800)?;
+    let [sl, sr] = philoop_music::mixer::PanLaw::Circular.balance(-0.5);
+    assert!((samp_mono[100][0] - (0.4 * sl) as f32).abs() <= 1e-5);
+    assert!((samp_mono[100][1] - (0.4 * sr) as f32).abs() <= 1e-5);
+    let v_stereo_s = act(
+        &mut desk,
+        json!({"op": "load_sample", "track": "sampler", "file": stereo_path}),
+        &v_mono_s,
+    )?;
+    let samp_stereo = check_live(&path, &desk, &v_stereo_s, 4800)?;
+    assert!((samp_stereo[100][0] - (0.6 * sl) as f32).abs() <= 1e-5);
+    assert!((samp_stereo[100][1] - (-0.2 * sr) as f32).abs() <= 1e-5);
+    let v_back = reverse(&mut desk, &v_stereo_s, &v_stereo_s)?;
+    assert_eq!(check_live(&path, &desk, &v_back, 4800)?, samp_mono);
     Ok(())
 }

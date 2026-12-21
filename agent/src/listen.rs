@@ -264,42 +264,42 @@ impl Listener {
                 "Invalid listening scope"
             );
             let mut info = json!({"token":token,"rate":rate,"visit":visit});
-            let (key, bounds) = if batch && w.get("placement").is_some() {
-                keys(w, &["visit", "placement", "event", "before", "after"])?;
-                let placement = field(w, "placement")?;
+            // A note of a MIDI clip, followed where the clip plays it. A note
+            // the clip's trim leaves out is missing.
+            let (key, bounds) = if batch && w.get("event").is_some() {
+                keys(w, &["visit", "clip", "event", "before", "after"])?;
+                let clip = field(w, "clip")?;
                 let event = field(w, "event")?;
                 let before = number(w, "before", 0)?;
                 let after = number(w, "after", 0)?;
                 ensure!(after > 0, "Supply after in frames");
-                let list = music::playlist::Playlist::read(&view["score"])?;
-                info["placement"] = json!(placement);
+                let score = &view["score"];
+                let list = music::playlist::Playlist::read(score)?;
+                let meter = music::Meter::read(score)?;
+                info["clip"] = json!(clip);
                 info["event"] = json!(event);
-                let bounds = list
-                    .placements
-                    .get(placement)
-                    .and_then(|p| {
-                        list.patterns
-                            .get(&p.pattern)?
-                            .events
-                            .get(event)
-                            .map(|n| (p, n))
-                    })
-                    .map(|(p, n)| -> Result<_> {
+                let heard = list.placements.get(clip).and_then(|p| {
+                    let n = list.patterns.get(&p.pattern)?.events.get(event)?;
+                    let length = list.clip_length(clip, meter).ok()?;
+                    let mix = music::playlist::track_row(score, &p.track).ok()?.swing_mix;
+                    // Swing moves the note as playback does.
+                    let at = music::playlist::swing_tick(n.tick, list.swing, mix);
+                    (at >= p.offset && at - p.offset < length).then_some((p, at - p.offset))
+                });
+                let bounds = heard
+                    .map(|(p, delta)| -> Result<_> {
                         let tick = p
                             .tick
-                            .checked_add(n.tick)
+                            .checked_add(delta)
                             .context("Event position overflow")?;
-                        let a = music::playlist::frame(&view["score"], rate.try_into()?, tick)?;
+                        let a = music::playlist::frame(score, rate.try_into()?, tick)?;
                         Ok([
                             a.checked_sub(before).context("Before song")?,
                             a.checked_add(after).context("After song")?,
                         ])
                     })
                     .transpose()?;
-                (
-                    json!([visit, "hit", placement, event, before, after]),
-                    bounds,
-                )
+                (json!([visit, "hit", clip, event, before, after]), bounds)
             } else if batch && (w.get("clip").is_some() || w.get("note").is_some()) {
                 let kind = if w.get("clip").is_some() {
                     "clip"

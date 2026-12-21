@@ -112,7 +112,7 @@ fn run_desktop(root: &Path, path: &Path, play: bool, repeat: Option<[u64; 2]>) -
 /// for sample. Update it only with a reviewed change to the test song or to
 /// playback.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const SONG_SHA256: &str = "5f9249bfb5e9939ddd9ec93ac9588920d26a7703343c8b9bbf869cc81cead528";
+const SONG_SHA256: &str = "c2ca74c8068a37d058e620aed33f9272ff0658d7ed765ad872b40e20c9fb20a2";
 
 fn verify_mix(root: &Path, path: &Path, wav: &Path) -> Result<()> {
     let report = desktop(root, path, true)?;
@@ -241,8 +241,12 @@ fn standalone_agent_and_mcp() -> Result<()> {
         digest.update(x.to_le_bytes())
     }
     assert_eq!(played["pcm_sha256"], format!("{:x}", digest.finalize()));
+    eprintln!(
+        "Desktop playback matches a fresh render of all {frames} frames: {}",
+        played["pcm_sha256"]
+    );
     // Frozen stereo f32 data from the Windows x64 build of the test song in
-    // FL Studio's model, Master wrapping the inserts.
+    // the track model, with each track feeding Master.
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     assert_eq!(played["pcm_sha256"], SONG_SHA256);
     let path = root.join("test.phlp");
@@ -253,15 +257,15 @@ fn standalone_agent_and_mcp() -> Result<()> {
     let keys = root.join("Keys.wav");
     fixture::write_sound(&keys, "Keys")?;
     let new = cli.call(json!({"op":"new","bpm":108,"path":path}))?;
-    let added = cli.call(json!({"op":"add_channel","token":new["token"],"file":keys}))?;
+    let added =
+        cli.call(json!({"op":"add_track","kind":"instrument","token":new["token"],"file":keys}))?;
+    let placed =
+        cli.call(json!({"op":"add_clip","token":added["token"],"track":added["id"],"tick":0}))?;
     let noted = cli.call(
-        json!({"op":"notes","token":added["token"],"pattern":"pattern-1","set":{
-        "n":{"channel":"keys","tick":0,"duration":960,"pitch":48,"velocity":80}}}),
+        json!({"op":"notes","token":placed["token"],"clip":placed["id"],"set":{
+        "n":{"tick":0,"duration":960,"pitch":48,"velocity":80}}}),
     )?;
-    let placed = cli.call(
-        json!({"op":"place","token":noted["token"],"pattern":"pattern-1","track":1,"tick":0}),
-    )?;
-    let edited = cli.call(json!({"op":"arrange","token":placed["token"],"edits":[
+    let edited = cli.call(json!({"op":"arrange","token":noted["token"],"edits":[
         {"path":["effects","echo"],"value":{"op":"patch","graph":{"nodes":{
             "l":{"op":"input","channel":0},"r":{"op":"input","channel":1},
             "dl":{"op":"delay","input":"l","frames":256,"feedback":0.4},
@@ -383,8 +387,10 @@ fn standalone_agent_and_mcp() -> Result<()> {
     unheard.call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))?;
     let missing = unheard.call(call(json!({"windows":[{"note":"absent","after":1}]})))?;
     assert_eq!(missing["result"]["content"].as_array().unwrap().len(), 1);
-    cli.call(json!({"op":"arrange","token":edited["token"],"edits":[
-        {"path":["playlist","patterns","pattern-1","events","n","pitch"],"value":63}]}))?;
+    cli.call(
+        json!({"op":"notes","token":edited["token"],"clip":placed["id"],"set":{
+        "n":{"tick":0,"duration":960,"pitch":63,"velocity":80}}}),
+    )?;
     let refused = unheard.call(call(json!({})))?;
     assert_eq!(refused["result"]["isError"], true);
     assert!(refused["result"]["content"][0]["text"]
@@ -572,7 +578,7 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
         let db = rusqlite::Connection::open(&path)?;
         db.execute_batch("BEGIN IMMEDIATE")?;
         let mut at = 0;
-        let ride = |gain: f64| json!({"op":"audition","token":token,"gesture":"ride","edits":[{"path":["tracks","1","gain"],"value":gain}]});
+        let ride = |gain: f64| json!({"op":"audition","token":token,"gesture":"ride","edits":[{"path":["tracks","kick","gain"],"value":gain}]});
         let pull = json!({"op":"pull","frames":512,"token":token});
         for gain in [0.2, 0.9, 0.45] {
             let t = std::time::Instant::now();
@@ -614,7 +620,7 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
         for (i, value) in [0.14, 1.25].into_iter().enumerate() {
             let id = format!("fast-{i}");
             run(
-                json!({"op":"audition","gesture":id,"token":token,"edits":[{"path":["tracks","1","gain"],"value":value}]}),
+                json!({"op":"audition","gesture":id,"token":token,"edits":[{"path":["tracks","kick","gain"],"value":value}]}),
             )?;
             let r = run(json!({"op":"release","gesture":id,"token":token}))?;
             assert_eq!(r["state"]["pending"], i + 1);
@@ -643,9 +649,9 @@ fn workstation_monitor_cli_and_mcp() -> Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let after = run(json!({"op":"open","path":path}))?;
-        assert_eq!(after["score"]["tracks"]["1"]["gain"], 1.25);
+        assert_eq!(after["score"]["tracks"]["kick"]["gain"], 1.25);
         let first = run(json!({"op":"reverse_edit","target":head,"token":head}))?;
-        assert_eq!(first["score"]["tracks"]["1"]["gain"], 0.14);
+        assert_eq!(first["score"]["tracks"]["kick"]["gain"], 0.14);
     }
     Ok(())
 }

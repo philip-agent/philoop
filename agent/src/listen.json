@@ -42,7 +42,12 @@
             "clip": {
               "type": "string",
               "minLength": 1,
-              "description": "Score clip ID to follow."
+              "description": "Audio clip ID to follow, or with event the MIDI clip that plays the note."
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "description": "With clip, the ID of a note in that MIDI clip to follow where the clip plays it."
             },
             "note": {
               "type": "string",
@@ -61,7 +66,7 @@
             }
           }
         },
-        "description": "Each item uses start and stop, or a clip or note ID with after and optional before to follow its onset across edits. Set visit per item. Up to 15s total, counting repeats."
+        "description": "Each item uses start and stop, or an audio clip, a score note or a MIDI clip and event ID with after and optional before to follow its onset across edits. Set visit per item. Up to 15s total, counting repeats."
       },
       "expected_token": {
         "type": "string",

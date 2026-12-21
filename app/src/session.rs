@@ -101,9 +101,7 @@ pub struct Update {
     pub saved: Option<Instant>,
     pub confirmed: Vec<String>,
     pub drafts: Value,
-    /// While playing, the loudest sample of Master, each insert and each
-    /// channel since the last update, for the Mixer's meters and the
-    /// Channel rack's lights.
+    /// Stereo peaks per track and Master since the last update.
     pub levels: Option<philoop_music::Levels>,
 }
 
@@ -296,20 +294,6 @@ impl Worker {
         }
     }
 
-    fn release_stopped_loop(&mut self, status: &Value) {
-        let stopped = (status["starting"] != true && status["playing"] != true)
-            || self.route.is_some_and(|epoch| epoch != self.stop.epoch());
-        if self.route.is_some() && stopped {
-            self.route = None;
-        }
-        // A pattern that looped on its own lets go of its audio once it
-        // stops, so an edit made while stopped never has to fit the
-        // loop. The next Space in PAT prepares it again.
-        if self.route.is_none() && self.session.looping().is_some() {
-            self.session.release();
-        }
-    }
-
     fn run(mut self, token: String, rx: Receiver<Request>, emit: impl Fn(Update) -> bool) {
         let mut update = Update::default();
         match self.journal.recover(&self.session) {
@@ -327,7 +311,11 @@ impl Worker {
             update.serial = self.serial;
             update.status = self.session.status();
             update.transport = self.route;
-            self.release_stopped_loop(&update.status);
+            if (update.status["starting"] != true && update.status["playing"] != true)
+                || self.route.is_some_and(|epoch| epoch != self.stop.epoch())
+            {
+                self.route = None;
+            }
             let active = self.route.is_some();
             if active {
                 update.levels = Some(self.session.levels());
@@ -405,10 +393,6 @@ impl Worker {
                 let mut changed = update.queued != Duration::ZERO;
                 if tick.elapsed() >= Duration::from_millis(5) || !changed {
                     tick = Instant::now();
-                    if self.session.looping().is_some() {
-                        let status = self.session.status();
-                        self.release_stopped_loop(&status);
-                    }
                     for receipt in self.session.poll() {
                         changed = true;
                         match receipt["kind"].as_str() {
@@ -501,7 +485,7 @@ impl Worker {
     }
 
     // Like FL Studio's Piano Roll, play a clicked key or note through its
-    // channel. Only while stopped, so a click never replaces the song, and
+    // track. Only while stopped, so a click never replaces the song, and
     // never after the Stop that followed the click.
     fn play_note(&mut self, input: &Value, epoch: u64) -> Result<()> {
         if input["reference_epoch"] != epoch
@@ -510,12 +494,15 @@ impl Worker {
         {
             return Ok(());
         }
+        let track = input["track"]
+            .as_str()
+            .context("Missing instrument track")?;
         let note = serde_json::from_value(input["note"].clone()).context("Invalid note")?;
         // Load only that instrument or sample, never the whole song.
         self.session.prepare_audition(128, self.output)?;
         if self.stop.epoch() == epoch {
             let registry = philoop_music::Registry::default();
-            self.session.audition_note(epoch, &note, &registry)?;
+            self.session.audition_note(epoch, track, &note, &registry)?;
         }
         Ok(())
     }
@@ -564,22 +551,7 @@ impl Worker {
             }
             if op == "play_file" {
                 self.session.prepare_audition(128, self.output)?;
-            } else if let Some(pattern) = input["pattern"].as_str() {
-                // Like FL Studio's pattern mode (PAT), the pattern loops through
-                // the normal mixer.
-                if !self.session.prepared() || self.session.looping() != Some(pattern) {
-                    self.session.release();
-                    self.session
-                        .prepare_pattern(
-                            pattern,
-                            128,
-                            self.output,
-                            philoop_music::Registry::default(),
-                        )
-                        .context("Cannot play that pattern")?;
-                }
-            } else if !self.session.prepared() || self.session.looping().is_some() {
-                self.session.release();
+            } else if !self.session.prepared() {
                 self.session
                     .prepare(128, self.output, philoop_music::Registry::default())
                     .context("Cannot start song playback")?;

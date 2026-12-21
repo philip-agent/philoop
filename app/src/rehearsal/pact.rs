@@ -2,7 +2,6 @@
 //! Philoop's separate FL-styled Stock UI, floating Mixer FX windows (`Win::Effect`),
 //! and Browser `.pact` discovery & loading.
 use super::pages::{at, click, settle, token};
-use super::rack::texts;
 use super::*;
 use crate::windows::Win;
 
@@ -136,38 +135,25 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     let synth_pact = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, Some(synth_ui));
     let fx_pact = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
 
-    // 1. Drop `acid-sub.pact` onto the Channel rack -> creates PACT instrument channel.
-    d.app.open_window(Win::ChannelRack);
+    // A PACT instrument on empty Mixer space creates its own strip.
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     d.frame(vec![]);
-    let rack_pt = d.on(&Win::ChannelRack);
+    let mixer_pt = at(&d, "mixer-empty");
     let t = token(&d);
-    d.files(Some(rack_pt), &[synth_pact], true);
+    d.files(Some(mixer_pt), &[synth_pact], true);
     settle(&mut d, &t);
     assert_eq!(score(&d)["instruments"]["acid-sub"]["op"], "pact");
-
-    // Place a note in Pattern 1 on Playlist Track 1 so audio is audible.
-    let pat = score(&d)["playlist"]["patterns"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
     let t = token(&d);
-    d.app.fl_edit_later(json!({
-        "op": "notes",
-        "pattern": pat,
-        "set": {
-            "n1": {"channel": "acid-sub", "tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
-        }
-    }));
+    d.app
+        .fl_edit(json!({"op":"add_clip","track":"acid-sub","tick":0}));
     settle(&mut d, &t);
     let t = token(&d);
-    d.app.fl_edit_later(json!({
-        "op": "place",
-        "pattern": pat,
-        "track": 1,
-        "tick": 0
+    d.app.fl_edit(json!({
+        "op": "notes", "clip":"acid-sub.1",
+        "set": {
+            "n1": {"tick": 0, "duration": 960, "pitch": 45, "velocity": 110}
+        }
     }));
     settle(&mut d, &t);
 
@@ -177,9 +163,9 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         "expected audible PACT synth output"
     );
 
-    // 2. Open the PACT instrument's Channel settings window -> loads bespoke monolithic faceplate
+    // 2. Open the PACT instrument's Instrument window -> loads bespoke monolithic faceplate
     // directly with zero redundant "Stock UI" pill clutter!
-    d.app.open_window(Win::Channel("acid-sub".into()));
+    d.app.open_window(Win::Instrument("acid-sub".into()));
     for _ in 0..4 {
         d.frame(vec![]);
     }
@@ -238,7 +224,7 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     let t = token(&d);
     d.app.fl_edit_later(json!({
         "op": "plugin_view",
-        "channel": "acid-sub",
+        "track": "acid-sub",
         "view": {
             "id": "agent-punch",
             "title": "Bass Punch",
@@ -296,16 +282,41 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
     settle(&mut d, &t);
     assert!(score(&d)["instruments"]["acid-sub"].get("view").is_none());
 
-    // Close the channel window so Mixer is clearly visible.
-    d.app.close_window(Win::Channel("acid-sub".into()));
+    // A dropped WAV replaces the instrument alone. Undo restores the plugin,
+    // including its parameter edits, on the very same clip.
+    let before = score(&d).clone();
+    let file = d.dir.path().join("Kick.wav");
+    fixture::write_sound(&file, "Kick").unwrap();
+    let target = d
+        .app
+        .fl
+        .windows
+        .rect(&Win::Instrument("acid-sub".into()))
+        .unwrap()
+        .center();
+    let t = token(&d);
+    d.files(Some(target), &[file], true);
+    settle(&mut d, &t);
+    assert!(score(&d)["playlist"]["samplers"]["acid-sub"].is_object());
+    assert_eq!(
+        score(&d)["playlist"]["placements"],
+        before["playlist"]["placements"]
+    );
+    super::mixer::undo(&mut d);
+    assert_eq!(score(&d), &before);
+
+    // Close the Instrument window so Mixer is clearly visible.
+    d.app.close_window(Win::Instrument("acid-sub".into()));
     d.frame(vec![]);
 
     // 7. Raise Mixer and drop headless `gain-drive.pact` onto it -> loads into Master Slot 1.
-    d.app.open_window(Win::Mixer);
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
     for _ in 0..3 {
         d.frame(vec![]);
     }
-    let mixer_pt = d.on(&Win::Mixer);
+    click(&mut d, "mixer-backing");
+    let mixer_pt = at(&d, "mixer-slot-1");
     let t = token(&d);
     d.files(Some(mixer_pt), &[fx_pact], true);
     settle(&mut d, &t);
@@ -348,6 +359,46 @@ fn pact_synth_and_effect_windows_render_oac_views_jit_surfaces_stock_ui_and_audi
         new_boost > old_boost + 1.0,
         "expected Stock UI boost knob drag in Win::Effect to raise gain: {old_boost} -> {new_boost}"
     );
+    super::mixer::hear(&mut d);
+    d.app.close_window(Win::Effect("gain-drive".into()));
+    for _ in 0..8 {
+        super::mixer::undo(&mut d);
+    }
+    compare(&d.render(16_000), &before_audio);
+    for _ in 0..3 {
+        super::mixer::undo(&mut d);
+    }
+    assert!(score(&d)["tracks"].get("acid-sub").is_none());
+}
+
+#[test]
+fn dropping_pact_effects_on_a_strip_fills_its_first_free_slot() {
+    let mut d = super::pages::open();
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
+    d.frame(vec![]);
+    d.frame(vec![]);
+    let original = score(&d).clone();
+    let dry = super::mixer::hear(&mut d);
+    let path = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+    let target = at(&d, "mixer-keys");
+    let t = token(&d);
+    d.files(Some(target), &[path], true);
+    settle(&mut d, &t);
+    assert_eq!(
+        score(&d)["tracks"]["keys"]["effects"],
+        json!(["colour", "gain-drive"])
+    );
+    let wet = super::mixer::hear(&mut d);
+    assert!(wet != dry);
+    click(&mut d, "mixer-keys");
+    click(&mut d, "mixer-slot-2");
+    d.app.select_track("backing");
+    d.frame(vec![]);
+    assert!(texts(&mut d).iter().any(|s| s == "gain-drive (Keys)"));
+    super::mixer::undo(&mut d);
+    assert_eq!(score(&d), &original);
+    compare(&super::mixer::hear(&mut d), &dry);
 }
 
 #[test]
@@ -378,7 +429,7 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    // Double-click `acid-sub.pact` in Browser -> loads PACT synth into Channel rack!
+    // Double-click `acid-sub.pact` in Browser -> adds an instrument track.
     let t = token(&d);
     let pos = at(&d, "browser-item-acid-sub.pact");
     d.motion(pos);
@@ -405,4 +456,69 @@ fn browser_discovers_and_loads_pact_plugins_from_places_folder() {
     d.button(pos, false);
     settle(&mut d, &t);
     assert_eq!(score(&d)["effects"]["gain-drive"]["op"], "pact");
+    super::mixer::undo(&mut d);
+    super::mixer::undo(&mut d);
+    assert!(score(&d)["tracks"].get("acid-sub").is_none());
+}
+
+#[test]
+fn wrong_category_pact_drops_on_mixer_are_refused_without_unconfirmed_edits() {
+    let mut d = super::pages::open();
+    d.app.fl.browser.collapsed = true;
+    d.app.fl.bottom.height = Some(525.);
+    d.app.show_pane(crate::fl::Pane::Mixer);
+    for _ in 0..3 {
+        d.frame(vec![]);
+    }
+    let synth = write_pact(d.dir.path(), "acid-sub.pact", SYNTH_SRC, None);
+    let fx = write_pact(d.dir.path(), "gain-drive.pact", FX_SRC, None);
+    let before = score(&d).clone();
+    let t = token(&d);
+
+    // 1. Dropping a PACT effect onto empty Mixer space must be refused cleanly.
+    let empty = at(&d, "mixer-empty");
+    d.files(Some(empty), &[fx], true);
+    super::pages::saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert_eq!(score(&d), &before);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "effect on mixer-empty must not create unconfirmed edits: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(
+        d.app.pages.failed.is_empty(),
+        "effect on mixer-empty must not fail pages: {}",
+        d.app.pages.failed
+    );
+    assert!(matches!(d.app.dialog, Dialog::None));
+
+    // 2. Dropping a PACT instrument onto a Mixer strip must be refused cleanly.
+    let strip = at(&d, "mixer-keys");
+    d.files(Some(strip), std::slice::from_ref(&synth), true);
+    super::pages::saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert_eq!(score(&d), &before);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "instrument on mixer strip must not create unconfirmed edits: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(d.app.pages.failed.is_empty());
+    assert!(matches!(d.app.dialog, Dialog::None));
+
+    // 3. Dropping a PACT instrument onto an FX slot must be refused cleanly.
+    click(&mut d, "mixer-keys");
+    let slot = at(&d, "mixer-slot-2");
+    d.files(Some(slot), &[synth], true);
+    super::pages::saved(&mut d);
+    assert_eq!(token(&d), t);
+    assert_eq!(score(&d), &before);
+    assert!(
+        d.app.unconfirmed.is_empty(),
+        "instrument on FX slot must not create unconfirmed edits: {:?}",
+        d.app.unconfirmed
+    );
+    assert!(d.app.pages.failed.is_empty());
+    assert!(matches!(d.app.dialog, Dialog::None));
 }

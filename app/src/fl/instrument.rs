@@ -1,26 +1,14 @@
-//! A channel's settings window, FL Studio's Sampler or instrument window,
-//! opened from the channel's button in the Channel rack. Its title is the
-//! channel and the insert it plays through, as "Sampler (Master)". Its top
-//! row has FL's ON light (with mute lock and solo-by-muting), pan and
-//! volume knobs (78% default with FL's right-click value menu) and mixer
-//! track, and Ctrl+L routes the channel to the current Mixer insert. A
-//! Sampler shows its sample with Load…, Reverse/Normalize/Swap stereo/
-//! Reverse polarity toggles, Start/Length trim and Pitch/Range controls,
-//! a drawn waveform with trim overlays and reversed direction, and takes a
-//! dropped WAV. Both Samplers and instruments share Cut / Cut by / Cut
-//! itself and Swing mix controls. An instrument shows its controls, the
-//! pinned ones first, and its signal flow on the Graph tab.
+//! One Instrument window per instrument track. Its source can change in
+//! place while its clips, cut groups, swing mix and mixer strip stay put.
 use super::*;
-use crate::controls::{Knob, Light, Number, GREEN, ORANGE};
+use crate::controls::{Knob, Number, GREEN, ORANGE};
 use egui_phosphor::regular as ph;
-use philoop::RackRow;
-use philoop_music::mixer::default_channel_volume;
+use philoop::TrackView;
 use philoop_music::playlist::{Panel, Sampler};
 
 /// The height of the window's top row.
 const STRIP: f32 = 46.;
 
-// FL Studio's channel window colors.
 const BACK: Color32 = rgb(0x272d31);
 const HEAD: Color32 = rgb(0x21272b);
 const BOX: Color32 = rgb(0x363c40);
@@ -31,12 +19,8 @@ const LIT: Color32 = rgb(0x8dff7d);
 const WAVE_ACTIVE: Color32 = rgb(0xa8d4e6);
 const WAVE_TRIMMED: Color32 = rgb(0x52616a);
 
-/// What the channel settings windows keep between frames, for all of them.
 #[derive(Default)]
 pub(crate) struct State {
-    /// The root pass each channel's window last drew in. The Channel rack
-    /// opens or closes a window by whether it showed.
-    pub(super) drawn: HashMap<String, u64>,
     /// Each instrument window's tab.
     tabs: HashMap<String, Tab>,
     /// Each window's node search on its Graph tab.
@@ -49,16 +33,6 @@ enum Tab {
     #[default]
     Controls,
     Graph,
-}
-
-/// The names in a mixer track's list, as its instruments or effects.
-fn names(row: &Value, kind: &str) -> Vec<String> {
-    row[kind]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.as_str().map(str::to_owned))
-        .collect()
 }
 
 /// A block of the signal flow: a name, and what it is in a color.
@@ -112,89 +86,73 @@ fn released<T: Clone + Send + Sync + 'static>(r: &Response, value: T) -> Option<
     })
 }
 
-/// A Sampler's one tab, FL Studio's sample settings, lit.
-fn sampler_tab(ui: &Ui, head: Rect) {
-    let r = Rect::from_min_size(head.min + vec2(8., 6.), vec2(36., 34.));
-    let p = ui.painter();
-    p.block(r, 3, rgb(0x2f363b));
-    p.label(r.center(), Align2::CENTER_CENTER, ph::WAVEFORM, 22., LIT);
-}
-
-/// What a channel's window calls its insert: Master or the insert's name.
-fn insert_name(d: &Pages, key: &str) -> String {
-    if key == "backing" {
-        return "Master".into();
-    }
-    d.view
-        .mixer
-        .iter()
-        .find(|m| m.key == key)
-        .map_or_else(|| format!("Insert {key}"), |m| m.name.clone())
-}
-
 impl Studio {
-    /// Draws one channel's settings window: its title, top row and body.
-    pub(super) fn channel(
+    pub(super) fn instrument(
         &mut self,
+        id: &str,
         ui: &mut Ui,
         bar: &mut TitleBar,
         s: &Song,
         d: &Pages,
-        id: &str,
     ) {
-        let Some(c) = d.view.rack.iter().find(|c| c.id == id) else {
+        let Some(c) = d.view.tracks.iter().find(|t| t.id == id) else {
             return;
         };
-        let pass = ui.ctx().cumulative_pass_nr_for(ViewportId::ROOT);
-        self.fl.channels.drawn.insert(id.into(), pass);
-        // As FL Studio's "Sampler (Master)".
-        bar.title(format!("{} ({})", c.name, insert_name(d, &c.insert)));
-        // Ctrl+L while focused routes this channel to the current Mixer insert.
-        if bar.focused()
-            && !self.editing_paused()
-            && !ui.ctx().wants_keyboard_input()
-            && ui.input_mut(|i| rack::consume_exact(i, Modifiers::COMMAND, Key::L))
-        {
-            let target = self.fl.insert.clone();
-            if c.insert != target {
-                let insert = if target == "backing" {
-                    json!("master")
-                } else {
-                    json!(target)
-                };
-                self.fl_edit(json!({"op":"channel","channel":id,"insert":insert}));
-            }
-        }
-        let body = ui.max_rect();
-        let p = ui.painter().clone();
-        p.block(body, 0, BACK);
-        let head = Rect::from_min_size(body.min, vec2(body.width(), STRIP));
-        p.block(head, 0, HEAD);
-        let rest = Rect::from_min_max(pos2(body.left(), head.bottom()), body.max);
-        let tab = if c.sampler {
-            sampler_tab(ui, head);
-            Tab::Controls
-        } else {
-            self.channel_tabs(ui, head, id)
+        let Some(instrument) = c.instrument.as_ref() else {
+            return;
         };
-        self.channel_controls(ui, d, c, head);
+        bar.title(c.name.clone());
+        let body = ui.max_rect();
+        ui.painter().block(body, 0, BACK);
+        let (tab, rest) = if instrument.sampler || instrument.op == "pact" {
+            (Tab::Controls, body)
+        } else {
+            let head = Rect::from_min_size(body.min, vec2(body.width(), STRIP));
+            ui.painter().block(head, 0, HEAD);
+            (
+                self.instrument_tabs(ui, head, id),
+                Rect::from_min_max(pos2(body.left(), head.bottom()), body.max),
+            )
+        };
         let mut inner = ui.new_child(
             UiBuilder::new()
-                .id_salt(("channel-body", id))
+                .id_salt(("instrument-body", id))
                 .max_rect(rest.shrink2(vec2(10., 8.)))
                 .layout(Layout::top_down(Align::Min)),
         );
         inner.set_clip_rect(rest.intersect(ui.clip_rect()));
-        match (c.sampler, tab) {
-            (true, _) => self.sampler_body(&mut inner, s, d, c),
+        match (instrument.sampler, tab) {
+            (true, _) => {
+                // Reserve space for the trim controls, the cut groups and a
+                // readable waveform even in a small detached window.
+                let size = inner.available_size().max(vec2(356., 328.));
+                ScrollArea::both()
+                    .id_salt(("sampler-settings", id))
+                    .drag_to_scroll(false)
+                    .show(&mut inner, |ui| {
+                        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                        let mut settings = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        self.sampler_body(&mut settings, s, d, c);
+                    });
+            }
             (false, Tab::Controls) => self.instrument_body(&mut inner, s, d, c),
-            (false, Tab::Graph) => self.graph_tab(&mut inner, s, d, c),
+            (false, Tab::Graph) => self.graph_tab(&mut inner, d, c, instrument),
         }
     }
 
     /// An instrument's tabs: its controls and its signal flow.
-    fn channel_tabs(&mut self, ui: &Ui, head: Rect, id: &str) -> Tab {
-        let now = self.fl.channels.tabs.get(id).copied().unwrap_or_default();
+    fn instrument_tabs(&mut self, ui: &Ui, head: Rect, id: &str) -> Tab {
+        let now = self
+            .fl
+            .instruments
+            .tabs
+            .get(id)
+            .copied()
+            .unwrap_or_default();
         for (i, (tab, glyph, tip, key)) in [
             (
                 Tab::Controls,
@@ -208,7 +166,7 @@ impl Studio {
         .enumerate()
         {
             let r = Rect::from_min_size(head.min + vec2(8. + 40. * i as f32, 6.), vec2(36., 34.));
-            let response = target(ui, r, ("channel-tab", id, key)).on_hover_text(tip);
+            let response = target(ui, r, ("instrument-tab", id, key)).on_hover_text(tip);
             self.pages.probe(&format!("tab-{key}-{id}"), r.center());
             let p = ui.painter();
             if tab == now {
@@ -227,90 +185,15 @@ impl Studio {
                 self.hint(tip);
             }
             if response.clicked() && tab != now {
-                self.fl.channels.tabs.insert(id.into(), tab);
+                self.fl.instruments.tabs.insert(id.into(), tab);
             }
         }
         now
     }
 
-    /// FL Studio's ON light, PAN and VOL knobs and TRACK, at the right of
-    /// the top row, each as in the Channel rack.
-    fn channel_controls(&mut self, ui: &mut Ui, d: &Pages, c: &RackRow, head: Rect) {
-        let id = c.id.as_str();
-        let y = head.top() + 18.;
-        let right = head.right() - 12.;
-        let track = Rect::from_min_size(pos2(right - 40., y - 10.), vec2(40., 20.));
-        let volume = Rect::from_center_size(pos2(track.left() - 26., y), vec2(22., 22.));
-        let pan = Rect::from_center_size(pos2(volume.center().x - 32., y), vec2(22., 22.));
-        let light = Rect::from_center_size(pos2(pan.center().x - 30., y), vec2(11., 11.));
-        let p = ui.painter().clone();
-        for (r, caption) in [
-            (light, "ON"),
-            (pan, "PAN"),
-            (volume, "VOL"),
-            (track, "TRACK"),
-        ] {
-            p.text(
-                pos2(r.center().x, head.top() + 37.),
-                Align2::CENTER_CENTER,
-                caption,
-                FontId::proportional(8.),
-                CAPTION,
-            );
-        }
-        let soloing = d.view.rack.iter().any(|c| c.solo);
-        let on = !c.mute && (!soloing || c.solo);
-        let key = format!("channel-light-{id}");
-        let lit = Light::new(on).locked(c.locked).probe(&key).show(
-            ui,
-            Id::new(("channel-light", id)),
-            light,
-        );
-        if lit.response.hovered() {
-            self.hint(format!(
-                "{}   Click mutes, right-click or Ctrl+click solos, Shift+click locks",
-                c.name
-            ));
-        }
-        if lit.toggle || lit.solo || lit.lock {
-            self.channel_light(d, id, lit.solo, lit.lock);
-        }
-        let (name, key) = (format!("{} pan", c.name), format!("channel-pan-{id}"));
-        let live = Knob::pan(&name, c.pan)
-            .probe(&key)
-            .show(ui, Id::new(("channel-pan", id)), pan);
-        self.fl_control_menu(
-            ui,
-            &["playlist", "channels", id, "pan"],
-            &name,
-            &live,
-            0.0,
-            -1.0,
-            1.0,
-            true,
-        );
-        let (name, key) = (format!("{} volume", c.name), format!("channel-volume-{id}"));
-        let live = Knob::fl_volume(&name, c.volume).probe(&key).show(
-            ui,
-            Id::new(("channel-volume", id)),
-            volume,
-        );
-        self.fl_control_menu(
-            ui,
-            &["playlist", "channels", id, "volume"],
-            &name,
-            &live,
-            default_channel_volume(),
-            0.0,
-            1.0,
-            true,
-        );
-        self.track_selector(ui, c, track, &format!("channel-track-{id}"));
-    }
-
     /// A Sampler: its sample's name and length with Load…, precomputed
     /// toggles, trim/pitch controls, Cut & Swing strip and drawn waveform.
-    fn sampler_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
+    fn sampler_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &TrackView) {
         let id = c.id.as_str();
         let sampler = d.playlist.samplers.get(id).cloned().unwrap_or_default();
         let frames = sampler.frames;
@@ -325,7 +208,7 @@ impl Studio {
             14.,
             INK,
         );
-        let load = Rect::from_min_size(pos2(file.right() - 38., file.top() + 5.), vec2(30., 24.));
+        let load = Rect::from_min_size(pos2(file.right() - 66., file.top() + 5.), vec2(58., 24.));
         p.with_clip_rect(Rect::from_min_max(
             file.min,
             pos2(load.left() - 6., file.bottom()),
@@ -333,9 +216,13 @@ impl Studio {
         .label(
             file.left_center() + vec2(46., 0.),
             Align2::LEFT_CENTER,
-            c.sample.as_deref().unwrap_or("(none)"),
+            sampler.take.as_deref().unwrap_or("(none)"),
             14.,
-            if c.sample.is_some() { WHITE } else { CAPTION },
+            if sampler.take.is_some() {
+                WHITE
+            } else {
+                CAPTION
+            },
         );
         let response = target(ui, load, ("load-sample", id)).on_hover_text("Load a sample");
         self.pages
@@ -349,15 +236,9 @@ impl Studio {
                 rgb(0x272c30)
             },
         );
-        p.label(
-            load.center(),
-            Align2::CENTER_CENTER,
-            ph::FOLDER_OPEN,
-            16.,
-            INK,
-        );
+        p.label(load.center(), Align2::CENTER_CENTER, "Load…", 13., INK);
         if response.hovered() {
-            self.hint("Load a WAV into this Sampler");
+            self.hint("Load a WAV or AIFF into this Sampler");
         }
         if response.clicked() {
             // Rehearsals choose the file themselves, never through a system
@@ -370,7 +251,7 @@ impl Studio {
             #[cfg(test)]
             let picked = self.probes.wav_path.take();
             if let Some(file) = picked {
-                self.fl_edit_later(json!({"op":"load_sample","channel":id,"file":file}));
+                self.fl_edit_later(json!({"op":"load_sample","track":id,"file":file}));
             }
         }
         ui.add_space(5.);
@@ -405,28 +286,28 @@ impl Studio {
             self.pages
                 .probe(&format!("sampler-reverse-{id}"), r_resp.rect.center());
             if r_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","channel":id,"reverse":reverse}));
+                self.fl_edit_later(json!({"op":"sampler","track":id,"reverse":reverse}));
             }
             let mut normalize = sampler.normalize;
             let n_resp = ui.checkbox(&mut normalize, "Normalize");
             self.pages
                 .probe(&format!("sampler-normalize-{id}"), n_resp.rect.center());
             if n_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","channel":id,"normalize":normalize}));
+                self.fl_edit_later(json!({"op":"sampler","track":id,"normalize":normalize}));
             }
             let mut swap = sampler.swap_stereo;
             let s_resp = ui.checkbox(&mut swap, "Swap stereo");
             self.pages
                 .probe(&format!("sampler-swap-{id}"), s_resp.rect.center());
             if s_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","channel":id,"swap_stereo":swap}));
+                self.fl_edit_later(json!({"op":"sampler","track":id,"swap_stereo":swap}));
             }
             let mut invert = sampler.invert_phase;
             let i_resp = ui.checkbox(&mut invert, "Reverse polarity");
             self.pages
                 .probe(&format!("sampler-invert-{id}"), i_resp.rect.center());
             if i_resp.changed() {
-                self.fl_edit_later(json!({"op":"sampler","channel":id,"invert_phase":invert}));
+                self.fl_edit_later(json!({"op":"sampler","track":id,"invert_phase":invert}));
             }
         });
         ui.add_space(6.);
@@ -487,7 +368,7 @@ impl Studio {
         }
         let preview_start = (start_live.value.round() as u64).min(max_start);
         if start_live.commit && frames > 1 && preview_start != sampler.start {
-            let mut cmd = json!({"op":"sampler","channel":id,"start":preview_start});
+            let mut cmd = json!({"op":"sampler","track":id,"start":preview_start});
             if let Some(len) = sampler.length {
                 let max_l = frames.saturating_sub(preview_start).max(1);
                 if len > max_l {
@@ -518,11 +399,11 @@ impl Studio {
         }
         let preview_len = (len_live.value.round() as u64).clamp(1, avail_len);
         if len_live.menu && sampler.length.is_some() {
-            self.fl_edit_later(json!({"op":"sampler","channel":id,"length":null}));
+            self.fl_edit_later(json!({"op":"sampler","track":id,"length":null}));
         } else if len_live.commit && avail_len > 1 {
             let next_opt = (preview_len < avail_len).then_some(preview_len);
             if next_opt != sampler.length {
-                self.fl_edit_later(json!({"op":"sampler","channel":id,"length":next_opt}));
+                self.fl_edit_later(json!({"op":"sampler","track":id,"length":next_opt}));
             }
         }
 
@@ -544,7 +425,7 @@ impl Studio {
                 .round()
                 .clamp(-4800.0, 4800.0) as i32;
             if cents != sampler.pitch_cents {
-                self.fl_edit_later(json!({"op":"sampler","channel":id,"pitch_cents":cents}));
+                self.fl_edit_later(json!({"op":"sampler","track":id,"pitch_cents":cents}));
             }
         }
 
@@ -562,7 +443,7 @@ impl Studio {
             let next_range = (range_live.value.round() as u8).clamp(1, 48);
             if next_range != sampler.pitch_range {
                 let limit = i32::from(next_range) * 100;
-                let mut cmd = json!({"op":"sampler","channel":id,"pitch_range":next_range});
+                let mut cmd = json!({"op":"sampler","track":id,"pitch_range":next_range});
                 if sampler.pitch_cents.abs() > limit {
                     cmd["pitch_cents"] = json!(sampler.pitch_cents.clamp(-limit, limit));
                 }
@@ -592,7 +473,7 @@ impl Studio {
         &mut self,
         ui: &mut Ui,
         d: &Pages,
-        c: &RackRow,
+        c: &TrackView,
         sampler: &Sampler,
         start: u64,
         len: u64,
@@ -615,7 +496,7 @@ impl Studio {
             p.label(
                 rest.center(),
                 Align2::CENTER_CENTER,
-                &match &c.sample {
+                &match &sampler.take {
                     Some(sample) => format!("{sample} · drop a WAV to replace it"),
                     None => "Drop a WAV here".to_owned(),
                 },
@@ -725,8 +606,8 @@ impl Studio {
 
     /// Compact Miscellaneous strip shared by both Samplers and instruments:
     /// Cut (`--` or `1..=99`), Cut by (`--` or `1..=99`), Cut itself button
-    /// and channel Swing mix knob (`0..=100%`, default `100%`).
-    fn misc_row(&mut self, ui: &mut Ui, d: &Pages, c: &RackRow) {
+    /// and track Swing mix knob (`0..=100%`, default `100%`).
+    fn misc_row(&mut self, ui: &mut Ui, d: &Pages, c: &TrackView) {
         let id = c.id.as_str();
         let width = ui.available_width();
         let (strip, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
@@ -744,8 +625,8 @@ impl Studio {
         );
         x += 24.;
         let cut_r = Rect::from_center_size(pos2(x + 17., cy), vec2(34., 20.));
-        let cut_key = format!("channel-cut-{id}");
-        let cut_live = Number::new("Cut group", f64::from(c.cut_self.unwrap_or(0)), 0.0..=99.0)
+        let cut_key = format!("instrument-cut-{id}");
+        let cut_live = Number::new("Cut group", f64::from(c.cut_self.unwrap_or(0)), 0.0..=255.0)
             .format(|v| match v.round() as u8 {
                 0 => "--".into(),
                 n => n.to_string(),
@@ -755,7 +636,7 @@ impl Studio {
                 t => t.parse().ok().filter(|v: &f64| v.is_finite()),
             })
             .probe(&cut_key)
-            .show(ui, Id::new(("channel-cut", id)), cut_r);
+            .show(ui, Id::new(("instrument-cut", id)), cut_r);
         if let Some(h) = cut_live.hint {
             self.hint(h);
         }
@@ -763,7 +644,7 @@ impl Studio {
             let n = cut_live.value.round() as u8;
             let next = (n > 0).then_some(n);
             if next != c.cut_self {
-                self.fl_edit(json!({"op":"channel","channel":id,"cut_self":next}));
+                self.fl_edit(json!({"op":"track","track":id,"cut_self":next}));
             }
         }
         x = cut_r.right() + 8.;
@@ -777,18 +658,22 @@ impl Studio {
         );
         x += 18.;
         let by_r = Rect::from_center_size(pos2(x + 17., cy), vec2(34., 20.));
-        let by_key = format!("channel-cut-by-{id}");
-        let by_live = Number::new("Cut by group", f64::from(c.cut_by.unwrap_or(0)), 0.0..=99.0)
-            .format(|v| match v.round() as u8 {
-                0 => "--".into(),
-                n => n.to_string(),
-            })
-            .parse(|t| match t.trim() {
-                "" | "--" | "-" => Some(0.),
-                t => t.parse().ok().filter(|v: &f64| v.is_finite()),
-            })
-            .probe(&by_key)
-            .show(ui, Id::new(("channel-cut-by", id)), by_r);
+        let by_key = format!("instrument-cut-by-{id}");
+        let by_live = Number::new(
+            "Cut by group",
+            f64::from(c.cut_by.unwrap_or(0)),
+            0.0..=255.0,
+        )
+        .format(|v| match v.round() as u8 {
+            0 => "--".into(),
+            n => n.to_string(),
+        })
+        .parse(|t| match t.trim() {
+            "" | "--" | "-" => Some(0.),
+            t => t.parse().ok().filter(|v: &f64| v.is_finite()),
+        })
+        .probe(&by_key)
+        .show(ui, Id::new(("instrument-cut-by", id)), by_r);
         if let Some(h) = by_live.hint {
             self.hint(h);
         }
@@ -796,16 +681,16 @@ impl Studio {
             let n = by_live.value.round() as u8;
             let next = (n > 0).then_some(n);
             if next != c.cut_by {
-                self.fl_edit(json!({"op":"channel","channel":id,"cut_by":next}));
+                self.fl_edit(json!({"op":"track","track":id,"cut_by":next}));
             }
         }
         x = by_r.right() + 8.;
 
         let cut_itself_on = c.cut_self.is_some() && c.cut_self == c.cut_by;
         let btn_r = Rect::from_center_size(pos2(x + 32., cy), vec2(64., 20.));
-        let btn = target(ui, btn_r, ("channel-cut-itself", id));
+        let btn = target(ui, btn_r, ("instrument-cut-itself", id));
         self.pages
-            .probe(&format!("channel-cut-itself-{id}"), btn_r.center());
+            .probe(&format!("instrument-cut-itself-{id}"), btn_r.center());
         let bg = if cut_itself_on {
             rgb(0x415238)
         } else if btn.hovered() {
@@ -823,14 +708,22 @@ impl Studio {
             if cut_itself_on { LIT } else { INK },
         );
         if btn.hovered() {
-            self.hint("Toggle Cut itself group for this channel");
+            self.hint("Toggle Cut itself group for this track");
         }
         if btn.clicked() {
             if cut_itself_on {
-                self.fl_edit(json!({"op":"channel","channel":id,"cut_self":null,"cut_by":null}));
+                self.fl_edit(json!({"op":"track","track":id,"cut_self":null,"cut_by":null}));
             } else {
-                let g = rack::free_cut_group(d);
-                self.fl_edit(json!({"op":"channel","channel":id,"cut_self":g,"cut_by":g}));
+                let Some(g) = (1u8..=255).find(|&g| {
+                    d.view
+                        .tracks
+                        .iter()
+                        .all(|t| t.cut_self != Some(g) && t.cut_by != Some(g))
+                }) else {
+                    self.status = "All cut groups are in use.".into();
+                    return;
+                };
+                self.fl_edit(json!({"op":"track","track":id,"cut_self":g,"cut_by":g}));
             }
         }
 
@@ -845,30 +738,30 @@ impl Studio {
                 CAPTION,
             );
         }
-        let swing_key = format!("channel-swing-{id}");
+        let swing_key = format!("instrument-swing-{id}");
         let swing_live = Knob::level("Swing mix", c.swing_mix, 0.0..=1.0, 1.0)
             .probe(&swing_key)
-            .show(ui, Id::new(("channel-swing", id)), swing_r);
+            .show(ui, Id::new(("instrument-swing", id)), swing_r);
         if let Some(h) = swing_live.hint {
             self.hint(h);
         }
         if swing_live.commit && (swing_live.value - c.swing_mix).abs() > 1e-9 {
-            self.fl_edit(json!({"op":"channel","channel":id,"swing_mix":swing_live.value}));
+            self.fl_edit(json!({"op":"track","track":id,"swing_mix":swing_live.value}));
         }
     }
 
     /// An instrument: PACT OAC/Stock surface when `op == "pact"`, else legacy
     /// parameter rows, followed by Cut & Swing controls.
-    fn instrument_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
+    fn instrument_body(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &TrackView) {
         ScrollArea::vertical()
-            .id_salt(("channel-controls", &c.id))
+            .id_salt(("instrument-controls", &c.id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let sp = ui.spacing_mut();
                 sp.item_spacing.y = 6.;
                 sp.interact_size.y = 22.;
                 if d.score["instruments"][&c.id]["op"] == "pact" {
-                    self.pact_surface(ui, s, d, plugin_ui::Target::Channel(&c.id));
+                    self.pact_surface(ui, s, d, plugin_ui::Target::Track(&c.id));
                 } else {
                     self.instrument_panel(ui, d, &c.id);
                 }
@@ -981,56 +874,27 @@ impl Studio {
         });
     }
 
-    /// The Graph tab: the channel's signal flow through its insert to
-    /// Master, as the earlier Graph page drew it, and each effect's patch
-    /// with its controls.
-    fn graph_tab(&mut self, ui: &mut Ui, s: &Song, d: &Pages, c: &RackRow) {
-        let key = c.insert.as_str();
-        let master = key == "backing";
-        let row = &d.score["tracks"][key];
-        let effects = names(row, "effects");
-        let named = |id: &str| {
-            d.view
-                .rack
-                .iter()
-                .find(|r| r.id == id)
-                .map_or(id.to_owned(), |r| r.name.clone())
-        };
-        let mut sources: Vec<(String, String)> = names(row, "instruments")
-            .into_iter()
-            .map(|id| {
-                let op = d.score["instruments"][&id]["op"]
-                    .as_str()
-                    .unwrap_or("Instrument");
-                (named(&id), op.to_owned())
-            })
-            .collect();
-        sources.extend(
-            d.playlist
-                .samplers
-                .iter()
-                .filter(|(_, sampler)| sampler.track == key)
-                .map(|(id, _)| (named(id), "Sampler".to_owned())),
-        );
-        let strip = s.tracks.iter().find(|t| t.id == key);
-        sources.extend(
-            strip
-                .into_iter()
-                .flat_map(|t| &t.clips)
-                .map(|clip| (clip.name.clone(), "Audio clip".to_owned())),
-        );
-        let mut search = self.fl.channels.search.remove(&c.id).unwrap_or_default();
+    /// Follow the track's signal to its output and inspect individual FX patches.
+    fn graph_tab(
+        &mut self,
+        ui: &mut Ui,
+        d: &Pages,
+        c: &TrackView,
+        instrument: &philoop::InstrumentView,
+    ) {
+        let effects = &c.strip.effects;
+        let mut search = self.fl.instruments.search.remove(&c.id).unwrap_or_default();
         ui.add(
             TextEdit::singleline(&mut search)
                 .hint_text("Find a node…")
                 .desired_width(160.),
         );
         ScrollArea::both()
-            .id_salt(("channel-graph", &c.id))
+            .id_salt(("instrument-graph", &c.id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let columns = 1 + effects.len() + if master { 1 } else { 2 };
-                let height = sources.len().max(1) as f32 * 68. + 16.;
+                let columns = effects.len() + 3;
+                let height = 84.;
                 let (r, _) = ui.allocate_exact_size(
                     vec2((columns as f32 * 168.).max(ui.available_width()), height),
                     Sense::hover(),
@@ -1048,40 +912,39 @@ impl Studio {
                     p.circle_filled(a.right_center(), 3., WHITE);
                     p.circle_filled(b.left_center(), 3., COLORS[2]);
                 };
-                for (i, (name, op)) in sources.iter().enumerate() {
-                    let r = block(0, r.top() + 39. + 68. * i as f32);
-                    node_block(&p, r, name, op, COLORS[0]);
-                    link(r, block(1, middle));
-                }
-                for (i, id) in effects.iter().enumerate() {
+                node_block(
+                    &p,
+                    block(0, middle),
+                    &instrument.label,
+                    &instrument.op,
+                    COLORS[0],
+                );
+                link(block(0, middle), block(1, middle));
+                for (i, (id, op)) in effects.iter().enumerate() {
                     let r = block(i + 1, middle);
-                    let op = d.score["effects"][id]["op"].as_str().unwrap_or("Effect");
                     node_block(&p, r, id, op, COLORS[1]);
                     link(r, block(i + 2, middle));
                 }
-                let gain = strip.map_or(1., |t| t.gain);
-                let fader = block(columns - if master { 1 } else { 2 }, middle);
-                node_block(&p, fader, &insert_name(d, key), &db(gain), COLORS[2]);
-                if !master {
-                    link(fader, block(columns - 1, middle));
-                    node_block(
-                        &p,
-                        block(columns - 1, middle),
-                        "Master",
-                        "Stereo out",
-                        WHITE,
-                    );
-                }
-                for id in &effects {
+                let fader = block(columns - 2, middle);
+                node_block(&p, fader, &c.name, &db(c.strip.gain as f32), COLORS[2]);
+                link(fader, block(columns - 1, middle));
+                node_block(
+                    &p,
+                    block(columns - 1, middle),
+                    &c.output_name,
+                    "Output",
+                    WHITE,
+                );
+                for (id, _) in effects {
                     if let Some(nodes) = d.score["effects"][id]["graph"]["nodes"].as_object() {
-                        CollapsingHeader::new(format!("{}  /  {id}", insert_name(d, key)))
-                            .id_salt(("channel-patch", &c.id, id))
+                        CollapsingHeader::new(format!("{}  /  {id}", c.name))
+                            .id_salt(("instrument-patch", &c.id, id))
                             .default_open(true)
                             .show(ui, |ui| self.patch_group(ui, d, id, nodes, "", &search));
                     }
                 }
             });
-        self.fl.channels.search.insert(c.id.clone(), search);
+        self.fl.instruments.search.insert(c.id.clone(), search);
     }
 
     /// A patch's nodes, grouped by their path: each control's value, each
@@ -1164,11 +1027,27 @@ impl Studio {
         }
     }
 
-    /// WAVs dropped on a Sampler's window: the first becomes its sample.
-    pub(super) fn channel_drop(&mut self, _s: &Song, d: &Pages, id: &str, files: Vec<PathBuf>) {
-        let sampler = d.view.rack.iter().any(|c| c.id == id && c.sampler);
-        if let (true, Some(file)) = (sampler, files.into_iter().next()) {
-            self.fl_edit_later(json!({"op":"load_sample","channel":id,"file":file}));
+    /// Dropping a sample loads into a Sampler (keeping its settings) or
+    /// replaces a plugin with a Sampler holding that sample.
+    pub(super) fn instrument_drop(&mut self, _s: &Song, d: &Pages, id: &str, files: Vec<PathBuf>) {
+        if !d
+            .view
+            .tracks
+            .iter()
+            .any(|t| t.id == id && t.instrument.is_some())
+        {
+            return;
+        }
+        let sample = files
+            .into_iter()
+            .find_map(|file| match browser::Item::from_file(file) {
+                Some(browser::Item::Sample(path)) => Some(path),
+                _ => None,
+            });
+        if let Some(path) = sample {
+            self.load_track_sample(d, id, path);
+        } else {
+            self.status = "Drop a WAV or AIFF sample here".into();
         }
     }
 }

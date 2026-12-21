@@ -5,7 +5,8 @@ pub use arrangement::{ArrangementEdit, FILED, PLANNED};
 mod display;
 mod monitor;
 pub use display::{
-    AudioClip, Marker, MixerInsert, PatternClip, PatternRow, PlaylistTrack, PlaylistView, RackRow,
+    AudioClip, FxSlotView, InstrumentView, Marker, MidiClip, PlaylistView, SendView, Strip,
+    TrackView,
 };
 pub mod harness;
 pub mod listen;
@@ -764,36 +765,33 @@ impl Desk {
             }
             "import" => {
                 let playlist = view["score"].get("playlist").is_some();
-                // Like a drop on FL Studio's Playlist, a recording lands on a
-                // Playlist track and plays through Master or an insert. In a
+                // Like a drop on the Playlist, a recording lands on an audio
+                // track, or on a new one named after it at the end. In a
                 // plain score it goes on a track, or on a new track named
                 // after it.
-                let track = if playlist {
-                    for k in cmd.as_object().into_iter().flat_map(|m| m.keys()) {
-                        ensure!(
-                            matches!(
-                                k.as_str(),
-                                "op" | "token" | "direct" | "path" | "start" | "track" | "insert"
-                            ),
-                            "Unexpected field {k} for import. It takes path, start, track and insert."
-                        );
-                    }
-                    None
-                } else {
+                for k in cmd.as_object().into_iter().flat_map(|m| m.keys()) {
                     ensure!(
-                        cmd.get("insert").is_none(),
-                        "A score without a Playlist has tracks, not inserts. Supply track."
+                        matches!(
+                            k.as_str(),
+                            "op" | "token" | "direct" | "path" | "start" | "track"
+                        ),
+                        "Unexpected field {k} for import. It takes path, start and track."
                     );
-                    cmd.get("track")
-                        .map(|v| v.as_str().context("Expected a track ID"))
-                        .transpose()?
-                };
+                }
+                let track = cmd
+                    .get("track")
+                    .map(|v| v.as_str().context("Name the track by its ID"))
+                    .transpose()?;
                 ensure!(
                     track.is_none_or(|id| view["score"]["tracks"][id].is_object()),
                     "Unknown track"
                 );
                 let src = Path::new(field(cmd, "path")?);
-                let start = cmd["start"].as_u64().context("Missing start")?;
+                // The playhead at the start of the song unless it says.
+                let start = match cmd.get("start") {
+                    None | Some(Value::Null) => 0,
+                    Some(start) => start.as_u64().context("Choose a start frame")?,
+                };
                 let bound = horizon(&view)?;
                 ensure!(start < bound, "Place the playhead inside the song");
                 let rate = view["rate"].as_u64().context("rate")?;
@@ -820,11 +818,18 @@ impl Desk {
                 let end = bound.min(start.saturating_add(song_frames));
 
                 let mut clip = key.clone();
+                let mut on = track.unwrap_or(&key).to_owned();
                 let mut edits = vec![];
                 if playlist {
-                    let (id, rows) =
-                        arrangement::audio_clip(&view["score"], cmd, &title, &name, [start, end])?;
+                    let (id, lane, rows) = arrangement::audio_clip(
+                        &view["score"],
+                        track,
+                        &title,
+                        &name,
+                        [start, end],
+                    )?;
                     clip = id;
+                    on = lane;
                     edits = rows;
                 } else {
                     if track.is_none() {
@@ -832,7 +837,7 @@ impl Desk {
                     }
                     edits.extend([
                         json!({"path":["takes",key],"value":name}),
-                        json!({"path":["clips",key],"value":{"take":key,"track":track.unwrap_or(&key),"span":[start,end]}}),
+                        json!({"path":["clips",key],"value":{"take":key,"track":on,"span":[start,end]}}),
                     ]);
                 }
                 let mut result = finish_import(&path, &name, &before, import.file, || {
@@ -842,6 +847,7 @@ impl Desk {
                     )
                 })?;
                 result["id"] = json!(clip);
+                result["track"] = json!(on);
                 Ok(result)
             }
             _ => bail!("Unknown authoring operation {op}"),
@@ -950,8 +956,8 @@ fn a_new_sound_takes_a_name_no_other_sound_has() -> Result<()> {
     let work = desk.take_working().context("a working copy")?;
     let mut token = opened["song"]["token"].clone();
     let mut load = |file: &Path| -> Result<Value> {
-        let channel = json!({"op":"add_channel","file":file,"token":token});
-        let v = desk.request(&channel, false)?;
+        let track = json!({"op":"add_track","kind":"instrument","file":file,"token":token});
+        let v = desk.request(&track, false)?;
         token = v["token"].clone();
         Ok(v)
     };
@@ -977,20 +983,4 @@ fn a_new_sound_takes_a_name_no_other_sound_has() -> Result<()> {
     drop(desk);
     drop(work);
     Ok(())
-}
-
-fn selected_events(scope: &Value) -> Result<BTreeSet<&str>> {
-    let event = field(scope, "event")?;
-    let Some(ids) = scope.get("events") else {
-        return Ok(BTreeSet::from([event]));
-    };
-    let mut selected = BTreeSet::new();
-    for id in ids.as_array().context("Expected event IDs")? {
-        ensure!(
-            selected.insert(id.as_str().context("Expected event ID")?),
-            "Duplicate event"
-        );
-    }
-    ensure!(selected.contains(event), "Selection excludes focused event");
-    Ok(selected)
 }
