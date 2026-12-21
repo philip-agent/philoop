@@ -32,7 +32,12 @@ pub(super) fn process(
         Some(in_ch),
         Some(out_ch),
     )?;
-    runtime::apply_spec_state(&mut inst, node.get("state"), node.get("params"))?;
+    runtime::apply_bundle_and_spec_state(
+        &mut inst,
+        &bundle,
+        node.get("state"),
+        node.get("params"),
+    )?;
     // Like playback, it hears whether it renders offline and its track.
     inst.set_render_mode(match node["render_mode"].as_str() {
         Some("offline") => RENDER_OFFLINE,

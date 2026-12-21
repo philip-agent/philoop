@@ -51,6 +51,11 @@ pub trait Voice: Send + Sync {
 /// reset. Clear history logically, never by traversing a delay line.
 pub trait Effect: Send + std::any::Any {
     fn tick(&mut self, position: u64, input: Stereo) -> Stereo;
+    /// Frames available before the next transport turn or command boundary,
+    /// including this one. Block processors must never advance beyond it.
+    fn tick_span(&mut self, position: u64, input: Stereo, _remaining: usize) -> Stereo {
+        self.tick(position, input)
+    }
     fn reset(&mut self);
     /// Repeat started over at `position`. Keep ringing, as effects do at a
     /// DAW's loop point, and follow any automation from `position`.
@@ -645,19 +650,29 @@ impl Engine {
         self.render(out);
         true
     }
-    fn sample(&mut self) -> Result<Stereo, Fault> {
+    fn sample(&mut self, remaining: usize) -> Result<Stereo, Fault> {
         if let Some(event) = &self.route.solo {
             return event.sample(self.state.position).ok_or(Fault::MissingPage);
         }
+        let (turn, _) = self.state.turn(&self.route.visits, self.route.wrap);
+        let remaining = (remaining as u64).min(turn - self.state.position) as usize;
         let carry = (&mut self.route.carry[..], self.declick);
         match self.state.ended_at {
             // Nothing new starts after the end. Effects hold its last frame.
-            Some(end) => Self::mix(&self.timeline, &mut self.buses, end - 1, false, carry),
+            Some(end) => Self::mix(
+                &self.timeline,
+                &mut self.buses,
+                end - 1,
+                false,
+                remaining,
+                carry,
+            ),
             None => Self::mix(
                 &self.timeline,
                 &mut self.buses,
                 self.state.position,
                 true,
+                remaining,
                 carry,
             ),
         }
@@ -667,6 +682,7 @@ impl Engine {
         buses: &mut [Bus],
         pos: u64,
         live: bool,
+        remaining: usize,
         (carry, declick): (&mut [Option<Carry>], u64),
     ) -> Result<Stereo, Fault> {
         let mut result = Ok(());
@@ -700,7 +716,7 @@ impl Engine {
         let mut total = [0.0f64; 2];
         for i in (0..buses.len()).rev() {
             let bus = &mut buses[i];
-            let y = bus.tick(pos);
+            let y = bus.tick(pos, remaining);
             if !finite(y) {
                 return Err(Fault::NonFinite);
             }
@@ -768,7 +784,7 @@ impl Engine {
             if !self.state.playing {
                 break;
             }
-            match self.sample() {
+            match self.sample(len - i) {
                 Ok(x) if finite(x) => *dst = x,
                 other => {
                     self.state.failed = true;

@@ -686,6 +686,8 @@ pub struct PactInstrument {
     inst: PactInstance,
     events: Vec<TimelineEvent>,
     cursor: usize,
+    // Next event for the same controller, computed off the render thread.
+    superseded: Vec<usize>,
     ringing: bool,
     held: Vec<(u8, u8, i32)>,
     /// Scratch for a relocation: the note-ons still sounding there.
@@ -719,6 +721,19 @@ impl PactInstrument {
             bundle.manifest.name
         );
         sort_timeline_events(&mut events);
+        let mut last = BTreeMap::new();
+        let mut superseded = vec![events.len(); events.len()];
+        for (i, te) in events.iter().enumerate() {
+            let key = match te.event {
+                Event::ParamChange { id, .. } => (0, 0, id),
+                Event::PitchBend { channel, .. } => (1, channel, 0),
+                Event::MidiCc { channel, cc, .. } => (2, channel, u32::from(cc)),
+                _ => continue,
+            };
+            if let Some(prev) = last.insert(key, i) {
+                superseded[prev] = i;
+            }
+        }
         let compiled = shared_engine()?.compile_bundle(bundle)?;
         let mut inst = compiled.instantiate(f64::from(sample_rate), 128, Some(0), Some(2))?;
         apply_bundle_and_spec_state(&mut inst, bundle, state, params)?;
@@ -728,12 +743,13 @@ impl PactInstrument {
             inst,
             events,
             cursor: 0,
+            superseded,
             ringing: false,
             held: Vec::with_capacity(HELD),
             sounding: Vec::with_capacity(HELD),
             // A chunk's own events, after a relocation's note-offs and
             // struck notes.
-            frame_events: Vec::with_capacity(3 * HELD),
+            frame_events: Vec::with_capacity(pact_spec::abi::MAX_EVENTS_PER_BLOCK),
             buf_l: [0.0; INSTRUMENT_CHUNK],
             buf_r: [0.0; INSTRUMENT_CHUNK],
             buf_start: 0,
@@ -747,9 +763,12 @@ impl PactInstrument {
         })
     }
 
-    fn render_chunk(&mut self, position: u64) -> bool {
+    fn render_chunk(&mut self, position: u64, remaining: usize) -> bool {
         // A chunk ends where the tempo changes.
-        let (_, len) = self.host.time.run(position, INSTRUMENT_CHUNK);
+        let (_, len) = self
+            .host
+            .time
+            .run(position, remaining.min(INSTRUMENT_CHUNK));
         let chunk_end = position.saturating_add(len as u64);
         // A relocation or ring-out may have queued events for this chunk.
         if !self.ringing {
@@ -835,11 +854,16 @@ impl Controls for PactInstrument {
 
 impl Effect for PactInstrument {
     fn tick(&mut self, position: u64, input: [f32; 2]) -> [f32; 2] {
+        self.tick_span(position, input, 1)
+    }
+
+    fn tick_span(&mut self, position: u64, input: [f32; 2], remaining: usize) -> [f32; 2] {
         if self.inst.fault().is_some() {
             return input;
         }
-        if (self.buf_pos >= self.buf_len || self.buf_start + self.buf_pos as u64 != position)
-            && !self.render_chunk(position)
+        if (self.buf_pos >= self.buf_len
+            || (!self.ringing && self.buf_start + self.buf_pos as u64 != position))
+            && !self.render_chunk(position, remaining)
         {
             return input;
         }
@@ -878,7 +902,24 @@ impl Effect for PactInstrument {
                 });
             }
         }
-        self.cursor = self.events.partition_point(|te| te.frame < position);
+        // At the landing frame, end notes first, then deliver the latest
+        // controls before restriking held notes and any new note-ons.
+        let boundary = self.events.partition_point(|te| te.frame < position);
+        self.cursor = self.events.partition_point(|te| {
+            te.frame < position
+                || (te.frame == position
+                    && !matches!(
+                        te.event,
+                        Event::NoteOn { .. } | Event::NoteExpression { .. }
+                    ))
+        });
+        for te in &self.events[boundary..self.cursor] {
+            if matches!(te.event, Event::NoteOff { .. } | Event::NoteChoke { .. })
+                && self.frame_events.len() < self.frame_events.capacity() - 2 * HELD
+            {
+                self.frame_events.push(with_event_frame(te.event, 0));
+            }
+        }
         let earlier = &self.events[..self.cursor];
         for (i, te) in earlier.iter().enumerate() {
             match te.event {
@@ -907,6 +948,12 @@ impl Effect for PactInstrument {
                     } => !ends((c, k, n), channel, key, note_id),
                     _ => true,
                 }),
+                Event::ParamChange { .. } | Event::PitchBend { .. } | Event::MidiCc { .. }
+                    if self.superseded[i] >= self.cursor
+                        && self.frame_events.len() < self.frame_events.capacity() - 2 * HELD =>
+                {
+                    self.frame_events.push(with_event_frame(te.event, 0));
+                }
                 _ => {}
             }
         }
@@ -958,4 +1005,55 @@ impl Effect for PactInstrument {
     fn controls(&mut self) -> Option<&mut dyn Controls> {
         Some(self)
     }
+}
+
+#[test]
+fn relocation_restores_prior_controls_before_held_notes() -> Result<()> {
+    let bundle = lang::compile(
+        r#"plugin "Seek" {id:"test.seek.synth",kind:instrument,voices:4}
+param gain: pct = 0.5 (0.0..1.0)
+voice {fn render(note:Note)->(f32,f32){(gain,gain)}}"#,
+    )
+    .unwrap()
+    .bundle;
+    let mut events = parse_midi_events(&json!([
+      {"frame":1,"midi":[144,60,80]},
+      {"frame":2,"midi":[176,1,1]},
+      {"frame":3,"midi":[224,0,96]},
+      {"frame":4,"midi":[176,1,127]},
+      {"frame":10,"midi":[176,1,0]}
+    ]))?;
+    events.push(TimelineEvent {
+        frame: 5,
+        event: Event::ParamChange {
+            frame: 0,
+            id: bundle.manifest.params[0].id,
+            value: 0.75,
+        },
+    });
+    let mut inst = PactInstrument::open(&bundle, 48000, events, None, None, HostInfo::default())?;
+    inst.relocate(9);
+    assert!(matches!(
+        inst.frame_events.as_slice(),
+        [
+            Event::PitchBend { .. },
+            Event::MidiCc { value: 1., .. },
+            Event::ParamChange { value: 0.75, .. },
+            Event::NoteOn { .. }
+        ]
+    ));
+    assert_eq!(inst.events[inst.cursor].frame, 10);
+    inst.relocate(10);
+    assert!(matches!(
+        inst.frame_events.as_slice(),
+        [
+            Event::NoteOff { .. },
+            Event::PitchBend { .. },
+            Event::ParamChange { .. },
+            Event::MidiCc { value: 0., .. },
+            Event::NoteOn { .. }
+        ]
+    ));
+    assert_eq!(inst.cursor, inst.events.len());
+    Ok(())
 }

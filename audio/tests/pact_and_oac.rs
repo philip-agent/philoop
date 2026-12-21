@@ -113,6 +113,21 @@ fn pact_session_and_batch_are_bit_identical_for_instrument_plus_effect() -> Resu
     let manifest = Path::new(rendered["manifest"].as_str().unwrap());
     let batch_audio = batch::local::audio(manifest, "fx", [0, frames])?;
     assert_eq!(batch_audio.channels, 2);
+    for target in ["synth", "fx"] {
+        for start in [0, 351] {
+            let (_, clips) = batch::local::run(
+                &json!({
+                    "action":"preview","fresh":true,"project":project,"root":proj_dir,
+                    "store":store_dir,"targets":[target],"windows":[[start,start+128]]
+                }),
+                |_| bail!("unexpected kernel"),
+            )?;
+            assert_eq!(
+                clips[target].data,
+                batch::local::audio(manifest, target, [start, start + 128])?.data
+            );
+        }
+    }
 
     // 2. Live Session render with the exact same PACT bundles & params
     let stop = Stop::default();
@@ -569,5 +584,101 @@ fn oac_bridges_native_clap_and_vst3_descriptors_into_validated_views() -> Result
 
     let view = oac::auto_view(&manifest);
     oac::validate_view(&manifest, &view)?;
+    Ok(())
+}
+
+fn visit_synth(events: serde_json::Value) -> Result<(Session, u64)> {
+    let bundle = pact_lang::compile(TEST_SYNTH).unwrap().bundle;
+    let stop = Stop::default();
+    let epoch = stop.epoch();
+    let mut s = Session::with_stop(48000, 128, Output::Manual, stop)?;
+    let inst = pact::PactInstrument::open(
+        &bundle,
+        48000,
+        pact::parse_midi_events(&events)?,
+        None,
+        None,
+        pact::HostInfo::default(),
+    )?;
+    s.submit(
+        0,
+        1,
+        vec![
+            Edit::Bus {
+                id: 1,
+                parent: None,
+                level: [1.; 2],
+            },
+            Edit::Insert {
+                id: 1,
+                effect: Box::new(inst),
+            },
+        ],
+    )?;
+    Ok((s, epoch))
+}
+
+#[test]
+fn selection_tail_follows_the_last_frame_exactly() -> Result<()> {
+    let start = json!({"frame":0,"midi":[144,60,112]});
+    let (mut reference, e) = visit_synth(json!([start,{"frame":100,"midi":[128,60,0]}]))?;
+    reference.play(e, vec![[0, 4096]], false)?;
+    let (mut selection, e) = visit_synth(json!([start]))?;
+    selection.play_out(e, vec![[0, 100]], 0)?;
+    let expected = reference.pull(2048)?;
+    let heard = selection.pull(2048)?;
+    assert_eq!(heard.iter().zip(expected).position(|(a, b)| *a != b), None);
+    Ok(())
+}
+
+#[test]
+fn loop_never_triggers_a_note_beyond_its_end() -> Result<()> {
+    let (mut s, e) = visit_synth(json!([{"frame":105,"midi":[144,60,112]}]))?;
+    s.play(e, vec![[0, 100]], true)?;
+    assert!(s.pull(900)?.iter().all(|x| *x == [0.; 2]));
+    Ok(())
+}
+
+#[test]
+fn saved_pact_defaults_match_live_then_score_then_explicit() -> Result<()> {
+    let mut bundle = pact_lang::compile(TEST_SYNTH).unwrap().bundle;
+    let key = "filter/cutoff";
+    bundle.default_state = Some(json!({"params":{key:240.}}));
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("test.pact"), serde_json::to_vec(&bundle)?)?;
+    let events = json!([{"frame":0,"midi":[144,60,112]}]);
+    let mut previous = Vec::new();
+    for (state, params) in [
+        (json!({}), json!({})),
+        (json!({"params":{key:1200.}}), json!({})),
+        (json!({"params":{key:1200.}}), json!({key:3600.})),
+    ] {
+        let project = json!({"format":"philoop.graph/1","rate":48000,"frames":512,"output":"s","nodes":{"s":{"op":"pact","files":{"bundle":"test.pact"},"events":events,"state":state,"params":params}}});
+        let (reply, _) = batch::local::run(
+            &json!({"action":"render","project":project,"root":dir.path(),"store":dir.path().join("store"),"targets":["s"]}),
+            |_| bail!("unexpected kernel"),
+        )?;
+        let audio = batch::local::audio(
+            Path::new(reply["manifest"].as_str().unwrap()),
+            "s",
+            [0, 512],
+        )?;
+        let mut inst = pact::PactInstrument::open(
+            &bundle,
+            48000,
+            pact::parse_midi_events(&events)?,
+            Some(&state),
+            Some(&params),
+            pact::HostInfo::default(),
+        )?;
+        use philoop_engine::session::Effect;
+        let live: Vec<_> = (0..512).map(|i| inst.tick(i, [0.; 2])[0]).collect();
+        assert_eq!(
+            live.iter().zip(audio.row(0)).position(|(a, b)| a != b),
+            None
+        );
+        assert_ne!(live, previous);
+        previous = live;
+    }
     Ok(())
 }

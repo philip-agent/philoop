@@ -184,8 +184,15 @@ impl State {
         let key = (root.to_path_buf(), rel.to_owned());
         if !self.bundles.contains_key(&key) {
             let full = root.join(rel);
-            let bundle: PluginBundle =
+            let mut bundle: PluginBundle =
                 pact::load_bundle(&full).map_err(|e| format!("Could not load {rel}: {e:#}"))?;
+            if let Some(defaults) = bundle.default_state.as_ref() {
+                for param in &mut bundle.manifest.params {
+                    if let Some(value) = defaults["params"][&param.key].as_f64() {
+                        param.default = value.clamp(param.min, param.max);
+                    }
+                }
+            }
             self.bundles.insert(
                 key.clone(),
                 CachedBundle {
@@ -208,11 +215,22 @@ impl State {
 fn current_params(manifest: &Manifest, spec: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for p in &manifest.params {
-        let val = spec["params"]
-            .get(&p.key)
-            .and_then(Value::as_f64)
-            .unwrap_or(p.default)
-            .clamp(p.min, p.max);
+        let mut val = spec["state"]["params"][&p.key]
+            .as_f64()
+            .unwrap_or(p.default);
+        for (key, value) in spec["params"].as_object().into_iter().flatten() {
+            if key == &p.key
+                || (manifest.param_by_key(key).is_none() && key.parse::<u32>() == Ok(p.id))
+            {
+                if let Some(n) = value
+                    .as_f64()
+                    .or_else(|| value.as_bool().map(|v| if v { 1. } else { 0. }))
+                {
+                    val = n;
+                }
+            }
+        }
+        let val = val.clamp(p.min, p.max);
         out.insert(p.key.clone(), val);
     }
     out
@@ -1235,4 +1253,33 @@ impl Studio {
                 });
         }
     }
+}
+
+#[test]
+fn pact_display_uses_saved_then_song_then_explicit_values() {
+    let src = r#"plugin "Gain" {id:"org.test.gain",kind:effect}
+param gain: pct = 1.0 (0.0..1.0)
+fn process(l:f32,r:f32)->(f32,f32){(l*gain,r*gain)}"#;
+    let mut bundle = pact::lang::compile(src).unwrap().bundle;
+    bundle.default_state = Some(json!({"params":{"gain":0.25}}));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("gain.pact"),
+        serde_json::to_vec(&bundle).unwrap(),
+    )
+    .unwrap();
+    let mut cache = State::default();
+    let manifest = &cache.load(dir.path(), "gain.pact").unwrap().manifest;
+    assert_eq!(current_params(manifest, &json!({}))["gain"], 0.25);
+    assert_eq!(
+        current_params(manifest, &json!({"state":{"params":{"gain":0.5}}}))["gain"],
+        0.5
+    );
+    assert_eq!(
+        current_params(
+            manifest,
+            &json!({"state":{"params":{"gain":0.5}},"params":{"gain":0.75}})
+        )["gain"],
+        0.75
+    );
 }

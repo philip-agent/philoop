@@ -159,7 +159,7 @@ impl Bus {
             e.track(info);
         }
     }
-    pub fn tick(&mut self, pos: u64) -> Stereo {
+    pub fn tick(&mut self, pos: u64, remaining: usize) -> Stereo {
         let mut x = self.sum.map(|v| v as f32);
         self.sum = [0.; 2];
         // Casting a finite f64 sum to stereo f32 can overflow. An insert
@@ -174,10 +174,10 @@ impl Bus {
         }
         if let Some(e) = &mut self.effect {
             if self.wet == 1.0 {
-                x = e.tick(pos, x);
+                x = e.tick_span(pos, x, remaining);
             } else {
                 let dry = x;
-                let wet_out = e.tick(pos, x);
+                let wet_out = e.tick_span(pos, x, remaining);
                 if !finite(wet_out) {
                     return wet_out;
                 }
